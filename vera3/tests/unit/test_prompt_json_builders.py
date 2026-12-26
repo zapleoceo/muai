@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 from dashboard.console import pm_brief, pm_role
-from dashboard.console.inbox import dispatch
 from server_dispatcher.prompt import build_prompt
 from vera_shared.agent_runtime.prompt import variable_part
 from vera_shared.graph import pair_roles_prompt, rel_verify
@@ -102,19 +101,6 @@ async def test_path_masks_before_json_and_keeps_the_json_whole(name, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_legacy_dispatcher_masks_the_owner_answer(monkeypatch):
-    async def packet(_rows):
-        return {"inputs": [{"id": 1}]}, {}
-
-    monkeypatch.setattr(dispatch.context, "packet", packet)
-    row = {"id": 1, "owner_answer": TEXT, "_policy": SimpleNamespace(prompt="правила")}
-    seen = await _sent(monkeypatch, dispatch, "chat_async",
-                       lambda: dispatch._decide_project([row], "", None, 1.0, None, ""))
-    assert json.loads(redact_messages(seen["messages"])[1]["content"])["inputs"] == [
-        {"id": 1, "owner_answer": CLEAN}]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("agent", ["pair-roles", "rel-verify"])
 async def test_saved_template_replaces_the_default_around_masked_values(agent, sqlite_db):
     """Значения уже скрыты, поэтому шаблон в сообщении находится и меняется, а его секрет скрыт."""
@@ -148,9 +134,11 @@ ALLOWED = {
     (SHARED + "llm/prompt_json.py", "value"): "сама функция",
     (SHARED + "llm/nightly_analyst.py", "{'stage': stage, **redact_tree(source.model_dump())}"): "скрыто здесь же",
     (SHARED + "graph/clusters.py", "payload"): "запись в базу",
+    (MEDIA, "failure"): "код и время сбоя, пишутся в метаданные события",
     (MEDIA, "facts"): "запись в базу",
     (MEDIA, "extra_meta or {}"): "запись в базу",
     (MEDIA, "carry_meta or {}"): "запись в базу",
+    (MEDIA, "carry_meta if keep_job and carry_meta else {}"): "запись в базу",
     (SHARED + "office/agents/vera_runner.py", "payload"): "сервисы его пока не вызывают",
     (SHARED + "graph/rel_verify.py", "[self.event_id, self.subject, self.predicate, self.object]"): "ключ кэша",
     (SHARED + "agent_runtime/prompt.py", "value"): "каталог инструментов из кода",

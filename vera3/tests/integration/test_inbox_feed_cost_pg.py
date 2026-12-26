@@ -8,8 +8,6 @@ from __future__ import annotations
 import os
 import time
 import warnings
-from collections.abc import Awaitable, Callable
-from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -21,8 +19,10 @@ from dashboard.console.inbox import feed, repo, store
 from dashboard.console.inbox.policy import CHANNELS, SYSTEM, visible, work
 from inbox_feed_kit import (
     MAILBOX,
+    assert_day_without_text,
     page_view,
     previous_reads,
+    reads,
     tricky_day,
     waiting_for_owner,
 )
@@ -105,14 +105,10 @@ async def test_day_without_text_gives_the_same_answer(base, monkeypatch):
     await _answers_match(monkeypatch, {}, {"decision": "undecided"})
 
 
-async def _best(call: Callable[[], Awaitable[Any]]) -> int:
-    """Лучшее из пяти время в миллисекундах."""
-    times = []
-    for _ in range(5):
-        started = time.perf_counter()
-        await call()
-        times.append(time.perf_counter() - started)
-    return round(min(times) * 1000)
+async def _took() -> float:
+    started = time.perf_counter()
+    await feed.inbox("", "", "", "")
+    return (time.perf_counter() - started) * 1000
 
 
 async def test_twenty_thousand_events(base, monkeypatch):
@@ -125,8 +121,16 @@ async def test_twenty_thousand_events(base, monkeypatch):
             await db.execute(text(f"ANALYZE {table}"))
     await _answers_match(monkeypatch, {}, {"decision": "open"})
 
-    after = await _best(lambda: feed.inbox("", "", "", ""))
-    with previous_reads(monkeypatch):
-        before = await _best(lambda: feed.inbox("", "", "", ""))
-    warnings.warn(f"FEED page: before {before} ms, after {after} ms", stacklevel=1)
-    assert after < before
+    with reads() as after:
+        await feed.inbox("", "", "", "")
+    with previous_reads(monkeypatch), reads() as before:
+        await feed.inbox("", "", "", "")
+    # Время только для сводки: на общей машине оно пляшет сильнее самой разницы. Замеры чередуются.
+    spent: dict[str, list[float]] = {"before": [], "after": []}
+    for _ in range(5):
+        spent["after"].append(await _took())
+        with previous_reads(monkeypatch):
+            spent["before"].append(await _took())
+    warnings.warn(f"FEED page: before {min(spent['before']):.0f} ms ({before}), "
+                  f"after {min(spent['after']):.0f} ms ({after})", stacklevel=1)
+    assert_day_without_text(after, before, EVENTS)

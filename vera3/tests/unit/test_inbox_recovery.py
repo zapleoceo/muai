@@ -4,7 +4,15 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import dispatch, jobs, rapid, recovery, repo, worker
+from dashboard.console.inbox import (
+    dispatch,
+    handover,
+    jobs,
+    rapid,
+    recovery,
+    repo,
+    worker,
+)
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from server_dispatcher import live
@@ -15,8 +23,7 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.timeutil import utc_naive_now
 
-# Путь отката: ожидания записаны для INBOX_TRIAGE=legacy (пакетный разбор, прежние вопросы владельцу).
-pytestmark = [pytest.mark.asyncio, pytest.mark.inbox_legacy]
+pytestmark = pytest.mark.asyncio
 
 
 async def configure():
@@ -61,7 +68,6 @@ async def test_cutover_never_replays_old_or_work_messages(sqlite_db):
     await st.put(repo.RECEIPT, "1", {"decision": "pending"})
     await st.put(repo.RECEIPT, "2", {"decision": "pending"})
     agent = AsyncMock()
-    await worker.tick()
     assert [r["event_id"] for r in (await recovery.backlog())["items"]] == [1]
     with pytest.raises(HTTPException):
         await recovery.retry_one(2)
@@ -125,18 +131,6 @@ async def test_settling_reaches_old_orphans_behind_full_pages(sqlite_db, monkeyp
     assert marker["settle_before"] == ""
 
 
-async def test_historical_payment_retry_is_not_delegated_to_a_handler_that_cannot_see_it(sqlite_db, monkeypatch):
-    await configure()
-    now = utc_naive_now()
-    await st.put("inbox", "recovery", {"since": jobs.stamp(now)})
-    await add(sqlite_db, event(1, received_at=now - timedelta(days=1)))
-    monkeypatch.setattr(rapid.payments, "payment_notice", lambda row: True)
-    await st.put(repo.RECEIPT, "1", {"decision": "pending"})
-    ticket = await lease(1, manual_retry=True, at=jobs.stamp(now))
-    await rapid.process_event(ticket, agent=AsyncMock(return_value={"route": "memory"}))
-    assert (await st.find(repo.RECEIPT, "1"))["decision"] == "memory"
-
-
 async def test_follow_up_notice_is_written_once_without_copying_the_message(sqlite_db):
     await configure()
     await add(sqlite_db, event(1), event(2))
@@ -145,29 +139,20 @@ async def test_follow_up_notice_is_written_once_without_copying_the_message(sqli
     await rapid.process_event(await lease(2), agent=target)
     assert (await st.find(repo.RECEIPT, "2"))["task_id"] == key
     await rapid.process_event(await lease(2), agent=target)
-    await dispatch.attach(2, key, "same")
     async with sqlite_db() as db:
         rows = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "info")))
         assert len(rows) == 1 and rows[0].task_id == key
         assert "private" not in rows[0].body and "#event:2" in rows[0].body
 
 
-async def test_project_question_reply_and_spam_guard(sqlite_db):
+async def test_unknown_project_is_read_and_spam_is_not(sqlite_db):
     await configure()
     await add(sqlite_db, event(1, project=None), event(2, project=None, action=False, meta={"bulk": True}))
-    agent = AsyncMock(return_value={"route": "ask", "question": "Что предпринять?"})
+    agent = AsyncMock(return_value={"route": "memory"})
     for ident in (1, 2):
         await rapid.process_event(await lease(ident), agent=agent)
-    agent.assert_not_awaited()
-    assert (await st.find(repo.RECEIPT, "1"))["clarification"]
-    assert not await st.find("inbox_clarification", "2")
-    async with sqlite_db() as db:
-        assert await answer_clarification(db, 1, "personal")
-    await rapid.process_event(await lease(1, clarification=True), agent=agent)
-    assert agent.await_args.args[0]["owner_answer"] == "personal"
-    result = await st.find(repo.RECEIPT, "1")
-    assert result["decision"] == "pending" and result["clarification"] and not result["review"]
-    assert (await st.find("inbox_clarification", "1"))["status"] == "answered"
+    assert [call.args[0]["id"] for call in agent.await_args_list] == [1]
+    assert not await st.rows("inbox_clarification")
 
 
 async def test_payment_notice_resumes_using_the_stored_answer_even_without_receipt_marker(sqlite_db):
@@ -179,13 +164,8 @@ async def test_payment_notice_resumes_using_the_stored_answer_even_without_recei
         assert await request_clarification(db, 1, "К какому проекту относится?", project="personal")
         assert await answer_clarification(db, 1, "personal")
     await st.put(repo.RECEIPT, "1", {"decision": "pending", "reaction": "payment_notice"})
-    unresolved = AsyncMock(return_value={"route": "ask", "question": "Что сделать?"})
-    await rapid.process_event(await lease(1, clarification=True, rechecks=3), agent=unresolved)
-    assert unresolved.await_args.args[0]["owner_answer"] == "personal"
-    receipt = await st.require(repo.RECEIPT, "1")
-    assert receipt["decision"] == "pending" and receipt["clarification"] and not receipt["review"]
     finance = AsyncMock(return_value={"route": "to_finance"})
-    await rapid.process_event(await lease(1, clarification=True, rechecks=4), agent=finance)
+    await rapid.process_event(await lease(1, clarification=True, rechecks=3), agent=finance)
     assert finance.await_args.args[0]["owner_answer"] == "personal"
     receipt = await st.require(repo.RECEIPT, "1")
     assert receipt["decision"] == "memory" and receipt["reaction"] == "finance"
@@ -218,7 +198,8 @@ async def test_policy_change_stops_issue_and_pm_gates_tech(sqlite_db):
         return {"route": "tech"}
 
     await rapid.process_event(await lease(1), agent=changed)
-    assert (await st.find(repo.RECEIPT, "1"))["clarification"]
+    first = await st.find(repo.RECEIPT, "1")
+    assert first["decision"] == "pending" and not first["task_id"]
     await rapid.process_event(await lease(2), agent=AsyncMock(return_value={"route": "tech"}))
     assert (await st.find(repo.RECEIPT, "2"))["pm_preparing"]
     assert not (await st.find("office_pm", "vera-inbox-2"))["trusted"]
@@ -242,8 +223,7 @@ async def test_tail_throttled_across_workers_and_no_historical_push(sqlite_db):
     assert not await recovery.recover_one()
     [job] = await st.rows(jobs.INPUT)
     assert job["id"] == "2" and job["tail"] and not job["manual_retry"]
-    await rapid.process_event(await lease(2, tail=True), agent=AsyncMock())
-    assert (await st.find("inbox_clarification", "2"))["delivery"] == "manual"
+    await rapid.process_event(await lease(2, tail=True), agent=AsyncMock(return_value={"route": "memory"}))
     marker = await st.find("inbox", "recovery")
     await st.put("inbox", "recovery", {**marker, "next": ""})
     assert await recovery.recover_one()
@@ -293,16 +273,12 @@ async def test_historical_needs_owner_protects_finance_closed_and_open_questions
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "pending"
 
 
-async def test_owner_review_overrides_task_and_missing_confidence_never_assigns(sqlite_db, monkeypatch):
+async def test_a_doubt_goes_to_the_coordinators(sqlite_db):
     await configure()
-    await add(sqlite_db, event(1), event(2))
+    await add(sqlite_db, event(1))
     await rapid.process_event(await lease(1), agent=AsyncMock(return_value={"route": "ops", "review": True}))
-    monkeypatch.setattr(dispatch, "chat_async", AsyncMock(return_value=(
-        '{"items":[{"id":2,"action":"new_task","route":"tech"}]}', {})))
-    await dispatch.process(await repo.events(ident=2))
-    for key in ("1", "2"):
-        receipt = await st.find(repo.RECEIPT, key)
-        assert receipt["clarification"] and not receipt.get("task_id")
+    receipt = await st.find(repo.RECEIPT, "1")
+    assert receipt["handover"] == handover.OWNER and not receipt.get("review")
     assert not await st.rows("office_pm")
 
 

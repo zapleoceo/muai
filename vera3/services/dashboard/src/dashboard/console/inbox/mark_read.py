@@ -15,7 +15,6 @@ from dashboard.console.inbox.ci import ci_notice
 from dashboard.console.inbox.mark_read_ci import admitted
 from dashboard.console.inbox.mark_read_permit import TRIAGE_WAITS, WINDOW, fresh, stamp
 from dashboard.console.inbox.policy import Row
-from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -63,7 +62,7 @@ async def _mark(ident: int) -> None:
 
 
 def enabled() -> bool:
-    return gmail_mark_read.mode() != "off" and unified()
+    return gmail_mark_read.mode() != "off"
 
 
 def _start(ident: int) -> asyncio.Task:

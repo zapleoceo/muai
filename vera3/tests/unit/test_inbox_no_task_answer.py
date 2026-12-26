@@ -2,7 +2,7 @@
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import continuity, dispatch, jobs, rapid, recovery, repo
+from dashboard.console.inbox import continuity, jobs, rapid, recovery, repo
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from test_inbox_continuity import setup_inbox
@@ -18,8 +18,6 @@ from vera_shared.inbox.clarification import (
 )
 from vera_shared.office.intake_common import office_room
 
-# Путь отката: прежние вопросы владельцу и модель dispatch.decide (INBOX_TRIAGE=legacy).
-pytestmark = pytest.mark.inbox_legacy
 CLEAR = "информация Veranda без задачи"
 UNCLEAR = "информация, но проверь оплату"
 
@@ -71,12 +69,12 @@ async def test_clear_answer_after_ask_is_applied(sqlite_db):
 
 @pytest.mark.parametrize("answer", ["не без задачи", UNCLEAR])
 @pytest.mark.asyncio
-async def test_unclear_answer_keeps_the_attempts(sqlite_db, answer):
+async def test_unclear_answer_becomes_a_card(sqlite_db, answer):
     await _answered(sqlite_db, 1, answer, at=await setup_inbox())
     agent = AsyncMock(return_value={"route": "ask", "question": "Что сделать?"})
     await rapid.process_event(await lease(1, clarification=True), agent=agent)
-    receipt, job = await st.find(repo.RECEIPT, "1"), await st.find(jobs.INPUT, "1")
-    assert receipt["decision"] == "pending" and job["answer_attempts"] == 1 and job["due"]
+    receipt = await st.find(repo.RECEIPT, "1")
+    assert (receipt["decision"], receipt["task_id"]) == ("action", "vera-inbox-1") and not receipt.get("review")
 
 
 @pytest.mark.asyncio
@@ -99,15 +97,8 @@ async def _stuck(sqlite_db, at, ident, answer, **receipt):
     await st.put(jobs.INPUT, str(ident), {"state": "decided", "answer_attempts": 3})
 
 
-@pytest.fixture
-def no_model(monkeypatch):
-    decide = AsyncMock(side_effect=AssertionError("model called"))
-    monkeypatch.setattr(dispatch, "decide", decide)
-    return decide
-
-
 @pytest.mark.asyncio
-async def test_stuck_answers_closed_once_and_guards_kept(sqlite_db, no_model):
+async def test_stuck_answers_closed_once_and_guards_kept(sqlite_db):
     at = await setup_inbox()
     await _stuck(sqlite_db, at, 1, CLEAR)
     await _stuck(sqlite_db, at, 2, UNCLEAR)
@@ -134,11 +125,10 @@ async def test_stuck_answers_closed_once_and_guards_kept(sqlite_db, no_model):
 
     await continuity.close_clear_answers()
     assert {r["id"]: r for r in await st.rows(repo.RECEIPT)} == after
-    no_model.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_unclear_page_does_not_starve_a_clear_answer(sqlite_db, no_model):
+async def test_unclear_page_does_not_starve_a_clear_answer(sqlite_db):
     at = await setup_inbox()
     unclear = continuity.PAGE + 3
     for ident in range(1, unclear + 1):
@@ -152,21 +142,11 @@ async def test_unclear_page_does_not_starve_a_clear_answer(sqlite_db, no_model):
     assert not (await st.find(repo.RECEIPT, str(unclear + 1))).get("answer_unresolved")
     for ident in range(1, unclear + 1):
         assert (await st.find(repo.RECEIPT, str(ident)))["answer_unresolved"]
-    no_model.assert_not_awaited()
-
-
-async def _exhausted(sqlite_db, answer):
-    await _answered(sqlite_db, 1, answer, at=await setup_inbox())
-    agent, spent = AsyncMock(return_value={"route": "ask", "question": "Что сделать?"}), {}
-    for attempt in range(1, rapid.ANSWER_ATTEMPTS + 1):
-        await rapid.process_event(await lease(1, clarification=True, rechecks=attempt, **spent), agent=agent)
-        spent = {"answer_attempts": (await st.find(jobs.INPUT, "1"))["answer_attempts"]}
-    assert (await st.find(repo.RECEIPT, "1"))["answer_unresolved"]
 
 
 @pytest.mark.asyncio
-async def test_owner_closes_an_unclear_answer(sqlite_db, no_model):
-    await _exhausted(sqlite_db, UNCLEAR)
+async def test_owner_closes_an_unclear_answer(sqlite_db):
+    await _stuck(sqlite_db, await setup_inbox(), 1, UNCLEAR)
     [item] = (await recovery.backlog())["items"]
     assert item["final"] and item["can_close"] and not item["can_retry"]
     assert await recovery.close_without_task(1) == {"closed": True}
@@ -179,14 +159,13 @@ async def test_owner_closes_an_unclear_answer(sqlite_db, no_model):
     assert await st.find(repo.RECEIPT, "1") == receipt
     await continuity.close_clear_answers()
     assert await st.find(repo.RECEIPT, "1") == receipt
-    no_model.assert_not_awaited()
 
 
 @pytest.mark.parametrize("guard", [{"tx_id": 3}, {"reaction": "finance"}, {"owner_action_id": 2},
                                    "card", "busy", "resolved"])
 @pytest.mark.asyncio
 async def test_owner_close_keeps_protected_inputs(sqlite_db, guard):
-    await _exhausted(sqlite_db, UNCLEAR)
+    await _stuck(sqlite_db, await setup_inbox(), 1, UNCLEAR)
     receipt = await st.find(repo.RECEIPT, "1")
     if guard == "card":
         await add(sqlite_db, task("vera-inbox-1", status="done"))

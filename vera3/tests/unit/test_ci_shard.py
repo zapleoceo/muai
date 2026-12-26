@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 from ci_shard import (
     PG_TEST_S,
     UNIT_TEST_S,
@@ -58,3 +59,18 @@ def test_every_browser_test_runs_in_ci_whatever_its_name():
     opens_a_page = re.compile(r"await (?:\w+\.)?(?:open_console|new_page|new_context)\(")
     assert {name for name, text in texts.items() if name.endswith("_browser.py") or opens_a_page.search(text)} <= chosen
     assert "test_board_filter_recovery.py" in chosen
+
+
+def test_the_groups_start_after_their_tests_are_collected_on_the_same_packages():
+    jobs = yaml.safe_load(
+        (Path(__file__).parents[3] / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))["jobs"]
+    sets = {row["packages"].removesuffix("-packages"): row["tests"]
+            for row in jobs["collect"]["strategy"]["matrix"]["include"]}
+    for group, packages in (("test-shard", "test"), ("console-e2e", "e2e")):
+        runs = [step.get("run", "") for step in jobs[group]["steps"]]
+        assert "collect" in jobs[group]["needs"]
+        assert any(f"ci_install.sh {packages}" in run for run in runs)
+        assert any(f"pytest {sets[packages]} " in run for run in runs)
+    given = [*(step.get("env", {}) for step in jobs["collect"]["steps"]), jobs["test-shard"]["env"]]
+    assert sum({"TOKEN_SECRET", "INTERNAL_SECRET"} <= env.keys() for env in given) == 2
+    assert not any("DATABASE_URL" in env for env in given)

@@ -76,9 +76,7 @@ x-office-env: &office-env
   CONSOLE_WORK_HOSTS: ${CONSOLE_WORK_HOSTS:-}
 
 x-inbox-env: &inbox-env
-  # Входящие (docs/server-dispatcher.md): one — один разбор, legacy — откат на прежний пакетный.
-  INBOX_TRIAGE: "${INBOX_TRIAGE:-one}"
-  # Пусто — по INBOX_TRIAGE: one читает inbox_items, legacy читает KV (docs/inbox-store.md).
+  # Пусто — inbox_items, kv — прежний документ (docs/inbox-store.md).
   INBOX_STORE: "${INBOX_STORE:-}"
   OFFICE_MAIL_INTAKE: ${OFFICE_MAIL_INTAKE:-off}
   OFFICE_MAIL_ACCOUNTS: ${OFFICE_MAIL_ACCOUNTS:-}
@@ -758,7 +756,6 @@ services:
       SNIFFER_OWNER_HUB_TOKEN: ${SNIFFER_OWNER_HUB_TOKEN:-}
       # админка MCP-хаба шифрует секреты апстримов при сохранении (docs/mcp-hub.md)
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
-      INBOX_LEGACY_TICK: ${INBOX_LEGACY_TICK:-on}
       FINANCE_OBLIGATIONS_IMPORT: ${FINANCE_OBLIGATIONS_IMPORT:-dry-run}
       # отчёт Офиса: что в нём не показывать; пустой список ничего не прячет
       OFFICE_EXCLUDE_PREFIXES: "${OFFICE_EXCLUDE_PREFIXES-SIN-,STEP-}"
@@ -803,7 +800,6 @@ services:
   # ─── Finance sync ───────────────────────────────────────────────────────
   # Сервер-диспетчер D1 (docs/server-dispatcher.md): решение по входящему за 15 с вне процесса пульта.
   # Выключен дважды: без профиля контейнер не стартует, а с профилем DISPATCHER_MODE=off — простой.
-  # Тень: COMPOSE_PROFILES=dispatcher и DISPATCHER_MODE=shadow — пишет только dispatcher_shadow (105).
   dispatcher:
     build:
       context: ..
@@ -823,7 +819,7 @@ services:
       DISPATCHER_SECOND_QUEUE: "${DISPATCHER_SECOND_QUEUE:-agent.office.qa}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       BROKER_URL: ${BROKER_URL:-}
-      # Ключ проекта Веры, общий лимит Веры (#13630). Тень тратит деньги на модели. Пусто = простой.
+      # Ключ проекта Веры, общий лимит Веры (#13630). Пусто = простой.
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       SEARCH_URL: http://brain-search:8000
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}

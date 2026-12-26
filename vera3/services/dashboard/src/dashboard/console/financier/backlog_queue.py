@@ -8,7 +8,9 @@ transfer — нашлась вторая половина перевода ме�
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -24,12 +26,7 @@ from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
 
 from dashboard.console.financier import bank_rule, deps_plan
-from dashboard.console.financier.deps import (
-    has_table,
-    module,
-    personal_event_sql,
-    rows,
-)
+from dashboard.console.financier.deps import personal_event_sql, rows
 from dashboard.console.financier.journal import (
     declined,
     explained_alone,
@@ -48,7 +45,7 @@ from dashboard.console.financier.suggestions import (
 from dashboard.console.studio_team import repo
 
 STATE = "finance_backlog"
-NEEDS = ("fin_transactions", "financier_seen", "financier_suggestions", "console_studio_items")
+DOCUMENT_DAYS = 34  # месяц операции и три дня вокруг неё
 _FROM = ("FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
          " LEFT JOIN financier_seen s ON s.subject = 'tx:' || CAST(t.id AS TEXT)"
          " WHERE a.provider_ref IN :refs AND t.op_type IN :kinds")
@@ -59,13 +56,7 @@ _LISTS["banked"] = _LISTS["paired"] = _LISTS["asked"] = _LISTS["only"] = _LISTS[
 _ONLY = " AND t.id IN :only"
 
 
-async def ready() -> bool:
-    return all([await has_table(name) for name in NEEDS])
-
-
 async def state() -> dict[str, Any]:
-    if not await has_table("console_studio_items"):
-        return {}
     async with get_session() as s:
         return await repo.get_body(s, STATE, "self", lock=False) or {}
 
@@ -84,9 +75,8 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
     Правила применяет код F5, как и при самом разборе: своей копии условий у очереди нет.
     """
     found: dict[str, list[int]] = {"ruled": [], "renewed": []}
-    rules_mod, rules = module("vera_shared.finance.explain_rules"), await deps_plan.owner_rules()
-    gone = await deps_plan.revoked_rules()
-    if rules_mod is None or not (rules or gone) or not refs:
+    rules, gone = await deps_plan.owner_rules(), await deps_plan.revoked_rules()
+    if not (rules or gone) or not refs:
         return found
     undone = await deps_plan.undone_rules()
     withdrawn = {tx_id for tx_id, _ in undone}
@@ -100,56 +90,56 @@ async def _by_rules(refs: set[str], only: Iterable[int] | None = None) -> dict[s
         operations = rows(await s.execute(stmt.columns(
             at=DateTime(timezone=True), amount=Numeric(38, 8), seen_at=DateTime()), params))
     for tx in operations:
-        fits = [r for r in rules if deps_plan.by_rules(rules_mod, tx, [r])]
+        fits = [r for r in rules if deps_plan.by_rules(tx, [r])]
         if fits:
             # Подходящие правила с разными ответами операцию не объясняют, отменённое владельцем тоже.
-            chosen = deps_plan.by_rules(rules_mod, tx, rules, gone, withdrawn)
+            chosen = deps_plan.by_rules(tx, rules, gone, withdrawn)
             if chosen and (tx["id"], chosen.rule) not in undone:
                 found["ruled"].append(tx["id"])
             if tx["seen_at"] and any(created.get(r.id) and created[r.id] > tx["seen_at"] for r in fits):
                 found["renewed"].append(tx["id"])
                 continue
-        if tx["seen_at"] and any(r.revoked_at > tx["seen_at"] and deps_plan.by_rules(rules_mod, tx, [r])
+        if tx["seen_at"] and any(r.revoked_at > tx["seen_at"] and deps_plan.by_rules(tx, [r])
                                  for r in gone):
             found["renewed"].append(tx["id"])
     return found
 
 
-async def _known() -> str:
+def _known() -> str:
     """Операция объяснена: ответом владельца, записью F5 или живым правилом (при FINANCE_EXPLAIN=off записей F5 нет)."""
-    known = f"({OWNER_ANSWER}) OR t.id IN :ruled"
-    if await has_table("fin_explanations"):
-        known += " OR EXISTS (SELECT 1 FROM fin_explanations y WHERE y.tx_id = t.id)"
-    return f"CASE WHEN {known} THEN 1 ELSE 0 END AS known"
+    return (f"CASE WHEN ({OWNER_ANSWER}) OR t.id IN :ruled"
+            " OR EXISTS (SELECT 1 FROM fin_explanations y WHERE y.tx_id = t.id) THEN 1 ELSE 0 END AS known")
 
 
-async def _due(s: Any) -> str:
-    """Причина стоять в очереди или NULL. Необязательные таблицы F5, V2 и D3 добавляют поводы, когда они есть."""
+def _near(s: Any) -> str:
+    """Сумма в Вере рядом с операцией по времени: разбор ищет чек в месяце операции и три дня вокруг неё. Границы дат
+    дают индексу `ix_event_money_amount_time` прочитать немного строк."""
+    if s.get_bind().dialect.name == "sqlite":
+        return f"m.occurred_at BETWEEN datetime(t.at, '-{DOCUMENT_DAYS} days') AND datetime(t.at, '+{DOCUMENT_DAYS} days')"
+    at, span = "(t.at AT TIME ZONE 'UTC')", f"interval '{DOCUMENT_DAYS} days'"
+    return f"m.occurred_at BETWEEN {at} - {span} AND {at} + {span}"
+
+
+def _due(s: Any) -> str:
+    """Причина стоять в очереди или NULL."""
     visible = f"{not_hidden_sql('e')} AND {personal_event_sql(s)}"
-    cases = ["WHEN s.subject IS NULL THEN 'new'", "WHEN s.outcome <> 'done' THEN 'error'",
-             "WHEN t.updated_at > s.updated_at THEN 'changed'"]
-    if await has_table("fin_explanations"):
-        cases.append("WHEN EXISTS (SELECT 1 FROM fin_explanations x WHERE x.tx_id = t.id"
-                     " AND x.explained_at > s.updated_at) THEN 'explained'")
-    if await auto_journal.ready(s):
-        cases.append("WHEN EXISTS (SELECT 1 FROM fin_auto_journal j WHERE j.tx_id = t.id"
-                     f" AND j.action IN {auto_journal.BY_OWNER}"
-                     " AND j.at > s.updated_at) THEN 'undone'")
-    cases += ["WHEN t.id IN :renewed THEN 'owner_rule'", "WHEN t.id IN :paired THEN 'transfer'"]
-    if await has_table("fin_tx_links"):
-        cases.append("WHEN EXISTS (SELECT 1 FROM fin_tx_links l JOIN events e ON e.id = l.event_id"
-                     f" WHERE l.tx_id = t.id AND l.kind = 'receipt' AND {visible} AND NOT EXISTS (SELECT 1"
-                     " FROM financier_seen k WHERE k.subject = 'receipt:' || CAST(t.id AS TEXT) || ':'"
-                     " || CAST(l.event_id AS TEXT))) THEN 'receipt'")
-    if await has_table("event_money"):
-        cases.append("WHEN EXISTS (SELECT 1 FROM event_money m JOIN events e ON e.id = m.event_id"
-                     " WHERE m.amount = abs(t.amount) AND upper(m.currency) = upper(t.currency)"
-                     f" AND m.created_at > s.updated_at AND {visible}) THEN 'document'")
-    cases.append("WHEN t.id IN :banked THEN 'bank_rule'")
-    cases.append("WHEN s.fingerprint LIKE 'm%' AND s.fingerprint NOT LIKE :version THEN 'rules'")
     return (
-        "SELECT t.id, t.at, CASE " + " ".join(cases) + " END AS reason,"
-        f" {await _known()},"
+        "SELECT t.id, t.at, CASE WHEN s.subject IS NULL THEN 'new' WHEN s.outcome <> 'done' THEN 'error'"
+        " WHEN t.updated_at > s.updated_at THEN 'changed'"
+        " WHEN EXISTS (SELECT 1 FROM fin_explanations x WHERE x.tx_id = t.id AND x.explained_at > s.updated_at) THEN 'explained'"
+        f" WHEN EXISTS (SELECT 1 FROM fin_auto_journal j WHERE j.tx_id = t.id AND j.action IN {auto_journal.BY_OWNER}"
+        " AND j.at > s.updated_at) THEN 'undone'"
+        " WHEN t.id IN :renewed THEN 'owner_rule' WHEN t.id IN :paired THEN 'transfer'"
+        " WHEN EXISTS (SELECT 1 FROM fin_tx_links l JOIN events e ON e.id = l.event_id"
+        f" WHERE l.tx_id = t.id AND l.kind = 'receipt' AND {visible} AND NOT EXISTS (SELECT 1"
+        " FROM financier_seen k WHERE k.subject = 'receipt:' || CAST(t.id AS TEXT) || ':'"
+        " || CAST(l.event_id AS TEXT))) THEN 'receipt'"
+        " WHEN EXISTS (SELECT 1 FROM event_money m JOIN events e ON e.id = m.event_id"
+        f" WHERE m.amount = abs(t.amount) AND {_near(s)} AND upper(m.currency) = upper(t.currency)"
+        f" AND m.created_at > s.updated_at AND {visible}) THEN 'document'"
+        " WHEN t.id IN :banked THEN 'bank_rule'"
+        " WHEN s.fingerprint LIKE 'm%' AND s.fingerprint NOT LIKE :version THEN 'rules' END AS reason,"
+        f" {_known()},"
         " CASE WHEN (s.outcome <> 'done' AND s.attempts >= :attempts AND s.updated_at > :retry)"
         " OR EXISTS (SELECT 1 FROM financier_seen f WHERE f.subject = 'retry:tx:' || CAST(t.id AS TEXT)"
         " AND f.outcome <> 'done' AND f.attempts >= :attempts AND f.updated_at > :retry) THEN 1 ELSE 0 END AS held"
@@ -183,7 +173,7 @@ async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, a
             "banked": await bank_rule.unreviewed(refs, only) if banked is None else sorted(banked)}
     async with get_session() as s:
         stmt, params = _bound(
-            f"SELECT id FROM ({await _due(s)}) q WHERE reason IS NOT NULL AND held = 0"
+            f"SELECT id FROM ({_due(s)}) q WHERE reason IS NOT NULL AND held = 0"
             " AND (reason NOT IN ('new', 'error') OR at < :fresh) AND id NOT IN :skip"
             f"{'' if only is None else ' AND id IN :only'}"
             " ORDER BY CASE WHEN id > :after THEN 0 ELSE 1 END, id LIMIT :limit",
@@ -206,7 +196,7 @@ async def progress(refs: set[str], version: str, now: datetime, paired: Iterable
         stmt, params = _bound(
             "SELECT CASE WHEN held = 1 AND reason IS NOT NULL THEN 'retry_later'"
             " WHEN reason IS NOT NULL THEN reason WHEN known = 1 THEN '' WHEN id IN :asked THEN 'asked' ELSE 'unknown' END AS why, count(*) AS n"
-            f" FROM ({await _due(s)}) q GROUP BY 1", base)
+            f" FROM ({_due(s)}) q GROUP BY 1", base)
         found = {why: int(n) for why, n in await s.execute(stmt, params)}
     done, asked = found.pop("", 0), found.pop("asked", 0)
     unknown = asked + found.pop("unknown", 0)
@@ -219,7 +209,7 @@ async def unexplained(refs: set[str]) -> set[int]:
     """Операции, которые не объяснил ни владелец, ни его правило, ни F5."""
     ruled = await _by_rules(refs)
     async with get_session() as s:
-        stmt, params = _bound(f"SELECT id FROM (SELECT t.id, {await _known()} {_FROM}) q WHERE known = 0",
+        stmt, params = _bound(f"SELECT id FROM (SELECT t.id, {_known()} {_FROM}) q WHERE known = 0",
                               {"refs": sorted(refs), "kinds": list(POSTINGS), **ruled})
         return set((await s.execute(stmt, params)).scalars())
 
@@ -244,11 +234,37 @@ async def operations(refs: set[str], *, named: bool, only: Iterable[int] | None 
         stmt, params = _bound(
             "SELECT t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type, t.explained_at,"
             " s.outcome,"
-            f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {await _known()} {_FROM}"
+            f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {_known()} {_FROM}"
             f" AND coalesce(trim(t.counterparty_raw), '') {'<>' if named else '='} ''{'' if only is None else _ONLY} ORDER BY t.id",
             {"refs": sorted(refs), "kinds": list(POSTINGS), "only": only or [], **ruled})
         return rows(await s.execute(stmt.columns(
             at=DateTime(timezone=True), amount=Numeric(38, 8), explained_at=DateTime()), params))
+
+
+_members: ContextVar[dict[str, list[int]] | None] = ContextVar("financier_group_members", default=None)
+
+
+@contextmanager
+def one_reading() -> Iterator[None]:
+    """Один проход: журнал делится на группы один раз, дальше из базы читаются только операции нужной группы.
+
+    Запоминаются лишь номера. Объяснения, правила и отметки каждый раз свежие, поэтому своё же решение, принятое
+    минуту назад, проход видит и второй раз об этих операциях не решает."""
+    token = _members.set({})
+    try:
+        yield
+    finally:
+        _members.reset(token)
+
+
+async def _group(refs: set[str], tx: dict[str, Any]) -> list[dict[str, Any]]:
+    """Операции группы, в которую входит `tx`, в нынешнем состоянии."""
+    group, known = account_group(tx), _members.get()
+    if not group:
+        return []
+    if known is None or tx["id"] not in known.get(group, ()):  # не проход, журнал ещё не прочитан или операция новее
+        return (await groups(refs)).get(group, [])
+    return [row for row in await operations(refs, named=True, only=known[group]) if account_group(row) == group]
 
 
 async def groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
@@ -258,6 +274,9 @@ async def groups(refs: set[str]) -> dict[str, list[dict[str, Any]]]:
         group = account_group(row)
         if group:
             found.setdefault(group, []).append(row)
+    if (known := _members.get()) is not None:
+        known.clear()
+        known.update({group: [row["id"] for row in alike] for group, alike in found.items()})
     return found
 
 
@@ -292,10 +311,9 @@ def _differ(given: list[dict[str, Any]]) -> bool:
 def _revoked_at(answer: dict[str, Any], gone: list[Any]) -> datetime | None:
     """Когда владелец отозвал правило с этим же текстом для этого получателя и счёта. Отзыв относится ко всем таким
     ответам, данным до него, из какого бы из них ни было взято правило: на группу они не распространяются."""
-    rules_mod = module("vera_shared.finance.explain_rules")
     words, given = " ".join(answer["explanation"].split()), answer["explained_at"] or datetime.min
     return max((r.revoked_at for r in gone if r.exact and r.explanation == words and given <= r.revoked_at
-                and deps_plan.by_rules(rules_mod, answer, [r])), default=None)
+                and deps_plan.by_rules(answer, [r])), default=None)
 
 
 def settled_alone(tx: dict[str, Any]) -> bool:
@@ -305,8 +323,7 @@ def settled_alone(tx: dict[str, Any]) -> bool:
 
 async def remainder(refs: set[str], tx: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
     """Операции группы, о которых ещё можно спрашивать, и был ли по другим её операциям отказ отвечать."""
-    group = account_group(tx)
-    found = (await groups(refs)).get(group, []) if group else []
+    found = await _group(refs, tx)
     ids = [r["id"] for r in found]
     refused = await refused_in(ids)
     gone = refused | await in_pairs(ids) | {r["id"] for r in found if settled_alone(r)}
@@ -322,10 +339,7 @@ async def similar(refs: set[str], tx: dict[str, Any], offered: set[int] | None =
     переводов и те, о которых владелец отвечать отказался, не считаются."""
     if offered is None:
         return (await remainder(refs, tx))[0]
-    group = account_group(tx)
-    if not group:
-        return None
-    found = (await groups(refs)).get(group, [])
+    found = await _group(refs, tx)
     ids = [r["id"] for r in found]
     gone = offered | await refused_in(ids) | await in_pairs(ids) | {r["id"] for r in found if settled_alone(r)}
     return summary([r for r in found if r["id"] not in gone])

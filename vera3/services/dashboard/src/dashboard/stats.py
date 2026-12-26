@@ -136,7 +136,7 @@ async def _compute_stats() -> dict[str, Any]:
             WHERE created_at >= :month
         """), {"today": today, "month": month_ago, "h1": h1, "h24": h24})).mappings().one()
 
-    # Сколько медиа вообще проходит политику — замер от scripts/media_requeue.py
+    # Сколько медиа вообще проходит политику — замер vera_shared.media_requeue
     # раз в три часа: цифра меняется медленно, считать её на каждой загрузке
     # значит сканировать все события.
     media_total = int(await get_control("media_backlog_total", "0") or 0)
@@ -145,7 +145,7 @@ async def _compute_stats() -> dict[str, Any]:
     try:
         media_left = await unrecognized_left(await min_own_messages())
     except Exception as e:
-        log.warning("живой остаток распознавания не посчитался (%s) — беру замер крона", e)
+        log.warning("живой остаток распознавания не посчитался (%s) — беру замер прохода", e)
         media_left = int(await get_control("media_backlog_left", "0") or 0)
 
     # Свод по всем источникам (суммируем группы — без ещё одного скана)

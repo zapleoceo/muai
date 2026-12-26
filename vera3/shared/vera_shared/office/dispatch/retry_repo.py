@@ -46,6 +46,8 @@ QUOTA_RETURNS = ("quota", "returned_quota")
 SLOT_BUSY = ("busy", "returned_busy", *QUOTA_RETURNS)
 #: события, которыми человек возвращает карточку в работу
 HUMAN_REOPEN = ("unblocked", "start_approved")
+#: сданный PR вернул исполнителю красный CI (broker_ci.py): предложения начинаются заново
+CI_RED = "ci_red"
 GAVE_UP = "Автоподбор исполнителя брокера остановлен: "
 
 
@@ -72,7 +74,8 @@ def without_give_up(note: str | None) -> str:
 
 
 def _resets(event: Any) -> Any:
-    return or_(and_(event.kind.in_(HUMAN_REOPEN), event.source_kind == HUMAN),
+    return or_(and_(event.kind.in_(HUMAN_REOPEN), or_(
+                   event.source_kind == HUMAN, event.data["action"].as_string() == CI_RED)),
                and_(event.kind == "progress", or_(
                    mark_state(event) == "started",
                    and_(mark_state(event) == CHECKED, event.source_kind == HUMAN))))

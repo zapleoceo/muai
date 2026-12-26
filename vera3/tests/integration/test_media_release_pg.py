@@ -83,7 +83,7 @@ async def test_release_keeps_the_broker_job_for_the_next_worker(session):
 
 @pytest.mark.parametrize("known", [None, "key-1"])
 async def test_a_worker_that_lost_the_lease_submits_nothing(session, monkeypatch, known):
-    """The old claim comes back after the lease ran out and another worker took the row."""
+    """The old claim comes back after another worker took the row."""
     from unittest.mock import AsyncMock
 
     from media_worker import __main__ as mw
@@ -106,7 +106,7 @@ async def test_a_worker_that_lost_the_lease_submits_nothing(session, monkeypatch
     monkeypatch.setattr(rec, "chat_async", submit := AsyncMock(return_value=("TOTAL", {})))
     monkeypatch.setattr(mw, "try_wake", AsyncMock())
     [old] = await repo._claim_batch(1)
-    await change("UPDATE events SET metadata = metadata - 'media_next_retry_at'")
+    await repo._release(old)
     [new] = await repo._claim_batch(1)
     before = await row_now()
     await mw._handle_row(old)
@@ -137,8 +137,7 @@ async def test_a_lease_lost_during_the_recognition_leaves_the_row_alone(session,
 
     async def model(*_a, **_kw):
         if not taken:
-            async with session.begin() as s:
-                await s.execute(text("UPDATE events SET metadata = metadata - 'media_next_retry_at'"))
+            await repo._release(old)
             [taken["row"]] = await repo._claim_batch(1)
             taken["state"] = await row_now()
         if fails:
@@ -176,3 +175,99 @@ async def test_a_record_without_a_lease_is_still_finished(session, err, status):
         await repo._on_success(ident, {}, "TOTAL", {})
     async with session() as s:
         assert await s.scalar(text("SELECT triage_status FROM events")) == status
+
+
+async def run_out(session) -> None:
+    from sqlalchemy import text
+
+    async with session.begin() as s:
+        await s.execute(text("""UPDATE events SET metadata = jsonb_set(metadata, '{media_next_retry_at}',
+                                to_jsonb((now() - interval '1 second')::text))"""))
+
+
+async def test_a_renewed_lease_stays_with_its_owner_and_a_lost_one_does_not(session):
+    from media_worker import repository as repo
+
+    [row] = await repo._claim_batch(1)
+    await run_out(session)
+    await repo._renew(row)
+    assert await repo._claim_batch(1) == []
+    await run_out(session)
+    [new] = await repo._claim_batch(1)
+    assert new["died"]
+    with pytest.raises(repo.LeaseLost):
+        await repo._renew(row)
+    with pytest.raises(repo.LeaseLost):
+        await repo._on_success(row["id"], row["metadata"], "LATE", {})
+    await repo._renew(new)
+    await repo._on_success(new["id"], new["metadata"], "TOTAL", {})   # the renewal did not change the owner
+
+
+async def test_two_copies_never_claim_one_row(session):
+    import asyncio
+
+    from media_worker import repository as repo
+
+    for _ in range(20):
+        claims = await asyncio.gather(*(repo._claim_batch(1) for _ in range(4)))
+        [row] = [row for rows in claims for row in rows]
+        assert not row["died"]
+        await repo._release(row)
+
+
+async def test_deaths_spend_the_attempts_and_the_end_is_visible(session, monkeypatch):
+    """Every claim dies at once. The model is asked three times at most, and its job stays known for the refill."""
+    from unittest.mock import AsyncMock
+
+    from media_worker import __main__ as mw
+    from media_worker import repository as repo
+    from sqlalchemy import text
+
+    async with session.begin() as s:
+        await s.execute(text("UPDATE events SET metadata = metadata - 'media_retry_count'"))
+    monkeypatch.setattr(mw, "_process_one", process := AsyncMock())
+    monkeypatch.setattr(mw, "try_wake", wake := AsyncMock())
+    attempts = 0
+    while claimed := await repo._claim_batch(1):
+        if claimed[0]["died"]:
+            await mw._handle_row(claimed[0])
+        else:
+            attempts += 1
+            assert claimed[0]["metadata"].get("media_retry_count", 0) == attempts - 1
+            await repo._keep_job(claimed[0], 77)
+        await run_out(session)
+    assert attempts == repo.MAX_MEDIA_RETRIES
+    process.assert_not_awaited()
+    wake.assert_awaited_once()
+    async with session() as s:
+        status, err, meta = (await s.execute(text("SELECT triage_status, triage_error, metadata FROM events"))).one()
+    assert status == "pending" and "cut off" in err
+    assert (meta["media_recognition"], meta["media_permanent"], meta["media_job_id"]) == ("failed", False, 77)
+    assert "media_lease_id" not in meta
+
+
+async def test_two_copies_make_one_run_of_the_upkeep(session, monkeypatch):
+    """The service and the cron at the same time, and the service again right after."""
+    import asyncio
+
+    from vera_shared import control, media_requeue
+    from vera_shared.db import advisory
+
+    entered, leave, runs = asyncio.Event(), asyncio.Event(), []
+
+    async def steps(dry_run):
+        runs.append(dry_run)
+        entered.set()
+        await leave.wait()
+
+    monkeypatch.setattr(advisory, "get_engine", lambda: session.kw["bind"])
+    monkeypatch.setattr(control, "get_session", session.begin)
+    monkeypatch.setattr(media_requeue, "_steps", steps)
+    first = asyncio.create_task(media_requeue.run(only_if_due=True))
+    await asyncio.wait_for(entered.wait(), 5)
+    assert not await media_requeue.run()
+    leave.set()
+    assert await first
+    assert not await media_requeue.run(only_if_due=True)
+    assert await media_requeue.run()
+    assert runs == [False, False]

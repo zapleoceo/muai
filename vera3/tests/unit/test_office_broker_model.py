@@ -124,7 +124,7 @@ async def test_a_repeated_submission_keeps_the_model(sqlite_db, env, chosen):  #
     broker = FakeBroker()
     broker.catalog, broker.lose_answer = CATALOG, True
     _, task, _ = await _launch(sqlite_db, broker)
-    assert task.status == "blocked"
+    assert task.status == "in_progress"
     broker.catalog, broker.lose_answer = (), False
     run = (await _next_executor(sqlite_db, broker)).runs[("main", "t1")]
     assert (run.run_id, run.pick.launched) == (101, OPUS) and [r.model for r in broker.submitted] == [OPUS]
@@ -154,7 +154,7 @@ async def test_another_executor_chooses_the_model_again(
     ex = await _ready(sqlite_db, broker)
     await _grant(PRINCIPAL, OTHER)
     await _offered(sqlite_db, ex)
-    assert (await _task(sqlite_db)).status == "blocked" and not broker.submitted
+    assert (await _task(sqlite_db)).status == "in_progress" and not broker.submitted
     broker.refuse_submit, broker.forbidden_models = None, {MODEL, OPUS}  # not for the Codex profile
     other = await _taken_by_other(sqlite_db, broker)
     task = await _task(sqlite_db)
@@ -173,7 +173,7 @@ async def test_a_card_back_at_the_first_executor_drops_the_model_of_the_second(
     await _grant(PRINCIPAL, OTHER)
     await _offered(sqlite_db, ex)
     await _taken_by_other(sqlite_db, broker)
-    assert (await _task(sqlite_db)).status == "blocked" and not broker.submitted
+    assert (await _task(sqlite_db)).status == "in_progress" and not broker.submitted
     broker.refuse_submit, broker.forbidden_models = None, {"gpt-6.2-astra"}  # not for the Claude profile
     ex = await _next_executor(sqlite_db, broker)
     task = await _task(sqlite_db)
@@ -193,8 +193,7 @@ async def test_a_card_back_at_the_first_executor_finds_its_live_run(
     await _offered(sqlite_db, ex)
     broker.catalog, broker.lose_answer = (), False
     await _taken_by_other(sqlite_db, broker)
-    task = await _task(sqlite_db)
-    assert task.status == "blocked" and "(busy)" in task.note
+    assert (await _task(sqlite_db)).lease_holder == OTHER and len(broker.submitted) == 1
     ex = await _next_executor(sqlite_db, broker)
     task = await _task(sqlite_db)
     assert (task.lease_holder, [r.model for r in broker.submitted]) == (PRINCIPAL, [OPUS]), task.note

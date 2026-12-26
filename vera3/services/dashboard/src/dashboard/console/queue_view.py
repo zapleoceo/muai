@@ -21,6 +21,7 @@ from vera_shared.room.attention import (
     UNASSIGNED,
     WAITING,
 )
+from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.personal import is_personal
 from vera_shared.room.task_number import task_number
@@ -89,14 +90,24 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     until = row.waiting_until if state in (UNASSIGNED, WAITING, STALE_PROGRESS, LEASE_EXPIRED) else None
     if item.attention.question_with:
         until = None  # the open question matters more than an older deadline
-    reason = item.attention_reason
-    if until and until > now and not asks and not item.attention.owner_paused:
-        reason = _text(row.waiting_reason) or "Причина ожидания не указана"
+    reason, obstacle = item.attention_reason, None
+    if until and not asks and not item.attention.owner_paused:
+        written = _text(row.waiting_reason)
+        if until > now:
+            reason = written or "Причина ожидания не указана"
+        else:
+            # Срок вышел: записанная причина остаётся, а нынешняя помеха карточки идёт отдельным полем.
+            obstacle = reason if reason != written else None
+            reason = written
+    basis = None
+    if until is not None and not asks and not item.attention.owner_paused:
+        # Лимит подписки принадлежит исполнителю, а не задаче (docs/agent-room.md): основанием он не считается.
+        basis = "missing" if not _text(row.waiting_reason) else "quota" if quota_only(row.waiting_reason) else None
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
         priority=row.priority, state=state, state_label=label, state_since=since,
-        attention_reason=reason,
+        attention_reason=reason, wait_obstacle=obstacle,
         waiting_until=until, wait_elapsed=not asks and not item.attention.owner_paused and until is not None and until <= now,
         closed_24h=is_closed_24h(item, now), created_at=row.created_at,
         asks_owner=asks, question_with=item.attention.question_with, owner_signal="question" if asks else "deferred" if item.attention.owner_paused else None,
@@ -111,7 +122,8 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         waits_for=waits.waits_for.get((row.room, row.task_id)) if waits else None,
         held_since=waits.held_since.get((row.room, row.task_id)) if waits else None,
         batch=waits.batch.get((row.room, row.task_id)) if waits else None,
-        review=waits.review.get((row.room, row.task_id)) if waits else None)
+        review=waits.review.get((row.room, row.task_id)) if waits else None,
+        wait_basis=basis)
 
 
 async def queue_view(tab: str, now: datetime | None = None,

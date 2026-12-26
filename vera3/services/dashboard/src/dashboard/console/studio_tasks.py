@@ -15,6 +15,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import fitness, pm_engine
 from vera_shared.office.acl import OfficePrincipal
+from vera_shared.office.agent_names import shown_model
 from vera_shared.office.intake_common import IntakeConflict, office_room
 from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.office.task_intake import submit
@@ -113,7 +114,9 @@ async def preparations() -> dict[str, Any]:
     fields = ("title", "project", "at", "attempts", "reason", "complexity", "models",
               "qa_required", "decision_reason", "executor_model", "priority")
     return {"items": [{"task_id": row["id"], "status": row["state"],
-                       **{k: row[k] for k in fields if k in row}} for row in rows]}
+                       **{k: row[k] for k in fields if k in row},
+                       **({"executor_model": shown_model(row["executor_model"])} if "executor_model" in row else {})}
+                      for row in rows]}
 
 
 router.add_api_route("/tasks/{room}/{task_id}", routes.get_task, methods=["GET"],

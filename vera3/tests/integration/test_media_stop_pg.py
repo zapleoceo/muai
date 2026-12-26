@@ -114,6 +114,9 @@ async def db(pg_schema_reset):
         await c.execute(text("CREATE TABLE IF NOT EXISTS app_control "
                              "(key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMPTZ DEFAULT now())"))
         await c.execute(text("DELETE FROM app_control"))
+        # The upkeep of the queue is not due: these photos belong to no chat, and it would sweep them away.
+        await c.execute(text("INSERT INTO app_control (key, value) VALUES ('media_requeue_at', :now)"),
+                        {"now": utc_naive_now().isoformat()})
     maker = async_sessionmaker(engine)
     yield maker
     await engine.dispose()
@@ -242,6 +245,13 @@ async def test_accepted_job_whose_answer_was_lost_is_submitted_once(db, outside,
                 await s.execute(text("UPDATE events SET metadata = metadata - 'media_next_retry_at'"))
         outside.accept_answer = ""
         second = await start(outside)
+        if how == "SIGKILL":
+            async def counted():
+                async with db() as s:
+                    return await s.scalar(text("SELECT metadata ? 'media_retry_count' FROM events"))
+            await until(counted)
+            async with db.begin() as s:   # the pause before the retry runs out
+                await s.execute(text("UPDATE events SET metadata = metadata - 'media_next_retry_at'"))
 
         async def finished():
             return [row[0] for row in await states(db)] == ["pending"]
@@ -255,7 +265,7 @@ async def test_accepted_job_whose_answer_was_lost_is_submitted_once(db, outside,
     async with db() as s:
         spent, key = (await s.execute(text(
             "SELECT metadata->>'media_retry_count', metadata->>'media_submit_key' FROM events"))).one()
-    assert (spent, key) == ("1" if how == "lost answer" else None, None)
+    assert (spent, key) == (None if how == "SIGTERM" else "1", None)
 
 
 @pytest.mark.parametrize("noted", [True, False])
@@ -333,7 +343,7 @@ async def test_a_stop_during_the_claim_never_keeps_the_lease(db, monkeypatch):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(mw, "_process_one", stuck)
-    for name in ("init_engine", "warm_entity_cache"):
+    for name in ("init_engine", "warm_entity_cache", "_upkeep"):
         monkeypatch.setattr(mw, name, AsyncMock())
     await photos(db, 2)
     kept = 0

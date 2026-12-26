@@ -131,6 +131,16 @@ async def test_judge_accepts_weak_name_only_on_verified_yes():
 
 
 @pytest.mark.asyncio
+async def test_judge_reports_a_silent_model_but_not_a_refusal():
+    unjudged: list = []
+    silent = LLMCoolingDown("structured", 30)
+    for answer in (AsyncMock(side_effect=silent), AsyncMock(return_value=("не json", {})), reply("no")):
+        with patch(BROKER, answer):
+            await judge_batch([cand(obj="Катюша")], event_id=1, body=TEXT, unjudged=unjudged)
+    assert unjudged == [silent, None]
+
+
+@pytest.mark.asyncio
 async def test_judge_keeps_other_rules_after_yes():
     with patch(BROKER, reply("yes", "моя дочь")):
         assert await judge(cand(fact="ничего общего", obj="Екатерина")) == ["fact_mismatch"]

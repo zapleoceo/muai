@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.inbox import feed, jobs, repo
+from dashboard.console.inbox import feed, jobs, marks, repo
 from dashboard.console.queue_view import queue_view
 from dashboard.console.studio_team import state as st
 from test_inbox_dispatch import add, event
@@ -63,6 +63,42 @@ async def test_only_messages_without_a_decision_are_counted_and_listed(sqlite_db
     assert rows["2"]["task"]["task_id"] == "vera-inbox-2"
     assert rows["2"]["mark"]["reaction"] == "needs_owner"
     assert history["counts"]["undecided"] == 4
+
+
+async def test_one_number_for_the_tab_and_the_list(sqlite_db):
+    """Смешанный набор: карточки, реакции, вопрос, закрытые, незавершённый остаток. Второго числа в ответе нет."""
+    await configure()
+    now = utc_naive_now()
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now)})
+    await seed(sqlite_db)
+    await add(sqlite_db, event(11, received_at=now - timedelta(seconds=1)), *message(12, "security_alert"))
+    await st.put(repo.RECEIPT, "11", {"decision": "pending", "reason": "Ожидает разбора"})
+    ids, page = await undecided()
+    assert set(ids) == {"1", "4", "6", "10", "11", "12"}
+    assert page["counts"]["undecided"] == len(ids) and page["undecided_more"] is False
+    assert "waiting" not in page["sla"]
+
+
+@pytest.mark.parametrize("cut", [False, True])
+async def test_limit_of_the_selection_is_not_silent(sqlite_db, monkeypatch, cut):
+    monkeypatch.setattr(marks, "UNDECIDED_LIMIT", 3 - cut)
+    await add(sqlite_db, *message(1), *message(2), *message(3))
+    ids, page = await undecided()
+    assert len(ids) == page["counts"]["undecided"] == 3 - cut
+    assert page["undecided_more"] is cut
+
+
+@pytest.mark.parametrize("cut", [False, True])
+async def test_limit_of_the_backlog_is_not_silent(sqlite_db, monkeypatch, cut):
+    monkeypatch.setattr(feed, "BACKLOG_LIMIT", 3 - cut)
+    now = utc_naive_now()
+    await st.put("inbox", "config", {"unified_since": jobs.stamp(now - timedelta(days=2))})
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now - timedelta(days=1))})
+    at = now - timedelta(hours=1)
+    await add(sqlite_db, *(event(n, received_at=at, at=at) for n in (1, 2, 3)))
+    ids, page = await undecided()
+    assert len(ids) == page["counts"]["undecided"] == 3 - cut
+    assert page["undecided_more"] is cut
 
 
 async def test_search_filters_and_paging_use_the_same_selection(sqlite_db, monkeypatch):

@@ -6,30 +6,24 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
-from vera_shared.room import estimate, session_runs, task_progress
+from vera_shared.room import estimate, task_change
 from vera_shared.room.passport_poll import after_write
 from vera_shared.room.session_runs import RunStage, RunState
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import MAX_LEASE_S, Ident, Instance, Project, Refs, WaitCi
-from vera_mcp.room_task_tools import room_task_state, room_task_update, room_task_wait
+from vera_mcp.room_redact import task_view
 from vera_mcp.session_usage import Usage
 from vera_mcp.short_access import short_tool
 from vera_mcp.short_tools import ROOM
 from vera_mcp.short_views import filled, passport_hint
+from vera_mcp.tool_boundary import answer_for
 
 Text = Annotated[str | None, Field(min_length=1, max_length=4000)]
 Hours = Annotated[float | None, Field(gt=0, le=10_000)]
+STEPS = {"run": "начало или конец работы (run)", "fields": "поля карточки", "progress": "ход работы и оценка",
+         "state": "состояние (state)", "wait": "ожидание"}
 NO_ESTIMATE = "Впиши, сколько часов твоей работы осталось: remaining_hours."
-
-
-async def _report(ctx: Context, held: dict[str, Any], progress: str | None, remaining: float | None,
-                  reason: str | None) -> dict[str, Any]:
-    """Единственное место, где оценка попадает в журнал. Её правила живут в vera_shared/room/estimate.py."""
-    return await task_progress.progress(
-        room=ROOM, agent=client_of(ctx), **held,
-        result=progress or f"Осталось работы: {remaining:g} ч", remaining_hours=remaining,
-        estimate_reason=reason)
 
 
 async def task_update(
@@ -64,32 +58,31 @@ async def task_update(
         "extend_seconds": extend_seconds, "note": None if state else note, "next_action": next_action,
         "priority": priority, "project": project, "depends_on": depends_on, "refs": refs,
         "auto_pickup": auto_pickup, "responsible": responsible}.items() if value is not None}
-    held = {"task_id": task_id, "fencing_token": fencing_token, "instance": instance}
-    task: dict[str, Any] | None = None
-    grown = False
-    marked: dict[str, Any] = {}
-    if run:
-        marked = await session_runs.report_run(
-            room=ROOM, agent=client_of(ctx), **held, state=run, stage=stage or "work",
-            usage=[used.model_dump(exclude_none=True) for used in usage or []])
-        task = marked["task"]
-    if fields:
-        task = (await room_task_update(**held, ctx=ctx, **fields))["task"]
-    if progress or remaining is not None:
-        task = await _report(ctx, held, progress, remaining, estimate_reason)
-        grown = task.get("estimate_hint") == estimate.HINT_REASON
-    if state:
-        task = (await room_task_state(**held, ctx=ctx, state=state, reason=note))["task"]
-    if wait_seconds is not None:  # последним: запись о ходе работы снимает ожидание
-        task = (await room_task_wait(**held, ctx=ctx, until_seconds=wait_seconds, reason=wait_reason,
-                                     ci=wait_ci))["task"]
-    if task is None:
+    steps = {name: values for name, values in {
+        "run": run and {"state": run, "stage": stage or "work",
+                        "usage": [used.model_dump(exclude_none=True) for used in usage or []]},
+        "fields": fields,
+        "progress": (progress or remaining is not None) and {
+            "result": progress or f"Осталось работы: {remaining:g} ч", "remaining_hours": remaining,
+            "estimate_reason": estimate_reason},
+        "state": state and {"state": state, "reason": note},
+        "wait": wait_seconds is not None and {
+            "until_seconds": wait_seconds, "reason": wait_reason, "ci": wait_ci and wait_ci.model_dump()},
+    }.items() if values}
+    if not steps:
         raise ToolError("Нечего менять: передай progress, оценку, ожидание, продление, run или поле карточки.")
+    try:
+        changed = await task_change.change(room=ROOM, task_id=task_id, agent=client_of(ctx),
+                                           fencing_token=fencing_token, instance=instance, **steps)
+    except task_change.StepRefused as refused:
+        raise ToolError(f"{answer_for(refused.cause, 'task_update', undone=True)}\n"
+                        f"Отказал шаг: {STEPS[refused.step]}. Из этого вызова ничего не записано.") from refused
+    task = task_view(changed.task)
     hint = NO_ESTIMATE if remaining is None and task.get("estimate_hours") is None else None
-    if grown:
+    if changed.estimate_hint == estimate.HINT_REASON:
         hint = estimate.HINT_REASON
     return {"ok": True, "status": task["status"], "lease_until": task["lease_until"],
-            **filled({"waiting_until": task["waiting_until"], "estimate": hint, "run": marked.get("run"),
+            **filled({"waiting_until": task["waiting_until"], "estimate": hint, "run": changed.run,
                       "wait_ci": task.get("wait_ci"), "wait_hint": task.get("wait_hint")}),
             **passport_hint(await after_write(client_of(ctx), instance))}
 

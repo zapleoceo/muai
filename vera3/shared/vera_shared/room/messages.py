@@ -1,10 +1,12 @@
 """Room messages, idempotent posting, and cursor reads.
 
 BIGSERIAL can commit id 2 before id 1, causing a cursor to skip id 1 forever.
-Posting takes a per-room transaction lock before INSERT to preserve commit order.
+Writers never wait for each other: reads and `ack` stop before an id that may still appear
+(`commit_order`).
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
@@ -14,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomCursorRow, RoomMessageRow, RoomTaskRow
-from vera_shared.room import block_review_reply
+from vera_shared.room import block_review_reply, commit_order
 from vera_shared.room.event_outbox import enqueue_message_event
 from vera_shared.room.lease_instances import resolve_instance
 from vera_shared.room.personal import addressee
@@ -27,6 +29,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 MESSAGE_STATUSES = ("info", "request", "ack", "question", "in_progress", "done", "blocked")
 DEFAULT_CONSUMER = "default"
 NOTIFY_CHANNEL = "room_messages"
+TABLE = RoomMessageRow.__tablename__
 
 
 class MessageConflict(ValueError):
@@ -47,16 +50,27 @@ def message_dict(r: RoomMessageRow) -> dict[str, Any]:
             "at": r.created_at.isoformat()}
 
 
-async def _lock_room(s: AsyncSession, room: str) -> None:
-    if s.bind.dialect.name == "postgresql":
-        await s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-                        {"k": f"room_messages:{room}"})
+async def _last(s: AsyncSession, room: str) -> int:
+    return await s.scalar(select(func.max(RoomMessageRow.id)).where(RoomMessageRow.room == room)) or 0
 
 
-async def _notify(s: AsyncSession, room: str) -> None:
+async def _settled(s: AsyncSession, room: str) -> int:
+    """Последний id, до которого лента полна. Читать строки только после этого вызова."""
+    return await commit_order.settled(s, TABLE, await _last(s, room))
+
+
+async def held_back(room: str, message_id: int | None = None) -> bool:
+    """Сообщение (без номера — последнее в комнате) ждёт конца чужой транзакции."""
+    async with get_session() as s:
+        last = await _last(s, room)
+        return await commit_order.settled(s, TABLE, last) < (last if message_id is None else message_id)
+
+
+async def _notify(s: AsyncSession, room: str, to_agent: str | None) -> None:
     """Postgres доставит NOTIFY только при commit: откат записи сигнала не даёт."""
     if s.bind.dialect.name == "postgresql":
-        await s.execute(text("SELECT pg_notify(:ch, :room)"), {"ch": NOTIFY_CHANNEL, "room": room})
+        signal = json.dumps({"room": room, "to": to_agent})
+        await s.execute(text("SELECT pg_notify(:ch, :signal)"), {"ch": NOTIFY_CHANNEL, "signal": signal})
 
 
 async def add_message(s: AsyncSession, *, room: str, message_id: str, from_agent: str,
@@ -65,14 +79,14 @@ async def add_message(s: AsyncSession, *, room: str, message_id: str, from_agent
     """Запись в транзакции вызывающего: сообщение фиксируется вместе с его правкой."""
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"status must be one of {', '.join(MESSAGE_STATUSES)}")
-    await _lock_room(s, room)
+    await commit_order.announce(s, TABLE)
     row = RoomMessageRow(room=room, message_id=message_id, from_agent=from_agent, body=body,
                          to_agent=to_agent, task_id=task_id, in_reply_to=in_reply_to,
                          status=status)
     s.add(row)
     await s.flush()
     await enqueue_message_event(s, row)
-    await _notify(s, room)
+    await _notify(s, room, to_agent)
     return row
 
 
@@ -125,7 +139,7 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
             if settle is not None and not await s.scalar(select(RoomMessageRow.id).where(
                     RoomMessageRow.room == room, RoomMessageRow.message_id == message_id)):
                 await settle(s)
-            await _lock_room(s, room)
+            await commit_order.announce(s, TABLE)
             row = RoomMessageRow(room=room, message_id=message_id,
                                  from_session=from_session, **payload)
             s.add(row)
@@ -136,7 +150,7 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
             if identity and task:
                 await block_review_reply.record_reply(s, task, row, identity)
             await enqueue_message_event(s, row)
-            await _notify(s, room)
+            await _notify(s, room, to_agent)
             return message_dict(row), False
     except IntegrityError:
         prior = await _existing(room, message_id)
@@ -157,10 +171,9 @@ async def _cursor(agent: str, room: str, consumer: str) -> int:
 
 async def ack(*, agent: str, room: str, consumer: str, up_to_id: int) -> int:
     """Подтвердить обработку до up_to_id включительно. Курсор только растёт и не
-    уходит дальше последнего существующего сообщения комнаты."""
+    уходит дальше последнего сообщения, до которого лента комнаты полна."""
     async with get_session() as s:
-        last = (await s.execute(select(func.max(RoomMessageRow.id)).where(
-            RoomMessageRow.room == room))).scalar() or 0
+        last = await _settled(s, room)
         row = await s.get(RoomCursorRow, (agent, room, consumer), with_for_update=True)
         if row is None:
             row = RoomCursorRow(agent=agent, room=room, consumer=consumer, last_message_id=0)
@@ -168,6 +181,46 @@ async def ack(*, agent: str, room: str, consumer: str, up_to_id: int) -> int:
         row.last_message_id = max(row.last_message_id or 0, min(up_to_id, last))
         row.updated_at = utc_naive_now()
         return row.last_message_id
+
+
+def _for_me(*, agent: str, room: str, labels: Iterable[str], session: str | None,
+            to: str | None, exclude_system: bool) -> list[Any]:
+    """Чужие сообщения мне или всем: одно правило для чтения и для ожидания."""
+    recipients = [RoomMessageRow.to_agent.is_(None), RoomMessageRow.to_agent == agent]
+    if labels:
+        recipients.append(RoomMessageRow.to_agent.in_(labels))
+    rules = [
+        RoomMessageRow.room == room,
+        RoomMessageRow.from_agent != agent if session is None else or_(
+            RoomMessageRow.from_agent != agent,
+            and_(RoomMessageRow.from_session.is_not(None),
+                 RoomMessageRow.from_session != session)),
+        or_(*recipients), visible(RoomMessageRow.room, RoomMessageRow.task_id),
+    ]
+    if to is not None:
+        rules.append(RoomMessageRow.to_agent == to)
+    if exclude_system:
+        rules.append(~RoomMessageRow.body.startswith("OFFICE_RUNTIME_V1\n", autoescape=True))
+    return rules
+
+
+async def own_labels(*, agent: str, room: str, reserved: Iterable[str] = ()) -> set[str]:
+    async with get_session() as s:
+        return await _exclusive_labels(s, room, agent, reserved)
+
+
+async def first_unread(*, agent: str, room: str, consumer: str, labels: Iterable[str],
+                       after_id: int | None = None, to: str | None = None,
+                       exclude_system: bool = False, session: str | None = None) -> int | None:
+    """Номер первого непрочитанного одним запросом. Можно ли его уже отдать, говорит `held_back`."""
+    after = after_id if after_id is not None else func.coalesce(
+        select(RoomCursorRow.last_message_id).where(
+            RoomCursorRow.agent == agent, RoomCursorRow.room == room,
+            RoomCursorRow.consumer == consumer).scalar_subquery(), 0)
+    async with get_session() as s:
+        return await s.scalar(select(RoomMessageRow.id).where(RoomMessageRow.id > after, *_for_me(
+            agent=agent, room=room, labels=labels, session=session, to=to,
+            exclude_system=exclude_system)).order_by(RoomMessageRow.id).limit(1))
 
 
 async def inbox(*, agent: str, room: str, consumer: str, limit: int,
@@ -184,27 +237,15 @@ async def inbox(*, agent: str, room: str, consumer: str, limit: int,
     after = cursor if since_id is None and after_id is None else (
         after_id if after_id is not None else since_id)
     async with get_session() as s:
-        own_labels = await _exclusive_labels(s, room, agent, reserved)
-        recipients = [RoomMessageRow.to_agent.is_(None), RoomMessageRow.to_agent == agent]
-        if own_labels:
-            recipients.append(RoomMessageRow.to_agent.in_(own_labels))
+        labels = await _exclusive_labels(s, room, agent, reserved)
         q = select(RoomMessageRow).where(
-            RoomMessageRow.room == room, RoomMessageRow.id > after,
-            RoomMessageRow.from_agent != agent if session is None else or_(
-                RoomMessageRow.from_agent != agent,
-                and_(RoomMessageRow.from_session.is_not(None),
-                     RoomMessageRow.from_session != session)),
-            or_(*recipients), visible(RoomMessageRow.room, RoomMessageRow.task_id),
-        )
-        if to is not None:
-            q = q.where(RoomMessageRow.to_agent == to)
+            RoomMessageRow.id > after, RoomMessageRow.id <= await _settled(s, room),
+            *_for_me(agent=agent, room=room, labels=labels, session=session, to=to,
+                     exclude_system=exclude_system))
         if kind is not None:
             q = q.where(RoomMessageRow.status == kind)
         if task_id is not None:
             q = q.where(RoomMessageRow.task_id == task_id)
-        if exclude_system:
-            q = q.where(~RoomMessageRow.body.startswith("OFFICE_RUNTIME_V1\n",
-                                                       autoescape=True))
         rows = (await s.execute(q.order_by(RoomMessageRow.id).limit(limit))).scalars().all()
     return [message_dict(r) for r in rows], cursor
 
@@ -230,6 +271,7 @@ async def history(*, room: str, limit: int, before_id: int | None = None,
         q = q.where(~RoomMessageRow.body.startswith("OFFICE_RUNTIME_V1\n",
                                                    autoescape=True))
     async with get_session() as s:
+        q = q.where(RoomMessageRow.id <= await _settled(s, room))
         rows = (await s.execute(q.order_by(RoomMessageRow.id.desc()).limit(limit))
                 ).scalars().all()
     return [message_dict(r) for r in reversed(rows)]
@@ -253,6 +295,7 @@ async def latest_reply(*, room: str, asked: dict[str, str], status: str,
     async with get_session() as s:
         found = (await s.execute(select(RoomMessageRow.id, RoomMessageRow.from_agent).where(
             RoomMessageRow.room == room, RoomMessageRow.id > after_id, RoomMessageRow.status == status,
+            RoomMessageRow.id <= await _settled(s, room),
             or_(*(and_(RoomMessageRow.in_reply_to == request, RoomMessageRow.from_agent == agent)
                   for request, agent in asked.items())),
         ).order_by(RoomMessageRow.id.desc()).limit(1))).first()

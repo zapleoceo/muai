@@ -1,4 +1,4 @@
-"""Shared guards for D1, quick processing, batch triage and manual task creation."""
+"""Shared guards for D1, quick processing and manual task creation."""
 from __future__ import annotations
 
 import json
@@ -21,8 +21,13 @@ from vera_shared.room.personal import private_project
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.inbox import markers
-from dashboard.console.inbox.policy import Row, linked_history, signals, visible, work
-from dashboard.console.inbox.triage_mode import unified
+from dashboard.console.inbox.policy import (
+    Row,
+    linked_history,
+    signals,
+    visible,
+    work_source,
+)
 from dashboard.console.studio_team import state as st
 
 _URGENT = re.compile(
@@ -151,7 +156,7 @@ async def _facts(db: AsyncSession, row: Row) -> tuple[policy.ProjectChoice, poli
         return None
     fresh = {**row, "project": event.project, "meta": event.metadata_, "account": event.account,
              "source": event.source, "triage": event.triage_metadata, "content": (event.content_text or "")[:4000]}
-    if not visible(fresh) or linked_history(fresh) or work(fresh, set()):
+    if not visible(fresh) or linked_history(fresh) or work_source(fresh, set()):
         return None
     choice = await policy.resolve_project(fresh, session=db)
     return choice, await policy.load_policy(choice.project, "dispatcher", session=db)
@@ -181,7 +186,7 @@ async def question(db: AsyncSession, row: Row, item: Row) -> Row:
                    "question": text, "reason": "Вопрос владельцу · " + text}
     if not row.get("owner_answer") and await request_clarification(
             db, row["id"], text, project=item.get("project"),
-            required=unified(), **_delivery(row, item, text)):
+            required=True, **_delivery(row, item, text)):
         result["clarification"] = True
     return result
 

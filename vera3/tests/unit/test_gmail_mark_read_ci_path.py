@@ -75,17 +75,13 @@ async def test_unavailable_run_stays_unread(sqlite_db, monkeypatch):
     assert (await st.find(repo.RECEIPT, "1"))["ci_key"].startswith("ci-unverified:") and not calls
 
 
-async def test_dry_intake_and_legacy_triage_never_ask(sqlite_db, monkeypatch):
+async def test_dry_intake_never_asks(sqlite_db, monkeypatch):
     _, _, calls = await world(monkeypatch, "dry_run")
     await pr_card()
     monkeypatch.setenv("OFFICE_MAIL_INTAKE", "dry")
     await arrive()
     await watchdog_loop.mail_intake_pass()
     assert not caller._running
-    monkeypatch.setenv("OFFICE_MAIL_INTAKE", "on")
-    monkeypatch.setenv("INBOX_TRIAGE", "legacy")
-    await arrive(2, "def456")
-    await settle()
     assert not calls
 
 

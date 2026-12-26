@@ -64,6 +64,24 @@ async def test_submit_names_the_branch_to_continue(sqlite_db) -> None:
     assert (sent[0]["base_branch"], sent[0]["base_sha"]) == ("office/office/run-7", "a" * 40)
 
 
+@pytest.mark.parametrize(("status", "text", "no_run"), [
+    (400, "session_id was not produced by a previous run of this project", True),
+    (409, "project_workspace_busy", True),
+    (409, "session_id is in use by a run that has not finished", False),
+    (409, "idempotency_key already used with a different payload", False), (502, "", False)])
+async def test_only_a_sure_answer_means_there_is_no_run(sqlite_db, status, text, no_run) -> None:
+    sent: list[dict] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(req.content))
+        return httpx.Response(status, json={"detail": text})
+
+    with pytest.raises(BrokerRefused) as refused:
+        await _client(handler).submit(BrokerRunRequest(
+            "agent:claude", "acc", "office", "t1", "do it", "k", session_id="s-1"))
+    assert sent[0]["session_id"] == "s-1" and refused.value.no_run is no_run
+
+
 async def test_capacity_and_events_are_parsed() -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path.endswith("/capacity"):

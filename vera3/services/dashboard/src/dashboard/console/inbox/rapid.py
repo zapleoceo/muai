@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import attempts, business, policy
 from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import owner_answer
@@ -43,7 +39,6 @@ from dashboard.console.inbox import (
     markers,
     own_grant,
     own_login,
-    payments,
     project_sources,
     repo,
     reread,
@@ -65,7 +60,6 @@ from dashboard.console.inbox.policy import (
     skip_outcome,
     veranda_mail,
 )
-from dashboard.console.inbox.triage_mode import unified
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -82,51 +76,6 @@ class DispatcherReceipt:
     item_id: int
     room_status: str | None
     task_id: str | None = None
-
-
-async def _routing() -> Row:
-    rules = load_rules()
-    async with get_session() as db:
-        tasks = await db.scalars(
-            select(Task)
-            .where(
-                Task.room == office_room(), Task.updated_at >= utc_naive_now() - timedelta(days=7)
-            )
-            .order_by(Task.updated_at.desc())
-            .limit(60)
-        )
-        recent = [
-            {
-                "project": task.project,
-                "state": task.status,
-                "executor": task.responsible if task.responsible in delivery.PRINCIPALS else None,
-            }
-            for task in tasks
-            if area_of(task, rules) == "personal"
-        ][:15]
-        # Only an authenticated registration is evidence of a declared model.
-        # Do not infer a served version from the session or runtime.
-        registrations = await db.execute(
-            select(
-                Instance.label,
-                Instance.principal,
-                Instance.client_info["executor_model"].as_string(),
-            )
-            .where(
-                Instance.last_seen_at >= utc_naive_now() - timedelta(minutes=15),
-                Instance.label.in_(delivery.PRINCIPALS),
-            )
-            .order_by(Instance.last_seen_at)
-            .limit(60)
-        )
-        configured = {
-            label: model
-            for label, principal, model in registrations
-            if model
-            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,79}", model)
-            and delivery.PRINCIPALS.get(label) == principal
-        }
-    return {"recent": recent, "profiles": selection.SPECIALTIES, "configured_model": configured}
 
 
 async def _ci(row: Row) -> Row:
@@ -152,7 +101,7 @@ def _triaged_meanwhile(row: Row, result: Row, status: str) -> bool:
     return result.get("reaction") == TRIAGE and row.get("status") in ("pending", "processing") and status == "done"
 
 
-async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None) -> Row:
+async def _reaction(row: Row, budget: float, agent: DecisionAgent) -> Row:
     if veranda_mail(row):
         return {"route": "memory", "save": True, "project": "veranda", "project_rule": "veranda_mail"}
     if markers.own_service_notice(row):
@@ -168,15 +117,7 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
         return {"route": "memory", "reaction": "notice", "save": True,
                 "_settled": {"decision": "memory", "reason": reason}}
     if ci.ci_notice(row):
-        return await _ci(row) if unified() else {"route": "specialist", "reaction": "ci"}
-    if (not unified() and not row.get("owner_answer") and not row.get("_no_handler")
-            and payments.payment_notice(row)):
-        meta = row.get("meta") or {}
-        if meta.get("is_channel") is True and meta.get("is_group") is False:
-            explicit = await gate.prepare(row)
-            if explicit and explicit.get("reaction") == "no_action":
-                return explicit
-        return {"route": "specialist", "reaction": "payment_notice"}
+        return await _ci(row)
     meta = row["meta"] or {}
     if (
         meta.get("notification") is True
@@ -185,34 +126,21 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent | None = None)
     ):
         return {"route": "memory", "reaction": "notice"}
     # The text holds only a placeholder or a caption until the recognition ends.
-    if unified() and row.get("status") == "media_pending":
+    if row.get("status") == "media_pending":
         return {"route": "specialist", "reaction": MEDIA}
-    if not (row.get("content") or "").strip():
-        if not unified():
-            return {"route": "specialist", "reaction": "media"}
-        if waiting := _textless(row):
-            return waiting
+    if not (row.get("content") or "").strip() and (waiting := _textless(row)):
+        return waiting
     if row["project"] == "news" and not signals(row):
         return {"route": "noise", "reaction": "news"}
     if decision := await gate.prepare(row):
         choice = row.get("_project_choice")
-        if not (unified() and agent is not None and decision.get("review") and choice and choice.question):
+        if not (decision.get("review") and choice and choice.question):
             return decision
         # An unknown project alone is not a question to the owner. The input is still read and judged.
         row["_unplaced"] = True
     if budget <= 0:
         raise TimeoutError
-    if agent is not None:
-        return await agent(row, budget)
-    packet = await dispatch.decide([row], budget=budget, routing=await _routing())
-    item = packet[row["id"]]
-    return {
-        key: item[key]
-        for key in ("route", "linked", "importance", "save", "executor", "question", "brief",
-                    "review", "project", "policy", "evidence", "owner_decision", "owner_context", "confidence", "outcome",
-                    "own", "dispatcher_reaction")
-        if key in item
-    }
+    return await agent(row, budget)
 
 
 async def _prepare(row: Row, result: Row) -> None:
@@ -287,7 +215,8 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
     title = f"{role} · {NAMES[channel(row['source'])]} · №{ident}"
     spec: Row = {
         "depends_on": None,
-        "next_action": dispatch.context.work_step(ident, role, goal, owner=gate.by_owner(row)),
+        "next_action": dispatch.context.work_step(ident, role, goal, owner=gate.by_owner(row))
+                       + dispatch.context.remarks(row, result),
         "project": project,
         "priority": priority,
         "responsible": result["target"],
@@ -360,12 +289,13 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             jobs.finish(job, "excluded")
             return None
         fresh = await db.get(EventRow, ident, with_for_update=True)
-        if (
-            not fresh
-            or fresh.triage_status == "hidden"
-            or load_rules().is_work_project(fresh.project)
-        ):
-            work_project = bool(fresh) and load_rules().is_work_project(fresh.project)
+        rules = load_rules()
+        # The first triage called it work during this pass. A guess known before was already judged by the model.
+        work_project = bool(fresh) and rules.is_work_project(fresh.project) and not rules.is_work_project(row["project"])
+        if work_project and (handover.is_alarm(result) or handover.is_urgent(row, result)):
+            work_project = False
+            result.update(route="work", project="itstep", review=False, question=None, linked=None, own=False)
+        if not fresh or fresh.triage_status == "hidden" or work_project:
             await jobs.settle(ident, ("work", "IT STEP · рабочие поручения ведутся в Jira") if work_project
                               else ("memory", "Источник скрыт или недоступен · без разбора"))
             jobs.finish(job, "excluded")
@@ -382,7 +312,6 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         result["importance"] = (
             level if type(level) is int and 0 <= level <= 100 else row["importance"] or 0
         )
-        one = unified()
         settled = result.get("_settled")
         public_advisory = (not settled and route not in ("work", "linked", "to_finance")
                            and handover.public_news_alarm(row, result))
@@ -400,7 +329,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             outdated = await gate.changed(db, row)
             if result.get("project_rule") == business.RULE:
                 result.pop("project_rule")
-            if one and outdated:
+            if outdated:
                 result.update(review=False, reaction=TRIAGE, _dispatcher=None)
                 route = "fallback"
             else:
@@ -409,7 +338,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         if result.get("project") in {"itstep", "sinos"} and route in (*dispatch.ROLES, "linked", "to_finance"):
             route = "work"
         hand = (await handover.outcome(db, ticket, row, result, route)
-                if one and not settled and not (route == "ask" and gate.routine(row)) else None)
+                if not settled and not (route == "ask" and gate.routine(row)) else None)
         if hand:
             task = await handover.open_card(db, row, result, hand)
             decision, reason, route = "action", handover.reason(hand), "ops"
@@ -451,6 +380,12 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra.update(handover.marks(hand))
         if result.get("pm_preparing"):
             reason = "Готовится ТЗ PM"
+        said, commanded = result.get("_dispatcher") or {}, dispatch.context.commanded(row, result)
+        extra.update({key: True for key, on in (("urgent", handover.is_urgent(row, result)),
+                                                ("agent_instruction", commanded)) if on})
+        # A draft of the answer stays clean, it is sent as it is.
+        if commanded and decision in dispatch.SKIP and route != "ask" and said["reaction"] != "reply_needed":
+            reason += ". " + dispatch.context.INSTRUCTION
         if route == "memory" and result.get("dispatcher_reaction") == "reply_needed":
             extra["dispatcher_reaction"] = "reply_needed"
         if route == "to_finance":
@@ -458,7 +393,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         if route == "ask" or result.get("review") or (route == "linked" and not task):
             decision = "memory"
             unlinked = (await handover.outcome(db, ticket, row, result, "ask")
-                        if one and route == "linked" and not gate.routine(row) else None)
+                        if route == "linked" and not gate.routine(row) else None)
             if unlinked:
                 # The named card is closed or belongs to another area. DOT and Duet decide where it goes.
                 result["linked"] = None
@@ -549,7 +484,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             },
         )
         await store.confirm(db, ident, saved)
-        if one and not ticket.get("second_pass"):
+        if not ticket.get("second_pass"):
             await handover.announce(db, row, result, task)
         if audit:
             await attempts.record_batch(db, audit["item_id"], audit["attempts"])
@@ -584,7 +519,7 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
                 jobs.finish(item, "manual", manual_review=True)
                 return None
     fallback = agent is None
-    if fallback and unified():
+    if agent is None:
         from dashboard.console.inbox.pult_agent import pult_agent
         agent = pult_agent(ticket)
     rows = await repo.events(ident=ident)
@@ -624,10 +559,6 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
     if not again and (until := await own_grant.wait_until(row)):
         await jobs.give_back(ticket, due=until, waited=True)
         return None
-    if ticket.get("manual_retry") or ticket.get("tail"):
-        # The queued handler never reads pre-cutover inputs, so delegating to it would loop forever.
-        boundary = (await st.find("inbox", "recovery") or {}).get("since")
-        row["_no_handler"] = bool(boundary) and jobs.stamp(row["received_at"]) < boundary
     started = utc_naive_now()
     age = (started - row["received_at"]).total_seconds()
     if again or age >= target_s - 3:
@@ -639,8 +570,7 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
     try:
         async with asyncio.timeout(max(1, budget + 1)):
             result = await _reaction(row, budget, agent)
-            if unified():
-                result = doubts.recheck(ticket, result, fallback=fallback)
+            result = doubts.recheck(ticket, result, fallback=fallback)
     except Exception as exc:
         # The input was not judged at all, so it is judged again later, whatever it looks like.
         log.warning("inbox pass failed: %s", type(exc).__name__)

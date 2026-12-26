@@ -19,7 +19,6 @@ from vera_shared.timeutil import utc_naive_now
 
 SLA_MS = DECISION_SLA_MS
 DETAIL_CHARS = 80
-SLA_STATES = ("in_time", "late", "breach_model", "breach_queue")
 
 
 @dataclass

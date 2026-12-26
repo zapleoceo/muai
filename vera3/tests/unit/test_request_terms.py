@@ -119,7 +119,6 @@ async def take():
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize("owner", [True, False])
 @pytest.mark.parametrize("fast", [True, False])
 async def test_reversible_work_reaches_done(sqlite_db, owner, fast):
@@ -130,7 +129,6 @@ async def test_reversible_work_reaches_done(sqlite_db, owner, fast):
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize("owner", [True, False])
 async def test_development_gets_a_real_brief(sqlite_db, monkeypatch, owner):
     broker = subscription(monkeypatch)
@@ -154,7 +152,6 @@ async def waits(question):
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize("question", ["Оплатить счёт подрядчика?", "Выдать подрядчику доступ к репозиторию?"])
 async def test_money_and_access_for_a_stranger_wait_for_the_owner(sqlite_db, question):
     await arrive(sqlite_db, owner=False, route="ops")
@@ -175,7 +172,6 @@ async def refused():
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize(("route", "fast"), [("ops", True), ("ops", False), ("tech", True)])
 async def test_the_owner_asks_to_write_and_one_check_is_enough(sqlite_db, monkeypatch, route, fast):
     subscription(monkeypatch)
@@ -203,7 +199,6 @@ async def test_a_private_card_keeps_the_words_too(sqlite_db, owner):
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize("fast", [True, False])
 @pytest.mark.parametrize("meta", [None, {**CHAT, "forwarded": True}])
 async def test_the_same_request_of_a_stranger_or_forwarded_waits(sqlite_db, fast, meta):
@@ -213,7 +208,6 @@ async def test_the_same_request_of_a_stranger_or_forwarded_waits(sqlite_db, fast
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 async def test_a_text_edited_by_an_agent_is_not_the_words_of_the_owner(sqlite_db):
     await add(sqlite_db, McpAuditRow(client="claude", tool="update_event", target_kind="event", target_id=1))
     await arrive(sqlite_db, owner=True, route="ops", brief=BRIEF)
@@ -221,7 +215,6 @@ async def test_a_text_edited_by_an_agent_is_not_the_words_of_the_owner(sqlite_db
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize(("confidence", "words"), [(0.99, "Напиши Ивану"), (0.5, None)])
 async def test_only_a_sure_voice_gives_the_words(sqlite_db, confidence, words):
     source = {"guard": "own", "guard_version": 2, "irreversible": False}
@@ -282,7 +275,6 @@ async def reply(qid, agent, seat):
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize(("agent", "seat"), ANSWERERS)
 async def test_a_named_matter_of_an_outsider_is_closed_only_by_the_owner(sqlite_db, agent, seat):
     await arrive(sqlite_db, owner=False, route="ops")
@@ -298,7 +290,6 @@ async def test_a_named_matter_of_an_outsider_is_closed_only_by_the_owner(sqlite_
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize(("agent", "seat"), ANSWERERS)
 async def test_without_the_field_the_words_still_keep_the_question(sqlite_db, agent, seat):
     await arrive(sqlite_db, owner=False, route="ops")
@@ -309,7 +300,6 @@ async def test_without_the_field_the_words_still_keep_the_question(sqlite_db, ag
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize(("agent", "seat"), ANSWERERS[1:])
 async def test_plain_technical_questions_stay_with_the_curators(sqlite_db, agent, seat):
     await arrive(sqlite_db, owner=False, route="ops")
@@ -324,7 +314,6 @@ async def test_plain_technical_questions_stay_with_the_curators(sqlite_db, agent
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 async def test_the_field_may_come_with_a_repeat(sqlite_db):
     await arrive(sqlite_db, owner=False, route="ops")
     first = await ask("Берём ещё одного?")
@@ -336,7 +325,6 @@ async def test_the_field_may_come_with_a_repeat(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 async def test_an_order_of_the_owner_keeps_the_usual_rule(sqlite_db):
     await arrive(sqlite_db, owner=True, route="ops")
     await reply(await ask("Кому из двоих написать первым?", "new_person"), "claude-duet", {})
@@ -346,7 +334,6 @@ BRIEF_WITH_CONTACTS = "Проверить отчёт на https://example.com/a 
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 @pytest.mark.parametrize("fast", [True, False])
 async def test_the_executor_sees_what_is_asked(sqlite_db, fast):
     await arrive(sqlite_db, owner=False, route="ops", fast=fast, brief=BRIEF_WITH_CONTACTS)
@@ -357,7 +344,6 @@ async def test_the_executor_sees_what_is_asked(sqlite_db, fast):
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 async def test_only_the_holder_reads_the_message_of_his_card(sqlite_db):
     await arrive(sqlite_db, owner=False, route="ops")
     mine, other = await _join(sqlite_db, "claude", "Fresh"), await _join(sqlite_db, "claude", "Second")
@@ -397,7 +383,6 @@ async def test_a_card_of_an_agent_does_not_open_the_message(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 async def test_the_card_and_the_words_of_the_owner_come_together(sqlite_db, monkeypatch):
     monkeypatch.setattr(intake_create, "keep_request", AsyncMock(side_effect=RuntimeError("stop")))
     with pytest.raises(RuntimeError):
@@ -406,7 +391,6 @@ async def test_the_card_and_the_words_of_the_owner_come_together(sqlite_db, monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.inbox_legacy
 async def test_a_long_gist_is_cut_only_in_the_title(sqlite_db):
     brief = ("Собрать отчёт по складу " * 20)[:300].strip()
     await arrive(sqlite_db, owner=False, route="ops", fast=False, brief=brief)

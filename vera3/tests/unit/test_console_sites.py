@@ -1,14 +1,21 @@
 """Окно «Сайты»: разбор ответа Cloudflare, кэш, отказы и то, что токен не утекает."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
 
 import httpx
 import pytest
 from console_kit import client, console_app
 from dashboard.console import deps, sites
-from dashboard.console.cloudflare_rum import REFUSED, UNAVAILABLE, CloudflareRum
+from dashboard.console.cloudflare_rum import (
+    REFUSED,
+    UNAVAILABLE,
+    AnalyticsError,
+    CloudflareRum,
+)
 
 # пульт проверяет отзыв входа в БД на каждом запросе
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]
@@ -135,3 +142,106 @@ async def test_a_token_selects_the_cached_adapter_and_keeps_it_while_unchanged(
     assert await sites.get_analytics() is not first
     monkeypatch.delenv("CF_ANALYTICS_TOKEN")
     assert isinstance(await sites.get_analytics(), sites.NotConnectedAnalytics)
+
+
+class GatedRum:
+    """Cloudflare, который отвечает по сайту только после `open(host)`. Часы не нужны."""
+
+    def __init__(self) -> None:
+        self.gates: dict[str, asyncio.Event] = {}
+        self.traffic: list[str] = []
+        self.fail: set[str] = set()
+
+    def open(self, host: str) -> None:
+        self.gates.setdefault(host, asyncio.Event()).set()
+
+    async def account(self, query: str) -> dict:
+        if "WebVitals" in query:
+            return VITALS
+        host = re.search(r'requestHost: "([^"]+)"', query).group(1)
+        self.traffic.append(host)
+        await self.gates.setdefault(host, asyncio.Event()).wait()
+        if host in self.fail:
+            self.fail.discard(host)
+            raise AnalyticsError(REFUSED)
+        return TRAFFIC
+
+
+async def settle() -> None:
+    """Даёт задачам дойти до ожидания: только переключения цикла, без таймеров."""
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+def gated() -> tuple[GatedRum, sites.CachedRumAnalytics]:
+    rum = GatedRum()
+    return rum, sites.CachedRumAnalytics(rum, "acc")
+
+
+async def test_slow_site_does_not_hold_another_site():
+    rum, port = gated()
+    slow = asyncio.create_task(port.report("slow.example", 7))
+    fast = asyncio.create_task(port.report("fast.example", 7))
+    await settle()
+    rum.open("fast.example")
+    await settle()
+    # при общем замке быстрый сайт стоял бы за медленным
+    assert fast.done() and (await fast).host == "fast.example"
+    assert not slow.done()
+    rum.open("slow.example")
+    assert (await slow).host == "slow.example"
+    assert sorted(rum.traffic) == ["fast.example", "slow.example"]
+    assert port._inflight == {}
+
+
+async def test_same_site_and_period_share_one_fetch():
+    rum, port = gated()
+    first = asyncio.create_task(port.report("zapleo.com", 7))
+    second = asyncio.create_task(port.report("zapleo.com", 7))
+    other_period = asyncio.create_task(port.report("zapleo.com", 30))
+    await settle()
+    assert rum.traffic == ["zapleo.com", "zapleo.com"]  # 7 и 30 дней — разные походы
+    rum.open("zapleo.com")
+    a, b, c = await asyncio.gather(first, second, other_period)
+    assert a is b and c.days == 30
+    assert await port.report("zapleo.com", 7) is a  # из кэша, без нового похода
+    assert len(rum.traffic) == 2 and port._inflight == {}
+
+
+async def test_cancelled_first_waiter_does_not_drop_the_second():
+    rum, port = gated()
+    first = asyncio.create_task(port.report("zapleo.com", 7))
+    second = asyncio.create_task(port.report("zapleo.com", 7))
+    await settle()
+    first.cancel()
+    await settle()
+    rum.open("zapleo.com")
+    view = await second
+    assert first.cancelled() and view.views == 10
+    assert rum.traffic == ["zapleo.com"] and port._inflight == {}
+
+
+async def test_failure_reaches_every_waiter_and_is_not_cached():
+    rum, port = gated()
+    rum.fail.add("zapleo.com")
+    waiters = [asyncio.create_task(port.report("zapleo.com", 7)) for _ in range(2)]
+    await settle()
+    rum.open("zapleo.com")
+    results = await asyncio.gather(*waiters, return_exceptions=True)
+    assert all(isinstance(r, AnalyticsError) and str(r) == REFUSED for r in results)
+    assert rum.traffic == ["zapleo.com"] and port._inflight == {} and port._cache == {}
+    view = await port.report("zapleo.com", 7)  # следующий запрос идёт в Cloudflare заново
+    assert view.views == 10 and rum.traffic == ["zapleo.com", "zapleo.com"]
+
+
+async def test_failure_without_waiters_leaves_no_trace(caplog):
+    rum, port = gated()
+    rum.fail.add("zapleo.com")
+    only = asyncio.create_task(port.report("zapleo.com", 7))
+    await settle()
+    only.cancel()
+    await settle()
+    rum.open("zapleo.com")
+    await settle()
+    assert port._inflight == {} and port._cache == {}
+    assert "exception was never retrieved" not in caplog.text

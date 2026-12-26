@@ -5,7 +5,6 @@ from typing import Any
 
 from sqlalchemy import BigInteger, bindparam, or_, select, text
 
-from dashboard.console.financier.deps import has_table
 from dashboard.console.financier.tables import CLOSED, decision, suggestions_table
 from dashboard.console.studio_team import state as st
 
@@ -28,7 +27,7 @@ def columns() -> Any:
 
 async def naming(ids: list[int]) -> list[Row]:
     """Предложения и вопросы, где названа хотя бы одна из операций, кроме прежних ревизий."""
-    if not ids or not await has_table("financier_suggestions"):
+    if not ids:
         return []
     t = suggestions_table.c
     async with st._use() as s:
@@ -78,8 +77,6 @@ async def in_pairs(ids: list[int], *statuses: str) -> set[int]:
 
 async def waiting_for_owner() -> set[int]:
     """Операции, о которых уже есть открытое предложение или вопрос."""
-    if not await has_table("financier_suggestions"):
-        return set()
     async with st._use() as s:
         found = await s.execute(columns().where(suggestions_table.c.status == "open"))
         return {ident for row in found.mappings() for ident in named_in(dict(row))}
