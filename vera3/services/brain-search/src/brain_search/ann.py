@@ -59,7 +59,7 @@ def vec_sim_column() -> str:
 
 
 def ann_rows_sql(where: str, chunks: bool = False) -> Any:
-    """Строки той же формы, что у retrieval._select: id…importance, embedding,
+    """Строки той же формы, что у retrieval_select._select: id…importance, embedding,
     rank, account, acc_match — плюс vec_sim.
 
     Один индекс на запрос: векторы событий или (`chunks`) их кусков (миграция

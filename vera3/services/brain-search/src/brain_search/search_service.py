@@ -40,15 +40,13 @@ from brain_search.reports import (
     render_report_markdown,
     render_simple_markdown,
 )
-from brain_search.retrieval import (
-    Candidates,
-    LinkScope,
-    fetch_candidates,
-    fill_transcripts,
-)
+from brain_search.retrieval import fetch_candidates
+from brain_search.retrieval_filters import LinkScope
+from brain_search.retrieval_select import Candidates
 from brain_search.scoring import score_candidates
 from brain_search.synthesis import answer as synthesize
 from brain_search.synthesis import ranked_results
+from brain_search.transcripts import fill_transcripts
 
 log = logging.getLogger(__name__)
 
