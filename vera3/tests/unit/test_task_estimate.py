@@ -87,6 +87,26 @@ async def test_claim_confirms_the_pm_estimate_or_records_why_it_changed(sqlite_d
     assert (await log())[-1]["data"]["estimate_reason"] == "Дополнительная проверка"
 
 
+async def test_progress_requires_a_reason_to_change_the_remaining_pm_estimate(sqlite_db):
+    async with sqlite_db() as db:
+        db.add(RoomTaskRow(**KEY, created_by="dot", status="open",
+                           refs=[{"kind": "source", "ref": "office_pm:est"}]))
+        db.add(ConsoleStudioItemRow(kind="office_pm", id="est",
+                                    body={"project": None, "work_estimate": {"hours": 2, "reason": "Тесты"}}))
+    await tasks.claim(**KEY, agent="dot", lease_seconds=600)
+    first = await report(remaining_hours=2)
+    await task_wait.wait(**KEY, agent="dot", fencing_token=1, until_seconds=300, reason="Ждём CI")
+    with pytest.raises(ValueError, match="estimate_reason"):
+        await report(remaining_hours=1.5)
+    assert (await log())[-1]["kind"] == "waiting"
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, (KEY["room"], KEY["task_id"]))
+        assert row.estimate_hours == 2 and row.waiting_reason == "Ждём CI"
+        assert row.last_progress_at.isoformat() == first["last_progress_at"]
+    assert (await report(remaining_hours=1.5, estimate_reason="Проверена форма"))["estimate_hours"] == 1.5
+    assert (await log())[-1]["data"]["estimate_reason"] == "Проверена форма"
+
+
 async def test_changing_only_the_estimate_preserves_the_wait_and_progress(sqlite_db, monkeypatch):
     monkeypatch.setattr(short_task_update, "client_of", lambda ctx: "dot")
     monkeypatch.setattr(short_task_update, "after_write", AsyncMock(return_value={}))

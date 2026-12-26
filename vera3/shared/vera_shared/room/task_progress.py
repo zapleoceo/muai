@@ -52,11 +52,17 @@ async def progress_held(s: AsyncSession, row: RoomTaskRow, *, result: str,
     now = utc_naive_now()
     if reason := await not_its_turn(s, row, now):
         raise TaskBusy(reason)
+    estimated = estimate.record(row, remaining_hours, estimate_reason)
+    if estimated and "estimate_reason" not in estimated:
+        pm = (await pm_rows(s, [row])).get((row.room, row.task_id), {})
+        if initial := shown_estimate(pm):
+            previous = estimated["previous_estimate_hours"]
+            if estimated["estimate_hours"] != (initial["hours"] if previous is None else previous):
+                raise ValueError("Укажите причину новой оценки в estimate_reason.")
     row.last_progress_at, row.last_progress_text, row.updated_at = now, result, now
     ended = ended_wait(clear_holder_wait(row), now)  # результат закрывает ожидание держателя, не владельца
     if next_checkpoint_seconds is not None:
         row.next_checkpoint_at = now + timedelta(seconds=next_checkpoint_seconds)
-    estimated = estimate.record(row, remaining_hours, estimate_reason)
     await record_event(s, room=row.room, task_id=row.task_id, kind="progress", agent=row.lease_holder, at=now,
                        session=row.holder_session, account=row.holder_account,
                        fencing_token=row.fencing_token, text=result,
