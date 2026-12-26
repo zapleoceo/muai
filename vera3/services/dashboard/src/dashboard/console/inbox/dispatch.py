@@ -9,12 +9,12 @@ from vera_shared import flags
 from vera_shared.db.models import EventRow
 from vera_shared.inbox import business, live_dispatcher
 from vera_shared.inbox.clarification import KIND as CLARIFICATION
-from vera_shared.inbox.clarification import is_answered
+from vera_shared.inbox.clarification import is_answered, owner_answer
 from vera_shared.inbox.policy import confidence_threshold
 from vera_shared.llm.client import chat_async
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import fitness
+from vera_shared.office import answer_rule, fitness
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
@@ -129,11 +129,13 @@ async def _decide_project(rows: list[Row], prompt: str, job: int | str | None,
         from dashboard.console.inbox.revisits import GUIDE
         payload["related_example"] = rows[0]["_related_example"]
         prompt += " " + GUIDE
-    answers = {row["id"]: row.get("owner_answer") for row in rows}
+    answered = {row["id"]: row for row in rows if row.get("owner_answer")}
     for entry in payload["inputs"]:
-        if answer := answers.get(entry["id"]):
-            entry["owner_answer"] = answer
+        if row := answered.get(entry["id"]):
+            entry.update(answer_rule.for_model(row["owner_answer"], row.get("answer_agent")))
     prompt += " Учти ответ владельца owner_answer. Укажи confidence (0..1), при неуверенности ask_owner."
+    if any(row.get("answer_agent") for row in answered.values()):
+        prompt += " " + answer_rule.AGENT_NOTE
     prompt += (" Только для ask_owner по важному обращению, где требуется одно конкретное решение"
                " исключительно владельца, добавь owner_decision=true и один короткий вопрос."
                " В owner_context укажи одним предложением до 140 знаков, кто обратился, о чём и какой срок"
@@ -317,7 +319,7 @@ async def enqueue(ident: int, role: str = "ops", same: str | None = None, *, aut
             if not await gate.current(db, row, facts):
                 raise HTTPException(409, "Изменились проект или правила")
             if prepared := await gate.pm_task(ident, project, role, goal or f"Проверить запрос №{ident}",
-                                              2, row.get("owner_answer"), trusted=gate.by_owner(row)):
+                                              2, owner_answer(row), trusted=gate.by_owner(row)):
                 from dashboard.console import office_pm
                 preparing = await office_pm.preparing(prepared)
                 await save_decision(ident, "action", "Готовится ТЗ PM" if preparing else "Уже есть карточка",

@@ -4,7 +4,11 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox.clarification import KIND, answer_clarification
+from vera_shared.inbox.clarification import (
+    KIND,
+    answer_clarification,
+    answer_fields,
+)
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
@@ -45,6 +49,18 @@ async def pending(scope: DisplayScope | None = None, chats: set[str] | None = No
              "signal_group": _signal_group(body, indexed[body["event_id"]]),
              "status": "open", "delivery": body.get("delivery"), "owner_signal": "question"}
             for body in rows if body["event_id"] in allowed]
+
+
+async def by_agents(ids: list[str]) -> dict[str, dict]:
+    """Questions closed by an agent. The owner may answer them otherwise."""
+    async with get_session() as db:
+        rows = list(await db.scalars(select(Item.body).where(
+            Item.kind == KIND, Item.id.in_(ids), Item.body["room"].as_string() == office_room(),
+            Item.body["status"].as_string() == "answered"))) if ids else []
+    given = [(body, answer_fields(body)) for body in rows]
+    return {str(body["event_id"]): {"by": said["answer_agent"], "question": redact_view(body["question"]),
+                                    "answer": redact_view(said["owner_answer"])}
+            for body, said in given if said["answer_agent"]}
 
 
 async def answer(event_id: int, body: dict) -> dict:

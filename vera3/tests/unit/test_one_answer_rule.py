@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -16,7 +17,7 @@ from vera_shared.inbox.clarification import (
     KIND,
     answer_author,
     answer_clarification,
-    owner_answer,
+    read_answer,
     request_clarification,
 )
 from vera_shared.office import agent_answer, answer_rule
@@ -152,7 +153,7 @@ async def test_card_5_the_owner_wins_in_either_order(sqlite_db, owner_first):
 async def _inbox(question="К какому проекту отнести этот разговор?", **body):
     now = utc_naive_now()
     async with get_session() as db:
-        event = EventRow(source="telegram", source_event_id="msg", metadata_={"chat_id": "15"}, received_at=now,
+        event = EventRow(source="telegram", source_event_id=uuid4().hex, metadata_={"chat_id": "15"}, received_at=now,
                          occurred_at=now, importance=90, triage_metadata={"needs_action": True}, triage_status="done",
                          project="personal")
         db.add(event)
@@ -189,7 +190,7 @@ async def test_inbox_1_an_agent_answer_counts_at_once_under_its_name(sqlite_db, 
     assert await _answer(ident, "Вера", DUET)
     body = await _body(ident)
     assert body["status"] == "answered" and body["answered_by"] == DUET and answer_author(body) == DUET
-    assert await owner_answer(ident) == "Вера" and (await _body(ident, "inbox_job"))["state"] == "queued"
+    assert (await read_answer(ident))["owner_answer"] == "Вера" and (await _body(ident, "inbox_job"))["state"] == "queued"
     learn.assert_not_awaited()  # an agent's words bind no project and no source
     assert await _answer(ident, "Вера")
     learn.assert_awaited_once()
@@ -224,7 +225,7 @@ async def test_inbox_2_the_owner_replaces_an_agent_answer(sqlite_db):
     body = await _body(ident)
     assert body["answer"] == "Это SIM" and body["answered_by"] == OWNER
     assert [(h["answer"], h["answered_by"]) for h in body["history"]] == [("Вера", DUET)]
-    assert await owner_answer(ident) == "Это SIM"
+    assert (await read_answer(ident))["owner_answer"] == "Это SIM"
     assert (await _body(ident, "inbox_job"))["state"] == "queued"  # the dispatch reads the new answer
     assert (await _body(ident, "inbox_receipt"))["decision"] == "pending"
 
@@ -279,7 +280,7 @@ async def test_inbox_4_what_waits_for_the_owner_stays_open(sqlite_db, question, 
             await _answer(ident, "Да", "dot")
     finally:
         SEAT.reset(seat)
-    assert (await _body(ident))["status"] == "open" and await owner_answer(ident) is None
+    assert (await _body(ident))["status"] == "open" and (await read_answer(ident))["owner_answer"] is None
     assert await _answer(ident, "Да")
 
 

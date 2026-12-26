@@ -9,10 +9,11 @@ from datetime import datetime
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
-from vera_shared.inbox.clarification import owner_answer
+from vera_shared.inbox.clarification import read_answer
 from vera_shared.inbox.policy import Policy, load_policy
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_dashboard import TEMPLATES
+from vera_shared.office import answer_rule
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -61,18 +62,20 @@ async def question(row: dict, policy: Policy, ctx: Ctx) -> tuple[str, str] | lis
         if isinstance(found, Unavailable) or not found:
             return None
         tx = tx_fields(found[0], receipt=True)
-    answer = await owner_answer(row["event_id"])
+    said = await read_answer(row["event_id"])
+    answer = said.get("owner_answer")
     if not tx and not row["money"] and not answer and not operation:
         return "clarify", _NO_SUM
     payload = {"project": row["project"], "source": row["source"], "transaction": tx,
                "money": [event_fields(m, linked=bool(tx)) for m in row["money"][:10]],
-               "owner_answer": redact_view(answer)[:500] if answer else None}
+               **answer_rule.for_model(redact_view(answer) if answer else None, said.get("answer_agent"), 500)}
     if not tx and operation:
         found = await deps_ledger.transactions(ctx.refs, tx_id=operation, limit=1)
         if not isinstance(found, Unavailable) and found:
             # The same sum near the date. The link is not confirmed.
             payload["possible_transaction"] = tx_fields(found[0], receipt=False)
-    return [{"role": "system", "content": f"{_PROMPT}\n{policy.prompt}"},
+    note = f"\n{answer_rule.AGENT_NOTE}" if payload.get("agent_answer") else ""
+    return [{"role": "system", "content": f"{_PROMPT}{note}\n{policy.prompt}"},
             {"role": "user", "content": masked_json(payload, default=str)}]
 
 

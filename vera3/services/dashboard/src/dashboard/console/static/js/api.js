@@ -90,6 +90,7 @@ export const api = {
   inboxRules: project => request(project ? "api/inbox/rules?" + new URLSearchParams({project}) : "api/inbox/rules"),
   saveInboxRules: (text, project) => put("api/inbox/rules", project ? {text, project} : {text}),
   revertInboxRules: project => post("api/inbox/rules/revert", project ? {project} : {}),
+  inboxAnswer: (id, answer) => post("api/inbox/" + enc(id) + "/clarification", {answer}),
   inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
   queue: (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });

@@ -11,6 +11,7 @@ from typing import Any
 from vera_shared.inbox.contracts import REACTIONS, InboxItem
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_core import TEMPLATES
+from vera_shared.office import answer_rule
 
 from server_dispatcher.owner_rules import OwnerRules
 
@@ -93,13 +94,16 @@ def read_text(item: InboxItem, context: dict[str, Any] | None) -> str:
 
 def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | None, *,
                  project: str | None = None, project_rules: str | None = None,
-                 owner_answer: str | None = None, related_example: dict | None = None) -> Prompt:
+                 owner_answer: str | None = None, related_example: dict | None = None,
+                 answer_agent: str | None = None) -> Prompt:
     stable = "\n\n".join((GOAL, HAVE, GOOD, OWN, CASES, "Правила владельца:\n" + rules.text))
     if project and project_rules:
         stable += f"\n\nПравила проекта {project} для этого входящего:\n{project_rules}"
     if related_example:
         from dashboard.console.inbox.revisits import GUIDE
         stable += "\n\n" + GUIDE
+    if owner_answer and answer_agent:
+        stable += "\n\n" + answer_rule.AGENT_NOTE
     author = (context or {}).get("author")
     author = author if isinstance(author, dict) else {}
     variable = masked_json({
@@ -109,7 +113,7 @@ def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | N
         "project": project,
         "received_at": item.received_at.isoformat() if item.received_at else None,
         "summary": item.summary,
-        "owner_answer": owner_answer[:2000] if owner_answer else None,
+        **answer_rule.for_model(owner_answer, answer_agent, 2000),
         **({"related_example": related_example} if related_example else {}),
         "author": {"name": author.get("name"), "role": author.get("role")} if author else None,
         "thread": _thread(context),

@@ -7,7 +7,7 @@ from dashboard.console.inbox import rapid, repo, worker
 from dashboard.console.studio_team import state as st
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
-from vera_shared.inbox.clarification import KIND, answer_clarification, owner_answer
+from vera_shared.inbox.clarification import KIND, answer_clarification, read_answer
 from vera_shared.timeutil import utc_naive_now
 
 # Путь отката: прежние вопросы владельцу и пакетный разбор (INBOX_TRIAGE=legacy).
@@ -48,7 +48,7 @@ async def test_project_questions_are_panel_only_and_answers_stay_separate(sqlite
         assert (await _run(ident))["delivery"] == "manual"
     async with sqlite_db() as db:
         assert await answer_clarification(db, 1, "personal")
-    assert await owner_answer(2) is None
+    assert (await read_answer(2))["owner_answer"] is None
     assert (await st.find(KIND, "2"))["status"] == "open"
     await add(sqlite_db, _message(6, source=source))
     assert (await _run(6))["delivery"] == "manual"

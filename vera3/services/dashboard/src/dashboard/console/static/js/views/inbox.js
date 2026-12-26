@@ -124,6 +124,12 @@ export function inboxView(root, ctx) {
     await api.inboxExpected(id);
     await store.refresh("inbox");
   }
+  async function answer(id, text) {
+    const {accepted} = await api.inboxAnswer(id, text);
+    if (!accepted) throw new Error("Ваш ответ уже записан");
+    document.activeElement?.blur();
+    await store.refresh("inbox");
+  }
   async function enqueue(id) {
     if (creating.has(id)) return;
     creating.add(id);
@@ -261,7 +267,7 @@ export function inboxView(root, ctx) {
     newer.textContent = "Новых: " + fresh.size;
     const shown = data.items.filter(row => !fresh.has(row.id));
     const create = row => {
-      const item = inboxItem(row, rowName(row, titles), {open, enqueue, markExpected, sourceTitle:id => titles.get(id) || id});
+      const item = inboxItem(row, rowName(row, titles), {open, answer, enqueue, markExpected, sourceTitle:id => titles.get(id) || id});
       item[ROW] = row;
       return item;
     };

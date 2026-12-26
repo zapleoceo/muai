@@ -11,6 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.full_brief import whole_step
 from vera_shared.office.janitor.notes import janitor_notes
+from vera_shared.office.pm_engine import stand_in
 from vera_shared.redact_view import redact_tree, redact_view
 from vera_shared.room.attention import (
     BLOCKED,
@@ -238,6 +239,8 @@ def _questions(questions: Questions) -> list[QuestionView]:
     return [QuestionView(
         qid=q.qid, asked_by=q.asked_by, question=redact_view(q.question), asked_at=q.asked_at,
         status=q.status,
+        answered_instead=(stand_in(answers[-1].answered_by)
+                          if answers and q.status in ("answered", "acked") else None),
         answers=[AnswerView(text=redact_view(a.text), by=a.answered_by, at=a.answered_at)
                  for a in answers]) for q, answers in questions]
 

@@ -174,10 +174,18 @@ def owner_decides(question: str, title: str | None, next_action: str | None) -> 
                for part in parts)
     if step or names_money(question) or _asks_step(parts):
         return True
-    if not _CHOICE.search(_plain(question)):
-        return False
-    return names_money(title, next_action) or any(
-        _pair(part, _STEP_PAIRS) for text in (question, title, next_action) for part in _sentences(_plain(text)))
+    return asks_choice(question) and names_owner_matter(question, title, next_action)
+
+
+def asks_choice(question: str) -> bool:
+    """The question may name only the choice, then what is chosen stands in the card or in the message."""
+    return bool(_CHOICE.search(_plain(question)))
+
+
+def names_owner_matter(*texts: str | None) -> bool:
+    """Money or a step of the owner is named, asked or not."""
+    return names_money(*texts) or any(
+        _pair(part, _STEP_PAIRS) for text in texts for part in _sentences(_plain(text)))
 
 
 def _asks_step(sentences: list[str], *, named: bool = False) -> bool:

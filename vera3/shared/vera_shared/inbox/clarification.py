@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,6 +23,7 @@ from vera_shared.timeutil import utc_naive_now
 KIND = "inbox_clarification"
 # The question did not reach the owner, so the coordinators must learn about it.
 UNASKED = "unasked"
+GIST_CHARS = 1000
 _INBOX_CARD = re.compile(r"vera-inbox-([1-9][0-9]{0,18})")
 
 
@@ -99,14 +101,20 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
                                 manual_only: bool = False, required: bool = False) -> bool:
     """Keep the backlog visible without sending historical questions.
 
-    A `required` question that Telegram may not carry is marked for the coordinators."""
+    A `required` question that Telegram may not carry is marked for the coordinators.
+    `owner_decision` says who answers and is always kept. Only `delivery` says whether the bot may send."""
     event = await db.get(EventRow, event_id, with_for_update=True)
     if not event or event.triage_status == "hidden" or not question.strip():
         return False
     key = str(event_id)
-    existing = await db.get(Item, (KIND, key))
+    existing = await db.get(Item, (KIND, key), with_for_update=True, populate_existing=True)
     if existing:
-        return existing.body["status"] == "open"
+        if existing.body["status"] != "open":
+            return False
+        if owner_decision is True and not existing.body.get("owner_decision"):
+            existing.body = {**existing.body, "owner_decision": True}  # `delivery` stays, nothing is sent again
+            await db.flush()
+        return True
     now = utc_naive_now()
     prompt = redact_view(question.strip())[:3000]
     summary = decision_context(owner_context, prompt)
@@ -125,7 +133,8 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
     db.add(Item(kind=KIND, id=key, body={
         "event_id": event_id, "room": office_room(), "status": "open",
         "at": now.isoformat(), "project": project, "question": prompt,
-        **({"owner_decision": True, "owner_context": summary} if eligible and not related else {}),
+        **({"owner_decision": True} if owner_decision is True else {}),
+        **({"owner_context": summary} if owner_decision is True and summary else {}),
         "delivery": "pending" if eligible and not related else "manual",
         **({"signal_group": signal_group} if signal_group else {}),
         **({"grouped_with": related} if related else {}),
@@ -135,11 +144,39 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
     return True
 
 
-async def owner_answer(event_id: int) -> str | None:
-    """Read only this event's answer for its next dispatch attempt."""
+async def read_answer(event_id: int) -> dict[str, Any]:
+    """Read only this event's answer for its next dispatch attempt, see `answer_fields`."""
     async with get_session() as db:
         item = await db.get(Item, (KIND, str(event_id)))
-        return item.body.get("answer") if item and item.body["room"] == office_room() else None
+        return answer_fields(item.body if item and item.body["room"] == office_room() else {})
+
+
+def answer_fields(body: dict[str, Any]) -> dict[str, Any]:
+    """The answer and its author, always together: `answer_agent` is None when the owner answered himself."""
+    by = body.get("answered_by")
+    return {"owner_answer": body.get("answer"), "answer_agent": by if answer_rule.is_agent(by) else None}
+
+
+def owner_answer(row: dict[str, Any]) -> str | None:
+    """The answer in a row with `answer_fields`, if the owner wrote it: only it may become a rule or an instruction."""
+    return None if row.get("answer_agent") else row.get("owner_answer")
+
+
+async def learn_answer(db: AsyncSession, event_id: int, row: dict[str, Any]) -> str | None:
+    """The project named by the owner in a row with `answer_fields`. An agent's answer binds nothing."""
+    from vera_shared.inbox.policy import record_answer
+
+    said = owner_answer(row)
+    return await record_answer(db, event_id, None, said, "") if said else None
+
+
+def _gist(event: EventRow, body: dict[str, Any]) -> str:
+    """What the message is about, like the title of a card: the given context, the subject, the triage and the start."""
+    signals = (event.triage_metadata or {}).get("signals")
+    parts = [body.get("owner_context"), (event.metadata_ or {}).get("subject"),
+             *(s.get("summary") for s in (signals if isinstance(signals, list) else []) if isinstance(s, dict)),
+             (event.content_text or "")[:GIST_CHARS]]
+    return ". ".join(part for part in parts if isinstance(part, str) and part.strip())
 
 
 def answer_author(body: dict[str, object]) -> str | None:
@@ -155,7 +192,7 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: s
 
     by: None takes the agent of the Pult request (`answer_rule.caller`), else the owner. The first answer counts at once,
     the owner's answer replaces an agent's one. An agent never replaces an answer and never closes a question that
-    waits for the owner only (`owner_decision` or the words of `pm_consent`): ValueError with `answer_rule.REFUSED`.
+    waits for the owner only (`owner_decision` or `answer_rule.inbox_matter`): ValueError with `answer_rule.REFUSED`.
     False: nothing written, the current answer stays.
     """
     from vera_shared.inbox.policy import record_answer
@@ -174,8 +211,8 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: s
         raise ValueError("Вопрос недоступен")
     body = item.body
     agent = answer_rule.is_agent(by)
-    if agent and body["status"] == "open" and (body.get("owner_decision") or answer_rule.owner_matter(
-            by, (SEAT.get() or {}).get("session"), body["question"])):
+    if agent and body["status"] == "open" and (body.get("owner_decision") or answer_rule.inbox_matter(
+            by, (SEAT.get() or {}).get("session"), body["question"], _gist(event, body))):
         raise ValueError(answer_rule.REFUSED)
     step = answer_rule.verdict(answer_author(body), by)
     if body["status"] not in ("open", "answered") or step not in (answer_rule.FIRST, answer_rule.REPLACES):

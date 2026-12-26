@@ -126,7 +126,8 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
     if project and project != PRIVATE:
         step += f" Проект: {project}."
     if row.get("owner_answer"):
-        step += " Владелец уже ответил, ответ записан во входящем."
+        step += (f" На вопрос ответил агент {by}, не владелец, ответ записан во входящем."
+                 if (by := row.get("answer_agent")) else " Владелец уже ответил, ответ записан во входящем.")
     step += context.remarks(row, result)
     if brief and kind not in (ALARM, ALARM_REVIEW):
         step += f" Суть: {brief}"

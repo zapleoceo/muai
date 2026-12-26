@@ -169,6 +169,7 @@ class QuestionView(BaseModel):
     asked_at: datetime
     status: str
     answers: list[AnswerView]
+    answered_instead: str | None = None  # the agent whose answer the owner may still replace
 
 
 class HandoffOptions(BaseModel):

@@ -34,7 +34,7 @@ async def test_finance_both_protocols(monkeypatch, fallback):
     await ask(agent.build_messages({"task": "check-ledger"}, rules="ledger-policy"))
     system, data = _context(broker, "finance")
     assert "ledger-policy" in system and "check-ledger" in data and "suggest.plan_paid" in system
-    monkeypatch.setattr(event_review, "owner_answer", AsyncMock(return_value=None))
+    monkeypatch.setattr(event_review, "read_answer", AsyncMock(return_value={}))
     event = {"event_id": 1, "source": "telegram", "project": "personal", "tx_id": None,
              "money": [{"event_id": 1, "amount": 10, "currency": "USD"}]}
     await event_review._decide(event, SimpleNamespace(allowed=True, prompt="event-policy"), None, ask)

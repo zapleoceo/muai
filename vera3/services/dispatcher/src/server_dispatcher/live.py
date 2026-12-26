@@ -179,6 +179,8 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
         extra = {}
         if example := row.get("_related_example"):
             extra["related_example"] = example
+        if agent := row.get("answer_agent"):
+            extra["answer_agent"] = agent
         decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced or guessed,
                                 policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
     result = {**(_route_unplaced if unplaced or guessed else _route)(decision), "evidence": choice.evidence}

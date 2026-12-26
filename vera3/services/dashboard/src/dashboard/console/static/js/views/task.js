@@ -172,6 +172,20 @@ function question(card, entry, reload) {
     h("p", { class: "question" }, entry.question), form, close);
 }
 
+/** На вопрос ответил агент. Пока задача не закрыта, владелец может ответить иначе. */
+function otherwise(card, entry, reload) {
+  const { room, task_id: id } = card.item;
+  return h("li", { "data-key": "otherwise-" + entry.qid }, h("details", {},
+    h("summary", {}, "Ответить иначе"),
+    h("p", { class: "question" }, entry.question),
+    reasonForm("Заменить ответ", "Ответ", async (text) => {
+      await api.answer(room, id, entry.qid, text);
+      invalidate();
+      document.activeElement?.blur();
+      await reload();
+    }, { caption: `${agentName(entry.answered_instead)} — ${entry.answers.at(-1).text}`, hint: "Твой ответ" })));
+}
+
 function handoffDetail({kind, data}) {
   if (kind === "handoff_offer" && data?.action === "offer") {
     return h("div", {}, "Получатель — ", agentName(data.to), ". Оценка работы агента — ", effort(data.estimate_hours));
@@ -259,12 +273,14 @@ export function taskView(root, { params }) {
       panel.setAttribute("aria-label", heading.textContent);
     }
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
+    const instead = card.actions.length ? card.questions.filter((q) => q.answered_instead) : [];
     return [h("div", { class: "page" },
       h("header", { class: "task-head" },
         h("h1", {}, item.title),
         h("p", { class: "meta" }, `${card.task_number && !heading ? "№" + card.task_number + " · " : ""}${item.project || "без проекта"} · поставлена ${duration(item.age_s)} назад`),
         stateLine(card, item)),
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
+      instead.length ? h("ul", { class: "bare" }, ...instead.map((q) => otherwise(card, q, reload))) : null,
       taskSummary(card, item),
       taskSource(card),
       handoff(card, reload),

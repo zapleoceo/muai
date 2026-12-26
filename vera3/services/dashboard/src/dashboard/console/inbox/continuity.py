@@ -9,9 +9,13 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox import policy
 from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
-from vera_shared.inbox.clarification import KIND, is_answered
+from vera_shared.inbox.clarification import (
+    KIND,
+    answer_fields,
+    is_answered,
+    learn_answer,
+)
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
@@ -68,7 +72,7 @@ async def _restore(ident, now):
             return False
         if repeated and job.get("answer_repaired"):
             # One repair did not help. Another pass would repeat it.
-            await st.put(repo.RECEIPT, key, await unapplied.settle(db, event, receipt, question["answer"]))
+            await st.put(repo.RECEIPT, key, await unapplied.settle(db, event, receipt, question))
             return False
         stamp = jobs.stamp(now)
         # Restore only the original event. Keep the answer in its private question row.
@@ -166,7 +170,7 @@ async def _close(ident: int) -> bool:
                 or receipt.get("reaction") == "payment_notice"
                 or await recovery.guarded(db, ident, receipt)):
             return False
-        project = await policy.record_answer(db, ident, None, question["answer"], "")
+        project = await learn_answer(db, ident, answer_fields(question))
         await st.put(repo.RECEIPT, key, recovery.closed(
             receipt, NO_TASK_REASON, **({"project": project} if project else {})))
         return True

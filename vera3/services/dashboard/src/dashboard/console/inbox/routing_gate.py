@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox import policy
-from vera_shared.inbox.clarification import owner_answer, request_clarification
+from vera_shared.inbox.clarification import read_answer, request_clarification
 from vera_shared.inbox.wake import TRIAGE
 from vera_shared.office import pm_access
 from vera_shared.office.intake_common import office_room
@@ -86,7 +86,7 @@ def _delivery(row: Row, item: Row, text: str) -> Row:
     if not identity:
         return {}
     key = (identity, meta.get("message_thread_id"), " ".join(re.findall(r"\w+", text.casefold())))
-    return {"owner_decision": True, "owner_context": item.get("owner_context"),
+    return {"owner_context": item.get("owner_context"),
             "signal_group": sha256(json.dumps(key).encode()).hexdigest()}
 
 
@@ -106,7 +106,7 @@ def routine(row: Row) -> bool:
 
 async def prepare(row: Row, *, automatic: bool = True) -> Row | None:
     if (row.get("receipt") or {}).get("clarification") and not row.get("owner_answer"):
-        row["owner_answer"] = await owner_answer(row["id"])
+        row.update(await read_answer(row["id"]))
     choice = await policy.resolve_project(row)
     row["_project_choice"] = choice
     row["_policy"] = rules = await policy.load_policy(choice.project, "dispatcher")
@@ -187,7 +187,7 @@ async def question(db: AsyncSession, row: Row, item: Row) -> Row:
                    "question": text, "reason": "Вопрос владельцу · " + text}
     if not row.get("owner_answer") and await request_clarification(
             db, row["id"], text, project=item.get("project"),
-            required=unified(), **_delivery(row, item, text)):
+            required=unified(), owner_decision=item.get("owner_decision") is True, **_delivery(row, item, text)):
         result["clarification"] = True
     return result
 
