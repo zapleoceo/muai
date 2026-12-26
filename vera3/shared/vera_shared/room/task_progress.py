@@ -12,12 +12,14 @@ from vera_shared.office.batch_claims import keep_waiting, not_its_turn
 from vera_shared.office.pm_estimates import pm_rows, shown_estimate
 from vera_shared.room import estimate
 from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, owner_block
+from vera_shared.room.release_wait import release_ref
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import list_events, record_event
 from vera_shared.room.task_lease import ended_wait, held_row
 from vera_shared.room.task_status import BLOCKED, IN_PROGRESS
 from vera_shared.room.tasks import clear_holder_wait, task_dict
 from vera_shared.room.transitions import By, move
+from vera_shared.room.wait_link import awaited_ci, has_mark
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -25,6 +27,21 @@ STATE_KINDS = ("paused", "review", "resumed", "blocked", "unblocked")
 # paused/review живут только в журнале: статус задачи остаётся прежним
 STATE_TO_STATUS = {"blocked": BLOCKED, "unblocked": IN_PROGRESS, "resumed": IN_PROGRESS}
 MIN_CHECKPOINT_S, MAX_CHECKPOINT_S = 60, 86_400
+
+
+async def _record_remaining(s: AsyncSession, row: RoomTaskRow, hours: float | str | None,
+                            reason: str | None) -> dict[str, Any]:
+    data = estimate.record(row, hours, reason)
+    if not data or "estimate_reason" in data:
+        return data
+    previous = data["previous_estimate_hours"]
+    if previous is None:
+        pm = (await pm_rows(s, [row])).get((row.room, row.task_id), {})
+        if initial := shown_estimate(pm):
+            previous = initial["hours"]
+    if previous is not None and data["estimate_hours"] > previous:
+        raise ValueError(estimate.HINT_REASON)
+    return data
 
 
 async def progress(*, room: str, task_id: str, agent: str, fencing_token: int, result: str,
@@ -52,13 +69,7 @@ async def progress_held(s: AsyncSession, row: RoomTaskRow, *, result: str,
     now = utc_naive_now()
     if reason := await not_its_turn(s, row, now):
         raise TaskBusy(reason)
-    estimated = estimate.record(row, remaining_hours, estimate_reason)
-    if estimated and "estimate_reason" not in estimated:
-        pm = (await pm_rows(s, [row])).get((row.room, row.task_id), {})
-        if initial := shown_estimate(pm):
-            previous = estimated["previous_estimate_hours"]
-            if estimated["estimate_hours"] > (initial["hours"] if previous is None else previous):
-                raise ValueError("Укажите причину новой оценки в estimate_reason.")
+    estimated = await _record_remaining(s, row, remaining_hours, estimate_reason)
     row.last_progress_at, row.last_progress_text, row.updated_at = now, result, now
     ended = ended_wait(clear_holder_wait(row), now)  # результат закрывает ожидание держателя, не владельца
     if next_checkpoint_seconds is not None:
@@ -79,15 +90,7 @@ async def estimate_held(s: AsyncSession, row: RoomTaskRow, *, remaining_hours: f
     if await attestation_for(s, row.room, row.task_id):
         raise ValueError("attested task permits only receipt completion")
     hours = estimate.hours(remaining_hours)
-    reason = (estimate_reason or "").strip()
-    previous = row.estimate_hours
-    if previous is None and not reason:
-        pm = (await pm_rows(s, [row])).get((row.room, row.task_id), {})
-        if initial := shown_estimate(pm):
-            previous = initial["hours"]
-    if previous is not None and hours > previous and not reason:
-        raise ValueError("Укажите причину новой оценки в estimate_reason.")
-    data = estimate.record(row, hours, reason)
+    data = await _record_remaining(s, row, hours, estimate_reason)
     if not data:
         raise ValueError(estimate.HINT_BAD)
     row.updated_at = utc_naive_now()
@@ -117,9 +120,14 @@ async def set_state_held(s: AsyncSession, row: RoomTaskRow, *, state: str, reaso
     if state in ("resumed", "unblocked") and (await owner_block(s, row)).active:
         raise OwnerBlock(f"set_state({state}): task {row.task_id!r} awaits the owner; "
                          "only the owner's resolution lifts the block")
+    now = utc_naive_now()
+    if (state in ("resumed", "unblocked") and row.waiting_until is not None and row.waiting_until <= now
+            and not row.waiting_decision_owner and not has_mark(row.waiting_reason or "")
+            and not release_ref(row) and not await awaited_ci(s, row)):
+        clear_holder_wait(row)
     if state in STATE_TO_STATUS:
         move(row, STATE_TO_STATUS[state], by=By.HOLDER)
-    row.updated_at = utc_naive_now()
+    row.updated_at = now
     await record_event(s, room=row.room, task_id=row.task_id, kind=state, agent=row.lease_holder, at=row.updated_at,
                        session=row.holder_session, account=row.holder_account,
                        fencing_token=row.fencing_token, text=reason,

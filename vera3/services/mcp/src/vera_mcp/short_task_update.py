@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
-from vera_shared.room import estimate, task_change
+from vera_shared.room import task_change
 from vera_shared.room.passport_poll import after_write
 from vera_shared.room.session_runs import RunStage, RunState
 
@@ -79,8 +79,6 @@ async def task_update(
                         f"Отказал шаг: {STEPS[refused.step]}. Из этого вызова ничего не записано.") from refused
     task = task_view(changed.task)
     hint = NO_ESTIMATE if remaining is None and task.get("estimate_hours") is None else None
-    if changed.estimate_hint == estimate.HINT_REASON:
-        hint = estimate.HINT_REASON
     return {"ok": True, "status": task["status"], "lease_until": task["lease_until"],
             **filled({"waiting_until": task["waiting_until"], "estimate": hint, "run": changed.run,
                       "wait_ci": task.get("wait_ci"), "wait_hint": task.get("wait_hint")}),

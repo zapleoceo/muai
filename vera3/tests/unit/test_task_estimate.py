@@ -13,6 +13,7 @@ from vera_mcp import short_task_update
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import estimate, task_progress, task_wait, tasks
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 KEY = {"task_id": "est", "room": "main"}
@@ -43,11 +44,12 @@ async def test_estimate_is_asked_but_never_required(sqlite_db):
     first = await report(remaining_hours="1,5")
     assert first["estimate_hours"] == 1.5 and "estimate_hint" not in first
     assert (await report())["estimate_hint"] == estimate.HINT_UPDATE
-    assert (await report(remaining_hours=3))["estimate_hint"] == estimate.HINT_REASON
+    with pytest.raises(ValueError, match="estimate_reason"):
+        await report(remaining_hours=3)
     grown = await report(remaining_hours=4, estimate_reason=" tests failed ")
     assert grown["estimate_hours"] == 4 and "estimate_hint" not in grown
     data = (await log())[-1]["data"]
-    assert data["previous_estimate_hours"] == 3
+    assert data["previous_estimate_hours"] == 1.5
     assert data["estimate_reason"] == "tests failed"
 
 
@@ -125,6 +127,8 @@ async def test_changing_only_the_estimate_preserves_the_wait_and_progress(sqlite
     assert [event["data"]["estimate_hours"] for event in before_growth[-2:]] == [2, 1.5]
     with pytest.raises(ToolError):
         await short_task_update.task_update(**args, remaining_hours=3)
+    with pytest.raises(ToolError, match="estimate_reason"):
+        await short_task_update.task_update(**args, progress="Готов этап", remaining_hours=3)
     assert await log() == before_growth
     answer = await short_task_update.task_update(**args, remaining_hours=3, estimate_reason="Уточнены проверки")
     assert answer["waiting_until"] == waiting["waiting_until"]
@@ -139,6 +143,28 @@ async def test_changing_only_the_estimate_preserves_the_wait_and_progress(sqlite
         row = await db.get(RoomTaskRow, (KEY["room"], KEY["task_id"]))
         assert row.last_progress_at.isoformat() == previous["last_progress_at"]
         assert row.waiting_reason == "Ждём выдачи"
+
+
+@pytest.mark.parametrize(("expired", "reason", "cleared"), [
+    (True, "Отложенная работа", True),
+    (False, "Отложенная работа", False),
+    (True, "depends_on=build", False),
+])
+async def test_resume_clears_only_expired_unlinked_holder_wait(sqlite_db, expired, reason, cleared):
+    await tasks.claim(**KEY, agent="dot", lease_seconds=600, estimate_hours=2)
+    held = {**KEY, "agent": "dot", "fencing_token": 1}
+    await task_wait.wait(**held, until_seconds=300, reason=reason)
+    if expired:
+        async with sqlite_db() as db:
+            row = await db.get(RoomTaskRow, (KEY["room"], KEY["task_id"]))
+            row.waiting_until = utc_naive_now() - timedelta(seconds=1)
+
+    state = await task_progress.set_state(**held, state="resumed", reason="Продолжаю работу")
+
+    assert (state["waiting_until"] is None) == cleared
+    assert state["waiting_reason"] == (None if cleared else reason)
+    if cleared:
+        assert (await board_view(utc_naive_now())).items[0].board_stage == "work"
 
 
 def card(status="in_progress", hours=1.0, **extra):
