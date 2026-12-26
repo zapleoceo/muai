@@ -223,6 +223,10 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: s
     the owner's answer replaces an agent's one, the same words over work already begun only change the author. An agent never replaces an answer and never closes a question that
     waits for the owner only (`owner_decision` or `answer_rule.inbox_matter`): ValueError with `answer_rule.REFUSED`.
     False: nothing written, the current answer stays.
+
+    The caller runs it in `db.tx_retry.run_transaction`: Postgres may cancel the transaction in a deadlock with the
+    delivery of the card, and then all of it runs again. So it writes rows of the database only: no message, request or
+    notice to anybody outside, and nothing about the text in a log.
     """
     from vera_shared.inbox import new_answer
     from vera_shared.inbox.policy import record_answer

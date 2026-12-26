@@ -166,6 +166,7 @@
 | [office-pm-recovery.md](./office-pm-recovery.md) | Восстановление подготовки ТЗ PM |
 | [office-pm-model-selection.md](./office-pm-model-selection.md) | Выбор модели и допуск исполнителя PM |
 | [office-qa.md](./office-qa.md) | ОТК разработки |
+| [office-github-board.md](./office-github-board.md) | Состояние PR, CI и выпуска в карточке |
 | [office-guards.md](./office-guards.md) | Ограничители off/observe/enforce |
 | [office-janitor.md](./office-janitor.md) | Сторож брошенных карточек |
 | [watchdog-blocked.md](./watchdog-blocked.md) | Диспетчер заблокированных карточек |

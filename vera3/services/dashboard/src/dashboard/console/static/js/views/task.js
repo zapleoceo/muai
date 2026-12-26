@@ -6,6 +6,7 @@ import { invalidate, taskData } from "../store.js";
 import { agentName } from "../ui.js";
 import { liveView } from "../view.js";
 import { personalMark } from "./personal-mark.js";
+import { watchRevisions } from "./revision.js";
 import { taskAccounting } from "./task-accounting.js";
 import { actions } from "./task-actions.js";
 import { estimateHistory } from "./task-estimate.js";
@@ -28,7 +29,7 @@ function service(card, item) {
 }
 
 export function taskView(root, { params }) {
-  return liveView(root, () => taskData(params.room, params.taskId), (card, reload) => {
+  const view = liveView(root, () => taskData(params.room, params.taskId), (card, reload) => {
     const item = card.item.waiting_until === undefined && ["waiting", "stale_progress"].includes(card.item.state)
       ? {...card.item, waiting_until:card.waiting_until} : card.item;
     newest.set(item.room + "\n" + item.task_id, Math.max(0, ...card.events.map((event) => event.id)));
@@ -65,4 +66,5 @@ export function taskView(root, { params }) {
       h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),
       service(card, item))];
   });
+  return {...view, destroy: watchRevisions(root, () => view.refresh({keepInput: true}))};
 }
