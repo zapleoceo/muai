@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from vera_shared.llm import agent_registry, prompt_choice
 
-from dashboard.console import prompt_feedback, sniffer
+from dashboard.console import outbound, prompt_feedback, sniffer
 from dashboard.console.actions import require_same_origin
 from dashboard.console.prompt_code_rules import rule_count
 
+log = logging.getLogger(__name__)
 Project = Literal["vera", "sniffer"]
 AgentId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.-]{1,63}$")]
 Version = Annotated[int, Field(ge=0, le=2**53 - 1)]
@@ -55,10 +57,16 @@ async def _list(project: Project) -> list[dict[str, Any]]:
     return rows
 
 
+async def _listed(project: Project) -> list[dict[str, Any]]:
+    """`_list` в срок 8 с. Сбой (срок, отказ, чужой ответ) пишется в журнал и идёт дальше."""
+    async with outbound.watch("agent list failed", logger=log, project=project):
+        return await asyncio.wait_for(_list(project), 8)
+
+
 async def prompts(response: Response) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     projects: tuple[Project, ...] = ("vera", "sniffer")
-    results = await asyncio.gather(*(asyncio.wait_for(_list(p), 8) for p in projects), return_exceptions=True)
+    results = await asyncio.gather(*(_listed(p) for p in projects), return_exceptions=True)
     items, unavailable = [], []
     for key, result in zip(projects, results, strict=True):
         if isinstance(result, BaseException):
@@ -103,8 +111,10 @@ async def save_update(body: Update) -> dict[str, Any]:
     try:
         result = entry(body.project, raw)
     except ValidationError:
+        outbound.note("agent prompt save failed", error="InvalidReply", logger=log, project=body.project)
         raise HTTPException(503, "Не удалось подтвердить сохранение промпта.") from None
     if result["id"] != body.id:
+        outbound.note("agent prompt save failed", error="ForeignAgent", logger=log, project=body.project)
         raise HTTPException(503, "Вернулся другой агент. Обновите список.")
     await prompt_feedback.note_edit("prompt", project=body.project, agent=body.id, text=body.prompt)
     return result
