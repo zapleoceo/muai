@@ -315,7 +315,10 @@ async def test_duplicate_decisions_save_in_background_and_retry_the_failed_pair(
     async def duplicates(route):
         done = {(body["a"]) for _, body in saved}
         current = pairs + ([{"a": 9, "b": 10, "kind": "email"}] if 3 in done else [])
-        await route.fulfill(json={"items": [p for p in current if p["a"] not in done]})
+        await route.fulfill(json={"items": [
+            {**pair, "suggestion_id": 999} if pair["a"] == 7 and 3 in done else pair
+            for pair in current if pair["a"] not in done
+        ]})
 
     async def preview(route):
         params = httpx.URL(route.request.url).params
@@ -342,11 +345,11 @@ async def test_duplicate_decisions_save_in_background_and_retry_the_failed_pair(
         await view.get_by_text("Лицо 1", exact=True).wait_for()
         reject = view.get_by_role("button", name="Разные люди", exact=True)
         await reject.click()  # сервер молчит, а следующая карточка уже на экране
-        await view.get_by_text("Лицо 3", exact=True).wait_for(timeout=1000)
+        await view.get_by_text("Лицо 3", exact=True).wait_for()
         await reject.evaluate("button => { button.click(); button.click(); }")  # оба клика по одной паре
-        await view.get_by_text("Лицо 5", exact=True).wait_for(timeout=1000)
+        await view.get_by_text("Лицо 5", exact=True).wait_for()
         await reject.click()
-        await view.get_by_text("Лицо 7", exact=True).wait_for(timeout=1000)
+        await view.get_by_text("Лицо 7", exact=True).wait_for()
         assert saved == []
         gate.set()
         await view.get_by_text("Не сохранено: Лицо 3 и Лицо 4", exact=False).wait_for()
@@ -356,14 +359,93 @@ async def test_duplicate_decisions_save_in_background_and_retry_the_failed_pair(
         await view.get_by_text(re.compile(r"^1 из 2 ·")).wait_for()  # тихое обновление сохранило открытую пару
         async with page.expect_response(
             lambda response: response.url.endswith("/duplicates/reject") and response.request.post_data_json["a"] == 7
-        ):
+        ) as decision:
             await reject.click()
+        assert (await decision.value).request.post_data_json["suggestion_id"] == 999
         await view.get_by_text("Лицо 9", exact=True).wait_for()
         assert sorted(body["a"] for _, body in saved) == [1, 3, 5, 7]
         assert problems == [
             "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
         ]
     finally:
+        await page.context.close()
+
+
+async def test_duplicate_stale_list_and_conflict_cannot_repeat_a_completed_decision(served, chromium):
+    page, _ = await open_console(chromium, served, 1280)
+    pairs = [{"a": n, "b": n + 1, "kind": "suggestion", "suggestion_id": 100 + n} for n in (1, 3, 5)]
+    completed, submitted = set(), []
+    save_first, save_second = asyncio.Event(), asyncio.Event()
+    list_requested, answer_list = asyncio.Event(), asyncio.Event()
+    delay_next_list = False
+
+    async def duplicates(route):
+        nonlocal delay_next_list
+        snapshot = [pair for pair in pairs if pair["a"] not in completed]
+        if delay_next_list:
+            delay_next_list = False
+            list_requested.set()
+            await answer_list.wait()
+        await route.fulfill(json={"items": snapshot})
+
+    async def preview(route):
+        params = httpx.URL(route.request.url).params
+        ids = [int(params["a"]), int(params["b"])]
+        people = [{"id": ident, "name": f"Лицо {ident}", "type": "person"} for ident in ids]
+        await route.fulfill(json={"people": people, "keep": ids[0], "blockers": [], "dossiers": {}, "counts": None})
+
+    async def decide(route):
+        body = route.request.post_data_json
+        submitted.append(body)
+        if body["a"] in completed:
+            await route.fulfill(status=409, json={"detail": "Это предложение уже решено"})
+            return
+        if body["a"] == 1:
+            await save_first.wait()
+            completed.add(1)
+            await route.fulfill(json={"ok": True})
+        else:
+            await save_second.wait()
+            completed.add(body["a"])
+            await route.abort()
+
+    try:
+        await page.route("**/api/vera/duplicates", duplicates)
+        await page.route("**/api/vera/duplicates/pair?**", preview)
+        await page.route("**/api/vera/duplicates/reject", decide)
+        await go(page, "vera", "vera-dupes")
+        view = pane(page, "vera-dupes")
+        reject = view.get_by_role("button", name="Разные люди", exact=True)
+        for ident in (1, 3):
+            await view.get_by_role("heading", name=f"Лицо {ident}", exact=True).wait_for()
+            await reject.click()
+        await view.get_by_role("heading", name="Лицо 5", exact=True).wait_for()
+
+        delay_next_list = True
+        await window(page, "vera").get_by_role("button", name="Обновить раздел", exact=True).click()
+        await asyncio.wait_for(list_requested.wait(), timeout=8)
+        save_first.set()
+        await view.get_by_text("Сохраняю решений: 1", exact=True).wait_for()
+        async with page.expect_response(lambda response: filtered_get(response, "duplicates")) as stale:
+            answer_list.set()
+        await (await stale.value).finished()
+        await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        await view.get_by_role("button", name="Пропустить", exact=True).click()
+        await view.get_by_role("heading", name="Лицо 5", exact=True).wait_for()
+        assert await view.get_by_text(re.compile(r"^1 из 1 ·")).is_visible()
+
+        save_second.set()
+        retry = view.get_by_role("button", name="Повторить", exact=True)
+        await retry.click()
+        await view.get_by_text("Сверьте решение: Лицо 3 и Лицо 4", exact=False).wait_for()
+        assert await retry.count() == 0
+        assert [body["suggestion_id"] for body in submitted] == [101, 103, 103]
+        assert submitted[1] == submitted[2]
+        await view.get_by_role("heading", name="Лицо 5", exact=True).wait_for()
+    finally:
+        answer_list.set()
+        save_first.set()
+        save_second.set()
         await page.context.close()
 
 

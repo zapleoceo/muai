@@ -42,9 +42,19 @@ export function dupesView(root) {
   function renderNotes() {
     const rows = [...saves.values()];
     const saving = rows.filter((save) => save.state === "saving").length;
-    const failed = rows.filter((save) => save.state === "failed").map((save) => box("toolbar",
-      h("p", { class: "error", role: "alert" }, `Не сохранено: ${save.label} (${save.verb}). ${save.error}`),
-      button("Повторить", () => send(save), "plain")));
+    const failed = rows.filter((save) => save.state !== "saving").map((save) => {
+      if (save.state === "conflict") return box("toolbar",
+        h("p", { class: "error", role: "alert" }, `Сверьте решение: ${save.label}. ${save.error}`),
+        button("Обновить очередь", () => {
+          if (saves.get(save.key) !== save) return;
+          saves.delete(save.key);
+          renderNotes();
+          load({ quiet: true });
+        }, "plain"));
+      return box("toolbar",
+        h("p", { class: "error", role: "alert" }, `Не сохранено: ${save.label} (${save.verb}). ${save.error}`),
+        button("Повторить", () => { if (save.state === "failed") send(save); }, "plain"));
+    });
     notes.replaceChildren(
       ...(saving ? [h("p", { class: "muted", role: "status" }, `Сохраняю решений: ${saving}`)] : []), ...failed);
   }
@@ -54,6 +64,8 @@ export function dupesView(root) {
     renderNotes();
     try {
       const result = await api(`vera/duplicates/${save.path}`, save.body);
+      // Старый GET мог прочитать пару до подтверждения POST.
+      ++listRequest;
       saves.delete(save.key);
       if (save.path === "merge") {
         cache.clear();
@@ -62,9 +74,10 @@ export function dupesView(root) {
       renderNotes();
       if (![...saves.values()].some((row) => row.state === "saving")) load({ quiet: true });
     } catch (error) {
-      save.state = "failed";
+      save.state = error.status === 409 ? "conflict" : "failed";
       save.error = error.message;
       renderNotes();
+      if (save.state === "conflict") load({ quiet: true });
     }
   }
 
@@ -89,10 +102,11 @@ export function dupesView(root) {
       const [first, second] = pair.people;
       const stay = pair.keep === first.id ? first : second;
       const drop = stay === first ? second : first;
-      const body = { a: item.a, b: item.b, keep: stay.id, ...(item.suggestion_id ? { suggestion_id: item.suggestion_id } : {}) };
       const act = (path, text, verb) => () => {
         const current = items[at];
         if (saves.has(key) || request !== pairRequest || !current || keyOf(current.a, current.b) !== key) return;
+        const { a, b, suggestion_id } = current;
+        const body = { a, b, keep: stay.id, ...(suggestion_id ? { suggestion_id } : {}) };
         saves.set(key, { key, path, text, verb, body, label: `${first.name} и ${second.name}`, state: "saving", error: "" });
         items.splice(at, 1);
         if (at >= items.length) at = 0;
