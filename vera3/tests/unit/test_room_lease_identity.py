@@ -10,7 +10,7 @@ from vera_mcp import room_instance_tools as inst_tools
 from vera_mcp import room_question_tools as q_tools
 from vera_mcp import room_tools as r
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.room.lease_instances import StaleInstance
+from vera_shared.room.lease_check import StaleInstance
 from vera_shared.room.task_lease import apply_claim, claim_event, instance_required
 from vera_shared.room.tasks import StaleLease, TaskBusy
 from vera_shared.timeutil import utc_naive_now
@@ -121,7 +121,7 @@ def test_rebind_keeps_status_and_waits():
                       lease_until=now + timedelta(minutes=5), fencing_token=3,
                       holder_instance="li_x", holder_epoch=1, waiting_reason="ci",
                       waiting_until=now + timedelta(hours=1))
-    from vera_shared.room.lease_instances import LeaseIdentity
+    from vera_shared.room.lease_check import LeaseIdentity
     out = apply_claim(row, agent="claude", now=now, lease_seconds=60, session=None,
                       account=None, identity=LeaseIdentity("li_x", 2))
     assert (out, row.fencing_token, row.holder_epoch) == ("rebind", 4, 2)

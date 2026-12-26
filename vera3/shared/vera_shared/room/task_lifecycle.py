@@ -24,7 +24,7 @@ from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.jira_only import JiraOnly, is_jira_only, require_not_jira_only
 from vera_shared.room.late_renewal import regain
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
 from vera_shared.room.personal import is_personal

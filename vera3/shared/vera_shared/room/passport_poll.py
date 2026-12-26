@@ -20,7 +20,7 @@ from vera_shared.office.pm_presence import (
     declared_poll,
     listening_at,
 )
-from vera_shared.room.lease_instances import StaleInstance, handle_owner, verified_for_update
+from vera_shared.room.lease_check import StaleInstance, handle_owner, verified_for_update
 from vera_shared.room.source_kind import AGENT, current_source_kind
 from vera_shared.timeutil import utc_naive_now
 

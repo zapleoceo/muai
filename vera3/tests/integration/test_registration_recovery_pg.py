@@ -41,7 +41,7 @@ async def _dot(**kw):
 
 
 async def _live(pg_db, *issued):
-    from vera_shared.room.lease_instances import StaleInstance, resolve_instance
+    from vera_shared.room.lease_check import StaleInstance, resolve_instance
     found = []
     for item in issued:
         try:
@@ -67,7 +67,7 @@ async def test_parallel_recoveries_leave_one_live_handle(pg_db):
 
 
 async def test_recovery_against_resume_of_the_old_handle(pg_db):
-    from vera_shared.room.lease_instances import StaleInstance
+    from vera_shared.room.lease_check import StaleInstance
     first = await _dot()
     results = await asyncio.gather(_dot(recovery=first["recovery_key"]), _dot(resume=first["instance"]),
                                    return_exceptions=True)
@@ -80,7 +80,8 @@ async def test_owner_release_against_recovery_never_leaves_two_owners(pg_db):
     from dashboard.console import session_release
     from dashboard.console.registrations import registration_reference
     from fastapi import HTTPException
-    from vera_shared.room.lease_instances import SESSION_KEY, RegistrationConflict
+    from vera_shared.room.lease_keys import SESSION_KEY
+    from vera_shared.room.lease_names import RegistrationConflict
     first = await _dot()
     back, freed = await asyncio.gather(
         _dot(recovery=first["recovery_key"]),
@@ -239,7 +240,7 @@ async def test_a_replaced_broker_is_removed_and_the_current_one_stays(pg_db):
 @pytest.mark.parametrize("busy", ["instance", "card"])
 async def test_a_busy_row_is_skipped_without_waiting(pg_db, busy):
     from vera_shared.db.models_room import RoomTaskRow
-    from vera_shared.room.lease_instances import verified_for_update
+    from vera_shared.room.lease_check import verified_for_update
     from vera_shared.room.session_forget import forget_silent
     from vera_shared.room.task_store import _locked
     first = await _dev()
@@ -259,7 +260,7 @@ async def test_a_busy_row_is_skipped_without_waiting(pg_db, busy):
 
 
 async def test_contact_racing_two_passes_either_keeps_the_row_or_finds_it_gone(pg_db):
-    from vera_shared.room.lease_instances import StaleInstance, resolve_instance
+    from vera_shared.room.lease_check import StaleInstance, resolve_instance
     from vera_shared.room.passport_poll import touch
     from vera_shared.room.session_forget import forget_silent
     for n in range(12):
@@ -307,7 +308,7 @@ async def test_an_entry_that_waited_for_the_removal_gets_a_new_registration(pg_d
 
 
 async def test_parallel_returns_of_a_removed_session_leave_one_owner_of_the_name(pg_db):
-    from vera_shared.room.lease_instances import RegistrationConflict
+    from vera_shared.room.lease_names import RegistrationConflict
     from vera_shared.room.session_forget import forget_silent
     first = await _dev()
     await _silence(pg_db)

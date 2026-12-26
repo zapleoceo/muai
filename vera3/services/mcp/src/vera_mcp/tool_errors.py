@@ -20,7 +20,8 @@ from vera_shared.office.registry.access_contract import (
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room.handoff import HandoffError
 from vera_shared.room.jira_only import JiraOnly
-from vera_shared.room.lease_instances import RegistrationConflict, StaleInstance
+from vera_shared.room.lease_check import StaleInstance
+from vera_shared.room.lease_names import RegistrationConflict
 from vera_shared.room.messages import MessageConflict, RequestTaskRequired
 from vera_shared.room.owner_block import OwnerBlock
 from vera_shared.room.questions import QuestionNotFound, QuestionState

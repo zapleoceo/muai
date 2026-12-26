@@ -20,12 +20,9 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import live_signal
 from vera_shared.pult_bridge import VIA_MCP
-from vera_shared.room.lease_instances import (
-    NAME_FREED,
-    SESSION_KEY,
-    lock_names,
-    revoke_key,
-)
+from vera_shared.room.lease_keys import SESSION_KEY
+from vera_shared.room.lease_names import NAME_FREED, lock_names
+from vera_shared.room.lease_recovery import revoke_key
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import session

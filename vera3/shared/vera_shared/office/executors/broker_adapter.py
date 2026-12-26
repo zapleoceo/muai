@@ -72,7 +72,8 @@ from vera_shared.office.registry.passport import Profile, UsageReport, office_re
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
-from vera_shared.room.lease_instances import StaleInstance, register_instance
+from vera_shared.room.lease_check import StaleInstance
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.personal import is_personal
 
 log = logging.getLogger(__name__)

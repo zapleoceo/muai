@@ -6,7 +6,8 @@ from datetime import timedelta
 import pytest
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import handoff, owner_task_actions, qa, recovery, tasks
-from vera_shared.room.lease_instances import StaleInstance, register_instance
+from vera_shared.room.lease_check import StaleInstance
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.qa_independence import LEASE, RESERVE, authors_of, same_worker
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_progress import progress

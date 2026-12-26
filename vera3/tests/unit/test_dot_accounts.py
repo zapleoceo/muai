@@ -23,7 +23,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_presence
 from vera_shared.room import personal, task_queue
-from vera_shared.room.lease_instances import LeaseIdentity
+from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

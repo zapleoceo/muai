@@ -12,7 +12,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.office.agent_names import UNKNOWN
 from vera_shared.office.batch_capacity import invited
 from vera_shared.office.name_book import registered_name
-from vera_shared.room.lease_instances import instance_profile, register_instance
+from vera_shared.room.lease_check import instance_profile
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.passport_poll import FIELDS, INTERVAL, KEY, QUESTION, after_write
 
 from vera_mcp import office_rules

@@ -7,7 +7,7 @@ import httpx
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from vera_shared.pult_bridge import PATH, encode_call
-from vera_shared.room.lease_instances import SEPARATOR, StaleInstance, instance_profile
+from vera_shared.room.lease_check import SEPARATOR, StaleInstance, instance_profile
 
 from vera_mcp.auth import REALM_SCOPE_KEY, VERA_REALM, client_of
 from vera_mcp.room_common import Instance

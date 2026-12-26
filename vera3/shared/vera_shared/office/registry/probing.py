@@ -35,7 +35,7 @@ from vera_shared.office.registry.rows import (
     record_of,
     store_readiness,
 )
-from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
+from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 
 PROBE_TTL = timedelta(seconds=60)
 PROBE_RETRY_PAUSE = timedelta(seconds=10)

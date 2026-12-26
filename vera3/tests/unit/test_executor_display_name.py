@@ -14,11 +14,11 @@ from vera_shared.db.models_office_registry import (
     OfficeExecutorRow,
 )
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.room.lease_instances import (
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.lease_keys import (
     MAX_CLIENT_INFO_KEYS,
     RECOVERY_KEY,
     SESSION_KEY,
-    register_instance,
 )
 
 

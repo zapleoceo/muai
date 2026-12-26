@@ -14,7 +14,15 @@ from vera_mcp import hub_delegate
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_models
-from vera_shared.room import handoff, lease_instances, messages, qa, tasks
+from vera_shared.room import (
+    handoff,
+    lease_check,
+    lease_instances,
+    lease_names,
+    messages,
+    qa,
+    tasks,
+)
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -141,7 +149,7 @@ async def test_the_old_entry_keeps_working(rename):
     await tasks.claim(room="main", task_id="L1", agent="hub/claude", lease_seconds=600, instance=old["instance"])
     await rename()
     async with get_session() as s:
-        assert await lease_instances.resolve_instance(s, "claude", old["instance"])
+        assert await lease_check.resolve_instance(s, "claude", old["instance"])
     held = await tasks.claim(room="main", task_id="L1", agent="claude", lease_seconds=600, instance=old["instance"])
     assert held["lease_holder"] == "claude"
     assert await lease_instances.register_instance(principal="claude", session="S1", recovery=old["recovery_key"])
@@ -154,7 +162,7 @@ async def test_one_session_under_both_names_stays_with_the_latest_entry(rename):
     await rename.conn.execute("UPDATE room_lease_instances SET last_seen_at = last_seen_at - interval '1 hour' "
                               "WHERE instance_id = $1", direct["instance"].partition("~")[0])
     await rename()
-    with pytest.raises(lease_instances.RegistrationConflict):
+    with pytest.raises(lease_names.RegistrationConflict):
         await lease_instances.register_instance(principal="dot", session="DOT", recovery=direct["recovery_key"])
     assert await lease_instances.register_instance(principal="dot", session="dot", recovery=hub["recovery_key"])
     assert await lease_instances.register_instance(principal="dot", session="Other", recovery=other["recovery_key"])

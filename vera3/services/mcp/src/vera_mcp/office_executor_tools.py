@@ -16,7 +16,7 @@ from vera_shared import flags
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.dispatch import accept, offer_batches
 from vera_shared.office.registry import enrollment, passport, probing
-from vera_shared.room.lease_instances import instance_profile
+from vera_shared.room.lease_check import instance_profile
 from vera_shared.room.passport_poll import after_write
 
 from vera_mcp import office_probe_binding, office_rules

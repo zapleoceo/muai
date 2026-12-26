@@ -71,7 +71,8 @@ async def test_server_issues_distinct_instances_for_one_token(pg_db):
 
 async def test_two_instances_racing_for_one_session_bind_it_once(pg_db):
     from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-    from vera_shared.room.lease_instances import SESSION_KEY, register_instance
+    from vera_shared.room.lease_instances import register_instance
+    from vera_shared.room.lease_keys import SESSION_KEY
 
     first, second = await _hello(), await _hello()
     results = await asyncio.gather(
@@ -153,7 +154,7 @@ async def test_reconnect_rebinds_lease_and_fences_the_old_connection(pg_db):
 
 
 async def test_resume_of_a_superseded_or_foreign_instance_is_refused(pg_db):
-    from vera_shared.room.lease_instances import StaleInstance
+    from vera_shared.room.lease_check import StaleInstance
 
     first = await _hello()
     await _hello(resume=first["instance"])
@@ -164,7 +165,7 @@ async def test_resume_of_a_superseded_or_foreign_instance_is_refused(pg_db):
 
 
 async def test_forged_handle_from_public_ids_is_refused(pg_db):
-    from vera_shared.room.lease_instances import StaleInstance
+    from vera_shared.room.lease_check import StaleInstance
 
     real = await _hello()
     with pytest.raises(StaleInstance):

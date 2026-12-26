@@ -13,7 +13,7 @@ from pydantic import Field
 from vera_shared.office.batch_capacity import invited
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.room import messages, privacy, task_queue
-from vera_shared.room.lease_instances import SEPARATOR, forgotten, instance_profile
+from vera_shared.room.lease_check import SEPARATOR, forgotten, instance_profile
 from vera_shared.room.passport_poll import is_executor
 
 from vera_mcp import office_rules
