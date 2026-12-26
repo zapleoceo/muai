@@ -48,9 +48,13 @@ async def test_private_pm_brief_waits_for_a_listening_recipient(sqlite_db, monke
                                   event_id=1, trusted=False)
     assert await office_pm.tick()
     job = await st.find(office_pm.KIND, key)
-    assert job["state"] == "retry" and job.get("brief")
+    assert job["state"] == "ready" and job["stage"] == office_pm.CHOOSING and job.get("brief")
+    assert not job.get("executor_principal") and not job.get("executor_model")
     async with sqlite_db() as db:
-        assert not await db.get(RoomTaskRow, ("main", key))
+        task = await db.get(RoomTaskRow, ("main", key))
+        assert task.personal and task.status == "open" and task.responsible == SERVER_DISPATCHER
+        assert not task.lease_holder and task.next_checkpoint_at is None
+        assert not await db.scalar(select(RoomMessageRow).where(RoomMessageRow.task_id == key))
 
 
 @pytest.mark.parametrize("project", ["family", "vera"])
