@@ -27,9 +27,9 @@ from vera_shared.db import duet_pending as pending
 from vera_shared.db.engine import get_session
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic
+from vera_shared.telegram_send import classify_send_error
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.chat_echo import shown_since, visible_text
-from vera_shared.voice_help.delivery_claim import classify_send_error
 from vera_shared.voice_help.send_policy import REPEAT_NOTE, retry_delay
 
 from bot_telegram import own_messages, react_llm_notice

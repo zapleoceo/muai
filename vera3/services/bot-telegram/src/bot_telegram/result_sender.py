@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import datetime
 from html import escape
 
@@ -17,8 +16,9 @@ from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
 from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.room.task_number import task_number
+from vera_shared.telegram_send import Send, classify_send_error
 from vera_shared.timeutil import utc_naive_now
-from vera_shared.voice_help.delivery_claim import KEY, classify_send_error, settle
+from vera_shared.voice_help.delivery_claim import KEY, settle
 from vera_shared.voice_help.fact_route import PREFIX as FRESH_PREFIX
 from vera_shared.voice_help.fact_route import external_facts, fresh_answer, fresh_result
 from vera_shared.voice_help.hold import became_work, is_confirmed
@@ -60,7 +60,6 @@ from bot_telegram.formatting import TELEGRAM_MAX_CHARS
 from bot_telegram.office_links import numbered_message
 
 log = logging.getLogger(__name__)
-Send = Callable[[str, str], Awaitable[int]]
 #: Место под номер карточки, ссылку и пометку повтора.
 FOOTER_CHARS = 400
 DONE = "✅ "

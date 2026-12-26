@@ -15,6 +15,7 @@ from vera_shared.redact import redact_secrets
 from vera_shared.room.jira_only import JIRA_NOTICE
 from vera_shared.room.office_report import task_link
 from vera_shared.room.owner_actions import OWNER_AGENT
+from vera_shared.telegram_send import Send
 from vera_shared.voice_help.delivery_claim import KEY
 from vera_shared.voice_help.hold import (
     awaits_owner,
@@ -69,12 +70,7 @@ from vera_shared.voice_help.tracking import (
     task_holder,
 )
 
-from bot_telegram.result_sender import (
-    Send,
-    deliver_result,
-    result_unknown,
-    send_final,
-)
+from bot_telegram.result_sender import deliver_result, result_unknown, send_final
 
 log = logging.getLogger(__name__)
 
