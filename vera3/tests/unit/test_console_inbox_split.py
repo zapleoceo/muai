@@ -120,24 +120,30 @@ async def test_public_functions_buttons_and_typed_text_survive_refresh(served, c
 @pytest.mark.asyncio
 async def test_search_timer_is_one_and_window_close_removes_the_recovery_box(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280, "#inbox")
-    queries: list[str] = []
-
-    async def inbox(route):
-        queries.append(route.request.url)
-        await _answer()(route)
-
+    # Адрес пишется в момент вызова fetch: проверка не зависит от того, когда запрос дойдёт до теста.
+    await page.add_init_script("""window.searches = [];
+        const plain = window.fetch;
+        window.fetch = (url, ...rest) => {
+          if (/[?&]q=[^&]/.test(String(url))) window.searches.push(String(url));
+          return plain(url, ...rest);
+        };""")
     await page.clock.install()
-    await page.route(INBOX_REQUESTS, inbox)
+    await page.route(INBOX_REQUESTS, _answer())
     await page.reload()
     view = browser.view(page, "inbox")
     await view.locator(".inbox-item").wait_for()
-    queries.clear()
-    await view.get_by_role("searchbox").press_sequentially("ab")  # два ввода подряд — один отложенный запрос
-    await page.clock.fast_forward(100)
-    assert not [url for url in queries if "q=" in url]
+    # Часы стоят: время идёт только по fast_forward, скорость машины на отсчёт не влияет.
+    await page.clock.pause_at(await page.evaluate("Date.now() + 10000"))
+    search = view.get_by_role("searchbox")
+    await search.press_sequentially("a")
+    await page.clock.fast_forward(200)
+    await search.press_sequentially("b")  # второй ввод начинает отсчёт 280 мс заново
+    await page.clock.fast_forward(270)
+    assert await page.evaluate("window.searches") == []
     async with page.expect_response(lambda r: "q=ab" in r.url and "/api/inbox" in r.url):
-        await page.clock.fast_forward(400)
-    assert len([url for url in queries if "q=" in url]) == 1
+        await page.clock.fast_forward(20)
+    assert len(await page.evaluate("window.searches")) == 1
+    await page.clock.resume()
     await browser.window(page, "office").get_by_role("button", name="Закрыть", exact=True).click()
     await browser.window(page, "office").wait_for(state="detached")
     assert await page.locator(".inbox-recovery").count() == 0
