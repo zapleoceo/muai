@@ -119,4 +119,7 @@ async def test_a_lost_connection_stops_the_loop_before_another_process_starts_it
     await b.stop()
     watcher.cancel()
     assert not first.running and not second.running
-    assert await db.fetchval("SELECT pg_try_advisory_lock($1)", loops_owner.LOCK_KEY)
+    # The server drops the lock when it notices the closed connection, a moment after stop().
+    async with asyncio.timeout(20):
+        while not await db.fetchval("SELECT pg_try_advisory_lock($1)", loops_owner.LOCK_KEY):
+            await asyncio.sleep(0.02)
