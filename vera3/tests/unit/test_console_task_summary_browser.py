@@ -104,6 +104,8 @@ async def _open(chromium, served, width: int, state: dict):
     async def detail(route):
         card = await (await route.fetch()).json()
         fake = _card(state["case"])
+        if "revisions" in state:
+            fake["item"]["revisions"] = state["revisions"]
         await route.fulfill(json={**card, **fake, "item": {**card["item"], **fake["item"]}})
 
     await page.route(f"**/api/tasks/{KEY}", detail)
@@ -111,6 +113,22 @@ async def _open(chromium, served, width: int, state: dict):
     card = page.locator("[data-card='task:main:T-held']")
     await card.locator(".task-summary").wait_for()
     return page, card, errors
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_revision_summary(served, chromium, width):
+    revision = {"repo": "muai", "pr": 1033, "state": "merged", "release": "deployed", "sync": "fresh",
+                "sha": "b" * 40, "ci": "success", "review": "pass", "qa": "qa_submitted", "checked": _at(minutes=-2)}
+    page, card, errors = await _open(chromium, served, width, {"case": "work", "revisions": [revision]})
+    try:
+        facts = card.locator("[data-key=revisions]")
+        await expect(facts).to_contain_text("Выпущено · сверить с ОТК")
+        await expect(facts.locator("a")).to_have_attribute("href", "https://github.com/zapleoceo/muai/pull/1033")
+        await expect(facts).to_contain_text("Ревью PASS")
+        assert await browser.no_sideways_scroll(page)
+        assert errors == []
+    finally:
+        await page.context.close()
 
 
 STATES = {
@@ -303,7 +321,8 @@ async def test_board_names_the_executor_once(served, chromium, width):
         }.items():
             await expect(board.locator(f"[data-task={ident}] .executor-line")).to_have_text(lines)
         await expect(board).not_to_contain_text("Acer_Project_Cleanup")
-        await expect(board).not_to_contain_text("Отвечает")
+        await expect(board.locator("[data-task=two]")).to_contain_text("Отвечает Дот")
+        await expect(board.locator("[data-task=same]")).not_to_contain_text("Отвечает")
         for theme in ("dark", "light"):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", theme == "dark")
             colours = await board.locator(".status").evaluate_all("nodes => nodes.map(n => [n.closest('[data-task]').dataset.task, getComputedStyle(n).color])")

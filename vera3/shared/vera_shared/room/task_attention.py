@@ -33,6 +33,7 @@ from vera_shared.room.attention import (
 from vera_shared.room.owner_block import (
     BY_OWNER,
     Key,
+    LastEvent,
     folded_pauses,
     key_parts,
     last_events,
@@ -41,12 +42,13 @@ from vera_shared.room.owner_block import (
     snooze_event,
     snooze_of,
 )
-from vera_shared.room.review_guard import hand_in_news, handed_in
+from vera_shared.room.review_guard import SUBMISSIONS, hand_in_news, handed_in
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
 from vera_shared.timeutil import parse_iso_naive
 
 CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
+_LATEST_QA = "latest_qa"
 
 
 async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTaskRow],
@@ -124,7 +126,8 @@ async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: d
 
 
 async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
-                        now: datetime, *, for_display: bool = False) -> dict[tuple[str, str], Attention]:
+                        now: datetime, *, for_display: bool = False,
+                        latest_qa: dict[Key, LastEvent | None] | None = None) -> dict[tuple[str, str], Attention]:
     """Групповое чтение карточек и отдельно зависимостей за пределами страницы."""
     if not rows:
         return {}
@@ -137,11 +140,16 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         asked |= first_asked
         answered |= first_answered
         helpers |= await _question_helpers(s, {key: cards[key] for key in part})
-    last = await last_events(s, cards, attention_slots())
+    slots = attention_slots()
+    if latest_qa is not None:
+        slots[_LATEST_QA] = RoomTaskEventRow.kind.in_(("qa_required", *SUBMISSIONS))
+    last = await last_events(s, cards, slots)
     found: dict[Key, Attention] = {}
     for r in rows:
         key = (r.room, r.task_id)
         marks = last.get(key, {})
+        if latest_qa is not None:
+            latest_qa[key] = marks.get(_LATEST_QA)
         folded = folded_pauses(marks)
         claim = marks.get(CLAIMED)
         found[key] = attention(
