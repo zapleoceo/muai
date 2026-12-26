@@ -338,7 +338,7 @@ JSON-теле: вариант «параметры в адресе + пусто�
 `deposit_repo.account` — счёт депозита `poster:<account_scope()>` и счёт заказов и дивидендов с окончанием `:cafe`,
 `entries` — история обоих, `repo.scope_report` — состояние чтения
 одной области (`fin_sync_state`, `source='poster'`). Остаток зеркало 095 пишет на ручной счёт с тем же именем.
-`PosterError` хранит только код ответа. Тесты: `tests/unit/test_finance_poster.py`, `test_finance_poster_browser.py` (экран),
+`PosterError` хранит только код ответа. Тесты: `tests/unit/test_finance_poster.py`, `test_finance_poster_browser.py` (экран), `test_finance_poster_kept.py`,
 `tests/integration/test_finance_tables_pg.py`.
 
 ## Репозиторий `vera_shared.finance.repo`

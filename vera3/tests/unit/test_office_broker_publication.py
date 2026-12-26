@@ -626,7 +626,7 @@ async def test_only_an_open_pull_request_of_an_executor_is_continued(github, mon
     from functools import partial
 
     from vera_shared.office.executors import broker_continue
-    from vera_shared.office.executors.broker_returns import FROM_BASE, Rework
+    from vera_shared.office.executors.broker_return_kinds import FROM_BASE, Rework
 
     asked = httpx.MockTransport(lambda _: httpx.Response(200, json=pull))
     monkeypatch.setattr(broker_continue, "previous_pull", partial(broker_pr.previous_pull, transport=asked))

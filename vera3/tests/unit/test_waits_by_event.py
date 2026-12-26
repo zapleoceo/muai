@@ -12,6 +12,7 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import (
     owner_actions,
     questions,
+    queue_list,
     task_progress,
     task_queue,
     task_wait,
@@ -277,7 +278,7 @@ async def test_waiting_card_is_not_listed_as_free(sqlite_db):
     await change(CARD, lease_until=utc_naive_now() - timedelta(seconds=1))
 
     async def keys(queue):
-        return [t["task_id"] for t in await task_queue.list_tasks(room=R, status=None, limit=9, queue=queue)]
+        return [t["task_id"] for t in await queue_list.list_tasks(room=R, status=None, limit=9, queue=queue)]
 
     assert await keys("open") == [CARD] and await keys("unclaimed") == []
     await change(CARD, waiting_until=utc_naive_now() - timedelta(seconds=1))
