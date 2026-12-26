@@ -23,7 +23,7 @@ from vera_shared.office.batches import Card, batch_mode
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
-from vera_shared.room.lease_instances import LeaseIdentity, resolve_instance
+from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 from vera_shared.room.owner_block import answer_requeued
 from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.privacy import visible

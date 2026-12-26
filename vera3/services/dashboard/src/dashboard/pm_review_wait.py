@@ -8,7 +8,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from vera_shared.room.qa import LEASE, RESERVE, WORKER, engine_on, next_hour
+from vera_shared.room.qa import WORKER, next_hour
+from vera_shared.room.qa_independence import LEASE, RESERVE
+from vera_shared.room.qa_switch import engine_on
 
 GRACE = timedelta(minutes=15)
 #: The role writes this once per SHA when its CI is red and tells the developer.

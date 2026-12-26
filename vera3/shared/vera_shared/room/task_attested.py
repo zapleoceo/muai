@@ -5,7 +5,7 @@ from typing import Any
 
 from vera_shared.db.engine import get_session
 from vera_shared.office import file_barrier
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.task_errors import TaskBusy, TaskNotFound
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import require_lease

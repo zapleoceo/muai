@@ -4,9 +4,9 @@
 re-auth — Google продлевает access_token из refresh.
 
 Транспорт — `gmail_api`, разбор письма — `message_parse`, SQL — `gmail_store`;
-здесь курсор, дедуп по БД и сам прогон. Прежние имена (`refresh_access`,
-`_format_event`, `correspondent_of`, …) реэкспортируются отсюда. В журнал
-аккаунт попадает по id, не по адресу: адрес — персональные данные.
+здесь курсор, дедуп по БД и сам прогон. Имена транспорта и разбора берите из
+их модулей: отсюда они не реэкспортируются. В журнал аккаунт попадает по id,
+не по адресу: адрес — персональные данные.
 """
 from __future__ import annotations
 
@@ -31,8 +31,6 @@ from ingestor_gmail.gmail_api import (
     ScopeInsufficient,
     TokenRevoked,
     fetch_full_messages,
-    fetch_message_ids,
-    fetch_messages,
     history_pages,
     list_pages,
     refresh_access,
@@ -45,33 +43,13 @@ from ingestor_gmail.gmail_store import (
     mark_account_polled,
     still_current,
 )
-from ingestor_gmail.message_parse import (
-    _correspondent_entity_of,
-    _extract_text,
-    _format_event,
-    _html_to_text,
-    correspondent_of,
-)
+from ingestor_gmail.message_parse import _correspondent_entity_of, _format_event
 from ingestor_gmail.quarantine import (
     BadLetter,
     fault_reason,
     is_letter_fault,
     quarantine_event,
 )
-
-__all__ = [
-    "ScopeInsufficient",
-    "TokenRevoked",
-    "_extract_text",
-    "_format_event",
-    "_html_to_text",
-    "correspondent_of",
-    "fetch_full_messages",
-    "fetch_message_ids",
-    "fetch_messages",
-    "httpx",
-    "refresh_access",
-]
 
 log = logging.getLogger("gmail")
 

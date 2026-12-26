@@ -15,7 +15,7 @@ from vera_shared.office import device_route, pm_models, pm_presence, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.registry.access_workspaces_service import revoke_workspace
 from vera_shared.room import tasks
-from vera_shared.room.lease_instances import LeaseIdentity
+from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_queue import next_task

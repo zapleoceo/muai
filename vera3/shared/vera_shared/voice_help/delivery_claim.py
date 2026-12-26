@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import update
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
@@ -102,61 +102,3 @@ async def update_source(command_id: str, extra: dict[str, Any], *, only_state: s
             if res.rowcount == 1:
                 return True
     return False
-
-
-DEFINITE_FAILURES = frozenset({
-    "TelegramBadRequest", "TelegramForbiddenError", "TelegramUnauthorized",
-    "TelegramNotFound", "TelegramRetryAfter", "TelegramConflictError",
-    "TelegramEntityTooLarge", "TelegramMigrateToChat",
-})
-
-
-def classify_send_error(exc: BaseException) -> str:
-    """`error` — Telegram точно не доставил (безопасно повторить); иначе `unknown`.
-
-    Таймаут после отправки запроса, 5xx, обрыв соединения — исход неизвестен:
-    сообщение могло дойти, автоповтора нет.
-    """
-    names = {c.__name__ for c in type(exc).__mro__}
-    if names & DEFINITE_FAILURES or isinstance(exc, ConnectionRefusedError):
-        return "error"
-    if isinstance(exc, RuntimeError) and "OWNER_TELEGRAM_ID not set" in str(exc):
-        return "error"  # отказ до обращения к Telegram
-    return "unknown"
-
-
-async def claim_unless_accepted(command_id: str, room: str, task_id: str, owner: str,
-                                now: datetime) -> tuple[str, Any]:
-    """Заявка на финал мозга, пока исполнитель не принял задачу — одной транзакцией.
-
-    Блокируем строку задачи (её же блокирует `handoff.accept`) и строку очереди,
-    перепроверяем держателя и заявку, и только потом берём заявку. → ("won", None) |
-    ("executor", агент) — приняли до нас | ("lost", заявка) — финал уже занят.
-    """
-    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-    from vera_shared.voice_help.tracking import holder_of
-
-    async with get_session() as s:
-        task = await s.get(RoomTaskRow, (room, task_id), with_for_update=True)
-        holder, _ = await holder_of(s, room, task_id, task)
-        if holder:
-            return "executor", holder
-        # держатель исчез (done/release), но задачу вёл исполнитель: финал его
-        accepted = (await s.execute(
-            select(RoomTaskEventRow.agent).where(
-                RoomTaskEventRow.room == room, RoomTaskEventRow.task_id == task_id,
-                RoomTaskEventRow.kind == "handoff_accept")
-            .order_by(RoomTaskEventRow.id.desc()).limit(1))).scalar_one_or_none()
-        if accepted or (task is not None and task.status == "done"):
-            return "executor", accepted or "исполнитель"
-        row = await s.get(VoiceCommandRow, command_id, with_for_update=True)
-        if row is None:
-            return "lost", {"owner": "?", "state": "unknown"}
-        if row.help_state and owner == "brain":
-            return "executor", "executor"
-        current = (row.source or {}).get(KEY)
-        if current is not None and current["state"] != "error":
-            return "lost", current
-        row.source = {**(row.source or {}),
-                      KEY: {"owner": owner, "state": "claimed", "at": now.isoformat()}}
-        return "won", None

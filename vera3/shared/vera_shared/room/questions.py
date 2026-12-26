@@ -28,7 +28,7 @@ from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.answer_requeue import requeue_after_answer
 from vera_shared.room.attention import JIRA_QUESTION
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, unresolved_questions
 from vera_shared.room.question_view import list_questions, load_questions, question_dict

@@ -25,7 +25,7 @@ from vera_shared.office.executors.broker_runs import pump_run
 from vera_shared.office.executors.broker_stop import stop_runs
 from vera_shared.office.registry import enrollment, probing
 from vera_shared.office.registry.refusals import HelloRequired
-from vera_shared.room.lease_instances import StaleInstance
+from vera_shared.room.lease_check import StaleInstance
 
 log = logging.getLogger(__name__)
 

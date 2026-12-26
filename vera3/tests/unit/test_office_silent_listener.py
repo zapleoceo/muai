@@ -15,7 +15,7 @@ from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.pm_presence import LISTENER, listening_at
 from vera_shared.room import passport_poll as poll
-from vera_shared.room.lease_instances import _clean_info
+from vera_shared.room.lease_keys import _clean_info
 from vera_shared.room.source_kind import AGENT, writing_as
 from vera_shared.timeutil import utc_naive_now
 

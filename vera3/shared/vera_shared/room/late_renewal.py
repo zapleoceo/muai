@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.room.lease_instances import LeaseIdentity
+from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.task_errors import LateRefused
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import IN_PROGRESS

@@ -181,9 +181,9 @@ async def test_base_moving_during_the_read_retries_without_rejecting(monkeypatch
     async def reject(*args):
         rejected.append(args)
 
-    monkeypatch.setattr(qa_worker.qa, "pending", pending)
-    monkeypatch.setattr(qa_worker.qa, "engine_takes", lambda *args: False)
-    monkeypatch.setattr(qa_worker.qa, "reject_source", reject)
+    monkeypatch.setattr(qa_worker.qa_queue, "pending", pending)
+    monkeypatch.setattr(qa_worker.qa_switch, "engine_takes", lambda *args: False)
+    monkeypatch.setattr(qa_worker.qa_verdict, "reject_source", reject)
     client = qa_worker.ci_github.client
     transport = github("muai", 566, ["a.py"], patch_of("a.py"), pulls=moved)
     monkeypatch.setattr(qa_worker.ci_github, "client", lambda: client(transport))
@@ -207,9 +207,9 @@ async def test_paused_card_is_neither_rejected_nor_reviewed(monkeypatch):
     async def check(*args, **kwargs):
         started.append(args)
 
-    monkeypatch.setattr(qa_worker.qa, "pending", pending)
-    monkeypatch.setattr(qa_worker.qa, "engine_takes", lambda *args: False)
-    monkeypatch.setattr(qa_worker.qa, "reject_source", paused)
+    monkeypatch.setattr(qa_worker.qa_queue, "pending", pending)
+    monkeypatch.setattr(qa_worker.qa_switch, "engine_takes", lambda *args: False)
+    monkeypatch.setattr(qa_worker.qa_verdict, "reject_source", paused)
     monkeypatch.setattr(qa_worker.qa_broker, "check", check)
     client = qa_worker.ci_github.client
     transport = github("muai", 566, ["a.py"], patch_of("a.py", "b.py"))
@@ -230,8 +230,8 @@ async def test_cards_of_one_batch_pr_share_one_read_and_get_own_reviews(monkeypa
         started.append((task_id, revision, base, diff))
         return {"status": "qa_running"}
 
-    monkeypatch.setattr(qa_worker.qa, "pending", pending)
-    monkeypatch.setattr(qa_worker.qa, "engine_takes", lambda *args: False)
+    monkeypatch.setattr(qa_worker.qa_queue, "pending", pending)
+    monkeypatch.setattr(qa_worker.qa_switch, "engine_takes", lambda *args: False)
     monkeypatch.setattr(qa_worker.qa_broker, "check", check)
     client = qa_worker.ci_github.client
     patch = patch_of("a.py")

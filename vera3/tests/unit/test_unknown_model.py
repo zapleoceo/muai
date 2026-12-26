@@ -26,11 +26,8 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
 from vera_shared.office.agent_names import shown_model, stated_model
 from vera_shared.room import task_queue
-from vera_shared.room.lease_instances import (
-    OAUTH_CLIENT_KEY,
-    SESSION_KEY,
-    RegistrationConflict,
-)
+from vera_shared.room.lease_keys import OAUTH_CLIENT_KEY, SESSION_KEY
+from vera_shared.room.lease_names import RegistrationConflict
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

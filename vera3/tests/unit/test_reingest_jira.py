@@ -13,7 +13,7 @@ os.environ.setdefault("GMAIL_CLIENT_ID", "test-cid")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test-csec")
 
 from ingestor_gmail import reingest_run, reingest_store  # noqa: E402
-from ingestor_gmail.poller import _format_event  # noqa: E402
+from ingestor_gmail.message_parse import _format_event  # noqa: E402
 from ingestor_gmail.reingest import (  # noqa: E402
     CANDIDATE,
     IDENTICAL,

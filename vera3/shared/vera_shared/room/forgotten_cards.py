@@ -17,7 +17,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.name_book import registered_name
 from vera_shared.room.answer_requeue import requeue_answered
-from vera_shared.room.lease_instances import SESSION_KEY
+from vera_shared.room.lease_keys import SESSION_KEY
 from vera_shared.room.owner_block import owner_wait, unresolved_questions
 from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review

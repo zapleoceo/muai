@@ -38,7 +38,8 @@ from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.live_signal import beat_column
 from vera_shared.office.pm_presence import PULSE_TTL_S
 from vera_shared.room.forgotten_cards import FINAL, count_cards, held_by, return_cards
-from vera_shared.room.lease_instances import SESSION_KEY, lock_names
+from vera_shared.room.lease_keys import SESSION_KEY
+from vera_shared.room.lease_names import lock_names
 from vera_shared.room.personal import PERMANENT_NAMES
 from vera_shared.timeutil import utc_naive_now
 

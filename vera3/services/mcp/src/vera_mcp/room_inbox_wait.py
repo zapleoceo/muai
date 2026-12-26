@@ -19,6 +19,7 @@ from vera_shared.room.passport_poll import is_executor, listener_pulse, request_
 
 from vera_mcp import room_wake
 from vera_mcp.auth import client_of
+from vera_mcp.room_caller import outdate_profile
 from vera_mcp.room_common import (
     MAX_BODY_CHARS,
     Agent,
@@ -118,7 +119,9 @@ async def room_inbox_wait(
                 if answered or remaining <= 0:
                     return {**result, "timed_out": not answered}
             pause = min(remaining, HELD_RECHECK_S if held else RECHECK_S, pulse_due - loop.time())
-            if not await room_wake.wait_since(waiter, pause):
+            woken = await room_wake.wait_since(waiter, pause)
+            outdate_profile()
+            if not woken:
                 labels = None
                 room_wake.scan_cards(max_age_s=RECHECK_S)
 

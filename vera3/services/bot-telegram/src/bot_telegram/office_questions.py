@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from html import escape
 
@@ -27,6 +26,7 @@ from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
 from vera_shared.room.task_number import task_number
 from vera_shared.room.task_status import FINAL_STATUSES
+from vera_shared.telegram_send import Send
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
 
@@ -53,7 +53,6 @@ log = logging.getLogger(__name__)
 CLOSED = FINAL_STATUSES
 REMIND_AFTER = timedelta(days=1)
 ROUTED_PER_PASS = 20
-Send = Callable[[str, str], Awaitable[int]]
 
 
 async def _reason(db: AsyncSession, reply_id: int | None) -> str:

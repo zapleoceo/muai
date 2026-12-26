@@ -16,12 +16,9 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_models
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room import tasks
-from vera_shared.room.lease_instances import (
-    RegistrationConflict,
-    StaleInstance,
-    register_instance,
-    resolve_instance,
-)
+from vera_shared.room.lease_check import StaleInstance, resolve_instance
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.lease_names import RegistrationConflict
 from vera_shared.timeutil import utc_naive_now
 
 URL = "/console/api/registrations/free-session"

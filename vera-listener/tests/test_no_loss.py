@@ -17,16 +17,20 @@ from datetime import datetime
 import numpy as np
 import pytest
 
+import vera_listener.gateway_http as gw
 import vera_listener.lifecycle as lifecycle_mod
 import vera_listener.outbox as outbox_mod
 import vera_listener.sender as snd
+import vera_listener.session_file as session_mod
 from vera_listener.app import Listener
 from vera_listener.capture import MIC, SYSTEM
-from vera_listener.command_outbox import BROKEN_NOTICE, REJECTED_NOTICE, CommandOutbox
+from vera_listener.command_failed import BROKEN_NOTICE, REJECTED_NOTICE
+from vera_listener.command_outbox import CommandOutbox
 from vera_listener.commands import CommandWatch
 from vera_listener.config import Config
+from vera_listener.gateway_http import ACCESS_CODES
 from vera_listener.outbox import Outbox
-from vera_listener.sender import ACCESS_CODES, Sender
+from vera_listener.sender import Sender
 from vera_listener.status import Status
 from vera_listener.transcriber import Segment
 
@@ -86,17 +90,17 @@ class TestOneRuleForBothQueues:
             raise urllib.error.HTTPError(request.full_url, code, "x", {},
                                          io.BytesIO(b"body"))
 
-        monkeypatch.setattr(snd.urllib.request, "urlopen", refuse)
-        ok, retryable, info = snd.post_json("https://gw.invalid/v1/voice/session",
-                                            {"Authorization": "Bearer k"}, {})
+        monkeypatch.setattr(gw.urllib.request, "urlopen", refuse)
+        ok, retryable, info = gw.post_json("https://gw.invalid/v1/voice/session",
+                                           {"Authorization": "Bearer k"}, {})
         assert not ok
-        assert retryable is not snd.is_poison(info)
-        assert snd.is_poison(info) is (code in {400, 413, 422})
+        assert retryable is not gw.is_poison(info)
+        assert gw.is_poison(info) is (code in {400, 413, 422})
 
     def test_network_and_pending_have_no_code(self):
-        assert snd.http_code("URLError: <urlopen error>") is None
-        assert snd.http_code("HTTP 200 accepted — шлюз ещё обрабатывает") == 200
-        assert snd.http_code("HTTP 404: not found") == 404
+        assert gw.http_code("URLError: <urlopen error>") is None
+        assert gw.http_code("HTTP 200 accepted — шлюз ещё обрабатывает") == 200
+        assert gw.http_code("HTTP 404: not found") == 404
 
 
 class TestFailedComeBackOnce:
@@ -355,11 +359,11 @@ class TestPassesTakeSessionsByDueTime:
         def broken(request, timeout):
             raise http.client.BadStatusLine("garbage")
 
-        monkeypatch.setattr(snd.urllib.request, "urlopen", broken)
-        ok, retryable, info = snd.post_json("https://gw.invalid/v1/voice/session",
-                                            {"Authorization": "Bearer k"}, {})
+        monkeypatch.setattr(gw.urllib.request, "urlopen", broken)
+        ok, retryable, info = gw.post_json("https://gw.invalid/v1/voice/session",
+                                           {"Authorization": "Bearer k"}, {})
         assert (ok, retryable) == (False, True)
-        assert snd.http_code(info) is None and not snd.is_poison(info)
+        assert gw.http_code(info) is None and not gw.is_poison(info)
 
 
 BROKEN = {
@@ -414,7 +418,7 @@ class TestBrokenFileIsSetAside:
             tmp_path, lambda p: posted.append(p["meeting_id"]) or (True, True, "HTTP 200"))
         _ready(box, "a")
         _ready(box, "b")
-        real = outbox_mod.load_payload
+        real = session_mod.load_payload
 
         def locked(path):
             if path.stem == "a":

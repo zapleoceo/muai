@@ -20,16 +20,11 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.room import tasks
-from vera_shared.room.lease_instances import (
-    RECOVERY_AUDIT,
-    RECOVERY_KEY,
-    REVOKED_KEY,
-    SESSION_KEY,
-    RegistrationConflict,
-    StaleInstance,
-    register_instance,
-    resolve_instance,
-)
+from vera_shared.room.lease_check import StaleInstance, resolve_instance
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.lease_keys import RECOVERY_KEY, SESSION_KEY
+from vera_shared.room.lease_names import RegistrationConflict
+from vera_shared.room.lease_recovery import RECOVERY_AUDIT, REVOKED_KEY
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

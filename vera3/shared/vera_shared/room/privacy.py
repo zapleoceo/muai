@@ -18,7 +18,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
-from vera_shared.room.lease_instances import instance_profile, resolve_instance
+from vera_shared.room.lease_check import instance_profile, resolve_instance
 from vera_shared.room.personal import (
     PRIVATE_PROJECTS,
     is_personal,

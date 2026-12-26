@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.db.models_room import RoomTaskEventRow as Event
-from vera_shared.room.lease_instances import LeaseIdentity
+from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 

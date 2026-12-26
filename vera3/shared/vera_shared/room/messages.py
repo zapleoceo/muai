@@ -18,7 +18,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomCursorRow, RoomMessageRow, RoomTaskRow
 from vera_shared.room import block_review_reply, commit_order
 from vera_shared.room.event_outbox import enqueue_message_event
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.personal import addressee
 from vera_shared.room.privacy import visible
 from vera_shared.room.session_labels import _exclusive_labels

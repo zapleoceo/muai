@@ -33,7 +33,7 @@ from vera_shared.office.registry.attested_access import check_attestation_shape
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive_at
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.room.lease_instances import resolve_instance
+from vera_shared.room.lease_check import resolve_instance
 
 
 @dataclass(frozen=True)
