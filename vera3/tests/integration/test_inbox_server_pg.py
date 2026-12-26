@@ -352,6 +352,7 @@ asyncio.run(main())
             "TMP",
             "TEST_DATABASE_URL",
             "OFFICE_ROOM",
+            "INBOX_STORE",
         }
     }
     env["DATABASE_URL"] = env["TEST_DATABASE_URL"]
@@ -942,6 +943,9 @@ async def test_owner_pause_keeps_intake_and_delivery_running_and_resumes_d1(pg_s
 @pytest.mark.asyncio
 async def test_security_notice_live_route_to_owner_feed(pg_schema_reset, monkeypatch):
     """Письмо биржи → живой маршрут → решение → inbox_items → лента пульта; обычная почта без тревоги."""
+    # The console reads these on import, the integration run does not set them.
+    for name in ("TOKEN_SECRET", "TELEGRAM_BOT_TOKEN", "OWNER_TELEGRAM_ID"):
+        monkeypatch.setenv(name, os.environ.get(name) or "1" * 44)
     from dashboard.console.inbox import api, feed
     from vera_shared.inbox import owner_actions
     from vera_shared.inbox import repo as inbox_repo
