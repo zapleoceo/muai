@@ -78,8 +78,12 @@ def test_no_circular_imports():
 def test_callers_reach_each_name_where_it_is_declared():
     """Через модуль outbound вызывают только шаги отправки: переходника к соседям нет."""
     pattern = re.compile(r"\b(outbound(?:_journal|_message|_owner)?)\.([A-Za-z]\w*)")
+    # dashboard.console.outbound is another module: it logs failures of outside services.
+    namesake = re.compile(r"\bdashboard\.console(?:\.| import (?:\([^)]*|[^\n]*)\b)outbound\b")
     roots = [VERA3 / "services", VERA3 / "shared", VERA3 / "tests", VERA3 / "scripts"]
     for path in (p for root in roots if root.exists() for p in root.rglob("*.py")):
-        for module, attr in pattern.findall(path.read_text(encoding="utf-8")):
-            if module in MODULES and attr != "py":
+        text = path.read_text(encoding="utf-8")
+        checked = set(MODULES) - ({"outbound"} if namesake.search(text) else set())
+        for module, attr in pattern.findall(text):
+            if module in checked and attr != "py":
                 assert attr in _defined(module), f"{path}: {module}.{attr}"
