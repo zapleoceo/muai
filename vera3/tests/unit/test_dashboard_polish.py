@@ -17,6 +17,7 @@ from dashboard.source_state import State  # noqa: E402
 from dashboard.ui.shell import nav, page  # noqa: E402
 from dashboard.ui.theme import VERA_CSS  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from no_database import no_database  # noqa: E402, F401
 
 client = TestClient(app)
 

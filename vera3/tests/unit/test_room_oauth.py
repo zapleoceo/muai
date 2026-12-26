@@ -16,6 +16,7 @@ from mcp.server.auth.provider import (
     OAuthClientInformationFull,
     RegistrationError,
 )
+from no_database import no_database  # noqa: E402, F401
 from pydantic import AnyUrl
 from room_rpc_kit import enrolled_instance
 from vera_mcp.oauth_models import RoomOAuthGrant
