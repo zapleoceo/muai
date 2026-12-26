@@ -51,8 +51,9 @@ async def test_scheduled_wait_has_its_own_column(served, chromium, sqlite_db):
         await expect(table.locator("[data-column=stuck] [data-task=wait-elapsed]")).to_contain_text("Окно прошло")
         await expect(table.locator("[data-column=waiting] [data-task=scheduled]")).to_contain_text(
             "Ожидаем согласованное окно")
-        await expect(table.locator("[data-column=waiting] [data-task=wait-time]")).to_contain_text(
-            "Причина ожидания не указана")
+        missing = table.locator("[data-column=waiting] [data-task=wait-time] .kwait[data-wait=missing]")
+        await expect(missing.locator("[data-wait-what]")).to_have_text("Ждёт: Причина не указана")
+        await expect(missing.locator(".kwait-review")).to_contain_text("Нужен разбор")
         await expect(table.locator("[data-column=new] [data-task=planned]")).to_be_visible()
         await expect(table.locator("[data-task=scheduled]")).to_contain_text("Исполнителя подбирает Диспетчер")
         await expect(table.locator(".janitor")).to_have_count(0)
