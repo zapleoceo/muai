@@ -3,8 +3,9 @@
 
 The answer takes the rows `office_pm` and `inbox_receipt`, then the card. The delivery takes the card, then `office_pm`.
 Two real transactions meet there. Barriers (events) put them in that order, no pauses: the delivery holds the card,
-the answer holds the brief and waits for the card, only then the delivery asks for the brief. Postgres cancels the
-transaction that has waited longer, that is the answer.
+the answer holds the brief, the delivery waits for the brief, only then the answer asks for the card and closes the
+circle. Postgres looks for a circle once per wait, after `deadlock_timeout`. The delivery has a timeout longer than the
+test, so the answer is the one that finds the circle and is cancelled, however slow the machine is.
 """
 from __future__ import annotations
 
@@ -57,8 +58,9 @@ class Meeting:
 
     def __init__(self, monkeypatch, ident: int, key: str):
         self.ident, self.key = ident, key
-        self.delivery_holds_card = asyncio.Event()
-        self.answer_waits_for_card = asyncio.Event()
+        self.answer_holds_brief = asyncio.Event()
+        self.delivery_waits_for_brief = asyncio.Event()
+        self.delivery_pid = 0
         self.answer_tries = 0
         real = new_answer.lock
 
@@ -66,7 +68,8 @@ class Meeting:
             found = await real(db, event_id)  # the answer holds the receipt and the brief now
             self.answer_tries += 1
             if self.answer_tries == 1:  # only the first try waits: the repeat must go through
-                await self.delivery_holds_card.wait()
+                self.answer_holds_brief.set()
+                await self.delivery_waits_for_brief.wait()
             return found
 
         monkeypatch.setattr(new_answer, "lock", lock)
@@ -74,20 +77,23 @@ class Meeting:
     async def delivery(self) -> None:
         """The order of `delivery*.py`: the card first, then the brief and the receipt. It writes the issue once."""
         async with get_session() as db:
+            await db.execute(text(f"SET LOCAL deadlock_timeout = '{LIMIT_S * 2}s'"))
             await db.get(RoomTaskRow, ("main", self.key), with_for_update=True)
-            self.delivery_holds_card.set()
-            await self.answer_waits_for_card.wait()
-            await db.get(Item, (new_answer.BRIEF, self.key), with_for_update=True)  # the answer holds it: the cycle
+            pid = await db.scalar(text("SELECT pg_backend_pid()"))
+            await self.answer_holds_brief.wait()
+            self.delivery_pid = pid  # from here on its only wait for a lock is the one for the brief
+            await db.get(Item, (new_answer.BRIEF, self.key), with_for_update=True)
             await db.get(Item, (new_answer.RECEIPT, str(self.ident)), with_for_update=True)
             await record_event(db, room="main", task_id=self.key, kind="progress", agent="office_dashboard",
                                source_kind="service", text=ISSUED)
 
     async def watch(self) -> None:
-        """The answer is waiting for the card when Postgres shows a lock that is not granted."""
+        """The delivery is waiting for the brief when Postgres shows its lock that is not granted."""
         async with get_session() as db:
-            while not await db.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")):
+            while not await db.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted AND pid = :pid"),
+                                      {"pid": self.delivery_pid}):
                 await asyncio.sleep(0.01)
-        self.answer_waits_for_card.set()
+        self.delivery_waits_for_brief.set()
 
 
 async def _world():
