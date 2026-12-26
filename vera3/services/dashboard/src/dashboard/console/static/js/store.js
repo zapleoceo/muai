@@ -31,9 +31,15 @@ function confirmed(r) {
  * `lost` — сорвалось чтение целиком, а не одни изменения. `denied` — отказ в доступе: держится до удачного чтения. */
 function missed(r, error, whole) {
   // Сессия закончилась: о ней говорит плашка из api.js, уже показанные данные не меняются.
-  if (error?.session && r.state.ready) return;
-  const denied = [401, 403].includes(error?.status) || r.state.denied;
+  if (error?.session && r.state.ready && !r.spec.clearOnDenied) return;
+  // A signed but expired session preserves the draft in this tab (#1020).
+  // Revoked/unknown 401 and explicit 403 are real access denials.
+  const denied = ([401, 403].includes(error?.status) && !error?.expired) || r.state.denied;
   r.state = { ...r.state, error, denied, lost: whole || r.state.lost };
+  // Question text is private. No stale data after an explicit denial, including 401.
+  if (denied && r.spec.clearOnDenied) {
+    r.state = { ...r.state, items: new Map(), order: [], ready: true };
+  }
   tell(r, emptyDiff(false));
 }
 
@@ -92,6 +98,8 @@ function full(r) {
     return true;
   }, (error) => {
     if (gen < r.applied || asked !== r.params) return false;
+    // An older successful read must never restore cleared private questions.
+    if (r.spec.clearOnDenied && !error?.expired && [401, 403].includes(error?.status)) r.applied = gen;
     missed(r, error, true);
     return false;
   });
@@ -218,7 +226,11 @@ export const store = {
       // У ресурса с курсором той же темы сверяем сам курсор — чтение могло опередить поток.
       if (initial && known === undefined) {
         if (r.spec.cursorTopic !== topic || r.state.cursor === null || String(r.state.cursor) === String(cursor)) continue;
-      } else if (cursor !== null && known === cursor) continue;
+      } else if (cursor !== null && known === cursor) {
+        // A repeat task cursor has no new detail keys. Keep the old fallback.
+        if (topic === "tasks" && r.spec.cursorTopic === "tasks") invalidate();
+        continue;
+      }
       jobs.push(wake(r));
     }
     return Promise.all(jobs).then((results) => !results.includes(false));
@@ -238,6 +250,7 @@ store.define("tasks", {
   keyOf: taskKey,
   async load() {
     const data = await api.boardQueue();
+    invalidate(); // a full/unknown task signal invalidates all detail reads
     // без списка ответ неполный: пустая доска означала бы «карточек нет»
     if (!Array.isArray(data?.items)) throw new Error("Неполный ответ доски");
     return { items: data.items, cursor: data.cursor, meta: queueMeta(data) };
@@ -245,10 +258,37 @@ store.define("tasks", {
   async changes(cursor) {
     const data = await api.queueChanges(cursor, true);
     if (data.full) return { full: true };
-    return { items: data.items, removed: data.removed.map(([room, id]) => JSON.stringify([room, id])),
+    const removed = data.removed.map(([room, id]) => JSON.stringify([room, id]));
+    invalidateTaskReads([...data.items.map(taskKey), ...removed]);
+    return { items: data.items, removed,
       cursor: data.cursor, meta: queueMeta(data) };
   },
 });
+
+const questionKey = (item) => JSON.stringify([item.room, item.task_id, item.qid]);
+store.define("ownerQuestions", {
+  topics: [],
+  keyOf: questionKey,
+  clearOnDenied: true,
+  async load() {
+    const data = await api.ownerQuestions();
+    if (!Array.isArray(data?.items)) throw new Error("Неполный ответ вопросов");
+    return { items: data.items };
+  },
+});
+
+/** A confirmed answer vanishes even if the following GET fails or an older GET is still in flight. */
+export function ownerAnswered(room, id, qid) {
+  const r = resource("ownerQuestions");
+  const key = JSON.stringify([room, id, qid]);
+  const items = new Map(r.state.items);
+  if (!items.delete(key)) return;
+  r.applied = ++generation;
+  r.state = { ...r.state, items, order: [...items.keys()] };
+  const diff = emptyDiff(false);
+  diff.removed.add(key);
+  publish(r, diff, false);
+}
 
 /** Колонки доски из ресурса `tasks`: done — только закрытые за сутки (или архив). */
 export function groupTasks(items, { archive = false } = {}) {
@@ -287,6 +327,18 @@ function read(key, load, fresh = FRESH_MS) {
 }
 
 export const invalidate = () => reads.clear();
+export const invalidateTask = (room, id) => reads.delete(JSON.stringify([room, id]));
+/** Task signals have no card key until the queue delta returns: widgets can read in parallel. */
+export function invalidateNonTaskReads() {
+  for (const key of reads.keys()) if (!key.startsWith("[")) reads.delete(key);
+}
+/** Changed-task IDs come from the existing queue delta. Its absent/full fallback
+ * keeps the broad invalidation; other widgets still refresh on a task signal. */
+function invalidateTaskReads(keys) {
+  if (!keys.length) return invalidate();
+  const affected = new Set(keys);
+  for (const key of reads.keys()) if (!key.startsWith("[") || affected.has(key)) reads.delete(key);
+}
 export const activeQueue = () => read("active", () => api.queue("active"));
 export const overviewData = () => read("overview", api.overview);
 export const hubData = () => read("hub", api.hubStatus);
