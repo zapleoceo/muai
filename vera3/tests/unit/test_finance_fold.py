@@ -8,7 +8,7 @@ from datetime import datetime
 import pytest
 import test_console_browser as browser
 from console_kit import client, console_app
-from dashboard.console.finance import ledger, sources
+from dashboard.console.finance import ledger, letter_extract, letter_fold
 from test_finance import URL, entry, seed_receipts, write
 
 chromium, served = browser.chromium, browser.served
@@ -55,14 +55,14 @@ def test_every_sum_of_any_letter_stays_reachable(seed):
         files = [_text(rnd) for _ in range(rnd.randint(0, 2))]
         letter = _row(body, rnd.choice(["Your receipt", "Invoice", "Payment", "Refund"]), [f for f, _ in files],
                       rnd.choice(["gmail", "gmail", "telegram"]))
-        items = sources.extract(letter, set())
+        items = letter_extract.extract(letter, set())
         everything = sorted([*sums, *(s for _, more in files for s in more)])
         assert sorted((i["currency"], int(float(i["amount"]))) for i in items) == everything, letter
-        rows = sources.fold(items, {})
+        rows = letter_fold.fold(items, {})
         assert set(_reach(rows)) == {i["id"] for i in items}, letter
         waiting = {r["id"] for r in rows if r["needs_review"]}
         for item in items:
-            posted, rejected = (sources.fold(items, {item["id"]: v}) for v in (True, False))
+            posted, rejected = (letter_fold.fold(items, {item["id"]: v}) for v in (True, False))
             assert set(_reach(posted)) == {i["id"] for i in items}, letter
             assert item["id"] in {r["id"] for r in posted}, letter  # проведённая сумма — своя строка
             assert set(_reach(rejected)) == {i["id"] for i in items} - {item["id"]}, letter
@@ -83,16 +83,16 @@ def test_every_quoted_payment_of_any_thread_stays_reachable(seed):
             letter = _row(f"{body};\n{head}\n> " + "\n> ".join(quotes), "Re: lessons")
             letter["id"] = ident
             letter["at"] = datetime(2026, 1, 4 + ident, 5)
-            items += sources.extract(letter, set())
+            items += letter_extract.extract(letter, set())
             expected += len(sums) + sum("price" not in q for q in quotes)
         ids = {i["id"] for i in items}
         assert len(items) == len(ids) == expected
-        placed = sources.place_quotes(items)
-        rows = sources.fold(placed, {})
+        placed = letter_fold.place_quotes(items)
+        rows = letter_fold.fold(placed, {})
         assert set(_reach(rows)) == ids
         for item in items:
             for verdict in (True, False):
-                rest = sources.fold(placed, {item["id"]: verdict})
+                rest = letter_fold.fold(placed, {item["id"]: verdict})
                 assert set(_reach(rest)) == ids - (set() if verdict else {item["id"]})
                 explicit = {r["id"] for r in rows if r["needs_review"] and r["cited"] and not r["others"]} - {item["id"]}
                 assert explicit <= {r["id"] for r in rest if r["needs_review"]}
@@ -112,16 +112,16 @@ def test_every_quoted_payment_of_any_thread_stays_reachable(seed):
     ("$30.00 Paid January 2, 2026\nReceipt number 1111-2222\nAmount paid $30.00", ["30.00"], ["30.00"]),
 ], ids=["yesterday", "other currency", "zero receipt", "two cards", "two cards, numbered", "by card", "by Visa", "to Ann", "purchase", "two tickets", "heading"])
 def test_explicit_payments_are_rows_and_the_rest_lies_inside(body, rows, inside):
-    items = sources.extract(_row(body), set())
-    found = sources.fold(items, {})
+    items = letter_extract.extract(_row(body), set())
+    found = letter_fold.fold(items, {})
     assert sorted(r["amount"] for r in found if r["needs_review"]) == sorted(rows)
     assert sorted({i["amount"] for r in found for i in r["others"]} | {r["amount"] for r in found if not r["needs_review"]}) == inside
 
 
 def test_after_the_main_sum_is_rejected_only_implicit_sums_need_no_decision():
-    items = sources.extract(_row("Receipt number 1111-2222\nPlan $24.00\nVAT $6.00\nAmount paid $30.00\nyou paid 5 EUR"), set())
-    main = next(r for r in sources.fold(items, {}) if r["amount"] == "30.00")
-    left = sources.fold(items, {main["id"]: False})
+    items = letter_extract.extract(_row("Receipt number 1111-2222\nPlan $24.00\nVAT $6.00\nAmount paid $30.00\nyou paid 5 EUR"), set())
+    main = next(r for r in letter_fold.fold(items, {}) if r["amount"] == "30.00")
+    left = letter_fold.fold(items, {main["id"]: False})
     assert [r["amount"] for r in left if r["needs_review"]] == ["5"]
     rest, = (r for r in left if not r["needs_review"])
     assert rest["classification"] == "offer" and [rest["amount"], *(o["amount"] for o in rest["others"])] == ["24.00", "6.00"]

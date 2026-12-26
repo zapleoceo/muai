@@ -8,12 +8,13 @@ import pytest
 import test_console_browser as browser
 from console_kit import client, console_app
 from dashboard.console.finance import (
+    budget_agent,
     bybit_sync,
     ledger,
     letter_cache,
+    letter_extract,
     review_queue,
     scope,
-    sources,
 )
 from dashboard.console.financier import suggestions
 from dashboard.console.studio_team import state as st
@@ -119,13 +120,13 @@ async def test_reading_the_bank_again_does_not_rebuild_the_queue(sqlite_db, buil
 
 
 async def test_only_a_changed_letter_is_read_again_and_not_in_the_event_loop(sqlite_db, monkeypatch):
-    read, original = [], sources.extract
+    read, original = [], letter_extract.extract
 
     def spy(row, *args):
         read.append((row["content"], threading.current_thread() is threading.main_thread()))
         return original(row, *args)
 
-    monkeypatch.setattr(sources, "extract", spy)
+    monkeypatch.setattr(letter_extract, "extract", spy)
     monkeypatch.setattr(letter_cache, "_known", type(letter_cache._known)())
     await letters("Transaction 11 USD", "Transaction 12 USD")
     async with client(console_app()) as c:
@@ -207,10 +208,10 @@ async def test_a_page_and_a_whole_month_agree(sqlite_db):
     await letters(*[f"Transaction {n + 1} USD" for n in range(205)])
     pages, before = [], ""
     while before is not None:
-        page = await sources.collect("", before)
+        page = await budget_agent.collect("", before)
         pages += page["items"]
         before = page["next"]
-    whole = await sources.BudgetAgent.review("", size=None)
+    whole = await budget_agent.BudgetAgent.review("", size=None)
     assert whole["next"] is None and {i["id"] for i in whole["items"]} == {i["id"] for i in pages} and len(pages) == 205
 
 
