@@ -21,10 +21,15 @@ from dashboard.console.department import api as department_api
 from dashboard.console.department import role_worker, roles, sending, store, worker
 from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
+from office_pm_helpers import quota
 from sqlalchemy import func, select
+from test_inbox_dispatch import add
+from test_inbox_routing import here
+from test_pm_complexity import SONNET, _profile
 from vera_mcp.room_redact import task_view
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import (
     RoomMessageRow,
     RoomTaskAnswerRow,
@@ -33,7 +38,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.llm.agent_registry import TEMPLATES
-from vera_shared.office import agent_answer, full_brief, pm_engine, question_route
+from vera_shared.office import agent_answer, full_brief, pm_engine, pm_models, question_route
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, task_queue, tasks
@@ -741,6 +746,33 @@ async def test_with_off_the_registered_role_takes_nothing(broker, monkeypatch):
     assert (await office_pm._claim())["id"] == "c"
     assert not await bot.send_next(AsyncMock(return_value=5), 7, 8)  # the bot gives the question to Duet and DOT
     assert await to_owner_when_confirmed(qid)
+
+
+async def test_a_ready_brief_waits_while_the_quota_of_its_executor_is_low(broker, sqlite_db):
+    """The role looks for an executor by the models of the brief it has just got. Without them the issue itself would
+    refuse, as a failure, and after six of them the card would leave without its brief."""
+    broker.replies = [BRIEF]
+    await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SONNET), quota("Acer_Panel", used=95))
+    await order(project="Vera")
+    for _ in range(pm_brief_role.FAILURES + 3):
+        await worker.tick(schedule=False)
+        assert not await office_pm.tick()  # the old PM leaves the brief to the role
+        event, = await store.rows()
+        await store.save({**event, "due": None})
+    for _ in range(2):  # the second intake shows on the card what the event waits for
+        await worker.tick(schedule=False)
+    event, = await store.rows()
+    assert event["state"] == "running" and not event.get("failures") and not event.get("error")
+    (_, status, reason), = await shown()
+    assert status == "queued" and pm_models.lacking([pm_models.QUOTA_LOW], ("sonnet", "sol")) in reason
+    async with sqlite_db() as db:
+        assert await db.get(RoomTaskRow, ("main", "c")) is None
+        (await db.get(Reg, "Acer_Panel")).limits = quota("Acer_Panel", used=10).limits  # the window was reset
+        await db.commit()
+    assert (await drive())["state"] == "done" and len(broker.bodies) == 1
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "c"))).responsible == "Acer_Panel"
+    assert (await brief_doc())["state"] == "ready"
 
 
 async def test_trusted_brief_is_issued_to_pool_when_pm_quota_exhausted(broker):

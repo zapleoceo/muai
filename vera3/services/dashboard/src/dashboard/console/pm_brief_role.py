@@ -176,6 +176,7 @@ async def _basis(project: str) -> tuple[Any, Row]:
 
 async def _issue(event: Row, row: Row, ready: Row) -> roles.Done | roles.Wait:
     lacking: Counter = Counter()
+    row = {**row, **ready}  # the choice needs the families of the new brief, as `issue` will
     async with st._use() as db:
         if not await office_pm.executor(db, row, lacking):
             return _wait(event, office_pm.waiting_reason(row, lacking), ready, RETRY)
