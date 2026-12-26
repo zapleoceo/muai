@@ -26,7 +26,8 @@ VERA = ("manual", "vera_memory", "vera_chat", "vera")
 # Технические события доступны в потоке, но не попадают в выборку автопостановки.
 SYSTEM = ("deploy", "health", "monitor")
 CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera", "system")))
-STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+)(?!\w)", re.I)
+STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+"
+                  r"|ит[ ._-]?степ|айтистеп\w{0,2}|синос\w{0,2})(?!\w)", re.I)
 MESSENGERS = ("telegram", "whatsapp", "zalo", "instagram", "slack", "gmail")
 # Приёмники, которые при подключении отдают прежнюю переписку с пометкой history.
 LINKED = ("whatsapp", "zalo")
@@ -61,11 +62,23 @@ def visible(row: Row) -> bool:
 
 
 def work(row: Row, chats: set[str], rules: AreaRules | None = None) -> bool:
-    if row["source"] == "slack" or (rules or load_rules()).is_work_project(row["project"]):
+    """Not shown among personal inputs: work by its source or project, or by its words until the dispatcher decides."""
+    return work_source(row, chats) or (rules or load_rules()).is_work_project(row["project"]) or (
+        not row.get("receipt") and names_work(row, rules))
+
+
+def names_work(row: Row, rules: AreaRules | None = None) -> bool:
+    """The text or the first triage points to IT STEP. It is a guess, the dispatcher checks it."""
+    if (rules or load_rules()).is_work_project(row.get("project")):
         return True
-    meta = row["meta"] or {}
+    meta = row.get("meta") or {}
     hints = [meta.get(k) for k in ("subject", "from", "to", "chat_title", "window_title", "project_dir")]
-    if any(STEP.search(str(v)) for v in (*hints, row.get("content") or "", *signals(row)) if v):
+    return any(STEP.search(str(v)) for v in (*hints, row.get("content") or "", *signals(row)) if v)
+
+
+def work_source(row: Row, chats: set[str]) -> bool:
+    """Slack, the mailbox or a known chat of IT STEP."""
+    if row["source"] == "slack":
         return True
     account = (row["account"] or "").casefold()
     if any(p.strip("%") in account for p in ACCOUNT_RULES["itstep"]):
@@ -75,12 +88,12 @@ def work(row: Row, chats: set[str], rules: AreaRules | None = None) -> bool:
         try:
             return str(chat_key(chat)) in chats or str(chat) in chats
         except (ValueError, TypeError):
-            return True
+            return False
     return False
 
 
 def signals(row: Row) -> list[Row]:
-    return [s for s in (row["triage"] or {}).get("signals") or [] if isinstance(s, dict)]
+    return [s for s in (row.get("triage") or {}).get("signals") or [] if isinstance(s, dict)]
 
 
 def linked_history(row: Row) -> bool:
@@ -91,7 +104,7 @@ def skip_outcome(row: Row | None, chats: set[str]) -> tuple[str, str] | None:
     """Final outcome for an input the dispatcher never sends to a model."""
     if row is None:
         return "memory", "Источник скрыт или недоступен · без разбора"
-    if work(row, chats):
+    if work_source(row, chats):
         return "work", "IT STEP · рабочие поручения ведутся в Jira"
     if linked_history(row):
         return "memory", f"История {NAMES[row['source']]} · без автоматического поручения"

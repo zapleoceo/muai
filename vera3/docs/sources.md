@@ -546,8 +546,13 @@ FROM sample
   теряется при всплеске активности (та же грабля, что у gmail с date-granular
   `after:`). Первый прогон берёт `SLACK_BOOTSTRAP_DAYS` (7) назад.
 - Бэклог глубже страницы разбирается пагинацией по `next_cursor` в том же
-  прогоне, до `SLACK_MAX_PAGES` (20). Не хватило — курсор **не двигается**,
-  прогон помечается неполным и добирается в следующий раз.
+  прогоне, до `SLACK_MAX_PAGES` (20) на канал. Каждая страница пишется сразу, той же
+  транзакцией меняются курсор и недочитанный промежуток (`load_gaps`, `save_cursor`;
+  документ `slack_history_gaps` в `console_studio_items`). Slack отдаёт историю от новых к
+  старым, поэтому курсор встаёт на самое новое, а середина между ним и прежним
+  курсором остаётся промежутком. Следующий обход читает новое, затем промежутки
+  с места остановки, в том же пределе страниц; под курсор за корнями тредов
+  заглядывает, когда промежутков нет.
 
 ### Треды — обязательная часть, а не тонкость
 
@@ -561,9 +566,10 @@ FROM sample
 Поэтому корневые сообщения тредов берутся под наблюдение в `slack_threads`
 (миграция 024), и ветки опрашиваются отдельно через `conversations.replies` со
 своим курсором `last_reply_ts`. Два потолка, оба про расход вызовов, а не про
-полноту: `SLACK_THREADS_PER_RUN` (20 тредов на канал за прогон, первыми — те,
-что дольше всех не проверялись) и `SLACK_THREAD_WATCH_DAYS` (21 день с
-последней активности). Ответ в старом треде приходит с задержкой, а не теряется.
+полноту: `SLACK_THREADS_PER_RUN` (20 тредов на канал за прогон) и `SLACK_THREAD_WATCH_DAYS` (21 день с
+последней активности). Живые треды (ответ за `THREAD_LIVE`, 2 дня) занимают прогон первыми, четверть мест
+остаётся давним (`pick_threads`); внутри группы первыми идут те, что дольше не проверялись. До 30 живых тредов
+канала проверяются за два обхода. Ответ в давнем треде приходит с задержкой, а не теряется.
 Тред, чей корень есть в прочитанной истории, читается только при `latest_reply` новее `last_reply_ts`
 (`has_unread_replies`, 2026-12-25) и иначе места в прогоне не занимает. Корень старше прочитанного:
 `latest_reply` неизвестен, тред читается как раньше.
@@ -612,11 +618,11 @@ FROM sample
 |---|---|
 | `client.py` | `SlackClient` — только транспорт: токен, ретраи, 429 по `Retry-After`, пагинация. `SlackAuthError` на `invalid_auth`/`token_revoked`/`missing_scope` (ретраить бессмысленно), `SlackApiError` на остальное. Slack отвечает 200 даже на ошибку, поэтому разбирается тело, а не статус |
 | `mapper.py` | `message_to_event()` — упаковка в контракт `events`; `unwrap()` — разметка Slack → текст; `is_noise()` — служебное и ботовое; `parse_ts()` — `ts` → наивный UTC |
-| `store.py` | Состояние обхода: `upsert_conversations()`, `save_cursor()`, `watch_thread()`, `due_threads()`, `save_thread_cursor()`, `save_events()`; `kind_of()` — тип канала |
+| `store.py` | Состояние обхода: `upsert_conversations()`, `load_gaps()`, `save_cursor()`, `watch_thread()`, `due_threads()`, `save_thread_cursor()`, `save_events()`; `kind_of()` — тип канала |
 | `poller.py` | `poll_conversation()` — прогон по каналу и решение о курсоре; `poll_threads()` — догон ответов в наблюдаемых тредах; `PermalinkBudget`; `bootstrap_ts()`; `main_loop()`. Реэкспортирует имена из трёх модулей ниже |
 | `slack_profiles.py` | `Profiles` — кэш профилей (имя плюс email/телефон/должность для связывания каналов) |
 | `slack_events.py` | `events_from()` — сообщения канала → спеки событий плюс permalink в пределах `PermalinkBudget` |
-| `slack_cursor.py` | `newest_ts()`, `skip_unreadable()` — чистые решения о курсоре и нечитаемом канале |
+| `slack_cursor.py` | `newest_ts()`, `oldest_ts()`, `pick_threads()`, `skip_unreadable()` — чистые решения о курсоре, очереди тредов и нечитаемом канале |
 
 Состояние обхода — `SlackConversationRow` и `SlackThreadRow`
 (`shared/vera_shared/db/models_sources.py`, таблицы `slack_conversations` и
@@ -627,6 +633,8 @@ FROM sample
 Личный Zalo: `vera3-ingestor-zalo`, неофициальный клиент zca-js, события через `POST /event/zalo`.
 Ключ дедупликации — хэш аккаунта, чата и номера сообщения. Автор — алиас `(zalo, user:<id>)`.
 Подробности, риск и отключение: [zalo-personal.md](zalo-personal.md).
+
+Доставка в gateway у WhatsApp и Zalo одна (`outbox.mjs`, две одинаковые копии, сверяет `tests/unit/test_messenger_outbox.py`): ответ 4xx, кроме 401, 403, 404, 408 и 429, — окончательный отказ, событие остаётся зашифрованным на диске с кодом и временем, не повторяется и считается в статусе как `rejected`; 401, 403, 404, 408, 429, 5xx, обрыв сети и неверный ответ повторяются с паузой от 3 с до 5 мин, и только они включают `delivery_error`. Пульт показывает `rejected` у WhatsApp (и у каждого аккаунта) и у личного Zalo строкой «Не принято: N», только когда число больше нуля. Колонки отказа (`rejected`, `rejected_at`) старая база получает через `upgrade` одной транзакцией: обрыв посередине оставляет прежнюю таблицу, следующий запуск повторяет шаг целиком; базу, где есть только `rejected`, он дополняет.
 
 ## whatsapp
 
@@ -694,11 +702,9 @@ FROM sample
   `other` не ложный проект: Офис ищет проект по названиям в тексте
   (`resolve_project`), а без них передаёт запись на уточнение. Финансовую академию
   `resolve_project` по названию не знает, её записи идут на уточнение.
-  Защита IT STEP (`console/inbox/policy.work`) прежняя: названия IT STEP,
-  Sintegrum, SintOS, SINOS, SinHRM латиницей в тексте или заголовке окна не пускают
-  запись в личный Офис при любом ответе модели. Написанное кириллицей («Синтегрум»,
-  «ИТ степ») она не ловит, там решает `project=itstep` от модели. Старые записи не
-  переразбираются.
+  Названия IT STEP, Sintegrum, SintOS, SINOS, SinHRM в тексте или заголовке окна это догадка
+  (`console/inbox/policy.names_work`): пока решения нет, запись скрыта от личных списков, рабочая она или личная,
+  решает диспетчер ([server-dispatcher.md](server-dispatcher.md#слова-it-step-и-sinos)). Старые записи не переразбираются.
 
 ## claude_chat (транскрипты Claude Code)
 
@@ -750,6 +756,7 @@ FROM sample
 ## vera_chat
 
 - Not an external source. Bot writes user prompts AND Vera's replies here.
+- `metadata.forwarded` is true for a text the owner forwarded: it is not his own order (`request_terms.from_owner`).
 - Used by `brain-search` to retrieve the last N pairs as conversation context.
 
 ## vera_memory

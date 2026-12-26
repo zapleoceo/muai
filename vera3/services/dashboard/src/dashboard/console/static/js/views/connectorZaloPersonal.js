@@ -2,6 +2,7 @@
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { deviceInfo } from "./connectorDevices.js";
+import { refusedNote } from "./connectorWhatsApp.js";
 
 export const PERSONAL_ZALO = "zalo_personal";
 const note = text => h("p", {class:"muted"}, text);
@@ -60,7 +61,7 @@ export function personalZaloDetails(s, view) {
     line.append(button("Проверить статус", () => view.check(PERSONAL_ZALO)));
   }
   return [...about, h("p", {}, s.delivery_error ? "Доставка в Веру задерживается. Приёмник повторит сам." :
-    hints[s.state] || hints.unknown), line];
+    hints[s.state] || hints.unknown), ...(s.rejected > 0 ? [refusedNote(s)] : []), line];
 }
 
 /** Код приходит картинкой: рисуем на canvas, политика страницы не пускает data-адреса. */

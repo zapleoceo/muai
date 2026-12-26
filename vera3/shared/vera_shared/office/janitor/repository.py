@@ -17,7 +17,7 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.review_guard import review_condition
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
-from vera_shared.room.transitions import HANDOFF, LEASE, By, return_to_queue
+from vera_shared.room.transitions import By, return_to_queue
 
 JANITOR_KEY = "task_janitor"
 ACTOR = "janitor"
@@ -81,7 +81,7 @@ async def return_to_pool(s: AsyncSession, row: RoomTaskRow, verdict: Verdict,
                        agent=ACTOR, source_kind=SERVICE, fencing_token=row.fencing_token,
                        text=verdict.reason,
                        data={"action": verdict.kind, **verdict.evidence})
-    return_to_queue(row, by=By.JANITOR, reset=(*LEASE, *HANDOFF), now=now)
+    return_to_queue(row, by=By.JANITOR, now=now)
 
 
 async def set_waiting(s: AsyncSession, row: RoomTaskRow, verdict: Verdict,

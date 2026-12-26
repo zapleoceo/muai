@@ -1,22 +1,25 @@
 """Inputs that no department takes go to DOT and Claude Duet as a private card, not to the owner as a question."""
 from __future__ import annotations
 
+import re
 from datetime import timedelta
+from hashlib import sha256
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox.alarm import raise_alarm
+from vera_shared.inbox.alarm import already_raised, raise_alarm
 from vera_shared.inbox.answer_intent import is_no_task_answer
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.owner_task import keep_request
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import context
-from dashboard.console.inbox.alarm_context import describe_alarm
+from dashboard.console.inbox.alarm_context import AlarmContext, describe_alarm
 from dashboard.console.inbox.policy import NAMES, Row, channel
 from dashboard.event_text import parse_content
 
@@ -37,6 +40,7 @@ _STEPS = {
                    "Если проект чата знает только владелец, спросить его здесь один раз. Его ответ "
                    "«Всегда проект: название» закрепит чат, и новые сообщения оттуда придут уже с проектом.",
 }
+URGENT_TEXT = "Диспетчер считает, что это не ждёт. Откройте сообщение."
 _NO_PROJECT = "rule:unknown_project"
 
 
@@ -46,6 +50,23 @@ def is_alarm(result: Row) -> bool:
         return True
     mark = result.get("security")
     return bool(mark) and not mark.get("hint")
+
+
+def is_urgent(row: Row, result: Row) -> bool:
+    """The model says that the owner has to know now. A channel never addresses him personally."""
+    meta = row.get("meta") or {}
+    return (bool((result.get("_dispatcher") or {}).get("urgent"))
+            and not (meta.get("is_channel") is True or meta.get("chat_kind") == "channel"))
+
+
+def _talk(row: Row) -> str:
+    return sha256(repr(context.thread({"account": None, "meta": {}, **row})).encode()).hexdigest()
+
+
+def _text(row: Row) -> str:
+    """A digest of the words. Empty for a bare attachment: two photos are not a repeat."""
+    words = " ".join(parse_content(row.get("content")).body.split())
+    return sha256(words.encode()).hexdigest() if re.sub(r"\[[^\]]*\]", "", words).strip() else ""
 
 
 def public_news_alarm(row: Row, result: Row) -> bool:
@@ -106,16 +127,18 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
         step += f" Проект: {project}."
     if row.get("owner_answer"):
         step += " Владелец уже ответил, ответ записан во входящем."
+    step += context.remarks(row, result)
     if brief and kind not in (ALARM, ALARM_REVIEW):
         step += f" Суть: {brief}"
     card, created = await task_open.open_in_session(
         db, room=room, task_id=key, agent="office_dashboard",
         title=f"{_TITLES[kind]} · {NAMES[channel(row['source'])]} · №{ident}", project=PRIVATE,
-        priority=1 if kind in (ALARM, ALARM_REVIEW) or result["importance"] >= 70 else 2, auto_pickup=True,
+        priority=1 if kind in (ALARM, ALARM_REVIEW) or is_urgent(row, result) or result["importance"] >= 70 else 2, auto_pickup=True,
         responsible=SERVER_DISPATCHER, next_action=step, refs=[{"kind": "event", "ref": str(ident)}])
     if created:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
                            source_kind="service", text=_TITLES[kind], data=facts(kind))
+        await keep_request(db, room, key, ident)
     elif not any(ref.get("kind") == "event" and ref.get("ref") == str(ident) for ref in card.get("refs") or []):
         raise ValueError("inbox task id conflict")
     return key
@@ -137,9 +160,15 @@ def reason(kind: str) -> str:
 
 async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) -> bool:
     """Queue the one Telegram notice. Old or repeated inputs never raise it again."""
-    if (not is_alarm(result) or public_news_alarm(row, result) or _photo_alarm_needs_review(row, result)
+    alarm = is_alarm(result)
+    if (not (alarm or is_urgent(row, result)) or public_news_alarm(row, result) or _photo_alarm_needs_review(row, result)
             or row["received_at"] < utc_naive_now() - ALARM_WINDOW):
         return False
-    explained = describe_alarm(row, result)
+    talk, text = _talk(row), _text(row)
+    if not alarm and text and await already_raised(db, talk, text):
+        return False  # The same message once more. A threat is never held back.
+    explained = describe_alarm(row, result) if alarm else AlarmContext(None, None, URGENT_TEXT)
+    description = explained.description + (" Услышано в разговоре." if context.heard(row) else "")
     return await raise_alarm(db, row["id"], channel=NAMES[channel(row["source"])], system=explained.system,
-                             action=explained.action, task_id=task, description=explained.description)
+                             action=explained.action, task_id=task, description=description, urgent=not alarm,
+                             talk=talk, text=text)

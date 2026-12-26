@@ -15,6 +15,8 @@ from sqlalchemy import DateTime, bindparam, text
 from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.finance import auto_journal, explain_repo
+from vera_shared.finance.explain_rules import PRESETS as PRESETS
+from vera_shared.finance.explain_rules import TO_SELF as TO_SELF
 from vera_shared.finance.scope import POSTING_KINDS
 from vera_shared.timeutil import utc_naive_now
 
@@ -26,8 +28,6 @@ SIGNS = {"in": "t.amount > 0", "out": "t.amount < 0"}
 MAX_LIMIT = 200
 MAX_EXPLANATION = 300
 SOURCE_LABELS = {"mono": "Mono", "bybit": "Bybit"}
-# Быстрые ответы «в одно нажатие»; «Другое» — свой текст. Список только для интерфейса.
-PRESETS = ("Еда и кафе", "Транспорт", "Подписки и сервисы", "Дом и быт", "Перевод между своими", "Доход", "Налоги и сборы")
 
 
 def enabled() -> bool:
@@ -85,8 +85,9 @@ def _view(r: Any, links: dict[int, list[dict]], rules: dict[str, dict]) -> dict[
             "counterparty": r.counterparty_raw, "description": r.description, "category": r.category,
             "status": r.status or "pending", "explanation": r.explanation, "explained_by": r.explained_by,
             "confidence": r.confidence, "future": explain_repo.for_next(r.op_type, r.counterparty_raw), "links": links.get(r.id, []),
-            # Записано кодом по ответу владельца: запись можно отменить, правило — сузить до его счёта
-            "auto_rule": rules.get(r.rule) if r.explained_by == auto_journal.BY_RULE else None}
+            # Записано кодом: запись можно отменить, правило из ответа — сузить до его счёта
+            "auto_rule": {"id": None, "narrowed": True, "pair": r.rule if r.rule.startswith(auto_journal.TRANSFER) else None} if r.explained_by == auto_journal.BY_CODE
+            else rules.get(r.rule) if r.explained_by == auto_journal.BY_RULE else None}
 
 
 async def _rules(s, rows) -> dict[str, dict]:

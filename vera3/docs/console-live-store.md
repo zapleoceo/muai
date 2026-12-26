@@ -191,11 +191,19 @@ data: {"topic":"inbox","cursor":"90212"}
 
 ## Настройки владельца: `console_prefs`
 
-Миграция 100. `GET /console/api/prefs` → `{prefs: {key: value}, cursor}`;
+Миграция 100. `GET /console/api/prefs` → `{prefs: {key: value}, versions: {key: updated_at}, cursor}`;
 `PUT /console/api/prefs/{key}` с `{value}` (JSON до 16 КБ, `value: null` удаляет; ключ
 `^[a-z][a-z0-9_.-]{0,63}$`, запрос только со своего источника). Правка будит тему `prefs` —
 другое устройство видит её без перезагрузки. Ключи: `windows` (K2: положение и размер окон),
 `area`, `kanban`.
+
+Условная правка (PLT-20): клиент присылает `{value, updated_at}`, где `updated_at` — версия ключа из
+`versions` (`prefs_repo.version_text`, ISO до микросекунды), `null` — «настройки ещё не было». Запись проходит,
+только если строка всё той же версии (`prefs_repo.put_pref_seen`: `UPDATE/DELETE … WHERE updated_at = …`).
+Правка из второй вкладки или с другого устройства по устаревшей версии — `409` с текстом
+`prefs.CHANGED_ELSEWHERE`, ничего не записано; клиент перечитывает настройки и повторяет. Повтор того же
+значения по текущей версии ничего не пишет. Клиент без поля `updated_at` пишет как раньше (последняя запись
+побеждает), `versions` в ответе он не читает. Ключ `windows` поле не смотрит: его правки сливаются по окнам (ниже).
 
 ### Окна стола: ключ `windows` (K2)
 
@@ -256,5 +264,6 @@ data: {"topic":"inbox","cursor":"90212"}
   `inbox_items_version` (`FEED_ITEMS`), `prefs_version`, `changed_tasks`.
 - `queue_changes.py`: `queue_changes` (`MAX_EVENTS`), маршрут `get_queue_changes`, контракт
   `QueueChanges`; `tasks_service.load_items` → `tasks_repo.tasks_by_keys`.
-- `prefs.py`: `get_prefs`, `put_pref`, `read_prefs`, тело `PrefValue`; `prefs_repo.py`:
-  `all_prefs`, `put_pref`, `delete_pref`; модель `ConsolePrefRow` (`vera_shared/db/models_console.py`).
+- `prefs.py`: `get_prefs`, `put_pref`, `read_prefs`, тело `PrefValue` (`value`, `updated_at`), `CHANGED_ELSEWHERE`;
+  `prefs_repo.py`: `prefs_with_versions`, `version_text`, `put_pref_seen`, `update_pref`, `put_pref`, `delete_pref`;
+  модель `ConsolePrefRow` (`vera_shared/db/models_console.py`).

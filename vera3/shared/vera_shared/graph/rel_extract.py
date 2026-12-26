@@ -20,6 +20,8 @@ and the resolvers.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from vera_shared.graph.rel_author import author_entity_of_event
 from vera_shared.graph.rel_extract_schema import (
@@ -36,6 +38,7 @@ from vera_shared.graph.rel_text import End, Evidence, has_self_marker, single_to
 from vera_shared.graph.rel_validate import (
     is_referential_name,
 )
+from vera_shared.graph.rel_verify import JudgeJobs
 from vera_shared.graph.repo import (
     get_entity,
     resolve_entity_exact,
@@ -46,6 +49,7 @@ from vera_shared.graph.repo_relationships import (
     upsert_relationship,
 )
 from vera_shared.links.circle import EventCircle, event_circle, resolve_short_name
+from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
 from vera_shared.llm.client import LLMCallFailed, chat_async
 
 __all__ = [
@@ -62,12 +66,21 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 
-async def extract_and_store(event_id: int, body: str) -> RelExtractOutcome:
-    """LLM → проверка → запись. Решение, звать ли вообще, — `rel_policy`."""
+async def extract_and_store(
+    event_id: int, body: str, *, resume_job_id: int | str | None = None,
+    on_submitted: Callable[[int | str, str], Awaitable[None]] | None = None,
+    judge_jobs: JudgeJobs | None = None,
+) -> RelExtractOutcome:
+    """LLM → проверка → запись. Решение, звать ли вообще, — `rel_policy`.
+
+    `on_submitted`, `resume_job_id`, `judge_jobs` — для очереди: повтор забирает ответы прежних заданий."""
     out = RelExtractOutcome()
     if not body or not body.strip():
         return out
     messages, template_vars = rel_extract_messages(body)
+    # Явный срок опроса: незаконченное задание вернётся как LLMJobPending, а не упрётся в срок попытки.
+    queued: dict[str, Any] = {"resume_job_id": resume_job_id, "on_submitted": on_submitted,
+                              "poll_deadline_s": JOB_POLL_DEADLINE_S} if on_submitted else {}
     try:
         raw, _meta = await chat_async(
             agent="rel-extract", template_vars=template_vars,
@@ -77,9 +90,10 @@ async def extract_and_store(event_id: int, body: str) -> RelExtractOutcome:
             max_tokens=300,
             temperature=0.1,
             workflow="rel_extract",
+            **queued,
         )
     except LLMCallFailed as e:
-        out.llm_failed = True
+        out.llm_failed, out.error = True, e
         log.warning("rel_extract event=%s: LLM не ответила: %s", event_id, e)
         return out
 
@@ -176,7 +190,8 @@ async def extract_and_store(event_id: int, body: str) -> RelExtractOutcome:
                                     (obj_id, obj_name, obj_type)), pred,
                                    float(r.get("confidence", 0.6)), evidence), fact))
 
-    reasons = await judge_batch([c for c, _ in prepared], event_id=event_id, body=body)
+    reasons = await judge_batch([c for c, _ in prepared], event_id=event_id, body=body,
+                                unjudged=out.unjudged, jobs=judge_jobs)
     for (cand, fact), reason in zip(prepared, reasons, strict=True):
         if reason:
             out.rejected[reason] += 1

@@ -42,7 +42,6 @@ from dashboard.console import (
 from dashboard.console.department import api as department
 from dashboard.console.department import documents
 from dashboard.console.finance import api as finance
-from dashboard.console.headers import PrivateNoStore
 from dashboard.console.inbox import api as inbox
 from dashboard.console.pages import STATIC_DIR
 from dashboard.console.studio_team import api as studio_team
@@ -84,7 +83,7 @@ class BuildStatic(StaticFiles):
 
 
 def mount_console(app: FastAPI) -> None:
-    app.add_middleware(PrivateNoStore)
+    """Маршруты Пульта. Заголовки защиты ставит `headers.SecurityHeaders`, её подключает `app.py` на всё приложение."""
     app.include_router(moved)
     for router in (auth_routes.router, direct_login.router, routes.router, routes.api, actions.router,
                    cf_routes.router, duet_wake_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,

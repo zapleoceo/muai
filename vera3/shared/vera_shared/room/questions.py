@@ -23,6 +23,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.inbox.clarification import learn_from_card
 from vera_shared.office.pm_engine import PM, stand_in
+from vera_shared.office.question_matter import MATTERS, named
 from vera_shared.office.question_route import jira_only
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room.answer_requeue import requeue_after_answer
@@ -95,8 +96,12 @@ async def _answers_of(s: AsyncSession, q: RoomTaskQuestionRow) -> list[RoomTaskA
 
 
 async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, question: str,
-              refs: list[dict[str, Any]] | None = None, instance: str | None = None) -> dict[str, Any]:
+              refs: list[dict[str, Any]] | None = None, instance: str | None = None,
+              matter: str | None = None) -> dict[str, Any]:
+    """matter: the kind of a step that needs the owner (`question_matter`)."""
     question = question.strip()
+    if matter is not None and matter not in MATTERS:
+        raise ValueError(f"matter must be one of {', '.join(MATTERS)}")
     if not question or len(question) > MAX_QUESTION_CHARS:
         raise ValueError(f"question must be 1..{MAX_QUESTION_CHARS} characters")
     clean_refs = validate_refs(refs) if refs is not None else None
@@ -115,6 +120,9 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
             RoomTaskQuestionRow.status.in_(("open", "answered")),
         ).order_by(RoomTaskQuestionRow.qid))
         if existing:
+            if matter and not await named(s, existing):
+                await record_event(s, room=room, task_id=task_id, kind="metadata_updated", agent=agent,
+                                   data={"qid": existing.qid, "matter": matter})
             return question_dict(existing, await _answers_of(s, existing))
         q = RoomTaskQuestionRow(room=room, task_id=task_id, asked_by=agent,
                                 question=question, status="open")
@@ -126,8 +134,9 @@ async def ask(*, room: str, task_id: str, agent: str, fencing_token: int, questi
         await record_event(s, room=room, task_id=task_id, kind="question", agent=agent,
                            session=row.holder_session, account=row.holder_account,
                            fencing_token=fencing_token, text=shown,
-                           data={"qid": q.qid, "refs": clean_refs,
-                                 **({"instance_id": row.holder_instance} if row.holder_instance else {})})
+                           data={"qid": q.qid, "refs": clean_refs, **({"matter": matter} if matter else {}),
+                                 **({"instance_id": row.holder_instance, "epoch": row.holder_epoch}
+                                    if row.holder_instance else {})})
         await add_message(s, room=room, message_id=question_message_id(q.qid),
                           from_agent=agent, task_id=task_id, status="question",
                           body=f"[вопрос #{q.qid} по {task_id}] {shown}")
@@ -231,27 +240,30 @@ async def _withdraw_released(s: AsyncSession, room: str, task_id: str, qid: int,
     task = await _locked(s, room, task_id)
     if (not identity or not task or task.status not in ("blocked", "open") or task.recovery_hold
             or task.pending_handoff_to or task.fencing_token != token
-            or task.holder_instance != identity.instance_id or task.holder_epoch != identity.epoch
             or task.lease_holder not in (None, agent)
             or (task.lease_until is not None and task.lease_until > utc_naive_now())):
         raise StaleLease("no matching released question lease")
     q = await _question(s, room, task_id, qid)
-    if q.asked_by != agent or q.status != "open" or await attestation_for(s, room, task_id):
-        raise QuestionState("only an unanswered question by this instance may be withdrawn")
     event = RoomTaskEventRow
-    origin = await s.scalar(select(event.id).where(
+    origin = await s.scalar(select(event).where(
         event.room == room, event.task_id == task_id, event.agent == agent,
         event.kind == "question", event.fencing_token == token,
         event.data["qid"].as_integer() == qid,
     ))
     if not origin:
         raise QuestionState("question not issued in this lease")
+    # The return to the queue erases the holder, so the question itself tells who asked. Old ones have no epoch.
+    if (origin.data.get("instance_id"), origin.data.get("epoch", task.holder_epoch)) != (
+            identity.instance_id, identity.epoch):
+        raise StaleLease("no matching released question lease")
+    if q.asked_by != agent or q.status != "open" or await attestation_for(s, room, task_id):
+        raise QuestionState("only an unanswered question by this instance may be withdrawn")
     q.status = "withdrawn"
     await s.flush()
     await record_event(s, room=room, task_id=task_id, kind="ack_answer", agent=agent,
                        session=task.holder_session, account=task.holder_account,
                        fencing_token=token, text="Автор снял вопрос после окончания аренды",
-                       data={"qid": qid, "withdrawn": True, "origin": origin,
+                       data={"qid": qid, "withdrawn": True, "origin": origin.id,
                              "instance_id": identity.instance_id, "epoch": identity.epoch})
     # Leave the task blocked until an explicit claim. No lease, pause or wait changes.
     return question_dict(q, await _answers_of(s, q))

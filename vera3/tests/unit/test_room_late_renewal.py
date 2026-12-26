@@ -13,6 +13,7 @@ from vera_shared.room import (
     task_cancel,
     task_progress,
     tasks,
+    transitions,
     watchdog,
 )
 from vera_shared.room.lease_instances import register_instance
@@ -158,3 +159,83 @@ async def test_pause_of_the_owner_stops_a_late_write_to_a_held_card_and_keeps_it
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "late"))
     assert row.note == "сделано" and row.lease_until < utc_naive_now()
+
+
+async def fields(sqlite_db):
+    async with sqlite_db() as db:
+        return transitions.left_by(await db.get(RoomTaskRow, ("main", "late")))
+
+
+async def test_the_journal_names_the_holder_that_may_go_on(sqlite_db):
+    mine, other = await hello(), await hello()
+    await take(mine, session="s1", account="a1")
+    before = await fields(sqlite_db)
+    await expire(sqlite_db)
+    await free(sqlite_db)
+    assert set((await fields(sqlite_db)).values()) == {None}
+    for stranger in (other, None):
+        with pytest.raises(tasks.StaleLease):
+            await write(stranger)
+    assert (await write(mine))["status"] == "in_progress"
+    assert await fields(sqlite_db) == before
+
+
+async def test_a_card_freed_before_the_full_reset_goes_back_too(sqlite_db):
+    """В прежних записях экземпляра нет, он остался в карточке."""
+    mine = await hello()
+    await take(mine)
+    before = await fields(sqlite_db)
+    await expire(sqlite_db)
+    await free(sqlite_db)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "late"))
+        for name, value in before.items():
+            setattr(row, name, value)
+        gone = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "lease_expired"))
+        gone.data = {key: value for key, value in gone.data.items() if key not in before}
+    assert (await write(mine))["status"] == "in_progress"
+
+
+async def test_a_card_returned_by_pm_after_the_term_goes_back_too(sqlite_db):
+    mine = await hello()
+    await take(mine)
+    await expire(sqlite_db)
+    await watchdog.run_once(utc_naive_now())  # срок вышел, но карточка ещё за держателем
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "late"))
+        assert row.lease_holder == "claude"
+        transitions.return_to_queue(row, by=transitions.By.PM, now=utc_naive_now())
+    assert (await write(mine))["fencing_token"] == 1
+
+
+async def _returned_after_an_old_record(sqlite_db, *, known):
+    """Срок истёк при прежнем коде, а в очередь карточку вернул уже новый: в строке держателя нет."""
+    mine, other = await hello(), await hello()
+    await take(mine, session="s1")
+    before = await fields(sqlite_db)
+    await expire(sqlite_db)
+    await free(sqlite_db)
+    async with sqlite_db() as db:
+        for event in await db.scalars(select(RoomTaskEventRow)):
+            if event.kind == "lease_expired":
+                event.data = {key: value for key, value in event.data.items() if key not in before}
+            elif event.kind == "claimed" and not known:
+                event.data = None
+    return mine, other, before
+
+
+async def test_an_old_record_takes_the_instance_from_the_claim(sqlite_db):
+    mine, other, before = await _returned_after_an_old_record(sqlite_db, known=True)
+    for stranger in (other, None):
+        with pytest.raises(tasks.StaleLease):
+            await write(stranger)
+    assert (await write(mine))["fencing_token"] == 1
+    assert await fields(sqlite_db) == before
+
+
+async def test_an_unknown_instance_is_refused_with_the_reason(sqlite_db):
+    mine, _, _ = await _returned_after_an_old_record(sqlite_db, known=False)
+    for caller in (mine, None):
+        with pytest.raises(tasks.StaleLease, match="не называет экземпляр"):
+            await write(caller)
+    assert (await take(mine))["fencing_token"] == 2

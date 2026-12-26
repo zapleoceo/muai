@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -17,9 +17,11 @@ from vera_shared.inbox.owner_actions import LOGIN_SYSTEMS, expected_events
 from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic
+from vera_shared.timeutil import utc_naive_now
 
 KIND = "inbox_alarm"
 MAIL = "alarm:"  # key of the outgoing message, then the event
+URGENT_WINDOW = timedelta(hours=1)
 # Names for owner_actions.ACTIONS in the message to the owner.
 ACTION_NAMES = {
     "api_key_created": "создан API-ключ", "api_settings_changed": "изменены настройки API",
@@ -36,19 +38,43 @@ class Alarm:
     task_id: str | None
     login: bool = False
     description: str = ""
+    urgent: bool = False  # not a threat, but it does not wait
     may_have_come: bool = False
 
 
 async def raise_alarm(db: AsyncSession, event_id: int, *, channel: str, system: str | None = None,
-                      action: str | None = None, task_id: str | None = None, description: str = "") -> bool:
+                      action: str | None = None, task_id: str | None = None, description: str = "",
+                      urgent: bool = False, talk: str = "", text: str = "") -> bool:
     """Commit with the decision of the caller. False: this event has already raised its alarm."""
     title = f"{system}: {ACTION_NAMES.get(action or '', 'уведомление безопасности')}" if system else channel
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     made = await db.scalar(insert(Item).values(kind=KIND, id=str(event_id), body={
         "state": "pending", "title": title, "task_id": task_id, "attempts": 0, "login": system in LOGIN_SYSTEMS,
-        "description": description[:240],
+        "description": description[:240], "urgent": urgent,
+        "talk": talk, "text": text, "raised_at": utc_naive_now().isoformat(),
     }).on_conflict_do_nothing(index_elements=["kind", "id"]).returning(Item.id))
     return made is not None
+
+
+async def already_raised(db: AsyncSession, talk: str, text: str) -> bool:
+    """Whether the owner has just got a notice about the same message (`talk` and `text` are digests)."""
+    return await db.scalar(select(Item.id).where(
+        Item.kind == KIND, Item.body["talk"].as_string() == talk, Item.body["text"].as_string() == text,
+        Item.body["raised_at"].as_string() >= (utc_naive_now() - URGENT_WINDOW).isoformat()).limit(1)) is not None
+
+
+async def _first(db: AsyncSession, item: Item) -> str | None:
+    """Mail key of the first urgent notice of this conversation within the window: the next one replies to it."""
+    if not item.body.get("urgent") or not item.body.get("talk"):
+        return None
+    raised = datetime.fromisoformat(item.body["raised_at"])
+    first = await db.scalar(select(Item.id).where(
+        Item.kind == KIND, Item.id != item.id, Item.body["urgent"].as_boolean(),
+        Item.body["talk"].as_string() == item.body["talk"],
+        Item.body["raised_at"].as_string() >= (raised - URGENT_WINDOW).isoformat(),
+        Item.body["raised_at"].as_string() <= raised.isoformat(),
+    ).order_by(Item.body["raised_at"].as_string()).limit(1))
+    return f"{MAIL}{first}" if first else None
 
 
 async def mail_alarm(now: datetime, render: Callable[[Alarm], tuple[str, str]]) -> bool:
@@ -60,9 +86,11 @@ async def mail_alarm(now: datetime, render: Callable[[Alarm], tuple[str, str]]) 
         if item is None:
             return False
         html, plain = render(Alarm(int(item.id), item.body["title"], item.body["task_id"],
-                                   item.body.get("login") is True, item.body.get("description") or ""))
+                                   item.body.get("login") is True, item.body.get("description") or "",
+                                   item.body.get("urgent") is True))
         item.body = {**item.body, "state": "mailed", "at": now.isoformat()}
-        await box.post(db, f"{MAIL}{item.id}", Topic.ALARM, html, now, plain=plain)
+        await box.post(db, f"{MAIL}{item.id}", Topic.ALARM, html, now, plain=plain,
+                       reply_key=await _first(db, item))
         return True
 
 
