@@ -321,8 +321,9 @@ FROM sample
   `fetch_messages`, `TokenRevoked`, `ScopeInsufficient`); MIME → событие —
   `message_parse.py` (`_extract_text`, `correspondent_of`, `_format_event`);
   SQL — `gmail_store.py` (`load_known_message_ids`, `load_pollable_accounts`,
-  `mark_account_failed`, `mark_account_polled`). Прежние импорты из
-  `ingestor_gmail.poller` реэкспортируются. Журнал поллера называет аккаунт
+  `mark_account_failed`, `mark_account_polled`). `ingestor_gmail.poller`
+  эти имена не реэкспортирует: импортируйте их из модулей выше (2026-12-26,
+  пульт, этап 8). Журнал поллера называет аккаунт
   по `gmail_accounts.id`, а не по адресу: адрес — персональные данные и не
   должен оседать в логах на уровне WARNING/ERROR.
 - Critical caveat: tokens get revoked by Google if the OAuth app sits in
@@ -331,7 +332,7 @@ FROM sample
   description-change email the removed text is struck through and the added
   text underlined, but the `text/plain` alternative drops both, merging the
   old and new versions (LAM-264, event 510796: ADR 0014 "platform pays out"
-  read as current next to ADR 0022). `poller._extract_text` now prefers an
+  read as current next to ADR 0022). `message_parse._extract_text` now prefers an
   HTML part when the sender passes `is_jira_sender` (jira@*.atlassian.net)
   and `has_diff_markup` finds Jira's real markup: body classes
   `diff-removed`, `diff-added`, `diff-changed` (and legacy `diff-html-*`),

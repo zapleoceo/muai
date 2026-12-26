@@ -11,7 +11,7 @@
 | Источник | Кто становится сущностью | Где в коде |
 |---|---|---|
 | telegram | отправитель каждого сообщения + чат + membership | `ingestor-telegram/entity_sync.py` |
-| gmail | собеседник письма: `correspondent_of()` выбирает From (received) / первый To (sent), свои ящики и self-notes пропускаются; служебные ящики заводятся организациями (`entity_kind_for_email`) | `ingestor-gmail/poller.py` |
+| gmail | собеседник письма: `correspondent_of()` выбирает From (received) / первый To (sent), свои ящики и self-notes пропускаются; служебные ящики заводятся организациями (`entity_kind_for_email`) | `ingestor-gmail/message_parse.py` |
 | slack | автор сообщения → alias `(slack, user:<U…>)` | `ingestor-slack/store.py` |
 
 Сам upsert для gmail и slack делает общий

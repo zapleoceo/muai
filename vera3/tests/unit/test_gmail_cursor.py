@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(
 os.environ.setdefault("GMAIL_CLIENT_ID", "test-cid")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test-csec")
 
-from ingestor_gmail import poller  # noqa: E402
+from ingestor_gmail import message_parse, poller  # noqa: E402
 
 
 def _enc(s: str) -> str:
@@ -47,14 +47,14 @@ class TestExtractText:
     def test_bad_base64_logs_message_id_and_keeps_empty_body(self, caplog):
         payload = {"mimeType": "text/plain", "body": {"data": "a"}}
         with caplog.at_level(logging.WARNING, logger="gmail"):
-            assert poller._extract_text(payload, "msg-42") == ""
+            assert message_parse._extract_text(payload, "msg-42") == ""
         assert any("msg-42" in r.message for r in caplog.records)
 
     def test_plain_decodes(self):
         payload = {"mimeType": "text/plain", "body": {"data": _enc("привет")}}
-        assert poller._extract_text(payload) == "привет"
+        assert message_parse._extract_text(payload) == "привет"
 
     def test_html_part_is_stripped(self):
         html = {"mimeType": "multipart/alternative", "parts": [
             {"mimeType": "text/html", "body": {"data": _enc("<p>hi <b>there</b></p>")}}]}
-        assert poller._extract_text(html) == "hi there"
+        assert message_parse._extract_text(html) == "hi there"

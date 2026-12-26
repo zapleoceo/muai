@@ -120,7 +120,7 @@ def test_migration_032_matches_the_schema_helper():
 def test_gmail_keeps_text_past_8000(monkeypatch):
     monkeypatch.setenv("GMAIL_CLIENT_ID", "test-cid")
     monkeypatch.setenv("GMAIL_CLIENT_SECRET", "test-csec")
-    from ingestor_gmail.poller import _format_event
+    from ingestor_gmail.message_parse import _format_event
 
     body = "начало письма " + "текст " * 3000 + " ХВОСТ-ДОГОВОРЁННОСТЬ"
     msg = {"id": "m1", "payload": {

@@ -1,4 +1,4 @@
-"""ingestor_gmail.poller.correspondent_of — who becomes the person entity."""
+"""ingestor_gmail.message_parse.correspondent_of — who becomes the person entity."""
 from __future__ import annotations
 
 import os
@@ -6,7 +6,7 @@ import os
 os.environ.setdefault("GMAIL_CLIENT_ID", "test")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test")
 
-from ingestor_gmail.poller import correspondent_of  # noqa: E402
+from ingestor_gmail.message_parse import correspondent_of  # noqa: E402
 
 ME = "petrov_d@itstep.org"
 

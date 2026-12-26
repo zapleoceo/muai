@@ -1,4 +1,4 @@
-"""ingestor_gmail.poller._html_to_text — script/style удаляются целиком."""
+"""ingestor_gmail.message_parse._html_to_text — script/style удаляются целиком."""
 from __future__ import annotations
 
 import os
@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(
 os.environ.setdefault("GMAIL_CLIENT_ID", "test-cid")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test-csec")
 
-from ingestor_gmail.poller import _html_to_text  # noqa: E402
+from ingestor_gmail.message_parse import _html_to_text  # noqa: E402
 
 
 def test_strips_tags_and_collapses_whitespace():
