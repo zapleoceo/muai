@@ -43,9 +43,10 @@ async def test_board_attention_queries_skip_terminal_history(sqlite_db, monkeypa
     original = tasks_service.attention_map
     seen = []
 
-    async def tracked(db, rows, now):
+    async def tracked(db, rows, now, *, for_display=False):
+        assert for_display
         seen.extend(row.task_id for row in rows)
-        return await original(db, rows, now)
+        return await original(db, rows, now, for_display=for_display)
 
     monkeypatch.setattr(tasks_service, "attention_map", tracked)
     tabs = await tasks_service.load_tabs()
