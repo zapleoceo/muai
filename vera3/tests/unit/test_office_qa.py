@@ -5,6 +5,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
+from vera_shared.llm import subscription_route, usage_receipts
 from vera_shared.room import (
     qa,
     qa_broker,
@@ -157,6 +158,46 @@ async def test_broker_selected_model_receipt_does_not_claim_served_model():
     assert evidence["model_served"] is None and evidence["model_selected"] == choice["model"]
     with pytest.raises(ValueError, match="unverified model"):
         qa_broker.verdict({**body, "model": "another-model"})
+
+
+def _opencode(queue="agent.office.qa", **fields):
+    model = "opencode-go/glm-5.3"
+    return {"provider": "opencode-sub", "model": model, "model_served": model,
+            "route": {"queue": queue, "version": 1, "chosen": {"provider": "opencode-sub", "model": model}},
+            "text": '{"approved":true,"reason":"OK"}'} | fields
+
+
+async def test_opencode_verdict_is_taken_in_the_qa_queue_only():
+    approved, _, proof = qa_broker.verdict(_opencode())
+    assert approved is True and proof["provider"] == "opencode-sub"
+    for queue in ("agent.office", "agent.dispatcher"):
+        with pytest.raises(ValueError, match="unverified model"):
+            subscription_route.served_by(_opencode(queue), queue)
+    assert "opencode-sub" not in subscription_route.PROVIDERS
+    with pytest.raises(ValueError):
+        subscription_route.only_these(("opencode-sub/opencode-go/glm-5.3",))
+
+
+@pytest.mark.parametrize("fields", [
+    {"route": {"queue": "agent.office.qa", "chosen": {"provider": "opencode-sub", "model": "x"}}},
+    {"route": {"queue": "agent.office.qa", "version": True, "chosen": {"provider": "opencode-sub", "model": "x"}}},
+    {"model_served": " "}, {"model_served": None, "model": "other"}])
+async def test_opencode_verdict_keeps_the_other_checks(fields):
+    with pytest.raises(ValueError, match="unverified model"):
+        qa_broker.verdict(_opencode(**fields))
+
+
+@pytest.mark.parametrize(("fields", "ok"), [
+    ({}, True), ({"model_served": None}, True), ({"model_served": "opencode-sub/opencode-go/glm-5.3"}, True),
+    ({"model_served": "opencode-go/other"}, False), ({"provider": "claude-sub"}, False)])
+async def test_served_in_names_an_opencode_model(fields, ok):
+    models = ("opencode-sub/opencode-go/glm-5.3",)  # _full puts the provider before the whole model name
+    assert subscription_route.served_in(_opencode(**fields), "agent.office.qa", models) is ok
+    assert not subscription_route.served_in(_opencode("agent.office"), "agent.office", models)
+
+
+async def test_opencode_is_a_subscription_for_billing():
+    assert usage_receipts.billing_evidence({}, "opencode-sub") == ("subscription", None)
 
 
 async def test_hourly_filter_and_only_first_urgent_wakes(sqlite_db, monkeypatch):
