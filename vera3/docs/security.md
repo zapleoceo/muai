@@ -268,7 +268,7 @@ hide a secret column name require the value to match a text pattern.
 (`journal/proposals.py`); длинные ячейки `sql_query` (`sql_guard._cell`); тела ошибок инструментов, поиска и media-worker; отрывки
 для разбора, эмбеддингов и знаний (`llm_excerpt`); выдержка основания обязательства
 (`obligations_api.py`) и подписки отдела (`listener_repo.py` читает целиком). Образцы досье и
-превью связей (`links/read.py`) собирает `masked_line`: пробелы схлопываются до маски, а ключ PEM
+превью связей (`links/read.py`) собирает `masked_line`: пробелы схлопываются до маски, а ключ PEM (`hide_pem`)
 закрывается ещё по исходным строкам. Тем же пользуются `_short` и `MaskedWindows`; образцы и
 превью проходят маску и до схлопывания.
 
