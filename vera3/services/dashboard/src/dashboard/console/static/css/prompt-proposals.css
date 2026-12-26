@@ -37,6 +37,14 @@
 .pp-changed mark {background:color-mix(in srgb,var(--tone) 23%,transparent); color:inherit; border-radius:2px}
 .pp-actions button:first-child {margin-right:auto}
 .pp-conflict button {margin:4px 6px 4px 0}
+.pp-accepted {margin-top:22px; border-top:1px solid var(--line); padding-top:12px}
+.pp-accepted h2 {margin:0 0 6px; font-size:var(--fs-l)}
+.pp-accepted ul {list-style:none; margin:0; padding:0}
+.pp-accepted li {display:flex; flex-wrap:wrap; align-items:baseline; column-gap:10px; padding-block:8px; min-width:0}
+.pp-accepted li + li {border-top:1px solid var(--line)}
+.pp-accepted small {color:var(--muted)}
+.pp-effect {flex-basis:100%; margin:4px 0 0; line-height:1.5; white-space:pre-wrap}
+.pp-effect[data-early] {color:var(--muted)}
 @container proposals (max-width:620px) {
   .pp-row {grid-template-columns:minmax(0,1fr)}
   .pp-row:not(.pp-changed) [data-side=after],.pp-gap {display:none}
