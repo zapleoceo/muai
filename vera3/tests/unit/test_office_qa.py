@@ -161,8 +161,8 @@ async def test_broker_selected_model_receipt_does_not_claim_served_model():
 
 
 def _opencode(queue="agent.office.qa", **fields):
-    model = "opencode-go/glm-5.3"
-    return {"provider": "opencode-sub", "model": model, "model_served": model,
+    model = "opencode-sub/glm-5.3"  # the Broker drops the "opencode-go/" of the CLI
+    return {"provider": "opencode-sub", "model": model, "model_served": "glm-5.3",
             "route": {"queue": queue, "version": 1, "chosen": {"provider": "opencode-sub", "model": model}},
             "text": '{"approved":true,"reason":"OK"}'} | fields
 
@@ -175,7 +175,7 @@ async def test_opencode_verdict_is_taken_in_the_qa_queue_only():
             subscription_route.served_by(_opencode(queue), queue)
     assert "opencode-sub" not in subscription_route.PROVIDERS
     with pytest.raises(ValueError):
-        subscription_route.only_these(("opencode-sub/opencode-go/glm-5.3",))
+        subscription_route.only_these(("opencode-sub/glm-5.3",))
 
 
 @pytest.mark.parametrize("fields", [
@@ -188,10 +188,10 @@ async def test_opencode_verdict_keeps_the_other_checks(fields):
 
 
 @pytest.mark.parametrize(("fields", "ok"), [
-    ({}, True), ({"model_served": None}, True), ({"model_served": "opencode-sub/opencode-go/glm-5.3"}, True),
-    ({"model_served": "opencode-go/other"}, False), ({"provider": "claude-sub"}, False)])
+    ({}, True), ({"model_served": None}, True), ({"model_served": "opencode-sub/glm-5.3"}, True),
+    ({"model_served": "other"}, False), ({"provider": "claude-sub"}, False)])
 async def test_served_in_names_an_opencode_model(fields, ok):
-    models = ("opencode-sub/opencode-go/glm-5.3",)  # _full puts the provider before the whole model name
+    models = ("opencode-sub/glm-5.3",)
     assert subscription_route.served_in(_opencode(**fields), "agent.office.qa", models) is ok
     assert not subscription_route.served_in(_opencode("agent.office"), "agent.office", models)
 
