@@ -71,8 +71,20 @@ async def accepted(response: Response) -> dict:
     found = await effects([(datetime.fromisoformat(row["decided_at"]),
                             row["key"].removeprefix("project:") if row["key"].startswith("project:") else None)
                            for row in rows])
-    return {"items": [{**{k: row.get(k) for k in DECIDED}, "status": "accepted", "effect": result}
+    undone = await _undone(rows)
+    return {"items": [{**{k: row.get(k) for k in DECIDED},
+                       **({"status": "reverted", "effect": None} if row["id"] in undone
+                          else {"status": "accepted", "effect": result})}
                       for row, result in zip(rows, found, strict=True)]}
+
+
+async def _undone(rows: list[dict]) -> set[str]:
+    """Accepted changes whose prompt has its earlier text again, whichever editor put it back."""
+    if not rows:
+        return set()
+    remote = any(row["key"].startswith("tool:sniffer:") for row in rows)
+    now = {item["key"]: item["text"].strip() for item in await prompt_catalog.list_prompts(local_only=not remote)}
+    return {row["id"] for row in rows if now.get(row["key"]) == row["before"].strip()}
 
 
 async def _finish(row: dict, status: str, text: str | None = None) -> dict:

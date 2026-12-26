@@ -12,6 +12,7 @@ function sourceLink(source) {
 
 const EARLY = "Пока рано судить";
 const isShare = v => typeof v==="number" && Number.isFinite(v) && v>=0 && v<=1;
+// The server has already rounded the share to whole percents.
 const percent = v => Math.round(v*100)+"%";
 
 function daysText(days) {
