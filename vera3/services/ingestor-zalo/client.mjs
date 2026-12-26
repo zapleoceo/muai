@@ -2,6 +2,8 @@ import {CloseReason,LoginQRCallbackEventType as QR,ThreadType,Zalo} from 'zca-js
 import {inbox} from './inbox.mjs'
 
 const MINUTE=60000, PAIRING=2*MINUTE, CODE=100000, STABLE=30000, LOGOUT=10000, HOUR=60*MINUTE, REFUSALS=4
+// Each return to Zalo signs the owner out of Zalo Web, so never sooner than YIELD, and at most YIELD_MAX apart.
+const YIELD=15*MINUTE, YIELD_MAX=30*MINUTE
 const language='vi'
 // The library is pinned, so its version check at npm is off.
 const library=()=>new Zalo({selfListen:true,checkUpdate:false,logging:false})
@@ -11,7 +13,7 @@ const refusedLogin=error=>error?.name==='ZcaApiError' && !/^Failed to fetch/.tes
 export function client(db, make=library, clock=Date.now) {
   let session=db.session(), state=session ? 'connecting' : 'new'
   let api, attempt, retry, saver, logging=false, closed=false, failedDelivery=false
-  let failures=0, refusals=0, replaced=0, since=0
+  let failures=0, refusals=0, replaced=0, since=0, retryAt=0
 
   function drop() {
     const old=api
@@ -35,13 +37,14 @@ export function client(db, make=library, clock=Date.now) {
   }
   function later(delay) {
     clearTimeout(retry)
+    retryAt=clock()+delay
     retry=setTimeout(connect,delay)
   }
   // Zalo keeps one web client per account. Back off so that Vera does not fight the owner's own Zalo Web.
   function reconnect(code) {
     if (code===CloseReason.DuplicateConnection) {
       state='replaced'
-      return later(Math.min(8,2**replaced++)*15*MINUTE)
+      return later(Math.min(YIELD_MAX,YIELD*2**Math.min(8,replaced++)))
     }
     state='connecting'
     later(Math.min(15*MINUTE,5000*2**Math.min(8,failures++)))
@@ -123,7 +126,8 @@ export function client(db, make=library, clock=Date.now) {
   }
 
   function status() {
-    return {state,linked:Boolean(session),...db.stats(),delivery_error:failedDelivery}
+    const next=state==='replaced' ? {retry_at:new Date(retryAt).toISOString()} : {}
+    return {state,linked:Boolean(session),...db.stats(),delivery_error:failedDelivery,...next}
   }
   function pairing(action,{session:owner}) {
     if (!/^[a-f0-9]{64}$/.test(owner)) throw Error('session')
