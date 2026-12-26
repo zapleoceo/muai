@@ -53,7 +53,7 @@ async def _count() -> int:
 async def test_userbot_repeat_message_inserted_once_and_graph_synced_once():
     from ingestor_telegram import message_save as userbot
 
-    me =User(id=1, first_name="Дима", last_name=None, username="me")
+    me = User(id=1, first_name="Дима", last_name=None, username="me")
     peer = User(id=2, first_name="Аня", last_name=None, username="anya")
     chat = User(id=2, first_name="Аня", username="anya")
     client = SimpleNamespace(get_me=AsyncMock(return_value=me))

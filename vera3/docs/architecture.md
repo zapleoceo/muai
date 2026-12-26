@@ -165,7 +165,7 @@ no per-viewer zone available) and the fixed-UTC+7 month labels in
    resend with nothing new answers `unchanged`. The gateway writes
    `pending` (`gateway/events_service.py:26`); the Telegram ingestor writes
    `media_pending` when a photo/voice needs recognition
-   (`ingestor_telegram/userbot.py:196`), and media-worker moves it to
+   (`ingestor_telegram/message_save.py`, `save_message()`), and media-worker moves it to
    `pending` after recognition (`media_worker/repository.py`).
 3. `brain-triage` claims a batch (`UPDATE … FOR UPDATE SKIP LOCKED RETURNING`).
 4. For each event: build prompt → `chat_async()` submit+poll AIbroker

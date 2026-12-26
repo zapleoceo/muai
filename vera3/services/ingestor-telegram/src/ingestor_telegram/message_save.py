@@ -164,5 +164,5 @@ async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = 
     try:
         await sync_message_entities(chat, sender)
     except Exception as e:
-        log.warning("entity_sync failed: %s", e)
+        log.warning("entity_sync failed: %s", type(e).__name__)
     return True
