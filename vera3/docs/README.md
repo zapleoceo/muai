@@ -211,6 +211,7 @@
 | [console-broker-requests.md](./console-broker-requests.md) | Экран «Запросы» Брокера: что и когда читается |
 | [console-route-map.md](./console-route-map.md) | Справка → Маршруты Пульта |
 | [console-inspector.md](./console-inspector.md) | Подробности в Пульте |
+| [console-task-card-modules.md](./console-task-card-modules.md) | Экран карточки задачи по модулям |
 | [console-projects.md](./console-projects.md) | Проекты в Офисе |
 | [console-project-filters.md](./console-project-filters.md) | Фильтры во Входящих и на доске задач |
 | [console-task-source.md](./console-task-source.md) | Источник задачи в Пульте |
