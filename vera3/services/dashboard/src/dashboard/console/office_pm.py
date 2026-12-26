@@ -135,7 +135,7 @@ async def _reserve(row: dict, policy: dict, version: dict) -> dict | None:
                 and (live.get("brief") or live.get("broker_key"))):
             return live
         context = await related(db, row)
-        for field in ("complexity", "models", "qa_required", "decision_reason", "executor_model"):
+        for field in ("complexity", "models", "qa_required", "decision_reason", "executor_model", "work_estimate"):
             live.pop(field, None)
         return await st.put(KIND, row["id"], dict(live, **version, policy=policy, brief=None, broker_job=None,
                             broker_key="office-pm-v2-" + uuid4().hex, broker_context=context))

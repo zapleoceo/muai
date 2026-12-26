@@ -301,6 +301,19 @@ def test_a_brief_in_tz_is_read_with_and_without_words_after_it(answer):
     assert "Критерии: Проверить пульт" in pm_brief.brief(ORDER, answer)["brief"]
 
 
+@pytest.mark.parametrize("candidate,expected", [
+    ({"hours": 2.5, "reason": "Проверить интерфейс и существующие тесты"}, 2.5),
+    ({"hours": 2, "reason": "   "}, None), ({"hours": True, "reason": "Известна задача"}, None),
+    ({"hours": 0, "reason": "Известна задача"}, None), (None, None),
+])
+def test_pm_keeps_work_hours_only_when_they_have_a_basis(candidate, expected):
+    data = {**json.loads(_reply()), "work_estimate": candidate}
+    prepared = pm_brief.brief(ORDER, json.dumps(data))["work_estimate"]
+    assert (None if prepared is None else prepared["hours"]) == expected
+    if prepared:
+        assert prepared["reason"] == candidate["reason"]
+
+
 @pytest.mark.parametrize("after", ["", "\n\nВерен второй."])
 def test_two_blocks_are_refused(after):
     answer = f"```json\n{_reply('Черновик ТЗ')}\n```\nИсправил:\n```json\n{_reply('Готовое ТЗ')}\n```{after}"
