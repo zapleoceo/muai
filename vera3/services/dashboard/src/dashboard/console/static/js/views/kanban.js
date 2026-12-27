@@ -100,13 +100,22 @@ function card(item, open) {
       firstSentence(item.attention_reason, 160)) : null, janitorLine(item)));
 }
 
+/** Роли D35: кто ведёт карточку в колонке. «Готово» — история, роли нет. Только подпись:
+ * держатель, адресат и board_stage карточки не меняются. */
+export const COLUMN_ROLES = {
+  new: "PM", work: "профильный исполнитель", check: "ОТК", release: "CI/CD",
+  waiting: "PM", stuck: "PM", paused: "владелец",
+};
+
 function column([id, title]) {
-  return h("section", { class: "kcol", "data-column": id, "aria-label": title },
+  const role = COLUMN_ROLES[id];
+  return h("section", { class: "kcol", "data-column": id, "aria-label": role ? `${title} · ${role}` : title },
     h("h2", { class: "kcol-head" },
       h("span", {}, h("span", { class: "kcol-title" }, title), " ", RANGES[id] ? h("span", {
         class: "kcol-range", title: id === "work" ? "Прогноз готовности" : "Сроки проверки ожиданий",
       }) : null),
-      h("span", { class: "count" }, "0")),
+      h("span", { class: "count" }, "0"),
+      role ? h("span", { class: "kcol-role", "data-role": role }, "Роль: " + role) : null),
     h("ul", { class: "kcards" }));
 }
 
