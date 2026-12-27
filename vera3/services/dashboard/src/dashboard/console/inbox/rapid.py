@@ -14,6 +14,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import attempts, business
 from vera_shared.inbox.answer_intent import is_no_task_answer, no_task_reason
 from vera_shared.inbox.clarification import learn_answer, owner_answer, read_answer
+from vera_shared.inbox.policy import resolve_project
 from vera_shared.inbox.routing import MODEL_OUTAGE, OUTAGES
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.inbox.wake import MEDIA, TRIAGE
@@ -54,12 +55,10 @@ from dashboard.console.inbox import (
 )
 from dashboard.console.inbox.policy import (
     NAMES,
-    VERANDA_REASON,
     Row,
     channel,
     signals,
     skip_outcome,
-    veranda_mail,
 )
 from dashboard.console.studio_team import state as st
 
@@ -103,12 +102,10 @@ def _triaged_meanwhile(row: Row, result: Row, status: str) -> bool:
 
 
 async def _reaction(row: Row, budget: float, agent: DecisionAgent) -> Row:
-    if veranda_mail(row):
-        return {"route": "memory", "save": True, "project": "veranda", "project_rule": "veranda_mail"}
+    if record := project_sources.veranda_record(row, before_model=True):
+        return record
     if markers.own_service_notice(row):
         return {"route": "memory", "reaction": "notice"}
-    if project_sources.is_veranda_sepay(row):
-        return {"route": "memory", "save": True, "project": "veranda", "project_rule": "veranda_sepay"}
     if row["source"] == "voice_command" and await repo.voice_owned(row["id"]):
         # Своя карточка и вопрос у голосовой очереди: второй вопрос о том же событии не нужен.
         return {"route": "memory", "save": True}
@@ -133,8 +130,12 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent) -> Row:
         return waiting
     if row["project"] == "news" and not signals(row):
         return {"route": "noise", "reaction": "news"}
-    if decision := await gate.prepare(row):
-        choice = row.get("_project_choice")
+    decision = await gate.prepare(row)
+    choice = row.get("_project_choice")
+    if (choice and choice.reason == "verified"
+            and (record := project_sources.veranda_record(row, choice.project, verified=True))):
+        return record
+    if decision:
         if not (decision.get("review") and choice and choice.question):
             return decision
         # An unknown project alone is not a question to the owner. The input is still read and judged.
@@ -146,6 +147,8 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent) -> Row:
 
 async def _prepare(row: Row, result: Row) -> None:
     await gate.stamped(row, result)
+    if not result.get("_record_only") and (record := project_sources.veranda_record(row, result.get("project"))):
+        project_sources.record_veranda(result, record)
     if result.get("_dispatcher", {}).get("reaction") == "to_finance":
         result["route"] = "to_finance"
     if result["route"] not in dispatch.ROLES or result["route"] == "tech":
@@ -161,6 +164,21 @@ async def _prepare(row: Row, result: Row) -> None:
         project, result["route"], goal, result.get("executor", "acer")
     )
     result.update(target=target)
+
+
+async def _veranda_at_commit(db: AsyncSession, row: Row, result: Row) -> Row | None:
+    if gate.by_owner(row):
+        return None
+    if record := project_sources.veranda_record(row, result.get("project")):
+        return record
+    if (not row.get("_project_choice") or result.get("review") or result.get("own")
+            or result["route"] in (*dispatch.ROLES, "linked", "to_finance")
+            or handover.is_alarm(result) or handover.is_urgent(row, result)
+            or (row.get("source") == "gmail" and mark_read.enabled())):
+        choice = await resolve_project(row, session=db)
+        if choice.reason == "verified":
+            return project_sources.veranda_record(row, choice.project, verified=True)
+    return None
 
 
 def _finance(result: Row) -> bool:
@@ -303,7 +321,15 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             return None
         # The locked event: a repeated triage may have found a request after the model was asked.
         latest = {**row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
-                  "importance": fresh.importance, "meta": fresh.metadata_ or {}, "content": fresh.content_text}
+                  "importance": fresh.importance, "project": fresh.project, "source": fresh.source,
+                  "account": fresh.account, "meta": fresh.metadata_ or {}, "content": fresh.content_text}
+        if result.get("_record_only") and result.get("_keep_veranda_project"):
+            if project_sources.known_inbox_project(latest) != "veranda":
+                choice = await resolve_project(latest, session=db)
+                result["_keep_veranda_project"] = choice.reason == "verified" and choice.project == "veranda"
+        elif record := await _veranda_at_commit(db, latest, result):
+            project_sources.record_veranda(result, record)
+        record_only = result.get("_record_only")
         if result["route"] == "to_finance" and not result.get("review"):
             await business.keep_in_project(db, latest, result)
         result = doubts.recheck_quiet(result, latest)
@@ -370,12 +396,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 reason = f"По ответу {'агента ' + helper if helper else 'владельца'} направлено в память."
         else:
             decision, reason = "pending", "Передано профильному обработчику"
-        if result.get("project_rule") == "veranda_sepay":
+        if result.get("_keep_veranda_project"):
             fresh.project = "veranda"
-            reason = "Гостевая оплата Veranda сохранена"
-        elif result.get("project_rule") == "veranda_mail":
-            fresh.project = "veranda"
-            reason = reason if hand else VERANDA_REASON
         elif result.get("project_rule") == business.RULE and not hand:
             fresh.project = result["project"]
             reason = business.REASON
@@ -495,8 +517,9 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             },
         )
         await store.confirm(db, ident, saved)
-        if not ticket.get("second_pass"):
-            await handover.announce(db, row, result, task)
+        if not ticket.get("second_pass") and (not record_only
+                or await project_sources.verified_veranda_alarm(latest, result)):
+            await handover.announce(db, latest if record_only else row, result, task)
         if audit:
             await attempts.record_batch(db, audit["item_id"], audit["attempts"])
         state = (
@@ -589,9 +612,10 @@ async def process_event(ticket: Row, *, agent: DecisionAgent | None = None,
     # Пометка тратит только остаток общего срока после разбора.
     left = target_s - age - (utc_naive_now() - started).total_seconds()
     if result.get("project_rule") != "veranda_sepay":
-        login = own_login.notice(row) if handover.is_alarm(result) else None
+        login = own_login.notice(row) if result.get("_record_only") or handover.is_alarm(result) else None
         await security.annotate(row, result, budget=left - 0.5, login=login)
     await _prepare(row, result)
     receipt = await _commit(ticket, row, result, target_ms=int(target_s * 1000))
-    mark_read.after_decision(ticket, row)
+    if not result.get("_record_only"):
+        mark_read.after_decision(ticket, row)
     return receipt

@@ -6,10 +6,13 @@ import unicodedata
 
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.ingest.envelope import message_body
+from vera_shared.office.request_terms import from_owner
 from vera_shared.projects.source_identity import is_sepay_sender
 
-from dashboard.console.inbox import markers, payments
-from dashboard.console.inbox.policy import Row, veranda_mail
+from dashboard.console.inbox import markers, own_login, payments, security
+from dashboard.console.inbox.policy import VERANDA_REASON, Row, veranda_mail
+
+VERANDA_RECORD = "veranda_record_only"
 
 _TRANSACTION_LINK = re.compile(r"https://my\.sepay\.vn/transactions/details/[0-9]+")
 _RECEIPT_FIELD = re.compile(r"^-\s*[^:：\n]{1,40}[:：]")
@@ -35,6 +38,55 @@ def known_inbox_project(row: Row) -> str | None:
     if project != "itstep" and (veranda_mail(row) or is_sepay_sender(row.get("source"), row.get("meta"))):
         return "veranda"
     return project
+
+
+def veranda_record(
+    row: Row, project: str | None = None, *, before_model: bool = False, verified: bool = False
+) -> Row | None:
+    if from_owner(row.get("source"), row.get("meta")):
+        return None
+    known = known_inbox_project(row)
+    if before_model and not (veranda_mail(row) or is_sepay_sender(row.get("source"), row.get("meta"))):
+        return None
+    if known != "veranda" and (known == "itstep" or inbox_project_key(project) != "veranda"):
+        return None
+    rule, reason = VERANDA_RECORD, "Входящее Veranda сохранено без поручения"
+    if veranda_mail(row):
+        rule, reason = "veranda_mail", VERANDA_REASON
+    elif is_veranda_sepay(row):
+        rule, reason = "veranda_sepay", "Гостевая оплата Veranda сохранена"
+    return {"route": "memory", "save": True, "project": "veranda", "project_rule": rule,
+            "_record_only": True, "_keep_veranda_project": known == "veranda" or verified,
+            "_settled": {"decision": "memory", "reason": reason}}
+
+
+def record_veranda(result: Row, record: Row) -> None:
+    mark = result.get("security")
+    audit = result.get("_dispatcher")
+    result.clear()
+    result.update(record)
+    if mark:
+        result["security"] = mark
+    if audit:
+        kept = ("item_id", "by", "attempts", "confidence", "served_model")
+        result["_dispatcher"] = {**{key: audit[key] for key in kept if key in audit}, "reaction": "no_action"}
+
+
+async def verified_veranda_alarm(row: Row, result: Row) -> bool:
+    mark = result.get("security")
+    if not mark or mark.get("hint") or row.get("source") != "gmail":
+        return False
+    meta = row.get("meta") or {}
+    if meta.get("direction") != "received":
+        return False
+    verified = str(meta.get("sender_verified") or "").casefold()
+    if notice := security.notice(row):
+        return mark["system"] == notice.system and any(
+            name == notice.system and (verified == host or verified.endswith("." + host))
+            for host, name in security.SENDERS.items()
+        )
+    login = own_login.notice(row)
+    return bool(login and mark["system"] == login.system and not await own_login.known(row))
 
 
 def is_veranda_sepay(row: Row) -> bool:
