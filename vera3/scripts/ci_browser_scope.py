@@ -38,8 +38,19 @@ WORKER_CALLERS = {
 WORKER_IMPORTER = "dashboard/console/prompt_review.py"
 # Dashboard imports these modules for UI values (CATALOG, TEMPLATES, ...). Editing only the listed
 # functions (broker payload preparation, runtime metadata) changes no imported UI value.
+ALL_FUNCTIONS = "*"
+SHARED_OFFICE = "vera3/shared/vera_shared/office/"
+SERVER_PM = DASHBOARD + "src/dashboard/"
 BACKEND_SYMBOLS = {
     "vera3/shared/vera_shared/llm/agent_registry.py": {"prepare_payload", "_runtime", "_replace_first"},
+    # Server-side PM selection: only function bodies count as backend. Imports, constants, signatures,
+    # decorators, classes and new or removed top-level names still keep Chromium.
+    **{SHARED_OFFICE + name + ".py": {ALL_FUNCTIONS} for name in (
+        "pm_executor_profiles", "pm_executor_selection", "pm_lease_refusal", "pm_model_fit", "pm_owner_choice",
+    )},
+    **{SERVER_PM + name: {ALL_FUNCTIONS} for name in (
+        "absent_responsible.py", "pm_presence.py", "pm_supervision.py", "pm_waiting.py", "console/office_pm.py",
+    )},
 }
 RESERVED_OPERATIONS = "OPERATIONS"
 BROWSER_CONFIG = {
@@ -141,7 +152,7 @@ def _top_level(source: bytes, backend: set[str]) -> list[str]:
     for node in body:
         if len(operations) == 1 and node is operations[0]:
             continue
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in backend:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (ALL_FUNCTIONS in backend or node.name in backend):
             node = copy.copy(node)
             node.body = [ast.Pass()]
         items.append(ast.dump(node))
@@ -220,7 +231,9 @@ def needs_browser(base: str, head: str) -> bool:
     changed = _changed(base, head)
     for path in changed:
         if is_interface(path) and (path != FINANCE_RESUME.as_posix() or finance_resume_reaches_interface()):
-            return True
+            if not (path in BACKEND_SYMBOLS and path.startswith(SERVER_PM)
+                    and only_backend_symbols_changed(path, base, head)):
+                return True
         name = PurePosixPath(path)
         if name.parent.as_posix() != "vera3/tests/unit" or not name.match("test_*.py"):
             continue

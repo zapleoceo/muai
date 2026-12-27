@@ -74,6 +74,12 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    `BACKEND_SYMBOLS` names the one explicit boundary: a diff of `agent_registry.py`
    that touches only `prepare_payload`, `_runtime` or `_replace_first` stays backend;
    any other top-level change (`CATALOG`, templates, imports) still needs Chromium.
+   The same boundary covers server-side PM selection: the `vera_shared.office` modules
+   `pm_executor_profiles`, `pm_executor_selection`, `pm_lease_refusal`, `pm_model_fit`,
+   `pm_owner_choice` and the Dashboard files `console/office_pm.py`, `pm_supervision.py`,
+   `pm_presence.py`, `pm_waiting.py`, `absent_responsible.py`. Only changed function bodies
+   skip Chromium; imports, constants, signatures, decorators, classes and added or removed
+   top-level names, as well as any other Dashboard file in the same diff, still run it.
    Regular pull request updates run `docs`, `quality`, and up to 24 affected unit
    test files. Interface changes also run one Chromium job with up to two related
    test files or a console smoke test. The full suite starts on `release/*` pull

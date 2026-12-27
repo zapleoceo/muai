@@ -144,6 +144,35 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     unknown_symbol = commit(registry, registry_source + "def get_agent(): pass\n")
     assert needs_browser(catalog_change, unknown_symbol)
 
+    # Server-side PM selection: bodies of functions stay backend, anything that can reach the UI does not.
+    office_pm = "vera3/services/dashboard/src/dashboard/console/office_pm.py"
+    fit = "vera3/shared/vera_shared/office/pm_model_fit.py"
+    commit("vera3/services/dashboard/src/dashboard/console/pm_brief.py", "from vera_shared.office import pm_model_fit")
+    pm_source = "from x import y\nCLASSES = {'a': 1}\nasync def executor(db): return 1\n"
+    pm_base = commit(office_pm, pm_source)
+    pm_body = commit(office_pm, pm_source.replace("return 1", "return 2"))
+    assert not needs_browser(pm_base, pm_body)
+    fit_base = commit(fit, pm_source)
+    fit_body = commit(fit, pm_source.replace("return 1", "return 2"))
+    assert not needs_browser(fit_base, fit_body)
+    fit_const = commit(fit, pm_source.replace("'a': 1", "'a': 2"))
+    assert needs_browser(fit_body, fit_const)
+    pm_const = commit(office_pm, pm_source.replace("'a': 1", "'a': 2"))
+    assert needs_browser(pm_body, pm_const)
+    pm_args = commit(office_pm, pm_source.replace("executor(db)", "executor(db, extra)"))
+    assert needs_browser(pm_const, pm_args)
+    pm_import = commit(office_pm, pm_source + "def added(): pass\n")
+    assert needs_browser(pm_args, pm_import)
+    ui_view = commit("vera3/services/dashboard/src/dashboard/console/pages.py", "def page(): return 1")
+    ui_counter = commit("vera3/services/dashboard/src/dashboard/console/pages.py", "def page(): return 2")
+    assert needs_browser(ui_view, ui_counter)
+    mixed_base = commit(office_pm, pm_source)
+    Path("vera3/services/dashboard/src/dashboard/console/pages.py").write_text("def page(): return 3", encoding="utf-8")
+    Path(office_pm).write_text(pm_source.replace("return 1", "return 9"), encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "mixed")
+    assert needs_browser(mixed_base, git("rev-parse", "HEAD"))
+
     run = subprocess.run
 
     def fail_git_show(command, **kwargs):
