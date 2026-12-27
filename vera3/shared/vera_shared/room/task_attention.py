@@ -135,17 +135,19 @@ def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot
 
 
 def _pipeline(snapshot: Snapshot | None, now: datetime, expected: str | None) -> tuple[BoardStage, str, BoardAction] | None:
-    if not snapshot or not _fresh(snapshot, now):
+    if not snapshot or not snapshot.checked:
         return None
     facts = snapshot.facts or {}
     head = facts.get("sha")
     if not isinstance(head, str) or not _SHA.fullmatch(head) or (expected and expected != head):
         return None
+    if facts.get("state") == "merged" and _confirmed_revert(facts):
+        reason = "PR отменён в ветке выпуска"
+        return "stuck", reason, {"role": "Разбор отката", "actor": pm_engine.PM,
+                                 "availability": "configured", "condition": reason}
+    if not _fresh(snapshot, now):
+        return None
     if facts.get("state") == "merged":
-        if _confirmed_revert(facts):
-            reason = "PR отменён в ветке выпуска"
-            return "stuck", reason, {"role": "Разбор отката", "actor": pm_engine.PM,
-                                     "availability": "configured", "condition": reason}
         tip = facts.get("tip")
         if not isinstance(tip, str) or not _SHA.fullmatch(tip):
             return None

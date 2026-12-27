@@ -366,9 +366,10 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
     await revision_repo.save(("AIbroker", 2), reverted, {**unknown, "revert_sha": "e" * 40})
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "receipt_only"))
-        card, = await tasks_with_attention(db, [row], reverted)
-        assert card["attention"]["board_stage"] == "stuck"
-        assert card["attention"]["board_action"]["condition"] == "PR отменён в ветке выпуска"
+        for observed_at in (reverted, reverted + timedelta(minutes=20)):
+            card, = await tasks_with_attention(db, [row], observed_at)
+            assert card["attention"]["board_stage"] == "stuck"
+            assert card["attention"]["board_action"]["condition"] == "PR отменён в ветке выпуска"
 
 
 async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_db) -> None:
