@@ -75,7 +75,7 @@ def client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClie
                              transport=transport)
 
 
-async def _get(http: httpx.AsyncClient, path: str, params: dict[str, Any] | None = None) -> Any:
+async def get(http: httpx.AsyncClient, path: str, params: dict[str, Any] | None = None) -> Any:
     try:
         resp = await http.get(path, params=params)
     except httpx.HTTPError as e:
@@ -122,7 +122,7 @@ def _facts(repo: str, body: dict[str, Any]) -> RunFacts:
 
 
 async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int) -> RunFacts:
-    body = await _get(http, f"/repos/{repo}/actions/runs/{run_id}")
+    body = await get(http, f"/repos/{repo}/actions/runs/{run_id}")
     try:
         facts = _facts(repo, body)
         if facts.run_id != run_id:
@@ -136,7 +136,7 @@ async def latest_on_branch(http: httpx.AsyncClient, run: RunFacts) -> RunFacts |
     """Самый новый завершённый прогон того же workflow на той же ветке."""
     if not run.head_branch:
         return None
-    body = await _get(http, f"/repos/{run.repo}/actions/workflows/{run.workflow_id}/runs",
+    body = await get(http, f"/repos/{run.repo}/actions/workflows/{run.workflow_id}/runs",
                       {"branch": run.head_branch, "status": "completed", "per_page": 1})
     runs = body.get("workflow_runs") if isinstance(body, dict) else None
     if not runs:
@@ -148,16 +148,52 @@ async def latest_on_branch(http: httpx.AsyncClient, run: RunFacts) -> RunFacts |
 
 
 async def prs_of_commit(http: httpx.AsyncClient, repo: str, sha: str) -> tuple[int, ...]:
-    body = await _get(http, f"/repos/{repo}/commits/{sha}/pulls")
+    body = await get(http, f"/repos/{repo}/commits/{sha}/pulls")
     return tuple(int(p["number"]) for p in body or ()
                  if isinstance(p, dict) and isinstance(p.get("number"), int))
+
+
+async def _branch_pr(http: httpx.AsyncClient, run: RunFacts) -> tuple[int, ...]:
+    """Имя ветки переиспользуют: берём только единственный PR, в котором есть упавший коммит."""
+    owner = (run.head_repo or run.repo).split("/")[0]
+    body = await get(http, f"/repos/{run.repo}/pulls",
+                     {"head": f"{owner}:{run.head_branch}", "state": "all", "per_page": 10})
+    found = []
+    try:
+        for pull in body:
+            number = int(pull["number"])
+            if str(pull["head"]["sha"]).lower() != run.head_sha:
+                commits = await get(http, f"/repos/{run.repo}/pulls/{number}/commits",
+                                    {"per_page": 100})
+                if all(str(c["sha"]).lower() != run.head_sha for c in commits):
+                    continue
+            found.append(number)
+    except (KeyError, TypeError, ValueError) as e:
+        raise GithubUnavailable(f"pulls of {run.repo}: unexpected body") from e
+    return tuple(found) if len(found) == 1 else ()
+
+
+async def prs_of_run(http: httpx.AsyncClient, run: RunFacts) -> tuple[int, ...]:
+    """PR прогона без pull_requests. Коммит вне основной ветки GitHub связывает только с открытым PR,
+    поэтому для закрытого ищем по ветке. Вне push сбой поиска не отменяет само падение."""
+    try:
+        prs = await prs_of_commit(http, run.repo, run.head_sha)
+        if prs or run.event != "pull_request" or not run.head_branch:
+            return prs
+        return await _branch_pr(http, run)
+    except GithubRateLimited:
+        raise
+    except GithubUnavailable:
+        if run.event == "push":
+            raise
+        return ()
 
 
 async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[str, ...]:
     """Имена упавших заданий этой попытки — из API, не из письма."""
     if run.never_started:
         return ()  # заданий нет, а отказ на пустой запрос стоил бы карточки
-    body = await _get(http, f"/repos/{run.repo}/actions/runs/{run.run_id}/attempts/"
+    body = await get(http, f"/repos/{run.repo}/actions/runs/{run.run_id}/attempts/"
                             f"{run.run_attempt}/jobs", {"per_page": 50})
     jobs = body.get("jobs") if isinstance(body, dict) else None
     return tuple(str(j.get("name"))[:120] for j in jobs or ()
@@ -167,7 +203,7 @@ async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[str, ...]
 async def pull_head(http: httpx.AsyncClient, repo: str, number: int) -> str:
     """Полный SHA последнего коммита PR."""
     try:
-        sha = str((await _get(http, f"/repos/{repo}/pulls/{number}"))["head"]["sha"]).lower()
+        sha = str((await get(http, f"/repos/{repo}/pulls/{number}"))["head"]["sha"]).lower()
     except (KeyError, TypeError, ValueError) as e:
         raise GithubUnavailable(f"pull {repo}#{number}: unexpected body") from e
     if not SHA.fullmatch(sha):

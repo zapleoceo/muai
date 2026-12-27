@@ -52,6 +52,7 @@ EXPECTED = {
     "owner_continue": (LIVE, "open"),
     "owner_start": (LIVE, "open"),
     "ci_red": ("blocked", "open"),
+    "ci_incident_resolved": (LIVE, "done"),
 }
 
 
