@@ -9,6 +9,8 @@
 # deploy_entrypoint.sh), refs/vera3/previous — здоровая до неё (ставится здесь).
 DEPLOYED_REF=refs/vera3/deployed
 PREVIOUS_REF=refs/vera3/previous
+# shellcheck source=prune/retention.sh
+source "$(dirname "${BASH_SOURCE[0]}")/prune/retention.sh"
 
 
 git_checkout() { git -C "$CHECKOUT_DIR" "$@"; }
@@ -124,20 +126,39 @@ restore_release() {
 }
 
 
-# После успеха прошлая здоровая версия — цель следующего отката, теги старше неё снимаются.
+# Версии с полным снимком, новейшая по времени замены первой. Время — mtime списка образов.
+saved_releases() {
+    local dir release
+    dir=$(dirname "$(snapshot_file x)")
+    for release in $(ls -t "$dir" 2>/dev/null | grep -E '^[0-9a-f]{40}$' || true); do
+        if has_snapshot "$release"; then
+            echo "$release"
+        fi
+    done
+}
+
+
+# После успеха прошлая здоровая версия — цель следующего отката. Остаются она и версии перед ней,
+# всего IMAGE_ROLLBACK_KEEP, теги остальных снимаются.
 # Сбой здесь не повод проваливать принятую выкладку: лишний тег только занимает место.
 remember_previous_release() {
-    local healthy="$1" keep tagged
-    if [ -n "$healthy" ] && [ "$healthy" != "$(release_commit HEAD)" ]; then
+    local healthy="$1" current previous keep release tagged
+    current=$(release_commit HEAD)
+    if [ -n "$healthy" ] && [ "$healthy" != "$current" ]; then
         if ! git_checkout update-ref "$PREVIOUS_REF" "$healthy"; then
             echo "ВНИМАНИЕ: $PREVIOUS_REF не обновлена, команда отката вернёт более старую версию"
             return 0
         fi
+        touch -c "$(snapshot_file "$healthy")" || true
     fi
-    keep=$(release_commit "$PREVIOUS_REF") || return 0
+    previous=$(release_commit "$PREVIOUS_REF") || return 0
+    keep=$({ echo "$previous"; saved_releases | grep -vxF -e "$previous" -e "$current"; } |
+        head -n "$IMAGE_ROLLBACK_KEEP" || true)
     for tagged in $(docker images --filter 'reference=vera3-*:rollback-*' --format '{{.Repository}}:{{.Tag}}' || true); do
-        if [ "${tagged##*:}" != "rollback-$keep" ]; then
+        release=${tagged##*:rollback-}
+        if ! grep -qxF -- "$release" <<< "$keep"; then
             docker rmi "$tagged" >/dev/null 2>&1 || true
+            rm -f -- "$(snapshot_file "$release")"
         fi
     done
 }

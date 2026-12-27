@@ -1,0 +1,69 @@
+"""prune/old_copies.sh: на репозиторий остаются две копии; vera3, чужие теги и контейнеры не трогаются."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(shutil.which("sh") is None, reason="нужен sh")
+
+SCRIPT = Path(__file__).resolve().parents[2] / "infra" / "prune" / "old_copies.sh"
+_DOCKER = """#!/bin/sh
+D=$(dirname "$0")
+case "$1" in
+  ps) [ -e "$D/fail_ps" ] && exit 1; echo c1 ;;
+  inspect) cat "$D/used" ;;
+  images) cat "$D/images" ;;
+  rmi) echo "$2" >> "$D/removed" ;;
+esac
+"""
+
+
+def _run(tmp_path: Path, images: list[tuple[int, str, str, str]], used: str = "run", **env: str) -> set[str]:
+    (tmp_path / "docker").write_bytes(_DOCKER.encode())
+    (tmp_path / "docker").chmod(0o755)
+    rows = "".join(f"2026-12-{day:02d} 10:00:00 +0000 UTC|{repo}|{tag}|{image}\n" for day, repo, tag, image in images)
+    (tmp_path / "images").write_bytes(rows.encode())
+    (tmp_path / "used").write_bytes(f"used|{used}\n".encode())
+    path = f"{tmp_path.as_posix()}{os.pathsep}{os.environ['PATH']}"
+    subprocess.run(["sh", SCRIPT.as_posix()], env={**os.environ, "PATH": path, **env},
+                   capture_output=True, timeout=60, check=False)
+    removed = tmp_path / "removed"
+    return set(removed.read_text(encoding="utf-8").split()) if removed.exists() else set()
+
+
+_ACADEMY = [(27, "academy-api", "latest", "run"), (27, "academy-api", "aaaaaaa", "run"),
+            (26, "academy-api", "previous", "v3"), (26, "academy-api", "bbbbbbb", "v3"),
+            (25, "academy-api", "ccccccc", "v2"), (24, "academy-api", "ddddddd", "v1")]
+
+
+def test_two_newest_copies_stay_per_repository(tmp_path: Path) -> None:
+    images = [*_ACADEMY, (23, "aibroker-agent-worker", "cli-1.0", "w1"), (22, "aibroker-agent-worker", "cli-0.9", "w0"),
+              (21, "aibroker-agent-worker", "rollback-abc", "w-1")]
+    assert _run(tmp_path, images) == {"academy-api:ddddddd", "aibroker-agent-worker:rollback-abc"}
+
+
+def test_previous_outranks_a_newer_build(tmp_path: Path) -> None:
+    images = [(27, "api", "1111111", "new"), (26, "api", "2222222", "mid"), (20, "api", "previous", "old")]
+    assert _run(tmp_path, images) == {"api:2222222"}
+
+
+def test_vera_foreign_tags_and_container_images_are_left_alone(tmp_path: Path) -> None:
+    images = [*((day, "vera3-gateway", f"rollback-{day}", f"g{day}") for day in (1, 2, 3)),
+              (5, "pgvector/pgvector", "pg16", "p1"), (4, "sniffer", "local", "s1"), (3, "x", "v2.3.7", "x1"),
+              (9, "studio", "1111111", "a"), (8, "studio", "2222222", "b"), (7, "studio", "3333333", "stopped")]
+    assert _run(tmp_path, images, used="stopped") == set()
+
+
+def test_number_is_configurable(tmp_path: Path) -> None:
+    assert _run(tmp_path, _ACADEMY, IMAGE_ROLLBACK_KEEP="1") == {"academy-api:ccccccc", "academy-api:ddddddd"}
+
+
+@pytest.mark.parametrize("env", [{"IMAGE_ROLLBACK_KEEP": "two"}, {}])
+def test_nothing_is_removed_when_unsure(tmp_path: Path, env: dict[str, str]) -> None:
+    if not env:
+        (tmp_path / "fail_ps").touch()
+    assert _run(tmp_path, _ACADEMY, **env) == set()

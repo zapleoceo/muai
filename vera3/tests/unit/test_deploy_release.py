@@ -170,7 +170,7 @@ def test_rollback_command_returns_the_previous_release(stack):
     assert stack.deploy(second).returncode == 0
     third = stack.commit("v3")
     assert stack.deploy(third).returncode == 0
-    assert stack.rollback_tags() == {second}
+    assert stack.rollback_tags() == {stack.first, second}   # две копии
 
     done = stack.rollback()
     assert done.returncode == 0, done.stdout + done.stderr
@@ -183,6 +183,20 @@ def test_rollback_command_returns_the_previous_release(stack):
     fourth = stack.commit("v4")   # входной скрипт принимает следующий коммит после отката
     assert stack.deploy(fourth).returncode == 0
     assert (stack.ref("deployed"), stack.ref("previous")) == (fourth, second)
+
+
+def test_two_copies_are_kept_and_the_older_one_can_be_restored(stack):
+    shas = [stack.first]
+    for version in ("v2", "v3", "v4"):
+        shas.append(stack.commit(version))
+        assert stack.deploy(shas[-1]).returncode == 0
+    assert stack.rollback_tags() == {shas[1], shas[2]}
+    assert stack.rollback("--list").stdout.split() == [shas[2], shas[1]]
+
+    done = stack.rollback(shas[1])   # на два выпуска назад
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (stack.running(), stack.tree(), stack.ref("deployed"), stack.ref("previous")) == (
+        {"img-v2"}, "v2", shas[1], "")
 
 
 def test_interrupted_rollback_can_be_repeated(stack):

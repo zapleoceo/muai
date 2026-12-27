@@ -898,6 +898,8 @@ services:
   #
   #   image prune -f (БЕЗ -a) — только висячие, без тега. Чужие проекты
   #     держат свои образы под тегами и не задеваются.
+  #   prune/old_copies.sh — откатные и версионные теги чужих репозиториев сверх
+  #     числа из prune/retention.sh; образы контейнеров и тома не трогаются.
   #   builder prune --filter until=72h — кэш BuildKit общий на весь хост,
   #     фильтр по возрасту тут единственная защита.
   prune:
@@ -905,14 +907,16 @@ services:
     container_name: vera3-prune
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - ./prune:/prune:ro
     entrypoint: >
       sh -c "n=0; while true; do
         docker image prune -f || true;
+        sh /prune/old_copies.sh || true;
         if [ $$((n % 24)) -eq 0 ]; then docker builder prune -f --filter until=72h || true; fi;
         n=$$((n + 1));
         sleep 3600;
       done"
-    # docker:cli: висячие образы — раз в час, кэш сборки (until=72h) — каждый 24-й проход
+    # docker:cli: висячие образы и лишние копии — раз в час, кэш сборки (until=72h) — каждый 24-й проход
     mem_limit: 64m
     restart: unless-stopped
     logging: *default-logging

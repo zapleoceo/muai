@@ -14,6 +14,7 @@ from pathlib import Path
 
 VERA3 = Path(__file__).resolve().parents[1]
 SCRIPTS = ("infra/deploy.sh", "infra/deploy_verify.sh", "infra/deploy_cleanup.sh", "infra/deploy_rollback.sh",
+           "infra/prune/retention.sh",
            "infra/deploy_detached.sh", "infra/deploy_lock.sh", "scripts/private_log.sh", "scripts/migration_scan.py",
            "scripts/migration_lib.sh", "scripts/apply_migration.sh", "scripts/apply_pending_migrations.sh",
            "scripts/check_migrations.sh", "scripts/rollback_release.sh",
