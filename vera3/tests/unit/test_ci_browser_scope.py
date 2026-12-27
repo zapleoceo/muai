@@ -119,6 +119,18 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
         quick_head = commit(unit + name, "def test_changed(chromium): pass")
     assert set(scope["quick_tests"](quick_base, quick_head)["browser"]) == {f"tests/unit/{name}" for name in explicit}
 
+    registry = "vera3/shared/vera_shared/llm/agent_registry.py"
+    registry_source = "CATALOG = {'a': 1}\nasync def prepare_payload(): return 1\ndef _runtime(): return 1\n"
+    commit("vera3/services/dashboard/src/dashboard/console/agents_screen.py",
+           "from vera_shared.llm.agent_registry import CATALOG")
+    registry_base = commit(registry, registry_source)
+    payload_only = commit(registry, registry_source.replace("return 1", "return 2"))
+    assert not needs_browser(registry_base, payload_only)
+    catalog_change = commit(registry, registry_source.replace("'a': 1", "'a': 2"))
+    assert needs_browser(payload_only, catalog_change)
+    unknown_symbol = commit(registry, registry_source + "def get_agent(): pass\n")
+    assert needs_browser(catalog_change, unknown_symbol)
+
     run = subprocess.run
 
     def fail_git_show(command, **kwargs):
