@@ -40,10 +40,34 @@ def test_private_and_ambiguous():
     assert len(links(task, None)) == 2
 
 
+@pytest.mark.parametrize("reference", [
+    "AIbroker #355",
+    "aibroker#355",
+    "zapleoceo/AIbroker #355",
+    "https://github.com/zapleoceo/AIbroker/pull/355",
+])
+def test_exact_qualified_reference(reference):
+    task = Task(project="muai", last_progress_text=f"{reference} exact {SHA}")
+    assert links(task, None) == [Link("AIbroker", 355, SHA)]
+
+
+def test_exact_ambiguous_and_project_fallback():
+    task = Task(project="muai", last_progress_text=f"AIbroker#355, #355 exact {SHA}")
+    assert links(task, None) == [Link("AIbroker", 355)]
+    task.last_progress_text = f"AIbroker #355, #355 exact {SHA}"
+    assert links(task, None) == [Link("AIbroker", 355)]
+    task.last_progress_text = f"other/AIbroker #355 exact {SHA}"
+    assert not links(task, None)
+    task.last_progress_text = f"CI #355 exact {SHA}"
+    assert links(task, None) == [Link("muai", 355, SHA, inferred=True)]
+    task.last_progress_text = f"muai#355 exact {SHA}"
+    assert links(task, None) == [Link("muai", 355, SHA)]
+
+
 @pytest.mark.asyncio
 async def test_sync_and_read(sqlite_db, monkeypatch):
     task = Task(room="main", task_id="dev", project="muai", created_by="agent", status="open",
-                title="Develop", responsible="Team", last_progress_text="muai#1031")
+                title="Develop", responsible="Team", last_progress_text=f"muai#1031 exact {'c' * 40}")
     qa = Event(room="main", task_id="dev", kind="qa_submitted",
                data={"repo": "muai", "project": "muai", "sha": SHA, "pr": 1031})
     await add(sqlite_db, task, qa)
@@ -58,6 +82,7 @@ async def test_sync_and_read(sqlite_db, monkeypatch):
     card = await queue_view.task_card("main", "dev", now)
     assert card.item.revisions == board.items[0].revisions
     assert card.item.revisions[0]["qa"] == "qa_submitted"
+    assert card.item.revisions[0]["expected"] == SHA
     assert card.item.revisions[0]["changed"]
     assert card.item.responsible == "Team"
     assert read.await_count == 1

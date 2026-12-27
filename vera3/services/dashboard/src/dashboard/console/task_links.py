@@ -14,7 +14,16 @@ from vera_shared.room.owner_block import LastEvent
 from vera_shared.room.personal import is_personal
 
 REPOS = {repo.lower(): f"zapleoceo/{repo}" for repo in qa.REPOS}
-EXACT = re.compile(r"(?<![\w/])#([1-9]\d{0,6})\s+exact\s*([0-9a-f]{8,40})\b", re.IGNORECASE)
+# Consume an explicit repository/URL as part of the same exact-SHA reference.
+# A bare #number may still use the card's project, unless the number is ambiguous.
+REPO_NAMES = "|".join(re.escape(name) for name in REPOS)
+EXACT = re.compile(
+    r"(?<![\w/.-])(?:"
+    r"(?:https?://)?github\.com/(?P<url_repo>[a-z0-9_.-]+/[a-z0-9_.-]+)/pull/"
+    rf"|(?P<short_repo>[a-z0-9_.-]+/[a-z0-9_.-]+|{REPO_NAMES})[ \t]*#"
+    r"|#)(?P<number>[1-9]\d{0,6})\b(?:\s+exact\s*(?P<sha>[0-9a-f]{8,40})\b)?",
+    re.IGNORECASE,
+)
 Key = tuple[str, str]
 
 
@@ -36,10 +45,26 @@ def links(row: Task, event: LastEvent | None) -> list[Link]:
     texts = [row.last_progress_text or "", row.waiting_reason or ""]
     found = set(find_prs([s for s in refs if isinstance(s, str)] + texts, REPOS))
     bound = {}
-    if (project := REPOS.get((row.project or "").lower())):
-        for number, sha in EXACT.findall("\n".join(texts)):
-            ref = PrRef(project, int(number))
-            bound.setdefault(ref, Link(project.split("/")[1], ref.number, sha.lower(), inferred=ref not in found))
+    bare = []
+    allowed = {full.lower(): full for full in REPOS.values()}
+    for match in EXACT.finditer("\n".join(texts)):
+        number, sha = int(match["number"]), (match["sha"] or "").lower()
+        if qualifier := match["url_repo"] or match["short_repo"]:
+            name = qualifier.lower()
+            repo = allowed.get(name) if "/" in name else REPOS.get(name)
+            if repo:
+                ref = PrRef(repo, number)
+                found.add(ref)
+                if sha:
+                    bound.setdefault(ref, Link(repo.split("/")[1], number, sha))
+        elif sha:
+            bare.append((number, sha))
+    if project := REPOS.get((row.project or "").lower()):
+        for number, sha in bare:
+            if any(ref.number == number and ref.repo != project for ref in found):
+                continue
+            ref = PrRef(project, number)
+            bound.setdefault(ref, Link(project.split("/")[1], number, sha, inferred=ref not in found))
     if (kind and kind != "qa_required" and data.get("repo") in qa.REPOS and type(data.get("pr")) is int
             and data["pr"] > 0 and qa.SHA.fullmatch(str(data.get("sha"))) and data.get("project") == row.project):
         ref = PrRef("zapleoceo/" + data["repo"], data["pr"])
