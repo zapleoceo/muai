@@ -223,7 +223,9 @@ async def test_shared_route_uses_privacy_mark_in_server_projection(served, chrom
         await page.evaluate("location.hash='agents-live'")
         agents = browser.window(page, "team")
         route = agents.locator(".ag-routes .or-live")
-        await route.locator(".or-dev").click()
+        # The center contains the separate worker buttons; use the actual
+        # Development title, just as on the desktop route above.
+        await route.locator(".or-dev .or-title").click()
         await route.locator(".or-list").get_by_text("PUBLIC_ROUTE_SENTINEL", exact=True).click()
         await expect(agents.locator(f"[data-card='task:main:{public}']")).to_be_visible()
         await page.wait_for_url(f"**/#task:main:{public}")
