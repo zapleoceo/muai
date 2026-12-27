@@ -3,17 +3,32 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 import subprocess
 import sys
+from importlib.util import resolve_name
 from pathlib import Path, PurePosixPath
 
 DASHBOARD = "vera3/services/dashboard/"
 FINANCIER = Path(DASHBOARD, "src/dashboard/console/financier")
 FINANCE_RESUME = FINANCIER / "resume.py"
-FINANCE_RESUME_WORKERS = {FINANCIER / f"{name}.py" for name in (
-    "agent", "backlog", "engine_role", "event_review", "gate", "passes", "review", "service",
-)}
+FINANCE_PACKAGE = "dashboard.console.financier"
+FINANCE_WORKERS = {
+    "dashboard.background",
+    "dashboard.pult_worker",
+    "dashboard.console.finance.service",
+    *(f"{FINANCE_PACKAGE}.{name}" for name in (
+        "agent", "backlog", "engine_role", "event_review", "gate", "passes", "resume", "review", "service",
+    )),
+}
+FINANCE_BOUNDARY = {
+    "dashboard.app": {"dashboard.background", "dashboard.background.specs", "dashboard.background.runs_in_console"},
+    f"{FINANCE_PACKAGE}.card": {f"{FINANCE_PACKAGE}.service.DAILY_EVERY_S"},
+    f"{FINANCE_PACKAGE}.review_propose": {f"{FINANCE_PACKAGE}.gate.UNDONE"},
+    "dashboard.console.prompt_code_rules": {
+        f"{FINANCE_PACKAGE}.agent.GOOD", f"{FINANCE_PACKAGE}.agent.PROTOCOL",
+        f"{FINANCE_PACKAGE}.event_review._PROMPT",
+    },
+}
 # The background module registers scheduled callbacks even when imported by the web app.
 WORKER_CALLERS = {
     "dashboard.console.prompt_review": "dashboard/console/prompt_nightly.py",
@@ -38,17 +53,55 @@ def is_interface(path: str) -> bool:
 
 
 def finance_resume_reaches_interface() -> bool:
-    """Resume handles broker receipts in the worker; a new consumer needs review."""
+    """Keep Chromium when code crosses into the finance worker chain."""
+    from affected_tests import module_name
+
     for file in Path(DASHBOARD, "src").rglob("*.py"):
-        if file == FINANCE_RESUME or file in FINANCE_RESUME_WORKERS:
+        module = module_name(file.as_posix())
+        if module in FINANCE_WORKERS:
             continue
-        source = file.read_text(encoding="utf-8")
-        # Include literal dynamic imports and paths composed from the package name.
-        if re.search(r"\bresume\b", source) and (
-            file.is_relative_to(FINANCIER) or "financier.resume" in source or "dashboard.console.financier" in source
-        ):
+        package = module if file.name == "__init__.py" else module.rpartition(".")[0]
+        try:
+            names = finance_imports(file.read_text(encoding="utf-8"), package)
+        except (ImportError, SyntaxError):
             return True
+        for name in names - FINANCE_BOUNDARY.get(module, set()):
+            if name in (FINANCE_PACKAGE, f"{FINANCE_PACKAGE}.*") or any(
+                name == worker or name.startswith(worker + ".") for worker in FINANCE_WORKERS
+            ):
+                return True
     return False
+
+
+def finance_imports(source: str, package: str) -> set[str]:
+    names: set[str] = set()
+    tree = ast.parse(source)
+    scheduler_aliases = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+            for alias in node.names:
+                if alias.name == "dashboard.background":
+                    if alias.asname:
+                        scheduler_aliases.add(alias.asname)
+                    else:
+                        names.add("dashboard.background.*")
+        elif isinstance(node, ast.ImportFrom):
+            parent = resolve_name("." * node.level + (node.module or ""), package)
+            names.update(f"{parent}.{alias.name}" for alias in node.names)
+            if parent == "dashboard":
+                scheduler_aliases.update(alias.asname or alias.name for alias in node.names if alias.name == "background")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            name = node.value.replace(":", ".")
+            if all(part.isidentifier() for part in name.lstrip(".").split(".")):
+                resolved = resolve_name(name, package) if name.startswith(".") and package else name
+                names.add("dashboard.background.*" if resolved == "dashboard.background" else resolved)
+    if scheduler_aliases:
+        uses = {node.value: node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name) and node.value.id in scheduler_aliases}
+        names.update(f"dashboard.background.{uses.get(node, '*')}" for node in ast.walk(tree)
+                     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in scheduler_aliases)
+    return names
 
 
 def changes_dashboard_import(paths: list[str]) -> bool:
