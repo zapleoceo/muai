@@ -371,8 +371,6 @@ async def test_pg_read_shapes_equal_kv(pg_schema_reset):
         await st.put("finance", "r2", {"rev": 1, "kind": "income", "day": "2026-12-02", "amount": "5",
                                        "currency": "USD", "title": "Доход", "at": "2026-12-02T01:00:00+00:00"})
         assert await repo.records_if_fresh() == await st.rows("finance")
-        assert await repo.record_if_fresh("r1") == (True, await st.find("finance", "r1"))
-        assert await repo.record_if_fresh("nope") == (True, None)
     finally:
         await conn.close()
         await close_engine()
@@ -391,15 +389,15 @@ async def test_pg_fallback_reads_kv_while_mirror_lags(pg_schema_reset, monkeypat
         new = {"rev": 1, "kind": "income", "day": "2026-12-03", "amount": "9", "currency": "USD", "title": "Новая"}
         await st.put("finance", "r9", new)  # добавили, зеркало отстало
         assert await repo.records_if_fresh() is None
-        assert {r["id"] for r in await fr.rows("finance")} == {"r1", "r9"}
-        assert (await fr.find("finance", "r9"))["title"] == "Новая"
+        records = {r["id"]: r for r in await fr.rows("finance")}
+        assert set(records) == {"r1", "r9"}
+        assert records["r9"]["title"] == "Новая"
         await conn.execute("ALTER TABLE console_studio_items ENABLE TRIGGER USER")
         await conn.execute("SELECT finance_resync()")
         assert await repo.records_if_fresh() is not None
         await conn.execute("ALTER TABLE console_studio_items DISABLE TRIGGER USER")
         await st.put("finance", "r1", {**await st.find("finance", "r1"), "rev": 3, "title": "Правка"})  # правка
         assert await repo.records_if_fresh() is None
-        assert (await fr.find("finance", "r1"))["title"] == "Правка"
         assert {r["id"]: r["title"] for r in await fr.rows("finance")}["r1"] == "Правка"
         await conn.execute("ALTER TABLE console_studio_items ENABLE TRIGGER USER")
         await conn.execute("SELECT finance_resync()")
@@ -407,10 +405,9 @@ async def test_pg_fallback_reads_kv_while_mirror_lags(pg_schema_reset, monkeypat
         await conn.execute("DELETE FROM console_studio_items WHERE kind='finance' AND id='r9'")  # удаление
         assert await repo.records_if_fresh() is None
         assert {r["id"] for r in await fr.rows("finance")} == {"r1"}
-        assert await fr.find("finance", "r9") is None
         await fr.stats.drain()
         [counts] = await st.rows("finance_read_stats")
-        assert (counts["table"], counts["stale"], counts["error"]) == (1, 6, 0)
+        assert (counts["table"], counts["stale"], counts["error"]) == (1, 3, 0)
     finally:
         await conn.execute("ALTER TABLE console_studio_items ENABLE TRIGGER USER")
         await conn.close()

@@ -382,10 +382,9 @@ JSON-теле: вариант «параметры в адресе + пусто�
 
 В `pg_fallback` таблицы читаются, только если зеркало совпадает с KV (сверка и чтение — один SQL-оператор, один снимок) (те же id и
 документы, `repo.records_if_fresh()`); при любом расхождении (запись добавлена, изменена или удалена, а копия
-отстала) и при ошибке читается KV, в журнал — `reason=mirror_stale`. Для одной записи сверяется только она
-(`repo.record_if_fresh`). Документ берётся из `fin_records.kv` как он лежит в KV, в том же
-порядке (`at` по убыванию, затем id). Для сверки в `shadow` без проверки свежести — `repo.records_all()` и
-`repo.record_all(id)`.
+отстала) и при ошибке читается KV, в журнал — `reason=mirror_stale`. Документ берётся из `fin_records.kv` как он
+лежит в KV, в том же порядке (`at` по убыванию, затем id). Для сверки в `shadow` без проверки свежести —
+`repo.records_all()`.
 
 Остатки (`finance_balances`) на таблицы НЕ переключены: в `fin_balances` нет полей документа
 (`rev`, `excluded`, `colors`, `hidden`) и `ts`/`profile` точек Mono. Страницы
@@ -406,8 +405,8 @@ JSON-теле: вариант «параметры в адресе + пусто�
 после поля `at`, обычно это доли секунды, а при недоступной базе — всё время сбоя.
 
 Все чтения через `finance_read.rows` идут из GET-страниц вне транзакций записи: `api.get_dashboard`,
-`overview.read`, `balances.read`, `calendar_api.refresh_forecast`, `history.history_preview`. `finance_read.find`
-сейчас никто не вызывает. Внутри `atomic` используется `studio_team.state`.
+`overview.read`, `balances.read`, `calendar_api.refresh_forecast`, `history.history_preview`. Отдельного пути
+для чтения одной ручной записи через зеркало нет: внутри `atomic` используется `studio_team.state`.
 
 | Поле | Значение |
 |---|---|
