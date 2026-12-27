@@ -128,7 +128,8 @@ async def test_an_unmarked_record_is_work_for_parsing_only(cafe):
         strict = await load_contexts(s, events, unmarked_is_personal=True)
         readable = await readable_rows(s, events, Reader.OWNER, await load_accounts(s))
     assert [parsing[event].private for event in events] == [False, True, False, True, True, True]
-    assert [strict[event].private for event in events] == [True, True, False, True, True, True]
+    # строгий режим прежний: у события без отметки и без Входящих ответ владельца он не читает
+    assert [strict[event].private for event in events] == [True, True, False, True, True, False]
     assert personal_mark(None, None) is None and readable <= set(events)
 
 
