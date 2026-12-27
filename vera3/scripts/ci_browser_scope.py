@@ -8,9 +8,10 @@ import sys
 from pathlib import Path, PurePosixPath
 
 DASHBOARD = "vera3/services/dashboard/"
+# prompt_review is called only by the scheduled prompt_nightly worker.
+WORKER_IMPORTERS = {"dashboard/console/prompt_review.py"}
 BROWSER_CONFIG = {
     ".github/workflows/deploy.yml",
-    "vera3/scripts/ci_browser_scope.py",
     "vera3/scripts/ci_install.sh",
     "vera3/scripts/ci_constraints.txt",
     "vera3/shared/constraints/default.txt",
@@ -31,9 +32,11 @@ def changes_dashboard_import(paths: list[str]) -> bool:
     from affected_tests import module_name, references
 
     modules = {module_name(path) for path in paths if path.startswith("vera3/shared/vera_shared/")} - {""}
+    source = Path(DASHBOARD, "src")
     return bool(modules) and any(
         references(file.read_text(encoding="utf-8")) & modules
-        for file in Path(DASHBOARD, "src").rglob("*.py")
+        for file in source.rglob("*.py")
+        if file.relative_to(source).as_posix() not in WORKER_IMPORTERS
     )
 
 

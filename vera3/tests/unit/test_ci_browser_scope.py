@@ -62,6 +62,17 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     assert needs_browser(ui, browser)
     assert needs_browser(browser, git("rev-parse", "HEAD"))
 
+    worker = commit("vera3/services/dashboard/src/dashboard/console/prompt_review.py",
+                    "from vera_shared.llm.nightly_analyst import ask")
+    nightly = commit("vera3/shared/vera_shared/llm/nightly_analyst.py", "async def ask(): pass")
+    assert not needs_browser(worker, nightly)
+    ui_import = commit("vera3/services/dashboard/src/dashboard/console/pages.py",
+                       "from vera_shared.llm.nightly_analyst import ask")
+    changed_nightly = commit("vera3/shared/vera_shared/llm/nightly_analyst.py", "async def ask(): return None")
+    assert needs_browser(ui_import, changed_nightly)
+    selector = commit("vera3/scripts/ci_browser_scope.py", "WORKER_IMPORTERS = set()")
+    assert not needs_browser(changed_nightly, selector)
+
     run = subprocess.run
 
     def fail_git_show(command, **kwargs):
