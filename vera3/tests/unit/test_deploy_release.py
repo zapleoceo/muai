@@ -199,6 +199,17 @@ def test_two_copies_are_kept_and_the_older_one_can_be_restored(stack):
         {"img-v2"}, "v2", shas[1], "")
 
 
+@pytest.mark.parametrize("keep", ["two", "0"])
+def test_a_bad_number_removes_no_rollback_copy(stack, keep):
+    second = stack.commit("v2")
+    assert stack.deploy(second).returncode == 0
+    third = stack.commit("v3")
+    done = stack.deploy(third, IMAGE_ROLLBACK_KEEP=keep)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert stack.rollback_tags() == {stack.first, second}
+    assert "старые копии не сняты" in done.stdout
+
+
 def test_interrupted_rollback_can_be_repeated(stack):
     second = stack.commit("v2")
     assert stack.deploy(second).returncode == 0

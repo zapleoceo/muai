@@ -152,7 +152,12 @@ remember_previous_release() {
         touch -c "$(snapshot_file "$healthy")" || true
     fi
     previous=$(release_commit "$PREVIOUS_REF") || return 0
-    keep=$({ echo "$previous"; saved_releases | grep -vxF -e "$previous" -e "$current"; } |
+    # С пустым или неверным числом список оставляемых вышел бы пустым и сняли бы всё.
+    if ! [[ "$IMAGE_ROLLBACK_KEEP" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ВНИМАНИЕ: IMAGE_ROLLBACK_KEEP='$IMAGE_ROLLBACK_KEEP' не число от 1, старые копии не сняты"
+        return 0
+    fi
+    keep=$({ if has_snapshot "$previous"; then echo "$previous"; fi; saved_releases | grep -vxF -e "$previous" -e "$current"; } |
         head -n "$IMAGE_ROLLBACK_KEEP" || true)
     for tagged in $(docker images --filter 'reference=vera3-*:rollback-*' --format '{{.Repository}}:{{.Tag}}' || true); do
         release=${tagged##*:rollback-}

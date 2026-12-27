@@ -47,14 +47,15 @@ def test_two_newest_copies_stay_per_repository(tmp_path: Path) -> None:
 
 
 def test_previous_outranks_a_newer_build(tmp_path: Path) -> None:
-    images = [(27, "api", "1111111", "new"), (26, "api", "2222222", "mid"), (20, "api", "previous", "old")]
-    assert _run(tmp_path, images) == {"api:2222222"}
+    images = [(27, "api", "111111a", "new"), (26, "api", "222222b", "mid"), (20, "api", "previous", "old")]
+    assert _run(tmp_path, images) == {"api:222222b"}
 
 
 def test_vera_foreign_tags_and_container_images_are_left_alone(tmp_path: Path) -> None:
     images = [*((day, "vera3-gateway", f"rollback-{day}", f"g{day}") for day in (1, 2, 3)),
               (5, "pgvector/pgvector", "pg16", "p1"), (4, "sniffer", "local", "s1"), (3, "x", "v2.3.7", "x1"),
-              (9, "studio", "1111111", "a"), (8, "studio", "2222222", "b"), (7, "studio", "3333333", "stopped")]
+              (2, "y", "20261201", "d1"), (2, "y", "20261101", "d2"), (1, "y", "20261001", "d3"),
+              (9, "studio", "111111a", "a"), (8, "studio", "222222b", "b"), (7, "studio", "333333c", "stopped")]
     assert _run(tmp_path, images, used="stopped") == set()
 
 

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Снимает старые откатные и версионные теги чужих для выкладки Веры репозиториев
 # (academy, aibroker и прочие): на репозиторий остаются IMAGE_ROLLBACK_KEEP последних копий.
+# Хэш без единой буквы не считается: так выглядят и теги-даты.
 # Копия: образ с тегом previous, rollback-*, cli-* или хэшем коммита, который не latest и на
 # котором нет ни одного контейнера. Прочие теги (pg16, v2.3.7, local) не трогаются.
 # vera3-* ведёт deploy_rollback.sh: там порядок версий, а не дата сборки. Без `rmi -f`.
@@ -25,7 +26,7 @@ images=$(docker images --no-trunc --format '{{.CreatedAt}}|{{.Repository}}|{{.Ta
     NF == 4 { n++; repo[n] = $2; tag[n] = $3; id[n] = $4; if ($3 == "latest") current[$2, $4] = 1 }
     function version(t) {
         return t == "previous" || t ~ /^(rollback|cli)-/ ||
-               (length(t) >= 7 && length(t) <= 40 && t ~ /^[0-9a-f]+$/)
+               (length(t) >= 7 && length(t) <= 40 && t ~ /^[0-9a-f]+$/ && t ~ /[a-f]/)
     }
     function copy(i) {
         return repo[i] !~ /^vera3-/ && version(tag[i]) && !(id[i] in used) && !((repo[i], id[i]) in current)
