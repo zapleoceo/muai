@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from test_console_agent_access_browser import Inner
 from test_console_browser import (  # noqa: F401
     chromium,
     console_token,
@@ -21,13 +22,14 @@ async def test_touch_controls_in_sections(served, chromium, width):  # noqa: F81
     context = await chromium.new_context(viewport={"width": width, "height": 820}, has_touch=True, reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
     await context.route(re.compile(r"/console/api/studio/"), studio_api)
+    await context.route("**/console/api/agents/connectors", Inner().answer)
     page = await context.new_page()
     page.set_default_timeout(10000)
     await page.goto(f"{served}/console/#usage")
     for key, selector in [
         ("usage", ".bm-caption button"),
         ("pool", ".bp-filters label:has(input[type=checkbox]), .bp-link"),
-        ("access", "button.chip"),
+        ("access", '.aa-embedded [role="switch"]'),
         ("connectors", ".connector-page .primary"),
         ("office-journal", ".jr-card a"),
         ("vera-connect", "a[href$='/telegram/start']"),
