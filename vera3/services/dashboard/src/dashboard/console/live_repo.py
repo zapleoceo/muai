@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 
-from sqlalchemy import and_, cast, func, literal, null, or_, select
+from sqlalchemy import String, and_, cast, func, literal, null, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -86,8 +86,9 @@ async def changed_tasks(s: AsyncSession, after: int, limit: int,
         events.c.room == t.room, linked,
         or_(events.c.kind != "heartbeat", events.c.data["metadata_changed"].as_boolean().is_(True)))
         .correlate(t).exists())
-    # PostgreSQL resolves an untyped NULL in the subquery as text before UNION.
-    parents = (select(literal(0), t.room, t.task_id, literal("dependency_changed"), cast(null(), JsonType), null())
+    # Keep the typed, synthetic columns distinct in the outer UNION projection.
+    parents = (select(literal(0).label("id"), t.room, t.task_id, literal("dependency_changed").label("kind"),
+                      cast(null(), JsonType).label("data"), cast(null(), String).label("batch"))
                .where(t.status.not_in(("done", "cancelled")), changed_dependency).limit(limit + 1).subquery())
     rows = (await s.execute(select(events).union_all(select(parents)))).all()
     top = max((int(r[0]) for r in rows), default=after)
