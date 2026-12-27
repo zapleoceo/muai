@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
-from vera_shared.llm.agent_registry import get_agent
+from vera_shared.llm.agent_registry import CATALOG, get_agent
 from vera_shared.llm.broker_errors import BrokerJobPending
 from vera_shared.llm.redact_boundary import redact_messages
 from vera_shared.timeutil import utc_naive_now
@@ -25,6 +25,7 @@ KIND = "finance_broker_job"
 BACKLOG = "financier-backlog"
 TIMEOUT = timedelta(minutes=30)
 POLL_SECONDS = 15
+_PREVIOUS_QUEUE = "agent.office"
 _CLOCK = re.compile(r"^Сейчас \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00\.\n(?=Событие \()")
 
 
@@ -74,20 +75,28 @@ class Broker:
     async def __call__(self, messages: list[dict]) -> tuple[str, dict]:
         options = {"agent": "finance", "messages": redact_messages(messages), "capability": self.capability,
                    "response_format": {"type": "json_object"}, "max_tokens": 800, "temperature": 0,
-                   "workflow": self.workflow, "queue": "agent.office", "require_queue": True}
+                   "workflow": self.workflow, "queue": CATALOG["finance"][2], "require_queue": True}
         if self.workflow == BACKLOG:
             options["free_only"] = True  # Брокер не возьмёт платный ключ ни на одном шаге и ни в одном повторе
         if not self.subject:
             return await self.send(**options)
         version = (await get_agent("finance", runtime=True))["version"]
-        signature = fingerprint(self.subject, self.context, version, {**options, "messages": _stable(options["messages"])})
+        stable = {**options, "messages": _stable(options["messages"])}
+        signature = fingerprint(self.subject, self.context, version, stable)
         i = self.index
         if i and self.steps and self.steps[0]["version"] != version:
             await forget(self.subject)
             raise Deferred
-        if i < len(self.steps) and self.steps[i]["signature"] != signature:
-            del self.steps[i:]
         old = self.steps[i] if i < len(self.steps) else {}
+        legacy = False
+        if old and old["signature"] != signature:
+            # A queue-only change can still use the saved result, but must not replace its job.
+            legacy = old["signature"] == fingerprint(
+                self.subject, self.context, version, {**stable, "queue": _PREVIOUS_QUEUE},
+            )
+            if not legacy:
+                del self.steps[i:]
+                old = {}
         now = utc_naive_now()
         started = datetime.fromisoformat(old["started"]) if old else now
         final_poll = i + 1 == len(self.steps) and now - started >= TIMEOUT
@@ -112,7 +121,7 @@ class Broker:
                     raise _PollExpired from None
             else:
                 response = await self.send(**options, poll_deadline_s=POLL_SECONDS,
-                                           resume_job_id=old.get("id"), on_submitted=submitted)
+                                           resume_job_id=old.get("id"), resume_only=legacy, on_submitted=submitted)
         except BrokerJobPending as pending:
             if i >= len(self.steps) or self.steps[i]["id"] != pending.job_id:
                 await submitted(pending.job_id, str(version))
