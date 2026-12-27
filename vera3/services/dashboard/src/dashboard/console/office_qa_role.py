@@ -107,7 +107,16 @@ def _hangs(repo: str, run: Row) -> bool:
 
 
 async def _take(item: Row, runs: list[Row]) -> None:
-    run = qa_source.latest_run(item, runs)
+    try:
+        pull = await github.pull(item["repo"], item["pr"])
+    except github.Missing:
+        await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], "PR не найден.")
+        return
+    runs = await github.review_runs(item, pull, runs)
+    run = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
+    if problem := qa_source.pull_problem(item, pull):
+        await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], problem)
+        return
     if run is None:
         return
     if run["status"] != "completed":
@@ -119,17 +128,11 @@ async def _take(item: Row, runs: list[Row]) -> None:
         await qa_verdict.note_ci(item["room"], item["task_id"], item["revision"], run["id"], f"Сейчас {run['conclusion']}")
     if run["conclusion"] != "success":
         return
-    try:
-        pull = await github.pull(item["repo"], item["pr"])
-    except github.Missing:
-        await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], "PR не найден.")
-        return
     state, reason = review.readiness(item, pull, runs)
     if state == "stale":
         await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], reason)
     elif state == "go":
-        matched = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
-        await _begin(item, pull, matched)
+        await _begin(item, pull, run)
 
 
 async def _poll(repo: str, items: list[Row]) -> None:
@@ -240,6 +243,7 @@ def _decide(answer: roles.Answer) -> Step:
         pull = await github.pull(item["repo"], item["pr"])
         runs = await github.runs_of(item["repo"], item["sha"])
         text = await github.diff(item["repo"], pull["base"]["sha"], item["sha"])
+        runs = await github.review_runs(item, pull, runs)
         state, why = review.still_current(memo, item, pull, runs, text)
         if state == "stale":
             return _refuse(item, revision, why)

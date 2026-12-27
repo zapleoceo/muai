@@ -17,7 +17,7 @@ from dashboard.console import (
 from dashboard.console.department import roles, routing, store, worker
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
-from test_office_qa_role import BASE, CHOICE, REPO, SHA, file, pull, run
+from test_office_qa_role import BASE, CHOICE, REPO, SHA, TREE, file, pull, run
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import (
     qa,
@@ -206,7 +206,7 @@ async def test_a_failed_trial_is_not_repeated_by_the_engine(engine, github, monk
     await poll()
     assert await state() == "qa_fallback"
     [fallback] = await events(engine, "qa_fallback")
-    assert fallback.data["recipient"] == "claude-duet" and not qa_switch.engine_takes("code", fallback.kind, fallback.data)
+    assert "recipient" not in fallback.data and not qa_switch.engine_takes("code", fallback.kind, fallback.data)
     await poll()
     assert len(await store.rows()) == 1 and await state() == "qa_fallback"
 
@@ -265,7 +265,7 @@ async def test_github_is_asked_only_for_waiting_cards_and_once_per_repository(en
     await submit()
     for _ in range(5):
         await office_qa_role.intake()
-    assert github.calls == ["/actions/workflows/deploy.yml/runs"]
+    assert github.calls == ["/actions/workflows/deploy.yml/runs", "/pulls/7"]
     assert await state() == "qa_submitted"
     assert next(iter(office_qa_role._next_poll.values())) > time.monotonic() + 290
 
@@ -313,9 +313,9 @@ async def test_constant_failure_is_given_to_a_person(engine, github, monkeypatch
     assert len(asked) == (office_qa_role.FAILURES if broken == "model" else 1)
     [fallback] = await events(engine, "qa_fallback")
     assert (await last_event())["state"] == "failed"
-    assert fallback.data["recipient"] == "claude-duet" and f"{office_qa_role.FAILURES} раз подряд" in fallback.text
+    assert "recipient" not in fallback.data and f"{office_qa_role.FAILURES} раз подряд" in fallback.text
     async with engine() as s:
-        assert [m.to_agent for m in await s.scalars(select(RoomMessageRow))] == ["claude-duet"]
+        assert not list(await s.scalars(select(RoomMessageRow)))
 
 
 async def test_broker_failures_hand_the_card_over(engine, github):
@@ -327,7 +327,7 @@ async def test_broker_failures_hand_the_card_over(engine, github):
     assert len(asked) == 3 and (await last_event())["state"] == "failed"
     await poll()
     [fallback] = await events(engine, "qa_fallback")
-    assert "timeout" in fallback.text and fallback.data["recipient"] == "claude-duet"
+    assert "timeout" in fallback.text and "recipient" not in fallback.data
 
 
 async def test_run_missing_from_the_list_is_read_by_sha(engine, github, monkeypatch):
@@ -339,6 +339,37 @@ async def test_run_missing_from_the_list_is_read_by_sha(engine, github, monkeypa
     monkeypatch.setattr(office_qa_github, "recent_runs", newest)
     await poll()
     assert await state() == "qa_running"
+
+
+async def test_unrelated_red_run_does_not_hide_green(engine, github):
+    await card(engine)
+    await submit()
+    other = {"number": 8, "base": {"sha": BASE}, "head": {"sha": SHA}}
+    github.runs = [run(), run(run_number=6, pull_requests=[other], conclusion="failure")]
+    await poll()
+    assert await state() == "qa_running"
+    assert not await events(engine, "ci_failed")
+
+
+async def test_merged_run_requires_unique_branch_and_tested_tree(monkeypatch):
+    item = {**KEY, "repo": "muai", "pr": 7, "sha": SHA, "developer": "codex"}
+    merged = pull(number=7, merged=True, state="closed", landing="", created_at="2026-01-01", merged_at="2026-01-03",
+                  head={"ref": "fix", "repo": REPO, "sha": SHA})
+    candidate = run(pull_requests=[], head_branch="fix", created_at="2026-01-02")
+    pulls = [{"number": 7}]
+    compare = {"merge_base_commit": {"sha": BASE}, "commits": [{"sha": SHA, "commit": {"tree": {"sha": TREE}}}]}
+
+    async def read(path, params=None):
+        return httpx.Response(200, json=pulls if path.endswith("/pulls") else compare)
+
+    monkeypatch.setattr(office_qa_github, "_get", read)
+    recovered = await office_qa_github.review_runs(item, merged, [candidate])
+    assert office_qa.readiness(item, merged, recovered)[0] == "go"
+    for different in ({"head_branch": "wrong"}, {"created_at": "2026-01-04"}, {"head_commit": {"tree_id": SHA}}):
+        runs = await office_qa_github.review_runs(item, merged, [{**candidate, **different}])
+        assert office_qa.readiness(item, merged, runs)[0] == "wait"
+    pulls.append({"number": 8})
+    assert await office_qa_github.review_runs(item, merged, [candidate]) == [candidate]
 
 
 async def test_red_ci_waits_and_is_told_once(engine, github):
@@ -439,7 +470,7 @@ async def test_binary_file_goes_to_a_person(engine, github):
     await poll()
     await drive([answer()])
     [fallback] = await events(engine, "qa_fallback")
-    assert fallback.data["recipient"] == "claude-duet" and "i.png" in fallback.text
+    assert "recipient" not in fallback.data and "i.png" in fallback.text
 
 
 @pytest.mark.parametrize("changed", ["pr", "base", "tree"])
