@@ -12,7 +12,7 @@ from test_inbox_recovery import configure, lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_inbox import InboxItemRow
-from vera_shared.inbox import policy
+from vera_shared.inbox import job_lease, policy
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.timeutil import utc_naive_now
 
@@ -78,7 +78,7 @@ async def test_tail_rechecks_after_listing_and_before_reservation(sqlite_db, mon
     with pytest.raises(HTTPException):
         await recovery.retry_one(1, tail=True)
     assert (await st.find(repo.RECEIPT, "1"))["review"]
-    monkeypatch.setattr(jobs, "DUE_NOW", literal("9999"))
+    monkeypatch.setattr(job_lease, "DUE_NOW", literal("9999"))
     assert await jobs.reserve(jobs.INPUT) is None
     held = await st.find(jobs.INPUT, "2")
     assert held["manual_review"] and "due" not in held and "fence" not in held

@@ -16,9 +16,9 @@ from vera_shared import flags
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
 from vera_shared.db.models_inbox import InboxItemRow as Table
+from vera_shared.inbox.contracts import RECEIPT as RECEIPT
 from vera_shared.inbox.wake import FAILED
 
-RECEIPT = "inbox_receipt"
 JOB = "inbox_job"
 DELEGATED = ("specialist", "fallback", FAILED)
 

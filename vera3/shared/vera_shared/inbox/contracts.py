@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 Row = dict[str, Any]
+RECEIPT = "inbox_receipt"
 
 SOURCE_KINDS = ("event", "transaction", "system")
 STATUSES = ("new", "deciding", "decided", "closed")

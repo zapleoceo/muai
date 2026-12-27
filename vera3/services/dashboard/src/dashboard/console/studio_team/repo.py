@@ -11,6 +11,7 @@ from vera_shared.db.engine import allow_longer
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
+from vera_shared.db.studio_items import get_body as get_body
 
 # BEGIN IMMEDIATE of the old SQLite file serialised every Studio transaction; one advisory key
 # does the same across connections and processes.
@@ -32,13 +33,6 @@ async def lock_all(s: AsyncSession) -> None:
     if s.bind.dialect.name == "postgresql":
         await allow_longer(s, lock_s=LOCK_WAIT_S)
         await s.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": LOCK_KEY})
-
-
-async def get_body(s: AsyncSession, kind: str, key: str, *, lock: bool) -> dict[str, Any] | None:
-    query = select(Item.body).where(Item.kind == kind, Item.id == key)
-    if lock:
-        query = query.with_for_update()
-    return (await s.execute(query)).scalar_one_or_none()
 
 
 async def upsert(s: AsyncSession, kind: str, key: str, body: dict[str, Any]) -> None:

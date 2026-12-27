@@ -11,6 +11,7 @@ from test_inbox_recovery import configure, lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.inbox import job_lease
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.inbox.wake import FAILED, MEDIA, wake
 from vera_shared.timeutil import utc_naive_now
@@ -82,7 +83,7 @@ def test_media_is_not_awaited_forever():
 
 @pytest.mark.asyncio
 async def test_a_delivery_that_kills_the_process_is_counted(sqlite_db, monkeypatch):
-    monkeypatch.setattr(jobs, "DUE_NOW", literal("9999"))
+    monkeypatch.setattr(job_lease, "DUE_NOW", literal("9999"))
     await st.put(jobs.DELIVERY, "1", {"id": "1", "state": "queued", "due": jobs.stamp(NOW)})
     for _ in range(jobs.QUICK_FAILURES):
         assert await jobs.reserve(jobs.DELIVERY)

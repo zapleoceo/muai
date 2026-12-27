@@ -705,7 +705,7 @@ async def test_live_decision_fence_and_receipt(pg_schema_reset, monkeypatch, inb
     from server_dispatcher.live import _route, run_live
     from server_dispatcher.owner_rules import OwnerRules
     from server_dispatcher.queue_client import QueueResult
-    from vera_shared.inbox import attempts
+    from vera_shared.inbox import attempts, job_lease
     from vera_shared.inbox import repo as inbox_repo
 
     url = _test_url()
@@ -837,7 +837,7 @@ async def test_live_decision_fence_and_receipt(pg_schema_reset, monkeypatch, inb
         async def rules():
             return OwnerRules(text="", version="test", origin="test")
 
-        monkeypatch.setattr(jobs, "reserve", reserve)
+        monkeypatch.setattr(job_lease, "reserve", reserve)
         stop = asyncio.Event()
         runner = asyncio.create_task(run_live(Ports(Context(), Queue(), rules), stop, tmp_path / "d1-pulse"))
         try:
