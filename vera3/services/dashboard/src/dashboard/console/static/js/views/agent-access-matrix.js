@@ -2,13 +2,15 @@
 import { h } from "../dom.js";
 import { GROUPS, accessOf, stateOf } from "./agent-access-model.js";
 
+const healthId = connector => connector.state === "ok" ? null : "aa-matrix-health-"+encodeURIComponent(connector.id);
+
 function cell(model, subject, connector, busy, set) {
   const access = accessOf(model, subject, connector), on = access.level !== "none";
   const pair = connector.title + " · " + subject.label;
   const status = [access.how, access.why, stateOf(connector)[0]].filter(Boolean).join(" · ");
   const toggle = (key, label, checked, action) => h("button", {type:"button", role:"switch", class:"aa-matrix-switch",
     "data-key":key, "aria-checked":String(checked), "aria-disabled":busy?"true":null,
-    "aria-label":label+" · "+pair, title:label+" · "+pair+(status?" · "+status:""),
+    "aria-label":label+" · "+pair, "aria-describedby":healthId(connector), title:label+" · "+pair+(status?" · "+status:""),
     onclick:()=>{if(!busy)action();}}, key==="write"?(checked?"Зап. ✓":"Зап. —"):
       connector.separate_write&&subject.kind==="client"?(checked?"Чт. ✓":"Чт. —"):checked?"Есть":"Нет");
   return h("td", {"data-key":connector.id, "data-level":access.level, title:status||null},
@@ -16,7 +18,7 @@ function cell(model, subject, connector, busy, set) {
       toggle("read","Доступ",on,()=>set(subject,connector,on?"none":"read")),
       on && connector.separate_write && subject.kind==="client" && toggle("write","Чтение и запись",access.level==="write",
         ()=>set(subject,connector,access.level==="write"?"read":"write")))
-      : h("span",{class:"aa-matrix-fixed","aria-label":pair+" · "+(access.why||"Недоступно")},access.unknown?"Неизвестно":on?"Есть":"—"),
+      : h("span",{class:"aa-matrix-fixed","aria-label":pair+" · "+(access.why||"Недоступно"),"aria-describedby":healthId(connector)},access.unknown?"Неизвестно":on?"Есть":"—"),
     access.how && h("span",{class:"aa-matrix-inherited",title:access.how,"aria-label":access.how},"↳"));
 }
 
@@ -28,7 +30,11 @@ export function matrixGrid(model, term, connectorFilter, busy, set, manage) {
     .filter(g=>g.rows.length);
   if (!groups.length || !connectors.length) return h("p",{class:"muted"},"Нет совпадений.");
   const header = h("thead",{},h("tr",{},h("th",{scope:"col"},"Агент"),
-    ...connectors.map(c=>h("th",{scope:"col","data-key":c.id,title:c.id+" · "+stateOf(c)[0]},c.title))));
+    ...connectors.map(c=>{
+      const [status,tone]=stateOf(c), id=healthId(c);
+      return h("th",{scope:"col","data-key":c.id,title:c.id+" · "+status},c.title,
+        id && h("small",{class:"aa-matrix-health",id,"data-warn":String(tone==="warn")},status));
+    })));
   const bodies = groups.map(g=>{
     const rows = g.rows.map(s=>h("tr",{"data-key":s.key},h("th",{scope:"row"},
       h("button",{type:"button",class:"aa-matrix-agent",onclick:()=>manage(s)},s.label),

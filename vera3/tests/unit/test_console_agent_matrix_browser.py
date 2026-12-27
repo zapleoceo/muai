@@ -76,14 +76,16 @@ async def test_partial_grant_data_is_not_an_editable_denial(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
     profile = {"agent_def_id": "partial", "name": "Неполный профиль", "version": 1,
                "active": True, "model": "fixture-model", "policy": {"rev": 7}}
-    connector = {"id": "vera/memory", "title": "Память", "state": "ok"}
+    connector = {"id": "vera/memory", "title": "Память", "state": "down"}
     writes = []
 
     async def hub(route):
         if route.request.method != "GET":
             writes.append(route.request.post_data_json)
         await route.fulfill(json={"categories": [{"id": "vera", "title": "Вера", "connectors": [connector]}],
-                                  "clients": [{"id": 12, "name": "Нет прав в ответе", "rev": 3, "enabled": True}]})
+                                  "clients": [{"id": 12, "name": "Нет прав в ответе", "rev": 3, "enabled": True},
+                                              {"id": 13, "name": "Есть право", "rev": 4, "enabled": True,
+                                               "access": {"vera/memory": {"level": "read"}}}]})
 
     try:
         await page.route("**/console/api/vera/hub/access", hub)
@@ -95,6 +97,12 @@ async def test_partial_grant_data_is_not_an_editable_denial(served, chromium):
         external = view.locator('tr[data-key="client:12"]')
         await expect(external.get_by_text("Неизвестно")).to_be_visible()
         await expect(external.get_by_role("switch")).to_have_count(0)
+        status = view.get_by_role("columnheader", name="Память Не отвечает")
+        await expect(status.get_by_text("Не отвечает", exact=True)).to_be_visible()
+        granted = view.get_by_role("switch", name="Доступ · Память · Есть право", exact=True)
+        await expect(granted).to_have_attribute("aria-checked", "true")
+        await expect(granted).to_have_accessible_description("Не отвечает")
+        assert await granted.text_content() == "Есть"
         studio = view.locator('tr[data-key="partial"]')
         await expect(studio.get_by_text("Неизвестно")).to_have_count(7)
         await expect(studio.get_by_role("switch")).to_have_count(0)
