@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from vera_shared.room import (
+    qa,
     qa_broker,
     qa_queue,
     qa_source,
@@ -44,7 +45,7 @@ async def _waiting() -> list[Row]:
     """Submissions no reviewer works on: new ones, expired manual reservations, starts the MCP worker lost."""
     items: list[Row] = []
     after = 0
-    while page := await qa_queue.pending(ROOM, after, review_only=True):
+    while page := await qa_queue.pending(ROOM, after, review_only=True, recover_checkout=True):
         items += [{**item, "room": ROOM} for item in page if not item["job"] and qa_switch.engine_takes(item["task_id"], item["state"], item)]
         after = page[-1]["revision"]
         if len(page) < 30:
@@ -73,27 +74,33 @@ async def _begin(item: Row, pull: Row, run: Row) -> None:
     """Put the event and mark the card in one transaction, so nobody else starts the same submission."""
     key, payload = review.event(item)
     proof = (run["id"], pull["base"]["sha"], run["tested_tree"])
-    prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"],
-                                         pr=item["pr"], base=proof[1], tree=proof[2])
     ci_span = _ci_span(run)
+    recovery = (proof[0], run["run_attempt"], proof[1], proof[2]) if item.get("checkout_recovery") else None
     async with st.atomic(), st._use() as db:
+        await qa._server(db, item["room"], item["task_id"], item["revision"], recovered=recovery)
+        prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"],
+                                             pr=item["pr"], base=proof[1], tree=proof[2], ci=proof[0],
+                                             ci_attempt=run["run_attempt"], session=db)
         if prior:
             revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"], *proof, run=key,
-                                              session=db, ci_span=ci_span)
+                                              session=db, ci_span=ci_span, ci_attempt=run["run_attempt"],
+                                              recover_checkout=bool(item.get("checkout_recovery")))
             evidence = {k: prior[k] for k in ("reviewed_by", "carried_from", "reviewer_instance")} | {"ci_status": "success"}
             await _finish(item, revision, prior["approved"], prior["reason"], evidence)
             return
-        row = await roles.enqueue(ID, "office", "review", key, payload)
-        if row["state"] in ENDED:
+        event_key = f"{key}:{item['revision']}" if item.get("checkout_recovery") else key
+        row = await roles.enqueue(ID, "office", "review", event_key, payload)
+        if row["state"] in ENDED and event_key == key:
             # The first event of this SHA ended without a verdict, or its reviewer now holds the card.
             row = await roles.enqueue(ID, "office", "review", f"{key}:{item['revision']}", payload)
         await qa_take.start(item["room"], item["task_id"], item["revision"], *proof, run=row["id"], session=db,
-                            ci_span=ci_span)
+                            ci_span=ci_span, ci_attempt=run["run_attempt"],
+                            recover_checkout=bool(item.get("checkout_recovery")))
 
 
 async def _resume(item: Row) -> bool:
     """A review the engine already performs. If its event ended without a verdict, a person takes the card."""
-    if not (event := item["run"] and await store.find(item["run"])):
+    if item["state"] != "qa_running" or not (event := item["run"] and await store.find(item["run"])):
         return False
     if event["state"] in ENDED:
         async with st.atomic():
@@ -106,39 +113,130 @@ def _hangs(repo: str, run: Row) -> bool:
     return repo in STUCK and datetime.now(UTC) - started > STUCK[repo]
 
 
+async def _restore_landed(item: Row, pull: Row, runs: list[Row]) -> bool:
+    """Reuse an independent, already accepted landed revision using its historical CI evidence.
+
+    GitHub's current base of a merged PR may have moved. Never infer a checkout from
+    that mutable field, and never carry a review of different code.
+    """
+    if not pull.get("merged") or item.get("developer") == qa.WORKER:
+        return False
+    prior = await qa_queue.prior_landed_pass(item["room"], item["task_id"], item["repo"], item["pr"], item["sha"])
+    if not prior:
+        return False
+    run = qa_source.latest_run(item, runs)
+    if (not run or run["id"] != prior["ci"] or run.get("run_attempt") != prior["ci_attempt"]
+            or run["status"] != "completed"
+            or run["conclusion"] != "success"):
+        return False
+    proof = await github.checkout_proof(item, run)
+    if not proof:
+        return False
+    base, tree = proof
+    links = run.get("pull_requests") or []
+    if links:
+        matching = [p for p in links if p.get("number") == item["pr"]
+                    and (p.get("head") or {}).get("sha") == item["sha"]
+                    and qa.SHA.fullmatch(str((p.get("base") or {}).get("sha") or ""))
+                    and (p.get("base") or {}).get("ref", pull["base"]["ref"]) == pull["base"]["ref"]]
+        if len(matching) != 1:
+            return False
+    # The link base SHA is mutable/stale. The prior proof must match the immutable
+    # checkout parents and tree, not the link's old value.
+    if (prior["base"], prior["tree"]) != proof:
+        return False
+    key, _ = review.event(item)
+    recovery = (run["id"], run["run_attempt"], base, tree) if item.get("checkout_recovery") else None
+    async with st.atomic(), st._use() as db:
+        await qa._server(db, item["room"], item["task_id"], item["revision"], recovered=recovery)
+        # GitHub reads were outside the transaction; a reviewer could have worked
+        # on the card meanwhile. Re-read the exact verdict and authors under lock.
+        confirmed = await qa_queue.prior_landed_pass(item["room"], item["task_id"], item["repo"], item["pr"],
+                                                     item["sha"], session=db)
+        if confirmed != prior:
+            return False
+        evidence = {k: confirmed[k] for k in ("reviewed_by", "carried_from", "reviewer_instance", "coverage", "policy")
+                    if confirmed[k] is not None} | {"ci_status": "success"}
+        revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"],
+                                            run["id"], base, tree, run=key, session=db, ci_span=_ci_span(run),
+                                            ci_attempt=run["run_attempt"], recover_checkout=bool(item.get("checkout_recovery")))
+        await _finish(item, revision, True, prior["reason"], evidence)
+    return True
+
+async def _review_pull(item: Row, pull: Row | None = None) -> Row:
+    if pull is None:
+        pull = await github.pull(item["repo"], item["pr"])
+    if pull.get("state") != "open" or qa_source.pull_problem(item, pull):
+        return pull
+    # GitHub PR.base.sha can be the stale base at PR creation; verify the live target.
+    branch = pull["base"]["ref"]
+    try:
+        body = (await github._get(f"/repos/zapleoceo/{item['repo']}/git/ref/heads/{branch}")).json()
+    except github.Missing as exc:
+        raise github.Later("Не подтверждена текущая база PR") from exc
+    base = body["object"]["sha"]
+    if body.get("ref") != f"refs/heads/{branch}" or body["object"].get("type") != "commit" or not qa.SHA.fullmatch(base):
+        raise github.Later("Не подтверждена текущая база PR")
+    return {**pull, "base": {**pull["base"], "sha": base}}
+
+
+def _verified_run(item: Row, pull: Row, run: Row, tree: str) -> Row:
+    # Only after the actual checkout proof equals the current target may the stale
+    # link base be normalized for the pure readiness/verification functions.
+    links = [{**p, "base": {**(p.get("base") or {}), "sha": pull["base"]["sha"]}}
+             for p in run.get("pull_requests") or []
+             if p.get("number") == item["pr"] and (p.get("head") or {}).get("sha") == item["sha"]]
+    return {**run, "pull_requests": links, "tested_tree": tree}
+
+
 async def _take(item: Row, runs: list[Row]) -> None:
     try:
         pull = await github.pull(item["repo"], item["pr"])
     except github.Missing:
+        if item.get("checkout_recovery"):
+            return
         await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], "PR не найден.")
         return
-    run = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
-    if problem := qa_source.pull_problem(item, pull):
+    run = qa_source.latest_linked_run(item, runs)
+    problem = ("Автор не проверяет свою работу" if item["developer"] == qa.WORKER
+               else qa_source.pull_problem(item, pull))
+    if problem:
+        if item.get("checkout_recovery"):
+            return
         await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], problem)
         return
     if pull.get("merged") and run is None:
+        if await _restore_landed(item, pull, runs) or item.get("checkout_recovery"):
+            return
         await qa_verdict.missing_checkout(item["room"], item["task_id"], item["revision"], pull["base"]["sha"])
         return
     if run is None:
         return
     if run["status"] != "completed":
-        if _hangs(item["repo"], run):
+        if not item.get("checkout_recovery") and _hangs(item["repo"], run):
             await qa_verdict.note_ci(item["room"], item["task_id"], item["revision"], run["id"],
                                      "Проверка не завершилась за 90 минут", stuck=True)
         return
-    if run["conclusion"] in RED:
+    if run["conclusion"] in RED and not item.get("checkout_recovery"):
         await qa_verdict.note_ci(item["room"], item["task_id"], item["revision"], run["id"], f"Сейчас {run['conclusion']}")
     if run["conclusion"] != "success":
         return
-    state, reason = review.readiness(item, pull, runs)
-    if state == "stale":
-        await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], reason)
-    elif state == "go":
-        tree = await github.checkout_tree(item, pull, run)
-        if not tree:
-            await qa_verdict.missing_checkout(item["room"], item["task_id"], item["revision"], pull["base"]["sha"])
+    pull = await _review_pull(item, pull)
+    tree = await github.checkout_tree(item, pull, run)
+    if not tree:
+        if await github.preview_checkout(item["repo"], run):
+            return  # green preview, still waiting for the real proof
+        if await _restore_landed(item, pull, runs) or item.get("checkout_recovery"):
             return
-        await _begin(item, pull, {**run, "tested_tree": tree})
+        await qa_verdict.missing_checkout(item["room"], item["task_id"], item["revision"], pull["base"]["sha"])
+        return
+    verified = _verified_run(item, pull, run, tree)
+    state, _ = review.readiness(item, pull, [verified])
+    if state == "go":
+        if item.get("checkout_recovery") and (run["id"], run["run_attempt"], pull["base"]["sha"], tree) == tuple(
+                item.get(k) for k in ("ci", "ci_attempt", "base", "tree")):
+            return
+        await _begin(item, pull, verified)
 
 
 async def _poll(repo: str, items: list[Row]) -> None:
@@ -185,10 +283,10 @@ async def intake() -> None:
             log.warning("ОТК: %s, следующий опрос %s через %d с", exc.reason, repo, max(exc.seconds, POLL_S))
 
 
-def _manual(item: Row, revision: int, reason: str) -> roles.Fail:
+def _manual(item: Row, revision: int, reason: str, *, checkout=False) -> roles.Fail:
     """No verdict: the event fails with its reason and a person takes the card in the same transaction."""
     async def effect() -> None:
-        await _finish(item, revision, None, reason)
+        await _finish(item, revision, None, reason, {"checkout_fallback": True} if checkout else None)
     return roles.Fail(reason, effect)
 
 
@@ -228,11 +326,11 @@ async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
         return _manual(item, revision, "Для проекта не настроены правила ОТК")
     memo = row.get("memo") or {}
     if not memo.get("digest"):
-        pull = await github.pull(item["repo"], item["pr"])
+        pull = await _review_pull(item)
         if problem := qa_source.pull_problem(item, pull):
             return _refuse(item, revision, problem)
         if pull["base"]["sha"] != data["base"]:
-            return _refuse(item, revision, "База PR изменилась после проверки CI, сдайте PR заново")
+            return _manual(item, revision, "База PR изменилась после проверки CI, ждём новую квитанцию", checkout=True)
         run = {"id": data["ci"], "head_commit": {"tree_id": data["tree"]}}
         memo = review.begin(item, pull, run, await github.diff(item["repo"], pull["base"]["sha"], item["sha"]))
         memo["policy"] = policy.receipt
@@ -253,18 +351,21 @@ def _decide(answer: roles.Answer) -> Step:
         done = review.verdict(memo)
         if done is None:
             return roles.Again(f"Прочитано частей: {len(memo['reviews'])} из {memo['parts']}", memo=memo)
-        pull = await github.pull(item["repo"], item["pr"])
+        pull = await _review_pull(item)
         runs = await github.runs_of(item["repo"], item["sha"])
+        if problem := qa_source.pull_problem(item, pull):
+            return _refuse(item, revision, problem)
+        current = qa_source.latest_linked_run(item, runs)
+        if pull.get("merged") and not current:
+            return _manual(item, revision, "PR слит во время проверки, сверьте checkout в логах CI", checkout=True)
+        if not current or current["status"] != "completed" or current["conclusion"] != "success":
+            return roles.Wait("CI этого SHA ещё не завершён успешно", POLL_S)
+        tree = await github.checkout_tree(item, pull, current)
+        if (not tree or current["id"] != memo["ci"] or current.get("run_attempt") != data.get("ci_attempt")
+                or memo["base"] != pull["base"]["sha"] or memo["tree"] != tree):
+            return _manual(item, revision, "Сборка изменилась или отсутствует квитанция checkout", checkout=True)
+        runs = [_verified_run(item, pull, current, tree)]
         text = await github.diff(item["repo"], pull["base"]["sha"], item["sha"])
-        if (pull.get("merged") and not qa_source.pull_problem(item, pull)
-                and not qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)):
-            return _manual(item, revision, "PR слит во время проверки, сверьте checkout в логах CI")
-        current = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
-        if current and current["conclusion"] == "success" and not qa_source.pull_problem(item, pull):
-            tree = await github.checkout_tree(item, pull, current)
-            if not tree or current["id"] != memo["ci"]:
-                return _manual(item, revision, "Сборка изменилась или отсутствует квитанция checkout")
-            current["tested_tree"] = tree
         state, why = review.still_current(memo, item, pull, runs, text)
         if state == "stale":
             return _refuse(item, revision, why)

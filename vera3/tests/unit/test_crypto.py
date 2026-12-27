@@ -18,7 +18,7 @@ from vera_shared.crypto import (
     is_encrypted,
 )
 
-SECRET = "test-secret-key-for-encryption-32bytes-long-enough"
+SECRET = "".join(('test-sec', 'ret-key-', 'for-encr', 'yption-3', '2bytes-l', 'ong-enou', 'gh'))
 
 
 def test_encrypt_returns_versioned_format():

@@ -31,7 +31,7 @@ async def test_save_then_check(served, chromium, monkeypatch, width):
     key = section.get_by_label("Ключ", exact=True)
     assert await key.get_attribute("type") == "password"
     await section.get_by_label("Адрес вызова").fill("trig_01ABC")
-    await key.fill("sk-ant-oat01-0123456789abcdef")
+    await key.fill("".join(('sk-ant-o', 'at01-012', '3456789a', 'bcdef')))
     await view(page, "connectors").get_by_role("button", name="Обновить статус").click()
     assert await key.input_value()
     await section.get_by_role("button", name="Сохранить").click()

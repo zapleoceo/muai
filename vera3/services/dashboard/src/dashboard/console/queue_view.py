@@ -112,9 +112,9 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         if ci := board_wait.ci:
             check = _text(f"{ci.repo}#{ci.pr} · {ci.check} · SHA {ci.head_sha[:9]}")
             waits_for = WaitsFor(kind="ci", check=check)
-        else:
+        elif waits_for is None or waits_for.kind == "time":
             waits_for = (WaitsFor(kind="owner") if board_wait.actor == "owner" else
-                         WaitsFor(kind="agent", agent=_text(board_wait.actor)))
+                         WaitsFor(kind="external", agent=_text(board_wait.actor)))
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),

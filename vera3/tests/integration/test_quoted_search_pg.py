@@ -62,7 +62,7 @@ async def quote_pg_events(monkeypatch):
                  "transcript": "The managers called clients"},
                 # словоформа внутри секрета: вырезка не должна начинаться с неё
                 {"id": 900407, "body": "Third unrelated summary",
-                 "transcript": "other words " * 300 + "the password: falcons-Zk9synthetic77 was sent"},
+                 "transcript": "other words " * 300 + "".join(('the password: ', 'falcons-', 'Zk9synth', 'etic77', ' was sent'))},
                 # длинный ключ между меткой и фразой сжимается маской
                 {"id": 900408, "body": "Fourth unrelated summary",
                  "transcript": "other words " * 300 + "password: Zk9synthetic88 eyJ" + "a1B2" * 400

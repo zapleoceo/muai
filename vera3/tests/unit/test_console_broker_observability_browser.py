@@ -58,15 +58,24 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
     page.set_default_timeout(8000)
     await page.get_by_role("heading", name="Запросы").wait_for()
     table = page.get_by_role("table", name="Запросы Брокера")
-    await page.get_by_label("ID запроса", exact=True).fill("job-4")
-    await page.get_by_label("Режим запуска", exact=True).select_option(label="Фоновое задание")
-    await page.get_by_text("Все фильтры").click()
-    await page.get_by_label("Проект", exact=True).fill("vera")
-    await page.get_by_label("Время ответа, мс от").fill("100")
-    await page.get_by_role("button", name="Применить").click()
+    assert await page.locator(".breq-form").count() == 0
+    for column, caption, value in [
+        ("ID запроса", "ID запроса", "job-4"),
+        ("Проект", "Проект", "vera"),
+        ("Время ответа", "Время ответа, мс от", "100"),
+    ]:
+        await table.get_by_role("button", name=column, exact=True).click()
+        menu = page.get_by_role("dialog", name=column, exact=True)
+        await menu.get_by_label(caption, exact=True).fill(value)
+        await menu.get_by_role("button", name="Применить").click()
+        await menu.wait_for(state="hidden")
+    await table.get_by_role("button", name="Режим запуска", exact=True).click()
+    menu = page.get_by_role("dialog", name="Режим запуска")
+    await menu.get_by_label("Режим запуска", exact=True).select_option(label="Фоновое задание")
+    await menu.get_by_role("button", name="Применить").click()
     await page.locator("a.bo-export[href*='request_id=job-4']").wait_for()
     await table.get_by_role("button", name="Провайдер", exact=True).click()
-    await table.get_by_role("columnheader", name="Провайдер").locator("[aria-hidden]").wait_for()
+    await page.get_by_role("dialog", name="Провайдер").get_by_role("button", name="По убыванию ↓").click()
     assert await table.get_by_role("columnheader", name="Провайдер").get_attribute("aria-sort") == "descending"
     await page.get_by_role("button", name="Следующая страница").click()
     await page.get_by_role("button", name="С начала").wait_for()
@@ -209,15 +218,18 @@ async def test_request_table_updates_with_selected_details_and_unapplied_filter(
     await row.click()
     drawer = page.get_by_role("complementary", name="job-4")
     await drawer.get_by_text("В работе").wait_for()
-    draft = page.get_by_label("ID запроса", exact=True)
+    await page.get_by_role("table", name="Запросы Брокера").get_by_role("button", name="ID запроса", exact=True).click()
+    menu = page.get_by_role("dialog", name="ID запроса")
+    draft = menu.get_by_label("ID запроса", exact=True)
     await draft.fill("не применено")
     changed = True
     await page.clock.fast_forward(5_100)
-    await page.get_by_role("button", name="job-5", exact=True).wait_for()
+    await page.locator('.breq-table tbody tr[data-key="job-5"]').wait_for()
     assert await page.locator(".breq-table tbody tr[data-key]").first.get_attribute("data-key") == "job-5"
     assert await draft.input_value() == "не применено"
     assert await draft.evaluate("element => element === document.activeElement")
     assert all(q.get("sort") == ["time"] and q.get("dir") == ["desc"] and "request_id" not in q for q in queries)
+    await menu.get_by_role("button", name="Закрыть", exact=True).click()
     await drawer.get_by_text("Успешно").wait_for()
     assert not errors
     await page.context.close()

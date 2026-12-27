@@ -10,9 +10,9 @@ export const interval = 5_000;
 
 /**
  * Чтения экрана. `s` — состояние экрана из `broker-requests.js`, `ui` — узлы экрана;
- * `rows`, `turn`, `apply` — действия экрана (таблица, страница, фильтры).
+ * `rows`, `turn`, `filterStatus` — действия экрана (таблица, страница, фильтры).
  */
-export function requestReads(s, { out, details, queue, form, utc, notice, paging, emptyRow }, { rows, turn, apply }) {
+export function requestReads(s, { out, details, queue, notice, paging, emptyRow }, { rows, turn, filterStatus }) {
   function params() {
     const result = new URLSearchParams(s.query);
     result.set("sort", s.sort);
@@ -55,15 +55,7 @@ export function requestReads(s, { out, details, queue, form, utc, notice, paging
       for (const [status, name] of [["pending", "В очереди"], ["running", "В работе"]]) {
         let control = queue.querySelector('[data-queue="' + status + '"]');
         if (!control) {
-          control = button("", () => {
-            form.reset();
-            s.filterZone = zone;
-            utc.hidden = true;
-            form.elements.namedItem("status").value = status;
-            s.sort = "time";
-            s.dir = "desc";
-            apply();
-          }, "plain");
+          control = button("", () => filterStatus(status), "plain");
           control.dataset.queue = status;
           queue.append(control);
         }

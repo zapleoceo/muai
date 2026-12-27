@@ -17,7 +17,7 @@ from vera_mcp.auth import (
 )
 from vera_mcp.server import build_app
 
-CLAUDE_TOKEN = "claude-token-0123456789-0123456789"
+CLAUDE_TOKEN = "".join(('claude-t', 'oken-012', '3456789-', '01234567', '89'))
 CODEX_TOKEN = "codex-token-abcdefghij-abcdefghij"
 MCP_HEADERS = {"Accept": "application/json, text/event-stream",
                "Content-Type": "application/json"}

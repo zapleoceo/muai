@@ -19,7 +19,7 @@ from vera_shared.memory.store import SUPERSEDED_STATUS
 
 NOW = datetime(2026, 12, 24)
 VIEW = EventView(7, "telegram", "userbot", "tg:1", "done", occurred_at=NOW,
-                 text="Давай встретимся завтра у офиса")
+                 text="Договорились: встретимся завтра у офиса")
 
 
 def _plan(*views: EventHead, known: Plan | None = None, rows: list[int] | None = None,
@@ -136,3 +136,65 @@ def test_sift_input_reads_the_source_fields():
 def test_a_view_does_not_print_its_text():
     assert "встретимся" not in repr(VIEW)
     assert isinstance(next(iter(_plan(VIEW).tracked.values())), Tracked)
+
+
+NOOP = replace(VIEW, text="Давай встретимся завтра у офиса")
+
+
+def test_plain_new_event_indexes_source_without_queueing_or_repeat_writes():
+    first = _plan(NOOP)
+    assert first.counts == {"prefiltered": 1} and not first.items
+    state = first.tracked[KEY]
+    assert state.row_id == VIEW.row_id and state.state.seq == 1 and state.unqueued_initial
+    again = _plan(NOOP, known=first)
+    assert again.counts == {"unchanged": 1} and not again.items and not again.tracked
+    assert _changes(_plan(replace(NOOP, text="Новое сообщение"), known=first)) == [
+        (KEY, Change.CHANGED, 2)]
+    assert _changes(_plan(rows=[NOOP.row_id], known=first)) == [(KEY, Change.RETRACTED, 2)]
+
+
+def test_late_signal_on_same_revision_materializes_exactly_once():
+    first = _plan(NOOP)
+    late = replace(NOOP, triage={"signals": [{"type": "decision", "summary": "Решили встретиться"}]})
+    assert late.ref == NOOP.ref
+    second = _plan(late, known=first)
+    assert _changes(second) == [(KEY, Change.NEW, 1)]
+    assert not second.tracked[KEY].unqueued_initial
+    again = _plan(late, known=second)
+    assert not again.items and not again.tracked
+
+
+def test_expired_drop_audit_not_recreated_on_replay():
+    dropped = _plan(replace(NOOP, text="ок"))
+    expired = Plan(tracked={KEY: replace(dropped.tracked[KEY], unqueued_initial=True)})
+    assert not _plan(replace(NOOP, text="ок"), known=expired).items
+
+
+@pytest.mark.parametrize("view", [
+    replace(NOOP, text="Решили выдать ключ"),
+    replace(NOOP, text="Оплата 190 USD"),
+    replace(NOOP, importance=80),
+    replace(NOOP, text="Договорились " + "слово " * 100),
+    replace(NOOP, text="да"),
+    replace(NOOP, text="голос", transcript="Решили выдать ключ"),
+    replace(NOOP, metadata={"reply_to_msg_id": 5}),
+    replace(NOOP, metadata={"in_thread": True}),
+])
+def test_possible_candidates_and_question_context_are_not_prefiltered(view):
+    assert len(_plan(view).items) == 1
+
+
+def test_unmarked_service_text_is_prefiltered_but_audited_drop_is_unchanged():
+    bot = replace(NOOP, metadata={"sender_username": "servicebot"})
+    assert not _plan(bot).items
+    assert not _plan(replace(NOOP, text="привет")).items
+    assert _plan(replace(NOOP, text="ок")).items[0].status is QueueStatus.SKIPPED
+
+
+def test_mixed_synthetic_batch_keeps_all_identity_rows_and_only_candidate_jobs():
+    views = [replace(NOOP, row_id=n, event_id=str(n)) for n in range(1000)]
+    views += [replace(VIEW, row_id=n, event_id=str(n)) for n in range(1000, 1010)]
+    report = _plan(*views)
+    assert len(report.tracked) == 1010
+    assert len(report.items) == 10
+    assert report.counts == {"prefiltered": 1000, "queued": 10}
