@@ -166,6 +166,16 @@ async def test_the_model_is_not_asked_without_a_topic():
     assert await model_facts(view, EventContext(), _mutation(view), "k", ask) == []
 
 
+@pytest.mark.parametrize(("attribute", "value"), [
+    ("план", "Планируем встречу"), ("предпочтение", "Предпочитаю чай"),
+    ("контакт", "Контакт — менеджер"), ("место", "Встреча в офисе"),
+])
+def test_model_keeps_explicit_new_attribute(attribute, value):
+    view = _view(value)
+    answer = _answer({"kind": "statement", "attribute": attribute, "value": value, "quote": value})
+    assert [(f.attribute, f.value) for f in parse_facts(answer, view, WORK, _mutation(view))] == [(attribute, value)]
+
+
 def test_the_number_of_a_fact_must_be_in_its_quote():
     view = _view("Оплатили 1 200 000 VND за кофе")
     answers = _answer({"attribute": "сумма", "value": "1200000 за кофе", "quote": "1 200 000 VND"},

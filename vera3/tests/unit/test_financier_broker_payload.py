@@ -74,6 +74,8 @@ async def test_only_linked_receipts_reach_broker(sqlite_db, monkeypatch):
                          ensure_ascii=False)
     for mark in (*PLANTED, str(STRANGER), "attachment"):
         assert mark not in payload  # ни текста, ни несвязанного события той же суммы
+    assert "hub_tools" not in payload and "hub_call" not in payload
+    assert "максимум 8 шагов" in payload and "done" in payload
     assert "not_linked" in payload
     assert str(LINKED) in payload  # связанный владельцем чек — структурно (id, сумма, дата, источник)
     # кандидат той же суммы при этом остаётся предложением владельцу, а не уходит модели

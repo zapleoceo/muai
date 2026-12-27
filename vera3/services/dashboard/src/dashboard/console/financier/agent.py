@@ -29,7 +29,8 @@ GOOD = ("Правило владельца уже объясняет опера�
         f"При недоступном источнике не утверждай, что сведений нет. {ASK_ONLY} Вопрос один. В прогнозе отделяй период "
         "прогноза от просроченного плана и называй пробелы в суммах или курсах.")
 GOAL_ABOVE = "Цель и роль заданы в начале этого сообщения."  # the engine adds the instruction itself
-PROTOCOL = ('Отвечай только JSON: {"tool": "<имя>", "args": {...}} — вызвать инструмент; '
+PROTOCOL = (f"У тебя максимум {MAX_STEPS} шагов. Выбирай только инструменты из каталога, оставь шаг для done. "
+            'Отвечай только JSON: {"tool": "<имя>", "args": {...}} — вызвать инструмент; '
             '{"done": {"summary": "<итог>", "sources": ["<инструмент>"]}} — закончить.')
 
 Ask = Callable[[list[dict[str, Any]]], Awaitable[tuple[str, dict[str, Any]]]]
@@ -48,7 +49,7 @@ def build_messages(event: dict[str, Any], rules: str = "", goal: str = GOAL) -> 
     catalog = {"financier": tools.catalog(), "protocol": PROTOCOL}
     runtime = deps.prompt_runtime()
     if runtime is not None:
-        brief = runtime.AgentBrief(name="financier", goal=goal, good_result=GOOD)
+        brief = runtime.AgentBrief(name="financier", goal=goal, good_result=GOOD, sources_hint="")
         return runtime.prompt_messages(runtime.build_prompt(brief, event, catalog=catalog, rules=rules))
     stable = "\n\n".join(f"## {t}\n{b}" for t, b in (
         ("Цель", goal), ("Что у тебя есть", json.dumps(catalog, ensure_ascii=False, sort_keys=True)),

@@ -154,6 +154,15 @@ async def test_projects_settings_and_agent_edits(dashboard, sqlite_db, monkeypat
         assert (await call("POST agents/prompts", body={"id": "test", "project": "vera",
                                                         "expected_version": 2, "prompt": "Edited"}))["ok"]
         saved.assert_awaited_once_with("test", "Edited", 2)
+        role_schema = await call("POST agents/roles", name="pult_catalog")
+        assert set(role_schema["body"]["required"]) == {"id", "project", "expected_version", "prompt"}
+        role = {"id": "otk", "name": "ОТК", "prompt": "Edited", "version": 3, "tools": []}
+        save_role = AsyncMock(return_value=role)
+        monkeypatch.setattr(agent_prompts.agent_registry, "save_role", save_role)
+        monkeypatch.setattr(agent_prompts.agent_registry, "list_roles", AsyncMock(return_value=[role]))
+        assert (await call("POST agents/roles", body={"id": "otk", "project": "vera",
+                                                    "expected_version": 2, "prompt": "Edited"}))["ok"]
+        save_role.assert_awaited_once_with("otk", "Edited", 2)
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 from vera_shared.agent_runtime.prompt import (
+    AgentBrief,
     DISPATCHER,
     FINANCE,
     SOURCES_HINT,
@@ -38,6 +39,13 @@ def test_four_blocks_owner_rules_verbatim_and_no_prohibition_lists():
     assert RULES in stable and SOURCES_HINT in stable and '"direct_for":["остатки"]' in stable
     lowered = stable.lower()
     assert not any(word in lowered for word in ("запрещ", "нельзя", "никогда не"))
+
+
+def test_local_tool_catalog_does_not_advertise_hub_calls():
+    finance = AgentBrief("financier", "Цель", "Итог", sources_hint="")
+    stable = build_prompt(finance, "x", catalog={"financier": ["balance"]}, now=T1)["stable"]
+    assert '"financier":["balance"]' in stable
+    assert "hub_tools" not in stable and "hub_call" not in stable
 
 
 def test_catalog_change_changes_stable_part_and_agents_differ():
