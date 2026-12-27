@@ -56,8 +56,8 @@ def test_two_names_of_one_subscription_share_reservations() -> None:
     assert _plan(second, pair, host=HOST).new == 1
 
 
-@pytest.mark.parametrize(("used", "new"), [(60, 1), (60.1, 0)])
-def test_ten_percent_stays_after_the_reservations_of_all_names_and_the_run(used, new) -> None:
+@pytest.mark.parametrize(("used", "new"), [(65, 1), (65.1, 0)])
+def test_five_percent_stays_after_the_reservations_of_all_names_and_the_run(used, new) -> None:
     pair = _pair(used, used)
     held = Load(held=("broker-claude", "broker-claude2"))
     assert [_plan(me, pair, host=HOST, load=held).new for me in pair] == [new, new]

@@ -171,14 +171,14 @@ def test_the_worst_sample_of_the_window_decides() -> None:
     assert _history(_sample(-timedelta(minutes=20), avail=100)).view(NOW) is None
 
 
-@pytest.mark.parametrize(("avail", "new"), [(2047, 0), (2048, 1), (3071, 1), (3072, 2)])
+@pytest.mark.parametrize(("avail", "new"), [(1535, 0), (1536, 1), (2047, 1), (2048, 2)])
 def test_the_first_run_also_needs_reserve_and_peak(avail, new) -> None:
     assert _plan(_member(), host=_calm(avail=avail)).new == new
 
 
 def test_memory_and_cores_limit_the_host_total() -> None:
     plan = _plan(_member(), host=_calm(avail=6000))
-    # память: (6000-1024)//1024 = 4; ядра: 4-1 = 3
+    # память: (6000-1024)//512 = 9; ядра: 4-1 = 3
     assert (plan.known, plan.limit) == (True, 3)
     # занятое место держит полный пик
     assert _plan(_member(active=2), host=_calm(avail=6000)).new == 1
@@ -199,7 +199,7 @@ def test_pressure_or_full_swap_stops_new_runs_but_not_running_ones(kw) -> None:
 @pytest.mark.parametrize(("kw", "why"), [
     ({"swap": 2642}, "swap заполнен"), ({"psi": 32.0}, "давление памяти")])
 def test_swap_or_pressure_stops_new_runs_with_enough_memory(kw, why) -> None:
-    assert _plan(_member(), host=_calm(avail=2975)).new == 1  # памяти на прогон хватает
+    assert _plan(_member(), host=_calm(avail=1600)).new == 1  # памяти на прогон хватает
     plan = _plan(_member(active=1), host=_calm(avail=30000, **kw))
     assert (plan.new, plan.limit, plan.known) == (0, 1, True)  # идущий прогон не трогаем
     assert any(why in reason for reason in plan.reasons)
@@ -266,32 +266,32 @@ def test_growing_swap_stops_new_runs() -> None:
 # --- лимиты подписки ----------------------------------------------------------------------
 
 @pytest.mark.parametrize(("used5", "usedw", "new"), [
-    (80, 10, 1),      # после прогона остаётся ровно 10 %
-    (80.1, 10, 0),    # осталось бы 9,9 %
-    (55, 10, 3),      # 45 → 35 → 25 → 15, четвёртый оставил бы 5
-    (10, 88, 1),      # недельное окно: 12 % минус оценка 2 %
-    (10, 88.1, 0), (100, 10, 0), (120, 10, 0),
+    (85, 10, 1),      # после прогона остаётся ровно 5 %
+    (85.1, 10, 0),    # осталось бы 4,9 %
+    (60, 10, 3),      # 40 → 30 → 20 → 10, четвёртый оставил бы 0
+    (10, 93, 1),      # недельное окно: 7 % минус оценка 2 %
+    (10, 93.1, 0), (100, 10, 0), (120, 10, 0),
 ])
-def test_ten_percent_stays_after_every_new_run(used5, usedw, new) -> None:
+def test_five_percent_stays_after_every_new_run(used5, usedw, new) -> None:
     plan = _plan(_member(account=_account(used5, usedw)), host=_calm(**BIG))
     assert (plan.new, plan.known) == (new, True)
 
 
-def test_ten_percent_counts_after_existing_reservations() -> None:
-    assert _plan(_member(active=1, account=_account(70)), host=_calm(**BIG)).new == 1
-    assert _plan(_member(active=1, account=_account(70.1)), host=_calm(**BIG)).new == 0
+def test_five_percent_counts_after_existing_reservations() -> None:
+    assert _plan(_member(active=1, account=_account(75)), host=_calm(**BIG)).new == 1
+    assert _plan(_member(active=1, account=_account(75.1)), host=_calm(**BIG)).new == 0
     held = Load(held=("broker-claude",))  # в памяти прогона нет: процесс перезапущен
-    assert _plan(_member(account=_account(70.1)), host=_calm(**BIG), load=held).new == 0
+    assert _plan(_member(account=_account(75.1)), host=_calm(**BIG), load=held).new == 0
 
 
 def test_the_estimate_must_fit_as_well() -> None:
     dear = replace(ON, run_quota={"5h": 20.0, "week": 2.0})
-    assert _plan(_member(account=_account(70)), host=_calm(**BIG), settings=dear).new == 1
-    assert _plan(_member(account=_account(70.1)), host=_calm(**BIG), settings=dear).new == 0
+    assert _plan(_member(account=_account(75)), host=_calm(**BIG), settings=dear).new == 1
+    assert _plan(_member(account=_account(75.1)), host=_calm(**BIG), settings=dear).new == 0
 
 
 def test_a_run_ended_after_the_measurement_still_holds_its_share() -> None:
-    m = _member(account=_account(70.1))  # замер был 5 минут назад
+    m = _member(account=_account(75.1))  # замер был 5 минут назад
     after = Load(finished=(("broker-claude", NOW - timedelta(minutes=1)),))
     before = Load(finished=(("broker-claude", NOW - timedelta(minutes=9)),))
     assert _plan(m, host=_calm(**BIG), load=after).new == 0
@@ -338,8 +338,8 @@ def _without_5h(at: timedelta = -timedelta(minutes=5), usedw: float = 10) -> Bro
 def test_a_window_the_provider_says_does_not_exist_is_not_a_limit() -> None:
     view = _view(_without_5h())
     assert (view.state, view.used) == ("ok", {"week": 10.0}) and "5h у подписки нет" in view.reason
-    assert _plan(_member(account=_without_5h(usedw=88)), host=_calm(**BIG)).new == 1
-    assert _plan(_member(account=_without_5h(usedw=88.1)), host=_calm(**BIG)).new == 0
+    assert _plan(_member(account=_without_5h(usedw=93)), host=_calm(**BIG)).new == 1
+    assert _plan(_member(account=_without_5h(usedw=93.1)), host=_calm(**BIG)).new == 0
 
 
 @pytest.mark.parametrize(("account", "state"), [
@@ -368,7 +368,7 @@ def test_a_measured_window_outweighs_an_answer_that_it_does_not_exist() -> None:
 
 def test_an_old_capacity_answer_is_unknown() -> None:
     for at, new in ((NOW - timedelta(seconds=59), 1), (NOW - timedelta(seconds=61), 0), (None, 0)):
-        plan = _plan(_member(capacity_at=at), host=_calm(avail=2975))
+        plan = _plan(_member(capacity_at=at), host=_calm(avail=1600))
         assert (plan.new, plan.known) == (new, new == 1)
 
 
