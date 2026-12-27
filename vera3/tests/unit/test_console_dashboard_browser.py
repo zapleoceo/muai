@@ -56,7 +56,7 @@ async def test_dashboard_tiles_and_limits(served, chromium, sqlite_db, monkeypat
     await seed_limits(monkeypatch)
     page, problems = await open_console(chromium, served, 1280)
     tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
-    await tile.get_by_text("1 из 2", exact=True).wait_for()
+    await tile.get_by_text("1 из 3", exact=True).wait_for()
     assert "Не работают" in await tile.inner_text()
     assert "Не подключены: 1" in await tile.inner_text()
     await tile.click()
@@ -132,7 +132,9 @@ async def test_connector_tile_groups_missing_setup_and_waiting_without_an_outage
     await save_upstream(UpstreamSpec("sniffer", "catalog", url="https://fixture.example/mcp", auth_kind="bearer"))
     page, problems = await open_console(chromium, served, 375)
     tile = page.locator("#launcher .desk-metric").filter(has_text="Коннекторы")
-    await tile.get_by_text("1 из 2", exact=True).wait_for()
+    await tile.get_by_text("1 из 4", exact=True).wait_for()
+    assert await tile.evaluate("e => e.style.getPropertyValue('--share')") == "25%"
+    assert "Работают 1 из 4" in await tile.get_attribute("aria-description")
     assert await tile.get_attribute("data-tone") != "warn"
     detail = await tile.inner_text()
     assert "Не подключены: 2" in detail and "Ждут проверки: 1" in detail and "Не работают" not in detail

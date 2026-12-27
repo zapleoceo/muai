@@ -165,10 +165,11 @@ export function widgets(ctx) {
         status.not_connected && "Не подключены: " + status.not_connected,
         status.pending && "Ждут проверки: " + status.pending,
       ].filter(Boolean).join(" · ");
-      health.set(status.total ? status.ok + " из " + status.connected : "—",
+      health.set(status.total ? status.ok + " из " + status.total : "—",
         note || (status.total ? "Все работают" : "Нет подключений"),
-        status.down ? "warn" : "", status.connected ? 100 * status.ok / status.connected : null,
-        (note || "Работают из подключённых") + (connectorGroups.length ? ". Показать детали" : ""));
+        status.down ? "warn" : "", status.total ? 100 * status.ok / status.total : null,
+        (status.total ? "Работают " + status.ok + " из " + status.total : "Нет подключений") +
+          (note ? ". " + note : "") + (connectorGroups.length ? ". Показать детали" : ""));
       if (!connectorGroups.length) {
         connectorDetails.hidden = true;
         health.node.setAttribute("aria-expanded", "false");
