@@ -53,6 +53,7 @@ class Message:
     to: str
     owner_only: bool = False  # проверки агента мало: бот, обход хаба, деньги или доступы
     request_id: str | None = None  # только Zalo: ключ повтора одной заявки, не полномочие
+    fingerprint: str | None = None  # только с request_id: точный получатель и текст, с пробелами
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,16 @@ def message_digest(channel: str, recipient: str, text: str) -> str:
     """Одинаков во всех карточках: иначе повтор под другой карточкой не виден."""
     raw = json.dumps([channel, recipient.strip().casefold(), text.strip()],
                      ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def request_fingerprint(channel: str, recipient: str, text: str) -> str:
+    """Отпечаток заявки с request_id: текст ровно как уйдёт, крайние пробелы и регистр значимы.
+
+    Только для привязки request_id. Прежний `message_digest` нормализован и остаётся ключом
+    сообщения, защиты от неизвестного исхода и признаком риска.
+    """
+    raw = json.dumps([channel, recipient.strip(), text], ensure_ascii=False)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 

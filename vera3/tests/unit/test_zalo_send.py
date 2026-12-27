@@ -194,6 +194,93 @@ async def test_unknown_is_not_lifted_by_a_second_request_id(zalo):
     assert len(zalo.sent) == 1
 
 
+async def test_a_sent_request_answers_from_the_journal_even_offline(zalo, monkeypatch):
+    task_id = await checked(request_id=RID)
+    assert (await step("start", task_id, request_id=RID))["step"] == "sent"
+    before = len(await journal(task_id))
+    zalo.ready = False
+    for offline in (lambda: None, lambda: monkeypatch.delenv("ZALO_SEND_SOCKET")):
+        offline()
+        for name in ("prepare", "start"):
+            again = await step(name, task_id, request_id=RID)
+            assert again["step"] == "sent" and again["duplicate"]
+        with pytest.raises(SendRefused, match="only_author_sends"):
+            await step("start", task_id, "dot", "d", request_id=RID)
+    assert len(zalo.sent) == 1 and len(await journal(task_id)) == before
+
+
+async def test_a_new_request_checks_readiness_before_started(zalo):
+    task_id = await checked(request_id=RID)
+    zalo.ready = False
+    with pytest.raises(SendRefused, match="zalo_not_connected"):
+        await step("start", task_id, request_id=RID)
+    steps = [e.data["send"]["step"] for e in await journal(task_id)]
+    assert "started" not in steps and zalo.sent == []
+    zalo.ready = True
+    assert (await step("start", task_id, request_id=RID))["step"] == "sent"
+
+
+async def test_readiness_is_checked_again_inside_start(zalo, monkeypatch):
+    task_id = await checked(request_id=RID)
+    calls = []
+
+    async def lost():
+        calls.append(1)
+        raise SendRefused("zalo_not_connected_nothing_sent")
+
+    monkeypatch.setattr(zalo_send, "require_ready", lost)
+    with pytest.raises(SendRefused, match="zalo_not_connected"):
+        await step("start", task_id, request_id=RID)
+    assert calls == [1] and zalo.sent == []
+    assert "started" not in [e.data["send"]["step"] for e in await journal(task_id)]
+
+
+async def test_parallel_prepares_return_their_own_codes(zalo):
+    task_id = await card()
+    rids = (RID, RID2, "req-0003-cccc")
+    results = await asyncio.gather(*(step("prepare", task_id, request_id=rid) for rid in rids))
+    sent = [e.data["send"] for e in await journal(task_id) if e.data["send"]["step"] == "prepared"]
+    code_of = {s["request_id"]: s["code"] for s in sent}
+    assert len(sent) == len(rids) == len(code_of) and len(set(code_of.values())) == len(rids)
+    for rid, result in zip(rids, results, strict=True):
+        assert result["confirm_code"] == code_of[rid]
+
+
+async def test_a_repeated_prepare_of_one_request_keeps_its_code(zalo):
+    task_id = await card()
+    first = await step("prepare", task_id, request_id=RID)
+    again = await step("prepare", task_id, request_id=RID)
+    assert first["confirm_code"] == again["confirm_code"]
+    assert len(await journal(task_id)) == 1
+
+
+async def test_edge_whitespace_changes_the_request(zalo):
+    waiting = await card()
+    await step("prepare", waiting, request_id=RID)
+    with pytest.raises(SendRefused, match="request_id_reused"):
+        await step("ok", waiting, "dot", "d", request_id=RID, text=f"{TEXT} ")
+    task_id = await checked(request_id=RID)
+    for name in ("prepare", "start"):
+        with pytest.raises(SendRefused, match="request_id_reused"):
+            await step(name, task_id, request_id=RID, text=f" {TEXT}\n")
+    assert zalo.sent == []
+    assert (await step("start", task_id, request_id=RID))["step"] == "sent"
+    for name in ("prepare", "start"):
+        with pytest.raises(SendRefused, match="request_id_reused"):
+            await step(name, task_id, request_id=RID, text=f"{TEXT} ")
+    assert zalo.sent == [{"kind": "user", "id": "202", "text": TEXT}]
+
+
+async def test_legacy_digest_ignores_edge_whitespace(zalo):
+    zalo.answer = {"result": "unknown"}
+    task_id = await checked()
+    assert (await step("start", task_id))["step"] == "unknown"
+    for rid in (None, RID):
+        with pytest.raises(SendRefused, match="unknown"):
+            await step("prepare", task_id, request_id=rid, text=f"  {TEXT}  ")
+    assert len(zalo.sent) == 1
+
+
 async def test_request_id_is_for_zalo_only(sqlite_db):
     ctx = SimpleNamespace(request_context=SimpleNamespace(
         request=SimpleNamespace(scope={"mcp_client": "claude"})))
