@@ -76,10 +76,12 @@ async def _mark_card(db: AsyncSession, room: str, card: WaitingCard) -> None:
                        text=f"Карточку никто не берёт: {NO_QUOTA}. Нужен свежий паспорт с лимитами")
 
 
-async def _remind_condition_owner(db: AsyncSession, room: str, card: WaitingCard) -> None:
+async def _remind_condition_owner(db: AsyncSession, room: str, card: WaitingCard, now: datetime) -> None:
     if card.private or card.external_wait is None:
         return
-    event, recipient = card.external_wait
+    event, recipient, due = card.external_wait
+    if due > now:
+        return
     message_id = f"office-external-wait:{event}"
     if await db.scalar(select(Message.id).where(Message.room == room, Message.message_id == message_id)):
         return
@@ -104,7 +106,7 @@ async def _announce(now: datetime) -> bool:
                                            self_pickup_only=not general)
         for card in fresh:
             if card.external_wait:
-                await _remind_condition_owner(db, room, card)
+                await _remind_condition_owner(db, room, card, now)
         fresh = [card for card in fresh if card.external_wait is None]
         if not fresh:
             if after != item.body.get(cursor, ""):

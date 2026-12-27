@@ -222,7 +222,7 @@ async def test_expired_external_waits_remind_the_room_without_hiding_named_work(
                event("batch", "watchdog_action", 2, 6,
                      action="pm_requeue", auto_pickup=False),
                event("pult", "waiting", 3, 1, until_seconds=1800, decision_owner="Aib"),
-               event("pult", "rebind", 2.8, 2),
+               event("pult", "rebind", 2.8, 2, mode="rebind"),
                event("pult", "watchdog_action", 2, 2,
                      action="pm_requeue", auto_pickup=False),
                event("capacity", "waiting", 3, 12, until_seconds=1800, decision_owner="Dispatcher"),
@@ -241,6 +241,35 @@ async def test_expired_external_waits_remind_the_room_without_hiding_named_work(
         (await db.get(RoomTaskRow, ("main", "capacity"))).responsible = "Executor"
     assert await _send(send, NOW + 4 * HOUR)
     assert "Офиса: 1" in send.await_args.args[1] and "capacity" in send.await_args.args[1]
+
+
+async def test_lease_expiry_does_not_inherit_external_wait_from_previous_claim(sqlite_db):
+    for key, fence in (("external", 1), ("fresh", 2), ("early", 1)):
+        events = [
+            RoomTaskEventRow(room="main", task_id=key, kind="waiting", at=NOW - 3 * HOUR,
+                             agent="dot", fencing_token=1,
+                             data={"until_seconds": 14400 if key == "early" else 1800,
+                                   "decision_owner": "Dispatcher"}),
+            RoomTaskEventRow(room="main", task_id=key, kind="lease_expired", at=NOW - HOUR,
+                             source_kind=SERVICE, fencing_token=fence,
+                             data={"freed": True, "left_by": "dot"}),
+        ]
+        if key == "fresh":
+            events.insert(1, RoomTaskEventRow(room="main", task_id=key, kind="claimed", at=NOW - 2 * HOUR,
+                                             agent="dot", fencing_token=2))
+        await _add(sqlite_db, _card(key, project="muai", auto_pickup=False,
+                                   responsible="Acer_Panel", fencing_token=fence), *events,
+                   started=key == "external")
+    send = AsyncMock(return_value=11)
+    assert await _send(send, NOW)
+    assert "Офиса: 1" in send.await_args.args[1] and "fresh" in send.await_args.args[1]
+    async with sqlite_db() as db:
+        room = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
+        assert (room.task_id, room.to_agent) == ("external", "Dispatcher")
+    assert not await _send(send, NOW + HOUR)
+    async with sqlite_db() as db:
+        tasks = await db.scalars(select(RoomMessageRow.task_id).where(RoomMessageRow.from_agent == "watchdog"))
+        assert sorted(tasks) == ["early", "external"]
 
 
 async def test_nobody_with_quota_is_said_once_and_stays_on_the_card(sqlite_db, monkeypatch):
