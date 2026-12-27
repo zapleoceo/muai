@@ -5,11 +5,11 @@ import asyncio
 from datetime import timedelta
 
 import pytest
-from dashboard.console import office_pm, studio_tasks
+from dashboard.console import studio_tasks
 from dashboard.console.inbox import feed, repo, selection
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
-from office_pm_helpers import subscription
+from office_pm_helpers import pm_turn, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from vera_shared.db.models_room import RoomMessageRow as Message
@@ -51,7 +51,7 @@ async def test_direct_repeat_real_claim_and_close(sqlite_db, monkeypatch):
         studio_tasks.NewTask(**data, client_id=ch * 32)) for ch in "ab"))
     assert a["task_id"] == b["task_id"] and a["created"] != b["created"]
 
-    assert await office_pm.tick()
+    await pm_turn()
 
     async def view():
         [item] = (await feed.inbox("office", "", "", ""))["items"]

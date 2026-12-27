@@ -14,7 +14,7 @@ from dashboard.console.department import store, worker
 from dashboard.console.financier import event_outcome, event_queue
 from dashboard.console.inbox import continuity, jobs, rapid, repo
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import subscription
+from office_pm_helpers import pm_turn, subscription
 from sqlalchemy import func, select
 from test_bot_office_questions import BOT, reply
 from test_bot_office_questions import OWNER as OWNER_ID
@@ -125,17 +125,18 @@ async def test_pm_writes_the_brief_by_the_new_answer(sqlite_db, monkeypatch, sta
     asked = subscription(monkeypatch)
     ident, key = await _by_agent()
     await _brief(ident, key)
-    old = await pm._claim()
-    if state != "running":
-        await st.put(pm.KIND, key, {**await st.require(pm.KIND, key), "state": state, "brief": "ТЗ про XLSX", "models": ["sonnet"],
-                                    "until": pm._after(600)})
+    await pm_brief_role.intake()
+    previous = await st.require(pm.KIND, key)
+    old = await store.require(previous["engine"])
+    await st.put(pm.KIND, key, {**previous, "state": state, "brief": "ТЗ про XLSX", "models": ["sonnet"],
+                                "until": pm._after(600)})
     assert await _answer(ident, NEW)
     row = await st.require(pm.KIND, key)
     assert row["state"] == "queued" and NEW in row["goal"] and not row.get("brief")
-    assert not await pm._held(old)  # the attempt by the old answer writes nothing
+    assert not await pm_brief_role._live(old)  # the previous turn can no longer write
     assert "PM" in (await _body(ident))["delivered"] and (await _body(ident, repo.RECEIPT))["pm_preparing"]
     await add(sqlite_db, here("Acer_Panel"))
-    assert await pm.tick()
+    await pm_turn()
     assert NEW in asked.await_args.kwargs["messages"][1]["content"]
     async with get_session() as db:
         card, = await db.scalars(select(RoomTaskRow))
@@ -149,8 +150,12 @@ async def test_a_queue_read_before_the_answer_does_not_bring_the_old_goal_back(s
     await _brief(ident, key)
     stale = await st.rows(pm.KIND, states=pm.ACTIVE)
     assert await _answer(ident, NEW)
-    monkeypatch.setattr(st, "rows", AsyncMock(return_value=stale))
-    assert NEW in (await pm._claim())["goal"]
+    with monkeypatch.context() as patch:
+        patch.setattr(st, "rows", AsyncMock(return_value=stale))
+        await pm_brief_role.intake()
+    row = await st.require(pm.KIND, key)
+    event = await store.require(row["engine"])
+    assert NEW in (await pm_brief_role._live(event))["goal"]
 
 
 async def test_the_engine_starts_a_new_turn(sqlite_db, broker):  # noqa: F811
@@ -170,13 +175,16 @@ async def test_the_engine_starts_a_new_turn(sqlite_db, broker):  # noqa: F811
 
 
 async def test_no_task_stops_the_preparation(sqlite_db, monkeypatch):
-    subscription(monkeypatch)
+    asked = subscription(monkeypatch)
     ident, key = await _by_agent()
     await _brief(ident, key)
     assert await _answer(ident, "ничего не нужно")
     receipt = await _body(ident, repo.RECEIPT)
     assert (receipt["decision"], receipt["task_id"], receipt["pm_preparing"]) == ("memory", None, False)
-    assert "владельца" in receipt["reason"] and not await pm.tick()
+    assert "владельца" in receipt["reason"]
+    await pm_turn()
+    asked.assert_not_awaited()
+    assert not await store.rows()
     assert "остановлена" in (await _body(ident))["delivered"]
 
 

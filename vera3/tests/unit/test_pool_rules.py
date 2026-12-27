@@ -10,6 +10,7 @@ from dashboard.console.inbox import (
     pool_limits,
     selection,
 )
+from dashboard.console.studio_team import state as st
 from office_pm_helpers import listening, quota
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
@@ -144,7 +145,8 @@ async def test_published_pm_card_records_the_pool_and_survives_a_late_grant(sqli
     await add(sqlite_db, Item(kind=office_pm.KIND, id="studio-1", body=row),
               Item(kind=jobs.DELIVERY, id="studio-1", body={
                   "room": "main", "task": "studio-1", "state": "queued", "at": jobs.stamp(utc_naive_now())}))
-    await office_pm._publish(row)
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, row)
     async with sqlite_db() as db:
         assert (await db.get(RoomTaskRow, ("main", "studio-1"))).responsible == "Fresh"
         assert (await db.get(Item, (jobs.DELIVERY, "studio-1"))).body["pool"]["project"] == "vera"

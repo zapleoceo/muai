@@ -19,10 +19,6 @@ NOT_GIVEN = "PM не указал, уточни перед началом раб
 _FENCED = re.compile(r"```(?:json)?(.*)```.*", re.S | re.I)
 
 
-class InvalidBrief(ValueError):
-    """The broker finished but the answer cannot be issued."""
-
-
 def order_terms(row: dict) -> str:
     """An order given in the console needs none: the general rules of the Office already hold for it."""
     return "" if row["trusted"] and row["event_id"] is None else terms(owner=row["trusted"])
@@ -147,8 +143,3 @@ def brief(row: dict, answer: str) -> dict:
     qa = "ОТК обязателен" if chosen["qa_required"] else "без отдельного ОТК"
     text = f"PM · Рекомендация по модели: {families} · {qa} · штатный CI/CD и проверка в проде.\n" + text
     return {"brief": text, **chosen, "work_estimate": _work_estimate(data.get("work_estimate"))}
-
-
-def old_pm_finishes(row: dict) -> bool:
-    """A turn the old PM has reserved stays with it until the brief is ready. All other cards go to the role."""
-    return bool(row.get("broker_key")) and not row.get("brief")

@@ -10,13 +10,13 @@ from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_role
 from dashboard.console.department import roles, routing, store
-from dashboard.console.pm_brief import brief, old_pm_finishes, order_terms
+from dashboard.console.pm_brief import brief, order_terms
 from dashboard.console.studio_team import state as st
 
 SOURCE = "office"
 BRIEF = "brief"
 FAILURES = 6  # repeats in a row, about a quarter of an hour with the pauses of the engine
-GONE = "ТЗ уже выдано или передано прежней очереди"
+GONE = "ТЗ уже выдано или возвращено в очередь"
 FAILED = "PM не смог подготовить ТЗ"
 REFUSED = "ТЗ не принято"
 RULES = "Ожидаются правила проекта и PM"
@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 
 
 async def intake() -> None:
-    """Queued cards become events of the engine. A turn that the old PM has started stays with it."""
+    """Queued briefs become events of the department PM."""
     for found in await st.rows(office_pm.KIND, states=office_pm.ACTIVE):
         try:
             await _take(found["id"])
@@ -41,14 +41,14 @@ async def _take(key: str) -> None:
         async with st._use() as db:
             if await office_pm.already_issued(db, row):
                 return
-        if old_pm_finishes(row) or row.get("until", "") > st.clock():
+        if row.get("until", "") > st.clock():
             return
         if row.get("engine"):
             await _follow(row)
             return
         if not pm_engine.takes_new():
             return
-        # `attempts` grows with every claim of the old PM, so a brief that comes back gets a new event.
+        # A returned brief has a new attempt number and must start a new event.
         event = await roles.enqueue(pm_engine.PM, SOURCE, BRIEF, f"{row['id']}:{row['attempts']}",
                                     {"task_id": row["id"]}, rank=row["priority"])
         await st.put(office_pm.KIND, row["id"], dict(row, state="queued", engine=event["id"]))
@@ -123,7 +123,7 @@ async def _unprepared(row: Row, why: str) -> Row | None:
 
 
 async def _give_back(row: Row, reason: str, ready: Row | None = None) -> None:
-    """The brief returns to the queue, a new event or the old PM takes it."""
+    """Return the brief to the queue before a new event can own it."""
     await st.put(office_pm.KIND, row["id"], {**row, **(ready or {}), "engine": None, "state": "retry",
                                              "reason": reason, "attempts": row["attempts"] + 1})
 
@@ -149,7 +149,7 @@ async def _stop(event: Row, row: Row) -> roles.Done | roles.Fail | None:
 
 
 async def _live(event: Row) -> Row | None:
-    """The brief while this very event owns it. The old PM clears `engine` when it takes the brief."""
+    """Return the brief only while this event owns it."""
     row = await st.find(office_pm.KIND, event["data"]["payload"]["task_id"])
     return row if row and row["state"] in office_pm.ACTIVE and row.get("engine") == event["id"] else None
 
@@ -193,7 +193,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
     if not policy.allowed:
         return _wait(event, RULES, {})
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
-        return _issue(event, {"brief": row["brief"]})  # the old PM wrote it, no model call
+        return _issue(event, {"brief": row["brief"]})  # a compatible brief is already stored
     correction = event.get("correction")
     previous = await store.last_answer(event["id"]) if correction and correction.startswith(REFUSED) else None
     return pm_role.brief_request(row, policy.prompt, basis, correction, previous)
