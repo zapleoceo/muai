@@ -22,12 +22,13 @@ from vera_shared.office.files_in_work import files_free_since, files_wait
 from vera_shared.office.name_book import shown_name
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
-from vera_shared.room.owner_block import snooze_until
+from vera_shared.room.owner_block import OWNER_LABELS, snooze_until
 from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import answered_instead
 from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.queue_filters import _no_live_lease
 from vera_shared.room.review_guard import under_review
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.stall_scope import excluded_projects, off_board
 from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.room.task_lease import _unconfirmed_voice
@@ -55,6 +56,61 @@ class WaitingCard:
     private: bool
     since: datetime
     reason: str | None
+    external_wait: tuple[int, str] | None = None
+
+
+async def _external_wait(db: AsyncSession, task: Task, answered: bool) -> tuple[int, str] | None:
+    """A timer freed a deliberately parked card without resolving its recorded condition."""
+    if task.auto_pickup or answered or task.waiting_reason is not None or not task.responsible:
+        return None
+    events = select(Event).where(Event.room == task.room, Event.task_id == task.task_id)
+    returned = await db.scalar(events.where(
+        Event.fencing_token == task.fencing_token, Event.kind == "watchdog_action",
+        Event.agent == "watchdog", Event.source_kind == SERVICE,
+        Event.data["action"].as_string().in_(("pm_requeue", "lease_expired")),
+    ).order_by(Event.id.desc()).limit(1))
+    if not returned:
+        return None
+    data = returned.data or {}
+    if data.get("action") == "pm_requeue":
+        if data.get("auto_pickup") is not False or data.get("ci") or data.get("from") == "blocked":
+            return None
+    elif data.get("freed") is not True:
+        return None
+    wait = await db.scalar(events.where(Event.kind == "waiting", Event.id < returned.id)
+                           .order_by(Event.id.desc()).limit(1))
+    if not wait:
+        return None
+    seconds = (wait.data or {}).get("until_seconds")
+    if type(seconds) is not int or not 60 <= seconds <= 604800:
+        return None
+    if data.get("action") == "pm_requeue" and wait.at + timedelta(seconds=seconds) > returned.at:
+        return None
+    # A rebind can carry a wait. Progress, an explicit resolution or a new assignment supersedes it.
+    reassigned = and_(Event.kind == "metadata_updated", or_(
+        Event.data["after"]["responsible"].as_string().is_distinct_from(
+            Event.data["before"]["responsible"].as_string()),
+        Event.data["auto_pickup"].as_boolean().is_(True),
+        Event.data["after"]["auto_pickup"].as_boolean().is_(True)))
+    if await db.scalar(events.with_only_columns(Event.id).where(Event.id > wait.id, or_(
+            Event.kind.in_(("progress", "unblocked", "resumed", "recovered", "wait_resolved", "start_approved")),
+            reassigned)).limit(1)):
+        return None
+    data = wait.data or {}
+    owner = data.get("decision_owner")
+    if owner and owner in (task.depends_on or ()):
+        return None  # _free already confirmed the named dependencies are done
+    if not owner and not data.get("ci"):
+        # Older callers explicitly opted out of pickup before setting an unstructured wait.
+        opt_out = await db.scalar(events.where(
+            Event.id < wait.id, Event.fencing_token == wait.fencing_token, Event.agent == wait.agent,
+            Event.kind == "metadata_updated", Event.data["auto_pickup"].as_boolean().is_not(None),
+        ).order_by(Event.id.desc()).limit(1))
+        if not opt_out or opt_out.data.get("auto_pickup") is not False:
+            return None
+    if not isinstance(owner, str) or not owner or owner in OWNER_LABELS:
+        owner = task.responsible
+    return wait.id, owner
 
 
 async def _available_since(db: AsyncSession, task: Task, now: datetime) -> datetime:
@@ -172,6 +228,11 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
             continue
         since = await _available_since(db, task, now)
         if now - since < _patience(task) or await _same_free_period(db, task, told.get(key)):
+            continue
+        external = await _external_wait(db, task, replied)
+        if external:
+            found.append((task.priority > _URGENT, since, WaitingCard(
+                key, task.fencing_token, "", is_personal(task), since, None, external)))
             continue
         if quota is None:
             quota = await nobody_has_room(db, (room, key))

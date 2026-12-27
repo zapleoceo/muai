@@ -11,6 +11,7 @@ from vera_shared.db.models import AppControlRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import (
+    RoomMessageRow,
     RoomTaskAnswerRow,
     RoomTaskEventRow,
     RoomTaskQuestionRow,
@@ -19,6 +20,7 @@ from vera_shared.db.models_room import (
 from vera_shared.office import waiting_cards as cards_module
 from vera_shared.office.waiting_cards import waiting_cards
 from vera_shared.room.owner_block import SNOOZE_ACTION
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_fields import ASSIGNED
 
 pytestmark = pytest.mark.asyncio
@@ -202,6 +204,43 @@ async def test_self_pickup_card_is_announced_once_after_fifteen_minutes(sqlite_d
     assert set((await _state(sqlite_db))["cards"]) == {"old", "named", "new"}
     assert not await _send(send, NOW + timedelta(minutes=30))
     assert send.await_count == 2
+
+
+async def test_expired_external_waits_remind_the_room_without_hiding_named_work(sqlite_db):
+    def event(key, kind, hours, fence, **data):
+        agent = "watchdog" if kind == "watchdog_action" else "dot"
+        return RoomTaskEventRow(room="main", task_id=key, kind=kind, at=NOW - hours * HOUR,
+                                agent=agent, source_kind=SERVICE, fencing_token=fence, data=data)
+
+    await _add(sqlite_db,
+               _card("named", project="muai", auto_pickup=False, responsible="Acer_Panel"),
+               _card("batch", project="muai", auto_pickup=False, responsible="PM", fencing_token=6),
+               _card("pult", project="muai", auto_pickup=False, responsible="Aser", fencing_token=2),
+               _card("capacity", project="muai", auto_pickup=False, responsible="PM", fencing_token=12),
+               event("batch", "metadata_updated", 3.1, 6, auto_pickup=False),
+               event("batch", "waiting", 3, 6, until_seconds=1800),
+               event("batch", "watchdog_action", 2, 6,
+                     action="pm_requeue", auto_pickup=False),
+               event("pult", "waiting", 3, 1, until_seconds=1800, decision_owner="Aib"),
+               event("pult", "rebind", 2.8, 2),
+               event("pult", "watchdog_action", 2, 2,
+                     action="pm_requeue", auto_pickup=False),
+               event("capacity", "waiting", 3, 12, until_seconds=1800, decision_owner="Dispatcher"),
+               event("capacity", "watchdog_action", 2, 12,
+                     action="pm_requeue", auto_pickup=False))
+    send = AsyncMock(return_value=11)
+    assert await _send(send, NOW)
+    assert "Офиса: 1" in send.await_args.args[1] and "named" in send.await_args.args[1]
+    assert not await _send(send, NOW + HOUR)
+    async with sqlite_db() as db:
+        messages = await db.scalars(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
+        assert sorted((m.task_id, m.to_agent) for m in messages) == [
+            ("batch", "PM"), ("capacity", "Dispatcher"), ("pult", "Aib")]
+        db.add(event("capacity", "metadata_updated", -1, 12,
+                     before={"responsible": "PM"}, after={"responsible": "Executor"}))
+        (await db.get(RoomTaskRow, ("main", "capacity"))).responsible = "Executor"
+    assert await _send(send, NOW + 4 * HOUR)
+    assert "Офиса: 1" in send.await_args.args[1] and "capacity" in send.await_args.args[1]
 
 
 async def test_nobody_with_quota_is_said_once_and_stays_on_the_card(sqlite_db, monkeypatch):
