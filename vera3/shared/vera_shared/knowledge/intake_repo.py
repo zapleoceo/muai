@@ -122,10 +122,13 @@ async def load_tracked(s: AsyncSession, row_ids: Iterable[int], views: Iterable[
     """Состояния и по строке events, и по ключу: у переименованного события они разные."""
     keys = [event_key(v.source, v.account, v.event_id) for v in views]
     rows = await s.execute(text(
-        "SELECT source, account, event_id, event_row_id, revision, seq, retracted FROM knowledge_events"
-        " WHERE event_row_id = ANY(CAST(:rows AS bigint[])) OR event_key = ANY(CAST(:keys AS varchar[]))"),
+        "SELECT e.source, e.account, e.event_id, e.event_row_id, e.revision, e.seq, e.retracted,"
+        " (e.seq = 1 AND e.processed_seq = 0 AND NOT e.retracted AND NOT EXISTS ("
+        " SELECT 1 FROM knowledge_queue q WHERE q.event_key = e.event_key AND q.seq = e.seq))"
+        " FROM knowledge_events e WHERE e.event_row_id = ANY(CAST(:rows AS bigint[]))"
+        " OR e.event_key = ANY(CAST(:keys AS varchar[]))"),
         {"rows": list(row_ids), "keys": keys})
-    return [Tracked(r[0], r[1], r[2], r[3], EventState(r[4], r[5], r[6])) for r in rows]
+    return [Tracked(r[0], r[1], r[2], r[3], EventState(r[4], r[5], r[6]), bool(r[7])) for r in rows]
 
 
 async def write_plan(s: AsyncSession, plan: Plan, now: datetime) -> None:
