@@ -53,7 +53,7 @@ async def test_migration_mirror_and_parity(pg_schema_reset, monkeypatch):
         async with engine.begin() as db:
             await pg_schema_reset(db)
         await conn.execute("DROP TABLE IF EXISTS inbox_attempts; DROP TABLE IF EXISTS inbox_items")
-        e1, e2, e3, e4 = await _events(4)
+        e1, e2, e3, e4, e5 = await _events(5)
         # Документы, накопленные до миграции.
         await st.put("inbox_receipt", str(e1), {"decision": "noise", "reason": "Рассылка", "task_id": None,
                                                 "at": "2026-12-01T10:00:00+00:00", "decision_ms": 900,
@@ -119,6 +119,26 @@ async def test_migration_mirror_and_parity(pg_schema_reset, monkeypatch):
         [incoming] = [r for r in desktop[0]["items"] if r["id"] == first["id"]]
         assert incoming["outcome"] == {"label": "Действий не требуется", "actor": None,
                                        "reason": "Рассылка", "at": "2026-12-01T10:00:00Z"}
+
+        # A real 091 mirror must also carry an explicitly dismissed ordinary reply in the same transaction.
+        from dashboard.console.inbox import reply_resolution
+
+        await st.put("inbox_receipt", str(e5), {"decision": "memory", "reason": "Ожидание",
+                                                "reaction": "reply", "dispatcher_reaction": "reply_needed"})
+        before = await feed.inbox("", "undecided", "", "")
+        entry = next(item for item in before["items"] if item["id"] == str(e5))
+        assert entry["waits"] and entry["reply_revision"]
+        assert await reply_resolution.dismiss(e5, entry["reply_revision"]) == {"dismissed": True}
+        receipt = await st.find("inbox_receipt", str(e5))
+        assert receipt["dispatcher_reaction"] == "no_action" and receipt["owner_resolved"]
+        assert await conn.fetchval("SELECT reaction FROM inbox_items WHERE source_ref=$1", str(e5)) == "no_action"
+        for mode in ("kv", "tables"):
+            monkeypatch.setenv("INBOX_STORE", mode)
+            after = await feed.inbox("", "undecided", "", "")
+            assert str(e5) not in {item["id"] for item in after["items"]}
+            assert after["counts"]["undecided"] == before["counts"]["undecided"] - 1
+            history = await feed.inbox("", "history", "", "")
+            assert next(item for item in history["items"] if item["id"] == str(e5))["mark"]["reaction"] == "no_action"
     finally:
         await conn.close()
         await close_engine()

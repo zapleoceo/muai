@@ -124,6 +124,19 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
         }""")
         await expect(_station(office, "in").locator("strong")).to_have_text("0")
         await expect(_station(office, "in")).to_contain_text("всё разобрано")
+        plaque = _station(office, "pm").locator(".vo-plaque")
+        await expect(plaque.locator("b")).to_have_text("Координация")
+        await expect(plaque.locator("strong")).to_have_text(re.compile(r"^(\d+|—)$"))
+        assert await plaque.evaluate("""el => {
+          const label = el.querySelector('b'), count = el.querySelector('strong');
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          const station = el.closest('.vo-station').getBoundingClientRect();
+          return range.getClientRects().length === 1 && [label, count].every(node => {
+            const rect = node.getBoundingClientRect();
+            return rect.left >= station.left - 1 && rect.right <= station.right + 1;
+          });
+        }""")
         release.set()
         await expect(office.locator(".vo-sheet, [data-arrived]")).to_have_count(0)
         assert await browser.no_sideways_scroll(page)

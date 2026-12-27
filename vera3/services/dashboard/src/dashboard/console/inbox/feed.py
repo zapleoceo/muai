@@ -15,6 +15,7 @@ from vera_shared.inbox import owner_actions
 from vera_shared.inbox.alarm import undelivered_alarms
 from vera_shared.office.batch_stages import NOT_STARTED
 from vera_shared.office.intake_common import office_room
+from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -27,6 +28,7 @@ from dashboard.console.inbox import (
     finance_rows,
     marks,
     recovery,
+    reply_resolution,
     repo,
 )
 from dashboard.console.inbox.media_source import display
@@ -318,6 +320,8 @@ async def _messages(source: str, decision: str, q: str, before: str, chats: set[
                         "reason": reason, "review": bool((row["receipt"] or {}).get("review")),
                         "ci_notice": row["source"] in SYSTEM or ci.ci_notice(row),
                         "key": (row["receipt"] or {}).get("task_id") or f"vera-inbox-{row['id']}",
+                        **({"reply_revision": revision} if not VIA_MCP.get()
+                           and label == "memory" and (revision := reply_resolution.candidate(row)) else {}),
                         **security_view(row["receipt"])})
             if len(out) > PAGE:
                 return out, None

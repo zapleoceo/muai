@@ -1281,10 +1281,19 @@ async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromiu
     assert problems == []
 
 
-@pytest.mark.parametrize("planner", [None, True])
-async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, planner):
+@pytest.mark.parametrize("planner,has_run", [(None, True), (True, True), (True, False)])
+async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, planner, has_run):
     team = json.loads(json.dumps(STUDIO["team"]))
-    team["plans"][0].update(trigger="daily", enabled=True, next="2026-12-14T02:00:00Z")
+    plan = team["plans"][0]
+    plan.update(trigger="daily", enabled=True, next="2026-12-14T02:00:00Z", last_skip="2026-12-13T02:00:00Z")
+    ran_at = "2026-12-13T03:00:00Z" if planner else "2026-12-13T01:00:00Z"
+    team["runs"] = [{"id": "schedule-fixture", "plan": plan["id"], "revision": plan["rev"], "title": plan["title"],
+                     "trigger": "schedule", "state": "done", "at": ran_at, "index": 0, "steps": plan["steps"],
+                     "events": [{"state": "running", "at": ran_at}]}]
+    if not has_run:
+        # The bounded run history can contain only other plans, even after this plan ran.
+        another = team["runs"][0]
+        team["runs"] = [{**another, "id": f"other-{i}", "plan": "other-plan"} for i in range(80)]
     team["schedules"] = [{"id": "individual", "title": "Проверка расписания Дуэта",
                           "agent": team["agents"][0]["agent_def_id"], "time": "09:00", "enabled": False,
                           "audience": "claude-duet", "last_run": {"started_at": "2026-12-14T02:00:00Z", "state": "done"}}]
@@ -1303,6 +1312,14 @@ async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, p
     await duet.get_by_text("Проверка расписания Дуэта").wait_for()
     await duet.get_by_text("На паузе", exact=True).wait_for()
     await duet.get_by_text(re.compile(r"Последний запуск.*Готово")).wait_for()
+    studio = content.get_by_role("region", name="Процессы Studio")
+    if has_run:
+        await studio.get_by_text(re.compile(r"Последний запуск.*Готово")).wait_for()
+    else:
+        await studio.get_by_text("Нет данных о запуске", exact=True).wait_for()
+    await studio.get_by_text("Последний пропуск ·", exact=False).wait_for()
+    for misleading in ("Ожидание предыдущего запуска", "Последний запуск пропущен", "Запусков ещё не было"):
+        assert await studio.get_by_text(misleading, exact=False).count() == 0
     off = content.get_by_text("Плановые запуски на этом сервере выключены")
     if planner:
         await content.get_by_text("Следующий запуск ·").wait_for()

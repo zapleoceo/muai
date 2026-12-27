@@ -7,6 +7,7 @@ import { SLOTS, accountName, carriedOn, carriedText, clipRuns, compact, dateTick
   valueAt as pointAt } from "./finance-chart-kit.js";
 import { periodBar, visible } from "./finance-period.js";
 import { totalsChart, totalsTable } from "./finance-totals.js";
+import { usdBalanceChart } from "./finance-total-summary.js";
 
 const W = 1000, H = 200, PAD = 10;
 const hidden = new Set();
@@ -22,24 +23,25 @@ function chart(code, days, group, ctx = {}) {
       .filter(s => s.runs.length),
     ...(group.lines.total.length ? [{key:"\u0000total", name:"Итог", slot:-1, runs:group.lines.total, inTotal:true}] : []),
   ];
-  const id = s => code+"\u0000"+s.key;
+  const scope = ctx.aggregate ? "all-usd" : code;
+  const id = s => scope+"\u0000"+s.key;
   // Account visibility lives on the server (any browser); the total's switch is local.
-  const isOff = s => s.slot < 0 ? hidden.has(id(s)) : s.off;
+  const isOff = s => !ctx.aggregate && (s.slot < 0 ? hidden.has(id(s)) : s.off);
   const valueAt = (s, d) => pointAt(s.runs, d);
-  const figure = h("figure", {class:"fin-lines-chart", "aria-label":"Остатки счетов в "+code});
+  const figure = h("figure", {class:"fin-lines-chart", "aria-label":ctx.aggregate ? "Общий баланс в USD" : "Остатки счетов в "+code});
   const balance = h("span", {class:"fin-lines-total"});
   const displayedDay = h("time", {class:"fin-lines-day"});
   const head = h("div", {class:"fin-lines-head"},
     h("div", {class:"fin-lines-balance"}, balance, h("span", {class:"fin-lines-unit"}, code)),
     displayedDay);
-  const plot = h("div", {class:"fin-lines-plot", tabIndex:0, role:"slider", "aria-label":"Остатки в "+code+" по дням",
+  const plot = h("div", {class:"fin-lines-plot", tabIndex:0, role:"slider", "aria-label":ctx.aggregate ? "Общий баланс в USD по дням" : "Остатки в "+code+" по дням",
     "aria-valuemin":"1", "aria-valuemax":String(n)});
   const scale = h("div", {class:"fin-lines-scale", "aria-hidden":"true"});
   const ticks = dateTicks(days, i => x(i)/W);
   const tip = h("div", {class:"fin-lines-tip", role:"status"});
   const legend = h("div", {class:"fin-lines-legend"});
-  const carried = h("p", {class:"fin-note fin-lines-carried", role:"status"});
-  let current = days.indexOf(picked.get(code));
+  const carried = h("p", {class:ctx.aggregate ? "fin-note fin-lines-total-carried" : "fin-note fin-lines-carried", role:"status"});
+  let current = days.indexOf(picked.get(scope));
   if (current < 0) {
     // No pick yet, or the picked day left the range: latest day with any value.
     current = days.length - 1;
@@ -92,20 +94,21 @@ function chart(code, days, group, ctx = {}) {
           dot.style.top = y(point[0])/H*100+"%";
         }
         rows.push(h("div", {class:"fin-lines-row"+(s.slot < 0 ? " total" : "")}, mark(s.slot, s.color), h("span", {}, s.name),
-          h("strong", {}, point ? (point[1] ? "≈ " : "")+money.format(point[0]) : "—")));
+          h("strong", {}, point ? (point[1] || ctx.aggregate ? "≈ " : "")+money.format(point[0]) : "—")));
       }
-      tip.replaceChildren(h("b", {}, day(days[current])), ...rows);
+      tip.replaceChildren(h("b", {}, day(days[current])), ...rows,
+        ...(ctx.notes?.(current) || []).map(t => h("p", {class:"fin-note"}, t)));
       tip.hidden = !open;
       tip.classList.toggle("left", x(current) > W/2);
       const total = series.find(s => s.slot < 0);
       const sum = total && valueAt(total, current);
-      balance.textContent = sum ? (sum[1] ? "≈ " : "")+money.format(sum[0]) : "—";
-      carried.textContent = sum && sum[1] ? carriedText(carriedOn(ctx.missing || [], days[current]), false) : "";
+      balance.textContent = sum ? (sum[1] || ctx.aggregate ? "≈ " : "")+money.format(sum[0]) : "—";
+      carried.textContent = sum && sum[1] ? carriedText(carriedOn(ctx.missing || [], days[current]), Boolean(ctx.aggregate)) : "";
       carried.hidden = !carried.textContent;
       displayedDay.dateTime = days[current];
       displayedDay.textContent = day(days[current]);
       plot.setAttribute("aria-valuenow", String(current+1));
-      plot.setAttribute("aria-valuetext", day(days[current])+" · итог "+(sum ? (sum[1] ? "приблизительно " : "")+money.format(sum[0])+" "+code : "неизвестен"));
+      plot.setAttribute("aria-valuetext", day(days[current])+" · итог "+(sum ? (sum[1] || ctx.aggregate ? "приблизительно " : "")+money.format(sum[0])+" "+code : "неизвестен"));
       for (const item of legend.querySelectorAll(".fin-lines-key")) {
         const s = series[Number(item.dataset.index)];
         const point = valueAt(s, current);
@@ -129,7 +132,7 @@ function chart(code, days, group, ctx = {}) {
     return true;
   };
   const palette = getComputedStyle(document.body);
-  legend.append(...series.map((s, i) => {
+  if (!ctx.aggregate) legend.append(...series.map((s, i) => {
     const button = h("button", {type:"button", class:"fin-lines-key"+(s.slot < 0 ? " total" : ""), "data-index":String(i),
       "aria-pressed":String(!isOff(s)), title:s.inTotal ? s.name : s.name+" · вне итога"},
     mark(s.slot, s.color), h("span", {}, s.name+(s.inTotal || s.slot < 0 ? "" : " ∉")), h("strong", {}));
@@ -161,7 +164,7 @@ function chart(code, days, group, ctx = {}) {
     return r.width ? Math.round((n-1)*(e.clientX-r.left)/r.width) : current;
   };
   // Hover only previews; a click, tap, drag or key press is the user's pick.
-  const pick = d => { plot.move(d, true); picked.set(code, days[current]); };
+  const pick = d => { plot.move(d, true); picked.set(scope, days[current]); };
   plot.onpointerdown = e => pick(at(e));
   plot.onpointermove = e => { if (e.buttons) pick(at(e)); else if (e.pointerType === "mouse") plot.move(at(e), true); };
   plot.onpointerleave = e => { if (e.pointerType === "mouse") tip.hidden = true; };
@@ -173,25 +176,30 @@ function chart(code, days, group, ctx = {}) {
   };
   tip.hidden = true;
   draw();
-  figure.append(head, h("div", {class:"fin-lines-body"}, scale, plot), ticks, carried, legend);
+  figure.append(head, h("div", {class:"fin-lines-body"}, scale, plot), ticks, carried);
+  if (!ctx.aggregate) figure.append(legend);
   return figure;
 }
 
 let chosen = "";
-let opened = "";  // раскрытая часть под графиком: "accounts", "table" или ничего
+let opened = null;  // automatic until the owner explicitly opens or closes a detail
+let compare = false;
 
 /** Счета одной валюты за тот же период; ось обрезана по данным этой валюты. */
 function accountCharts(report, period, ctx) {
   const {days, currencies, usd} = report.balances;
   const codes = Object.keys(currencies).filter(code => currencies[code].lines?.accounts.some(a => a.runs.length));
   const box = h("div", {class:"fin-lines-accounts"});
+  if (!codes.length) return box;
   if (!codes.includes(chosen)) chosen = codes[0];
   const switcher = h("div", {class:"fin-lines-codes", role:"group", "aria-label":"Валюта счетов"});
   const show = () => {
     for (const b of switcher.children) b.setAttribute("aria-pressed", String(b.dataset.key === chosen));
     const group = currencies[chosen], {accounts, total} = group.lines;
     const view = visible(period, days, [...accounts.flatMap(a => a.runs), ...total]);
-    if (!view) { box.replaceChildren(switcher, h("p", {class:"fin-note", role:"status"}, "За этот период остатков в "+chosen+" нет.")); return; }
+    if (!view || view.a === view.b) {
+      box.replaceChildren(switcher, h("p", {class:"fin-note", role:"status"}, !view ? "За этот период остатков в "+chosen+" нет." : "График счёта появится, когда остатки будут хотя бы за два дня.")); return;
+    }
     const cut = runs => clipRuns(runs, view.a, view.b);
     box.replaceChildren(switcher, chart(chosen, days.slice(view.a, view.b+1),
       {...group, lines:{accounts:accounts.map(a => ({...a, runs:cut(a.runs), source:a})), total:cut(total)}},
@@ -211,15 +219,25 @@ export function balanceLines(report, ctx = {}) {
     return root;
   }
   const main = h("div", {class:"fin-totals"}), extra = h("div", {class:"fin-totals-extra"});
-  const bar = periodBar(days.at(-1), () => { main.replaceChildren(totalsChart(report, bar.period())); showExtra(); });
-  const more = h("div", {class:"fin-totals-more"}, ...[["accounts", "По счетам"], ["table", "Таблица и курсы"]].map(([id, text]) =>
-    h("button", {type:"button", class:"plain", "data-key":id, onclick:() => { opened = opened === id ? "" : id; showExtra(); }}, text)));
+  const redrawMain = () => main.replaceChildren(compare ? totalsChart(report, bar.period()) : usdBalanceChart(report, bar.period(), chart));
+  const bar = periodBar(days.at(-1), () => { redrawMain(); showExtra(); });
+  const comparison = h("button", {type:"button", class:"plain", "aria-pressed":String(compare), onclick:() => {
+    compare = !compare; comparison.setAttribute("aria-pressed", String(compare)); redrawMain();
+  }}, "Изменение валют, %");
+  const activeExtra = () => opened ?? (Object.values(currencies).some(c => {
+    const runs = c.lines?.accounts.flatMap(a => a.runs) || [];
+    const view = visible(bar.period(), days, runs);
+    return view && view.a < view.b;
+  }) ? "accounts" : "");
+  const more = h("div", {class:"fin-totals-more"}, comparison, ...[["accounts", "По счетам"], ["table", "Таблица и курсы"]].map(([id, text]) =>
+    h("button", {type:"button", class:"plain", "data-key":id, onclick:() => { opened = activeExtra() === id ? "" : id; showExtra(); }}, text)));
   function showExtra() {
-    for (const b of more.children) b.setAttribute("aria-expanded", String(b.dataset.key === opened));
-    extra.replaceChildren(...(opened === "accounts" ? [accountCharts(report, bar.period(), ctx)] :
-      opened === "table" ? [totalsTable(report, bar.period())] : []));
+    const active = activeExtra();
+    for (const b of more.querySelectorAll("[data-key]")) b.setAttribute("aria-expanded", String(b.dataset.key === active));
+    extra.replaceChildren(...(active === "accounts" ? [accountCharts(report, bar.period(), ctx)] :
+      active === "table" ? [totalsTable(report, bar.period())] : []));
   }
-  main.append(totalsChart(report, bar.period()));
+  redrawMain();
   showExtra();
   root.append(h("header", {class:"fin-balance-header"}, title, bar.group), bar.range, main, more, extra);
   return root;

@@ -85,12 +85,15 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         await history.get_by_text("Списано тогда", exact=True).wait_for()
         assert await account_filter.input_value()==account_id
         assert await view.get_by_label("Направление", exact=True).input_value()=="expense"
-        await view.get_by_role("button", name="По счетам").click()
+        accounts = view.get_by_role("button", name="По счетам")
+        if await accounts.get_attribute("aria-expanded") != "true":
+            await accounts.click()
         await view.get_by_role("group", name="Валюта счетов").get_by_role("button", name="USD").click()
         usd = view.get_by_role("figure", name="Остатки счетов в USD")
         await usd.locator(".fin-lines-plot").press("End")
         assert await usd.locator(".fin-lines-total").inner_text()=="89"
         assert await browser.no_sideways_scroll(page)
+        await view.get_by_role("button", name="Источники", exact=True).click()
         sources = view.get_by_role("region", name="Счета")
         card = sources.locator(".fin-source-row", has_text="Карта A")
         assert "89 USD" in await card.inner_text() and "Остаток записан вручную" in await card.inner_text()
@@ -148,6 +151,11 @@ async def test_empty_and_unknown_accounts_are_folded_below_the_money(served, chr
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
+        now_card = view.get_by_role("region", name="Текущий баланс")
+        await now_card.wait_for()
+        assert await now_card.locator("details summary").inner_text() == "Ещё 1 валюта: ноль или остаток неизвестен · с ошибкой чтения: 1"
+        assert await now_card.locator('[data-key="tile:EUR"]').is_hidden()
+        await view.get_by_role("button", name="Источники", exact=True).click()
         sources = view.get_by_role("region", name="Счета")
         await sources.wait_for()
         await page.wait_for_load_state("networkidle")  # догрузка источников перерисовывает экран
@@ -155,9 +163,6 @@ async def test_empty_and_unknown_accounts_are_folded_below_the_money(served, chr
         assert await top.all_inner_texts() == ["С деньгами", "mono · Мои · 1111", "Долг"]
         rest = sources.locator("details")
         assert await rest.locator("summary").inner_text() == "Ещё 4 счёта: ноль или остаток неизвестен · с ошибкой чтения: 3"
-        now_card = view.get_by_role("region", name="Текущий баланс")
-        assert await now_card.locator("details summary").inner_text() == "Ещё 1 валюта: ноль или остаток неизвестен · с ошибкой чтения: 1"
-        assert await now_card.locator('[data-key="tile:EUR"]').is_hidden()
         await browser.shot(page, f"synthetic-finance-accounts-folded-{width}")
         await rest.locator("summary").click()
         # Хвост остаётся только там, где без него счета не различить.

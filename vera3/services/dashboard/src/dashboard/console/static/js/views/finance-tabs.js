@@ -21,7 +21,7 @@ export function sectionTabs(page, items, selected, select) {
 
 /** Вопросы и предложения есть в меню, пока они есть, неизвестны или открыты. */
 const sections=s=>[["history","Баланс"],["calendar","Календарь"],["unresolved","На разбор"],
-  ...(s.feedOn?.enabled?[["questions","Вопросы"],["proposals","Предложения"]].filter(([key])=>s.primary===key||s.menu?.[key]!==0):[])];
+  ...(s.feedOn?.enabled?[["questions","Вопросы"],["proposals","Предложения"]].filter(([key])=>s.primary===key||s.menu?.[key]!==0):[]),["sources","Источники"]];
 
 export function menuBar(s, act){
   const nav=sectionTabs(s.page,sections(s),s.primary,key=>{s.primary=key;s.filters.visible=s.queueFilters.visible=50;act.draw();});

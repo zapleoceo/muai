@@ -165,8 +165,8 @@ export function flowView(ctx,k,data){
           return box("tile row wrap",icon("clock"),box("copy",h("b",{},p.title),sub(schedule(p)),
             sub(p.steps.map(step=>name(ctx,step.agent)).join(" → ")),
             sub(p.trigger==="manual"?"Ручной запуск":!p.enabled?"На паузе":planned(ctx)?"Следующий запуск · "+next(p):"Планировщик выключен"),
-            sub(ran?"Последний запуск · "+scheduledTime(ran.started_at)+" · "+(scheduleStates[ran.state]||"Статус неизвестен"):"Запусков ещё не было"),
-            p.last_skip&&sub("Ожидание предыдущего запуска · "+scheduledTime(p.last_skip))),
+            sub(ran?"Последний запуск · "+scheduledTime(ran.started_at)+" · "+(scheduleStates[ran.state]||"Статус неизвестен"):"Нет данных о запуске"),
+            p.last_skip&&sub("Последний пропуск · "+scheduledTime(p.last_skip))),
           p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),
           button("Настроить",()=>editFlow(ctx,p),"plain","edit"));
         })),

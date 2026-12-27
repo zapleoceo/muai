@@ -5,6 +5,7 @@ import pytest
 import test_console_browser as browser
 from dashboard.console.inbox import marks
 from playwright.async_api import expect
+from sqlalchemy import text
 from test_inbox_dispatch import add
 from test_inbox_undecided import card, message
 from vera_shared.db.engine import get_session
@@ -127,6 +128,42 @@ async def test_board_shows_holders_and_assignees_without_a_selector(served, chro
         await expect(board.locator(".kbar select")).to_have_count(0)
         await expect(board.locator(".kbar").get_by_role("searchbox")).to_be_visible()
         assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_owner_no_reply_button_keeps_history_and_other_questions(served, chromium, sqlite_db):
+    await add(sqlite_db, *message(1, "reply_needed"), *message(2, "security_alert"), *message(3))
+    # SQLite fixture lacks migration 091; emulate just its KV projection for this UI smoke.
+    async with sqlite_db() as db:
+        await db.execute(text("""
+            CREATE TRIGGER fixture_reply_mirror AFTER UPDATE OF body ON console_studio_items
+            WHEN NEW.kind = 'inbox_receipt'
+            BEGIN
+              UPDATE inbox_items SET kv_receipt = NEW.body
+              WHERE source_kind = 'event' AND source_ref = NEW.id;
+            END
+        """))
+    page, errors = await browser.open_console(chromium, served, 375, "#inbox")
+    try:
+        view = browser.view(page, "inbox")
+        await expect(view.locator(".inbox-item")).to_have_count(3)
+        for ident in (2, 3):
+            row = view.locator(f'[data-id="{ident}"]')
+            await row.locator("summary").click()
+            await expect(row.get_by_role("button", name="Ответ не требуется")).to_have_count(0)
+        row = view.locator('[data-id="1"]')
+        await row.locator("summary").click()
+        async with page.expect_response(lambda r: r.url.endswith("/1/dismiss-reply")) as posted:
+            await row.get_by_role("button", name="Ответ не требуется").click()
+        response = await posted.value
+        assert response.ok and (await response.json())["dismissed"]
+        await expect(view.locator(".inbox-item")).to_have_count(2)
+        await expect(view.locator('[data-id="1"]')).to_have_count(0)
+        await expect(view.get_by_role("button", name="Ждут решения · 2", exact=True)).to_be_visible()
+        await view.get_by_role("button", name="История", exact=True).click()
+        await expect(view.locator('[data-id="1"] .inbox-reaction')).to_contain_text("Без действий")
         assert not errors
     finally:
         await page.context.close()

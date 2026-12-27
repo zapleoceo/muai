@@ -39,9 +39,9 @@ body.dark .vo-office {
 :is(.vo-art,.vo-laptop) .glow { fill:none; stroke:#6fd0ff; stroke-width:1.4; stroke-linecap:round; }
 .vo-art .lens { fill:#bfe6ff88; stroke:var(--vo-metal); stroke-width:2.4; } .vo-art .handle { stroke:var(--vo-front); stroke-width:4; stroke-linecap:round; }
 .vo-art .box { fill:#c99a63; } .vo-art .flap { fill:#dcb27c; } .vo-art .tape { fill:#f0dcb8; } .vo-art .tick { fill:none; stroke:var(--vo-front); stroke-width:3.4; stroke-linecap:round; stroke-linejoin:round; }
-.vo-plaque { display:flex; gap:6px; align-items:baseline; justify-content:center; font-size:var(--fs-s); }
-.vo-plaque b { font-weight:var(--fw-semibold); overflow-wrap:anywhere; }
-.vo-plaque strong { font-size:var(--fs-l); line-height:1.1; font-variant-numeric:tabular-nums; }
+.vo-plaque { display:flex; flex-wrap:wrap; max-width:100%; gap:2px 6px; align-items:baseline; justify-content:center; font-size:var(--fs-s); }
+.vo-plaque b { min-width:0; max-width:100%; font-weight:var(--fw-semibold); overflow-wrap:anywhere; }
+.vo-plaque strong { flex:none; font-size:var(--fs-l); line-height:1.1; font-variant-numeric:tabular-nums; }
 .vo-station:is([data-state="unknown"],[data-state="loading"]) :is(.portrait,.vo-art) { opacity:.6; }
 .vo-word { color:var(--muted); font-size:var(--fs-xs); line-height:1.25; }
 .vo-trays { display:grid; justify-items:start; margin-top:3px; color:var(--muted); font-size:var(--fs-xs); line-height:1.3; }
