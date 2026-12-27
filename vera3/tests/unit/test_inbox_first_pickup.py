@@ -5,7 +5,7 @@ import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import dispatch, rapid, repo
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import quota, subscription
+from office_pm_helpers import pm_turn, quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
@@ -46,7 +46,7 @@ async def test_private_pm_brief_waits_for_a_listening_recipient(sqlite_db, monke
     await add(sqlite_db, _profile("DOT", SONNET, "codex"), here("DOT", "codex"))
     key = await office_pm.enqueue(task_id="vera-inbox-1", project=project, title="Оценка", goal="Проверка",
                                   event_id=1, trusted=False)
-    assert await office_pm.tick()
+    await pm_turn()
     job = await st.find(office_pm.KIND, key)
     assert job["state"] == "ready" and job["stage"] == office_pm.CHOOSING and job.get("brief")
     assert not job.get("executor_principal") and not job.get("executor_model")
@@ -69,7 +69,7 @@ async def test_first_pm_delivery(sqlite_db, monkeypatch, project):
         monkeypatch.setattr(pm_reach, "listeners", listeners)
     key = await office_pm.enqueue(task_id="vera-inbox-1", project=project, title="Оценка", goal="Проверка",
                                   event_id=1, trusted=False)
-    assert await office_pm.tick()
+    await pm_turn()
     job = await st.find(office_pm.KIND, key)
     assert job["state"] == "ready" and not job["access_required"] and not job["trusted"]
     async with sqlite_db() as db:

@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from dashboard.console import office_pm, pm_brief
+from dashboard.console import office_pm, pm_brief, pm_server_role, studio_broker
+from dashboard.console.department import roles, store, worker
 from sqlalchemy import select
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
@@ -57,7 +58,18 @@ async def coordinator_on(sqlite_db, at, label="PM_Astra_Acer"):
         listening(inst, at).last_seen_at = at
 
 
+async def pm_turn() -> None:
+    """Run a deterministic turn of the department PM."""
+    for _ in range(5):
+        for event in await store.rows():
+            if event.get("due"):
+                await store.save({**event, "due": None})
+        await worker.tick(schedule=False)
+    await pm_server_role.intake()
+
+
 def subscription(monkeypatch, *, registered=True):
+    """Enable the PM role and return the mock that answers its model requests."""
     if registered:
         async def routes(db, now, project, goal, **kwargs):
             active, _ = await office_pm.selection.presence(now)
@@ -72,5 +84,24 @@ def subscription(monkeypatch, *, registered=True):
         "complexity": "standard", "model": "sonnet", "qa_required": True,
         "work_estimate": {"hours": 2.5, "reason": "Проверка поведения на телефоне"},
         "decision_reason": "Обычная доработка"}), {}))
-    monkeypatch.setattr(office_pm, "chat_async_via_broker", broker)
+    tickets = {}
+    jobs = {}
+
+    async def request(path, *, post=None, key=None, **params):
+        if path.startswith("queues/"):
+            return {"ready": True, "no_paid": True}
+        if path != "jobs":
+            return jobs[int(path.split("/")[1])]
+        if key not in tickets:
+            text, _ = await broker(agent=post["labels"]["agent"], **post, **params)
+            job_id = len(jobs) + 1
+            tickets[key] = job_id
+            jobs[job_id] = {"job_id": job_id, "labels": post["labels"], "trace_id": post["trace_id"],
+                            "status": "done", "text": text}
+        return {"job_id": tickets[key]}
+
+    monkeypatch.setenv("PM_ENGINE", "on")
+    monkeypatch.setattr(roles, "ROLES", {})
+    roles.register(pm_server_role.ROLE)
+    monkeypatch.setattr(studio_broker, "request", request)
     return broker

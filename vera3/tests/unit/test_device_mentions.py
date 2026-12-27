@@ -6,7 +6,7 @@ import pytest
 from dashboard.console import office_pm
 from dashboard.console.inbox import delivery, delivery_issue, jobs
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import listening, quota, subscription
+from office_pm_helpers import listening, pm_turn, quota, subscription
 from sqlalchemy import select
 from test_device_delivery import _setup
 from test_inbox_delivery_recovery import task
@@ -307,13 +307,14 @@ async def test_lease_taken_before_the_binding_is_accepted(sqlite_db, monkeypatch
 
 async def _publish(sqlite_db, **text):
     row = {"id": "studio-1", "project": "Vera", "title": "Поле", "goal": "Поле", "event_id": None, "priority": 2,
-           "trusted": False, "state": "running", "attempts": 1, "until": "9999", "sources": ["studio-1"],
+           "trusted": False, "state": "queued", "attempts": 0, "sources": ["studio-1"],
            "brief": "Проверить звук", "models": ["sonnet"], "qa_required": False,
            "work_estimate": {"hours": 1, "reason": "Проверка звука"}, **text}
     await add(sqlite_db, Item(kind=office_pm.KIND, id="studio-1", body=row),
               Item(kind=jobs.DELIVERY, id="studio-1", body={
                   "room": "main", "task": "studio-1", "state": "queued", "at": jobs.stamp(utc_naive_now())}))
-    await office_pm._publish(row)
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, row)
 
 
 @pytest.mark.asyncio
@@ -344,7 +345,7 @@ async def test_new_pm_card_waits_with_a_reason_that_can_be_met(sqlite_db, monkey
     await _join(sqlite_db, "claude", "Fresh")
     key = await office_pm.enqueue(task_id="studio-2", project="Vera", title="Звук на Acer",
                                   goal="Проверить звук", trusted=False, priority=2)
-    assert await office_pm.tick()
+    await pm_turn()
     waiting = await st.require(office_pm.KIND, key)
     assert waiting["state"] == "ready" and waiting["stage"] == office_pm.CHOOSING and office_pm._DEVICE in waiting["reason"]
     assert "назначит" not in waiting["reason"]
@@ -363,11 +364,11 @@ async def test_owner_ready_brief_retries_without_losing_device_admission(sqlite_
                                       goal=goal, trusted=True, priority=2)
     await add(sqlite_db, Item(kind=jobs.DELIVERY, id=key, body={
         "room": "main", "task": key, "state": "queued", "at": jobs.stamp(utc_naive_now())}))
-    assert await office_pm.tick()
+    await pm_turn()
     pm = await st.require(office_pm.KIND, key)
     assert pm["state"] == "ready" and pm["by_owner"] and pm["trusted"]
     assert pm["stage"] == (office_pm.CHOOSING if directed else office_pm.ISSUED)
-    assert not await office_pm.tick()
+    await pm_turn()
     with owner_acts():
         assert await office_pm.enqueue(task_id="studio-owner", project="Vera", title="Проверка",
                                        goal=goal, trusted=True, priority=2) == key

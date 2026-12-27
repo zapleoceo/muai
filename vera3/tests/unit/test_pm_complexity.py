@@ -6,7 +6,7 @@ import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import listening, quota, subscription
+from office_pm_helpers import listening, pm_turn, quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -76,7 +76,7 @@ async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sq
     broker.return_value = json.dumps(recommendation), {}
     key = await pm.enqueue(task_id="test-urgent", project="Vera", title="Пульт",
                            goal="Поменять цвет иконки", trusted=True, priority=0)
-    assert await pm.tick()
+    await pm_turn()
     wait = await st.require(pm.KIND, key)
     assert wait["state"] == "ready" and wait["stage"] == pm.CHOOSING and pm_lease_refusal.waiting() in wait["reason"]
     assert "Ожидает исполнителя" in wait["reason"] and "Astra / Opus" in wait["reason"]
@@ -85,7 +85,7 @@ async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sq
     # A new issue exercises initial selection. The first card already belongs to delivery.
     key = await pm.enqueue(task_id="test-routed", project="Vera", title="Пульт",
                            goal="Поменять цвет кнопки", trusted=True, priority=0)
-    assert await pm.tick()
+    await pm_turn()
     ready = await st.require(pm.KIND, key)
     assert ready["state"] == "ready" and ready["executor_model"] == SOL, ready.get("reason")
     assert SOL in ready["executor_reason"] and "ниже рекомендованной" in ready["executor_reason"]
