@@ -219,7 +219,7 @@ def _two_releases(stack: Stack) -> list[str]:
 
 
 def _manifests(stack: Stack) -> set[str]:
-    return {path.name for path in (stack.checkout / ".git/vera3-images").iterdir()}
+    return {path.name for path in (stack.checkout / ".git/vera3-images").iterdir() if path.suffix != ".drop"}
 
 
 def test_a_failed_inventory_removes_nothing(stack):
@@ -245,6 +245,33 @@ def test_a_failed_removal_keeps_the_manifest_for_the_next_pass(stack):
     shas.append(stack.commit("v5"))
     assert stack.deploy(shas[-1]).returncode == 0
     assert stack.rollback_tags() == _manifests(stack) == set(shas[2:4])
+
+
+def test_an_incomplete_previous_copy_stops_the_cleanup(stack):
+    shas = _two_releases(stack)
+    (stack.checkout / ".git/vera3-deploy-dirty").touch()   # снимок v3 не будет сделан
+    shas.append(stack.commit("v4"))
+    done = stack.deploy(shas[-1])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "неполна" in done.stdout
+    assert stack.rollback_tags() == set(shas[:2])
+
+
+def test_only_known_manifests_of_compose_services_are_cleaned(stack):
+    shas = _two_releases(stack)
+    stray = "0" * 40
+    (stack.state / f"tags/vera3-gateway@rollback-{stray}").write_bytes(b"img-x\n")
+    manifest = stack.checkout / f".git/vera3-images/{stack.first}"
+    before = manifest.stat()
+    manifest.write_bytes(manifest.read_bytes() + b"vera3-retired\n")
+    os.utime(manifest, ns=(before.st_atime_ns, before.st_mtime_ns))   # порядок версий по mtime
+    (stack.state / f"tags/vera3-retired@rollback-{stack.first}").write_bytes(b"img-v1\n")
+    shas.append(stack.commit("v4"))
+    assert stack.deploy(shas[-1]).returncode == 0
+    left = {path.name for path in (stack.state / "tags").glob("*@rollback-*")}
+    assert f"vera3-gateway@rollback-{stray}" in left
+    assert f"vera3-retired@rollback-{stack.first}" in left
+    assert f"vera3-gateway@rollback-{stack.first}" not in left
 
 
 def test_interrupted_rollback_can_be_repeated(stack):

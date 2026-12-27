@@ -159,12 +159,33 @@ saved_releases() {
 }
 
 
-# После успеха прошлая здоровая версия — цель следующего отката. Остаются она и версии перед ней,
-# всего IMAGE_ROLLBACK_KEEP, теги остальных снимаются.
+# Снимает теги одной старой версии: только из её манифеста и только сервисов из compose ($3).
+# Метка .drop ставится до удаления: после сбоя следующий проход доделывает уже неполную версию.
+drop_release() {
+    local release="$1" tags="$2" services="$3" file image left=""
+    file=$(snapshot_file "$release")
+    : > "$file.drop" || return 0
+    while read -r image; do
+        grep -qxF -- "$image:rollback-$release" <<< "$tags" || continue
+        if ! grep -qxF -- "${image#vera3-}" <<< "$services"; then
+            left=1
+        elif ! docker rmi "$image:rollback-$release" >/dev/null 2>&1 </dev/null; then
+            echo "ВНИМАНИЕ: тег $image:rollback-$release не снят, список образов этой версии сохранён"
+            left=1
+        fi
+    done < "$file"
+    if [ -z "$left" ]; then
+        rm -f -- "$file" "$file.drop"
+    fi
+}
+
+
+# После успеха прошлая здоровая версия — цель следующего отката. Текущая и previous не снимаются
+# никогда; всего с previous остаётся IMAGE_ROLLBACK_KEEP версий.
 # Сбой здесь не повод проваливать принятую выкладку: лишний тег только занимает место. Если список
-# тегов или версий получить не удалось, не снимается ничего.
+# тегов, версий или сервисов не получен или защищённая версия неполна, не снимается ничего.
 remember_previous_release() {
-    local healthy="$1" current previous tags saved keep release tagged failed=""
+    local healthy="$1" current previous tags saved services keep file release
     current=$(release_commit HEAD)
     if [ -n "$healthy" ] && [ "$healthy" != "$current" ]; then
         if ! git_checkout update-ref "$PREVIOUS_REF" "$healthy"; then
@@ -179,28 +200,25 @@ remember_previous_release() {
         echo "ВНИМАНИЕ: IMAGE_ROLLBACK_KEEP='$IMAGE_ROLLBACK_KEEP' не число от 1, старые копии не сняты"
         return 0
     fi
-    if ! tags=$(rollback_inventory) || ! saved=$(saved_releases "$tags"); then
+    if ! tags=$(rollback_inventory) || ! saved=$(saved_releases "$tags") ||
+        ! services=$(cd "$TARGET_DIR/infra" && docker compose config --services </dev/null); then
         echo "ВНИМАНИЕ: список откатных копий не получен, старые копии не сняты"
         return 0
     fi
-    keep=$({ grep -xF -- "$previous" <<< "$saved" || true; grep -vxF -e "$previous" -e "$current" <<< "$saved" || true; } |
-        head -n "$IMAGE_ROLLBACK_KEEP")
-    if [ -z "$keep" ]; then
-        echo "ВНИМАНИЕ: ни одной полной откатной копии, теги не снимаются"
+    if ! listed_snapshot "$previous" "$tags" ||
+        { [ -s "$(snapshot_file "$current")" ] && ! listed_snapshot "$current" "$tags"; }; then
+        echo "ВНИМАНИЕ: копия текущей или прошлой версии неполна, старые копии не сняты"
         return 0
     fi
-    for tagged in $tags; do
-        release=${tagged##*:rollback-}
-        if ! grep -qxF -- "$release" <<< "$keep" && ! docker rmi "$tagged" >/dev/null 2>&1; then
-            echo "ВНИМАНИЕ: тег $tagged не снят, список образов этой версии сохранён"
-            failed+="$release"$'\n'
-        fi
-    done
-    # Манифест убираем, только когда сняты все теги версии: по нему следующий проход повторит.
-    for tagged in $tags; do
-        release=${tagged##*:rollback-}
-        if ! grep -qxF -- "$release" <<< "$keep" && ! grep -qxF -- "$release" <<< "$failed"; then
-            rm -f -- "$(snapshot_file "$release")"
+    keep=$({ echo "$previous"; grep -vxF -e "$previous" -e "$current" <<< "$saved" || true; } |
+        head -n "$IMAGE_ROLLBACK_KEEP")
+    for file in "$(dirname "$(snapshot_file x)")"/*; do
+        release=${file##*/}
+        [[ "$release" =~ ^[0-9a-f]{40}$ ]] || continue
+        [ "$release" != "$current" ] && [ "$release" != "$previous" ] || continue
+        ! grep -qxF -- "$release" <<< "$keep" || continue
+        if listed_snapshot "$release" "$tags" || [ -e "$file.drop" ]; then
+            drop_release "$release" "$tags" "$services"
         fi
     done
 }
