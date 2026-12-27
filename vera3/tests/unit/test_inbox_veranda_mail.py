@@ -131,6 +131,55 @@ async def test_veranda_owner_request_requires_verified_authorship(sqlite_db, for
     assert bool(receipt["task_id"]) != forwarded
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["late_vercel", "signed_withdrawal", "unsigned_withdrawal", "wrong_signature"])
+async def test_veranda_structured_alarm_survives_record_only(sqlite_db, case):
+    account = "common@example.invalid"
+    meta = {"direction": "received", "to": ADDRESS, "from": "notice@binance.com",
+            "subject": "Withdrawal Request"}
+    content = "Withdrawal amount: 123 USDT Confirmation code: 654321"
+    if case == "signed_withdrawal":
+        meta["sender_verified"] = "binance.com"
+    elif case == "wrong_signature":
+        meta["sender_verified"] = "example.invalid"
+    elif case == "late_vercel":
+        meta.update(to=account, sender_verified="vercel.com",
+                    subject="New sign-in detected on your Vercel account")
+        meta["from"] = "notice@vercel.com"
+        content = (f"Your Vercel account {account} was recently signed-in from a new location. "
+                   "Browser: Mobile Chrome 150.0.0.0 on Android 10 IP: 192.0.2.4")
+
+    async def agent(row, budget):
+        assert case == "late_vercel"
+        async with sqlite_db() as db:
+            saved = await db.get(EventRow, row["id"])
+            saved.project = "veranda"
+        return {"route": "memory", "_dispatcher": {"item_id": row["id"], "by": "model",
+                "reaction": "no_action", "attempts": []}}
+
+    row = event(20, source="gmail", account=account, project="vera", meta=meta)
+    row.content_text = content
+    await add(sqlite_db, row)
+    await rapid.process_event(await start_ticket(20), agent=agent)
+    receipt = await st.find(repo.RECEIPT, "20")
+    assert receipt["decision"] == "memory" and receipt["project"] == "veranda"
+    assert receipt["task_id"] is None and not receipt.get("handover")
+    alarm = await st.find(KIND, "20")
+    if case == "late_vercel":
+        assert receipt["security"]["system"] == "vercel"
+        assert alarm["title"].startswith("vercel:") and not alarm["urgent"]
+    elif case == "signed_withdrawal":
+        assert alarm["title"].startswith("binance:") and not alarm["urgent"]
+        assert "123 USDT" in alarm["description"] and "654321" not in alarm["description"]
+    else:
+        assert alarm is None
+    if alarm:
+        assert alarm["task_id"] is None
+    async with sqlite_db() as db:
+        assert await db.get(RoomTaskRow, ("main", "vera-inbox-20")) is None
+        assert await db.get(Item, (QUESTION, "20")) is None
+
+
 def test_project_mail_is_known_by_its_mailbox():
     row = {"id": 1, "source": "gmail", "account": ADDRESS, "meta": {}}
     assert known_inbox_project(row) == "veranda"

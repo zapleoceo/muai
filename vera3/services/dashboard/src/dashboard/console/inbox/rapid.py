@@ -330,6 +330,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         elif record := await _veranda_at_commit(db, latest, result):
             project_sources.record_veranda(result, record)
         record_only = result.get("_record_only")
+        if record_only and not result.get("security") and (login := own_login.notice(latest)):
+            await security.annotate(latest, result, login=login)
         if result["route"] == "to_finance" and not result.get("review"):
             await business.keep_in_project(db, latest, result)
         result = doubts.recheck_quiet(result, latest)
@@ -517,9 +519,12 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             },
         )
         await store.confirm(db, ident, saved)
-        if not ticket.get("second_pass") and (not record_only
-                or await project_sources.verified_veranda_alarm(latest, result)):
-            await handover.announce(db, latest if record_only else row, result, task)
+        if not ticket.get("second_pass"):
+            if not record_only:
+                await handover.announce(db, row, result, task)
+            elif await project_sources.verified_veranda_alarm(latest, result):
+                alarm = {**result, "_dispatcher": {"reaction": "security_alert"}}
+                await handover.announce(db, latest, alarm, task)
         if audit:
             await attempts.record_batch(db, audit["item_id"], audit["attempts"])
         state = (

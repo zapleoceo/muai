@@ -10,6 +10,7 @@ from vera_shared.office.request_terms import from_owner
 from vera_shared.projects.source_identity import is_sepay_sender
 
 from dashboard.console.inbox import markers, own_login, payments, security
+from dashboard.console.inbox.alarm_context import describe_alarm
 from dashboard.console.inbox.policy import VERANDA_REASON, Row, veranda_mail
 
 VERANDA_RECORD = "veranda_record_only"
@@ -73,20 +74,26 @@ def record_veranda(result: Row, record: Row) -> None:
 
 
 async def verified_veranda_alarm(row: Row, result: Row) -> bool:
-    mark = result.get("security")
-    if not mark or mark.get("hint") or row.get("source") != "gmail":
-        return False
     meta = row.get("meta") or {}
-    if meta.get("direction") != "received":
+    verified = meta.get("sender_verified")
+    if (row.get("source") != "gmail" or meta.get("direction") != "received"
+            or not isinstance(verified, str) or not verified):
         return False
-    verified = str(meta.get("sender_verified") or "").casefold()
+    mark = result.get("security")
+    if not mark:
+        alarm = describe_alarm(row, {})
+        return alarm.system is not None and alarm.action == "withdrawal_requested"
+    if mark.get("hint"):
+        return False
+    verified = verified.casefold()
     if notice := security.notice(row):
-        return mark["system"] == notice.system and any(
+        return (mark["system"], mark["action"]) == (notice.system, notice.action) and any(
             name == notice.system and (verified == host or verified.endswith("." + host))
             for host, name in security.SENDERS.items()
         )
     login = own_login.notice(row)
-    return bool(login and mark["system"] == login.system and not await own_login.known(row))
+    return bool(login and (mark["system"], mark["action"]) == (login.system, login.action)
+                and not await own_login.known(row))
 
 
 def is_veranda_sepay(row: Row) -> bool:
