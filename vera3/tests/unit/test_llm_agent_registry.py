@@ -64,13 +64,42 @@ async def test_registry_renders_dynamic_data_once(sqlite_db):
         await ar.save_prompt(agent, "Edited " + info["prompt"], 0)
         payload = {"messages": [{"role": "user", "content": old}, {"role": "user", "content": old}]}
         result = await ar.prepare_payload(agent, payload, template_vars=values)
+        identity = {"operation_owner": "dispatcher", "operation": "triage-batch"} if agent == "triage-batch" else {}
         assert result["labels"] == {"agent": agent, "prompt_version": "1", "employee": ROLE_BY_TOOL[agent],
-                                    "employee_version": "0", "tool_version": "1"}
+                                    "employee_version": "0", "tool_version": "1", **identity}
         assert result["messages"][0]["content"] == ROLES[ROLE_BY_TOOL[agent]][1] + "\n\nEdited " + old
         assert result["messages"][1] == payload["messages"][0] == payload["messages"][1]
         assert "data-{untouched}" not in (await ar.get_agent(agent))["prompt"]
     with pytest.raises(ValueError):
         await ar.prepare_payload("identity", payload)
+
+
+@pytest.mark.parametrize(("agent", "operation"), [
+    ("dispatcher", "decision"), ("triage", "triage"), ("triage-batch", "triage-batch")])
+async def test_dispatcher_operations_carry_server_identity(sqlite_db, agent, operation):
+    spoof = {"operation_owner": "finance", "operation": "x", "custom": "keep", "agent": "other"}
+    values = {k: "v" for k in (await ar.get_agent(agent))["fields"]}
+    original = ar.TEMPLATES[agent].format_map(values)
+    runtime = await ar.get_agent(agent, runtime=True)
+    assert (runtime["operation_owner"], runtime["operation"]) == ("dispatcher", operation)
+    for edited in (False, True):  # штатный текст и сохранённая версия: метки и версия согласованы
+        payload = {"messages": [{"role": "user", "content": original}], "max_tokens": 5, "labels": dict(spoof)}
+        result = await ar.prepare_payload(agent, payload, template_vars=values)
+        assert result["labels"]["operation_owner"] == "dispatcher" and result["labels"]["operation"] == operation
+        assert result["labels"]["agent"] == agent and result["labels"]["employee"] == ROLE_BY_TOOL[agent]
+        assert result["labels"]["custom"] == "keep" and result["max_tokens"] == 5
+        assert result["labels"]["prompt_version"] == str(int(edited))
+        assert spoof["operation_owner"] == "finance"  # входной словарь не изменён
+        if not edited:
+            await ar.save_prompt(agent, ar.TEMPLATES[agent] + "\nПравка", 0)
+
+
+async def test_other_operations_have_no_dispatcher_identity(sqlite_db):
+    for agent in ("finance", "pm", "otk", "studio"):
+        assert "operation_owner" not in await ar.get_agent(agent, runtime=True)
+    result = await ar.prepare_payload("finance", {"messages": [
+        {"role": "system", "content": ar.TEMPLATES["finance"]}, {"role": "user", "content": "x"}]})
+    assert "operation_owner" not in result["labels"] and "operation" not in result["labels"]
 
 
 async def test_multimodal_and_studio_context(sqlite_db):
