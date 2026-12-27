@@ -100,7 +100,6 @@ async def release_held(s: AsyncSession, row: RoomTaskRow, *, status: str, note: 
                 until = now + timedelta(seconds=executor_quota_seconds)
                 registered.paused_until = max(registered.paused_until or now, until)
                 record_quota_pause(s, registered.executor_id, now, until)
-    left = {name.casefold() for name in (row.holder_session, row.lease_holder) if name}
     drop_lease(row, (*LEASE, *HANDOFF))
     if status != OPEN:
         move(row, status, by=By.RELEASE)
@@ -111,9 +110,6 @@ async def release_held(s: AsyncSession, row: RoomTaskRow, *, status: str, note: 
             await record_event(s, room=room, task_id=task_id, kind="wait_resolved", agent=agent, at=now,
                                session=row.holder_session, account=row.holder_account,
                                fencing_token=fencing_token, data={"executor_quota": True})
-    # Back in the common pool with no wait of its own: nobody continues it yet, so no name stays.
-    if status == OPEN and row.auto_pickup and not row.waiting_until and (row.responsible or "").casefold() in left:
-        row.responsible = None
     if note is not None:
         row.note = note
     row.updated_at = now

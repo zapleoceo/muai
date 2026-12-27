@@ -14,6 +14,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_estimates import pm_rows
 from vera_shared.room.lease_keys import SESSION_KEY
 from vera_shared.room.personal import is_personal
+from vera_shared.room.task_status import BLOCKED, IN_PROGRESS
 
 from dashboard.console.contracts import ExecutorView, QueueItem
 from dashboard.console.passport_view import passport_view
@@ -24,6 +25,12 @@ from dashboard.tasks_service import TaskItem
 
 def _low(value: str | None) -> str:
     return (value or "").strip().lower()
+
+
+def _continued(row: RoomTaskRow) -> bool:
+    """Released but not back in the queue: whoever held it last goes on, not the name written earlier.
+    Only the view changes: `responsible` also routes the card and gives rights."""
+    return row.status in (BLOCKED, IN_PROGRESS) and bool(row.holder_instance or row.holder_session)
 
 
 def _view(principal: str, label: str | None, session: str | None, info: dict, reg: Reg | None) -> ExecutorView:
@@ -60,10 +67,14 @@ async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[Q
     если его носят разные агенты, паспорт не выбираем."""
     await enrich(items, raws)
     held = [raw.row for item, raw in zip(items, raws, strict=True) if item.holder]
+    continues = {(row.room, row.task_id) for item, raw in zip(items, raws, strict=True)
+                 for row in (raw.row,) if not item.holder and _continued(row)}
     idents = {row.holder_instance for row in held if row.holder_instance}
+    idents |= {raw.row.holder_instance for raw in raws
+               if raw.row.holder_instance and (raw.row.room, raw.row.task_id) in continues}
     names = {_low(row.holder_session or row.lease_holder) for row in held} | {_low(raw.row.responsible) for raw in raws}
     names.discard("")
-    if not idents and not names:
+    if not idents and not names and not continues:
         return items
     session = Instance.client_info[SESSION_KEY].as_string()
     query = (select(Instance.instance_id, Instance.principal, Instance.label, session, Instance.client_info, Reg)
@@ -73,17 +84,23 @@ async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[Q
                         and_(session.is_(None), func.lower(Instance.principal).in_(names))))
              .order_by(Instance.last_seen_at))
     exact: dict[str, ExecutorView] = {}
+    ids: dict[str, str] = {}
     named: dict[str, dict[str, ExecutorView]] = {}
     async with get_session() as s:
         for ident, principal, label, own, info, reg in await s.execute(query):
             view = exact[ident] = _view(principal, label, own, info or {}, reg)
             named.setdefault(_low(own or principal), {})[principal] = view  # последний вход важнее
+            ids[ident] = own or principal
         launched = await _launched(s, held)
         reasons = await _pm_reasons(s, raws)
     for item, raw in zip(items, raws, strict=True):
         row, sessions = raw.row, named.get(_low(raw.row.responsible), {})
         item.assignment_reason = reasons.get((row.room, row.task_id))
         item.assignee = next(iter(sessions.values())) if row.responsible and len(sessions) == 1 else None
+        if (row.room, row.task_id) in continues:
+            last = row.holder_session or ids.get(row.holder_instance or "")
+            if name := display_text(last):
+                item.responsible, item.assignee = name, exact.get(row.holder_instance or "")
         if item.holder:
             view = (exact.get(row.holder_instance or "")
                     or named.get(_low(row.holder_session or row.lease_holder), {}).get(row.lease_holder))

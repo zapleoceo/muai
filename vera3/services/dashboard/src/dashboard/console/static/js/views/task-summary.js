@@ -77,7 +77,7 @@ function former(span) {
 }
 
 function people(card, item) {
-  const now = executorOf({...item, responsible: card.responsible}), spans = new Map((card.performed ?? []).map((span) => [span.name, span]));
+  const now = executorOf(item), spans = new Map((card.performed ?? []).map((span) => [span.name, span]));
   const past = [...spans.values()].filter(({name}) => now?.id !== name).sort((a, b) => parseUtc(b.until) - parseUtc(a.until));
   if (!now && !past.length) return null;
   const cards = past.map(former), rest = cards.splice(RECENT);
@@ -98,7 +98,7 @@ export function serviceFacts(card, item) {
     ["Мешает сейчас", unseen(item.wait_obstacle)],
     ["Последняя запись", unseen(item.progress_text)],
     // Пока карточку держат, имя уже стоит сверху: второе здесь только сбивает.
-    ["Ответственный", !item.holder && (card.responsible || (checkpointText(item) && "Не назначен"))],
+    ["Ответственный", !item.holder && (item.responsible || (checkpointText(item) && "Не назначен"))],
     ["Следующая проверка", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначена")],
     pauseFact(card),
     ...estimateFacts(card),

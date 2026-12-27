@@ -17,6 +17,7 @@ from vera_shared.room.messages import post_message
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_store import _locked
+from vera_shared.room.transitions import DEVICE, SESSION, drop_lease
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -86,6 +87,7 @@ async def _name_next(room: str, task_id: str, owner: str) -> None:
             row = await _locked(s, room, task_id)
             if row is not None and row.lease_holder is None:
                 row.responsible = owner
+                drop_lease(row, (*SESSION, *DEVICE))  # the author no longer goes on with it
                 await s.commit()
     except Exception as exc:
         log.warning("release name of %s not written: %s", task_id, type(exc).__name__)

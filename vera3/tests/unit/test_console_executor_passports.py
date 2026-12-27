@@ -59,3 +59,20 @@ async def test_server_agent_shows_the_model_of_its_run(sqlite_db):
     board = {item.task_id: item.holder.passport.model_dump() for item in (await board_view(now)).items}
     assert board["run"] == {"name": "Claude, сервер", "model": "Claude Sonnet 5"}
     assert board["idle"]["model"] == "Claude Opus 5.6"  # прогон прошлой аренды не считается
+
+
+async def test_a_released_card_names_who_goes_on_not_the_earlier_label(sqlite_db):
+    """Выдали broker-codex, делал broker-claude и отпустил на проверку: на карточке он, поле не меняется."""
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        db.add(_instance("li_s", "broker-claude", None))
+        await db.flush()
+        db.add_all([RoomTaskRow(room="main", task_id=ident, title=ident, created_by="owner", status=status,
+                                responsible="broker-codex", holder_instance=instance, holder_epoch=1 if instance else None)
+                    for ident, status, instance in (("sent", "blocked", "li_s"), ("new", "open", None))])
+        await db.commit()
+    board = {item.task_id: item for item in (await board_view(now)).items}
+    assert board["sent"].responsible == "broker-claude" and board["sent"].assignee.name == "Claude, сервер"
+    assert board["new"].responsible == "broker-codex"  # ещё никто не брал: назначение видно
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "sent"))).responsible == "broker-codex"

@@ -34,9 +34,8 @@ async def test_open_and_update_set_responsible(sqlite_db):
     assert opened["task"]["responsible"] == "Дима"
     claimed = await r.room_task_claim("t1", CLAUDE)
     token = claimed["task"]["fencing_token"]
-    assert claimed["task"]["responsible"] == "claude"  # взявший сменяет прежнее имя
     same = await r.room_task_update("t1", token, CLAUDE, responsible="")
-    assert same["task"]["responsible"] == "claude"
+    assert same["task"]["responsible"] == "Дима"
     changed = await r.room_task_update("t1", token, CLAUDE, responsible="codex")
     assert changed["task"]["responsible"] == "codex"
     listed = (await r.room_tasks())["tasks"]
@@ -46,25 +45,4 @@ async def test_open_and_update_set_responsible(sqlite_db):
 
 
 
-
-
-
-@pytest.mark.asyncio
-async def test_name_follows_the_holder_and_leaves_with_him(sqlite_db):
-    await r.room_task_open("f1", CLAUDE, responsible="broker-codex", project="Vera", next_action="Fix", auto_pickup=True)
-    first = await r.room_task_claim("f1", CLAUDE)
-    assert first["task"]["responsible"] == "claude"
-    back = await r.room_task_release("f1", first["task"]["fencing_token"], CLAUDE, status="open")
-    assert back["task"]["responsible"] is None
-    second = await r.room_task_claim("f1", ctx("codex"))
-    assert second["task"]["responsible"] == "codex"
-    done = await r.room_task_release("f1", second["task"]["fencing_token"], ctx("codex"), status="blocked")
-    assert done["task"]["responsible"] == "codex"  # ждёт его же, имя остаётся
-
-
-@pytest.mark.asyncio
-async def test_a_name_that_already_means_the_holder_stays(sqlite_db):
-    await r.room_task_open("f2", CLAUDE, responsible="Claude", project="Vera", next_action="Fix", auto_pickup=True)
-    claimed = await r.room_task_claim("f2", CLAUDE)
-    assert claimed["task"]["responsible"] == "Claude"
 
