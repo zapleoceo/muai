@@ -48,13 +48,19 @@ async def test_queues_view_hides_revision_controls_and_locks_system_queue(served
     context = await chromium.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
     await context.add_cookies([{"name": session.CONSOLE_COOKIE, "value": console_token(), "url": served}])
     calls: list[tuple[str, str]] = []
+    nightly = {"name": "agent.office.nightly", "kind": "agent", "active_version": 0,
+               "owner_project_id": None, "editable": False,
+               "versions": [version(0, "builtin", steps=[
+                   {"provider": "gemini", "model": "gemini/nightly-fixture", "timeout_ms": 8000},
+                   {"provider": "codex-sub", "model": "codex-sub/nightly-fixture", "timeout_ms": 60000},
+               ])]}
 
     async def api(route):
         request = route.request
         path = request.url.split("/api/studio/", 1)[1].split("?")[0]
         calls.append((request.method, path))
         if path == "broker/queues":
-            body = QUEUES
+            body = [*QUEUES, nightly]
         elif path == "models":
             body = []
         elif path == "broker/queues/chat-fast/stats":
@@ -87,6 +93,13 @@ async def test_queues_view_hides_revision_controls_and_locks_system_queue(served
     await view.get_by_text("Версия 0").wait_for()
     await view.get_by_text("Данные о расходе временно недоступны.").wait_for()
     assert await view.locator("form").count() == 0
+
+    await view.get_by_role("button", name=re.compile("Ночной аналитик")).click()
+    await view.get_by_role("heading", name="Ночной аналитик", exact=True).wait_for()
+    assert await view.locator("form").count() == 0
+    assert await view.get_by_role("button", name=SAVE).count() == 0
+    assert await view.locator(".bq-steps").inner_text() == (
+        "gemini/nightly-fixture · 8 с → codex-sub/nightly-fixture · 60 с")
     assert all(method == "GET" for method, _ in calls)
     assert not errors
     await context.close()
@@ -761,6 +774,8 @@ async def test_queue_calculations_without_dom(served, chromium):
             tiers: [tier({tier: 'free'}, {id: 'x', owned_by: 'codex-sub'}),
               tier({}, {id: 'a:free', owned_by: 'openrouter'}), tier({tier: 'free'}, {id: 'b', owned_by: 'gemini'}),
               tier({tier: 'free'}, {id: 'l', owned_by: 'ollama', billing_type: 'local'})],
+            editable: ['system', 'agent', 'request_type'].flatMap(kind =>
+              [undefined, false, true].map(editable => c.editable({kind, editable}))),
             archived: [c.archived({kind: 'agent', active_version: null, name: 'agent.smoke', versions: []}),
               c.archived({kind: 'agent', active_version: null, name: 'agent.x', versions: []}),
               c.archived({kind: 'agent', active_version: null, name: 'agent.x', versions: [{status: 'retired'}]})],
@@ -786,6 +801,7 @@ async def test_queue_calculations_without_dom(served, chromium):
                         "data_policy": "no_personal", "max_concurrency": 2, "budget_usd_day": 0,
                         "kind": "request_type"},
             "tiers": [None, "free", "free", None],
+            "editable": [False, False, True, True, False, True, True, False, True],
             "archived": [True, False, True],
             "text": "openrouter/m:free · бесплатно · 8 с · автообновление",
         }
