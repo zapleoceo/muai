@@ -196,7 +196,7 @@ function journal(items, actors, selected, data, open) {
     }));
 }
 
-export function agentMap(data, people, selected, choose, open, passport, controls, directory) {
+export function agentMap(data, people, selected, choose, open, passport, controls, directory, compact=false) {
   const { actors, events } = participants(data, people);
   // An agent without a node opens in the panel. The graph itself stays unfocused.
   const outside = selected && !actors.has(selected) ? directory?.find(selected) : null;
@@ -218,31 +218,32 @@ export function agentMap(data, people, selected, choose, open, passport, control
   const known = [...actors.values()].sort((a, b) => a.label.localeCompare(b.label, "ru") || a.id.localeCompare(b.id));
   const labels = new Map();
   for (const a of known) labels.set(a.label, (labels.get(a.label) ?? 0) + 1);
-  const filter = h("select", { "aria-label":"Участник карты", "data-value":current?.id ?? "",
+  const filter = h("select", { "aria-label":compact?"Выбрать агента":"Участник карты", "data-value":current?.id ?? "",
     onchange:e => choose(e.target.value || null) }, h("option", { value:"" }, "Все участники"),
   ...known.map(a => h("option", { value:a.id },
     labels.get(a.label) > 1 ? [a.label, a.identity || a.detail].join(" · ") : a.label)),
   outside && h("option", { value:outside.id }, outside.label + " · " + outside.stateName));
   filter.value = current?.id ?? "";
-  return h("section", { class:"am-shell am-orbit", "aria-label":"Карта связей", "data-key":"agent-map" },
+  return h("section", { class:"am-shell am-orbit"+(compact?" am-compact":""), "aria-label":compact?"Агенты и настройки":"Карта связей", "data-key":"agent-map" },
     h("div", { class:"am-graphic" },
       h("header", { class:"am-header" }, group
         ? h("button", { type:"button", class:"am-back", onclick:() => choose(null) }, "← Назад")
-        : h("h2", {}, "Карта связей"), filter),
+        : h("h2", {}, compact?"Агенты и настройки":"Карта связей"), filter),
       h("div", { class:"am-scroll" },
-        h("vera-agent-orbit", { class:"am-stage", "data-staff":String(!!data.roles?.length && !group),
+        compact ? h("div",{class:"am-stage am-roster","data-development":String(development)},
+          ...(development ? accountMap(nodes,make) : nodes.map(make))) : h("vera-agent-orbit", { class:"am-stage", "data-staff":String(!!data.roles?.length && !group),
           "data-development":String(development),
           "data-scope":center.id, "data-update":++update,
           "data-events":JSON.stringify(data.activity ? events.map(e => e.id) : null) },
           connections(routes, nodes, selected, group), ...(development ? accountMap(nodes,make) : nodes.map(make)))),
-      h("div", { class:"am-legend" }, h("small", {}, "Стрелки показывают передачи"),
+      !compact && h("div", { class:"am-legend" }, h("small", {}, "Стрелки показывают передачи"),
         h("small", {}, group ? `Узлов в группе: ${ordered.length}` : `Узлов: ${nodes.length}`))),
     h("div", { class:"am-panel", "data-focus":outside ? "record" : current?.kind },
       !current && directory?.view(),
       current && h("section", { class:"am-selection", "data-kind":current.kind, "aria-label":"Выбранный участник", "data-key":current.id },
         outside ? h("button", { class:"am-return am-return-search", type:"button", onclick:directory.back }, "К поиску")
           : current.kind !== "group" && h("button", { class:"am-return", type:"button",
-            onclick:() => choose(current.parent || null) }, "К карте"),
+            onclick:() => choose(current.parent || null) }, compact?"К списку":"К карте"),
         ...(outside || current.kind === "coordinator" || current.role || current.person ? [] : [
           h("p", {}, h("strong", {}, current.label)), h("small", {}, current.detail)]),
         passport(current, actors, items)),
