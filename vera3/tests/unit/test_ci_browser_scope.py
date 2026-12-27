@@ -130,9 +130,8 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     assert needs_browser(payload_only, catalog_change)
     # Exact #1141 shape: a literal OPERATIONS plus changed bodies of the backend functions.
     exact = (registry_source + "OPERATIONS = {'x': ('a', 'b')}\n").replace("return 1", "return 3")
-    base_ops = commit(registry, registry_source.replace("'a': 1", "'a': 2"))
     exact_head = commit(registry, exact.replace("'a': 1", "'a': 2"))
-    assert not needs_browser(base_ops, exact_head)
+    assert not needs_browser(catalog_change, exact_head)
     reordered = commit(registry, "async def prepare_payload(): return 3\ndef _runtime(): return 3\n"
                        "CATALOG = {'a': 2}\nOPERATIONS = {'x': ('a', 'b')}\n")
     assert needs_browser(exact_head, reordered)
