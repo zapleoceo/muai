@@ -2,7 +2,8 @@ import { utcMs } from "../format.js";
 import { statusOf } from "../ui.js";
 import { identity } from "../views/agents-participants.js";
 
-const held = i => i.holder && (i.holder.agent !== "vera" || i.holder.session) && !["done","cancelled"].includes(i.state);
+const closed = i => i.board_stage != null ? i.board_stage === "done" : ["done","cancelled"].includes(i.state);
+const held = i => i.holder && (i.holder.agent !== "vera" || i.holder.session) && !closed(i);
 const ACTOR = new Map([
   ["dispatcher","dispatch"],["office-dispatcher","dispatch"],["pm","pm"],["finance","finance"],
   ["financier","finance"],["otk","otk"],["office_executor","dev"],["vera","vera"],
@@ -37,7 +38,8 @@ export function waitsOnBoard(item) {
 
 export function flowStage(item) {
   if (waitsOnBoard(item)) return "wait";
-  return statusOf(item).group === "stuck" ? "problems" : null;
+  const problem = item.board_stage != null ? item.board_stage === "stuck" : statusOf(item).group === "stuck";
+  return problem ? "problems" : null;
 }
 
 export function mapData(board, inbox) {
@@ -91,12 +93,31 @@ export function moveTracker() {
 export const leased = item => Boolean(held(item));
 
 const STAGE_OF_GROUP = {me:"asks", work:"work", stuck:"stuck", done:"done"};
+// The four existing visual tones describe the next action; the exact board
+// stage is spelled out for the user. Old raw state is not a competing verdict.
+const BOARD_VIEW = {
+  new:["waiting","В очереди"], work:["work","В работе"], check:["waiting","На проверке"],
+  release:["waiting","На выпуске"], waiting:["waiting","Ждёт"], me:["asks","Нужен ваш ответ"],
+  stuck:["stuck","Проблема"], paused:["waiting","На паузе"], done:["done","Готово"],
+};
+function boardView(item, status) {
+  const board = item.board_stage;
+  let [stage, word] = Object.hasOwn(BOARD_VIEW, board) ? BOARD_VIEW[board] : ["waiting","Стадия неизвестна"];
+  if (board === "stuck" && status.group === "stuck" || board === "new" && status.group === "new" ||
+      board === "work" && status.group === "work" && item.state === "in_progress" ||
+      board === "waiting" && status.group === "waiting" || board === "done" && status.group === "done") {
+    word = status.word;
+  }
+  if (board === "new" && item.board_action?.role === "Подготовка") word = "На подготовке";
+  return {stage, word};
+}
 export function cardView(item) {
   const status = statusOf(item);
-  return {room:item.room, id:item.task_id, title:item.title, word:status.word,
+  const view = item.board_stage != null ? boardView(item, status) : {word:status.word,
     stage:status.group !== "me" && (item.state === "waiting" || item.state === "paused") ? "waiting" : STAGE_OF_GROUP[status.group] ?? "waiting"};
+  return {room:item.room, id:item.task_id, title:item.title, ...view};
 }
-export const openCards = board => (board?.items ?? []).filter(i => !["done","cancelled"].includes(i.state));
+export const openCards = board => (board?.items ?? []).filter(i => !closed(i));
 
 // Участки, где работает сам Пульт. Остальные держатели сидят за столами исполнителей.
 const AT = {dispatch:"dispatch", pm:"pm", otk:"check", finance:"finance", vera:"vera", watch:"watch"};
@@ -105,8 +126,9 @@ export const seatOf = actor => stationOf(actor) ?? "person:" + identity(actor);
 
 /** Где карточка сейчас, только по доске: сдана на проверку, принята, у держателя или ни у кого. */
 export function placeOf(item) {
-  if (["done","cancelled"].includes(item.state)) return null;
-  if (item.review) return item.review === "passed" ? "release" : "check";
+  if (closed(item)) return null;
+  if (item.board_stage === "release" || item.board_stage === "check") return item.board_stage;
+  if (item.board_stage == null && item.review) return item.review === "passed" ? "release" : "check";
   return leased(item) ? seatOf(item.holder) : "queue";
 }
 
@@ -121,12 +143,12 @@ export function placesOf(board) {
 
 /** Карточки участка. Сторож показывает все проблемные, поэтому они видны и у него, и на своём месте. */
 export function cardsAt(board, place) {
-  const here = place === "watch" ? i => statusOf(i).group === "stuck" : i => placeOf(i) === place;
+  const here = place === "watch" ? i => flowStage(i) === "problems" : i => placeOf(i) === place;
   return openCards(board).filter(here).map(cardView);
 }
 
 export function cardLoad(cards) {
   const load = {work:0, waiting:0, asks:0, stuck:0};
-  for (const card of cards) load[card.stage]++;
+  for (const card of cards) if (Object.hasOwn(load, card.stage)) load[card.stage]++;
   return load;
 }
