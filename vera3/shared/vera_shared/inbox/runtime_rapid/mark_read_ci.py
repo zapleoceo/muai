@@ -1,12 +1,14 @@
-"""Rule for GitHub "run failed" letters: read only after the failure was checked. Any doubt means no."""
+"""GitHub "run failed" letters: read only after the failure was checked. Any doubt means no."""
 from __future__ import annotations
 
 import re
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
+from vera_shared.db.models_room import RoomTaskEventRow as TaskEvent
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.read_policy import Row, visible, work
 from vera_shared.inbox.runtime_rapid.ci import ci_notice
@@ -23,14 +25,17 @@ from vera_shared.office.mail_intake.ci_rules import (
     SUCCEEDED,
     SUPERSEDED,
     live_holder,
+    refers_to,
 )
-from vera_shared.office.mail_intake.repository import ROOM
-from vera_shared.room.owner_block import owner_block
+from vera_shared.office.mail_intake.repository import AGENT, ROOM
+from vera_shared.room.owner_block import BY_HOLDER, owner_block, pause_state
 from vera_shared.room.personal import is_personal
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_status import LIVE_STATUSES
+from vera_shared.room.wait_link import awaited_cards
 from vera_shared.timeutil import utc_naive_now
 
-# Why a checked run needs nobody: it was green at the check. Cancelled, stale and the rest are not here.
+# A checked run needs nobody if it was green at the check; cancelled or stale are not here.
 NOTHING_TO_DO = (SUCCEEDED, SUPERSEDED)
 _HOLDERS = ("responsible", "lease_holder", "owner", "waiting_decision_owner", "pending_handoff_to")
 LINKED = ("notified", "card_opened")
@@ -65,20 +70,70 @@ def _owners(card: Task) -> bool:
 
 
 def taken(card: Task) -> bool:
-    """Done, or a live lease. `responsible` proves nothing: the PM supervision writes a name there itself."""
+    """Done or a live lease. A name in `responsible` proves nothing."""
     return (card.status == "done"
             or live_holder(card.lease_holder, card.lease_until, utc_naive_now()) is not None)
 
 
-async def _with_developer(keys: list[str]) -> bool:
-    """Every linked card is done or taken and does not wait for the owner."""
+def incident_dependency(card: Task) -> str | None:
+    """A generated incident that waits on one explicit source card, not an arbitrary open task."""
+    deps = card.depends_on or []
+    if (card.created_by != AGENT or card.status != "open" or card.lease_holder
+            or not isinstance(deps, list) or len(deps) != 1
+            or not isinstance(deps[0], str) or not deps[0] or deps[0] == card.task_id
+            or card.waiting_decision_owner
+            or (card.waiting_reason or card.waiting_until) and awaited_cards(card) != set(deps)):
+        return None
+    return deps[0]
+
+
+async def _safe_card(s: AsyncSession, card: Task) -> bool:
+    return (card.status in (*LIVE_STATUSES, "done") and not card.recovery_hold
+            and not _owners(card) and not (await owner_block(s, card)).active)
+
+
+async def _handled_incident(s: AsyncSession, card: Task, key: str) -> bool:
+    """A verified attempt handed to its actual source PR is being handled despite the wait."""
+    if ((dependency := incident_dependency(card)) is None
+            or (await pause_state(s, ROOM, card.task_id))[BY_HOLDER]):
+        return False
+    _, repo, run, attempt = key.split(":")
+    event = await s.scalar(select(TaskEvent).where(
+        TaskEvent.room == ROOM, TaskEvent.task_id == card.task_id,
+        TaskEvent.kind == "ci_failed", TaskEvent.agent == AGENT, TaskEvent.source_kind == SERVICE,
+        TaskEvent.data["repo"].as_string() == repo,
+        TaskEvent.data["run_id"].as_integer() == int(run),
+        TaskEvent.data["run_attempt"].as_integer() == int(attempt),
+    ).order_by(TaskEvent.id.desc()).limit(1))
+    if event is None or not isinstance(event.data, dict):
+        return False
+    prs, sha = event.data.get("prs"), event.data.get("head_sha")
+    if (not isinstance(prs, list) or any(type(pr) is not int or pr <= 0 for pr in prs)
+            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)):
+        return False
+    base = f"https://github.com/{repo}"
+    targets = {f"{base}/actions/runs/{run}", f"{base}/actions/runs/{run}/attempts/{attempt}",
+               f"{base}/commit/{sha}", *(f"{base}/pull/{pr}" for pr in prs)}
+    source = await s.get(Task, (ROOM, dependency))
+    if (source is None or source.created_by == AGENT
+            or source.status not in ("open", "in_progress", "done")
+            or not taken(source) or not refers_to(card.refs, targets)
+            or not refers_to(source.refs, targets)
+            or not await _safe_card(s, source)):
+        return False
+    # A paused executor is not working, even if its lease has not expired yet.
+    return not (await pause_state(s, ROOM, source.task_id))[BY_HOLDER]
+
+
+async def _with_developer(keys: list[str], key: str) -> bool:
+    """Every linked card is done, taken or a proven incident routed to a taken source card."""
     async with get_session() as s:
         cards = list(await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys))))
         if len(cards) != len(set(keys)):
             return False
         for card in cards:
-            if (card.status not in (*LIVE_STATUSES, "done") or card.recovery_hold
-                    or not taken(card) or _owners(card) or (await owner_block(s, card)).active):
+            if (not await _safe_card(s, card)
+                    or not taken(card) and not await _handled_incident(s, card, key)):
                 return False
     return True
 
@@ -100,7 +155,7 @@ async def _settled(row: Row, receipt: Row, *, exact: bool = False) -> bool:
         return False  # a card taken by a developer is not a harmless processed failure
     return (item.decision in LINKED and decision == "action" and bool(tasks)
             and tasks == item.task_ids and receipt.get("task_id") == tasks[0]
-            and await _with_developer(tasks))
+            and await _with_developer(tasks, key))
 
 
 async def admitted(row: Row, receipt: Row | None, *, exact: bool = False) -> bool:
