@@ -13,6 +13,7 @@ import vera_shared.room as room_package
 FUNCTIONS = {
     "qa": {
         "next_hour": "at",
+        "system_repo": "project",
         "latest": "async db, row",
         "no_code": "event",
     },

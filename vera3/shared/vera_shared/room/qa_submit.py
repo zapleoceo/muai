@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from vera_shared.db.engine import get_session
-from vera_shared.room.qa import REPOS, SHA, _guard, _write, latest
+from vera_shared.room.personal import is_personal
+from vera_shared.room.qa import REPOS, SHA, _guard, _write, latest, system_repo
 from vera_shared.room.qa_independence import LEASE, reserve_over, reserved_until
 from vera_shared.room.qa_release import _back_for_rework, _own_verdict
 from vera_shared.room.task_errors import TaskBusy
@@ -28,6 +29,14 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
     async with get_session() as db:
         row = await held_row(db, room, task_id, agent, fencing_token, instance)
         previous = await latest(db, row)
+        expected = system_repo(row.project)
+        if room == "main" and expected and expected != repo:
+            raise ValueError("Репозиторий PR не соответствует проекту карточки")
+        if not previous and room == "main" and expected and not is_personal(row):
+            # An explicit code submission by the lease holder also covers cards created outside PM.
+            await _guard(db, row)
+            previous = await _write(db, row, "qa_required", {"role": "developer", "qa_required": True},
+                                    "ОТК разработки по сдаче PR")
         if not previous or (previous.data or {}).get("qa_required") is False:
             return {"status": "qa_not_required"}
         await _guard(db, row)

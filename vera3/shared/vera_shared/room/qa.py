@@ -48,6 +48,15 @@ async def _guard(db, row):
 
 KINDS = ("qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed")
 WORKER = "office-qa"
+
+# Only projects with an active development route. Veranda has its own record-only rule.
+SYSTEM_REPOS = {"muai": "muai", "vera": "muai", "вера": "muai", "aibroker": "AIbroker", "sniffer": "sniffer"}
+
+
+def system_repo(project: str | None) -> str | None:
+    return SYSTEM_REPOS.get((project or "").strip().casefold())
+
+
 Repository = Literal["muai", "AIbroker", "sniffer", "veranda_my"]
 REPOS = get_args(Repository)
 SHA = re.compile("[0-9a-f]{40}")
