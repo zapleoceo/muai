@@ -120,7 +120,7 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 будятся как раньше. Тесты: `tests/unit/test_office_mail_ci_jira_only.py`.
 
 Номер PR прогона берётся из прогона, а когда GitHub его не отдаёт (слитый PR, ручной запуск) —
-из `prs_of_commit`: иначе то же падение завело бы вторую карточку на тот же PR. Падение по уже
+`prs_of_run` (коммит, а для закрытого PR — ветка): иначе то же падение завело бы вторую карточку на тот же PR. Падение по уже
 выложенному или закрытому PR (`already_shipped`) пропускается: `ignored`/`already_resolved`
 (`ci_service.RESOLVED`), ни карточки, ни события.
 
@@ -134,13 +134,14 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 карточки (из событий и из ссылок `refs` того же репозитория) верно одно:
 
 - PR закрыт без слияния;
-- PR слит, и у каждого workflow из падений на базовой ветке есть зелёный прогон (`push` или
-  `workflow_dispatch`), который новее всех падений карточки, содержит коммит слияния, а задание
-  `deploy`, если оно есть, успешно.
+- PR слит в основную ветку, и у каждого workflow из падений на ней есть зелёный прогон (`push` или
+  `workflow_dispatch`), который новее всех падений карточки, содержит коммит слияния и успешно
+  выполнил задание `deploy`. Workflow без задания `deploy` выкладку не доказывает: такую карточку
+  закрывает человек.
 
 Карточка остаётся живой (`held_back`), если она на паузе или под блоком владельца, передаётся,
-по ней идёт серверный прогон или аттестация, либо на ОТК сдан код без принятого заключения
-(`qa_release.require_review`): разработку это не закрывает в обход проверки. Обычные карточки и
+отложена владельцем, по ней идёт серверный прогон или аттестация, на ОТК сдан другой PR, либо
+сданный код без принятого заключения (`qa_release.require_review`): разработку это не закрывает в обход проверки. Обычные карточки и
 правило `task_finish` не меняются. Живая аренда закрытию не мешает: держатель получает сообщение.
 
 Доказательство (ссылки на PR и зелёный прогон) пишется в `note` и в событие `done` агента `intake`
@@ -167,7 +168,7 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 - `trust.py` — `personal_accounts`, `office_repos`, `trusted_mailbox`.
 - `ci_mail.py` — `CiMail`, `failure_repo`, `run_from_text`, `parse_ci_mail`.
 - `ci_github.py` — `RunFacts`, `GithubUnavailable`, `GithubRateLimited`, `client`, `fetch_run`,
-  `get`, `latest_on_branch`, `prs_of_commit`, `failed_jobs`.
+  `get`, `latest_on_branch`, `prs_of_commit`, `prs_of_run`, `failed_jobs`.
 - `ci_rules.py` — `skip_reason`, `ci_key`, `targets`, `refers_to`, `start_ref`, `concerns`, `live_holder`,
   `project_of`, `task_id_for`, `next_action`, `summary`, `card_title`, `card_refs`.
 - `repository.py` — `cursor`, `lock_cursor`, `set_cursor`, `newest_event_id`, `Mail`, `events_after`, `mail_text`, `seen`,

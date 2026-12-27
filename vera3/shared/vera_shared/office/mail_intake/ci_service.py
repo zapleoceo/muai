@@ -64,7 +64,7 @@ async def _verify(http: httpx.AsyncClient, ci: CiMail) -> Verified:
         return Verified(run, run.pr_numbers, skip,
                         mark_proof=ci_mark_proof.for_run(run, newest, skip))
     # У прогона слитого PR и у ручного запуска GitHub номер не отдаёт: без него завелась бы вторая карточка.
-    prs = run.pr_numbers or await ci_github.prs_of_commit(http, run.repo, run.head_sha)
+    prs = run.pr_numbers or await ci_github.prs_of_run(http, run)
     if await ci_resolve.already_shipped(http, run, prs):
         return Verified(run, prs, RESOLVED)
     return Verified(run, prs, None, await ci_github.failed_jobs(http, run))

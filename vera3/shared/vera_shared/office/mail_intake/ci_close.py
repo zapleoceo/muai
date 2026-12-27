@@ -20,8 +20,8 @@ from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.mail_intake import ci_github, ci_resolve, ci_service
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable
-from vera_shared.room.owner_block import owner_block, pause_state
-from vera_shared.room.qa import latest
+from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
+from vera_shared.room.qa import _guard, latest
 from vera_shared.room.qa_release import require_review
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_lease import clear_holder_wait
@@ -31,7 +31,7 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 log = logging.getLogger(__name__)
-PER_PASS = 8  # без токена у GitHub 60 запросов в час на всех
+PER_PASS = 4  # без токена у GitHub 60 запросов в час на всех
 _offset = 0  # очередь по кругу: открытые PR не должны заслонять остальные карточки
 
 
@@ -72,17 +72,30 @@ async def _candidates() -> list[Incident]:
         return found
 
 
-async def held_back(s: AsyncSession, row: RoomTaskRow) -> str | None:
+async def _paused(s: AsyncSession, row: RoomTaskRow) -> bool:
+    try:
+        await _guard(s, row)
+    except TaskBusy:
+        return True
+    until = await snooze_until(s, row.room, row.task_id)
+    return (bool(until and until > utc_naive_now()) or (await owner_block(s, row)).active
+            or any((await pause_state(s, row.room, row.task_id)).values()))
+
+
+async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident) -> str | None:
     """Почему карточку нельзя закрыть без человека; None — можно."""
-    if row.recovery_hold or row.pending_handoff_to:
-        return "paused"
-    if (await owner_block(s, row)).active or any((await pause_state(s, row.room, row.task_id)).values()):
+    if await _paused(s, row):
         return "paused"
     if await unresolved(s, row.room, row.task_id) or await attestation_for(s, row.room, row.task_id):
         return "running"
     # Сданный на ОТК код — это разработка: закрывает только принятое заключение.
     event = await latest(s, row)
     if event and not (event.kind == "qa_required" and (event.data or {}).get("qa_required") is False):
+        submitted = (event.data or {}).get("pr")
+        if submitted and (submitted not in incident.prs
+                          or (event.data or {}).get("repo", "").casefold()
+                          != incident.repo.split("/")[1].casefold()):
+            return "qa"  # на ОТК сдан другой PR: факты об исходном о нём ничего не говорят
         try:
             await require_review(s, row)
         except TaskBusy:
@@ -98,7 +111,7 @@ async def _close(incident: Incident, found: ci_resolve.Resolution) -> str:
         events = await repo.failures(s, row.task_id)
         if not events or events[-1].id != incident.last_event or _incident(row, events) != incident:
             return "changed"
-        if reason := await held_back(s, row):
+        if reason := await held_back(s, row, incident):
             return reason
         holder, fencing = row.lease_holder, row.fencing_token
         move(row, DONE, by=By.INCIDENT)
@@ -118,7 +131,7 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
     cards = await _candidates()
     start = _offset % len(cards) if cards else 0
     batch = (cards[start:] + cards[:start])[:PER_PASS]
-    _offset = start + len(batch)
+    _offset = start
     done: dict[str, int] = {}
     async with ci_github.client(transport) as http:
         for incident in batch:
@@ -127,10 +140,12 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
                                                  incident.runs, incident.workflows)
             except GithubRateLimited as e:
                 log.warning("ci incidents: GitHub rate limit, retry next pass: %s", e)
-                break
+                break  # очередь не сдвигается: с этой карточки начнёт следующий проход
             except GithubUnavailable as e:
                 log.warning("ci incidents: %s not checked: %s", incident.task_id, e)
+                _offset += 1
                 continue
+            _offset += 1
             if found is None:
                 outcome = "unresolved"
             elif current == "dry":

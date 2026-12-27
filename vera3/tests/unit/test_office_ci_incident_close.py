@@ -32,11 +32,11 @@ class Github:
 
     def __init__(self) -> None:
         self.pull = {"state": "open", "merged_at": None, "merge_commit_sha": MERGE,
-                     "base": {"ref": "master"}}
+                     "base": {"ref": "master", "repo": {"default_branch": "master"}}}
         self.runs: dict[int, dict] = {}
         self.green: list[dict] = []
         self.compare = "ahead"
-        self.deploy = "success"
+        self.deploy: str | None = "success"
 
     def merge(self, *, green_run: int = 100) -> None:
         self.pull.update(state="closed", merged_at="2026-12-27T10:00:00Z")
@@ -59,9 +59,9 @@ class Github:
                 green = request.url.params.get("status") == "success"
                 return httpx.Response(200, json={"workflow_runs": self.green if green else []})
             if path.endswith("/jobs"):
+                deploy = [{"name": "deploy", "conclusion": self.deploy}] if self.deploy else []
                 return httpx.Response(200, json={"jobs": [
-                    {"name": "test", "conclusion": "failure"},
-                    {"name": "deploy", "conclusion": self.deploy}]})
+                    {"name": "test", "conclusion": "failure"}, *deploy]})
             return httpx.Response(200, json=self.runs[int(re.search(r"/runs/(\d+)", path)[1])])
         return httpx.MockTransport(handle)
 
@@ -133,7 +133,10 @@ async def test_closed_without_merge_closes(sqlite_db, github):
     lambda g: g.merge(green_run=14),
     lambda g: (g.merge(), setattr(g, "compare", "behind")),
     lambda g: (g.merge(), setattr(g, "deploy", "skipped")),
-], ids=["open", "no-green", "green-before-failure", "green-without-merge", "deploy-skipped"])
+    lambda g: (g.merge(), setattr(g, "deploy", None)),
+    lambda g: (g.merge(), g.pull["base"].update(ref="feature")),
+], ids=["open", "no-green", "green-before-failure", "green-without-merge", "deploy-skipped",
+        "no-deploy-job", "merged-into-branch"])
 async def test_unproven_stays_open(sqlite_db, github, spoil):
     await incident(sqlite_db, github)
     spoil(github)
@@ -159,6 +162,25 @@ async def test_code_handed_in_for_review_is_not_closed_around_it(sqlite_db, gith
         await record_event(s, room="main", task_id=CARD, kind=kind, agent="codex",
                            data={"sha": "a" * 40, "project": "Vera"})
     github.merge()
+    assert (await ci_close.run_once(github.transport()))["qa"] == 1
+    assert (await card(sqlite_db)).status == "open"
+
+
+async def test_snoozed_by_owner_stays(sqlite_db, github):
+    await incident(sqlite_db, github)
+    async with get_session() as s:
+        await record_event(s, room="main", task_id=CARD, kind="watchdog_action", agent="owner",
+                           data={"action": "owner_snooze", "until": "2099-01-01T00:00:00"})
+    github.merge()
+    assert (await ci_close.run_once(github.transport()))["paused"] == 1
+
+
+async def test_review_of_another_pr_is_not_covered_by_the_first(sqlite_db, github):
+    await incident(sqlite_db, github)
+    async with get_session() as s:
+        await record_event(s, room="main", task_id=CARD, kind="qa_passed", agent="office-qa",
+                           data={"repo": "muai", "pr": 200, "project": "Vera"})
+    github.close()
     assert (await ci_close.run_once(github.transport()))["qa"] == 1
     assert (await card(sqlite_db)).status == "open"
 

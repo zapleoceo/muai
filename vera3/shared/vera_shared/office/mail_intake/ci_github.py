@@ -153,6 +153,25 @@ async def prs_of_commit(http: httpx.AsyncClient, repo: str, sha: str) -> tuple[i
                  if isinstance(p, dict) and isinstance(p.get("number"), int))
 
 
+async def prs_of_run(http: httpx.AsyncClient, run: RunFacts) -> tuple[int, ...]:
+    """PR прогона без pull_requests. Коммит вне основной ветки GitHub связывает только с открытым PR,
+    поэтому для закрытого ищем по ветке. Вне push сбой поиска не отменяет само падение."""
+    try:
+        prs = await prs_of_commit(http, run.repo, run.head_sha)
+        if prs or run.event != "pull_request" or not run.head_branch:
+            return prs
+        owner = (run.head_repo or run.repo).split("/")[0]
+        body = await get(http, f"/repos/{run.repo}/pulls",
+                         {"head": f"{owner}:{run.head_branch}", "state": "all", "per_page": 1})
+        return tuple(int(p["number"]) for p in body or () if isinstance(p, dict))
+    except GithubRateLimited:
+        raise
+    except GithubUnavailable:
+        if run.event == "push":
+            raise
+        return ()
+
+
 async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[str, ...]:
     """Имена упавших заданий этой попытки — из API, не из письма."""
     if run.never_started:

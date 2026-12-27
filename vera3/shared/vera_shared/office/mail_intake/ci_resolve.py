@@ -1,8 +1,8 @@
 """Решено ли падение: PR слит и выкладка с ним прошла, либо PR закрыт без слияния. Только факты GitHub.
 
-Слит: у каждого workflow, чьи прогоны падали, на базовой ветке PR есть зелёный прогон (push или
-ручной), который новее всех этих падений и содержит коммит слияния; задание выкладки, если оно в
-прогоне есть, тоже зелёное. Всё, чего нельзя доказать, считается нерешённым.
+Слит: PR влит в основную ветку, и у каждого workflow, чьи прогоны падали, на ней есть зелёный
+прогон (push или ручной), который новее всех этих падений, содержит коммит слияния и успешно
+выполнил задание выкладки. Всё, чего нельзя доказать, считается нерешённым.
 """
 from __future__ import annotations
 
@@ -53,8 +53,9 @@ class Resolution:
 async def _deployed(http: httpx.AsyncClient, repo: str, run_id: int, attempt: int) -> bool:
     body = await ci_github.get(http, f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
                                {"per_page": 100})
-    return all(job["conclusion"] == "success" for job in body["jobs"]
-               if str(job["name"]).casefold().startswith(DEPLOY_JOB))
+    deploys = [job["conclusion"] for job in body["jobs"]
+               if str(job["name"]).casefold().startswith(DEPLOY_JOB)]
+    return bool(deploys) and all(c == "success" for c in deploys)
 
 
 async def _contains(http: httpx.AsyncClient, repo: str, merge: str, head: str) -> bool:
@@ -97,7 +98,7 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
                 closed.append(number)
                 continue
             merge = str(pull["merge_commit_sha"]).lower()
-            if not SHA.fullmatch(merge):
+            if not SHA.fullmatch(merge) or pull["base"]["ref"] != pull["base"]["repo"]["default_branch"]:
                 return None
             merged.append(number)
             bases.setdefault(str(pull["base"]["ref"]), []).append(merge)
