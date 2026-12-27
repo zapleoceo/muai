@@ -85,6 +85,14 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     selector = commit("vera3/scripts/ci_browser_scope.py", "WORKER_IMPORTERS = set()")
     assert not needs_browser(changed_nightly, selector)
 
+    finance = "vera3/services/dashboard/src/dashboard/console/financier/"
+    finance_worker = commit(finance + "agent.py", "from dashboard.console.financier import resume")
+    resume = commit(finance + "resume.py", "async def poll_receipt(): pass")
+    assert not needs_browser(finance_worker, resume)
+    finance_route = commit(finance + "views/api.py", "from ..resume import Broker")
+    changed_resume = commit(finance + "resume.py", "async def poll_receipt(): return 1")
+    assert needs_browser(finance_route, changed_resume)
+
     run = subprocess.run
 
     def fail_git_show(command, **kwargs):

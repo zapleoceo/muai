@@ -8,6 +8,11 @@ import sys
 from pathlib import Path, PurePosixPath
 
 DASHBOARD = "vera3/services/dashboard/"
+FINANCIER = Path(DASHBOARD, "src/dashboard/console/financier")
+FINANCE_RESUME = (FINANCIER / "resume.py").as_posix()
+FINANCE_RESUME_WORKERS = {FINANCIER / f"{name}.py" for name in (
+    "agent", "backlog", "engine_role", "event_review", "gate", "passes", "review", "service",
+)}
 # The background module registers scheduled callbacks even when imported by the web app.
 WORKER_CALLERS = {
     "dashboard.console.prompt_review": "dashboard/console/prompt_nightly.py",
@@ -29,6 +34,23 @@ SMOKE_FALLBACK = "vera3/tests/unit/test_console_gestures.py"
 
 def is_interface(path: str) -> bool:
     return path.startswith(DASHBOARD) or path in BROWSER_CONFIG
+
+
+def finance_resume_reaches_interface() -> bool:
+    """Resume handles broker receipts in the worker; a new consumer needs review."""
+    from affected_tests import references
+
+    for file in Path(DASHBOARD, "src").rglob("*.py"):
+        if file in FINANCE_RESUME_WORKERS:
+            continue
+        source = file.read_text(encoding="utf-8")
+        if "resume" not in source:
+            continue
+        if any(ref.endswith(".financier.resume") or
+               (file.is_relative_to(FINANCIER) and ref.startswith(".") and ref.endswith(".resume"))
+               for ref in references(source)):
+            return True
+    return False
 
 
 def changes_dashboard_import(paths: list[str]) -> bool:
@@ -82,7 +104,7 @@ def needs_browser(base: str, head: str) -> bool:
     """Use both revisions so renaming or deleting a browser test still runs its suite."""
     changed = _changed(base, head)
     for path in changed:
-        if is_interface(path):
+        if is_interface(path) and (path != FINANCE_RESUME or finance_resume_reaches_interface()):
             return True
         name = PurePosixPath(path)
         if name.parent.as_posix() != "vera3/tests/unit" or not name.match("test_*.py"):
