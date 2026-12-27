@@ -5,6 +5,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
+from vera_shared.db.models_room import RoomMessageRow as Msg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
@@ -23,6 +24,9 @@ from dashboard.console.revision_view import enrich
 from dashboard.tasks_service import TaskItem
 
 
+_TAKEN = ("claimed", "handoff_accept", "rebind")
+
+
 def _low(value: str | None) -> str:
     return (value or "").strip().lower()
 
@@ -31,6 +35,23 @@ def _continued(row: RoomTaskRow) -> bool:
     """Released but not back in the queue: whoever held it last goes on, not the name written earlier.
     Only the view changes: `responsible` also routes the card and gives rights."""
     return row.status in (BLOCKED, IN_PROGRESS) and bool(row.holder_instance or row.holder_session)
+
+
+async def _asked(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[tuple[str, str], str]:
+    """Кого просили выпустить отпущенную карточку. Просьба старше последнего взятия уже не в счёт."""
+    keys = {(row.room, row.task_id) for row in rows if row.status == BLOCKED}
+    if not keys:
+        return {}
+    rooms, tasks = {room for room, _ in keys}, {task for _, task in keys}
+    taken = {(room, task): at for room, task, at in await s.execute(
+        select(Event.room, Event.task_id, func.max(Event.at))
+        .where(Event.room.in_(rooms), Event.task_id.in_(tasks), Event.kind.in_(_TAKEN))
+        .group_by(Event.room, Event.task_id))}
+    query = (select(Msg.room, Msg.task_id, Msg.to_agent, Msg.created_at)
+             .where(Msg.room.in_(rooms), Msg.task_id.in_(tasks), Msg.to_agent.is_not(None),
+                    Msg.message_id.like("office-release:%")).order_by(Msg.id))
+    return {(room, task): to for room, task, to, at in await s.execute(query)
+            if (room, task) in keys and ((room, task) not in taken or at >= taken[room, task])}
 
 
 def _view(principal: str, label: str | None, session: str | None, info: dict, reg: Reg | None) -> ExecutorView:
@@ -74,7 +95,8 @@ async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[Q
                if raw.row.holder_instance and (raw.row.room, raw.row.task_id) in continues}
     names = {_low(row.holder_session or row.lease_holder) for row in held} | {_low(raw.row.responsible) for raw in raws}
     names.discard("")
-    if not idents and not names and not continues:
+    unheld = [raw.row for item, raw in zip(items, raws, strict=True) if not item.holder]
+    if not idents and not names and not any(row.status == BLOCKED for row in unheld):
         return items
     session = Instance.client_info[SESSION_KEY].as_string()
     query = (select(Instance.instance_id, Instance.principal, Instance.label, session, Instance.client_info, Reg)
@@ -93,6 +115,7 @@ async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[Q
             ids[ident] = own or principal
         launched = await _launched(s, held)
         reasons = await _pm_reasons(s, raws)
+        asked = await _asked(s, unheld)
     for item, raw in zip(items, raws, strict=True):
         row, sessions = raw.row, named.get(_low(raw.row.responsible), {})
         item.assignment_reason = reasons.get((row.room, row.task_id))
@@ -101,6 +124,8 @@ async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[Q
             last = row.holder_session or ids.get(row.holder_instance or "")
             if name := display_text(last):
                 item.responsible, item.assignee = name, exact.get(row.holder_instance or "")
+        if not item.holder and (next_one := display_text(asked.get((row.room, row.task_id)))):
+            item.responsible, item.assignee = next_one, None
         if item.holder:
             view = (exact.get(row.holder_instance or "")
                     or named.get(_low(row.holder_session or row.lease_holder), {}).get(row.lease_holder))
