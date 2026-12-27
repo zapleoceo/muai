@@ -72,9 +72,10 @@ async def _release(repo: str, pull: Row) -> Row:
                                     {"per_page": 1})).json()
     if comparison["behind_by"] != 0:
         return {"release": "unverified"}
-    path = f"/repos/zapleoceo/{repo}/actions/runs"
-    runs = (await github._get(path, {"event": "push", "head_sha": tip, "per_page": 100})).json()
-    run = max((r for r in runs["workflow_runs"] if r["event"] == "push" and r["head_branch"] == "master"
+    path = f"/repos/zapleoceo/{repo}/actions/workflows/deploy.yml/runs"
+    runs = (await github._get(path, {"head_sha": tip, "per_page": 100})).json()
+    run = max((r for r in runs["workflow_runs"] if r["event"] in ("push", "workflow_dispatch")
+               and r["head_branch"] == "master"
                and r["head_sha"] == tip and r["path"] == ".github/workflows/deploy.yml"),
               key=lambda r: (r["run_number"], r["run_attempt"]), default=None)
     if not run:

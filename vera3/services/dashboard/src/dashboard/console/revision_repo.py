@@ -56,7 +56,13 @@ async def save(pair: Pair, now: datetime, facts: dict | None) -> None:
         elif row.attempted >= now:
             return
         expires = row.checked + timedelta(minutes=15) if row.checked else None
-        changed = bool(facts and (_state(facts) != _state(row.facts) or expires and expires < now))
+        previous = row.facts or {}
+        if (facts and previous.get("release") == "deployed" and previous.get("sha") == facts.get("sha")
+                and facts.get("state") == "merged" and facts.get("release") in ("merged", "running", "failed")):
+            # A later master rollout does not undo this PR's verified deployment.
+            fields = ("release", "deploy_run", "tip", "deploy_activity")
+            facts = {**facts, **{key: previous[key] for key in fields if key in previous}}
+        changed = bool(facts and (_state(facts) != _state(previous) or expires and expires < now))
         expired = bool(not facts and expires and row.attempted <= expires < now)
         row.attempted = now
         if facts:

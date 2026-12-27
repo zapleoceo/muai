@@ -290,6 +290,7 @@ async def test_display_keeps_a_typed_external_wait_in_its_own_work_cycle(sqlite_
 
 
 async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> None:
+    from dashboard.console import revision_repo
     from dashboard.console.queue_view import queue_item
     from dashboard.tasks_service import TaskItem
     from vera_shared.office.revision_snapshot import Snapshot
@@ -343,6 +344,14 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
             assert item.attention_reason == reason and item.waiting_until == until
             assert item.waits_for.agent == owner
             assert row.status == "open" and row.lease_holder is None and row.auto_pickup is False
+
+    refreshed = now + timedelta(seconds=30)
+    await revision_repo.save(("muai", 1), refreshed, {"sha": reviewed, "state": "merged", "release": "running",
+                                                   "tip": "d" * 40, "deploy_run": 778})
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "published"))
+        card, = await tasks_with_attention(db, [row], refreshed)
+        assert card["attention"]["board_stage"] == "waiting"
 
 
 async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_db) -> None:
