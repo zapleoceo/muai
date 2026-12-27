@@ -100,7 +100,10 @@ async def test_route_counts_and_sla(served, chromium):
           const route=officeRoute({task:(room,id)=>{clicked=[room,id];}});
           document.body.append(route.root);
           route.update({board});
-          route.root.querySelector('.or-waiting').click();
+          const waitButton=route.root.querySelector('.or-waiting');
+          const waitLabel=waitButton.textContent, waitHint=waitButton.getAttribute('aria-description');
+          waitButton.click();
+          const waitHeading=route.root.querySelector('.or-list > div > b').textContent;
           const waits=[...route.root.querySelectorAll('.or-list .or-subject')].map(node=>node.textContent);
           route.root.querySelector('.or-list > button').click();
           route.root.querySelector('.or-check').click();
@@ -108,10 +111,68 @@ async def test_route_counts_and_sla(served, chromium):
           route.root.remove();
           return [g.dev.map(routeState),g.check.length,g.release.length,g.queue.map(routeState),
             routeSla({total:10,in_time_share:0.9,target_ms:60000}).target,routeSla({}).percent,
-            routeGroups(null),waits,checks,clicked];
+            routeGroups(null),waits,checks,clicked,waitLabel,waitHint,waitHeading];
         }""")
         assert result == [["work", "wait", "problem"], 2, 2, ["wait", "wait", "wait"], "за 60 с", "—", None,
-                          ["WAIT_PASSED"], ["CHECK_PASSED"], ["main", "waiting"]]
+                          ["WAIT_PASSED"], ["CHECK_PASSED"], ["main", "waiting"],
+                          "Ждут · 3",
+                          "Карточки в колонке «Ждут», включая вопросы владельцу. Паузы отдельно.", "Ждут"]
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_waiting_matches_both_widget_counts_and_lists(served, chromium):
+    def card(key, stage, state, **extra):
+        item = {"room": "main", "task_id": key, "title": key, "area": "work", "state": state,
+                "board_stage": stage, **extra}
+        item["public_route"] = {k: item[k] for k in ("room", "task_id", "title")}
+        return item
+
+    wanted = [
+        card("WAIT_TYPED", "waiting", "waiting"),
+        card("WAIT_OWNER", "me", "needs_owner", asks_owner=True),
+        card("WAIT_LEGACY", None, "waiting"),
+        card("WAIT_LEGACY_HANDOFF", None, "handoff_pending"),
+        card("WAIT_LEGACY_OWNER", None, "in_progress", asks_owner=True),
+    ]
+    private = card("WAIT_PRIVATE", "waiting", "waiting")
+    private["public_route"] = None
+    cards = wanted + [private,
+        card("NOT_PAUSED", "paused", "waiting"),
+        card("NOT_CHECK", "check", "waiting"),
+        card("NOT_RELEASE", "release", "waiting"),
+        card("NOT_HANDOFF", "work", "handoff_pending"),
+        card("NOT_PROBLEM", "stuck", "blocked"),
+        card("NOT_LEGACY_PAUSED", None, "paused"),
+        card("NOT_LEGACY_DEFERRED", None, "waiting", owner_signal="deferred"),
+        card("NOT_LEGACY_PROBLEM", None, "blocked"),
+    ]
+
+    async def board(route):
+        await route.fulfill(json={"items": cards, "generated_at": datetime.now(UTC).isoformat(),
+                                  "done_day": {}, "done_projects": {}, "cursor": 0, "completed_count": 0})
+
+    page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "scope_board": True,
+                                                       "routes": {"**/console/api/queue/board": board}})
+    try:
+        route = page.locator("#launcher .or-live")
+        office = page.locator("#launcher .vo-office")
+        upper = route.locator(".or-waiting")
+        lower = office.locator("[data-vo-metric=wait]")
+        await expect(upper).to_have_text("Ждут · 6")
+        await expect(lower.locator("strong")).to_have_text("6")
+        await expect(office.locator("[data-vo-metric=problems] strong")).to_have_text("2")
+        await upper.click()
+        assert await route.locator(".or-list .or-subject").all_text_contents() == [i["title"] for i in wanted]
+        await expect(route).not_to_contain_text("WAIT_PRIVATE")
+        await lower.click()
+        lower_list = office.locator(".vo-card")
+        await expect(lower_list).to_have_count(6)
+        for item in wanted:
+            await expect(lower_list.filter(has_text=item["title"])).not_to_have_count(0)
+        await expect(lower_list.filter(has_text="NOT_")).to_have_count(0)
         assert not errors
     finally:
         await page.context.close()
