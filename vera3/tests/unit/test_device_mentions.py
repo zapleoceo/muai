@@ -308,7 +308,8 @@ async def test_lease_taken_before_the_binding_is_accepted(sqlite_db, monkeypatch
 async def _publish(sqlite_db, **text):
     row = {"id": "studio-1", "project": "Vera", "title": "Поле", "goal": "Поле", "event_id": None, "priority": 2,
            "trusted": False, "state": "running", "attempts": 1, "until": "9999", "sources": ["studio-1"],
-           "brief": "Проверить звук", "models": ["sonnet"], "qa_required": False, **text}
+           "brief": "Проверить звук", "models": ["sonnet"], "qa_required": False,
+           "work_estimate": {"hours": 1, "reason": "Проверка звука"}, **text}
     await add(sqlite_db, Item(kind=office_pm.KIND, id="studio-1", body=row),
               Item(kind=jobs.DELIVERY, id="studio-1", body={
                   "room": "main", "task": "studio-1", "state": "queued", "at": jobs.stamp(utc_naive_now())}))

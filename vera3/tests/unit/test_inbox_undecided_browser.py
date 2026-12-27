@@ -102,7 +102,7 @@ async def test_alarm_that_did_not_reach_telegram_is_on_top(served, chromium, sql
 
 
 @pytest.mark.parametrize("width", [375, 1280])
-async def test_board_filters_open_cards_by_executor(served, chromium, width):
+async def test_board_shows_holders_and_assignees_without_a_selector(served, chromium, width):
     base = {"room": "main", "area": "personal", "state": "in_progress", "state_label": "В работе",
             "age_s": 30, "project": "Demo"}
     items = [
@@ -121,14 +121,12 @@ async def test_board_filters_open_cards_by_executor(served, chromium, width):
         await page.get_by_role("button", name="Обновить раздел").click()
         board = browser.view(page, "tasks")
         await expect(board.locator(".kcard")).to_have_count(3)
-        executor = board.get_by_label("Исполнитель", exact=True)
-        await expect(executor.locator("option")).to_have_text(["Все исполнители · 3", "Дот · 2", "Codex · 1"])
-        await executor.select_option("Codex")
-        await expect(board.locator(".kcard")).to_have_count(1)
-        await expect(board.locator('[data-task="A"]')).to_be_visible()
+        await expect(board.locator('[data-task="A"] .executor-line')).to_contain_text("Исполнитель Codex")
+        for key in ("B", "C"):
+            await expect(board.locator(f'[data-task="{key}"] .executor-line')).to_contain_text("Назначен Дот")
+        await expect(board.locator(".kbar select")).to_have_count(0)
+        await expect(board.locator(".kbar").get_by_role("searchbox")).to_be_visible()
         assert await browser.no_sideways_scroll(page)
-        await board.get_by_role("button", name="Сбросить", exact=True).click()
-        await expect(board.locator(".kcard")).to_have_count(3)
         assert not errors
     finally:
         await page.context.close()

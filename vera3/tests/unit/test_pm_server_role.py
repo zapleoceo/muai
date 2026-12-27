@@ -268,7 +268,8 @@ async def test_a_question_already_sent_to_the_owner_is_left_alone(sqlite_db, eng
 
 
 BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
-                    "qa_required": True, "decision_reason": "Обычная доработка"})
+                    "qa_required": True, "decision_reason": "Обычная доработка",
+                    "work_estimate": {"hours": 2.5, "reason": "Доработка и проверка"}})
 
 
 async def _card(**fields):

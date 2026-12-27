@@ -1,203 +1,200 @@
-/** Канбан и краткий SLA. Активные карточки обновляются из хранилища.
- * Архив читается страницами при нажатии кнопки в колонке «Готово». */
+/** The task board and its live search share the same card renderer. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { whenFree } from "../keyed.js";
-import { patchChildren } from "../patch.js";
-import { daySla, groupTasks, store, taskKey } from "../store.js";
+import { groupTasks, store, taskKey } from "../store.js";
 import { clearStale, showStale } from "../stale.js";
-import { actorName, agentName } from "../ui.js";
 import { kanbanBoard } from "./kanban.js";
-import { projectFilter } from "./project-filter.js";
 import { watchRevisions } from "./revision.js";
 
-/** Кто ведёт карточку, по-человечески: исполнитель, иначе ответственный. Аренда Веры без сессии — это доставка. */
-function executorOf({ holder, responsible }) {
-  const held = holder && (holder.agent !== "vera" || holder.session) ? actorName(holder) : "";
-  return held || (responsible ? agentName(responsible) : "-");
-}
+const SEARCH_DELAY_MS = 220;
 
 export function tasksView(root, ctx) {
-  const board = kanbanBoard({ firstColumn: ctx.params?.group ?? null, open: ctx.open, loadCompleted });
-  const scope = projectFilter(reset);
-  let desktopArea = ctx.params?.area, slaEpoch=0;
-  scope.setArea(desktopArea);
-  const matches = item => scope.matches(item) &&
-    (!desktopArea || desktopArea === "all" || scope.area.value !== desktopArea || item.area === desktopArea);
-  // Архив «Готово» по исполнителю не делится: выбор действует на открытые карточки.
-  const executor = h("select", {class:"kexecutor", "aria-label":"Исполнитель", onchange:() => { draw(store.get("tasks")); void sla(); }},
-    h("option", {value:""}, "Все исполнители"));
-  const filtered = () => scope.active() || Boolean(executor.value);
-  const clearScope = () => { scope.reset(); executor.value = ""; reset(); };
-  const clear = h("button", {type:"button", class:"plain", hidden:true, onclick:clearScope}, "Сбросить");
-  const hintText = h("span");
-  const hintReset = h("button", {type:"button", class:"plain", onclick:clearScope}, "Сбросить фильтры");
-  const hint = h("p", {class:"kfilter-hint muted", hidden:true}, hintText, " ", hintReset);
+  const board = kanbanBoard({firstColumn: ctx.params?.group ?? null, open: ctx.open, loadCompleted});
+  const search = h("input", {class: "ksearch", type: "search", "aria-label": "Поиск задач",
+    placeholder: "Поиск задач", maxLength: 200, autocomplete: "off", oninput: searchChanged});
+  const notice = h("span", {role: "status"});
+  const more = h("button", {type: "button", class: "ghost", onclick: loadMore}, "Показать ещё");
+  const footer = h("div", {class: "ksearch-footer muted", hidden: true}, notice, more);
   const bar = board.root.querySelector(".kbar");
-  bar.prepend(h("div", {class:"kfilters"}, scope.area, scope.project, executor, clear));
-  bar.after(hint);
+  bar.append(search);
+  bar.after(footer);
+
   const completed = new Map();
-  let generation = 0, filteredCount = null, observedCount = null;
-  let next = null;
-  let loaded = false;
-  let loading = false;
-  let error = null;
-  let requestedCount = null;
-  let waiting = false;
-  let shown = false;
-
-  function reset() {
-    if(!root.isConnected){cleanup();return;}
-    generation++;
-    executor.value="";
-    board.clearScopeRows();
-    board.setSla(null,false);
-    completed.clear();
-    loaded = loading = false;
-    next = error = requestedCount = filteredCount = observedCount = null;
-    draw(store.get("tasks"));
-    void sla();
-  }
-
-  async function readCount(version, observation) {
-    try {
-      const data = await api.queueCompleted(null, {...scope.params(), count_only:"true"});
-      if (generation !== version || observation !== observedCount) return;
-      filteredCount = data.total ?? null;
-    } catch (failure) {
-      if (generation !== version || observation !== observedCount) return;
-      error = failure.message;
-    }
-    draw(store.get("tasks"));
-  }
-
-  function drawExecutors(items) {
-    const totals = new Map();
-    for (const item of items) totals.set(executorOf(item), (totals.get(executorOf(item)) || 0) + 1);
-    const selected = executor.value;
-    if (selected && !totals.has(selected)) totals.set(selected, 0);
-    const name = id => id === "-" ? "Не назначен" : id;
-    patchChildren(executor, [h("option", {value:""}, "Все исполнители · " + items.length),
-      ...[...totals].sort((a, b) => b[1] - a[1]).map(([id, count]) =>
-        h("option", {value:id}, name(id) + " · " + count))]);
-    if (executor.value !== selected) executor.value = selected;
-  }
+  let archiveNext = null, archiveError = null, archiveTotal = null, archiveLoaded = false, archiveBusy = false;
+  let archiveRequestedCount = null;
+  let hits = new Map(), searchDepth = 0, refreshPending = false;
+  let query = "", searchNext = null, searchError = null, searchTotal = 0, searchBusy = false;
+  let timer = null, request = null, generation = 0, observedCursor = null;
+  let mounted = false, destroyed = false, waiting = false;
 
   function draw(state) {
-    if (state.error && !state.ready) {
-      root.querySelector(":scope > .load-error")?.remove();
-      root.prepend(h("p", { class: "error load-error", role: "alert" }, state.error.message));
+    if (destroyed) return;
+    if (!state.ready) {
+      if (state.error) root.replaceChildren(h("p", {class: "error load-error", role: "alert"}, state.error.message));
       return;
     }
-    if (!state.ready) return;
-    root.querySelector(":scope > .load-error")?.remove();
-    if (!shown) {
+    if (!mounted) {
       root.replaceChildren(board.root);
-      shown = true;
+      mounted = true;
     }
     if (state.error) showStale(root, state.at, () => store.refresh("tasks"));
     else clearStale(root);
-    scope.update([...state.items.values()].map(item => item.project));
-    const narrowed=scope.active();
-    const observation=state.cursor??state.meta?.generatedAt??"board";
-    if (narrowed && observedCount!==observation) {
-      observedCount=observation;
-      void readCount(generation,observation);
-    }
-    const count=narrowed?filteredCount:state.meta?.completedCount??0;
-    for (const key of completed.keys()) {
-      if (state.items.has(key)) {
-        completed.delete(key);
-        requestedCount = null;
-      }
-    }
-    const active = [...state.items.values()];
-    const inScope = active.filter(matches);
-    drawExecutors(inScope);
-    const shownItems = inScope.filter(item => !executor.value || executorOf(item) === executor.value);
-    if (shownItems.length) {
-      hint.hidden = true;
+    footer.hidden = !query;
+    let groups, archive;
+    if (query) {
+      groups = groupTasks(hits.values(), {archive: true});
+      groups.done = [...hits.values()].filter(item => item.board_stage
+        ? item.board_stage === "done" : ["done", "cancelled"].includes(item.state));
+      notice.textContent = searchError?.message || (searchBusy && !hits.size ? "Ищем…" : searchTotal ? "Найдено: " + searchTotal : "Ничего не найдено");
+      more.hidden = !searchNext && !searchError;
+      more.disabled = searchBusy;
+      more.textContent = searchError ? "Повторить" : "Показать ещё";
     } else {
-      hint.hidden = false;
-      hintText.textContent = active.length ? "Фильтры скрыли задачи · " + active.length : "Открытых задач нет";
-      hintReset.hidden = !active.length;
+      for (const key of completed.keys()) {
+        if (state.items.has(key)) {
+          completed.delete(key);
+          archiveRequestedCount = null;
+        }
+      }
+      groups = groupTasks(state.items.values());
+      groups.done = [...completed.values()];
+      const count = state.meta?.completedCount ?? archiveTotal ?? completed.size;
+      const canLoad = count > 0 && (!archiveLoaded || archiveNext !== null
+        || (archiveRequestedCount !== count && count > completed.size));
+      archive = {count, canLoad,
+        loaded: archiveLoaded, loading: archiveBusy, error: archiveError};
     }
-    clear.hidden = !filtered() || (!hint.hidden && !hintReset.hidden);
-    const groups = groupTasks(shownItems);
-    groups.done = [...completed.values()];
-    const canLoad = count > 0 && (!loaded || next !== null || (count !== requestedCount && count > completed.size));
-    const held = board.update(groups, { count:count??"…", canLoad, loaded, loading, error });
-    if (held && !waiting) {
+    if (board.update(groups, archive) && !waiting) {
       waiting = true;
       whenFree(root, () => { waiting = false; draw(store.get("tasks")); });
     }
   }
 
-  async function loadCompleted() {
-    if (loading) return;
-    const state = store.get("tasks");
-    const version = generation;
-    const before = next;
-    loading = true;
-    error = null;
-    draw(state);
+  function cancelSearch() {
+    clearTimeout(timer);
+    request?.abort();
+    request = null;
+    generation++;
+  }
+
+  function scheduleSearch(refresh = null) {
+    searchBusy = true;
+    const revision = generation;
+    timer = setTimeout(() => fetchSearch(revision, null, refresh), SEARCH_DELAY_MS);
+  }
+
+  function refreshSearch() {
+    if (!refreshPending || searchBusy || searchError) return;
+    refreshPending = false;
+    scheduleSearch({hits: new Map(), remaining: searchDepth});
+  }
+
+  function searchChanged() {
+    const next = search.value.trim();
+    if (next === query) return;
+    cancelSearch();
+    query = next;
+    hits.clear();
+    searchNext = searchError = null;
+    searchDepth = searchTotal = 0;
+    searchBusy = refreshPending = false;
+    board.clearScopeRows();
+    if (query) scheduleSearch();
+    draw(store.get("tasks"));
+  }
+
+  async function fetchSearch(revision, before, refresh = null) {
+    const controller = new AbortController();
+    request = controller;
+    searchBusy = true;
+    searchError = null;
+    draw(store.get("tasks"));
     try {
-      const data = await api.queueCompleted(before, scope.params());
-      if (generation !== version) return;
-      if (scope.active()) filteredCount = data.total ?? filteredCount;
-      const count = scope.active() ? filteredCount : state.meta?.completedCount ?? 0;
-      for (const item of data.items) if (matches(item)) completed.set(taskKey(item), item);
-      next = completed.size < count ? data.next ?? null : null;
-      if (before === null) requestedCount = count;
-      loaded = true;
-    } catch (failure) {
-      if (generation === version) error = failure.message;
+      const target = refresh?.hits ?? hits;
+      for (;;) {
+        const data = await api.queueSearch(query, before, controller.signal);
+        if (revision !== generation || destroyed) return;
+        if (!Array.isArray(data?.items) || !Number.isFinite(data.total)) throw new Error("Неполный ответ поиска");
+        for (const item of data.items) target.set(taskKey(item), item);
+        const next = data.next ?? null;
+        if (refresh && --refresh.remaining > 0 && next) {
+          before = next;
+          continue;
+        }
+        hits = target;
+        if (!refresh) searchDepth++;
+        searchNext = next;
+        searchTotal = data.total;
+        break;
+      }
+    } catch (error) {
+      if (revision === generation && !destroyed) searchError = {message: error.message, before, refresh};
     } finally {
-      if (generation === version) {
-        loading = false;
+      if (revision === generation && !destroyed) {
+        request = null;
+        searchBusy = false;
+        refreshSearch();
         draw(store.get("tasks"));
       }
     }
   }
 
-  async function sla() {
-    const id=++slaEpoch;
-    if (filtered()) {
-      board.setSla(null,false);
-      return true;
-    }
-    const day = await daySla().catch(() => null);
-    if (id===slaEpoch && !filtered()) {
-      board.setSla(day?.development ? {...day.development, target_pct:day.target_pct} : null);
-    }
-    return true;
+  function loadMore() {
+    if (searchBusy || !query) return;
+    if (searchError) void fetchSearch(generation, searchError.before, searchError.refresh);
+    else if (searchNext) void fetchSearch(generation, searchNext);
   }
 
-  root.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
-  const stop = watchRevisions(root, () => store.refresh("tasks"));
-  const unsubscribe=store.subscribe("tasks", (state) => {
-    if(root.isConnected) draw(state);
-    else cleanup();
-  });
-  function applyDesktopArea(area) {
-    desktopArea=area;
-    scope.setArea(desktopArea);
-    reset();
+  async function loadCompleted() {
+    if (archiveBusy) return;
+    const before = archiveNext;
+    archiveBusy = true;
+    archiveError = null;
+    draw(store.get("tasks"));
+    try {
+      const data = await api.queueCompleted(before);
+      if (destroyed) return;
+      for (const item of data.items) completed.set(taskKey(item), item);
+      archiveTotal = data.total ?? archiveTotal;
+      const count = store.get("tasks").meta?.completedCount ?? archiveTotal ?? completed.size;
+      archiveNext = completed.size < count ? (data.next ?? null) : null;
+      if (before === null) archiveRequestedCount = count;
+      archiveLoaded = true;
+    } catch (error) {
+      if (!destroyed) archiveError = error.message;
+    } finally {
+      archiveBusy = false;
+      draw(store.get("tasks"));
+    }
   }
+
+  root.replaceChildren(h("p", {class: "muted"}, "Загрузка…"));
+  const stop = watchRevisions(root, () => store.refresh("tasks"));
+  const unsubscribe = store.subscribe("tasks", (state) => {
+    if (!root.isConnected) {
+      cleanup();
+      return;
+    }
+    if (query && observedCursor !== null && observedCursor !== state.cursor) {
+      refreshPending = true;
+      refreshSearch();
+    }
+    observedCursor = state.cursor ?? null;
+    draw(state);
+  });
+
   function cleanup() {
+    if (destroyed) return;
+    destroyed = true;
+    cancelSearch();
     stop();
     unsubscribe();
-    generation++; slaEpoch++;
   }
-  void scope.refresh();
-  sla();
+
   return {
-    /** Фоновый сигнал уже обработало хранилище; явный вызов (кнопка, смена раздела) перечитывает. */
-    refresh: ({ keepInput = false } = {}) => (keepInput ? sla() : Promise.all([store.refresh("tasks"), scope.refresh()]).then(sla)),
-    aim: (params) => {
-      if (["all", "personal", "work"].includes(params?.area)) applyDesktopArea(params.area);
-      if (params?.group) board.aim(params.group);
-    },
+    refresh: ({keepInput = false} = {}) => keepInput ? true : store.refresh("tasks"),
+    aim: (params) => { if (params?.group) board.aim(params.group); },
     destroy: cleanup,
   };
 }

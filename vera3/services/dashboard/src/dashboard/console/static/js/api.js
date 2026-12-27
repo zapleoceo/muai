@@ -204,6 +204,11 @@ export const api = {
     for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
     return queueRequest("api/queue/completed" + (query.size ? "?" + query : ""));
   },
+  queueSearch: (text, before = null, signal) => {
+    const query = new URLSearchParams({q: text});
+    if (before !== null) query.set("before", before);
+    return request("api/queue/search?" + query, {signal, cache: "no-store"});
+  },
   queueChanges: (since, activeOnly = false) =>
     request(`api/queue/changes?since=${enc(since)}${activeOnly ? "&active_only=true" : ""}`),
   prefs: () => request("api/prefs"),

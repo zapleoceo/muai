@@ -60,3 +60,41 @@ async def test_scheduled_wait_has_its_own_column(served, chromium, sqlite_db):
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_open_reason_holds_the_card_and_counts_until_the_move_can_finish(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 1280)
+    try:
+        await page.evaluate("""async () => {
+          const {kanbanBoard} = await import("./static/js/views/kanban.js");
+          const board = kanbanBoard({open: () => {}});
+          const item = {room:"main", task_id:"held-move", title:"Карточка с раскрытой причиной",
+            state:"waiting", attention_reason:"Ждёт: выкладки\\nПроверка: Сверить версию после выпуска",
+            waiting_until:"2099-01-01T12:00:00Z"};
+          board.root.id = "held-move-board";
+          document.body.append(board.root);
+          board.update({waiting:[item]});
+          window.moveHeldCard = () => board.update({work:[{...item, state:"in_progress",
+            waiting_until:null, attention_reason:null}]});
+        }""")
+        board = page.locator("#held-move-board")
+        old_column = board.locator("[data-column=waiting]")
+        new_column = board.locator("[data-column=work]")
+        summary = old_column.get_by_text("Полная причина", exact=True)
+        await summary.press("Enter")
+        await expect(summary).to_have_attribute("aria-expanded", "true")
+        assert await page.evaluate("window.moveHeldCard()") is True
+        await expect(old_column.locator(".count")).to_have_text("1")
+        await expect(new_column.locator(".count")).to_have_text("0")
+        await expect(board.locator("[data-task=held-move]")).to_have_count(1)
+
+        await summary.press("Enter")
+        await expect(summary).to_have_attribute("aria-expanded", "false")
+        assert await page.evaluate("window.moveHeldCard()") is False
+        await expect(old_column.locator(".count")).to_have_text("0")
+        await expect(new_column.locator(".count")).to_have_text("1")
+        await expect(new_column.locator("[data-task=held-move]")).to_be_visible()
+        assert not errors
+    finally:
+        await page.context.close()

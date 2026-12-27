@@ -6,12 +6,20 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 from vera_shared.office.batch_stages import StageName
+from vera_shared.room.attention import BoardStage
 
 
 class Availability(BaseModel):
     """`available=False` — бэкенда этапа ещё нет; интерфейс не выдумывает данные."""
     available: bool
     stage: str | None = None
+
+
+class BoardActionView(BaseModel):
+    role: str
+    actor: str | None
+    availability: Literal["leased", "reserved", "configured", "unknown"]
+    condition: str | None
 
 
 class ExecutorView(BaseModel):
@@ -73,6 +81,10 @@ class QueueItem(BaseModel):
     area: Literal["work", "personal"]
     priority: int
     state: str
+    board_stage: BoardStage | None = None
+    board_action: BoardActionView | None = None
+    estimate_pending: bool = False
+    pm_work_estimate: dict[str, Any] | None = None
     state_label: str
     attention_reason: str | None = None
     state_since: datetime | None
@@ -97,9 +109,11 @@ class QueueItem(BaseModel):
     responsible: str | None = None
     # паспорт ответственного; пусто, если имя не нашлось или принадлежит разным агентам
     assignee: ExecutorView | None = None
+    assignment_reason: str | None = None
     next_step: str | None
     # последняя оценка остатка работы агента; у закрытых пусто
     remaining_hours: float | None = None
+    forecast_at: datetime | None = None
     janitor: JanitorNote | None = None
     # Оба поля заполняют только доска и её дельта; в остальных ответах они пустые.
     waits_for: WaitsFor | None = None
@@ -116,7 +130,8 @@ class QueueItem(BaseModel):
     @model_serializer(mode="wrap")
     def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
-        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions"):
+        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions", "board_stage", "board_action", "forecast_at",
+                    "assignment_reason", "pm_work_estimate"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data

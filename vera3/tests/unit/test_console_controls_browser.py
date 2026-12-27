@@ -32,9 +32,12 @@ FIELDS = """async () => {
 
 async def new_task(chromium, served, width):
     page, errors = await open_console(chromium, served, width, "#tasks")
+    await page.set_viewport_size({"width": width, "height": 900})
     await page.route(re.compile(r"/api/office-projects"), lambda route: route.fulfill(
         content_type="application/json", body=json.dumps(CATALOG)))
-    await page.locator("[data-new-task]").click()
+    menu = "Vera OS" if width <= 850 else "Создать"
+    await page.locator("#bar").get_by_role("button", name=menu, exact=True).click()
+    await page.locator("#popover").get_by_role("button", name="Новая задача").click()
     sheet = page.get_by_role("dialog", name="Новая задача")
     await sheet.wait_for()
     return page, sheet, errors

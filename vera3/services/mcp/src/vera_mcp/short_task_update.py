@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
-from vera_shared.room import estimate, task_change
+from vera_shared.room import task_change
 from vera_shared.room.passport_poll import after_write
 from vera_shared.room.session_runs import RunStage, RunState
 
@@ -22,8 +22,8 @@ from vera_mcp.tool_boundary import answer_for
 Text = Annotated[str | None, Field(min_length=1, max_length=4000)]
 Hours = Annotated[float | None, Field(gt=0, le=10_000)]
 STEPS = {"run": "начало или конец работы (run)", "fields": "поля карточки", "progress": "ход работы и оценка",
-         "state": "состояние (state)", "wait": "ожидание"}
-NO_ESTIMATE = "Впиши, сколько часов твоей работы осталось: remaining_hours."
+         "estimate_only": "оценка остатка", "state": "состояние (state)", "wait": "ожидание"}
+NO_ESTIMATE = "Впиши первую оценку оставшихся часов в remaining_hours. При увеличении укажи estimate_reason."
 
 
 async def task_update(
@@ -62,9 +62,9 @@ async def task_update(
         "run": run and {"state": run, "stage": stage or "work",
                         "usage": [used.model_dump(exclude_none=True) for used in usage or []]},
         "fields": fields,
-        "progress": (progress or remaining is not None) and {
-            "result": progress or f"Осталось работы: {remaining:g} ч", "remaining_hours": remaining,
-            "estimate_reason": estimate_reason},
+        "progress": progress and {"result": progress, "remaining_hours": remaining, "estimate_reason": estimate_reason},
+        "estimate_only": progress is None and remaining is not None and {
+            "remaining_hours": remaining, "estimate_reason": estimate_reason},
         "state": state and {"state": state, "reason": note},
         "wait": wait_seconds is not None and {
             "until_seconds": wait_seconds, "reason": wait_reason, "ci": wait_ci and wait_ci.model_dump()},
@@ -79,8 +79,6 @@ async def task_update(
                         f"Отказал шаг: {STEPS[refused.step]}. Из этого вызова ничего не записано.") from refused
     task = task_view(changed.task)
     hint = NO_ESTIMATE if remaining is None and task.get("estimate_hours") is None else None
-    if changed.estimate_hint == estimate.HINT_REASON:
-        hint = estimate.HINT_REASON
     return {"ok": True, "status": task["status"], "lease_until": task["lease_until"],
             **filled({"waiting_until": task["waiting_until"], "estimate": hint, "run": changed.run,
                       "wait_ci": task.get("wait_ci"), "wait_hint": task.get("wait_hint")}),

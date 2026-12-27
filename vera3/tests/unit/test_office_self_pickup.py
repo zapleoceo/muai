@@ -194,7 +194,7 @@ async def test_prepared_card_needs_no_executor_online(sqlite_db):
     row = {"id": "studio-1", "project": "muai", "title": "Поле", "goal": "Поле", "event_id": None,
            "priority": 2, "trusted": False, "state": "running", "attempts": 1, "until": "9999",
            "sources": ["studio-1"], "brief": "Сделать поле", "models": ["sonnet"],
-           "qa_required": False}
+           "qa_required": False, "work_estimate": {"hours": 1, "reason": "Доработка поля"}}
     await add(sqlite_db, Item(kind=office_pm.KIND, id="studio-1", body=row))
     await office_pm._publish(row)
     card = await _get(sqlite_db, "studio-1")

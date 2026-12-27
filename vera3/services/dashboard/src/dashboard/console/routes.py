@@ -48,6 +48,7 @@ from dashboard.console.pages import (
 from dashboard.console.ports import GuardStore
 from dashboard.console.prompt_code_rules import code_rules
 from dashboard.console.queue_changes import queue_changes
+from dashboard.console.queue_search import search_view
 from dashboard.console.queue_view import (
     board_view,
     completed_view,
@@ -139,6 +140,15 @@ async def get_completed_queue(before: Annotated[str | None, Query(max_length=204
         return await completed_view(before, area=area or "", project=project, count_only=count_only)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@api.get("/queue/search", response_model=CompletedQueue)
+async def search_queue(q: Annotated[str, Query(max_length=200)],
+                       before: Annotated[str | None, Query(max_length=2048)] = None) -> CompletedQueue:
+    try:
+        return await search_view(q, before)
+    except ValueError as exc:
+        raise HTTPException(422, "Некорректный запрос или курсор поиска") from exc
 
 
 @api.get("/tasks/{room}/{task_id}", response_model=TaskCard)

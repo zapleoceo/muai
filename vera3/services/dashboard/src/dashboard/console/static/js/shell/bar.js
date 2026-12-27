@@ -49,7 +49,9 @@ export function topBar(ctx) {
   });
 
   const appItems = () => Object.entries(APPS).map(([id, app]) => [app.title, app.symbol, () => ctx.open(id), `app:${id}`]);
-  const apps = (e) => popup(e, [...appItems(), ["Выйти", "exit", signOut, "do:exit"],
+  const newTaskItem = ["Новая задача", "tasks", () => { if (!ctx.focus()) ctx.open("office", "tasks"); newTask(ctx); }, "do:new-task"];
+  const apps = (e) => popup(e, [...(createMenu.getClientRects().length ? [] : [newTaskItem]),
+    ...appItems(), ["Выйти", "exit", signOut, "do:exit"],
     ["Выйти везде", "exit", signOutEverywhere, "do:exit"]]);
 
   function search() {
@@ -120,7 +122,7 @@ export function topBar(ctx) {
   const logo = button("Vera OS", apps, "brand");
   logo.prepend(mark());
   const create = (e) => popup(e, [
-    ["Новая задача", "tasks", () => { if (!ctx.focus()) ctx.open("office", "tasks"); newTask(ctx); }, "do:new-task"],
+    newTaskItem,
     ["Новый агент", "plus", () => { ctx.open("team", "agents-live"); editAgent(ctx); }, "do:new-agent"]]);
   const theme = tool("Тёмная тема", "moon", toggleTheme);
   const windowMenu = button("Окна", windows);

@@ -16,7 +16,7 @@ HELD_RELEASE = tuple(name for name in RELEASE_FIELDS if name != "instance")
 
 SIGNATURES = [
     (task_take, "claim", ("room", "task_id", "agent", "lease_seconds", "title", "paths", "session", "account",
-                          "instance", "takeover", "estimate_hours")),
+                          "instance", "takeover", "estimate_hours", "estimate_reason")),
     (task_update, "update", (*HELD, *UPDATE_FIELDS, "instance")),
     (task_update, "update_held", ("s", "row", *UPDATE_FIELDS)),
     (task_lifecycle, "release", (*HELD, *RELEASE_FIELDS)),

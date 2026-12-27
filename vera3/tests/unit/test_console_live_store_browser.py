@@ -192,7 +192,8 @@ async def test_completed_board_loads_pages_on_demand_and_removes_reopened_card(s
 
         await lane.locator("[data-task='T-0']").focus()
         await page.evaluate("emit('hello', {cursor: 10, topics: {tasks: '10'}}, 10)")
-        await page.evaluate("emit('change', {topic: 'tasks', cursor: '11'}, 11)")
+        async with page.expect_response(re.compile(r"/api/queue/changes\?")):
+            await page.evaluate("emit('change', {topic: 'tasks', cursor: '11'}, 11)")
         await lane.get_by_role("heading", name=re.compile(r"Готово\s*25")).wait_for()
         await browser.view(page, "tasks").locator("[data-column=work] [data-task='T-0']").wait_for()
         assert not await lane.locator("[data-task='T-0']").count()

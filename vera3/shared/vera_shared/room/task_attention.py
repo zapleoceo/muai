@@ -21,12 +21,27 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.office import pm_engine
+from vera_shared.office.batch_stages import NOT_STARTED, Stage, batch_stages
+from vera_shared.office.dispatcher_names import DISPATCHER, DISPATCHERS
+from vera_shared.office.pm_estimates import MISSING_ESTIMATE, pm_rows, shown_estimate
 from vera_shared.office.question_route import jira_only
+from vera_shared.office.revision_snapshot import Pair, Snapshot, read_snapshots
+from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import (
     BLOCKED,
+    CANCELLED,
+    DONE,
+    IN_PROGRESS,
+    LEASE_EXPIRED,
+    NEEDS_OWNER,
+    PAUSED,
+    RECOVERY_HOLD,
+    STALE_PROGRESS,
     UNASSIGNED,
     WAITING,
     Attention,
+    BoardAction,
+    BoardStage,
     attention,
     attention_dict,
 )
@@ -42,6 +57,10 @@ from vera_shared.room.owner_block import (
     snooze_event,
     snooze_of,
 )
+from vera_shared.room.personal import is_personal
+from vera_shared.room.qa_independence import LEASE as QA_LEASE
+from vera_shared.room.qa_independence import RESERVE as QA_RESERVE
+from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import SUBMISSIONS, hand_in_news, handed_in
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
@@ -49,6 +68,110 @@ from vera_shared.timeutil import parse_iso_naive
 
 CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
 _LATEST_QA = "latest_qa"
+_READY_TO_RELEASE = ("qa_passed", "qa_deployed")
+
+
+def _reviewed_pr(row: RoomTaskRow, qa: LastEvent | None) -> Pair | None:
+    if not qa or qa[1] not in _READY_TO_RELEASE or is_personal(row):
+        return None
+    data = qa[3] or {}
+    repo, pr = data.get("repo"), data.get("pr")
+    if data.get("project") == row.project and isinstance(repo, str) and type(pr) is int and pr > 0:
+        return repo, pr
+    return None
+
+
+def _head_changed(qa: LastEvent, snapshot: Snapshot | None) -> bool:
+    if not snapshot or not snapshot.checked or snapshot.checked < qa[2]:
+        return False
+    sha = (qa[3] or {}).get("sha")
+    head = (snapshot.facts or {}).get("sha")
+    return bool(sha and head and sha != head)
+
+
+def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[str, LastEvent],
+                 batch: Stage | None, snapshot: Snapshot | None, *,
+                 awaits_release: bool, estimate_pending: bool) -> BoardStage:
+    """Одна стадия для доски и списка агентов поверх исходного состояния карточки."""
+    if att.state in (DONE, CANCELLED):
+        return "done"
+    if att.owner_paused or att.state == PAUSED:
+        return "paused"
+    if att.question_blocked or att.dependency_blocked:
+        return "stuck"
+    owner_wait = row.waiting_decision_owner == "owner" and row.waiting_until is not None and bool(row.waiting_reason)
+    if att.state == NEEDS_OWNER or owner_wait:
+        return "me"
+    qa = marks.get(_LATEST_QA)
+    if qa and qa[1] in _READY_TO_RELEASE:
+        return "check" if _head_changed(qa, snapshot) else "release"
+    if (qa and qa[1] in ("qa_submitted", "qa_running", "qa_fallback")) or handed_in(marks.get(HAND_IN)):
+        return "check"
+    if awaits_release and (not qa or qa[1] != "qa_rejected"):
+        facts = (snapshot.facts or {}) if snapshot else {}
+        return "release" if facts.get("ci") == "success" and facts.get("review") == "pass" else "check"
+    if att.state == RECOVERY_HOLD:
+        return "stuck"
+    if (estimate_pending and row.status == "open" and not row.lease_holder
+            and not row.waiting_decision_owner and row.waiting_reason == MISSING_ESTIMATE):
+        return "new"
+    if row.waiting_decision_owner or att.state == WAITING or row.waiting_until and row.waiting_until > now:
+        return "waiting"
+    if batch and batch.name in NOT_STARTED and att.state in (IN_PROGRESS, STALE_PROGRESS) and not row.waiting_until:
+        return "stuck" if batch.overdue else "waiting"
+    if att.state in (BLOCKED, LEASE_EXPIRED, STALE_PROGRESS) or row.waiting_until:
+        return "stuck"
+    if att.state == UNASSIGNED or not row.lease_holder:
+        return "new"
+    return "work"
+
+
+def _board_action(row: RoomTaskRow, att: Attention, stage: BoardStage, now: datetime,
+                  qa: LastEvent | None, snapshot: Snapshot | None, pending: bool) -> BoardAction | None:
+    """Show an actual next role and only identify a person when the Room records one."""
+    if stage == "done":
+        return None
+    held = row.lease_holder if row.lease_until and row.lease_until > now else None
+    if stage == "paused":
+        owner = "owner" if att.owner_paused else held
+        return {"role": "Пауза", "actor": owner, "availability": "configured" if att.owner_paused
+                else "leased" if held else "unknown", "condition": "Подтвердить продолжение"}
+    if stage == "me" or (stage == "waiting" and att.question_with):
+        actor = "owner" if stage == "me" else att.question_with
+        return {"role": "Ответ", "actor": redact_view(actor), "availability": "configured", "condition": "Дать ответ"}
+    if stage == "new" and pending:
+        return {"role": "Подготовка", "actor": pm_engine.PM, "availability": "configured", "condition": MISSING_ESTIMATE}
+    if stage == "check":
+        data = (qa[3] or {}) if qa else {}
+        if qa and qa[1] == "qa_fallback" and data.get("manual") and qa[2] + QA_RESERVE > now:
+            actor = data.get("recipient")
+            if isinstance(actor, str) and actor:
+                return {"role": "ОТК", "actor": redact_view(actor), "availability": "reserved",
+                        "condition": "Записать независимый вердикт по текущему SHA"}
+        if qa and qa[1] == "qa_running" and qa[2] + QA_LEASE > now:
+            return {"role": "ОТК", "actor": "Движок департаментов" if data.get("run") else "MCP ОТК",
+                    "availability": "reserved",
+                    "condition": "Проверить CI и записать независимый вердикт по текущему SHA"}
+        return {"role": "ОТК", "actor": None, "availability": "unknown",
+                "condition": "Повторно проверить изменившийся SHA" if qa and _head_changed(qa, snapshot)
+                else "Проверить CI и записать независимый вердикт по текущему SHA"}
+    if stage == "release":
+        condition = "Подтвердить выпуск в прод и зафиксировать результат"
+        if qa and qa[1] == "qa_deployed":
+            condition = "Закрыть карточку и зафиксировать результат после выкладки"
+        return {"role": "Координатор выпуска", "actor": None, "availability": "unknown", "condition": condition}
+    if stage == "waiting":
+        actor = row.waiting_decision_owner
+        return {"role": "Ожидание", "actor": redact_view(actor) if actor else None,
+                "availability": "configured" if actor else "unknown", "condition": None}
+    if stage == "stuck":
+        actor = att.question_with or row.waiting_decision_owner or held
+        return {"role": "Разбор блокера", "actor": redact_view(actor) if actor else None,
+                "availability": "leased" if actor and actor == held else "unknown", "condition": None}
+    assigned = row.responsible
+    actor = redact_view(held) if held else DISPATCHER if not assigned or assigned in DISPATCHERS else redact_view(assigned)
+    return {"role": "Исполнитель" if held else "Назначение", "actor": actor,
+            "availability": "leased" if held else "configured", "condition": None}
 
 
 async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTaskRow],
@@ -141,7 +264,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         answered |= first_answered
         helpers |= await _question_helpers(s, {key: cards[key] for key in part})
     slots = attention_slots()
-    if latest_qa is not None:
+    if for_display or latest_qa is not None:
         slots[_LATEST_QA] = RoomTaskEventRow.kind.in_(("qa_required", *SUBMISSIONS))
     last = await last_events(s, cards, slots)
     found: dict[Key, Attention] = {}
@@ -166,6 +289,24 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
     # Supervision must still reconcile deadlines even when a dependency is missing.
     if for_display:
         await _dependencies(s, cards, found)
+        batched = {key for key, details in found.items() if details.batched}
+        stages = await batch_stages(s, batched, now) if batched else {}
+        reviewed = {key: pr for key, row in cards.items() if (pr := _reviewed_pr(row, last.get(key, {}).get(_LATEST_QA)))}
+        release = {key: (pr.repo.split("/", 1)[1], pr.number) for key, row in cards.items() if (pr := release_ref(row))}
+        evidence = release | reviewed
+        snapshots = await read_snapshots(s, set(evidence.values()))
+        pm = await pm_rows(s, rows)
+        for key, row in cards.items():
+            batch = stages.get(key)
+            snapshot = snapshots.get(evidence[key]) if key in evidence else None
+            brief = pm.get(key, {})
+            pending = brief.get("estimate_pending") is True
+            stage = _board_stage(row, found[key], now, last.get(key, {}), batch, snapshot,
+                                 awaits_release=key in release, estimate_pending=pending)
+            action = _board_action(row, found[key], stage, now, last.get(key, {}).get(_LATEST_QA), snapshot, pending)
+            found[key] = replace(found[key], board_stage=stage, batch_stage=batch,
+                                 board_action=action,
+                                 estimate_pending=pending, pm_work_estimate=shown_estimate(brief))
     return found
 
 

@@ -30,7 +30,9 @@ async def test_words_of_a_range(served, chromium) -> None:
         found = await page.evaluate("""async () => {
           const {RANGES} = await import('./static/js/views/column-time.js');
           const now = Date.parse('2026-12-25T12:00:00Z');
-          const work = (...hours) => RANGES.work(hours.map(remaining_hours => ({remaining_hours})));
+          const work = (...hours) => RANGES.work(hours.map(h => ({
+            remaining_hours: h, forecast_at: h == null ? null : new Date(now + h * 3600000).toISOString(),
+          })), now);
           const waiting = (...minutes) => RANGES.waiting(minutes.map(m => (
             {waiting_until: m === null ? null : new Date(now + m * 60000).toISOString().slice(0, -1)})), now);
           return {
@@ -50,9 +52,14 @@ async def test_words_of_a_range(served, chromium) -> None:
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_titles_follow_the_board(served, chromium, width) -> None:
     page, errors = await browser.open_console(chromium, served, width)
-    short, long = _item("w-1", remaining_hours=0.25), _item("w-2", "Other", remaining_hours=2)
-    soon, late = _wait("t-1", timedelta(minutes=10, seconds=30)), _wait("t-2", timedelta(days=3, hours=1), project="Other")
-    data = {"items": [short, long, _item("w-3"), soon, late]}
+    short = _item("w-1", remaining_hours=.25, forecast_at=(NOW + timedelta(minutes=15, seconds=30)).isoformat())
+    long = _item("w-2", "Other", remaining_hours=2, forecast_at=(NOW + timedelta(hours=2)).isoformat())
+    soon = _wait("t-1", timedelta(minutes=10, seconds=30), board_stage="waiting",
+                 attention_reason="Проверки GitHub", waits_for={"kind": "time"})
+    late = _wait("t-2", timedelta(days=3, hours=1), project="Other")
+    owner = _item("t-owner", state="needs_owner", board_stage="me", owner_signal="question",
+                  attention_reason="Какой домен использовать?")
+    data = {"items": [short, long, _item("w-3", remaining_hours=88), soon, late, owner]}
     calls: list[str] = []
 
     async def board(route):
@@ -77,9 +84,28 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
                 f"async () => (await import('/console/static/{STATIC_VERSION}/js/store.js')).store.refresh('tasks')")
 
         await shows("work", "В работе (15 мин — 2 ч)", 3)
-        await shows("waiting", "Ждут срока (10 мин — 3 дн)", 2)
-        for column in ("new", "stuck", "me", "done"):
+        await shows("waiting", "Ждут (10 мин — 3 дн)", 3)
+        await expect(root.locator("[data-column=me]")).to_have_count(0)
+        wait = root.locator("[data-column=waiting]")
+        await expect(wait.locator("[data-task=t-1] [data-wait-what]")).to_contain_text("Проверки GitHub")
+        await expect(wait.locator("[data-task=t-1] [data-wait-next]")).to_contain_text("Срок")
+        await expect(wait.locator("[data-task=t-owner] [data-wait-what]")).to_contain_text("ответа Дмитрия")
+        await expect(wait.locator("[data-task=t-owner] [data-wait-by]")).to_contain_text("Ответ Дмитрия")
+        for column in ("new", "stuck", "done"):
             await expect(root.locator(f"[data-column={column}] .kcol-range")).to_have_count(0)
+        columns = await root.locator(".board > .kcol").evaluate_all("""nodes => nodes.map(node => {
+          const {top, left, right} = node.getBoundingClientRect();
+          return {top, left, right};
+        })""")
+        live, archive = columns[:-1], columns[-1]
+        assert len(live) == 7
+        assert archive["top"] > max(col["top"] for col in live)
+        assert archive["left"] == pytest.approx(live[0]["left"], abs=1)
+        if width == 1280:
+            assert all(col["top"] == live[0]["top"] for col in live)
+            assert archive["right"] == pytest.approx(live[-1]["right"], abs=1)
+        else:
+            assert all(first["top"] < second["top"] for first, second in zip(live[:-1], live[1:], strict=True))
         for head in await root.locator(".kcol-head").all():
             assert await head.evaluate("""node => node.scrollWidth <= node.clientWidth
               && [...node.children].every(c => c.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1)""")
@@ -87,26 +113,19 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
         await root.locator("[data-column=waiting]").scroll_into_view_if_needed()
         await browser.shot(page, f"{width}-column-time")
 
-        project = root.get_by_role("combobox", name="Проект")
-        await project.select_option(label="Other")
-        await shows("work", "В работе (2 ч)", 1)
-        await shows("waiting", "Ждут срока (3 дн)", 1)
-        await project.select_option("")
-        await shows("work", "В работе (15 мин — 2 ч)", 3)
-
         page.on("request", lambda request: calls.append(request.url) if "/api/queue/" in request.url else None)
         await page.clock.run_for(5 * 60_000)  # the time goes by, the board is the same
-        await shows("waiting", "Ждут срока (5 мин — 3 дн)", 2)
+        await shows("waiting", "Ждут (5 мин — 3 дн)", 3)
         await page.clock.run_for(7 * 60_000)
-        await shows("waiting", "Ждут срока (сейчас — 3 дн)", 2)
+        await shows("waiting", "Ждут (сейчас — 3 дн)", 3)
         assert calls == []
 
-        await reread(short, long, _item("w-4", remaining_hours=5), soon)
-        await shows("work", "В работе (15 мин — 5 ч)", 3)
-        await shows("waiting", "Ждут срока (сейчас)", 1)
+        await reread(short, long, _item("w-4", remaining_hours=5, forecast_at=(NOW + timedelta(hours=5)).isoformat()), soon)
+        await shows("work", "В работе (3 мин — 4,8 ч)", 3)
+        await shows("waiting", "Ждут (сейчас)", 1)
         await reread(_item("w-3"), _wait("t-3", None))
         await shows("work", "В работе", 2)
-        await shows("waiting", "Ждут срока", 0)
+        await shows("waiting", "Ждут", 0)
         await reread()
         await shows("work", "В работе", 0)
         assert errors == []

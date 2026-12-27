@@ -24,13 +24,18 @@ export const STATUS = {
 };
 
 export const GROUPS = [
-  ["me", "Ждёт тебя"],
   ["new", "Новые"],
   ["work", "В работе"],
-  ["waiting", "Ждут срока"],
-  ["stuck", "Застряло"],
-  ["done", "Готово за 24 ч"],
+  ["check", "На проверке"],
+  ["release", "На выпуске"],
+  ["waiting", "Ждут"],
+  ["stuck", "Проблемные"],
+  ["paused", "На паузе"],
+  ["done", "Готово"],
 ];
+
+/** Вопросы владельцу и внешние события видны в одной колонке доски. */
+export const boardColumn = (stage) => stage === "me" ? "waiting" : stage;
 
 // у постоянных исполнителей цвет закреплён, чтобы двое никогда не совпали
 const AGENT_SLOTS = { claude: "--s7", dot: "--s2", codex: "--s4", vera: "--s3", owner: "--s1" };

@@ -7,7 +7,7 @@ import { PERSON, SOURCE, STATUS, when } from "./virtual-office-state.js";
 
 // Куда ведёт «Открыть окно» и кого показывает страница «Карта связей», где живут паспорт и настройки.
 const WINDOW = {in:["office","inbox"], dispatch:["office","inbox"], pm:["office","tasks"], queue:["office","tasks",{group:"new"}],
-  check:["office","tasks",{group:"work"}], release:["office","tasks",{group:"done"}], finance:["finance","finance"], vera:["vera","sources"],
+  check:["office","tasks",{group:"check"}], release:["office","tasks",{group:"done"}], finance:["finance","finance"], vera:["vera","sources"],
   watch:["office","tasks",{group:"stuck"}]};
 const PASSPORT = {dispatch:"dispatcher", pm:"pm", check:"otk", finance:"finance", vera:"coordinator"};
 const NO_BOARD = "Неизвестно: доска задач сейчас недоступна.";

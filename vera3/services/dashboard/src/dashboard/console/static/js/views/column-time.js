@@ -1,5 +1,4 @@
-/** Сколько времени осталось карточкам колонки: «(15 мин — 2 ч)» в её заголовке.
- * Только готовые данные карточек: оценка остатка работы и срок ожидания. */
+/** Диапазоны заголовков: подтверждённый прогноз работы и отдельно сроки проверки ожиданий. */
 import { duration, hoursLabel, utcMs } from "../format.js";
 
 const known = (values) => values.filter(Number.isFinite);
@@ -19,7 +18,8 @@ function range(values, label) {
 }
 
 export const RANGES = {
-  work: (items) => range(known(items.map((item) => item.remaining_hours)), workLabel),
+  work: (items, now = Date.now()) => range(
+    known(items.map((item) => utcMs(item.forecast_at))).map((at) => (at - now) / 3_600_000), workLabel),
   waiting: (items, now = Date.now()) => range(
     known(items.map((item) => utcMs(item.waiting_until))).map((at) => at - now), waitLabel),
 };

@@ -15,7 +15,7 @@ LOOK = """e => { const s = getComputedStyle(e);
 async def test_window_keeps_its_glass_while_moving(served, chromium, sqlite_db, handle, dark):
     page, errors = await open_console(chromium, served, 1280, "#tasks")
     pane = window(page, "office")
-    await page.locator("[data-new-task]").wait_for()
+    await pane.get_by_role("searchbox", name="Поиск задач").wait_for()
     await page.evaluate("d => document.body.classList.toggle('dark', d)", dark)
     box = await pane.locator("." + handle).bounding_box()
     x = box["x"] + (box["width"] * .7 if handle == "titlebar" else 4)
@@ -44,7 +44,7 @@ async def test_touch_on_a_phone_leaves_the_window_as_it_was(served, chromium, sq
     chromium.new_context = touch
     page, errors = await open_console(chromium, served, 375, "#tasks")
     pane = window(page, "office")
-    await page.locator("[data-new-task]").wait_for()
+    await pane.get_by_role("searchbox", name="Поиск задач").wait_for()
     box = await pane.locator(".titlebar").bounding_box()
     x, y = box["x"] + box["width"] * .7, box["y"] + 20
     rest, start = await pane.evaluate(LOOK), await pane.bounding_box()

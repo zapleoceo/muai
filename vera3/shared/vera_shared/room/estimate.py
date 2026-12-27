@@ -70,13 +70,11 @@ def claim_hint(row: Any, value: float | str | None, data: dict[str, Any]) -> str
 
 
 def progress_hint(row: Any, value: float | str | None, data: dict[str, Any]) -> str | None:
-    if not data:
-        if value is not None:
-            return HINT_BAD
-        return HINT_TAKE if row.estimate_hours is None else HINT_UPDATE
-    before = data["previous_estimate_hours"]
-    grew = before is not None and data["estimate_hours"] > before
-    return HINT_REASON if grew and "estimate_reason" not in data else None
+    if data:
+        return None
+    if value is not None:
+        return HINT_BAD
+    return HINT_TAKE if row.estimate_hours is None else HINT_UPDATE
 
 
 def hint_field(hint: str | None) -> dict[str, str]:
