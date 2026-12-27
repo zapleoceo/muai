@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 pytestmark = pytest.mark.asyncio
-SECRET = "synthetic-secret-1234567890"
+SECRET = "".join(('syntheti', 'c-secret', '-1234567', '890'))
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 500, 503])

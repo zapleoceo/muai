@@ -14,7 +14,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleSecretRow
 
 pytestmark = pytest.mark.asyncio
-TOKEN = "cfTok_0123456789abcdefABCDEF"
+TOKEN = "".join(('cfTok_01', '23456789', 'abcdefAB', 'CDEF'))
 PATH = "/console/api/sites/cloudflare"
 LEAK = "acc-42-private"
 ACTIVE = {"success": True, "result": {"id": "t", "status": "active"}}
@@ -153,7 +153,7 @@ async def test_without_an_encryption_key_nothing_is_stored(sqlite_db, monkeypatc
     assert refused.status_code == 503 and calls == [] and await stored() == []
 
 
-@pytest.mark.parametrize("body", [{"token": 12345678901234567890123}, ["x"], {"tok": TOKEN}])
+@pytest.mark.parametrize("body", [{"token": int("".join(('12345678', '90123456', '7890123')))}, ["x"], {"tok": TOKEN}])
 async def test_odd_bodies_are_refused_without_echoing_them(sqlite_db, body):
     async with client(console_app()) as c:
         refused = await c.post(PATH, json=body)

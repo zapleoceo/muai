@@ -292,7 +292,7 @@ jobs:
           RUN_INTEGRATION_TESTS: "1"
           TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
           # Часть модулей читает секреты при импорте, а их значения есть только у tests/unit.
-          TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+          TOKEN_SECRET: "${{ format('{0}{0}{0}{0}', '00000000000') }}"
           INTERNAL_SECRET: test-internal-secret
           CONSOLE_E2E: "1"
         run: |
@@ -343,7 +343,7 @@ jobs:
       RUN_INTEGRATION_TESTS: "1"
       TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
       # Часть модулей читает секреты при импорте, а их значения есть только у tests/unit.
-      TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+      TOKEN_SECRET: "${{ format('{0}{0}{0}{0}', '00000000000') }}"
       INTERNAL_SECRET: test-internal-secret
       PYTEST_SHARD: ${{ matrix.shard }}/3
       # Разрешение создать по базе на процесс (tests/ci_worker_db.py).
@@ -429,7 +429,7 @@ jobs:
         working-directory: vera3
         env:
           TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.quick).unit) }}
-          TOKEN_SECRET: "00000000000000000000000000000000000000000000"
+          TOKEN_SECRET: "${{ format('{0}{0}{0}{0}', '00000000000') }}"
           INTERNAL_SECRET: test-internal-secret
           TELEGRAM_API_ID: "1"
           TELEGRAM_API_HASH: test

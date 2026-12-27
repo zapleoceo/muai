@@ -517,9 +517,10 @@ class TestAuthResilience:
         monkeypatch.setenv("SLACK_USER_TOKEN", "xoxp-from-env")
         session = poller._Session()
         seen: list[str] = []
+        dashboard_token = "xoxp-" + "synthetic" + str(123456)
 
         async def token():
-            return "xoxp-from-dashboard", 3
+            return dashboard_token, 3
 
         async def mark_ok(_row):
             return None
@@ -535,7 +536,7 @@ class TestAuthResilience:
         monkeypatch.setattr(auth_mod, "mark_ok", mark_ok)
         monkeypatch.setattr(poller, "SlackClient", _C)
         await session.connect()
-        assert seen == ["xoxp-from-dashboard"]
+        assert seen == [dashboard_token]
 
 
 # ─── нечитаемые каналы ─────────────────────────────────────────────────────

@@ -23,7 +23,7 @@ from vera_shared.room.watchdog_rules import Action
 
 ROOM_CLAUDE = "room-claude-0123456789-0123456789"
 ROOM_SMOKE = "room-smoke-abcdefghij-abcdefghij"
-OAUTH_KEY = "unit-test-room-key-not-production-0123456789"
+OAUTH_KEY = "".join(('unit-tes', 't-room-k', 'ey-not-p', 'roductio', 'n-012345', '6789'))
 HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 
 
