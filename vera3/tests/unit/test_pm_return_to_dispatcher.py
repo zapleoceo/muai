@@ -78,6 +78,7 @@ async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlit
         ticket = await db.get(Item, (jobs.DELIVERY, key))
         pm = await db.get(Item, (office_pm.KIND, key))
         original = dict(pm.body)
+        assert original["department_owner"] == "pm"
         ticket.body = {**ticket.body, "state": state}
         await _read(db, deadline - timedelta(seconds=30))
         for dt in (0, 15):
@@ -85,6 +86,7 @@ async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlit
             assert task.responsible == ticket.body["target"] == pm.body["responsible"] == SERVER_DISPATCHER
             assert not task.lease_holder and not task.next_checkpoint_at
             assert not pm.body["executor_principal"] and not pm.body["executor_model"]
+            assert pm.body["department_owner"] == "pm"
             assert ticket.body["state"] == "waiting_model" and ticket.body["unanswered"] == ["Acer_Panel"]
             assert not {"recipient", "sent_at", "deadline"}.intersection(ticket.body)
             assert ticket.body["due"] == jobs.stamp(deadline + timedelta(seconds=dt + 15))
@@ -97,7 +99,7 @@ async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlit
         assert ticket.body["state"] == "sent" and ticket.body["attempt"] == 6
         assert ticket.body["recipient"] == pm.body["executor_principal"] == "dot"
         assert task.next_checkpoint_at == deadline + timedelta(seconds=30) + delivery_issue.ACK
-        for field in ("brief", "models", "qa_required", "access_required", "project"):
+        for field in ("brief", "models", "qa_required", "access_required", "project", "department_owner"):
             assert pm.body[field] == original[field]
         requests = await db.scalars(select(Message).where(Message.task_id == key, Message.status == "request"))
         assert len(list(requests)) == 2

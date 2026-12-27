@@ -82,7 +82,7 @@ async def enqueue(*, task_id: str, project: str, title: str, goal: str, event_id
             if other["state"] == FAILED:
                 await st.put(KIND, other["id"], dict(other, state="replaced"))
         await st.put(KIND, task_id, {"project": project, "title": title, "goal": goal, "event_id": event_id,
-                     "trusted": trusted, "by_owner": trusted and by_owner(),
+                     "trusted": trusted, "by_owner": trusted and by_owner(), "department_owner": pm_engine.PM,
                      "priority": priority if priority is not None else 2,
                      "at": st.clock(), "attempts": 0, "sources": [source], "state": "queued", "reason": "Готовится ТЗ PM"})
         await st.put("office_pm_goal", digest, {"task_id": task_id, "at": st.clock()})

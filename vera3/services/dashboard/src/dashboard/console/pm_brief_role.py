@@ -36,7 +36,8 @@ async def intake() -> None:
 async def _take(key: str) -> None:
     async with st.atomic():
         row = await st.require(office_pm.KIND, key)
-        if row["state"] not in office_pm.ACTIVE:
+        owner = row.get("department_owner", pm_engine.PM)
+        if row["state"] not in office_pm.ACTIVE or owner != pm_engine.PM:
             return
         async with st._use() as db:
             if await office_pm.already_issued(db, row):
@@ -49,14 +50,17 @@ async def _take(key: str) -> None:
         if not pm_engine.takes_new():
             return
         # A returned brief has a new attempt number and must start a new event.
-        event = await roles.enqueue(pm_engine.PM, SOURCE, BRIEF, f"{row['id']}:{row['attempts']}",
+        event = await roles.enqueue(owner, SOURCE, BRIEF, f"{row['id']}:{row['attempts']}",
                                     {"task_id": row["id"]}, rank=row["priority"])
-        await st.put(office_pm.KIND, row["id"], dict(row, state="queued", engine=event["id"]))
+        if _brief_task(event) == key:
+            await st.put(office_pm.KIND, key, dict(row, state="queued", engine=event["id"], department_owner=owner))
 
 
 async def _follow(row: Row) -> None:
     """Show on the card what its event waits for. The engine may also end the event without asking the role."""
     event = await store.require(row["engine"])
+    if _brief_task(event) != row["id"]:
+        return
     if event["state"] in office_pm.ENDED:
         if event["state"] == "done" and row.get("estimate_pending"):
             await _give_back(row, MISSING_ESTIMATE)
@@ -148,10 +152,24 @@ async def _stop(event: Row, row: Row) -> roles.Done | roles.Fail | None:
     return roles.Fail(reason, effect)
 
 
+def _brief_task(event: Row) -> str | None:
+    if (event.get("source") != SOURCE or event.get("kind") != BRIEF
+            or event.get("agent") != pm_engine.PM or event.get("role") != pm_engine.PM):
+        return None
+    data = event.get("data")
+    payload = data.get("payload") if isinstance(data, dict) else None
+    task_id = payload.get("task_id") if isinstance(payload, dict) else None
+    return task_id if isinstance(task_id, str) and task_id else None
+
+
 async def _live(event: Row) -> Row | None:
     """Return the brief only while this event owns it."""
-    row = await st.find(office_pm.KIND, event["data"]["payload"]["task_id"])
-    return row if row and row["state"] in office_pm.ACTIVE and row.get("engine") == event["id"] else None
+    task_id = _brief_task(event)
+    if not task_id or not event.get("id"):
+        return None
+    row = await st.find(office_pm.KIND, task_id)
+    return row if (row and row["state"] in office_pm.ACTIVE and row.get("engine") == event["id"]
+                   and row.get("department_owner", pm_engine.PM) == pm_engine.PM) else None
 
 
 def _wait(event: Row, reason: str, ready: Row, seconds: int = 60) -> roles.Done | roles.Wait:
