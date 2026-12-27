@@ -29,7 +29,7 @@ export const activeSettings = q => q.versions.find(v => v.version === q.active_v
 const smoke = q => /(^|[.-])smoke([.-]|$)/.test(q.name);
 export const archived = q => q.kind !== "system" && q.active_version == null &&
   (smoke(q) || (q.versions.length > 0 && q.versions.every(v => v.status === "retired")));
-export const editable = q => q.kind !== "system" || q.editable === true;
+export const editable = q => q.editable !== false && (q.kind !== "system" || q.editable === true);
 
 function billingType(model) {
   const type = model.billing_type ?? model.price?.kind;

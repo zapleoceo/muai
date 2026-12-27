@@ -27,10 +27,6 @@ def stores(monkeypatch):
         calls["kv"] += 1
         return KV
 
-    async def kv_find(kind, key):
-        calls["kv"] += 1
-        return KV[0]
-
     async def pg_rows():
         calls["pg"] += 1
         return pg["rows"]
@@ -39,21 +35,10 @@ def stores(monkeypatch):
         calls["pg"] += 1
         return None if pg.get("stale") else pg["rows"]
 
-    async def pg_find(key):
-        calls["pg"] += 1
-        return pg["rows"][0]
-
-    async def pg_find_fresh(key):
-        calls["pg"] += 1
-        return (not pg.get("stale")), pg["rows"][0] if pg["rows"] else None
-
     pg = {"rows": [dict(r) for r in KV]}
     monkeypatch.setattr(fr.st, "rows", kv_rows)
-    monkeypatch.setattr(fr.st, "find", kv_find)
     monkeypatch.setattr(fr.repo, "records_all", pg_rows)
-    monkeypatch.setattr(fr.repo, "record_all", pg_find)
     monkeypatch.setattr(fr.repo, "records_if_fresh", pg_fresh)
-    monkeypatch.setattr(fr.repo, "record_if_fresh", pg_find_fresh)
     return calls, pg
 
 
@@ -71,7 +56,6 @@ async def test_kv_mode_never_touches_pg(monkeypatch, stores):
     calls, _ = stores
     monkeypatch.setenv("FINANCE_READ", "kv")
     assert await fr.rows("finance") == KV
-    assert await fr.find("finance", "a") == KV[0]
     assert calls["pg"] == 0
 
 
@@ -111,17 +95,14 @@ async def test_pg_fallback_reads_pg_then_falls_back(monkeypatch, stores, caplog)
     pg["rows"] = [{"id": "p"}]
     monkeypatch.setenv("FINANCE_READ", "pg_fallback")
     assert await fr.rows("finance") == [{"id": "p"}]
-    assert await fr.find("finance", "p") == {"id": "p"}
     assert calls["kv"] == 0
 
     async def boom(*_):
         raise RuntimeError("secret detail")
 
     monkeypatch.setattr(fr.repo, "records_if_fresh", boom)
-    monkeypatch.setattr(fr.repo, "record_if_fresh", boom)
     with caplog.at_level(logging.WARNING, logger="dashboard.finance_read"):
         assert await fr.rows("finance") == KV
-        assert await fr.find("finance", "a") == KV[0]
     assert "secret detail" not in caplog.text
 
 
@@ -132,7 +113,6 @@ async def test_pg_fallback_stale_mirror_reads_kv(monkeypatch, stores):
     pg["stale"] = True
     monkeypatch.setenv("FINANCE_READ", "pg_fallback")
     assert await fr.rows("finance") == KV
-    assert await fr.find("finance", "a") == KV[0]
 
 
 @pytest.mark.asyncio
@@ -180,16 +160,12 @@ async def test_shadow_counts_survive_in_the_database(sqlite_db, monkeypatch):
     async def records():
         return tables
 
-    async def record(key):
-        return tables[0]
-
     async def boom():
         raise RuntimeError("777.77")
 
     monkeypatch.setattr(fr.repo, "records_all", records)
-    monkeypatch.setattr(fr.repo, "record_all", record)
     await fr.rows("finance")
-    await fr.find("finance", "a")
+    await fr.rows("finance")
     doc = await _day("shadow")
     assert (doc["same"], doc["differ"], doc["error"], doc["documents_differ"]) == (2, 0, 0, 0)
     assert "last_problem" not in doc

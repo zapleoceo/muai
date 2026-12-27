@@ -21,7 +21,9 @@ LONG = ("Замер RAM на сервере: пик 7,1 ГБ при сборке
         "Подробности по каждому процессу ниже.\n"
         "Ждёт: замер Codex после сброса лимита 27.12\n"
         "Проверка: 27.12 после сброса\n" + "Строка отчёта. " * 40)
-REPORT = "Замер RAM на сервере: пик 7,1 ГБ при сборке. " * 12
+REPORT_LEAD = "Замер RAM на сервере: пик 7,1 ГБ при сборке."
+REPORT = (REPORT_LEAD + " ") * 12
+PLAIN_WAIT = "Ожидаем подтверждённый результат внешней проверки. " + "Дополнительные сведения о проверке. " * 12
 # Обычный отчёт со строками «Проверка:» и «Разблокирует:», но без «Ждёт:» — меток в нём нет.
 STRAY = ("Сборка прошла, тесты зелёные.\nПроверка: pytest 412 passed\nРазблокирует: никто, всё готово\n"
          + "Строка отчёта. " * 20)
@@ -89,7 +91,7 @@ async def test_written_reason_outlives_its_deadline(sqlite_db):
 async def test_facts_of_every_kind(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
-        found = await page.evaluate("""async ({long, report, stray, far}) => {
+        found = await page.evaluate("""async ({long, report, stray, far, plainWait}) => {
           const {waitFacts, shortReason} = await import('./static/js/views/wait-facts.js');
           const at = '2026-12-27T10:00:00';
           const base = {state: 'waiting', waiting_until: at, wait_elapsed: false};
@@ -121,6 +123,10 @@ async def test_facts_of_every_kind(served, chromium):
             bare: of({}),
             marked: of({waits_for: {kind: 'time'}, attention_reason: long, next_checkpoint_at: '2026-12-26T09:00:00'}),
             report: of({waits_for: {kind: 'time'}, attention_reason: report}),
+            plainWait: of({waits_for: {kind: 'time'}, attention_reason: plainWait}),
+            holderPause: of({state: 'paused', board_stage: 'paused', owner_signal: null,
+              waiting_until: null, attention_reason: plainWait, waits_for: {kind: 'time'}}),
+            uncut: of({attention_reason: 'Согласование ' + 'проверки '.repeat(30)}),
             elapsed: of({waits_for: {kind: 'time'}, attention_reason: 'Ждём окно', wait_elapsed: true}),
             // После срока сервер `waits_for` вида time уже не отдаёт.
             elapsedAlone: of({attention_reason: 'Ждём окно', wait_elapsed: true}),
@@ -146,7 +152,7 @@ async def test_facts_of_every_kind(served, chromium):
                      next_checkpoint_at: null}),
             shorts: [shortReason(null), shortReason('Ждём окно.'), shortReason('ждём: доступ к БД\\nдальше отчёт')],
           };
-        }""", {"long": LONG, "report": REPORT, "stray": STRAY, "far": FAR})
+        }""", {"long": LONG, "report": REPORT, "stray": STRAY, "far": FAR, "plainWait": PLAIN_WAIT})
         assert found["none"] is None and found["answered"] is None
         assert found["owner"]["kind"] == "owner" and found["owner"]["waits"] == "ответа Дмитрия: Какой домен?"
         assert found["owner"]["unblocks"] == "Ответ Дмитрия на вопрос в карточке"
@@ -187,8 +193,16 @@ async def test_facts_of_every_kind(served, chromium):
         marked = found["marked"]
         assert marked["waits"] == "замер Codex после сброса лимита 27.12" and marked["full"] == LONG
         assert marked["next"].startswith("27.12 после сброса · Следующая проверка ") and " · Срок " in marked["next"]
-        # Длинный отчёт без строки «Ждёт:» не выдаётся за причину.
-        assert found["report"]["waits"] == "Коротко не записано, полная причина ниже"
+        # Целая первая фраза записанной причины и полный исходный текст.
+        assert found["report"]["waits"] == REPORT_LEAD
+        assert found["plainWait"]["waits"] == "Ожидаем подтверждённый результат внешней проверки."
+        assert found["plainWait"]["full"] == PLAIN_WAIT
+        assert found["holderPause"]["kind"] == "pause"
+        assert found["holderPause"]["waits"] == "снятия паузы: Ожидаем подтверждённый результат внешней проверки."
+        assert found["holderPause"]["unblocks"] == "Снятие паузы"
+        assert found["holderPause"]["full"] == PLAIN_WAIT
+        assert found["uncut"]["waits"] == "Коротко не записано, полная причина ниже"
+        assert found["uncut"]["full"].startswith("Согласование ")
         assert found["report"]["full"] == REPORT
         assert found["elapsed"]["next"].startswith("Срок вышел ")
         alone = found["elapsedAlone"]
@@ -270,7 +284,7 @@ async def test_obstacle_after_the_deadline_has_its_own_line(served, chromium):
             if waits is None and kind == "task":
                 waits = "закрытия другой карточки"
             elif waits is None:
-                waits = {"long": "Коротко не записано, полная причина ниже"}.get(
+                waits = {"long": REPORT_LEAD}.get(
                     reason, "Причина не указана" if reason in ("mark", "none")
                     else "Записано служебным текстом, он ниже в раскрытии")
             assert facts["waits"] == waits, name
@@ -337,6 +351,9 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
     items = [
         _item("w-long", attention_reason=LONG, waits_for={"kind": "time"}),
         _item("w-report", attention_reason=REPORT, waits_for={"kind": "time"}),
+        _item("w-plain", attention_reason=PLAIN_WAIT, waits_for={"kind": "time"}),
+        _item("w-holder-pause", state="paused", board_stage="paused", owner_signal=None, waiting_until=None,
+              attention_reason="Не начинать до согласованной даты.", waits_for={"kind": "time"}),
         _item("w-none", attention_reason="Причина ожидания не указана", wait_basis="missing"),
         _item("w-quota", attention_reason="executor_quota", wait_basis="quota"),
         _item("w-task", attention_reason="depends_on=T-42", waits_for={"kind": "task", "task_id": "T-42"}),
@@ -376,8 +393,14 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
             "Разблокирует: Событие не привязано: снимет срок или шаг исполнителя")
         await expect(long.locator("[data-wait-next]")).to_contain_text("27.12 после сброса")
         await expect(long.locator(".kwait-text")).to_be_hidden()
-        await expect(block("w-report").locator("[data-wait-what]")).to_have_text(
-            "Ждёт: Коротко не записано, полная причина ниже")
+        await expect(block("w-report").locator("[data-wait-what]")).to_have_text("Ждёт: " + REPORT_LEAD)
+        await expect(block("w-plain").locator("[data-wait-what]")).to_have_text(
+            "Ждёт: Ожидаем подтверждённый результат внешней проверки.")
+        await expect(block("w-plain").locator(".kwait-text")).to_have_text(PLAIN_WAIT.strip())
+        await expect(block("w-holder-pause")).to_have_attribute("data-wait", "pause")
+        await expect(block("w-holder-pause").locator("[data-wait-what]")).to_have_text(
+            "Ждёт: снятия паузы: Не начинать до согласованной даты.")
+        await expect(block("w-holder-pause").locator("[data-wait-by]")).to_have_text("Разблокирует: Снятие паузы")
         for key in ("w-none", "w-quota"):
             await expect(block(key)).to_have_attribute("data-wait", "missing")
             await expect(block(key).locator("[data-wait-what]")).to_have_text("Ждёт: Причина не указана")

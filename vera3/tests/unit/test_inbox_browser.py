@@ -98,8 +98,18 @@ async def test_inbox_route_filter_and_enqueue(served, chromium, width):
     await page.locator('[data-card="task:main:T-free"]').wait_for()
     assert posts == ["/console/api/inbox/1/task"]
     await page.get_by_role("button", name="Назад", exact=True).click()
-    await view.locator(".inbox-person", has_text="PM Astra Acer").wait_for()
-    await view.get_by_text("Дот", exact=True).wait_for()
+    # The actual lease holder is the single displayed executor, not the stale assignee.
+    row = view.locator('[data-id="1"]')
+    holder = row.locator(".inbox-person")
+    await holder.wait_for()
+    assert await holder.inner_text() == "PM Astra Acer"
+    executor = row.locator(".inbox-path .inbox-step").filter(
+        has=page.get_by_text("Исполнитель", exact=True))
+    await executor.locator("dd").wait_for()
+    assert await executor.count() == 1
+    assert await executor.locator("dd").inner_text() == "PM Astra Acer"
+    assert not await row.get_by_text("Отвечает", exact=True).count()
+    assert not await row.get_by_text("Дот", exact=True).count()
     assert not await view.get_by_role("button", name="Поставить в очередь").count()
     await view.get_by_role("button", name="Открыть карточку").click()
     await page.locator('[data-card="task:main:T-free"]').wait_for()

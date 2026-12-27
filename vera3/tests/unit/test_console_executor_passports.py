@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from dashboard.console.queue_view import board_view
 from vera_shared.db.models_office_registry import OfficeExecutorRow
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.timeutil import utc_naive_now
 
@@ -59,3 +59,41 @@ async def test_server_agent_shows_the_model_of_its_run(sqlite_db):
     board = {item.task_id: item.holder.passport.model_dump() for item in (await board_view(now)).items}
     assert board["run"] == {"name": "Claude, сервер", "model": "Claude Sonnet 5"}
     assert board["idle"]["model"] == "Claude Opus 5.6"  # прогон прошлой аренды не считается
+
+
+async def test_a_released_card_names_who_goes_on_not_the_earlier_label(sqlite_db):
+    """Выдали broker-codex, делал broker-claude и отпустил на проверку: на карточке он, поле не меняется."""
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        db.add(_instance("li_s", "broker-claude", None))
+        await db.flush()
+        db.add_all([RoomTaskRow(room="main", task_id=ident, title=ident, created_by="owner", status=status,
+                                responsible="broker-codex", holder_instance=instance, holder_epoch=1 if instance else None)
+                    for ident, status, instance in (("sent", "blocked", "li_s"), ("new", "open", None))])
+        await db.commit()
+    board = {item.task_id: item for item in (await board_view(now)).items}
+    assert board["sent"].responsible == "broker-claude" and board["sent"].assignee.name == "Claude, сервер"
+    assert board["new"].responsible == "broker-codex"  # ещё никто не брал: назначение видно
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "sent"))).responsible == "broker-codex"
+
+
+async def test_a_release_request_renames_only_the_card_it_is_still_about(sqlite_db):
+    """Просьба о выпуске меняет только показ: не у готовой, не у открытой и не после нового взятия."""
+    now = utc_naive_now()
+    asked, later = now - timedelta(hours=1), now - timedelta(minutes=1)
+    cards = {"legit": "blocked", "stale": "blocked", "open": "open", "done": "done"}
+    async with sqlite_db() as db:
+        db.add_all([RoomTaskRow(room="main", task_id=ident, title=ident, created_by="owner", status=status,
+                                responsible="broker-codex",
+                                holder_session="broker-claude" if status == "blocked" else None)
+                    for ident, status in cards.items()])
+        db.add_all([RoomMessageRow(room="main", message_id=f"office-release:{n}", from_agent="broker-claude",
+                                   to_agent="claude-duet", task_id=ident, status="request", body="x", created_at=asked)
+                    for n, ident in enumerate(cards)])
+        db.add(RoomTaskEventRow(room="main", task_id="stale", kind="claimed", agent="broker-claude", at=later))
+        await db.commit()
+    board = {"done": "broker-codex"} | {item.task_id: item.responsible for item in (await board_view(now)).items}
+    assert board == {"legit": "claude-duet", "stale": "broker-claude", "open": "broker-codex", "done": "broker-codex"}
+    async with sqlite_db() as db:
+        assert {(await db.get(RoomTaskRow, ("main", ident))).responsible for ident in cards} == {"broker-codex"}

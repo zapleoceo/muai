@@ -1,7 +1,7 @@
 /** Верх карточки задачи: только то, из чего можно сделать вывод. Остальное лежит в «Служебном». */
 import { batchText, notStarted } from "../batch-stage.js";
 import { h } from "../dom.js";
-import { executorOf, executorPill, otherResponsible } from "../executor.js";
+import { executorOf, executorPill } from "../executor.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { avatar, modelOf, ownFace } from "../portraits.js";
 import { actorName, agentName, checkpointText, plain, since } from "../ui.js";
@@ -77,7 +77,7 @@ function former(span) {
 }
 
 function people(card, item) {
-  const now = executorOf({...item, responsible: card.responsible}), spans = new Map((card.performed ?? []).map((span) => [span.name, span]));
+  const now = executorOf(item), spans = new Map((card.performed ?? []).map((span) => [span.name, span]));
   const past = [...spans.values()].filter(({name}) => now?.id !== name).sort((a, b) => parseUtc(b.until) - parseUtc(a.until));
   if (!now && !past.length) return null;
   const cards = past.map(former), rest = cards.splice(RECENT);
@@ -89,7 +89,7 @@ function people(card, item) {
 
 /** Факты для «Служебного»: ничего не теряется, но и вывода из них не сделать. */
 export function serviceFacts(card, item) {
-  const {text, full} = headline(card, item), other = otherResponsible({...item, responsible: card.responsible});
+  const {text, full} = headline(card, item);
   const unseen = (value) => value && !repeats(value, text) && !repeats(value, full) && value;
   return [
     ["Этап", unseen(batchText(item))],
@@ -97,8 +97,8 @@ export function serviceFacts(card, item) {
     ["Причина", unseen(item.attention_reason)],
     ["Мешает сейчас", unseen(item.wait_obstacle)],
     ["Последняя запись", unseen(item.progress_text)],
-    ["Отвечает", other && [other.name, other.model].filter(Boolean).join(" · ")],
-    ["Ответственный", card.responsible || (checkpointText(item) && "Не назначен")],
+    // Пока карточку держат, имя уже стоит сверху: второе здесь только сбивает.
+    ["Ответственный", !item.holder && (item.responsible || (checkpointText(item) && "Не назначен"))],
     ["Следующая проверка", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначена")],
     pauseFact(card),
     ...estimateFacts(card),
@@ -109,9 +109,7 @@ export function taskSummary(card, item) {
   const action = item.board_action;
   return h("section", {class: "task-summary", "aria-label": "Главное о задаче"},
     track(card, item),
-    otherResponsible({...item, responsible: card.responsible}) ?
-      h("span", {}, "Отвечает " + otherResponsible({...item, responsible: card.responsible}).name) :
-      !finished(item) && !item.holder && !card.responsible ? h("span", {}, "Ответственный не назначен") : null,
+    !finished(item) && !item.holder && !card.responsible ? h("span", {}, "Ответственный не назначен") : null,
     revisions(item, true),
     action && ["check", "release"].includes(item.board_stage)
       ? fold("board-action", "task-step", label(action.actor ? agentName(action.actor) : action.role), action.condition) : null,

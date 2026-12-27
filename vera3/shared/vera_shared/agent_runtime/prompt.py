@@ -31,6 +31,7 @@ class AgentBrief:
     name: str
     goal: str
     good_result: str
+    sources_hint: str = SOURCES_HINT
 
 
 DISPATCHER = AgentBrief(
@@ -52,7 +53,8 @@ def _json(value: Any) -> str:
 
 
 def stable_part(agent: AgentBrief, catalog: Mapping[str, Any] | None, rules: str) -> str:
-    have = SOURCES_HINT + "\n" + _json(catalog) if catalog else "Инструментов нет: работай по контексту события."
+    have = "\n".join(filter(None, (agent.sources_hint, _json(catalog)))) if catalog else (
+        "Инструментов нет: работай по контексту события.")
     blocks = (("Цель", agent.goal), ("Что у тебя есть", have),
               ("Хороший результат", agent.good_result),
               ("Правила владельца", rules.strip() or "Отдельных правил нет."))

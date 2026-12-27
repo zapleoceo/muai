@@ -5,13 +5,17 @@ import { utcMs } from "../format.js";
 
 export function routeState(card) {
   if (card.route_state) return card.route_state; // anonymous aggregate, no personal details
-  const stage=card.board_stage, group=statusOf(card).group;
-  if (stage==="paused" || card.owner_signal==="deferred") return "wait";
-  if (stage==="stuck" || !stage && group==="stuck") return "problem";
-  if (["waiting","me","new"].includes(stage) || card.question_with || card.asks_owner ||
-      group==="waiting" || card.state==="handoff_pending") return "wait";
-  if (stage==="check" && card.holder && card.board_action?.availability==="reserved") return "work";
-  return card.holder && (stage==="work" || group==="work") ? "work" : "wait";
+  const stage=card.board_stage;
+  if (stage != null) {
+    if (stage==="stuck") return "problem";
+    if (card.holder && (stage==="work" || stage==="check" && card.board_action?.availability==="reserved")) return "work";
+    return "wait";
+  }
+  const group=statusOf(card).group;
+  if (card.owner_signal==="deferred") return "wait";
+  if (group==="stuck") return "problem";
+  if (card.question_with || card.asks_owner || group==="waiting" || card.state==="handoff_pending") return "wait";
+  return card.holder && group==="work" ? "work" : "wait";
 }
 
 function place(item) {

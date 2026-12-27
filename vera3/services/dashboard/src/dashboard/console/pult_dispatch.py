@@ -39,6 +39,7 @@ def _parameters(operation: str, spec: dict, definitions: dict) -> dict:
     content = spec.get("requestBody", {}).get("content", {})
     body = content.get("application/json", {}).get("schema")
     custom = {"POST agents/prompts": agent_prompts.Update,
+              "POST agents/roles": agent_prompts.RoleUpdate,
               "POST sniffer/agent-settings": sniffer._AgentUpdate,
               "POST sniffer/reject-retry": sniffer._Retry}
     if operation in custom:
