@@ -541,8 +541,11 @@ async def test_classified_waits_do_not_look_like_an_incoming_queue(served, chrom
         await expect(station).to_contain_text("Ждут решения: 11")
         await station.click()
         panel = office.locator("[data-vo-department-detail=in]")
+        await expect(panel.locator(".vo-card")).to_have_count(8)
+        await panel.get_by_role("button", name="Показать ещё 3 из 3").click()
         await expect(panel.locator(".vo-card")).to_have_count(11)
         await expect(panel.locator(".vo-card").first).to_contain_text("Ждёт решения")
+        await expect(panel.locator(".vo-card").last).to_contain_text("Ждёт решения")
         assert not errors
     finally:
         await page.context.close()
