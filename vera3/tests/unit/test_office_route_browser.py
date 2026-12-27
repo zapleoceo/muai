@@ -50,15 +50,33 @@ async def test_route_counts_and_sla(served, chromium):
     try:
         result = await page.evaluate("""async () => {
           const {routeState,routeSla,routeGroups}=await import('./static/js/shell/office-route-data.js');
+          const {officeRoute}=await import('./static/js/shell/office-route.js');
           const holder={agent:'dot'}, item={holder,state:'in_progress',board_stage:'work'};
+          const legacy={holder,state:'in_progress'};
+          const waiting={room:'main',task_id:'waiting',area:'work',title:'WAIT_PASSED',state:'waiting',
+                         board_stage:'waiting',review:'passed'};
+          const check={...waiting,task_id:'check',title:'CHECK_PASSED',board_stage:'check',holder};
+          const release={...legacy,board_stage:'release',review:'check'};
+          const privateWait={...waiting,room:'private',title:'PRIVATE_WAIT',area:'personal'};
           const cards=[item,{...item,board_stage:'waiting'},{...item,board_stage:'stuck'},
-            {state:'unassigned'},{...item,review:'check'},{...item,review:'passed'}];
-          const g=routeGroups({items:cards});
+            {state:'unassigned'},{...legacy,review:'check'},{...legacy,review:'passed'},waiting,check,release,privateWait];
+          const board={items:cards}, g=routeGroups(board);
+          let clicked;
+          const route=officeRoute({task:(room,id)=>{clicked=[room,id];}});
+          document.body.append(route.root);
+          route.update({board});
+          route.root.querySelector('.or-waiting').click();
+          const waits=[...route.root.querySelectorAll('.or-list .or-subject')].map(node=>node.textContent);
+          route.root.querySelector('.or-list > button').click();
+          route.root.querySelector('.or-check').click();
+          const checks=[...route.root.querySelectorAll('.or-list .or-subject')].map(node=>node.textContent);
+          route.root.remove();
           return [g.dev.map(routeState),g.check.length,g.release.length,g.queue.map(routeState),
             routeSla({total:10,in_time_share:0.9,target_ms:60000}).target,routeSla({}).percent,
-            routeGroups(null)];
+            routeGroups(null),waits,checks,clicked];
         }""")
-        assert result == [["work", "wait", "problem"], 1, 1, ["wait"], "за 60 с", "—", None]
+        assert result == [["work", "wait", "problem"], 2, 2, ["wait", "wait", "wait"], "за 60 с", "—", None,
+                          ["WAIT_PASSED"], ["CHECK_PASSED"], ["main", "waiting"]]
         assert not errors
     finally:
         await page.context.close()

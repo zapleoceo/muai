@@ -19,7 +19,7 @@ const face=(id,name)=>h("span",{class:"or-face","data-face":id,"aria-hidden":"tr
     src:"library/avatars/office-v10-"+id+".webp"}));
 const dot=(id,text)=>h("span",{"data-tone":id},h("i",{}),text);
 const title=(label,n)=>span("title",h("b",{},label),h("strong",{},number(n)));
-const names={send:"Исходящие",development:"Разработка",finance:"Финансы",check:"ОТК",questions:"Эскалация",queue:"Без исполнителя"};
+const names={send:"Исходящие",development:"Разработка",finance:"Финансы",check:"ОТК",questions:"Эскалация",queue:"Без исполнителя",waiting:"Ждут"};
 
 function load(items) {
   if (!items) return small("—");
@@ -89,7 +89,8 @@ export function officeRoute({jump,task}) {
     const place=(id,...content)=>act(id,()=>names[id]?toggle(id):jump(id),...content);
     const member=(p)=>h("span",{title:p.name,"data-actor":p.actor,"data-ref":p.ref},face(p.id,p.name),small(p.name));
     const question=groups?.questions[0];
-    const header=span("bar",...Object.entries(labels).map(([id,label])=>dot(id,label)),
+    const header=span("bar",...Object.entries(labels).map(([id,label])=>id==="wait" && groups?.waiting.length
+      ? place("waiting",dot(id,label+" · "+groups.waiting.length)) : dot(id,label)),
       question&&place("questions","Эскалация · ",question.question_with||"Владелец",
         groups.questions.length>1?" +"+(groups.questions.length-1):""));
     const financeInfo=finance?.available===true?"В очереди финансиста · "+number(finance.queue):"";
@@ -122,7 +123,7 @@ export function officeRoute({jump,task}) {
   function list(items) {
     const open=()=>jump(selected);
     return h("section",{class:"or-list","data-key":"items-"+selected},
-      h("div",{},h("b",{},person?.name||names[selected]),!["questions","send"].includes(selected)&&h("button",{type:"button",onclick:open},"Открыть раздел ↗"),
+      h("div",{},h("b",{},person?.name||names[selected]),!["questions","send","waiting"].includes(selected)&&h("button",{type:"button",onclick:open},"Открыть раздел ↗"),
         h("button",{type:"button",onclick:()=>toggle(null)},"Закрыть")),
       !items?.length&&small(items?selected==="send"?"На доске нет назначенных исходящих":"Нет рабочих карточек":"Доска недоступна"),
       ...(items??[]).slice(0,limit).map(i=>h("button",{type:"button","data-key":JSON.stringify([i.room,i.task_id]),

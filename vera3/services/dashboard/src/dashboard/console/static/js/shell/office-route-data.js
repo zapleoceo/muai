@@ -14,8 +14,10 @@ export function routeState(card) {
 }
 
 function place(item) {
-  if (item.review==="passed" || item.board_stage==="release") return "release";
-  if (item.review==="check" || item.board_stage==="check") return "check";
+  const stage=item.board_stage;
+  // Review describes past evidence, not a replacement for the authoritative board stage.
+  if (stage==="release" || !stage && item.review==="passed") return "release";
+  if (stage==="check" || !stage && item.review==="check") return "check";
   if (["outgoing","sender","outbound"].includes(item.holder?.agent)) return "send";
   const role=stationOf(item.holder);
   if (role && role!=="watch") return role;
@@ -32,11 +34,12 @@ export function responsible(item) {
 }
 
 export function routeGroups(board) {
-  const groups={dev:[],send:[],pm:[],check:[],finance:[],dispatch:[],release:[],queue:[],vera:[],questions:[]};
+  const groups={dev:[],send:[],pm:[],check:[],finance:[],dispatch:[],release:[],queue:[],vera:[],questions:[],waiting:[]};
   if (!board) return null;
   for (const item of openCards(board)) {
     const role=place(item);
     groups[role].push(item);
+    if (["waiting","me"].includes(item.board_stage)) groups.waiting.push(item);
     if (item.area==="work" && (item.question_with || item.asks_owner)) groups.questions.push(item);
   }
   groups.development=[...groups.pm,...groups.dev];
