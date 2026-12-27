@@ -124,6 +124,13 @@ async def test_facts_of_every_kind(served, chromium):
             marked: of({waits_for: {kind: 'time'}, attention_reason: long, next_checkpoint_at: '2026-12-26T09:00:00'}),
             report: of({waits_for: {kind: 'time'}, attention_reason: report}),
             plainWait: of({waits_for: {kind: 'time'}, attention_reason: plainWait}),
+            milestone: of({waits_for: {kind: 'time'}, attention_reason:
+              'Прошлая проверка завершена. Ждём подтверждения нового результата. ' + report}),
+            actualExternal: of({board_stage: 'waiting', waits_for: {kind: 'external', agent: 'pm'},
+              attention_reason: 'Ждём разрешённый доступ; затем проверить к обеду.',
+              next_step: 'Ждёт: Проверить к обеду\\nРазблокирует: старое условие\\nПроверка: старая дата'}),
+            redactClause: of({waits_for: {kind: 'time'}, attention_reason:
+              'Прошлая проверка завершена. Ждём /opt/secret/file. Потом контроль.'}),
             holderPause: of({state: 'paused', board_stage: 'paused', owner_signal: null,
               waiting_until: null, attention_reason: plainWait, waits_for: {kind: 'time'}}),
             uncut: of({attention_reason: 'Согласование ' + 'проверки '.repeat(30)}),
@@ -197,6 +204,15 @@ async def test_facts_of_every_kind(served, chromium):
         assert found["report"]["waits"] == REPORT_LEAD
         assert found["plainWait"]["waits"] == "Ожидаем подтверждённый результат внешней проверки."
         assert found["plainWait"]["full"] == PLAIN_WAIT
+        assert found["milestone"]["waits"] == "Ждём подтверждения нового результата."
+        assert found["milestone"]["full"].startswith("Прошлая проверка завершена.")
+        assert found["actualExternal"]["waits"] == "Ждём разрешённый доступ"
+        assert found["actualExternal"]["unblocks"].startswith("Условие подтверждает")
+        assert "старая дата" not in found["actualExternal"]["next"]
+        assert found["actualExternal"]["full"] == "Ждём разрешённый доступ; затем проверить к обеду."
+        assert "Прошлая проверка" not in _face(found["redactClause"])
+        assert "/opt/secret/file" not in _face(found["redactClause"])
+        assert "/opt/secret/file" in found["redactClause"]["full"]
         assert found["holderPause"]["kind"] == "pause"
         assert found["holderPause"]["waits"] == "снятия паузы: Ожидаем подтверждённый результат внешней проверки."
         assert found["holderPause"]["unblocks"] == "Снятие паузы"
