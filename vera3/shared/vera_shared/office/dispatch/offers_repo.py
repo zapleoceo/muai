@@ -11,7 +11,7 @@ from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import pm_executor_selection
+from vera_shared.office import pm_executor_selection, pm_owner_choice
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import open_mark, submitter_of
@@ -30,6 +30,9 @@ async def can_receive_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, a
     A card with an unfinished broker run stays eligible here: live, retry and office_accept
     themselves limit it to broker executors."""
     if task.pending_handoff_to or (task.waiting_until and task.waiting_until > now):
+        return False
+    if (task.responsible in pm_owner_choice.PENDING_ASSIGNEES
+            and pm_owner_choice.awaits_pick(task, await pm_owner_choice.policy_for(s, task))):
         return False
     return await _still_eligible(s, task, now, agent, broker_offer=True)
 

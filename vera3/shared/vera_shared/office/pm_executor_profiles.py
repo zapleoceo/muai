@@ -12,7 +12,7 @@ from vera_shared.office import pm_presence
 
 
 async def profiles(db, now: datetime, *,
-                   unknown: bool = False) -> dict[str, tuple[str, str, str | None]]:
+                   unknown: bool = False, epochs: dict[str, int] | None = None) -> dict[str, tuple[str, str, str | None]]:
     """Instance -> principal, session, declared model. Never guess from the session name.
 
     unknown: also a live session that has declared no model, with None, for a PM card that only
@@ -50,4 +50,6 @@ async def profiles(db, now: datetime, *,
             found[inst.instance_id] = (inst.principal, session, model)
         elif unknown:
             found[inst.instance_id] = (inst.principal, session, None)
+        if epochs is not None and inst.instance_id in found:
+            epochs[inst.instance_id] = inst.epoch
     return found

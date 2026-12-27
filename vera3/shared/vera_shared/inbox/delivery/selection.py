@@ -153,6 +153,7 @@ class _Route:
     pooled: bool = False
     quota: float | None = None
     fit: int = pm_model_fit.FAMILY  # how the model suits the brief, see pm_model_fit.model_fit
+    epoch: int | None = None
 
     @property
     def reserve(self) -> bool:
@@ -230,7 +231,8 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
         specialists.append(specialist)
     fixed = {*specialists, *pm_reach.watchers(project, goal)}
     # A PM card and a personal one do not leave out a live session without a declared model, the rest stays as it was.
-    profiles = await pm_executor_profiles.profiles(db, now, unknown=bool(models) or private)
+    epochs: dict[str, int] = {}
+    profiles = await pm_executor_profiles.profiles(db, now, unknown=bool(models) or private, epochs=epochs)
     if not profiles:
         return {}
     reach = await pm_reach.look(db, room, now, project, profiles, task_id=skip_task, private=private,
@@ -271,7 +273,7 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
         # With a brief: the model and the quota, then the earliest finish, the share of busy slots, then the price.
         cost = (*verdict.rank, load / slots, price) if models else (price, load / slots)
         ranked.append((not own, pooled, quality, *cost, now - at, label,
-                       _Route(principal, model, at, ident, pooled, verdict.quota, verdict.fit)))
+                       _Route(principal, model, at, ident, pooled, verdict.quota, verdict.fit, epochs.get(ident))))
     dots = [entry for entry in ranked if entry[-2].casefold() == "dot"]
     if len(dots) > 1:
         chosen = max(dots, key=lambda entry: ((entry[-2], entry[-1].principal) in reach.listening,

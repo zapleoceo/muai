@@ -11,7 +11,13 @@ from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.delivery import delivery_issue, selection
 from vera_shared.llm.agent_registry import get_agent
 from vera_shared.llm.templates_dashboard import TEMPLATES
-from vera_shared.office import common_pool, fitness, pm_engine, pm_lease_refusal
+from vera_shared.office import (
+    common_pool,
+    fitness,
+    pm_engine,
+    pm_lease_refusal,
+    pm_owner_choice,
+)
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.full_brief import ACTION, WRITER, card_step
 from vera_shared.office.intake_common import office_room
@@ -24,6 +30,8 @@ from vera_shared.office.pm_intake import enqueue as enqueue
 from vera_shared.office.pm_intake import required as required
 from vera_shared.office.pm_owner_choice import CHOOSING as CHOOSING
 from vera_shared.office.pm_owner_choice import ISSUED as ISSUED
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
+from vera_shared.office.pm_owner_choice import UNPREPARED as UNPREPARED
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, snooze_until
@@ -37,7 +45,6 @@ from dashboard.console.studio_team import state as st
 
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
 EXISTS = "Карточка уже есть"
-UNPREPARED = "Исходное поручение в общем пуле, контекст уточнит исполнитель"
 
 
 async def preparing(task_id: str) -> bool:
@@ -146,7 +153,14 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         return
     lacking: Counter = Counter()
     found = None if unprepared else await executor(db, live, lacking)
-    target, route, pool = found or (SERVER_DISPATCHER, None, None)
+    waiting_assignee = (SERVER_DISPATCHER if unprepared or private_project(live["project"])
+                        else PM_WAITING_ASSIGNEE)
+    target, route, pool = found or (waiting_assignee, None, None)
+    binding = {}
+    if route and waiting_assignee == PM_WAITING_ASSIGNEE:
+        binding = await pm_owner_choice.executor_binding(db, route.instance_id, route.epoch, route.principal)
+        if binding is None:
+            found, target, route, pool, binding = None, waiting_assignee, None, None, {}
     waiting = f"{CHOOSING}. {waiting_reason(live, lacking)}" if not found and not unprepared else None
     stage = UNPREPARED if unprepared else CHOOSING if waiting else ISSUED
     why = selection.route_reason(route) if route and live.get("models") else None
@@ -154,7 +168,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         live = dict(live, qa_required=True)  # a model below the brief is checked by QA, as the reason says
     live = dict(live, executor_model=route.model if route else None,
                 executor_principal=route.principal if route else None, access_required=live["trusted"],
-                executor_reason=why)
+                executor_reason=why, **binding)
     step = card_step(live["brief"])
     if previous is not None:
         task = previous

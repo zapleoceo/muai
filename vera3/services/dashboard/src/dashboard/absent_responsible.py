@@ -19,6 +19,7 @@ from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.name_book import shown_name
 from vera_shared.office.pm_recovery import is_external
+from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.personal import is_personal
 from vera_shared.room.release_wait import release_ref
@@ -46,8 +47,31 @@ async def _successor(db: AsyncSession, row: Task, now: datetime) -> str:
     if row.lease_holder and row.lease_until and row.lease_until > now:
         return row.holder_session or row.lease_holder
     if row.auto_pickup:
+        policy = await pm_owner_choice.policy_for(db, row)
+        if _pm_controls_selection(row, policy):
+            if (row.recovery_hold or release_ref(row) or await under_review(db, row) or await awaited_ci(db, row)
+                    or await attestation_for(db, row.room, row.task_id) or await _delivery_pending(db, row, now)
+                    or await unresolved(db, row.room, row.task_id)):
+                return row.responsible or ""
+            item = await db.get(Item, ("office_pm", row.task_id), with_for_update=True, populate_existing=True)
+            if not item or not _pm_controls_selection(row, item.body):
+                return row.responsible or ""
+            _clear_pm_selection(item)
+            return pm_owner_choice.PM_WAITING_ASSIGNEE
         return SERVER_DISPATCHER
     return (await coordinator.choose(db, now, selection.PM)).owner
+
+
+def _pm_controls_selection(row: Task, policy: dict | None) -> bool:
+    return bool(policy and policy.get("state") == "ready" and "access_required" in policy
+                and policy.get("responsible") == row.responsible and not policy.get("manual")
+                and policy.get("stage") != pm_owner_choice.UNPREPARED and not is_self_pickup(row.project))
+
+
+def _clear_pm_selection(item: Item) -> None:
+    item.body = {**item.body, "responsible": pm_owner_choice.PM_WAITING_ASSIGNEE,
+                 "executor_instance": None, "executor_epoch": None,
+                 "executor_principal": None, "executor_model": None}
 
 
 async def _delivery_pending(db: AsyncSession, row: Task, now: datetime) -> bool:
@@ -92,7 +116,11 @@ async def _clear_wait_pin(db: AsyncSession, row: Task, now: datetime) -> bool:
         ).order_by(Event.id.desc()).limit(1))
         if block is not None:
             carried["blocked"] = block
-    row.responsible = None
+    if item and _pm_controls_selection(row, pin):
+        _clear_pm_selection(item)
+        row.responsible = pm_owner_choice.PM_WAITING_ASSIGNEE
+    else:
+        row.responsible = None
     row.fencing_token += 1
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action", agent="watchdog",
                        source_kind=SERVICE, at=now, fencing_token=row.fencing_token,
