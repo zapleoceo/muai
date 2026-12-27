@@ -25,7 +25,7 @@ from vera_shared.room.task_events import record_event
 
 #: the period goes on, whoever compares it with the present cuts it
 OPEN = datetime.max
-STARTED = ("Ждёт запаса подписки: у серверных исполнителей он меньше 10% или не подтверждён. "
+STARTED = ("Ждёт запаса подписки: у серверных исполнителей он меньше 5% или не подтверждён. "
            "Предложение уйдёт само, когда запас вернётся.")
 OVER = "Запас подписки больше не причина ожидания."
 

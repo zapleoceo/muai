@@ -94,7 +94,7 @@ async def _claims(db) -> Counter[str]:
 
 async def test_two_executors_of_one_account_take_one_last_place(sqlite_db, pickup) -> None:
     broker = FakeBroker()
-    broker.account = _measured(80.0)  # после одного прогона остаётся ровно 10 %
+    broker.account = _measured(85.0)  # после одного прогона остаётся ровно 5 %
     pair = await _pair(sqlite_db, _board(), broker, "t1", "t2")
     taken = await asyncio.gather(*(ex._pick() for ex in pair))
     assert sorted(taken, key=str) == [None, "accepted"]
@@ -102,11 +102,11 @@ async def test_two_executors_of_one_account_take_one_last_place(sqlite_db, picku
 
 
 async def _aliases(db, *marks: str | None) -> tuple[list[FakeBroker], list[BrokerExecutor]]:
-    """Два имени учётки, у каждого свой ответ брокера; после одного прогона остаётся ровно 10 %."""
+    """Два имени учётки, у каждого свой ответ брокера; после одного прогона остаётся ровно 5 %."""
     board, brokers, pair = _board(), [], []
     for principal, name, mark in zip((FIRST, SECOND), ("owner", "claude-2"), marks, strict=True):
         broker = FakeBroker()
-        broker.account = _measured(80.0, name=name, mark=mark)
+        broker.account = _measured(85.0, name=name, mark=mark)
         brokers.append(broker)
         pair.append(await _join(board, broker, principal, name))
     await set_policy(db, [FIRST, SECOND])
@@ -152,8 +152,8 @@ async def test_a_refused_run_gives_its_place_back(sqlite_db, pickup) -> None:
 @pytest.mark.parametrize("end", ["run.failed", "run.completed"])
 async def test_an_ended_run_frees_the_host_at_once_and_quota_after_a_measurement(
         sqlite_db, pickup, end) -> None:
-    broker, board = FakeBroker(), _board(avail=2100)  # сервер вмещает один прогон
-    broker.account = _measured(70.1, timedelta(minutes=1))
+    broker, board = FakeBroker(), _board(avail=1600)  # сервер вмещает один прогон
+    broker.account = _measured(75.1, timedelta(minutes=1))
     first, second = await _pair(sqlite_db, board, broker, "t1", "t2")
     assert await first._pick() == "accepted"
     assert await second._pick() is None and not second.runs  # место на сервере занято
@@ -161,7 +161,7 @@ async def test_an_ended_run_frees_the_host_at_once_and_quota_after_a_measurement
     await first.pump()
     assert not first.runs
     assert await second._pick() is None  # замер расхода этого прогона ещё не видел
-    broker.account = _measured(75.0)
+    broker.account = _measured(80.0)
     second._account_at = float("-inf")  # прошло CLAIM_EVERY_S: такт перечитывает ёмкость
     await second.sync_account()
     assert await second._pick() == "accepted"
@@ -218,7 +218,7 @@ async def test_restart_keeps_the_place_of_a_live_run(sqlite_db, pickup) -> None:
     broker = FakeBroker()
     broker.account = _measured(20.0)
     await _crashed(sqlite_db, broker)
-    board = _board(avail=2100)
+    board = _board(avail=1600)
     ex = await _join(board, broker)
     assert board.load is not None and board.load.held == (FIRST,)
     assert ex.runs[("main", "t1")].run_id == 101  # прогон найден по следу и доводится

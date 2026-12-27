@@ -78,7 +78,7 @@ class PickupReturns:
         past = ("Ветка и PR прошлой сдачи не записаны: сверь сделанное по истории карточки."
                 if self.handed is None else
                 f"Прошлая сдача: {self.handed.line}. {FROM_BASE}")
-        why = "полный CI красный" if self.author else "после проверки"
+        why = "CI исходного PR красный" if self.author else "после проверки"
         return Rework(f"Это доработка №{self.reworks}, {why}. {past}" if self.author else
                       f"Это доработка №{self.reworks} {why}. {past}", self.remarks,
                       self.handed.pr if self.handed else None, self.base_moved,

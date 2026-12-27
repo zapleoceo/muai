@@ -71,15 +71,15 @@ def _family(count=5):
 
 
 @pytest.mark.parametrize(("used", "week", "left"), [
-    (0, 0, 9), (50, 10, 4), (60, 10, 3), (60.1, 10, 2), (80, 10, 1), (81, 10, 0), (90, 10, 0), (100, 100, 0),
-    (0, 84, 3), (0, 88, 1), (0, 89, 0)])
-async def test_a_tenth_of_each_window_stays(sqlite_db, used, week, left) -> None:
+    (0, 0, 9), (50, 10, 4), (60, 10, 3), (65.1, 10, 2), (85, 10, 1), (86, 10, 0), (90, 10, 0), (100, 100, 0),
+    (0, 89, 3), (0, 93, 1), (0, 94, 0)])
+async def test_a_twentieth_of_each_window_stays(sqlite_db, used, week, left) -> None:
     one = await _report(await _join("One"), _windows(used, week))
     assert await _left(sqlite_db, one) == Left(left, "reserve")
 
 
 async def test_a_card_dearer_than_all_that_is_left_is_not_given(sqlite_db, monkeypatch) -> None:
-    monkeypatch.setenv("OFFICE_BROKER_RUN_QUOTA", "5h:91")
+    monkeypatch.setenv("OFFICE_BROKER_RUN_QUOTA", "5h:96")
     assert await _left(sqlite_db, await _report(await _join("One"), _windows(0, 0))) == Left(0, "reserve")
 
 
@@ -125,8 +125,14 @@ async def test_a_session_without_a_passport_or_with_an_old_one_is_unknown(sqlite
     assert await _left(sqlite_db, one) == UNKNOWN
 
 
+@pytest.mark.parametrize(("provider", "cards"), [("openai", 4), ("anthropic", None)])
+async def test_codex_has_a_weekly_limit_only(sqlite_db, provider, cards) -> None:
+    one = await _report(await _join("One"), _windows(0, 87)[1:], provider=provider)
+    assert await _left(sqlite_db, one) == (UNKNOWN if cards is None else Left(cards, "reserve"))
+
+
 async def test_a_window_of_one_model_counts_as_the_week(sqlite_db) -> None:
-    extra = {"window": "week_fable", "percent_used": 86}
+    extra = {"window": "week_fable", "percent_used": 91}
     one = await _report(await _join("One"), [*_windows(0, 5, week_label="Weekly · all models"), extra])
     assert (await _left(sqlite_db, one)).cards == 2
 
@@ -396,7 +402,7 @@ async def test_the_cards_of_sessions_count_for_the_broker(sqlite_db) -> None:
 
 
 @pytest.mark.parametrize(("used", "keys", "word"), [
-    (20, ["a1", "a2", "a3", "a4"], None), (65, ["a1", "a2"], "reserve")])
+    (20, ["a1", "a2", "a3", "a4"], None), (70, ["a1", "a2"], "reserve")])
 async def test_the_answer_says_why_the_batch_is_small(sqlite_db, caplog, used, keys, word) -> None:
     await _add(sqlite_db, *_family())
     one = await _report(await _join("One"), _windows(used))
@@ -417,17 +423,17 @@ async def _nothing_is_taken(db):
 @pytest.mark.parametrize("batch", [None, 3])
 async def test_at_the_reserve_no_card_is_given_and_the_answer_says_why(sqlite_db, batch) -> None:
     await _add(sqlite_db, *_family())
-    one = await _report(await _join("One"), _windows(81))
+    one = await _report(await _join("One"), _windows(86))
     result = await _ask(one, batch)
     assert (result["action"], result["task"], result["limited"]) == ("wait", None, "reserve")
-    assert "меньше 10%" in result["reason"]
+    assert "меньше 5%" in result["reason"]
     await _nothing_is_taken(sqlite_db)
     assert _ids(await _ask(await _report(await _join("Two"), _windows(0), provider="openai"), 2)) == ["a1", "a2"]
 
 
 async def test_a_second_card_on_the_side_asks_for_quota_too(sqlite_db) -> None:
     await _add(sqlite_db, *_family())
-    one, why = await _report(await _join("One"), _windows(81)), {}
+    one, why = await _report(await _join("One"), _windows(86)), {}
     asked = {"room": "main", "agent": "dot", "project": None, "lease_seconds": 60, "session": None, "account": None}
     assert await next_task(**asked, instance=one, held_back=why) is None and why["limited"] == "reserve"
     assert await next_task(**asked, instance=one, probe_only=True) is None  # the hint does not wake it for nothing

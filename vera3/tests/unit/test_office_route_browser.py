@@ -19,14 +19,15 @@ chromium = browser.chromium
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [390, 1280])
 async def test_routes_in_both_windows(served, chromium, width):
-    page, errors = await _open(chromium, served, width, {"inbox_error": False, "undecided": 14, "scope_board": True,
+    page, errors = await _open(chromium, served, width, {"inbox_error": False, "undecided": 14, "pending_undecided": 3, "waiting_decision": 11, "scope_board": True,
                                                        "new_event": {"id": "w", "task_id": "FIXTURE-SAME"}})
     try:
         for selector in ("#launcher", ".ag-routes"):
             if selector == ".ag-routes":
                 await page.evaluate("location.hash='agents-live'")
             route = page.locator(selector + " .or-live")
-            await expect(route.locator(".or-in strong")).to_have_text("14")
+            await expect(route.locator(".or-in strong")).to_have_text("3")
+            await expect(route.locator(".or-in")).to_contain_text("Ждут решения: 11")
             await expect(route.locator(".or-finance .or-title strong")).to_have_text("1")
             await expect(route.locator(".or-development strong")).to_have_text("2")
             await expect(route.locator(".or-last")).to_contain_text("передал")

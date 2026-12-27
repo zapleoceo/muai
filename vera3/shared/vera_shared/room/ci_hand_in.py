@@ -1,4 +1,4 @@
-"""Ожидание полного CI сданной работы: тот же `ci` события `waiting`, что у room_task_wait, но без держателя.
+"""Ожидание CI сданного PR: тот же `ci` события `waiting`, что у room_task_wait, но без держателя.
 
 Карточка свободна и ждёт проверки. Что сделать по итогу, решает тот, кто её сдал (`hand_in` в событии)."""
 from __future__ import annotations
@@ -35,7 +35,7 @@ class HandIn:
 
 
 def wait_reason(check: CiCheck) -> str:
-    return f"полный CI на SHA {check.head_sha[:SHORT]}"
+    return f"CI исходного PR на SHA {check.head_sha[:SHORT]}"
 
 
 async def start(s: AsyncSession, row: RoomTaskRow, agent: str, check: CiCheck, hand_in: HandIn,

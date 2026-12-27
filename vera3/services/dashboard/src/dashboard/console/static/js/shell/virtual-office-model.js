@@ -44,7 +44,7 @@ export function mapData(board, inbox) {
   const whole = Array.isArray(board?.items), open = whole ? openCards(board) : [];
   const count = n => Number.isInteger(n) && n >= 0 ? n : null, stage = key => whole ? open.filter(i => flowStage(i) === key).length : null;
   return {total:whole ? open.length : null, wait:stage("wait"), problems:stage("problems"),
-    closed:count(board?.done_day?.all), inbox:count(inbox?.undecided), questions:count(inbox?.questions)};
+    closed:count(board?.done_day?.all), inbox:inbox?.more && inbox.pending===0?null:count(inbox?.pending), questions:count(inbox?.questions)};
 }
 
 /** Обращения агентов друг к другу и закрытие: закрытая карточка с доски просто исчезает.

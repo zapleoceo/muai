@@ -27,7 +27,7 @@ async def _claim(handle, key="a1", agent="dot"):
 
 
 async def _low(name="One"):
-    return await _report(await _join(name), _windows(81))
+    return await _report(await _join(name), _windows(86))
 
 
 async def _last(db, kind):
@@ -114,7 +114,7 @@ async def test_a_handoff_asks_too_unless_it_is_an_order(sqlite_db, sender, owner
     await _add(sqlite_db, _held("a1", holder, fencing_token=1))
     one = await _join("One", "codex")
     if why == "reserve":
-        await _report(one, _windows(81), agent="codex")
+        await _report(one, _windows(86), agent="codex")
     await handoff.offer(room="main", task_id="a1", agent="dot", fencing_token=1, to_agent="codex", instance=holder,
                         owner_check=(lambda _row: None) if owner else None)
     accept = handoff.accept(room="main", task_id="a1", agent="codex", instance=one)

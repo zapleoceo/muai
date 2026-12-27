@@ -52,7 +52,7 @@ CONSTANTS = {
     ("broker_scale_settings", "DEFAULT_MAX"): 4,
     ("broker_scale_settings", "HARD_MAX"): 10,
     ("broker_scale_settings", "DEFAULT_RUN_QUOTA"): {"5h": 10.0, "week": 2.0},
-    ("broker_scale_settings", "DEFAULT_RUN_PEAK_MB"): 1024,
+    ("broker_scale_settings", "DEFAULT_RUN_PEAK_MB"): 512,
     ("broker_scale_settings", "DEFAULT_RESERVE_MB"): 1024,
     ("broker_scale_host", "CPU_RESERVE"): 1,
     ("broker_scale_host", "SWAP_MAX_SHARE"): 0.6,
