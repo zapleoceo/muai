@@ -42,12 +42,12 @@ async def _own_verdict(db, event, row):
     return any(is_author(worker, authors) for worker in reviewers)
 
 
-def _linked_code(row):
+def _linked_code(row, kinds=("pr", "url")):
     repo = system_repo(row.project)
     if row.room != "main" or not repo or is_personal(row):
         return False
     pattern = rf"https://github[.]com/zapleoceo/{repo}/pull/[1-9][0-9]*(?:[/?#].*)?"
-    return any(isinstance(ref, dict) and ref.get("kind") in ("pr", "url")
+    return any(isinstance(ref, dict) and ref.get("kind") in kinds
                and re.fullmatch(pattern, str(ref.get("ref") or ref.get("url") or "").strip(), re.I)
                for ref in row.refs or ())
 
@@ -59,7 +59,8 @@ async def require_review(db, row):
         if _linked_code(row):
             raise TaskBusy(REVIEW_REQUIRED)
         return
-    if _confirmed(event, row) and not _linked_code(row):
+    if (_confirmed(event, row) and not _linked_code(row, ("pr",))
+            and not await _back_for_rework(db, row, event)):
         return
     if event.kind not in ("qa_passed", "qa_deployed") or event.data.get("project") != row.project:
         raise TaskBusy(REVIEW_REQUIRED)

@@ -126,6 +126,21 @@ async def test_pause_blocks_confirmation(sqlite_db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["url", "pr"])
+async def test_incident_reference_with_independent_confirmation(sqlite_db, kind):
+    await setup_dev(sqlite_db)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", KEY["task_id"]))
+        row.refs = [{"kind": kind, "ref": "https://github.com/zapleoceo/muai/pull/12"}]
+    await confirm()
+    if kind == "url":
+        assert (await tasks.release(**HELD, status="done"))["status"] == "done"
+    else:
+        with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
+            await tasks.release(**HELD, status="done")
+
+
+@pytest.mark.asyncio
 async def test_pr_after_confirmation_requires_code_review(sqlite_db):
     await setup_dev(sqlite_db)
     await confirm()
