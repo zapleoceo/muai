@@ -33,6 +33,24 @@ def _reference(value: str, repo: str) -> PrRef | None:
     return refs[0] if len(refs) == 1 else None
 
 
+def _repo(row: RoomTaskRow) -> str | None:
+    project = (row.project or "").strip().casefold()
+    short = {"office": "muai", "vera": "muai", "vera3": "muai", "veranda": "veranda_my"}.get(project, project)
+    return known_repos().get(short, "zapleoceo/veranda_my" if short == "veranda_my" else None)
+
+
+def exact_release_report(row: RoomTaskRow) -> tuple[PrRef, str] | None:
+    """A report can identify one PR revision. Its CI result still comes only from GitHub."""
+    if is_personal(row) or not (repo := _repo(row)) or not (report := row.last_progress_text):
+        return None
+    candidates = set()
+    for link in re.finditer(_PR_REF, report):
+        exact = _EXACT.match(report, link.end())
+        if exact and len(exact["sha"]) == 40 and (ref := _reference(link[0], repo)):
+            candidates.add((ref, exact["sha"].lower()))
+    return next(iter(candidates)) if len(candidates) == 1 else None
+
+
 def _submitted(row: RoomTaskRow, ref: PrRef, sha: str) -> bool:
     report = (row.last_progress_text or "").casefold()
     for hand_in in _HAND_IN.finditer(report):
@@ -50,10 +68,7 @@ def release_ref(row: RoomTaskRow) -> PrRef | None:
     if result == CLOSED_UNMERGED:
         return None
     reason = original.strip()
-    project = (row.project or "").strip().casefold()
-    short = {"office": "muai", "vera": "muai", "vera3": "muai", "veranda": "veranda_my"}.get(
-        project, project)
-    repo = known_repos().get(short, "zapleoceo/veranda_my" if short == "veranda_my" else None)
+    repo = _repo(row)
     if not repo:
         return None
     if reason.startswith(_MARK):

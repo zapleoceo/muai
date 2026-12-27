@@ -83,6 +83,16 @@ async def changed_tasks(s: AsyncSession, after: int, limit: int,
     keys = {(row[1], row[2]) for row in seen}
     if batches := {row[5] for row in seen if row[5]}:
         keys |= await batch_mates(s, batches, now)
+    if keys:
+        t = RoomTaskRow
+        dependencies = await s.execute(select(t.room, t.task_id, t.depends_on).where(
+            t.room.in_({room for room, _ in keys}), t.status.not_in(("done", "cancelled")),
+            t.depends_on.is_not(None)))
+        parents = {(room, task_id) for room, task_id, depends_on in dependencies
+                   if any((room, dep) in keys for dep in depends_on or ())}
+        keys |= parents
+    if len(keys) > limit:
+        return top, None
     return top, sorted(keys)
 
 

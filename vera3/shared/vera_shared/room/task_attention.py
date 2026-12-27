@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -63,7 +63,7 @@ from vera_shared.room.owner_block import (
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa_independence import LEASE as QA_LEASE
 from vera_shared.room.qa_independence import RESERVE as QA_RESERVE
-from vera_shared.room.release_wait import release_ref
+from vera_shared.room.release_wait import exact_release_report, release_ref
 from vera_shared.room.review_guard import SUBMISSIONS, hand_in_news, handed_in
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
@@ -73,14 +73,17 @@ CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
 _LATEST_QA = "latest_qa"
 _READY_TO_RELEASE = ("qa_passed", "qa_deployed")
 _SHA = re.compile("[0-9a-f]{40}")
+_SNAPSHOT_TTL = timedelta(minutes=15)
+_ACTIVE_RUN = frozenset({"queued", "requested", "pending", "in_progress"})
 
 
-def _reviewed_pr(row: RoomTaskRow, qa: LastEvent | None) -> Pair | None:
-    if not qa or qa[1] not in _READY_TO_RELEASE or is_personal(row):
+def _qa_pr(row: RoomTaskRow, qa: LastEvent | None) -> Pair | None:
+    if not qa or qa[1] == "qa_required" or is_personal(row):
         return None
     data = qa[3] or {}
-    repo, pr = data.get("repo"), data.get("pr")
-    if data.get("project") == row.project and isinstance(repo, str) and type(pr) is int and pr > 0:
+    repo, pr, sha = data.get("repo"), data.get("pr"), data.get("sha")
+    if (data.get("project") == row.project and isinstance(repo, str) and type(pr) is int and pr > 0
+            and isinstance(sha, str) and _SHA.fullmatch(sha)):
         return repo, pr
     return None
 
@@ -93,11 +96,15 @@ def _head_changed(qa: LastEvent, snapshot: Snapshot | None) -> bool:
     return bool(sha and head and sha != head)
 
 
-def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot | None) -> BoardWait | None:
+def _fresh(snapshot: Snapshot | None, now: datetime) -> bool:
+    return bool(snapshot and snapshot.checked and now - _SNAPSHOT_TTL <= snapshot.checked <= now)
+
+
+def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot | None, now: datetime) -> BoardWait | None:
     actor, until, reason = row.waiting_decision_owner, row.waiting_until, row.waiting_reason
     if not actor or owner_wait(row) or actor in (row.depends_on or ()) or not until or not reason:
         return None
-    if not qa or not _reviewed_pr(row, qa):
+    if not qa or qa[1] not in _READY_TO_RELEASE or not _qa_pr(row, qa):
         return None
     data = qa[3] or {}
     head = data.get("sha")
@@ -108,12 +115,48 @@ def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot
         if (isinstance(merge, str) and _SHA.fullmatch(merge) and type(deploy) is int
                 and deploy > 0 and data.get("http") == 200):
             return BoardWait(actor, until, reason, None)
-    if snapshot and snapshot.checked and snapshot.checked >= qa[2]:
+    if snapshot and snapshot.checked and _fresh(snapshot, now) and snapshot.checked >= qa[2]:
         facts = snapshot.facts or {}
         deploy, tip = facts.get("deploy_run"), facts.get("tip")
         if (facts.get("sha") == head and facts.get("state") == "merged" and facts.get("release") == "deployed"
                 and type(deploy) is int and deploy > 0 and isinstance(tip, str) and _SHA.fullmatch(tip)):
             return BoardWait(actor, until, reason, None)
+    return None
+
+
+def _pipeline(snapshot: Snapshot | None, now: datetime, expected: str | None) -> tuple[BoardStage, str, BoardAction] | None:
+    if not snapshot or not _fresh(snapshot, now):
+        return None
+    facts = snapshot.facts or {}
+    head = facts.get("sha")
+    if not isinstance(head, str) or not _SHA.fullmatch(head) or (expected and expected != head):
+        return None
+    if facts.get("state") == "merged":
+        tip = facts.get("tip")
+        if not isinstance(tip, str) or not _SHA.fullmatch(tip):
+            return None
+        stage: BoardStage = "release"
+        kind, state = "CD", facts.get("release")
+        run, activity = facts.get("deploy_run"), facts.get("deploy_activity")
+    elif facts.get("state") in ("open", "draft"):
+        stage = "check"
+        kind, state = "CI", facts.get("ci")
+        run, activity = facts.get("ci_run"), facts.get("ci_activity")
+    else:
+        return None
+    if type(run) is not int or run <= 0 or not isinstance(activity, dict) or not activity.get("updated_at"):
+        return None
+    status = activity.get("status")
+    if not isinstance(status, str):
+        return None
+    if state == "running" and status in _ACTIVE_RUN:
+        reason = f"{kind} №{run} " + ("выполняется" if status == "in_progress" else "в очереди GitHub")
+        return stage, reason, {"role": "CI/CD", "actor": None, "availability": "configured", "condition": reason}
+    if state == "failed" and status == "completed" and activity.get("conclusion") not in (None, "success"):
+        result = "истёк по тайм-ауту" if activity.get("conclusion") == "timed_out" else "завершился без успеха"
+        reason = f"{kind} №{run} {result}"
+        return "stuck", reason, {"role": "Разбор проверки", "actor": pm_engine.PM,
+                                 "availability": "configured", "condition": reason}
     return None
 
 
@@ -254,10 +297,11 @@ async def _first_question_marks(s: AsyncSession, part: list[Key],
             {(room, tid): at for room, tid, at in answered_rows if (room, tid) in mine})
 
 
-async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: dict[Key, Attention]) -> set[Key]:
+async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: dict[Key, Attention],
+                        pipeline_cards: set[Key]) -> set[Key]:
     """Queue eligibility requires done in the same room, even outside this page."""
     pending = {key: {(r.room, dep) for dep in r.depends_on} for key, r in cards.items()
-               if r.depends_on and (found[key].state == UNASSIGNED or r.waiting_decision_owner)}
+               if r.depends_on and (found[key].state == UNASSIGNED or r.waiting_decision_owner or key in pipeline_cards)}
     statuses = {key: row.status for key, row in cards.items()}
     missing = {key for deps in pending.values() for key in deps if key not in statuses}
     for part in key_parts(missing):
@@ -320,29 +364,45 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             found[key] = replace(found[key], batched=True)
     # Supervision must still reconcile deadlines even when a dependency is missing.
     if for_display:
-        unresolved = await _dependencies(s, cards, found)
         batched = {key for key, details in found.items() if details.batched}
         stages = await batch_stages(s, batched, now) if batched else {}
-        reviewed = {key: pr for key, row in cards.items() if (pr := _reviewed_pr(row, last.get(key, {}).get(_LATEST_QA)))}
+        reviewed = {key: pr for key, row in cards.items() if (pr := _qa_pr(row, last.get(key, {}).get(_LATEST_QA)))}
         release = {key: (pr.repo.split("/", 1)[1], pr.number) for key, row in cards.items() if (pr := release_ref(row))}
-        evidence = release | reviewed
-        snapshots = await read_snapshots(s, set(evidence.values()))
+        reported: dict[Key, tuple[Pair, str]] = {}
+        for key, row in cards.items():
+            if key not in release and key not in reviewed and (binding := exact_release_report(row)):
+                ref, sha = binding
+                reported[key] = ((ref.repo.split("/", 1)[1], ref.number), sha)
+        unresolved = await _dependencies(s, cards, found, set(release) | set(reviewed) | set(reported))
+        pairs = set(release.values()) | set(reviewed.values()) | {pair for pair, _ in reported.values()}
+        snapshots = await read_snapshots(s, pairs)
         pm = await pm_rows(s, rows)
         for key, row in cards.items():
             batch = stages.get(key)
-            snapshot = snapshots.get(evidence[key]) if key in evidence else None
+            report = reported.get(key)
+            current = release.get(key) or reviewed.get(key) or (report[0] if report else None)
+            snapshot = snapshots.get(reviewed.get(key) or current) if current else None
+            att = found[key]
             brief = pm.get(key, {})
             pending = brief.get("estimate_pending") is True
-            stage = _board_stage(row, found[key], now, last.get(key, {}), batch, snapshot,
+            stage = _board_stage(row, att, now, last.get(key, {}), batch, snapshot,
                                  awaits_release=key in release, estimate_pending=pending)
             qa = last.get(key, {}).get(_LATEST_QA)
-            wait = (_post_deploy_wait(row, qa, snapshot)
-                    if stage == "release" and key not in release and key not in unresolved and not found[key].question_with
-                    and found[key].state != RECOVERY_HOLD and not row.pending_handoff_to else None)
+            clear = (key not in unresolved and not att.question_with and not row.pending_handoff_to
+                     and att.state not in (BLOCKED, RECOVERY_HOLD))
+            wait = (_post_deploy_wait(row, qa, snapshot, now) if stage == "release" and key not in release and clear else None)
             if wait:
                 stage = "waiting"
-            action = _board_action(row, found[key], stage, now, qa, snapshot, pending)
-            found[key] = replace(found[key], board_stage=stage, batch_stage=batch,
+            action = _board_action(row, att, stage, now, qa, snapshot, pending)
+            reported_work = report and stage in ("new", "work", "stuck")
+            if current and clear and (stage in ("check", "release") or reported_work):
+                expected = report[1] if report else None
+                if qa and current == reviewed.get(key):
+                    expected = (qa[3] or {}).get("sha")
+                if pipeline := _pipeline(snapshots.get(current), now, expected):
+                    stage, label, action = pipeline
+                    att = replace(att, state=BLOCKED if stage == "stuck" else WAITING, label_ru=label)
+            found[key] = replace(att, board_stage=stage, batch_stage=batch,
                                  board_action=action, board_wait=wait,
                                  estimate_pending=pending, pm_work_estimate=shown_estimate(brief))
         candidates = {key: row for key, row in cards.items()
