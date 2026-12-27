@@ -100,6 +100,10 @@ function event(wait, stated, elapsed) {
     const card = wait.task_id ? "карточки " + wait.task_id : "другой карточки";
     return ["закрытия " + card, "Закрытие " + card];
   }
+  if (wait?.kind === "ci") {
+    const check = wait.check ? "CI " + wait.check : "зафиксированной проверки CI";
+    return ["успешного результата " + check, "Успешный результат " + check];
+  }
   if (wait?.kind === "owner") return ["решения Дмитрия", "Решение Дмитрия"];
   return [MISSING, stated || (elapsed ? "Событие не привязано, срок вышел: нужен шаг исполнителя"
     : "Событие не привязано: снимет срок или шаг исполнителя")];
@@ -109,7 +113,7 @@ function event(wait, stated, elapsed) {
  * @returns {null | {kind:string, waits:string, unblocks:string, next:string|null, full:string|null,
  *   review:string|null, now:string|null}}
  * now: помеха, которая держит карточку после вышедшего срока (`wait_obstacle`).
- * kind: owner (ответ владельца), pause (пауза или отложено владельцем), agent, task, decision, time, missing.
+ * kind: owner (ответ владельца), pause (пауза или отложено владельцем), agent, task, ci, decision, time, missing.
  */
 export function waitFacts(item) {
   if (!waiting(item)) return null;

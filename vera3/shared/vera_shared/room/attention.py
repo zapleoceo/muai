@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 if TYPE_CHECKING:
     from vera_shared.office.batch_stages import Stage
+    from vera_shared.office.wait_alert_routing import BoardWait
 
 from vera_shared.room.release_wait import release_ref
 
@@ -55,6 +56,7 @@ class Attention:
     dependency_blocked: bool = False  # только отображение: битая зависимость
     board_stage: BoardStage | None = None
     board_action: BoardAction | None = None
+    board_wait: BoardWait | None = None
     batch_stage: Stage | None = None
     estimate_pending: bool = False
     pm_work_estimate: dict[str, Any] | None = None
