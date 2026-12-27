@@ -247,28 +247,11 @@ async def records_if_fresh() -> list[dict[str, Any]] | None:
     return [dict(d) for d in docs]
 
 
-async def record_if_fresh(record_id: str) -> tuple[bool, dict[str, Any] | None]:
-    """(зеркало совпадает, документ). Для одной записи сверяется только она: нет с одной стороны или разные документы — не свежо."""
-    async with get_session() as s:
-        row = (await s.execute(text(
-            "SELECT (SELECT body::jsonb FROM console_studio_items WHERE kind = 'finance' AND id = :id) AS kv,"
-            " (SELECT kv FROM fin_records WHERE id = :id) AS pg"), {"id": record_id})).one()
-    kv = None if row.kv is None else _doc(row.kv)
-    pg = None if row.pg is None else _doc(row.pg)
-    return kv == pg, pg
-
-
 async def records_all() -> list[dict[str, Any]]:
     """Без проверки свежести: для сверки в режиме shadow."""
     async with get_session() as s:
         rows = await s.execute(text("SELECT kv FROM fin_records ORDER BY kv->>'at' DESC, id DESC"))
         return [_doc(r.kv) for r in rows]
-
-
-async def record_all(record_id: str) -> dict[str, Any] | None:
-    async with get_session() as s:
-        row = (await s.execute(text("SELECT kv FROM fin_records WHERE id = :id"), {"id": record_id})).first()
-    return _doc(row.kv) if row else None
 
 
 async def account_refs() -> dict[str, str | None]:

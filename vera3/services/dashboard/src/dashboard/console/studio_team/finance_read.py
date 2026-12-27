@@ -64,32 +64,6 @@ async def rows(kind: str) -> list[dict]:
     return kv
 
 
-async def find(kind: str, key: str) -> dict | None:
-    chosen = mode()
-    if chosen == "kv" or kind not in PG_KINDS:
-        return await st.find(kind, key)
-    if chosen == "pg_fallback":
-        try:
-            fresh, found = await repo.record_if_fresh(key)
-        except Exception as error:
-            _failed(chosen, kind, error)
-            return await st.find(kind, key)
-        if fresh:
-            stats.record(chosen, "table")
-            return found
-        _stale(chosen, kind)
-        return await st.find(kind, key)
-    kv = await st.find(kind, key)
-    try:
-        differ = int(_canon(kv) != _canon(await repo.record_all(key)))
-    except Exception as error:
-        _failed(chosen, kind, error)
-        return kv
-    log.info("finance_read shadow store=%s key_differs=%d", kind, differ)
-    _compared(chosen, differ)
-    return kv
-
-
 def _compared(chosen: str, differ: int) -> None:
     stats.record(chosen, "differ" if differ else "same", differ=differ)
 
