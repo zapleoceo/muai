@@ -1,4 +1,4 @@
-"""Compose the Dispatcher container with the shared inbox operations."""
+"""Dispatcher service entrypoint for the shared inbox operations."""
 from __future__ import annotations
 
 import asyncio

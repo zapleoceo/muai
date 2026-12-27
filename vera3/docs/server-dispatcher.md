@@ -538,7 +538,7 @@ system/user). Неизменная часть идёт первой (цель, �
 
 ## Служба
 
-Контейнер `vera3-dispatcher` запускает `python /app/bootstrap.py` из `services/dispatcher/Dockerfile`.
+Контейнер `vera3-dispatcher` запускает `python -m server_dispatcher.bootstrap` из `services/dispatcher/Dockerfile`.
 После проверки режима и настроек bootstrap подключает разбор входящего и один проход доставки
 из общего пакета `vera_shared.inbox`. В образе остаются Dispatcher и его общие зависимости.
 `build_runtime` создаёт `InboxRuntime`: `ProcessEvent` принимает входящее с агентом решений и

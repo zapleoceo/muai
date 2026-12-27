@@ -61,8 +61,7 @@ async def test_build_ports_reads_queue_name(monkeypatch):
 async def test_dispatcher_and_dashboard_packages_do_not_import_each_other():
     services = Path(__file__).resolve().parents[2] / "services"
     for package, forbidden in (("dispatcher", "dashboard"), ("dashboard", "server_dispatcher")):
-        directory = services / package
-        for path in (*directory.glob("*.py"), *(directory / "src").rglob("*.py")):
+        for path in (services / package / "src").rglob("*.py"):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
                 if isinstance(node, ast.Import):
                     modules = [alias.name for alias in node.names]
@@ -84,7 +83,7 @@ async def test_dispatcher_bootstrap_loads_live_runtime_without_dashboard():
 import sys
 from importlib.abc import MetaPathFinder
 from pathlib import Path
-from runpy import run_path
+from runpy import run_module
 
 class DispatcherImage(MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
@@ -95,7 +94,7 @@ root = Path(sys.argv[1])
 dispatcher = root / "services" / "dispatcher"
 sys.path[:0] = [str(root / "shared"), str(dispatcher / "src")]
 sys.meta_path.insert(0, DispatcherImage())
-runtime = run_path(str(dispatcher / "bootstrap.py"))["build_runtime"]()
+runtime = run_module("server_dispatcher.bootstrap")["build_runtime"]()
 assert callable(runtime.process_event)
 assert callable(runtime.deliver_one)
 """
