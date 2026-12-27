@@ -388,9 +388,9 @@ FROM sample
   письмо не от этого события), `event_not_fresh` (`fresh`: письмо и приём не старше суток (карточку
   упавшего прогона берут не сразу), `decision_missing`, `decision_changed` (`stamp` всей квитанции другой или в
   `inbox_items` есть реакция, действие владельца или платёж), `not_admitted`. Нет ответа —
-  502 `permit_unavailable`. Почта не трогается. Правило допуска лежит только в `dashboard`:
-  перенос в `vera_shared` потянул бы видимость, рабочий контекст, гейт и пометки разбора, а
-  `ingestor-gmail` не импортирует `dashboard`. Адрес проверки виден там же, где пульт, и закрыт
+  502 `permit_unavailable`. Почта не трогается. Правило допуска лежит в
+  `vera_shared.inbox.runtime_rapid`, а проверка перед записью остаётся в `dashboard`: ей нужны пометки
+  разбора, и `ingestor-gmail` не импортирует `dashboard`. Адрес проверки виден там же, где пульт, и закрыт
   только `INTERNAL_SECRET`; он лишь читает.
 - По самому письму `ingestor-gmail` отказывает: `labels_unknown` (нет `labelIds`, в нём не строки или `id` другого письма),
   `kept_for_owner` (`STARRED` или `IMPORTANT`), `has_attachments` (часть с именем файла или
@@ -417,7 +417,7 @@ FROM sample
 - Журнал `mcp_audit` (`target_kind=gmail_mark_read`): `message_id`, номер ящика в
   `gmail_accounts`, `event_id`, результат, был ли `UNREAD` до и после (`null` — неизвестно).
   Без текста, темы и адресов.
-- Допуск письма: чистая функция `may_mark_read` (`dashboard.console.inbox.mark_read_gate`).
+- Допуск письма: чистая функция `may_mark_read` (`vera_shared.inbox.runtime_rapid.mark_read_gate`).
   Главный признак — разбор уже окончательно счёл письмо неважным: входящее Gmail, готовый триаж,
   решение `memory` или `noise` с тихой реакцией, без карточки, вопроса, ошибки, пометки
   безопасности и проектного правила (кроме `veranda_mail`), без `attachment_names`, не из рабочего контекста. Дальше:
@@ -436,7 +436,7 @@ FROM sample
   - Нет поля — нет допуска.
 - Письмо «run failed», которое почтовый приём Офиса уже сверил с GitHub (в квитанции есть
   `ci_key`), идёт только по правилу `admitted` / `checked_key`
-  (`dashboard.console.inbox.mark_read_ci`). Без приёма (`OFFICE_MAIL_INTAKE` выключен или `dry`)
+  (`vera_shared.inbox.runtime_rapid.mark_read_ci`). Без приёма (`OFFICE_MAIL_INTAKE` выключен или `dry`)
   `ci_key` нет, и действует общий допуск выше. Правило сверенного письма требует: точный отправитель (`failure_repo`) и тема вида «Run failed: workflow - ветка (sha)»
   (все 819 писем за 60 дней такие; заголовки людей GitHub дополняет `(Issue #N)`, `(PR #N)`), доверенный ящик, репозиторий из
   `trust.office_repos()`, готовый триаж, ссылки письма только на один прогон (`run_links`) и
@@ -480,7 +480,7 @@ FROM sample
   issue, PR, обсуждениях и релизах она другая. Иначе 409 `sender_unproven`. Кавычки допустимы
   только вокруг `header.b`. На остальные письма проверка не действует.
   Если Gmail сам поставил такому письму `IMPORTANT`, отказ `kept_for_owner` остаётся.
-- Вызов: `after_decision` (`dashboard.console.inbox.mark_read`) после сохранения решения в
+- Вызов: `after_decision` (`vera_shared.inbox.runtime_rapid.mark_read`) после сохранения решения в
   `rapid.process_event`, фоном. Только письма моложе часа; хвост истории, ручной повтор и ответы
   владельца не помечаются. Ошибка вызова пишется в лог и решение не меняет.
 - Решение обычно сохраняется раньше конца триажа, поэтому вызов ждёт его в памяти процесса
