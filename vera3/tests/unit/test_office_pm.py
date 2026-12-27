@@ -4,7 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console import office_pm as pm
-from dashboard.console import pm_brief, studio_tasks
+from dashboard.console import pm_brief, pm_brief_role, studio_tasks
+from dashboard.console.department import store
 from dashboard.console.inbox import delivery, delivery_issue, jobs, repo, selection
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import pm_turn, subscription
@@ -24,21 +25,48 @@ async def submit(ch="a"):
         title="Исправить пульт", goal="Проверить на телефоне", project="Vera", client_id=ch * 32))
 
 
-async def test_pm_rollback_then_reuse_brief_and_both_receipts(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_pm_rollback_then_reuse_brief_and_both_receipts(sqlite_db, monkeypatch, legacy):
     broker = subscription(monkeypatch)
     await add(sqlite_db, here("Acer_Panel"))
+    put = st.put
+
+    async def fail_source_receipt(kind, key, body):
+        if kind == repo.RECEIPT:
+            raise RuntimeError("source receipt")
+        return await put(kind, key, body)
+
+    with monkeypatch.context() as m:
+        m.setattr(st, "put", fail_source_receipt)
+        with pytest.raises(RuntimeError, match="source receipt"):
+            await submit()
+    assert not await st.rows(pm.KIND)
+    assert not await st.rows("office_pm_goal")
+    assert not await st.find(repo.RECEIPT, "studio-" + "a" * 32)
+
     result = await submit()
     key = result["task_id"]
     assert result["preparing"] and (await submit("b"))["task_id"] == key
     assert (await studio_tasks.preparations())["items"][0]["status"] == "queued"
+    pending = await st.require(pm.KIND, key)
+    assert pending["department_owner"] == "pm"
+    if legacy:
+        await st.put(pm.KIND, key, {k: v for k, v in pending.items() if k != "department_owner"})
     with monkeypatch.context() as m:
         m.setattr(pm.delivery_issue, "issue", AsyncMock(side_effect=RuntimeError("delivery")))
         await pm_turn()
-    assert (await st.require(pm.KIND, key))["state"] == "retry"
+    retry = await st.require(pm.KIND, key)
+    assert retry["state"] == "retry" and retry["department_owner"] == "pm"
+    event = await store.require(retry["engine"])
+    assert await pm_brief_role._live(event) == retry
+    for wrong in ({"role": "qa"}, {"agent": "qa"}, {"source": "studio"}, {"kind": "question"},
+                  {"data": {"payload": {"task_id": "another-task"}}}):
+        assert await pm_brief_role._live({**event, **wrong}) is None
     async with sqlite_db() as db:
         assert not await db.scalar(select(pm.Task))
         assert not await db.scalar(select(RoomTaskEventRow))
     await pm_turn()
+    assert (await st.require(pm.KIND, key))["department_owner"] == "pm"
     assert broker.await_count == 1
     kw = broker.await_args.kwargs
     assert kw["queue"] == "agent.office.pm" and kw["no_paid"] is True

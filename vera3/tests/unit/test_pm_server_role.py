@@ -39,10 +39,11 @@ def engine(monkeypatch):
 
     async def enqueue(role, source, kind, external_id, payload, *, priority="batch", rank=2):
         return events.setdefault((kind, external_id), {
-            "id": external_id, "role": role, "kind": kind, "rank": rank, "data": {"payload": payload}})
+            "id": external_id, "source": source, "agent": role, "role": role, "kind": kind,
+            "rank": rank, "data": {"payload": payload}, "state": "queued", "error": None, "due": None})
 
     async def require(key):
-        return {"state": "queued", "error": None, "due": None}
+        return next(event for event in events.values() if event["id"] == key)
 
     monkeypatch.setattr(roles, "enqueue", enqueue)
     monkeypatch.setattr(pm_brief_role.store, "require", require)

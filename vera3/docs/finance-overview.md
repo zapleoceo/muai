@@ -31,9 +31,7 @@ change. Answers written by a rule or by the code do not count (`repo.owner_answe
 
 ## Balance lines
 
-The «Баланс» tab opens with every currency on one chart (`finance-totals.js`): percent change from
-the first non-zero balance of the chosen period, with real balances in the legend, tooltip and table.
-Amounts are never added across currencies except the USD total above the chart. `lines` in `balances.py`
+The «Баланс» tab opens with absolute USD totals from the existing `balances.usd.totals` and `carried` flags (`finance-total-summary.js`); no browser-side recalculation or interpolation. «Изменение валют, %» enables the previous percent comparison (`finance-totals.js`), using each currency’s first non-zero balance of the period. Amounts are never added across currencies except the server’s USD total. The separate «Источники» tab contains account balances, source freshness and connection controls. `lines` in `balances.py`
 turns the existing daily series of one currency into runs of known values:
 one thin line per own account, plus the personal total as a separate, thicker line.
 Missing days break the line and are never interpolated; an estimated stretch is a separate
@@ -43,7 +41,7 @@ An account the owner excluded from the total keeps its (dashed) line but is mark
 or payer never reach the chart. `overview.read` attaches `lines` to each currency group;
 it reads stored balances only and writes or syncs nothing.
 
-The per-account charts (`finance-lines.js`) open with «По счетам», one currency at a time, and follow
+The per-account charts (`finance-lines.js`) are open by default when at least two balance days are available, one currency at a time; «По счетам» collapses or opens them. They follow
 the same period (`finance-period.js`). The axis covers only days that have balances. Both charts share
 `finance-chart-kit.js`: ticks, marks, clipping of runs and the crosshair values. The tooltip lists the date
 and every visible line's value. Legends toggle lines and the y-scale follows the visible ones.

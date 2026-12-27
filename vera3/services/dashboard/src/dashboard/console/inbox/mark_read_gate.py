@@ -40,6 +40,9 @@ def _final(receipt: Row) -> bool:
     reaction = receipt.get("dispatcher_reaction")
     return (receipt.get("decision") in ("memory", "noise")
             and reaction in (None, "no_action", "spam")
+            # The owner closed a reply prompt, not the source letter. A queued mark-read
+            # preparation must not interpret that narrower decision as permission.
+            and "reply_dismissal" not in receipt
             # A routine letter the agent wanted to ask about is closed without a question.
             and (receipt.get("reaction") in _QUIET_REACTIONS
                  or receipt.get("reaction") == "ask" and reaction == "no_action")

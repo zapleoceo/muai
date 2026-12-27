@@ -49,7 +49,11 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
         await auto.get_by_role("button", name="Не моя", exact=True).click()
         await auto.get_by_role("button", name="Всё-таки моя", exact=True).click()
         await auto.get_by_role("button", name="Не моя", exact=True).wait_for()
-        deposit = view.locator(".fin-source-row").filter(has_text=poster_names.ACCOUNT)
+        await view.get_by_role("button", name="Источники", exact=True).click()
+        sources = view.get_by_role("region", name="Счета", exact=True)
+        deposit = sources.locator(".fin-source-row").filter(has_text=poster_names.ACCOUNT)
+        await deposit.wait_for()
+        assert await deposit.get_by_text("Прямое подключение · Poster", exact=True).is_visible()
         assert "1 234 000 VND" in " ".join((await deposit.inner_text()).split())
         assert not errors
     finally:
@@ -65,11 +69,17 @@ async def test_zero_deposit_is_folded(served, chromium, server):
         await view.get_by_text("в расходы не входит", exact=False).first.wait_for()
         assert await view.locator('.fin-entry[data-direction="deposit"]').count() == 1
         assert await view.locator('.fin-entry[data-direction="expense"]').get_by_text("Заказ оплачен: картой", exact=False).count() == 1
-        sources = view.get_by_role("region", name="Счета")
-        await sources.locator("summary").wait_for()
-        assert await sources.get_by_text(poster_names.ACCOUNT, exact=True).is_hidden()
-        await sources.locator("summary").click()
-        await sources.get_by_text(poster_names.ACCOUNT, exact=True).wait_for()
+        await view.get_by_role("button", name="Источники", exact=True).click()
+        sources = view.get_by_role("region", name="Счета", exact=True)
+        folded = sources.locator("details")
+        await folded.locator("summary").wait_for()
+        deposit = folded.locator(".fin-source-row").filter(has_text=poster_names.ACCOUNT)
+        assert await deposit.count() == 1
+        assert not await folded.evaluate("node => node.open")
+        assert await deposit.is_hidden()
+        await folded.locator("summary").click()
+        await deposit.get_by_text(poster_names.ACCOUNT, exact=True).wait_for()
+        assert await deposit.get_by_text("0 VND", exact=True).is_visible()
         assert not errors
     finally:
         await page.context.close()

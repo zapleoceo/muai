@@ -264,7 +264,7 @@ async def test_pending_job_resumes_and_group_does_not_submit_twice(queue, monkey
     state = await backlog.backlog_pass(CTX, ask)
     assert state["result"] == {"known_group": 1, "reviewed": 1} and state["left"] == 0
     submit.assert_awaited_once()
-    assert submit.await_args.args[2] == {"queue": "agent.office"}
+    assert submit.await_args.args[2] == {"queue": "agent.office.finance"}
     assert submit.await_args.args[3]["key_tier"] == "free"
 
 

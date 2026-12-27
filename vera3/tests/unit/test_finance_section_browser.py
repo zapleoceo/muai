@@ -86,20 +86,28 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         accounts = view.get_by_role("region", name="Счета", exact=True)
-        await accounts.wait_for()
+        await view.get_by_role("region", name="История транзакций").wait_for()
         await page.wait_for_load_state("networkidle")  # догрузка источников перерисовывает экран
         order = await view.locator(":scope > section, :scope > .fin-card").evaluate_all(
             "nodes => nodes.map(n => n.getAttribute('aria-label')).filter(Boolean)")
         assert [o for o in order if o != "Подсказка"] == [
-            "Остатки счетов", "Текущий баланс", "Счета", "История транзакций", "Источники и подключения"]
+            "Остатки счетов", "Текущий баланс", "История транзакций"]
         menu = await view.get_by_role("navigation", name="Разделы финансов").locator("button").evaluate_all(
             "nodes => nodes.map(n => n.firstChild.textContent)")
-        assert menu == ["Баланс", "Календарь", "На разбор"]
+        assert menu == ["Баланс", "Календарь", "На разбор", "Источники"]
         now = view.get_by_role("region", name="Текущий баланс")
         assert "≈ 1 041,4 USD" in (await now.inner_text()).replace("\xa0", " ").replace("\u202f", " ")
         chart = view.get_by_role("region", name="Остатки счетов")
         assert "хотя бы за два дня" in await chart.inner_text() and (await chart.bounding_box())["height"] < 220
         assert await view.get_by_role("button", name="Обновить", exact=False).count() == 0
+        for dark in (False, True):
+            await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
+            await now.scroll_into_view_if_needed()
+            await fits(view)
+            await browser.shot(page, f"fin-start-{width}-{'dark' if dark else 'light'}")
+        await view.get_by_role("button", name="Источники", exact=True).click()
+        await accounts.wait_for()
+        assert await view.get_by_role("region", name="История транзакций").count() == 0
         assert await accounts.locator(":scope > ul .fin-source-row").count() == 3  # пустая карта свёрнута
         mono = accounts.locator(".fin-source-row", has_text="Карта Альфа")
         for words in ("Прямое подключение · Mono", "Обновлено", "Последняя проверка банка не удалась"):
@@ -110,9 +118,7 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         for dark in (False, True):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
             name = f"{width}-{'dark' if dark else 'light'}"
-            await now.scroll_into_view_if_needed()
             await fits(view)
-            await browser.shot(page, f"fin-start-{name}")
             await links.scroll_into_view_if_needed()
             await browser.shot(page, f"fin-links-{name}")
         await mono.get_by_role("button", name="Настроить").click()
@@ -202,6 +208,7 @@ async def test_balance_without_a_connection_is_set_in_the_list(served, chromium,
     page, errors = await browser.open_console(chromium, served, 1280, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Источники", exact=True).click()
         await view.get_by_role("button", name="Указать остаток: Наличные").click()
         await view.get_by_label("Остаток Наличные", exact=True).fill("1 000 000")
         await view.get_by_role("button", name="Сохранить остаток").click()

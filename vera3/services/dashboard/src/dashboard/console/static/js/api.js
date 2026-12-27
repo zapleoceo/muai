@@ -190,6 +190,7 @@ export const api = {
   revertInboxRules: project => post("api/inbox/rules/revert", project ? {project} : {}),
   inboxAnswer: (id, answer) => post("api/inbox/" + enc(id) + "/clarification", {answer}),
   inboxExpected: id => post("api/inbox/" + enc(id) + "/expected", {}),
+  inboxDismissReply: (id, revision) => post("api/inbox/" + enc(id) + "/dismiss-reply", {revision}),
   queue: (tab, area = null, project = null) => {
     const query = new URLSearchParams({ tab });
     if (area) query.set("area", area);
