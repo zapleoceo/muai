@@ -13,6 +13,7 @@ from vera_shared.office.full_brief import FIELDS, NEXT_ACTION_MAX
 from vera_shared.office.request_terms import terms
 from vera_shared.redact_view import redact_view
 from vera_shared.room import estimate
+from vera_shared.room.qa import system_repo
 
 NOT_GIVEN = "PM не указал, уточни перед началом работы"
 # Words after the block are dropped. Greedy: with two blocks nothing parses, so a draft is never taken for the brief.
@@ -93,7 +94,8 @@ def decision(row, data):
     allowed = pm_model_fit.CLASSES[level]
     return {"complexity": level, "models": sorted(allowed, key=lambda m: m != model),
             "decision_reason": redact_view(reason.strip())[:300], "executor_model": None,
-            "qa_required": level == "complex" or data["qa_required"] or not row["trusted"]}
+            "qa_required": bool(system_repo(row.get("project"))) or level == "complex"
+                           or data["qa_required"] or not row["trusted"]}
 
 
 def _flat(data: dict) -> dict:

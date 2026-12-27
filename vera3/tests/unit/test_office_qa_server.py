@@ -82,7 +82,7 @@ async def test_veranda_review_requires_exact_pr_ci_and_merge_in_main(monkeypatch
         path = request.url.path
         if path == f"{source}/actions/runs/29":
             return httpx.Response(200, json={
-                "id": 29, "head_sha": head, "head_repository": repo, "event": event,
+                "id": 29, "head_sha": head, "head_commit": {"tree_id": "d"*40}, "head_repository": repo, "event": event,
                 "path": f".github/workflows/{workflow}.yml", "status": "completed", "conclusion": "success",
             })
         if path == f"{source}/pulls/7":
@@ -102,7 +102,7 @@ async def test_veranda_review_requires_exact_pr_ci_and_merge_in_main(monkeypatch
             await qa_worker.manual_proof(item, 29, True)
         return
     assert await qa_worker.manual_proof(item, 29, True) == {
-        "ci": 29, "sha": HEAD, "base": BASE, "ci_status": "success",
+        "ci": 29, "sha": HEAD, "base": BASE, "ci_status": "success", "tree": "d"*40,
     }
 
 

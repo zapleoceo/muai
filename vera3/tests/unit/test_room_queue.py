@@ -337,6 +337,9 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
                   "new_head": "check", "stale": "release", "owner": "me", "missing_dependency": "stuck",
                   "next_release": "release"}
         assert {r["task_id"]: r["attention"]["board_stage"] for r in cards} == stages
+        after_snapshot_expiry = now + timedelta(minutes=20)
+        published, = await tasks_with_attention(db, [rows[0]], after_snapshot_expiry)
+        assert published["attention"]["board_stage"] == "waiting"
         for row in rows[:2]:
             details = displayed["main", row.task_id]
             item = queue_item(TaskItem(row, details), now)
@@ -363,9 +366,18 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
     await revision_repo.save(("AIbroker", 2), reverted, {**unknown, "revert_sha": "e" * 40})
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "receipt_only"))
-        card, = await tasks_with_attention(db, [row], reverted)
-        assert card["attention"]["board_stage"] == "stuck"
-        assert card["attention"]["board_action"]["condition"] == "PR отменён в ветке выпуска"
+        for observed_at in (reverted, reverted + timedelta(minutes=20)):
+            card, = await tasks_with_attention(db, [row], observed_at)
+            assert card["attention"]["board_stage"] == "stuck"
+            assert card["attention"]["board_action"]["condition"] == "PR отменён в ветке выпуска"
+        redeployed = reverted + timedelta(minutes=21)
+        row.waiting_until = row.waiting_reason = row.waiting_decision_owner = None
+        await record_event(db, room="main", task_id=row.task_id, kind="qa_deployed", agent="office-qa",
+                           source_kind="service", at=redeployed,
+                           data={"project": "aibroker", "repo": "AIbroker", "pr": 2, "sha": reviewed,
+                                 "merge": "f" * 40, "deploy": 779, "http": 200})
+        card, = await tasks_with_attention(db, [row], redeployed)
+        assert card["attention"]["board_stage"] == "release"
 
 
 async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_db) -> None:

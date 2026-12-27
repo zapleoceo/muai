@@ -71,15 +71,16 @@ def _ci_span(run: Row) -> list[str] | None:
 
 async def _begin(item: Row, pull: Row, run: Row) -> None:
     """Put the event and mark the card in one transaction, so nobody else starts the same submission."""
-    prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"])
     key, payload = review.event(item)
-    proof = (run["id"], pull["base"]["sha"], run["head_commit"]["tree_id"])
+    proof = (run["id"], pull["base"]["sha"], run["tested_tree"])
+    prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"],
+                                         pr=item["pr"], base=proof[1], tree=proof[2])
     ci_span = _ci_span(run)
     async with st.atomic(), st._use() as db:
         if prior:
             revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"], *proof, run=key,
                                               session=db, ci_span=ci_span)
-            evidence = {k: prior[k] for k in ("reviewed_by", "carried_from")} | {"ci_status": "success"}
+            evidence = {k: prior[k] for k in ("reviewed_by", "carried_from", "reviewer_instance")} | {"ci_status": "success"}
             await _finish(item, revision, prior["approved"], prior["reason"], evidence)
             return
         row = await roles.enqueue(ID, "office", "review", key, payload)
@@ -106,7 +107,18 @@ def _hangs(repo: str, run: Row) -> bool:
 
 
 async def _take(item: Row, runs: list[Row]) -> None:
-    run = qa_source.latest_run(item, runs)
+    try:
+        pull = await github.pull(item["repo"], item["pr"])
+    except github.Missing:
+        await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], "PR не найден.")
+        return
+    run = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
+    if problem := qa_source.pull_problem(item, pull):
+        await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], problem)
+        return
+    if pull.get("merged") and run is None:
+        await qa_verdict.missing_checkout(item["room"], item["task_id"], item["revision"], pull["base"]["sha"])
+        return
     if run is None:
         return
     if run["status"] != "completed":
@@ -118,26 +130,32 @@ async def _take(item: Row, runs: list[Row]) -> None:
         await qa_verdict.note_ci(item["room"], item["task_id"], item["revision"], run["id"], f"Сейчас {run['conclusion']}")
     if run["conclusion"] != "success":
         return
-    try:
-        pull = await github.pull(item["repo"], item["pr"])
-    except github.Missing:
-        await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], "PR не найден.")
-        return
     state, reason = review.readiness(item, pull, runs)
     if state == "stale":
         await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], reason)
     elif state == "go":
-        await _begin(item, pull, run)
+        tree = await github.checkout_tree(item, pull, run)
+        if not tree:
+            await qa_verdict.missing_checkout(item["room"], item["task_id"], item["revision"], pull["base"]["sha"])
+            return
+        await _begin(item, pull, {**run, "tested_tree": tree})
 
 
 async def _poll(repo: str, items: list[Row]) -> None:
     global _turn
     runs = await github.recent_runs(repo)
-    seen = {run["head_sha"] for run in runs}
-    if older := [item for item in items if item["sha"] not in seen]:
-        # An old green run may have left the list. One card per poll keeps the shared limit.
+    # Workflow lists can omit PR links even for the newest run. Hydrate one SHA per poll.
+    missing = []
+    for item in items:
+        latest = qa_source.latest_run(item, runs)
+        if not latest or not any(p.get("number") == item["pr"] and (p.get("head") or {}).get("sha") == item["sha"]
+                                 for p in latest.get("pull_requests") or []):
+            missing.append(item["sha"])
+    if missing:
         _turn += 1
-        runs += await github.runs_of(repo, older[_turn % len(older)]["sha"])
+        sha = missing[_turn % len(missing)]
+        runs = [r for r in runs if r["head_sha"] != sha] + await github.runs_of(repo, sha)
+        items = [i for i in items if i["sha"] == sha or i["sha"] not in missing]
     for item in items:
         try:
             await _take(item, runs)
@@ -213,6 +231,8 @@ async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
         pull = await github.pull(item["repo"], item["pr"])
         if problem := qa_source.pull_problem(item, pull):
             return _refuse(item, revision, problem)
+        if pull["base"]["sha"] != data["base"]:
+            return _refuse(item, revision, "База PR изменилась после проверки CI, сдайте PR заново")
         run = {"id": data["ci"], "head_commit": {"tree_id": data["tree"]}}
         memo = review.begin(item, pull, run, await github.diff(item["repo"], pull["base"]["sha"], item["sha"]))
         memo["policy"] = policy.receipt
@@ -236,6 +256,15 @@ def _decide(answer: roles.Answer) -> Step:
         pull = await github.pull(item["repo"], item["pr"])
         runs = await github.runs_of(item["repo"], item["sha"])
         text = await github.diff(item["repo"], pull["base"]["sha"], item["sha"])
+        if (pull.get("merged") and not qa_source.pull_problem(item, pull)
+                and not qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)):
+            return _manual(item, revision, "PR слит во время проверки, сверьте checkout в логах CI")
+        current = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
+        if current and current["conclusion"] == "success" and not qa_source.pull_problem(item, pull):
+            tree = await github.checkout_tree(item, pull, current)
+            if not tree or current["id"] != memo["ci"]:
+                return _manual(item, revision, "Сборка изменилась или отсутствует квитанция checkout")
+            current["tested_tree"] = tree
         state, why = review.still_current(memo, item, pull, runs, text)
         if state == "stale":
             return _refuse(item, revision, why)
@@ -257,7 +286,7 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
 
 
 async def _on_quota(row: Row, _message: str) -> Any:
-    """The card does not stand until the reset: Duet or DOT reviews it now."""
+    """Offer the card to independent reviewers."""
     async def step(_row: Row, item: Row, revision: int, _data: Row, _goal: str) -> roles.Fail:
         return _manual(item, revision, "Лимит подписки исчерпан")
     return await _with_card(row, step)

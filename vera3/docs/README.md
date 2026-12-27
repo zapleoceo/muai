@@ -227,6 +227,7 @@
 | [console-connector-reads.md](./console-connector-reads.md) | Как сотрудник читает подключённый источник |
 | [console-employee-map.md](./console-employee-map.md) | Сотрудники на карте Офиса |
 | [console-virtual-office.md](./console-virtual-office.md) | Виртуальный офис Пульта |
+| [office-live-route.md](./office-live-route.md) | Маршруты карточек на рабочем столе и карте связей агентов |
 | [console-vera-section.md](./console-vera-section.md) | Раздел «Вера» пульта |
 | [console-prompt-catalog.md](./console-prompt-catalog.md) | Каталог редактируемых инструкций |
 | [console-prompt-nightly.md](./console-prompt-nightly.md) | Ночной разбор правок владельца |

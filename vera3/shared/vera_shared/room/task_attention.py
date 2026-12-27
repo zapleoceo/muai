@@ -105,7 +105,7 @@ def _confirmed_revert(facts: dict) -> bool:
     return bool(facts.get("release") == "unverified" and isinstance(sha, str) and _SHA.fullmatch(sha))
 
 
-def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot | None, now: datetime) -> BoardWait | None:
+def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot | None) -> BoardWait | None:
     actor, until, reason = row.waiting_decision_owner, row.waiting_until, row.waiting_reason
     if not actor or owner_wait(row) or actor in (row.depends_on or ()) or not until or not reason:
         return None
@@ -116,7 +116,7 @@ def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot
     if not isinstance(head, str) or not _SHA.fullmatch(head):
         return None
     facts = {}
-    if snapshot and snapshot.checked and _fresh(snapshot, now) and snapshot.checked >= qa[2]:
+    if snapshot and snapshot.checked and snapshot.checked >= qa[2]:
         facts = snapshot.facts or {}
     same_head = facts.get("sha") == head and facts.get("state") == "merged"
     if same_head and _confirmed_revert(facts):
@@ -134,18 +134,25 @@ def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot
     return None
 
 
-def _pipeline(snapshot: Snapshot | None, now: datetime, expected: str | None) -> tuple[BoardStage, str, BoardAction] | None:
-    if not snapshot or not _fresh(snapshot, now):
+def _pipeline(snapshot: Snapshot | None, now: datetime, expected: str | None,
+              reviewed_at: datetime | None) -> tuple[BoardStage, str, BoardAction] | None:
+    if not snapshot or not snapshot.checked:
         return None
     facts = snapshot.facts or {}
     head = facts.get("sha")
     if not isinstance(head, str) or not _SHA.fullmatch(head) or (expected and expected != head):
         return None
+    if facts.get("state") == "merged" and _confirmed_revert(facts):
+        if reviewed_at is not None and snapshot.checked < reviewed_at:
+            return None
+        if reviewed_at is None and not _fresh(snapshot, now):
+            return None
+        reason = "PR отменён в ветке выпуска"
+        return "stuck", reason, {"role": "Разбор отката", "actor": pm_engine.PM,
+                                 "availability": "configured", "condition": reason}
+    if not _fresh(snapshot, now):
+        return None
     if facts.get("state") == "merged":
-        if _confirmed_revert(facts):
-            reason = "PR отменён в ветке выпуска"
-            return "stuck", reason, {"role": "Разбор отката", "actor": pm_engine.PM,
-                                     "availability": "configured", "condition": reason}
         tip = facts.get("tip")
         if not isinstance(tip, str) or not _SHA.fullmatch(tip):
             return None
@@ -404,16 +411,21 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             qa = last.get(key, {}).get(_LATEST_QA)
             clear = (key not in unresolved and not att.question_with and not row.pending_handoff_to
                      and att.state not in (BLOCKED, RECOVERY_HOLD))
-            wait = (_post_deploy_wait(row, qa, snapshot, now) if stage == "release" and key not in release and clear else None)
+            wait = (
+                _post_deploy_wait(row, qa, snapshot)
+                if stage == "release" and key not in release and clear else None
+            )
             if wait:
                 stage = "waiting"
             action = _board_action(row, att, stage, now, qa, snapshot, pending)
             reported_work = report and stage in ("new", "work", "stuck")
             if current and clear and (stage in ("check", "release") or reported_work):
                 expected = report[1] if report else None
+                reviewed_at = None
                 if qa and current == reviewed.get(key):
                     expected = (qa[3] or {}).get("sha")
-                if pipeline := _pipeline(snapshots.get(current), now, expected):
+                    reviewed_at = qa[2]
+                if pipeline := _pipeline(snapshots.get(current), now, expected, reviewed_at):
                     stage, label, action = pipeline
                     att = replace(att, state=BLOCKED if stage == "stuck" else WAITING, label_ru=label)
             found[key] = replace(att, board_stage=stage, batch_stage=batch,

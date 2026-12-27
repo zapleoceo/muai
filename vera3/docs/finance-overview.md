@@ -44,7 +44,7 @@ it reads stored balances only and writes or syncs nothing.
 The per-account charts (`finance-lines.js`) are open by default when at least two balance days are available, one currency at a time; «По счетам» collapses or opens them. They follow
 the same period (`finance-period.js`). The axis covers only days that have balances. Both charts share
 `finance-chart-kit.js`: ticks, marks, clipping of runs and the crosshair values. The tooltip lists the date
-and every visible line's value. Legends toggle lines and the y-scale follows the visible ones.
+and every visible line's value. Legends toggle lines and the y-scale follows the visible ones. Money axis labels adapt their compact precision to the tick step, and the label column expands while dates stay aligned with the plot.
 A day picked by click, tap, drag or keys is kept as an ISO date across data refreshes and history
 filter redraws; if it leaves the range, the chart falls back to the latest day with a value. Mouse hover
 on the combined chart only previews a day.

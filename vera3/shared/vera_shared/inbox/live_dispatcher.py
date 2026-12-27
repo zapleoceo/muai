@@ -10,12 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow
+from vera_shared.inbox.live_dispatcher_keys import CONTROL_KIND as CONTROL_KIND
+from vera_shared.inbox.live_dispatcher_keys import KEY as KEY
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "dispatcher_runtime"
-CONTROL_KIND = "dispatcher_control"
 CONTROL_VERSION = 1
-KEY = "live"
 FRESH_SECONDS = 60
 
 

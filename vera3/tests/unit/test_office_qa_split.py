@@ -13,6 +13,7 @@ import vera_shared.room as room_package
 FUNCTIONS = {
     "qa": {
         "next_hour": "at",
+        "system_repo": "project",
         "latest": "async db, row",
         "no_code": "event",
     },
@@ -33,6 +34,7 @@ FUNCTIONS = {
         "remember_job": "async room, task_id, revision, job, policy",
     },
     "qa_verdict": {
+        "missing_checkout": "async room, task_id, revision, base",
         "finish": "async room, task_id, revision, approved, reason, *, reviewer='office-qa', instance=None, "
                   "evidence=None, session=None",
         "note_ci": "async room, task_id, revision, run, conclusion, *, stuck=False",
@@ -44,7 +46,7 @@ FUNCTIONS = {
     "qa_queue": {
         "pending": "async room, after=0, *, review_only=False, urgent_only=False, reviewer=None, instance=None, "
                    "cutoff=None, reservations=None",
-        "prior_verdict": "async room, task_id, repo, sha, developer",
+        "prior_verdict": "async room, task_id, repo, sha, developer, *, pr, base, tree",
         "instructions": "async room, tasks",
     },
     "qa_release": {

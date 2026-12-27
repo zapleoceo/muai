@@ -6,7 +6,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 from vera_shared.office.batch_stages import StageName
+from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import BoardStage
+from vera_shared.room.personal import is_personal
+from vera_shared.room.privacy import may_name
 
 
 class Availability(BaseModel):
@@ -77,7 +80,23 @@ ReviewPlace = Literal["check", "passed"]
 WaitBasis = Literal["missing", "quota"]
 
 
+class PublicRouteCard(BaseModel):
+    """Only non-personal, nameable card details for the shared Office route."""
+    room: str
+    task_id: str
+    title: str
+
+    @classmethod
+    def from_task(cls, card: Any, title: str | None = None) -> PublicRouteCard | None:
+        if is_personal(card) or not may_name(card):
+            return None
+        if redact_view(card.room) != card.room or redact_view(card.task_id) != card.task_id:
+            return None
+        return cls(room=card.room, task_id=card.task_id, title=redact_view(title or card.title or card.task_id))
+
+
 class QueueItem(BaseModel):
+    public_route: PublicRouteCard | None = None
     revisions: list[dict[str, Any]] | None = None
     room: str
     task_id: str

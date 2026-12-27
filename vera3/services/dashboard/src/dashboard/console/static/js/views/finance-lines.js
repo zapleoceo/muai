@@ -3,7 +3,7 @@
  * Серии и разрывы готовит сервер (`lines`); пропуски не дорисовываются.
  */
 import { h } from "../dom.js";
-import { SLOTS, accountName, carriedOn, carriedText, clipRuns, compact, dateTicks, day, mark, money, niceTicks, runPath, svg,
+import { SLOTS, accountName, carriedOn, carriedText, clipRuns, compact, dateTicks, day, mark, money, moneyTickLabels, niceTicks, runPath, svg,
   valueAt as pointAt } from "./finance-chart-kit.js";
 import { periodBar, visible } from "./finance-period.js";
 import { totalsChart, totalsTable } from "./finance-totals.js";
@@ -36,7 +36,7 @@ function chart(code, days, group, ctx = {}) {
     displayedDay);
   const plot = h("div", {class:"fin-lines-plot", tabIndex:0, role:"slider", "aria-label":ctx.aggregate ? "Общий баланс в USD по дням" : "Остатки в "+code+" по дням",
     "aria-valuemin":"1", "aria-valuemax":String(n)});
-  const scale = h("div", {class:"fin-lines-scale", "aria-hidden":"true"});
+  const scale = h("div", {class:"fin-lines-scale fin-money-scale", "aria-hidden":"true"});
   const ticks = dateTicks(days, i => x(i)/W);
   const tip = h("div", {class:"fin-lines-tip", role:"status"});
   const legend = h("div", {class:"fin-lines-legend"});
@@ -77,8 +77,9 @@ function chart(code, days, group, ctx = {}) {
     const cursor = svg("line", {y1:0, y2:H, class:"cursor", "vector-effect":"non-scaling-stroke"});
     graph.append(cursor);
     plot.replaceChildren(graph, ...dots.map(([, dot]) => dot), tip);
-    scale.replaceChildren(...grid.map(v => {
-      const t = h("small", {}, compact.format(v));
+    const labels = moneyTickLabels(grid);
+    scale.replaceChildren(...grid.map((v, i) => {
+      const t = h("small", {}, labels[i]);
       t.style.top = y(v)/H*100+"%";
       return t;
     }));
@@ -176,7 +177,7 @@ function chart(code, days, group, ctx = {}) {
   };
   tip.hidden = true;
   draw();
-  figure.append(head, h("div", {class:"fin-lines-body"}, scale, plot), ticks, carried);
+  figure.append(head, h("div", {class:"fin-lines-body fin-money-body"}, scale, plot, ticks), carried);
   if (!ctx.aggregate) figure.append(legend);
   return figure;
 }

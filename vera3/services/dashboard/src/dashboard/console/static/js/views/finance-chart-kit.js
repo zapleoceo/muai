@@ -54,6 +54,22 @@ export function niceTicks(lo, hi) {
   return out;
 }
 
+/** Денежные деления: столько знаков компактной подписи, сколько нужно для шага шкалы. */
+export function moneyTickLabels(ticks) {
+  if (ticks.length < 2) return ticks.map(v => compact.format(v));
+  const step = Math.abs(ticks.at(-1)-ticks[0])/(ticks.length-1);
+  if (!step || !Number.isFinite(step)) return ticks.map(v => compact.format(v));
+  const largest = Math.max(1, ...ticks.map(Math.abs));
+  const scalePower = Math.min(12, 3*Math.floor(Math.log10(largest)/3));
+  const stepPower = Math.floor(Math.log10(step)+1e-9);
+  const mantissa = step/10**stepPower;
+  // niceTicks also uses 2.5 as a step: it needs one more significant decimal.
+  const fraction = Math.abs(mantissa-Math.round(mantissa)) > 1e-7 ? 1 : 0;
+  const digits = Math.min(20, Math.max(1, scalePower-stepPower+fraction));
+  const format = digits === 1 ? compact : new Intl.NumberFormat("ru-RU", {notation:"compact", maximumFractionDigits:digits});
+  return ticks.map(v => format.format(v));
+}
+
 function tickDays(days) {
   const n = days.length;
   if (n <= 120) {

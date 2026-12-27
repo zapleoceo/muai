@@ -91,14 +91,15 @@ async def test_the_author_cannot_review_its_own_work_under_the_other_name(rename
 
 
 async def test_the_reviewer_in_the_journal_is_the_agent_itself(rename):
-    await _card("R1", "claude")
-    verdict = {"repo": "muai", "sha": SHA, "reviewed_by": "hub/claude", "ci_status": "success", "review": "ok"}
+    await _card("R1", "codex")
+    proof = {"pr": 1, "base": "b"*40, "tree": "c"*40}
+    verdict = {**proof, "repo": "muai", "sha": SHA, "reviewed_by": "hub/claude", "ci_status": "success", "review": "ok"}
     async with get_session() as s:
         s.add(RoomTaskEventRow(room="main", task_id="R1", kind="qa_passed", agent="hub/claude", fencing_token=3,
                                data=verdict))
     await rename()
-    assert await qa_queue.prior_verdict("main", "R1", "muai", SHA, "claude") is None
-    kept = await qa_queue.prior_verdict("main", "R1", "muai", SHA, "codex")
+    assert await qa_queue.prior_verdict("main", "R1", "muai", SHA, "claude", **proof) is None
+    kept = await qa_queue.prior_verdict("main", "R1", "muai", SHA, "codex", **proof)
     assert kept["reviewed_by"] == "claude" and kept["reason"] == "ok"
 
 

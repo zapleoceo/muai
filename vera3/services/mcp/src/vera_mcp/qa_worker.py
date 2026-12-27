@@ -76,7 +76,11 @@ async def manual_proof(item, ci, approved):
             or run.get("conclusion") not in ("success", "failure")
             or approved and run["conclusion"] != "success"):
         raise ReviewSourceMismatch("Нужен завершённый CI этого SHA, для принятия — успешный")
-    return {"ci": ci, "sha": item["sha"], "base": pull["base"]["sha"], "ci_status": run["conclusion"]}
+    proof = {"ci": ci, "sha": item["sha"], "base": pull["base"]["sha"], "ci_status": run["conclusion"]}
+    tree = (run.get("head_commit") or {}).get("tree_id")
+    if isinstance(tree, str) and qa.SHA.fullmatch(tree):
+        proof["tree"] = tree
+    return proof
 
 
 def _refused(response: httpx.Response) -> None:
