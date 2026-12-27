@@ -97,9 +97,9 @@ export function agentsView(root, ctx) {
     if (latest) paint();
     revealSettings(root);
   };
-  const route = officeRoute({task:(room,id)=>ctx.task(room,id), jump:id=>{
-    if (id==="in") return open("office","inbox");
-    if (id==="release") return open("office","tasks",{group:"done"});
+  const route = officeRoute({task:(room,id)=>open("task",{room,taskId:id}), jump:id=>{
+    if (id==="in") return open("inbox");
+    if (id==="release") return open("tasks",{group:"done"});
     if (id==="development" || id==="check") return choose(JSON.stringify(["group",id==="check"?"ОТК":"Разработка"]),true);
     if (id==="finance") return open("finance","finance");
     go({agent:({dispatch:"dispatcher",vera:"coordinator",pm:"pm"})[id]});

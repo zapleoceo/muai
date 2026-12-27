@@ -216,6 +216,34 @@ async def test_shared_route_uses_privacy_mark_in_server_projection(served, chrom
             assert hidden not in await route.inner_html()
         await route.locator(".or-list").get_by_text("PUBLIC_ROUTE_SENTINEL", exact=True).click()
         await expect(page.locator(f"[data-card='task:main:{public}']")).to_be_visible()
+        await page.locator(".inspector[open]").get_by_label("Закрыть карточку").click()
+
+        # The embedded route is the primary route on the Agents page. Its mount
+        # receives officeOpen(section, params), not the desktop widget context.
+        await page.evaluate("location.hash='agents-live'")
+        agents = browser.window(page, "team")
+        route = agents.locator(".ag-routes .or-live")
+        await route.locator(".or-dev").click()
+        await route.locator(".or-list").get_by_text("PUBLIC_ROUTE_SENTINEL", exact=True).click()
+        await expect(agents.locator(f"[data-card='task:main:{public}']")).to_be_visible()
+        await page.wait_for_url(f"**/#task:main:{public}")
+        await agents.locator(".inspector[open]").get_by_label("Закрыть карточку").click()
+        await route.locator(".or-in").click()
+        await page.wait_for_url("**/#inbox")
+        await expect(browser.view(page, "inbox")).to_be_visible()
+
+        await page.evaluate("location.hash='agents-live'")
+        await route.locator(".or-release").click()
+        await page.wait_for_url("**/#tasks")
+        await expect(browser.view(page, "tasks").locator('[data-column="done"]')).to_be_visible()
+        await page.wait_for_function("""() => {
+            const board = document.querySelector('.win[data-win=office] [data-view=tasks] .board');
+            const done = board?.querySelector('[data-column=done] .kcol-head');
+            const viewport = board?.closest('.content');
+            if (!done || !viewport) return false;
+            const b = viewport.getBoundingClientRect(), d = done.getBoundingClientRect();
+            return d.top >= b.top - 2 && d.bottom <= b.bottom + 2;
+        }""")
         assert not errors
     finally:
         await page.context.close()
