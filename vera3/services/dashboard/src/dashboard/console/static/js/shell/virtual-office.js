@@ -1,4 +1,5 @@
 /** Рабочий стол: как работа идёт через Офис, от входа до выпуска, и кто её сейчас делает. Только чтение. */
+import { officeRoute } from "./office-route.js";
 import { h } from "../dom.js";
 import { utcMs } from "../format.js";
 import { patchChildren } from "../patch.js";
@@ -61,7 +62,10 @@ export function virtualOffice(ctx,visible) {
       "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key,el)},strong," ",FLOW[key].label);
     cells[key]={strong,el}; metrics.append(el);
   }
-  content.append(metrics,h("div",{class:"vo-stage"},floor,links.layer,air.layer),news,legend,panel.root,
+  const route=officeRoute({task:(room,id)=>ctx.task(room,id),jump:id=>{
+    select(id==="development"?"total":id);
+  }});
+  content.append(route.root,metrics,h("div",{class:"vo-stage"},floor,links.layer,air.layer),news,legend,panel.root,
     h("div",{class:"vo-side"},h("h3",{},"Передачи"),feedInfo,feed),status);
   root.append(h("header",{class:"vo-head"},h("h2",{},"Виртуальный офис"),h("div",{class:"vo-controls"},reread,collapse)),content);
   const motionChanged=()=>{if(media.matches)air.stop();};
@@ -94,6 +98,8 @@ export function virtualOffice(ctx,visible) {
     patchChildren(floor,sceneView({stations:s.stations,people:s.people,
       known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":s.people.length?null:"Сейчас никого нет на связи."},
     {open:select,openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}),true);
+    route.update({board:safeData("board"),inbox:safeData("inbox"),activity:safeData("activity"),
+      finance:safeData("finance"),nameOf});
     showLinks();
     const recent=s.transfers.slice(0,NEWS);
     feedInfo.textContent=pending("activity")?"":!s.events?"Передачи: "+UNKNOWN+".":recent.length?"":"За неделю передач не было.";

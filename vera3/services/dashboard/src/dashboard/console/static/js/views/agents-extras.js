@@ -25,6 +25,10 @@ export function agentExtras(changed) {
 
   return {
     read,
+    fresh(name) {
+      const part=parts.get(name);
+      return part && !part.failed && Date.now()-part.at<120000 ? part.value : null;
+    },
     value: (name) => parts.get(name)?.value,
     settled: (...names) => names.every((name) => parts.get(name)?.value !== undefined),
     /** После записи ответ, прочитанный до неё, не нужен. */

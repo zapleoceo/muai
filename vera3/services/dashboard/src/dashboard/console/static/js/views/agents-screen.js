@@ -3,7 +3,9 @@ import { api } from "../api.js";
 import { h } from "../dom.js";
 import { parseUtc } from "../format.js";
 import { patchChildren } from "../patch.js";
-import { invalidate, overviewData } from "../store.js";
+import { officeRoute } from "../shell/office-route.js";
+import { freshBoard } from "../shell/office-route-data.js";
+import { invalidate, overviewData, store } from "../store.js";
 import { staleMark } from "../stale.js";
 import { liveView } from "../view.js";
 import { agentDirectory } from "./agent-directory.js";
@@ -82,6 +84,14 @@ export function agentsView(root, ctx) {
     if (latest) paint();
     revealSettings(root);
   };
+  const route = officeRoute({task:(room,id)=>ctx.task(room,id), jump:id=>{
+    if (id==="in") return open("office","inbox");
+    if (id==="release") return open("office","tasks",{group:"done"});
+    if (id==="development" || id==="check") return choose(JSON.stringify(["group",id==="check"?"ОТК":"Разработка"]),true);
+    if (id==="finance") return open("finance","finance");
+    go({agent:({dispatch:"dispatcher",vera:"coordinator",pm:"pm"})[id]});
+  }});
+  let unsubscribe;
   const view = liveView(root, async () => {
     if (root.querySelector(".ag-access[open]")) void access.refresh();
     const within = (load) => () => load(AbortSignal.timeout(PART_MS));
@@ -91,6 +101,12 @@ export function agentsView(root, ctx) {
       return staff.items();
     });
     extras.read("team", "Studio", () => teamData().then(({agents, local_agents}) => ({agents, local_agents})));
+    if (!unsubscribe) unsubscribe=store.subscribe("tasks",redraw);
+    if (store.get("tasks").ready && !freshBoard(store.get("tasks"))) void store.refresh("tasks");
+    extras.read("inboxFlow","Входящие",within(async signal=>{
+      const d=await api.inbox({decision:"undecided",cards:"0"},{signal});
+      return {undecided:d.counts?.undecided,sla:d.sla};
+    }),25000);
     extras.read("room", "Офис", overviewData);
     extras.read("financier", "Финансист", within(api.financier));
     extras.read("activity", "журнал взаимодействий", within(api.agentActivity));
@@ -130,6 +146,12 @@ export function agentsView(root, ctx) {
     const directory = mapData(data, registry);
     directory.roles = staff.items();
     const present = { ...data.counters, alive: people.length, busy: people.filter(p => p.presence === "working").length };
+    route.update({board:freshBoard(store.get("tasks")),inbox:extras.fresh("inboxFlow"),
+      activity:extras.fresh("activity"),finance:extras.fresh("financier")});
+    queueMicrotask(()=>{
+      const slot=root.querySelector(".ag-routes");
+      if(slot && !slot.contains(route.root))slot.append(route.root);
+    });
     return [h("div", { class: "page ag-screen" },
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
       counters(present),
@@ -167,7 +189,8 @@ export function agentsView(root, ctx) {
           const hubs = data.hubs?.filter(hub=>!directory.managed.some(s=>s.hub_name===hub.name && !managed.includes(s)));
           return settingsPanel(actor,flow,connectedAgents({...data,managed,roles:directory.roles,hubs},
             ctx,refreshAgents,saved,mounted,finance,registry),access.forActor(actor));
-        }, finder))];
+        }, finder),
+      h("div",{class:"ag-routes","data-draft":"","data-key":"routes"}))];
   }
   const presenceChanged = () => {
     if (!root.isConnected) removeEventListener(PRESENCE_EVENT, presenceChanged);
@@ -181,7 +204,7 @@ export function agentsView(root, ctx) {
         control?.refresh?.({keepInput:true});
       }
     }
-    if (!root.isConnected) clearInterval(timer);
+    if (!root.isConnected) {clearInterval(timer);unsubscribe?.();}
     else if (!document.hidden && !root.closest("[hidden]")) view.refresh({ keepInput: true });
   }, POLL_MS);
   return {...view, go, aim:go};
