@@ -72,7 +72,7 @@ def _ci_span(run: Row) -> list[str] | None:
 async def _begin(item: Row, pull: Row, run: Row) -> None:
     """Put the event and mark the card in one transaction, so nobody else starts the same submission."""
     key, payload = review.event(item)
-    proof = (run["id"], pull["base"]["sha"], run["head_commit"]["tree_id"])
+    proof = (run["id"], pull["base"]["sha"], run["tested_tree"])
     prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"],
                                          pr=item["pr"], base=proof[1], tree=proof[2])
     ci_span = _ci_span(run)
@@ -134,7 +134,11 @@ async def _take(item: Row, runs: list[Row]) -> None:
     if state == "stale":
         await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], reason)
     elif state == "go":
-        await _begin(item, pull, run)
+        tree = await github.checkout_tree(item, pull, run)
+        if not tree:
+            await qa_verdict.missing_checkout(item["room"], item["task_id"], item["revision"], pull["base"]["sha"])
+            return
+        await _begin(item, pull, {**run, "tested_tree": tree})
 
 
 async def _poll(repo: str, items: list[Row]) -> None:
@@ -255,6 +259,12 @@ def _decide(answer: roles.Answer) -> Step:
         if (pull.get("merged") and not qa_source.pull_problem(item, pull)
                 and not qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)):
             return _manual(item, revision, "PR слит во время проверки, сверьте checkout в логах CI")
+        current = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
+        if current and current["conclusion"] == "success" and not qa_source.pull_problem(item, pull):
+            tree = await github.checkout_tree(item, pull, current)
+            if not tree or current["id"] != memo["ci"]:
+                return _manual(item, revision, "Сборка изменилась или отсутствует квитанция checkout")
+            current["tested_tree"] = tree
         state, why = review.still_current(memo, item, pull, runs, text)
         if state == "stale":
             return _refuse(item, revision, why)

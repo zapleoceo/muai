@@ -156,7 +156,7 @@ def still_current(memo: Row, item: Row, pull: Row, runs: list[Row], diff: str) -
         return "stale", "Проверен другой SHA"
     if state == "go":
         run = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
-        if memo["base"] != pull["base"]["sha"] or memo["tree"] != run["head_commit"]["tree_id"]:
+        if memo["base"] != pull["base"]["sha"] or memo["tree"] != run.get("tested_tree", run["head_commit"]["tree_id"]):
             return "stale", "Изменилась база или дерево CI, сдайте PR заново"
     if state == "go" and _digest(diff) != memo["digest"]:
         return "again", "Изменение относительно master стало другим"

@@ -37,7 +37,7 @@ async def missing_checkout(room, task_id, revision, base):
         for field in ("manual", "recipient", "recipient_instance", "run", "job"):
             data.pop(field, None)
         await _write(db, row, "qa_fallback", data,
-                     f"Слитый PR #{data['pr']}. Проверьте checkout, родителей и дерево в логах CI вручную "
+                     f"PR #{data['pr']}. Проверьте checkout, родителей и дерево в логах CI вручную "
                      "через room_task_qa_take. Привязка сборки не подтверждена.")
 
 

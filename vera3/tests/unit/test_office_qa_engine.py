@@ -17,7 +17,7 @@ from dashboard.console import (
 from dashboard.console.department import roles, routing, store, worker
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
-from test_office_qa_role import BASE, CHOICE, REPO, SHA, file, pull, run
+from test_office_qa_role import BASE, CHOICE, REPO, SHA, TREE, file, pull, run
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import (
     qa,
@@ -44,6 +44,13 @@ class GitHub:
         self.calls.append(path)
         if self.refuse:
             return self.refuse
+        if path.endswith("/artifacts"):
+            if getattr(self, "no_receipt", False):
+                return httpx.Response(200, json={"total_count": 0, "artifacts": []})
+            names = [f"qa-checkout-{n}-{'e'*40}-{BASE}-{SHA}-{TREE}" for n in (1, 2)]
+            return httpx.Response(200, json={"total_count": 2, "artifacts": [{"name": n} for n in names]})
+        if path.startswith("/git/commits/"):
+            return httpx.Response(200, json={"parents": [{"sha": BASE}, {"sha": SHA}], "tree": {"sha": TREE}})
         if path.startswith("/compare/"):
             assert request.headers["accept"] == "application/vnd.github.diff"
             return httpx.Response(200, text=self.diff)
@@ -349,6 +356,14 @@ async def test_unrelated_red_run_does_not_hide_green(engine, github):
     await poll()
     assert await state() == "qa_running"
     assert not await events(engine, "ci_failed")
+
+
+async def test_open_pr_without_receipt_needs_manual_checkout(engine, github):
+    await card(engine)
+    await submit()
+    github.no_receipt = True
+    await poll()
+    assert await events(engine, "qa_fallback")
 
 
 async def test_merged_run_requires_checkout_evidence(engine, github, monkeypatch):
