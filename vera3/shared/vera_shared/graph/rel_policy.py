@@ -47,8 +47,24 @@ _OPEN_CHAT_RE = re.compile(
 
 
 def is_open_chat_title(title: str | None) -> bool:
-    """Название чата говорит, что это открытый новостной или городской чат."""
+    """Название чата похоже на открытый новостной или городской чат.
+
+    Это только подсказка: название закрытой рабочей группы может выглядеть так же."""
     return bool(title) and _OPEN_CHAT_RE.search(title) is not None
+
+
+def is_public_chat(meta: dict | None) -> bool:
+    """Чат подтверждённо публичный: в метаданных есть признак доступа.
+
+    Признак: `is_public`/`public` True или `chat_access`/`access` = public/open,
+    либо у чата есть публичное имя (`chat_username`). Название без признака не
+    считается."""
+    if not meta:
+        return False
+    if meta.get("is_public") is True or meta.get("public") is True:
+        return True
+    access = str(meta.get("chat_access") or meta.get("access") or "").lower()
+    return access in {"public", "open"} or bool(meta.get("chat_username"))
 
 # Транскрипты разговоров владельца с ассистентами — про код и инфраструктуру.
 # 3776 кандидатов за 30 дней дали 10 событий со связями, все выдуманные.
@@ -141,7 +157,10 @@ def rel_extract_skip_reason(source: str | None, metadata: dict | None,
         # новостных и городских чатов). Пропускаем, если владелец сам писал.
         if meta.get("owner_participates") is not True and meta.get("direction") != "sent":
             return SKIP_NO_PARTICIPATION
-        if is_open_chat_title(meta.get("chat_title")):
+        # Название само по себе открытость не доказывает («Новости команды» —
+        # закрытая рабочая группа). Отсекаем только подтверждённый публичный чат;
+        # если известно лишь название, а владелец участвует — решает rel_cues.
+        if is_public_chat(meta):
             return SKIP_OPEN_CHAT
     if is_machine_sender(meta):
         return SKIP_MACHINE_SENDER

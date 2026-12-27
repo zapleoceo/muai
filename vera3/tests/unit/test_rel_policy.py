@@ -65,10 +65,23 @@ class TestChats:
         "Новости Нячанга", "Kyiv News Chat", "Барахолка Бали", "Объявления города",
         "Чат города Харьков", "Жители дома 5",
     ])
-    def test_open_news_and_city_chat_is_skipped_even_if_owner_wrote(self, title):
-        meta = {"chat_kind": "group", "owner_participates": True, "chat_title": title}
+    def test_confirmed_public_news_and_city_chat_is_skipped(self, title):
+        meta = {"chat_kind": "group", "owner_participates": True, "chat_title": title,
+                "chat_username": "public_handle"}
         assert is_open_chat_title(title) is True
         assert rel_extract_skip_reason("telegram", meta, REL_TEXT) == SKIP_OPEN_CHAT
+
+    @pytest.mark.parametrize("access", [{"chat_access": "public"}, {"is_public": True}])
+    def test_access_flag_confirms_public_chat(self, access):
+        meta = {"chat_kind": "group", "owner_participates": True,
+                "chat_title": "Новости Нячанга", **access}
+        assert rel_extract_skip_reason("telegram", meta, REL_TEXT) == SKIP_OPEN_CHAT
+
+    @pytest.mark.parametrize("title", ["Новости команды", "Team news", "Жители дома 5"])
+    def test_title_alone_does_not_prove_open_chat(self, title):
+        """Внутренняя группа «Новости команды» с владельцем проходит: проверит rel_cues."""
+        meta = {"chat_kind": "group", "owner_participates": True, "chat_title": title}
+        assert rel_extract_skip_reason("telegram", meta, REL_TEXT) is None
 
     @pytest.mark.parametrize("title", ["Веранда сотрудники", "Семья", "Residence team", None, ""])
     def test_working_and_family_chat_titles_are_not_open(self, title):

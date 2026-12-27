@@ -13,17 +13,20 @@
   `vendor_of` (платёж и зарплата — не должность и не заказ);
 - родство (`parent_of`, `child_of`, `spouse_of`) нужно прямым словом родства;
 - `coworker_of` не пишется из текста про поддержку внешнего сервиса;
-- направление: если слово роли стоит между двумя названными концами («A — клиент
-  B», «A подчиняется B»), роль принадлежит первому названному, и она обязана
-  совпасть с предикатом. Притяжательное («её начальник», «Anna's boss»), автор
-  («я», «мой») и слово роли до или после обоих имён направления не решают — такие
-  факты проверяет модель (`rel_verify`), а правило их не трогает.
+- направление решается только в однозначном обороте: сразу после первого имени
+  тире, «это», «является» и слово роли («A — клиент B») либо глагол роли («A
+  подчиняется B», «A руководит B»), и дальше второе имя. Тогда роль принадлежит
+  первому имени и обязана совпасть с предикатом. Обороты «у A есть сын B», «A и
+  дочь B», «у A начальник B», «под руководством», «нанял подрядчика B»,
+  притяжательное («её начальник»), автор («я», «мой») и слово роли до или после
+  обоих имён правило не решает — их проверяет модель (`rel_verify`).
 """
 from __future__ import annotations
 
 import re
 
-from vera_shared.graph.rel_text import Evidence, first_mention
+from vera_shared.graph.dupe_keys import word_key
+from vera_shared.graph.rel_text import End, Evidence, _keys, _matches, first_mention
 
 REJECT_NO_CUE = "no_relation_cue"
 REJECT_MONEY = "money_line"
@@ -82,6 +85,14 @@ _POSSESSIVE = re.compile(
     r"my|his|her|their)(?!\w)",
     re.IGNORECASE | re.UNICODE)
 
+# Связка между первым именем и словом роли: «A — клиент B», «A это клиент B».
+_LINK = re.compile(r"(?:[—–:-]\s*)?(?:(?:это|является|являются|была|был|были)(?!\w)\s*)?"
+                   r"(?:[—–:-]\s*)?", re.IGNORECASE | re.UNICODE)
+# Глагол роли без связки: «A подчиняется B», «A руководит B».
+_ROLE_VERB = _rx(r"подчиня\w*", r"подчин[её]н\w*", r"руководит", r"руководят",
+                 r"отчитыва\w*", r"reports?\s+to", r"reporting\s+to")
+_TAIL = re.compile(r"\s+(?:перед|of)$", re.IGNORECASE | re.UNICODE)
+
 _HIERARCHY = (_SENIOR, _JUNIOR)
 _TRADE = (_CLIENT, _VENDOR)
 _KIN = (_PARENT, _CHILD)
@@ -112,6 +123,39 @@ def _has(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
     return any(p.search(text) for p in patterns)
 
 
+def _role_of_first(between: str, first_end: End) -> str | None:
+    """Предикат, которым владеет первое имя, — только в однозначном обороте.
+
+    `between` начинается с первого имени и кончается перед вторым. После имени
+    должно стоять либо связка (тире, «это», «является») и слово роли, либо глагол
+    роли («подчиняется», «руководит»); больше ничего. Любой другой оборот («у A есть
+    сын B», «A и дочь B», «под руководством», «нанял подрядчика B») — None."""
+    keys = _keys(first_end.names)
+    pos = 0
+    for m in re.finditer(r"[^\W\d_]{2,}", between):
+        if m.start() - pos > 2 or not any(_matches(k, word_key(m.group(0))) for k in keys):
+            break
+        pos = m.end()
+    if pos == 0:
+        return None
+    rest = between[pos:].strip()
+    link = _LINK.match(rest)
+    linked = link is not None and link.end() > 0
+    rest = _TAIL.sub("", rest[link.end():] if linked else rest).strip()
+    # Второе имя начинается позже своего первого совпавшего слова («анны» перед
+    # «орловой»): хвост из одного-двух слов после роли — часть этого имени.
+    words = rest.split()
+    if not words or len(words) > 3:
+        return None
+    rest = " ".join(words[:2]) if len(words) > 1 and _ROLE_VERB.fullmatch(
+        " ".join(words[:2])) else words[0]
+    if not linked and not _ROLE_VERB.fullmatch(rest):
+        return None
+    held = {name for group in _ROLE_WORDS for pattern, name in group
+            if pattern.fullmatch(rest)}
+    return held.pop() if len(held) == 1 else None
+
+
 def _direction_conflict(predicate: str, evidence: Evidence) -> bool:
     if predicate not in _INVERSE or evidence.subject.author or evidence.object.author:
         return False
@@ -123,11 +167,12 @@ def _direction_conflict(predicate: str, evidence: Evidence) -> bool:
     between = (evidence.fact or "").casefold()[min(first, second):max(first, second)]
     if _POSSESSIVE.search(between):
         return False
-    held = {name for words in _ROLE_WORDS for pattern, name in words if pattern.search(between)}
-    if len(held) != 1:
-        return False   # слов роли нет или они спорят друг с другом
+    first_end = evidence.subject if subject_first else evidence.object
+    held = _role_of_first(between, first_end)
+    if held is None:
+        return False   # оборот не однозначен — решает rel_verify
     expected = predicate if subject_first else _INVERSE[predicate]
-    return held.pop() != expected
+    return held != expected
 
 
 def cue_reject_reason(predicate: str, evidence: Evidence) -> str | None:
