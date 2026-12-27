@@ -1,6 +1,7 @@
 """Отправка в личный Zalo: только через проверку карточки, одна попытка, честный итог."""
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -65,8 +66,7 @@ async def test_a_checked_message_is_sent_once(zalo):
     with pytest.raises(SendRefused, match="check_required"):
         await step("start", task_id, text="другой текст")
     assert (await step("start", task_id))["step"] == "sent"
-    with pytest.raises(SendRefused, match="check_required"):
-        await step("start", task_id)
+    assert (await step("start", task_id))["duplicate"]
     assert zalo.sent == [{"kind": "user", "id": "202", "text": TEXT}]
     events = await journal(task_id)
     assert [e.data["send"]["step"] for e in events] == ["prepared", "checked", "started", "sent"]
@@ -107,6 +107,37 @@ async def test_one_exact_chat_only(zalo, bad):
         await step("prepare", await card(), recipient=bad)
     with pytest.raises(SendRefused):
         zalo_send.recipient_of(bad)
+
+
+async def test_a_repeat_of_a_sent_request_returns_the_result(zalo):
+    task_id = await checked()
+    await step("start", task_id)
+    before = len(await journal(task_id))
+    for name, agent, instance in (("prepare", "claude", "c"), ("ok", "dot", "d"), ("start", "claude", "c")):
+        again = await step(name, task_id, agent, instance)
+        assert again["step"] == "sent" and again["duplicate"]
+    assert len(zalo.sent) == 1 and len(await journal(task_id)) == before
+
+
+async def test_parallel_repeats_send_once(zalo):
+    task_id = await checked()
+    results = await asyncio.gather(*(step("start", task_id) for _ in range(4)), return_exceptions=True)
+    assert len(zalo.sent) == 1
+    assert sum(r.get("step") == "sent" and not r.get("duplicate") for r in results if isinstance(r, dict)) == 1
+    assert all(isinstance(r, (dict, SendRefused)) for r in results)
+
+
+async def test_unknown_stays_protected_and_other_requests_go(zalo):
+    zalo.answer = {"result": "unknown"}
+    task_id = await checked()
+    assert (await step("start", task_id))["step"] == "unknown"
+    with pytest.raises(SendRefused, match="unknown"):
+        await step("prepare", task_id)
+    zalo.answer = {"result": "sent", "message_id": "9"}
+    other = await checked()
+    assert (await step("start", other))["step"] == "sent"
+    assert (await step("prepare", await card(), text="Другой текст"))["check_enough"]
+    assert len(zalo.sent) == 2
 
 
 async def test_money_waits_for_the_owner(zalo):

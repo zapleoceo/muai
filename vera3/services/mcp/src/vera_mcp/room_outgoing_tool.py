@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
+from vera_shared.db.engine import get_session
 from vera_shared.office import (
     outbound,
     outbound_journal,
@@ -46,6 +47,26 @@ async def _seen(room: str, task_id: str, key: str) -> dict[str, Any]:
             "owner_request": await outbound_owner.words_of(room, task_id)}
 
 
+async def _repeat(room: str, task_id: str, key: str, step: str, owner_confirmed: bool) -> dict[str, Any] | None:
+    """Итог уже отправленной заявки Zalo вместо нового цикла: ни записи, ни коннектора.
+
+    Заявка это та же карточка и тот же ключ (получатель и текст). Если последний шаг sent, повтор
+    отдаёт его. На start дополнительно ищется прежний sent этой карточки: так цикл, начатый
+    параллельно с отправкой, тоже не дойдёт до коннектора. Неизвестный исход не скрывается: при
+    последнем шаге не sent подготовка и проверка идут обычным путём и там отказывают.
+    """
+    async with get_session() as db:
+        last = await outbound_journal._last(db, room, task_id, key)
+    if last and last["step"] == outbound_message.SENT:
+        return {"task_id": task_id, **{k: last[k] for k in ("step", "to", "author", "checker", "link")
+                                       if k in last}, "duplicate": True}
+    if step == "start" and not owner_confirmed:
+        earlier = [s for s in await outbound_journal.earlier_sent(key) if s["task_id"] == task_id]
+        if earlier:
+            return {"task_id": task_id, "step": outbound_message.SENT, "duplicate": True}
+    return None
+
+
 async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recipient: Recipient,
                              text: MessageText, ctx: Context, to: Label = "",
                              note: Reason | None = None, link: Link | None = None,
@@ -61,6 +82,10 @@ async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recip
     if zalo:
         zalo_send.recipient_of(recipient)
     key = outbound_message.message_digest(channel, recipient, text)
+    if zalo and step in ("prepare", "ok", "reject", "start"):
+        repeat = await _repeat(room, task_id, key, step, owner_confirmed)
+        if repeat:
+            return repeat
     if step == "prepare":
         # Бота по адресу не узнать (@wallet, номер, ссылка), это видит только путь через хаб.
         message = outbound_message.Message(key, key, channel, to, owner_only=channel == "telegram" or owner_topic(text))
