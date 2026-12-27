@@ -19,7 +19,14 @@ from vera_shared.timeutil import utc_naive_now
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from office_mail_fake import MAILBOX, PR_URL, REPO, SHA, add_mail, run_body  # noqa: E402
+from office_mail_fake import (  # noqa: E402
+    MAILBOX,
+    PR_URL,
+    REPO,
+    SHA,
+    add_mail,
+    run_body,
+)
 
 pytestmark = pytest.mark.asyncio
 
