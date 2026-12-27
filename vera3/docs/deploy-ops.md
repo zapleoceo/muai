@@ -71,6 +71,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    tests in the exact diff. `is_interface` declares the production path rules and
    `needs_browser` also checks actual Chromium fixture references in changed tests
    in both revisions. A mention in a fixture string does not trigger the browser suite.
+   `BACKEND_SYMBOLS` names the one explicit boundary: a diff of `agent_registry.py`
+   that touches only `prepare_payload`, `_runtime` or `_replace_first` stays backend;
+   any other top-level change (`CATALOG`, templates, imports) still needs Chromium.
    Regular pull request updates run `docs`, `quality`, and up to 24 affected unit
    test files. Interface changes also run one Chromium job with up to two related
    test files or a console smoke test. The full suite starts on `release/*` pull

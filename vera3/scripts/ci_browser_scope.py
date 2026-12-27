@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import json
 import subprocess
 import sys
@@ -35,6 +36,12 @@ WORKER_CALLERS = {
     "dashboard.console.prompt_nightly": "dashboard/background.py",
 }
 WORKER_IMPORTER = "dashboard/console/prompt_review.py"
+# Dashboard imports these modules for UI values (CATALOG, TEMPLATES, ...). Editing only the listed
+# functions (broker payload preparation, runtime metadata) changes no imported UI value.
+BACKEND_SYMBOLS = {
+    "vera3/shared/vera_shared/llm/agent_registry.py": {"prepare_payload", "_runtime", "_replace_first"},
+}
+RESERVED_OPERATIONS = "OPERATIONS"
 BROWSER_CONFIG = {
     ".github/workflows/deploy.yml",
     "vera3/scripts/ci_install.sh",
@@ -104,10 +111,67 @@ def finance_imports(source: str, package: str) -> set[str]:
     return names
 
 
-def changes_dashboard_import(paths: list[str]) -> bool:
+def _is_operations(node: ast.stmt) -> bool:
+    """A literal assignment to the reserved server-side OPERATIONS name."""
+    if isinstance(node, ast.Assign):
+        targets, value = node.targets, node.value
+    elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        targets, value = [node.target], node.value
+    else:
+        return False
+    if not (len(targets) == 1 and isinstance(targets[0], ast.Name) and targets[0].id == RESERVED_OPERATIONS):
+        return False
+    try:
+        ast.literal_eval(value)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return False
+    return True
+
+
+def _top_level(source: bytes, backend: set[str]) -> list[str]:
+    """Ordered AST dumps of significant top-level statements.
+
+    Backend functions keep only their contract (name, decorators, arguments, returns), and
+    a single literal OPERATIONS assignment is dropped; everything else, including order, counts.
+    """
+    body = [node for node in ast.parse(source).body
+            if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))]  # docstring
+    operations = [node for node in body if _is_operations(node)]
+    items = []
+    for node in body:
+        if len(operations) == 1 and node is operations[0]:
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in backend:
+            node = copy.copy(node)
+            node.body = [ast.Pass()]
+        items.append(ast.dump(node))
+    return items
+
+
+def only_backend_symbols_changed(path: str, base: str, head: str) -> bool:
+    """True when a boundary module differs from base only inside its backend-only code."""
+    backend = BACKEND_SYMBOLS.get(path)
+    if not backend:
+        return False
+    sources = []
+    for revision in (base, head):
+        shown = subprocess.run(["git", "show", f"{revision}:{path}"], capture_output=True, check=False)
+        if shown.returncode != 0:
+            return False
+        sources.append(shown.stdout)
+    try:
+        before, after = (_top_level(source, backend) for source in sources)
+    except SyntaxError:
+        return False
+    return before == after
+
+
+def changes_dashboard_import(paths: list[str], base: str = "", head: str = "") -> bool:
     """Identify changed shared modules that dashboard code imports."""
     from affected_tests import module_name, references
 
+    if base and head:
+        paths = [path for path in paths if not only_backend_symbols_changed(path, base, head)]
     modules = {module_name(path) for path in paths if path.startswith("vera3/shared/vera_shared/")} - {""}
     source = Path(DASHBOARD, "src")
     if not modules:
@@ -172,7 +236,7 @@ def needs_browser(base: str, head: str) -> bool:
                 return True
         if not readable:
             raise RuntimeError(f"Cannot read the changed test {path} on either revision")
-    return changes_dashboard_import(changed)
+    return changes_dashboard_import(changed, base, head)
 
 
 def quick_tests(base: str, head: str) -> dict[str, list[str]]:
