@@ -170,20 +170,14 @@ async def test_the_engine_reviews_a_merged_revision_once(engine, github, served)
     assert (await events(engine, "qa_passed"))[-1].data["carried_from"] == passed.id
 
 
-@pytest.mark.parametrize("legacy,linkless", [(False, False), (True, False), (True, True)])
-async def test_landed_repeat_preserves_historical_checkout(engine, github, served, legacy, linkless):  # noqa: F811
+@pytest.mark.parametrize("linkless", [False, True])
+async def test_landed_repeat_preserves_historical_checkout(engine, github, served, linkless):  # noqa: F811
     served(commit(MERGE))
     await card(engine)
     await submit()
     await poll()
     await drive([answer()])
     [passed] = await events(engine, "qa_passed")
-    if legacy:
-        async with engine() as db:
-            row = await db.get(RoomTaskEventRow, passed.id)
-            row.data = {**row.data, "base": OTHER, "tree": "1" * 40}
-            await db.commit()
-        github.runs = [run(head_commit={"tree_id": "1" * 40})]
     if linkless:
         github.runs[0]["pull_requests"] = []
     github.pull = merged(base={**merged()["base"], "sha": OTHER})
@@ -192,10 +186,12 @@ async def test_landed_repeat_preserves_historical_checkout(engine, github, serve
     first, second = await events(engine, "qa_passed")
     assert second.data["carried_from"] == first.id
     assert second.data["base"] == "b" * 40 and second.data["tree"] == "c" * 40
+    assert second.data["ci_attempt"] == first.data["ci_attempt"] == 1
     assert await state() == "qa_passed"
 
 
-@pytest.mark.parametrize("obstacle", ["different_diff", "wrong_run", "red", "missing_receipt", "other_pr", "reverted"])
+@pytest.mark.parametrize("obstacle", ["different_checkout", "missing_attempt", "rerun", "wrong_run", "red",
+                                      "missing_receipt", "other_pr", "reverted"])
 async def test_landed_repeat_does_not_carry_unproven_version(engine, github, served, obstacle):  # noqa: F811
     served(commit(MERGE))
     await card(engine)
@@ -203,15 +199,19 @@ async def test_landed_repeat_does_not_carry_unproven_version(engine, github, ser
     await poll()
     await drive([answer()])
     [passed] = await events(engine, "qa_passed")
-    async with engine() as db:
-        row = await db.get(RoomTaskEventRow, passed.id)
-        row.data = {**row.data, "base": OTHER, "tree": "1" * 40}
-        await db.commit()
-    github.runs = [run(head_commit={"tree_id": "1" * 40})]
-    if obstacle == "different_diff":
-        from dashboard.console import office_qa_github
-        office_qa_github._diffs.clear()
-        github.diff = file("a.py", body="+different")
+    if obstacle in ("different_checkout", "missing_attempt"):
+        async with engine() as db:
+            row = await db.get(RoomTaskEventRow, passed.id)
+            data = dict(row.data)
+            if obstacle == "different_checkout":
+                data.update(base=OTHER, tree="1" * 40)
+                github.runs = [run(head_commit={"tree_id": "1" * 40})]  # same complete diff, not the tested checkout
+            else:
+                data.pop("ci_attempt")
+            row.data = data
+            await db.commit()
+    if obstacle == "rerun":
+        github.runs = [run(run_attempt=2)]
     elif obstacle == "wrong_run":
         github.runs[0]["id"] = 30
     elif obstacle == "red":
@@ -220,7 +220,7 @@ async def test_landed_repeat_does_not_carry_unproven_version(engine, github, ser
         github.no_receipt = True
     elif obstacle == "other_pr":
         github.runs[0]["pull_requests"][0]["number"] = 8
-    else:
+    elif obstacle == "reverted":
         served(commit(MERGE), undo(MERGE))
     github.pull = merged(base={**merged()["base"], "sha": OTHER})
     await submit()
@@ -284,6 +284,7 @@ async def test_a_person_accepts_a_merged_revision_but_never_the_own_one(engine, 
     with pytest.raises(qa_worker.ReviewSourceMismatch, match="CI"):
         await qa_worker.manual_proof(assigned, 29, True)
     github.runs = [run()]
+    github.no_receipt = True  # legacy CI without the checkout artifact remains independently reviewable
     proof = await qa_worker.manual_proof(assigned, 29, True)
     await qa_verdict.finish("main", "code", taken["revision"], True, "Проверено", reviewer="claude-duet", evidence=proof)
     assert await state() == "qa_passed"

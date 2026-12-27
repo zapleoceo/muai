@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import time
@@ -76,12 +75,13 @@ async def _begin(item: Row, pull: Row, run: Row) -> None:
     key, payload = review.event(item)
     proof = (run["id"], pull["base"]["sha"], run["tested_tree"])
     prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"],
-                                         pr=item["pr"], base=proof[1], tree=proof[2])
+                                         pr=item["pr"], base=proof[1], tree=proof[2], ci=proof[0],
+                                         ci_attempt=run["run_attempt"])
     ci_span = _ci_span(run)
     async with st.atomic(), st._use() as db:
         if prior:
             revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"], *proof, run=key,
-                                              session=db, ci_span=ci_span)
+                                              session=db, ci_span=ci_span, ci_attempt=run["run_attempt"])
             evidence = {k: prior[k] for k in ("reviewed_by", "carried_from", "reviewer_instance")} | {"ci_status": "success"}
             await _finish(item, revision, prior["approved"], prior["reason"], evidence)
             return
@@ -90,7 +90,7 @@ async def _begin(item: Row, pull: Row, run: Row) -> None:
             # The first event of this SHA ended without a verdict, or its reviewer now holds the card.
             row = await roles.enqueue(ID, "office", "review", f"{key}:{item['revision']}", payload)
         await qa_take.start(item["room"], item["task_id"], item["revision"], *proof, run=row["id"], session=db,
-                            ci_span=ci_span)
+                            ci_span=ci_span, ci_attempt=run["run_attempt"])
 
 
 async def _resume(item: Row) -> bool:
@@ -120,7 +120,8 @@ async def _restore_landed(item: Row, pull: Row, runs: list[Row]) -> bool:
     if not prior:
         return False
     run = qa_source.latest_run(item, runs)
-    if (not run or run["id"] != prior["ci"] or run["status"] != "completed"
+    if (not run or run["id"] != prior["ci"] or run.get("run_attempt") != prior["ci_attempt"]
+            or run["status"] != "completed"
             or run["conclusion"] != "success"):
         return False
     proof = await github.checkout_proof(item, run)
@@ -132,25 +133,14 @@ async def _restore_landed(item: Row, pull: Row, runs: list[Row]) -> bool:
                          and (p.get("base") or {}).get("sha") == base for p in links):
         return False
     if (prior["base"], prior["tree"]) != proof:
-        # Older engine verdicts stored the source commit tree rather than the checkout.
-        # Require the recorded source tree and the identical complete reviewed diff.
-        source_tree = (run.get("head_commit") or {}).get("tree_id")
-        coverage = prior.get("coverage") or {}
-        if not source_tree or prior["tree"] != source_tree or not coverage.get("digest") or coverage.get("unseen"):
-            return False
-        try:
-            diff = await github.diff(item["repo"], base, item["sha"])
-            review.split(diff, pull["changed_files"])
-        except (github.Missing, review.Incomplete):
-            return False
-        if hashlib.sha256(diff.encode()).hexdigest() != coverage["digest"]:
-            return False
+        return False
     key, _ = review.event(item)
     evidence = {k: prior[k] for k in ("reviewed_by", "carried_from", "reviewer_instance", "coverage", "policy")
                 if prior[k] is not None} | {"ci_status": "success"}
     async with st.atomic(), st._use() as db:
         revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"],
-                                            run["id"], base, tree, run=key, session=db, ci_span=_ci_span(run))
+                                            run["id"], base, tree, run=key, session=db, ci_span=_ci_span(run),
+                                            ci_attempt=run["run_attempt"])
         await _finish(item, revision, True, prior["reason"], evidence)
     return True
 
@@ -314,7 +304,8 @@ def _decide(answer: roles.Answer) -> Step:
         current = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
         if current and current["conclusion"] == "success" and not qa_source.pull_problem(item, pull):
             tree = await github.checkout_tree(item, pull, current)
-            if not tree or current["id"] != memo["ci"]:
+            if (not tree or current["id"] != memo["ci"] or not data.get("ci_attempt")
+                    or current.get("run_attempt") != data["ci_attempt"]):
                 return _manual(item, revision, "Сборка изменилась или отсутствует квитанция checkout")
             current["tested_tree"] = tree
         state, why = review.still_current(memo, item, pull, runs, text)

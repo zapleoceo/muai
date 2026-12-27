@@ -80,12 +80,13 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
     return items
 
 
-async def prior_verdict(room, task_id, repo, sha, developer, *, pr, base, tree):
+async def prior_verdict(room, task_id, repo, sha, developer, *, pr, base, tree, ci, ci_attempt):
     """The review this card already has for the SHA, unless its reviewer now holds the card.
 
-    Require the same pull, base and tested tree. Incomplete evidence cannot authorize reuse.
+    Require the same pull, base, tested tree and exact CI attempt. Incomplete evidence cannot authorize reuse.
     """
-    if not pr or not base or not tree:
+    if (not pr or not base or not tree or type(ci) is not int or ci < 1
+            or type(ci_attempt) is not int or ci_attempt < 1):
         return None
     async with get_session() as db:
         row = await db.get(Task, (room, task_id))
@@ -102,7 +103,8 @@ async def prior_verdict(room, task_id, repo, sha, developer, *, pr, base, tree):
                     and not is_author((reviewer, data.get("reviewer_instance")), authors)
                     and (reviewer != developer or row.lease_holder == developer)
                     and data.get("pr") == pr and data.get("base") == base and data.get("tree") == tree
-                    and data.get("ci_status") == "success" and data.get("review")):
+                    and data.get("ci") == ci and type(data.get("ci_attempt")) is int
+                    and data["ci_attempt"] == ci_attempt and data.get("ci_status") == "success" and data.get("review")):
                 return {"approved": event.kind == "qa_passed", "reason": data["review"], "reviewed_by": reviewer,
                         "carried_from": event.id, "reviewer_instance": data.get("reviewer_instance")}
     return None
@@ -128,7 +130,8 @@ async def prior_landed_pass(room, task_id, repo, pr, sha):
             if (event.kind != "qa_passed" or data.get("project") != row.project
                     or any(data.get(k) != v for k, v in (("repo", repo), ("pr", pr), ("sha", sha)))
                     or data.get("ci_status") != "success" or type(data.get("ci")) is not int
-                    or data["ci"] <= 0 or not all(SHA.fullmatch(str(data.get(k) or "")) for k in ("base", "tree"))):
+                    or data["ci"] <= 0 or type(data.get("ci_attempt")) is not int or data["ci_attempt"] < 1
+                    or not all(SHA.fullmatch(str(data.get(k) or "")) for k in ("base", "tree"))):
                 return None
             reviewers = verdict_by(data)
             authors = (await authors_of(db, [row]))[task_id]
@@ -136,7 +139,7 @@ async def prior_landed_pass(room, task_id, repo, pr, sha):
                 return None
             return {"reason": data["review"], "reviewed_by": data.get("reviewed_by") or data["reviewer"],
                     "reviewer_instance": data.get("reviewer_instance"), "carried_from": event.id,
-                    "ci": data["ci"], "base": data["base"], "tree": data["tree"],
+                    "ci": data["ci"], "ci_attempt": data["ci_attempt"], "base": data["base"], "tree": data["tree"],
                     "coverage": data.get("coverage"), "policy": data.get("policy")}
     return None
 

@@ -98,6 +98,8 @@ async def checkout_proof(item: Row, run: Row) -> tuple[str, str] | None:
 
 
 async def _checkout(item: Row, run: Row) -> tuple[str, str] | None:
+    if type(run.get("run_attempt")) is not int or run["run_attempt"] < 1:
+        return None
     path = f"/repos/zapleoceo/{item['repo']}/actions/runs/{run['id']}/artifacts"
     page = (await _get(path, {"per_page": 100})).json()
     prefix = f"qa-checkout-{run['run_attempt']}-"

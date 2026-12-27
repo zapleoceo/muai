@@ -62,12 +62,15 @@ async def assignment(room, task_id, revision, reviewer, sha, instance=None):
         return dict(old.data)
 
 
-async def start(room, task_id, revision, ci, base, tree, *, run=None, session=None, ci_span=None):
+async def start(room, task_id, revision, ci, base, tree, *, run=None, session=None, ci_span=None, ci_attempt=None):
     """`run` is the engine event that performs the review. Without it the caller is the MCP worker.
 
-    `ci_span` is the start and the end of the CI run as GitHub recorded them."""
+    `ci_span` is the start and the end of the CI run as GitHub recorded them.
+    `ci_attempt` identifies the checkout receipt verified by the engine; legacy/manual starts omit it."""
     if not SHA.fullmatch(base) or (ci is not None and (ci <= 0 or not SHA.fullmatch(tree))):
         raise ValueError("Не подтверждена версия PR")
+    if ci_attempt is not None and (type(ci_attempt) is not int or ci_attempt < 1 or ci is None):
+        raise ValueError("Не подтверждена попытка CI")
     async with _session(session) as db:
         row, old = await _server(db, room, task_id, revision)
         if old.kind == "qa_running" and old.data.get("job"):
@@ -83,6 +86,9 @@ async def start(room, task_id, revision, ci, base, tree, *, run=None, session=No
         data.pop("run", None)
         if run is not None:
             data["run"] = run
+        data.pop("ci_attempt", None)
+        if ci_attempt is not None:
+            data["ci_attempt"] = ci_attempt
         data.pop("ci_span", None)
         if ci_span:
             data["ci_span"] = ci_span

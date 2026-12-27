@@ -481,7 +481,7 @@ async def test_binary_file_goes_to_a_person(engine, github):
     assert "recipient" not in fallback.data and "i.png" in fallback.text
 
 
-@pytest.mark.parametrize("changed", ["pr", "base", "tree"])
+@pytest.mark.parametrize("changed", ["pr", "base", "tree", "ci", "ci_attempt"])
 async def test_same_commit_on_another_pull_or_tree_needs_fresh_review(engine, github, changed):
     await card(engine)
     await submit()
@@ -489,8 +489,8 @@ async def test_same_commit_on_another_pull_or_tree_needs_fresh_review(engine, gi
     await drive([answer(False, "Ошибка в расчёте")])
     [first] = await events(engine, "qa_rejected")
     data = first.data
-    proof = {k: data[k] for k in ("pr", "base", "tree")}
-    proof[changed] = proof["pr"] + 1 if changed == "pr" else "f" * 40
+    proof = {k: data[k] for k in ("pr", "base", "tree", "ci", "ci_attempt")}
+    proof[changed] = proof[changed] + 1 if changed in {"pr", "ci", "ci_attempt"} else "f" * 40
     assert await qa_queue.prior_verdict(**KEY, repo=data["repo"], sha=data["sha"], developer="codex", **proof) is None
 
 
@@ -507,6 +507,32 @@ async def test_same_sha_of_a_new_holder_keeps_the_verdict(engine, github):
     first, carried = await events(engine, "qa_rejected")
     assert carried.data["developer"] == "codex" and carried.data["carried_from"] == first.id
     assert "Ошибка в расчёте" in carried.text and len(await store.rows()) == 1
+
+
+async def test_same_run_id_with_new_attempt_requires_fresh_review(engine, github):
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer()])
+    [first] = await events(engine, "qa_passed")
+    assert first.data["ci_attempt"] == 1
+    token = await change_holder(engine, "codex")
+    await submit("codex", token)
+    github.runs = [run(run_attempt=2)]
+    await poll()
+    assert await state() == "qa_running" and len(await events(engine, "qa_passed")) == 1
+    await drive([answer()])
+    _, second = await events(engine, "qa_passed")
+    assert second.data["ci_attempt"] == 2 and "carried_from" not in second.data
+
+
+async def test_green_rerun_during_review_does_not_authorize_old_attempt(engine, github):
+    await card(engine)
+    await submit()
+    await poll()
+    github.runs = [run(run_attempt=2)]
+    await drive([answer()])
+    assert await state() == "qa_fallback" and not await events(engine, "qa_passed")
 
 
 async def test_verdict_of_a_person_is_not_carried_to_that_person(engine, github):
