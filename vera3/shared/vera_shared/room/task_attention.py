@@ -337,7 +337,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                                  awaits_release=key in release, estimate_pending=pending)
             qa = last.get(key, {}).get(_LATEST_QA)
             wait = (_post_deploy_wait(row, qa, snapshot)
-                    if stage == "release" and key not in unresolved and not found[key].question_with
+                    if stage == "release" and key not in release and key not in unresolved and not found[key].question_with
                     and found[key].state != RECOVERY_HOLD and not row.pending_handoff_to else None)
             if wait:
                 stage = "waiting"

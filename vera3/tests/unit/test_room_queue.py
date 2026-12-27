@@ -301,17 +301,20 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
     reviewed = "a" * 40
     owner = "Server_Dispatcher"
     reason = "Штатное подтверждение следующего запуска"
-    keys = ("published", "receipt_only", "merged", "new_head", "stale", "owner", "missing_dependency")
+    keys = ("published", "receipt_only", "merged", "new_head", "stale", "owner",
+            "missing_dependency", "next_release")
     async with get_session() as db:
         for number, task_id in enumerate(keys, 1):
             project, repo = ("aibroker", "AIbroker") if task_id == "receipt_only" else ("muai", "muai")
+            waiting_reason = ("Выпуск PR https://github.com/zapleoceo/muai/pull/52"
+                              if task_id == "next_release" else reason)
             db.add(RoomTaskRow(room="main", task_id=task_id, created_by="dot", project=project,
                                status="open", auto_pickup=False, responsible="claude", waiting_until=until,
-                               waiting_reason=reason, waiting_decision_owner="owner" if task_id == "owner" else owner,
+                               waiting_reason=waiting_reason, waiting_decision_owner="owner" if task_id == "owner" else owner,
                                depends_on=["missing"] if task_id == "missing_dependency" else [],
                                created_at=now - timedelta(days=1), updated_at=now - timedelta(minutes=1)))
             data = {"project": project, "repo": repo, "pr": number, "sha": reviewed}
-            if task_id == "receipt_only":
+            if task_id in ("receipt_only", "next_release"):
                 kind = "qa_deployed"
                 data.update(merge="b" * 40, deploy=777, http=200)
             else:
@@ -330,7 +333,8 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
         displayed = await attention_map(db, rows, now, for_display=True)
         cards = await tasks_with_attention(db, rows, now)
         stages = {"published": "waiting", "receipt_only": "waiting", "merged": "release",
-                  "new_head": "check", "stale": "release", "owner": "me", "missing_dependency": "stuck"}
+                  "new_head": "check", "stale": "release", "owner": "me", "missing_dependency": "stuck",
+                  "next_release": "release"}
         assert {r["task_id"]: r["attention"]["board_stage"] for r in cards} == stages
         for row in rows[:2]:
             details = displayed["main", row.task_id]
