@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from dashboard.console.financier import deps_io, event_queue, event_review
 from dashboard.console.inbox import finance_reports, rapid, repo
+from dashboard.console.inbox.project_sources import VERANDA_RECORD
 from dashboard.console.studio_team import state as st
 from financier_support import sql
 from server_dispatcher.rules import by_rule
@@ -113,12 +114,12 @@ async def queued(db):
         return [row["event_id"] for row in await event_queue.handoffs(s, ids=[81])]
 
 
-@pytest.mark.parametrize("name", QUIETED)
-async def test_ordinary_report_asks_nothing_fast(sqlite_db, one, name):
+@pytest.mark.parametrize("case", [*QUIETED.values(), *KEPT.values(), note(REPORT, QUIET), photo()])
+async def test_veranda_reports_and_payments_stay_in_memory_fast(sqlite_db, one, case):
     await bind(sqlite_db)
-    receipt = await decide_fast(sqlite_db, QUIETED[name])
-    assert (receipt["decision"], receipt["project"], receipt["project_rule"]) == ("memory", "veranda", business.RULE)
-    assert receipt["dispatcher_reaction"] == "no_action" and receipt["reason"] == business.REASON
+    receipt = await decide_fast(sqlite_db, case)
+    assert (receipt["decision"], receipt["project"], receipt["project_rule"]) == ("memory", "veranda", VERANDA_RECORD)
+    assert receipt.get("dispatcher_reaction") != "to_finance"
     assert receipt["reaction"] == "memory" and not receipt["task_id"] and not await st.find(QUESTION, "1")
     async with sqlite_db() as db:
         assert (await db.get(EventRow, 1)).project == "veranda"
@@ -138,14 +139,6 @@ async def test_ordinary_report_asks_nothing_at_the_financier(sqlite_db, monkeypa
 
 
 @pytest.mark.parametrize("name", KEPT)
-async def test_problem_or_payment_keeps_its_route_fast(sqlite_db, one, name):
-    await bind(sqlite_db)
-    receipt = await decide_fast(sqlite_db, KEPT[name])
-    assert receipt["dispatcher_reaction"] == "to_finance" and receipt["reaction"] == "finance"
-    assert "project_rule" not in receipt
-
-
-@pytest.mark.parametrize("name", KEPT)
 async def test_problem_or_payment_reaches_the_financier(sqlite_db, name):
     await hand_over(sqlite_db, KEPT[name])
     await bind(sqlite_db)
@@ -154,16 +147,8 @@ async def test_problem_or_payment_reaches_the_financier(sqlite_db, name):
     assert await event_review.review_events(CTX, ask, 1) == (1, 0)
 
 
-@pytest.mark.parametrize("case", [note(REPORT, QUIET), photo()])
-async def test_staff_reports_are_left_to_the_code_of_the_financier(sqlite_db, one, case):
-    """Settled there, so a later statement can still reopen the message."""
-    await bind(sqlite_db)
-    receipt = await decide_fast(sqlite_db, case)
-    assert receipt["dispatcher_reaction"] == "to_finance" and "project_rule" not in receipt
-
-
 async def test_a_problem_sent_to_people_is_not_touched(sqlite_db, one):
-    await bind(sqlite_db)
+    await bind(sqlite_db, "sim")
     await configure()
     await add(sqlite_db, message(PROBLEMS["problem"]))
     verdict = {"route": "ops", "review": False, "save": True, "brief": "Проверить кассу"}
@@ -183,15 +168,17 @@ async def test_a_tied_operation_reaches_the_financier(sqlite_db, tie, name):
     assert await queued(sqlite_db) == [81]
 
 
-async def test_a_tied_operation_is_checked_before_the_receipt(sqlite_db, one):
+async def test_veranda_tied_operation_does_not_handoff_the_source_message(sqlite_db, one):
     await bind(sqlite_db)
     async with sqlite_db() as db:
         db.add(InboxItemRow(source_kind="event", source_ref="1", source="telegram", tx_id=5, status="new"))
-    assert (await decide_fast(sqlite_db))["dispatcher_reaction"] == "to_finance"
+    receipt = await decide_fast(sqlite_db)
+    assert receipt["decision"] == "memory" and receipt["project_rule"] == VERANDA_RECORD
+    assert receipt.get("dispatcher_reaction") != "to_finance"
 
 
 @pytest.mark.parametrize("bound,over", [
-    ("veranda", {"nature": "my_intent"}),
+    ("sim", {"nature": "my_intent"}),
     ("personal", {}),
     (None, {"project": "veranda"}),  # only a guess of the triage
     (None, {"project": "other"}),

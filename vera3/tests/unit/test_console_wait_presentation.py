@@ -5,10 +5,11 @@ from datetime import UTC, timedelta, timezone
 
 import pytest
 import test_console_browser as browser
+from dashboard.console.areas import WORK_PROJECTS_ENV
 from dashboard.console.inbox import feed
 from dashboard.console.queue_view import queue_view, task_card
 from playwright.async_api import expect
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import tasks
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.timeutil import utc_naive_now
@@ -52,8 +53,20 @@ async def test_wait_presentation_keeps_room_states(sqlite_db):
         assert (inbox["waiting_until"] is not None) is (state != "paused")
 
 
-async def test_wait_status_is_consistent_and_uses_browser_timezone(served, chromium, sqlite_db):
+async def test_wait_status_is_consistent_and_uses_browser_timezone(served, chromium, sqlite_db, monkeypatch):
     dates = await seed_waits(sqlite_db)
+    monkeypatch.setenv(WORK_PROJECTS_ENV, "ClientWork")
+    async with sqlite_db() as db:
+        for task_id, title, project, status in (
+            ("visible-work", "Подтверждение сборки", "muai", "blocked"),
+            ("hidden-work", "Внутренняя карточка", "ClientWork", "open"),
+        ):
+            db.add(RoomTaskRow(room="main", task_id=task_id, title=title, project=project,
+                               status=status, created_by="codex"))
+            db.add(RoomTaskEventRow(room="main", task_id=task_id, kind="created"))
+            db.add(RoomTaskRow(room="main", task_id=f"parent-{task_id}", title="Задача с зависимостью",
+                               project="muai", status="open", created_by="codex", depends_on=[task_id]))
+    number = (await task_card("main", "visible-work")).task_number
     zone = timezone(timedelta(hours=7))
     localized = {name: date.replace(tzinfo=UTC).astimezone(zone).strftime("%d.%m, %H:%M")
                  for name, date in dates.items()}
@@ -72,6 +85,16 @@ async def test_wait_status_is_consistent_and_uses_browser_timezone(served, chrom
         for name, label in labels.items():
             row = board.locator(f'[data-task="{name}"]')
             await expect(row.locator(".status")).to_have_text(label)
+        hidden_wait = board.locator('[data-task="parent-hidden-work"] [data-wait-by]')
+        await expect(hidden_wait).to_have_text("Разблокирует: Закрытие другой карточки")
+        await expect(hidden_wait.get_by_role("link")).to_have_count(0)
+        visible_wait = board.locator('[data-task="parent-visible-work"] [data-wait-by]')
+        dependency = visible_wait.get_by_role("link", name=f"№{number} · Подтверждение сборки")
+        await expect(visible_wait).to_contain_text("Заблокирована")
+        await expect(dependency).to_have_attribute("href", "#task:main:visible-work")
+        await dependency.press("Enter")
+        await expect(page.locator('[data-card="task:main:visible-work"]')).to_be_visible()
+        await expect(page.locator('[data-card="task:main:parent-visible-work"]')).to_have_count(0)
         for name, label in labels.items():
             await page.goto(f"{served}/console/#task:main:{name}")
             detail = page.locator(f'[data-card="task:main:{name}"]')

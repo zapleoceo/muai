@@ -139,8 +139,11 @@ Production releases run one at a time, so ready pull requests ship together.
    only when the diff changes the interface. For a single PR outside a batch, keep
    it up to date with `master` and mark it ready when it is due for merging. For an
    already-ready PR, `gh pr ready <number> --undo` followed by `gh pr ready <number>`
-   starts the full run for the current revision. An ordinary head update starts
-   the quick run. Wait for the exact pre-merge run before merging.
+   starts the full run for the current revision. For PRs targeting master, the
+   planning step verifies the synthetic merge ref against the live master tip
+   before starting test shards. If the merge ref is stale, start the full run
+   when GitHub has refreshed it and the PR is next to merge. An ordinary head
+   update starts the quick run. Wait for the exact pre-merge run before merging.
 3. The deploy applies the new migrations itself, after the build and before the new containers
    start ([rules](#миграции-учёт-и-дрейф)). The old code keeps running on the new schema for a
    while, and stays on it after a rollback, so a migration that breaks the running code does not

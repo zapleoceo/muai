@@ -289,6 +289,178 @@ async def test_display_keeps_a_typed_external_wait_in_its_own_work_cycle(sqlite_
         assert board["ci"].waits_for.check == "muai#121 · quality · SHA aaaaaaaaa"
 
 
+async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> None:
+    from dashboard.console import revision_repo
+    from dashboard.console.queue_view import queue_item
+    from dashboard.tasks_service import TaskItem
+    from vera_shared.office.revision_snapshot import Snapshot
+    from vera_shared.room.task_attention import attention_map, tasks_with_attention
+    from vera_shared.room.task_events import record_event
+
+    now = datetime(2026, 12, 27, 6)
+    until = now + timedelta(hours=1)
+    reviewed = "a" * 40
+    owner = "Server_Dispatcher"
+    reason = "Штатное подтверждение следующего запуска"
+    keys = ("published", "receipt_only", "merged", "new_head", "stale", "owner",
+            "missing_dependency", "next_release")
+    async with get_session() as db:
+        for number, task_id in enumerate(keys, 1):
+            project, repo = ("aibroker", "AIbroker") if task_id == "receipt_only" else ("muai", "muai")
+            waiting_reason = ("Выпуск PR https://github.com/zapleoceo/muai/pull/52"
+                              if task_id == "next_release" else reason)
+            db.add(RoomTaskRow(room="main", task_id=task_id, created_by="dot", project=project,
+                               status="open", auto_pickup=False, responsible="claude", waiting_until=until,
+                               waiting_reason=waiting_reason, waiting_decision_owner="owner" if task_id == "owner" else owner,
+                               depends_on=["missing"] if task_id == "missing_dependency" else [],
+                               created_at=now - timedelta(days=1), updated_at=now - timedelta(minutes=1)))
+            data = {"project": project, "repo": repo, "pr": number, "sha": reviewed}
+            if task_id in ("receipt_only", "next_release"):
+                kind = "qa_deployed"
+                data.update(merge="b" * 40, deploy=777, http=200)
+            else:
+                kind = "qa_passed"
+                release = "merged" if task_id == "merged" else "deployed"
+                checked = now - timedelta(minutes=3) if task_id == "stale" else now - timedelta(minutes=1)
+                head = "c" * 40 if task_id == "new_head" else reviewed
+                db.add(Snapshot(repo=repo, number=number, attempted=now, checked=checked,
+                                facts={"sha": head, "state": "merged", "release": release,
+                                       "tip": "b" * 40, "deploy_run": 777}))
+            await record_event(db, room="main", task_id=task_id, kind=kind, agent="office-qa",
+                               source_kind="service", at=now - timedelta(minutes=2), data=data)
+
+    async with get_session() as db:
+        rows = [await db.get(RoomTaskRow, ("main", task_id)) for task_id in keys]
+        displayed = await attention_map(db, rows, now, for_display=True)
+        cards = await tasks_with_attention(db, rows, now)
+        stages = {"published": "waiting", "receipt_only": "waiting", "merged": "release",
+                  "new_head": "check", "stale": "release", "owner": "me", "missing_dependency": "stuck",
+                  "next_release": "release"}
+        assert {r["task_id"]: r["attention"]["board_stage"] for r in cards} == stages
+        for row in rows[:2]:
+            details = displayed["main", row.task_id]
+            item = queue_item(TaskItem(row, details), now)
+            assert item.board_stage == "waiting" and item.board_action.actor == owner
+            assert item.attention_reason == reason and item.waiting_until == until
+            assert item.waits_for.agent == owner
+            assert row.status == "open" and row.lease_holder is None and row.auto_pickup is False
+
+    refreshed = now + timedelta(seconds=30)
+    await revision_repo.save(("muai", 1), refreshed, {"sha": reviewed, "state": "merged", "release": "running",
+                                                   "tip": "d" * 40, "deploy_run": 778})
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "published"))
+        card, = await tasks_with_attention(db, [row], refreshed)
+        assert card["attention"]["board_stage"] == "waiting"
+
+    unknown = {"sha": reviewed, "state": "merged", "release": "unverified"}
+    await revision_repo.save(("AIbroker", 2), refreshed, unknown)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "receipt_only"))
+        card, = await tasks_with_attention(db, [row], refreshed)
+        assert card["attention"]["board_stage"] == "waiting"
+    reverted = refreshed + timedelta(seconds=30)
+    await revision_repo.save(("AIbroker", 2), reverted, {**unknown, "revert_sha": "e" * 40})
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "receipt_only"))
+        card, = await tasks_with_attention(db, [row], reverted)
+        assert card["attention"]["board_stage"] == "stuck"
+        assert card["attention"]["board_action"]["condition"] == "PR отменён в ветке выпуска"
+
+
+async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_db) -> None:
+    from vera_shared.office.revision_snapshot import Snapshot
+    from vera_shared.room.task_attention import attention_map
+    from vera_shared.room.task_events import record_event
+
+    now = datetime(2026, 12, 27, 6)
+    reviewed = "a" * 40
+    update = (now - timedelta(minutes=3)).isoformat() + "Z"
+    cases = {
+        "ci_live": ({"state": "open", "ci": "running", "ci_run": 51,
+                     "ci_activity": {"status": "in_progress", "updated_at": update}}, "check", "CI/CD"),
+        "from_report": ({"state": "open", "ci": "running", "ci_run": 58,
+                         "ci_activity": {"status": "in_progress", "updated_at": update}}, "check", "CI/CD"),
+        "cd_live": ({"state": "merged", "release": "running", "deploy_run": 52, "tip": "b" * 40,
+                     "deploy_activity": {"status": "queued", "updated_at": update}}, "release", "CI/CD"),
+        "ci_timeout": ({"state": "open", "ci": "failed", "ci_run": 53,
+                        "ci_activity": {"status": "completed", "conclusion": "timed_out", "updated_at": update}},
+                       "stuck", "Разбор проверки"),
+        "cd_failed": ({"state": "merged", "release": "failed", "deploy_run": 54, "tip": "b" * 40,
+                       "deploy_activity": {"status": "completed", "conclusion": "failure", "updated_at": update}},
+                      "stuck", "Разбор проверки"),
+        "old_snapshot": ({"state": "open", "ci": "running", "ci_run": 55,
+                          "ci_activity": {"status": "in_progress", "updated_at": update}}, "release", None),
+        "new_head": ({"state": "open", "ci": "running", "ci_run": 56, "sha": "c" * 40,
+                      "ci_activity": {"status": "in_progress", "updated_at": update}}, "check", None),
+        "paused": ({"state": "open", "ci": "failed", "ci_run": 57,
+                    "ci_activity": {"status": "completed", "conclusion": "timed_out", "updated_at": update}},
+                   "paused", None),
+    }
+    async with get_session() as db:
+        for number, (task_id, (facts, _, _)) in enumerate(cases.items(), 1):
+            db.add(RoomTaskRow(room="main", task_id=task_id, project="muai", created_by="dot",
+                               status="in_progress", auto_pickup=False, responsible="claude",
+                               lease_holder="claude", lease_until=now + timedelta(hours=1),
+                               last_progress_at=now - timedelta(hours=3),
+                               last_progress_text=f"Пакет #{number} exact {reviewed}" if task_id == "from_report" else None,
+                               created_at=now - timedelta(days=1), updated_at=now - timedelta(hours=3)))
+            if task_id != "from_report":
+                await record_event(db, room="main", task_id=task_id, kind="qa_passed", agent="office-qa",
+                                   source_kind="service", at=now - timedelta(minutes=20),
+                                   data={"project": "muai", "repo": "muai", "pr": number, "sha": reviewed})
+            checked = now - timedelta(minutes=16 if task_id == "old_snapshot" else 1)
+            db.add(Snapshot(repo="muai", number=number, attempted=now, checked=checked,
+                            facts={"sha": reviewed, **facts}))
+        await record_event(db, room="main", task_id="paused", kind="paused", agent="owner",
+                           source_kind="human", at=now - timedelta(minutes=1), data={"by": "owner"})
+
+    async with get_session() as db:
+        rows = [await db.get(RoomTaskRow, ("main", task_id)) for task_id in cases]
+        queue = await attention_map(db, rows, now, for_display=True)
+        operational = await attention_map(db, rows, now)
+        for task_id, (_, stage, role) in cases.items():
+            details = queue["main", task_id]
+            assert details.board_stage == stage
+            if role:
+                assert details.board_action["role"] == role
+                assert operational["main", task_id].state == "stale_progress"
+            else:
+                assert details.state == operational["main", task_id].state
+        assert queue["main", "ci_timeout"].board_action["actor"] == "pm"
+        assert "тайм-ауту" in queue["main", "ci_timeout"].label_ru
+
+
+async def test_github_state_change_refreshes_the_card_and_its_waiter(sqlite_db) -> None:
+    from dashboard.console.live_repo import changed_tasks
+    from dashboard.console.revision_repo import save
+
+    now = datetime(2026, 12, 27, 6)
+    head = "a" * 40
+    async with get_session() as db:
+        db.add_all([
+            RoomTaskRow(room="main", task_id="release", project="muai", created_by="dot", status="open",
+                        last_progress_text=f"PR #6 exact {head}", created_at=now, updated_at=now),
+            RoomTaskRow(room="main", task_id="waiter", project="muai", created_by="dot", status="open",
+                        depends_on=["release"], created_at=now, updated_at=now),
+        ])
+    running = {"sha": head, "state": "open", "ci_run": 42, "ci": "running"}
+    await save(("muai", 6), now + timedelta(minutes=1), running)
+    async with get_session() as db:
+        first, keys = await changed_tasks(db, 0, 20, now)
+    assert keys == [("main", "release"), ("main", "waiter")]
+    await save(("muai", 6), now + timedelta(minutes=2), running)
+    async with get_session() as db:
+        _, keys = await changed_tasks(db, first, 20, now)
+    assert keys == []
+    await save(("muai", 6), now + timedelta(minutes=3), {**running, "ci": "failed"})
+    async with get_session() as db:
+        _, keys = await changed_tasks(db, first, 20, now)
+        row = await db.get(RoomTaskRow, ("main", "release"))
+    assert keys == [("main", "release"), ("main", "waiter")]
+    assert row.updated_at == now and row.lease_holder is None
+
+
 async def test_next_picks_by_priority_then_age_and_claims_with_fencing(sqlite_db):
     await queued("low", priority=3)
     await queued("urgent", priority=0)

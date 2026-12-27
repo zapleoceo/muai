@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.room import qa, qa_landing, qa_source
+from vera_shared.timeutil import parse_iso_naive
 
 from dashboard.console import office_qa_github as github
 
@@ -46,10 +47,25 @@ def _ci(run: Row | None) -> str:
     return "success" if run["conclusion"] == "success" else "failed"
 
 
+def _activity(run: Row) -> Row:
+    updated = run.get("updated_at")
+    if not isinstance(updated, str):
+        return {}
+    try:
+        at = parse_iso_naive(updated)
+    except ValueError:
+        return {}
+    return {"status": run["status"], "conclusion": run.get("conclusion"),
+            "updated_at": at.isoformat() + "Z"}
+
+
 async def _release(repo: str, pull: Row) -> Row:
     if pull.get(qa_landing.LANDING) != "":
+        undo = pull.get(qa_landing.LANDING_REVERT)
+        if isinstance(undo, str) and qa.SHA.fullmatch(undo):
+            return {"release": "unverified", "revert_sha": undo}
         return {"release": "unverified"}
-    if repo != "muai":
+    if repo not in ("muai", "AIbroker"):
         return {"release": "merged"}
     # The merge of an individual PR may be inside a release batch. Check the tip that actually ran.
     tip = (await github._get(f"/repos/zapleoceo/{repo}/branches/master")).json()["commit"]["sha"]
@@ -59,9 +75,10 @@ async def _release(repo: str, pull: Row) -> Row:
                                     {"per_page": 1})).json()
     if comparison["behind_by"] != 0:
         return {"release": "unverified"}
-    path = f"/repos/zapleoceo/{repo}/actions/runs"
-    runs = (await github._get(path, {"event": "push", "head_sha": tip, "per_page": 100})).json()
-    run = max((r for r in runs["workflow_runs"] if r["event"] == "push" and r["head_branch"] == "master"
+    path = f"/repos/zapleoceo/{repo}/actions/workflows/deploy.yml/runs"
+    runs = (await github._get(path, {"head_sha": tip, "per_page": 100})).json()
+    run = max((r for r in runs["workflow_runs"] if r["event"] in ("push", "workflow_dispatch")
+               and r["head_branch"] == "master"
                and r["head_sha"] == tip and r["path"] == ".github/workflows/deploy.yml"),
               key=lambda r: (r["run_number"], r["run_attempt"]), default=None)
     if not run:
@@ -70,7 +87,7 @@ async def _release(repo: str, pull: Row) -> Row:
     if state == "success":
         jobs = await github.jobs_of(repo, run)
         state = "deployed" if any(j["name"] == "deploy" and j["conclusion"] == "success" for j in jobs) else "merged"
-    return {"release": state, "deploy_run": int(run["id"]), "tip": tip}
+    return {"release": state, "deploy_run": int(run["id"]), "tip": tip, "deploy_activity": _activity(run)}
 
 
 async def read(repo: str, number: int) -> Row:
@@ -92,4 +109,5 @@ async def read(repo: str, number: int) -> Row:
     result.update(ci=_ci(run), review=await _reviews(path, sha))
     if run:
         result["ci_run"] = int(run["id"])
+        result["ci_activity"] = _activity(run)
     return result

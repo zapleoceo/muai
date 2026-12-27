@@ -83,8 +83,11 @@ async def test_fast_forward_needs_the_head_in_master():
     commit(REVERT, 'Revert "Merge PR #7"\n\nno sha'), commit(REVERT, "undo\n\nReverts zapleoceo/muai#7"),
 ])
 async def test_a_reverted_change_is_refused(change):
-    reason = await problem(Master(commit(MERGE), change))
+    master = Master(commit(MERGE), change)
+    checked = await qa_landing.with_landing(master.get, "muai", merged())
+    reason = qa_source.pull_problem(ITEM, checked)
     assert "отменён" in reason and REVERT in reason
+    assert checked[qa_landing.LANDING_REVERT] == REVERT
 
 
 async def test_a_revert_that_came_back_is_refused_again():
