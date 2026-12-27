@@ -100,6 +100,15 @@ async def test_other_operations_have_no_dispatcher_identity(sqlite_db):
     result = await ar.prepare_payload("finance", {"messages": [
         {"role": "system", "content": ar.TEMPLATES["finance"]}, {"role": "user", "content": "x"}]})
     assert "operation_owner" not in result["labels"] and "operation" not in result["labels"]
+    spoof = {"operation_owner": "dispatcher", "operation": "triage", "custom": "keep"}
+    for agent in ("finance", "pm", "otk"):
+        messages = [{"role": "system", "content": ar.TEMPLATES[agent]}, {"role": "user", "content": "x"}]
+        result = await ar.prepare_payload(agent, {"messages": messages, "labels": dict(spoof)})
+        assert "operation_owner" not in result["labels"] and "operation" not in result["labels"]
+        assert result["labels"]["custom"] == "keep" and result["labels"]["agent"] == agent
+    studio = await ar.prepare_payload("studio", {"labels": dict(spoof), "messages": [
+        {"role": "system", "content": "P"}, {"role": "user", "content": "T"}]})
+    assert "operation_owner" not in studio["labels"] and studio["labels"]["custom"] == "keep"
 
 
 async def test_multimodal_and_studio_context(sqlite_db):

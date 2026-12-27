@@ -300,7 +300,11 @@ async def prepare_payload(agent: str, payload: dict, *,
     labels["employee"] = entry["employee"]
     labels["employee_version"] = str(entry["employee_version"])
     labels["tool_version"] = str(entry["tool_version"])
-    if "operation_owner" in entry:  # серверное значение: метки вызывающего его не переопределяют
+    # Пара серверная: у dispatcher/triage/triage-batch вычисленные значения, у прочих агентов
+    # одноимённые метки вызывающего удаляются.
+    labels.pop("operation_owner", None)
+    labels.pop("operation", None)
+    if "operation_owner" in entry:
         labels["operation_owner"] = entry["operation_owner"]
         labels["operation"] = entry["operation"]
     if agent == "studio":
