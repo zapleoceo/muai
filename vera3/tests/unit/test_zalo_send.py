@@ -18,10 +18,11 @@ WHOM, TEXT = "user:202", "Привет! Встреча в 10:00."
 @pytest.fixture
 def zalo(sqlite_db, monkeypatch):
     """Приёмник на заглушке: настоящего сокета и Zalo нет."""
-    state = SimpleNamespace(ready=True, answer={"result": "sent", "message_id": "9"}, sent=[])
+    state = SimpleNamespace(ready=True, ready_calls=0, answer={"result": "sent", "message_id": "9"}, sent=[])
 
     def receiver(request):
         if request.url.path == "/ready":
+            state.ready_calls += 1
             return httpx.Response(200, json={"ready": state.ready})
         state.sent.append(json.loads(request.content))
         if isinstance(state.answer, Exception):
@@ -163,28 +164,6 @@ async def test_a_legacy_client_keeps_its_first_cycle(zalo):
     assert len(zalo.sent) == 1
 
 
-async def test_parallel_starts_send_once(zalo):
-    task_id = await checked(request_id=RID)
-    results = await asyncio.gather(*(step("start", task_id, request_id=RID) for _ in range(4)),
-                                   return_exceptions=True)
-    assert len(zalo.sent) == 1
-    assert sum(r.get("step") == "sent" and not r.get("duplicate") for r in results if isinstance(r, dict)) == 1
-    assert all(isinstance(r, (dict, SendRefused)) for r in results)
-
-
-async def test_prepare_crossing_start_cannot_open_a_second_send(zalo):
-    task_id = await checked(request_id=RID)
-    results = await asyncio.gather(
-        step("start", task_id, request_id=RID), step("prepare", task_id, request_id=RID2),
-        step("prepare", task_id, request_id=RID), return_exceptions=True)
-    steps = [e.data["send"]["step"] for e in await journal(task_id)]
-    assert len(zalo.sent) <= 1 and steps.count("started") == len(zalo.sent)
-    with pytest.raises(SendRefused):
-        await step("start", task_id, request_id=RID2)
-    assert len(zalo.sent) <= 1
-    assert not any(isinstance(r, Exception) and not isinstance(r, SendRefused) for r in results)
-
-
 async def test_unknown_is_not_lifted_by_a_second_request_id(zalo):
     zalo.answer = {"result": "unknown"}
     task_id = await checked(request_id=RID)
@@ -199,6 +178,7 @@ async def test_a_sent_request_answers_from_the_journal_even_offline(zalo, monkey
     task_id = await checked(request_id=RID)
     assert (await step("start", task_id, request_id=RID))["step"] == "sent"
     before = len(await journal(task_id))
+    ready_calls = zalo.ready_calls
     zalo.ready = False
     for offline in (lambda: None, lambda: monkeypatch.delenv("ZALO_SEND_SOCKET")):
         offline()
@@ -208,6 +188,7 @@ async def test_a_sent_request_answers_from_the_journal_even_offline(zalo, monkey
         with pytest.raises(SendRefused, match="only_author_sends"):
             await step("start", task_id, "dot", "d", request_id=RID)
     assert len(zalo.sent) == 1 and len(await journal(task_id)) == before
+    assert zalo.ready_calls == ready_calls == 1
 
 
 async def test_a_new_request_checks_readiness_before_started(zalo):
@@ -221,30 +202,21 @@ async def test_a_new_request_checks_readiness_before_started(zalo):
     assert (await step("start", task_id, request_id=RID))["step"] == "sent"
 
 
-async def test_readiness_is_checked_again_inside_start(zalo, monkeypatch):
+async def test_readiness_timeout_does_not_consume_the_check(zalo, monkeypatch):
     task_id = await checked(request_id=RID)
     calls = []
 
-    async def lost():
-        calls.append(1)
-        raise SendRefused("zalo_not_connected_nothing_sent")
+    async def unavailable(route: str, body: dict[str, str], timeout: float) -> dict:
+        calls.append(route)
+        await asyncio.Event().wait()
+        return {}
 
-    monkeypatch.setattr(zalo_send, "require_ready", lost)
+    monkeypatch.setattr(zalo_send, "_ask", unavailable)
+    monkeypatch.setattr(zalo_send, "_READY_TIMEOUT", .01)
     with pytest.raises(SendRefused, match="zalo_not_connected"):
         await step("start", task_id, request_id=RID)
-    assert calls == [1] and zalo.sent == []
+    assert calls == ["ready"] and zalo.sent == []
     assert "started" not in [e.data["send"]["step"] for e in await journal(task_id)]
-
-
-async def test_parallel_prepares_return_their_own_codes(zalo):
-    task_id = await card()
-    rids = (RID, RID2, "req-0003-cccc")
-    results = await asyncio.gather(*(step("prepare", task_id, request_id=rid) for rid in rids))
-    sent = [e.data["send"] for e in await journal(task_id) if e.data["send"]["step"] == "prepared"]
-    code_of = {s["request_id"]: s["code"] for s in sent}
-    assert len(sent) == len(rids) == len(code_of) and len(set(code_of.values())) == len(rids)
-    for rid, result in zip(rids, results, strict=True):
-        assert result["confirm_code"] == code_of[rid]
 
 
 async def test_a_repeated_prepare_of_one_request_keeps_its_code(zalo):

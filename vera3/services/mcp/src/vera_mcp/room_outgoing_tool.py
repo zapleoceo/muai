@@ -87,22 +87,10 @@ async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recip
         done = await outbound.check(room, task_id, key, key, me, ok=step == "ok", note=note,
                                     request_id=request_id, fingerprint=exact)
     elif step == "start":
-        # Связь опрашивается до блокировки (сеть внутри неё держала бы строку карточки). Отказ
-        # применяется внутри start, после всех проверок и до started: повтор отправленной заявки
-        # отвечает из журнала и от связи не зависит, а новая отправка без связи ничего не расходует.
-        offline: list[outbound_message.SendRefused] = []
-        if zalo:
-            try:
-                await zalo_send.require_ready()
-            except outbound_message.SendRefused as refusal:
-                offline.append(refusal)
-
-        def gate() -> None:
-            if offline:
-                raise offline[0]
-
+        # Повтор отправленной заявки отвечает из журнала и от связи не зависит; новая отправка
+        # проверяет готовность внутри start, под блокировкой и до записи started.
         done = await outbound.start(room, task_id, key, me, by_answer=owner_confirmed, request_id=request_id,
-                                    fingerprint=exact, ready=gate if zalo else None)
+                                    fingerprint=exact, ready=zalo_send.require_ready if zalo else None)
         if zalo and not done.get("duplicate"):
             done = await outbound.finish(room, task_id, key, me, await zalo_send.send(recipient, text),
                                          request_id=request_id, fingerprint=exact)
