@@ -1,7 +1,8 @@
 """Факты из длинных и денежных событий через модель. Вызов идёт только в свою очередь Брокера.
 
 Запасного маршрута нет: нет очереди — строка ждёт. Факт принимается, только если модель привела дословную
-цитату из события и числа факта есть в ней; план, вывод и незнакомый атрибут отбрасываются.
+цитату из события и числа факта есть в ней; явно заявленные планы — утверждения о намерении,
+а не о будущем результате. Выводы и незнакомые атрибуты отбрасываются.
 """
 from __future__ import annotations
 
@@ -31,8 +32,9 @@ from vera_shared.redact_cut import mask_then_cut
 from vera_shared.text_chunks import llm_excerpt
 
 AGENT = "knowledge-facts"
-ATTRIBUTES = ("решение", "договорённость", "сумма", "срок", "статус", "показатель")
-MAX_FACTS = 8
+ATTRIBUTES = ("решение", "договорённость", "сумма", "срок", "статус", "показатель",
+              "план", "предпочтение", "контакт", "место")
+MAX_FACTS = 12
 Ask = Callable[[str, int, str], Awaitable[str]]
 
 _FIELDS: dict[str, Any] = {
@@ -53,7 +55,7 @@ async def ask_broker(prompt: str, event_id: int, key: str) -> str:
     """`key` — строка очереди и номер попытки: незаконченное задание вернётся, а не оплатится второй раз."""
     answer, _ = await chat_async(
         [{"role": "system", "content": TEMPLATES[AGENT]}, {"role": "user", "content": prompt}],
-        agent=AGENT, queue=KNOWLEDGE_FACTS_QUEUE, require_queue=True, response_format=_SCHEMA, max_tokens=1200, temperature=0,
+        agent=AGENT, queue=KNOWLEDGE_FACTS_QUEUE, require_queue=True, response_format=_SCHEMA, max_tokens=1800, temperature=0,
         workflow="knowledge_facts", event_id=event_id, idempotency_key=f"knowledge-facts:{key}")
     return answer
 

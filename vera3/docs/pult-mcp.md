@@ -62,4 +62,6 @@
 
 ## Проверка выпуска
 
+Для `POST agents/roles` каталог возвращает схему `RoleUpdate`: project=vera, id, prompt, expected_version. Отправка через `pult_call` использует тот же обработчик и ограничения конфликта версий, что и Пульт.
+
 Проверь `tools/list` у владельца и в Room. Вызови `pult_catalog` и чтение `GET studio/settings`, `GET office-projects`, `GET agents/prompts` с разрешённого клиента. Зафиксируй статусы и количество записей, без содержимого. Проверки правок, отказов и конфликтов в `tests/unit/test_pult_mcp.py` работают с локальными данными.
