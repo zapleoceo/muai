@@ -1,4 +1,4 @@
-"""prune/old_copies.sh: на репозиторий остаются две копии; vera3, чужие теги и контейнеры не трогаются."""
+"""prune/old_copies.sh: две копии в репозиториях из списка; прочие репозитории, теги и контейнеры не трогаются."""
 from __future__ import annotations
 
 import os
@@ -16,6 +16,8 @@ D=$(dirname "$0")
 case "$1" in
   ps) [ -e "$D/fail_ps" ] && exit 1; echo c1 ;;
   inspect) cat "$D/used" ;;
+  image) awk -F'|' -v ref="${5}" '$2 ":" $3 == ref { print $4 }' "$D/images"
+         [ -e "$D/retagged" ] && echo moved; : ;;
   images) cat "$D/images" ;;
   rmi) echo "$2" >> "$D/removed" ;;
 esac
@@ -42,29 +44,43 @@ _ACADEMY = [(27, "academy-api", "latest", "run"), (27, "academy-api", "aaaaaaa",
 
 def test_two_newest_copies_stay_per_repository(tmp_path: Path) -> None:
     images = [*_ACADEMY, (23, "aibroker-agent-worker", "cli-1.0", "w1"), (22, "aibroker-agent-worker", "cli-0.9", "w0"),
-              (21, "aibroker-agent-worker", "rollback-abc", "w-1")]
+              (21, "aibroker-agent-worker", "rollback-abc", "w-1"),
+              (28, "aibroker-agent-worker", "latest", "run")]
     assert _run(tmp_path, images) == {"academy-api:ddddddd", "aibroker-agent-worker:rollback-abc"}
 
 
 def test_previous_outranks_a_newer_build(tmp_path: Path) -> None:
-    images = [(27, "api", "111111a", "new"), (26, "api", "222222b", "mid"), (20, "api", "previous", "old")]
-    assert _run(tmp_path, images) == {"api:222222b"}
+    images = [(27, "api", "111111a", "new"), (26, "api", "222222b", "mid"), (20, "api", "previous", "old"),
+              (28, "api", "latest", "run")]
+    assert _run(tmp_path, images, IMAGE_PRUNE_REPOS="api") == {"api:222222b"}
 
 
 def test_vera_foreign_tags_and_container_images_are_left_alone(tmp_path: Path) -> None:
     images = [*((day, "vera3-gateway", f"rollback-{day}", f"g{day}") for day in (1, 2, 3)),
               (5, "pgvector/pgvector", "pg16", "p1"), (4, "sniffer", "local", "s1"), (3, "x", "v2.3.7", "x1"),
               (2, "y", "20261201", "d1"), (2, "y", "20261101", "d2"), (1, "y", "20261001", "d3"),
-              (9, "studio", "111111a", "a"), (8, "studio", "222222b", "b"), (7, "studio", "333333c", "stopped")]
-    assert _run(tmp_path, images, used="stopped") == set()
+              (10, "studio", "latest", "run"), (9, "studio", "111111a", "a"), (8, "studio", "222222b", "b"), (7, "studio", "333333c", "stopped")]
+    assert _run(tmp_path, images, used="stopped", IMAGE_PRUNE_REPOS="studio") == set()
 
 
 def test_number_is_configurable(tmp_path: Path) -> None:
     assert _run(tmp_path, _ACADEMY, IMAGE_ROLLBACK_KEEP="1") == {"academy-api:ccccccc", "academy-api:ddddddd"}
 
 
-@pytest.mark.parametrize("env", [{"IMAGE_ROLLBACK_KEEP": "two"}, {}])
+@pytest.mark.parametrize("env", [{"IMAGE_ROLLBACK_KEEP": "two"}, {"IMAGE_ROLLBACK_KEEP": "0"}, {}])
 def test_nothing_is_removed_when_unsure(tmp_path: Path, env: dict[str, str]) -> None:
     if not env:
         (tmp_path / "fail_ps").touch()
     assert _run(tmp_path, _ACADEMY, **env) == set()
+
+
+def test_only_listed_repositories_with_a_latest_are_touched(tmp_path: Path) -> None:
+    other = [(day, "sim-backend", f"rollback-{day}", f"s{day}") for day in (1, 2, 3)]
+    no_latest = [(day, "aibroker-api", f"rollback-{day}", f"b{day}") for day in (1, 2, 3)]
+    assert _run(tmp_path, [(9, "sim-backend", "latest", "run"), *other, *no_latest]) == set()
+
+
+def test_a_tag_moved_meanwhile_is_kept(tmp_path: Path) -> None:
+    (tmp_path / "retagged").touch()
+    assert _run(tmp_path, _ACADEMY) == set()
+
