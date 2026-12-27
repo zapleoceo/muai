@@ -50,11 +50,12 @@ class JanitorNote(BaseModel):
 class WaitsFor(BaseModel):
     """Кого или чего ждёт карточка (docs/agents-now.md). Пустые поля: сервер этого не знает
     или не вправе назвать, например карточку другой области."""
-    kind: Literal["owner", "agent", "task", "time"]
+    kind: Literal["owner", "agent", "task", "time", "ci"]
     agent: str | None = None
     session: str | None = None
     task_id: str | None = None
     since: datetime | None = None
+    check: str | None = None
 
 
 class BatchStage(BaseModel):
