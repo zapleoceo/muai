@@ -136,6 +136,20 @@ async def test_titles_follow_the_board(served, chromium, width, monkeypatch) -> 
               })""")
             assert all(pos["top"] == pytest.approx(positions[0]["top"], abs=1) for pos in positions)
             assert all(pos["title"] == pytest.approx(pos["count"], abs=1) for pos in positions)
+            if width == 1363:
+                assert await root.locator(".board").evaluate("""board => {
+                  const box = document.createElement('div');
+                  box.style.cssText = 'width:860.5px;container-type:inline-size';
+                  board.before(box);
+                  box.append(board);
+                  const columns = [...board.querySelectorAll('.kcol:not([data-column=done])')];
+                  const tops = columns.map(c => c.querySelector('.kcards').getBoundingClientRect().top);
+                  const result = getComputedStyle(board).gridTemplateColumns.split(' ').length === 7
+                    && tops.every(top => Math.abs(top - tops[0]) <= 1);
+                  box.before(board);
+                  box.remove();
+                  return result;
+                }""")
         else:
             assert all(first["top"] < second["top"] for first, second in zip(live[:-1], live[1:], strict=True))
         for head in await root.locator(".kcol-head").all():

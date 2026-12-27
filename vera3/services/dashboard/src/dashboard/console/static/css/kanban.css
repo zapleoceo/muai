@@ -53,7 +53,7 @@
 .kcol[data-column=work] .count { color:var(--accent); }
 .kcol[data-column=waiting] .count { color:var(--s4-text); }
 .kcol > .kcards { gap:8px; }
-@container (min-width:861px) {
+@container (width > 860px) {
   .board > .kcol:not([data-column=done]) {
     display:grid; grid-row:span 2; grid-template-rows:subgrid; align-self:stretch; row-gap:8px;
   }

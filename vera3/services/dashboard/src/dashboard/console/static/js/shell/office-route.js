@@ -19,8 +19,8 @@ const face=(id,name)=>h("span",{class:"or-face","data-face":id,"aria-hidden":"tr
     src:"library/avatars/office-v10-"+id+".webp"}));
 const dot=(id,text)=>h("span",{"data-tone":id},h("i",{}),text);
 const title=(label,n)=>span("title",h("b",{},label),h("strong",{},number(n)));
-const names={send:"Исходящие",development:"Разработка",finance:"Финансы",check:"ОТК",questions:"Эскалация",queue:"Без исполнителя",waiting:"Ждут по доске"};
-const waitingHint="Только карточки в ожидании по доске; общая сводка учитывает и другие причины ожидания.";
+const names={send:"Исходящие",development:"Разработка",finance:"Финансы",check:"ОТК",questions:"Эскалация",queue:"Без исполнителя",waiting:"Ждут"};
+const waitingHint="Карточки в колонке «Ждут», включая вопросы владельцу. Паузы отдельно.";
 
 function load(items) {
   if (!items) return small("—");
@@ -96,7 +96,7 @@ export function officeRoute({jump,task}) {
     const place=(id,...content)=>act(id,()=>names[id]?toggle(id):jump(id),...content);
     const member=(p)=>h("span",{title:p.name,"data-actor":p.actor,"data-ref":p.ref},face(p.id,p.name),small(p.name));
     const question=groups?.questions[0];
-    const header=span("bar",...Object.entries(labels).map(([id,label])=>id==="wait" && groups?.waiting.length
+    const header=span("bar",...Object.entries(labels).map(([id,label])=>id==="wait" && groups
       ? place("waiting",dot(id,names.waiting+" · "+groups.waiting.length)) : dot(id,label)),
       question&&place("questions","Эскалация · ",question.question_with||"Владелец",
         groups.questions.length>1?" +"+(groups.questions.length-1):""));
