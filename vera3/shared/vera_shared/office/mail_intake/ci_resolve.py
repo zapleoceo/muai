@@ -1,13 +1,12 @@
 """Решено ли падение: PR слит и выкладка с ним прошла, либо PR закрыт без слияния. Только факты GitHub.
 
-Слит: PR влит в основную ветку, и у каждого workflow, чьи прогоны падали, на ней есть зелёный
-прогон (push или ручной), который новее всех этих падений (или их успешный перезапуск), содержит
-коммит слияния без отката и успешно выполнил задание выкладки. Всё, чего нельзя доказать,
-считается нерешённым.
+Слит: PR влит в основную ветку, и на ней есть прогон выкладки этого репозитория, который новее
+всех падений (или их успешный перезапуск), содержит коммит слияния, прошёл шаг с квитанцией сервера
+о выложенном SHA, и все файлы PR в этой версии те же, что сразу после слияния: откат любым способом
+или последующая правка оставляют карточку человеку. Всё, чего нельзя доказать, не решено.
 """
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -25,9 +24,13 @@ from vera_shared.office.mail_intake.ci_github import (
 
 DEPLOY_EVENTS = ("push", "workflow_dispatch")
 RECENT_GREEN = 5
-DEPLOY_JOB = "deploy"
+#: репозиторий → (файл workflow, задание, шаг). Шаг проходит, только когда сервер подтвердил
+#: `deployed-sha` этого прогона. Нет репозитория в списке — выкладку доказать нечем.
+DEPLOY_RECEIPTS = {"zapleoceo/muai": (".github/workflows/deploy.yml", "deploy",
+                                      "Trigger restricted deploy")}
+NOT_DEPLOYED = ("vera3/docs/", "vera3/tests/")
 PAGE = 100
-MAX_PAGES = 5  # дальше откат не проверить: карточку закроет человек
+MAX_PAGES = 5  # дальше файлы PR не сверить
 Failed = tuple[int, int]  # id прогона и попытка
 
 
@@ -56,37 +59,54 @@ class Resolution:
                 "deploys": list(self.deploys)}
 
 
-async def _deployed(http: httpx.AsyncClient, repo: str, run_id: int, attempt: int) -> bool:
-    body = await ci_github.get(http, f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
-                               {"per_page": 100})
-    deploys = [job["conclusion"] for job in body["jobs"]
-               if str(job["name"]).casefold().startswith(DEPLOY_JOB)]
-    return bool(deploys) and all(c == "success" for c in deploys)
-
-
-async def _carries(http: httpx.AsyncClient, repo: str, number: int, merge: str, head: str) -> bool:
-    """head содержит слияние PR, и после слияния этот PR не откатывали (git revert или кнопка GitHub)."""
-    commits = await ci_github.get(http, f"/repos/{repo}/pulls/{number}/commits", {"per_page": PAGE})
-    if len(commits) >= PAGE:
+async def _deployed(http: httpx.AsyncClient, repo: str, run: dict[str, Any]) -> bool:
+    path, job_name, step_name = DEPLOY_RECEIPTS[repo]
+    if str(run["path"]).partition("@")[0] != path:
         return False
-    shas = {merge, *(str(c["sha"]).lower() for c in commits)}
-    revert = re.compile(rf"This reverts commit ({'|'.join(sorted(shas))})"
-                        rf"|Reverts {re.escape(repo)}#{number}\b|/revert-{number}-", re.I)
+    body = await ci_github.get(
+        http, f"/repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs",
+        {"per_page": PAGE})
+    jobs = [job for job in body["jobs"] if job["name"] == job_name]
+    return len(jobs) == 1 and jobs[0]["conclusion"] == "success" and any(
+        step["name"] == step_name and step["conclusion"] == "success" for step in jobs[0]["steps"])
+
+
+async def _changed(http: httpx.AsyncClient, repo: str, number: int) -> set[str] | None:
+    """Пути, которыми PR меняет то, что выкладывается; None — список не прочитать целиком."""
+    paths: set[str] = set()
     for page in range(1, MAX_PAGES + 1):
-        body = await ci_github.get(http, f"/repos/{repo}/compare/{merge}...{head}",
-                                   {"per_page": PAGE, "page": page})
-        if body["status"] not in ("ahead", "identical"):
-            return False
-        if any(revert.search(str(c["commit"]["message"])) for c in body["commits"]):
-            return False
-        if len(body["commits"]) < PAGE:
-            return True
-    return False
+        files = await ci_github.get(http, f"/repos/{repo}/pulls/{number}/files",
+                                    {"per_page": PAGE, "page": page})
+        for item in files:
+            paths.update(str(item[k]) for k in ("filename", "previous_filename") if item.get(k))
+        if len(files) < PAGE:
+            return {p for p in paths if not p.startswith(NOT_DEPLOYED)}
+    return None
+
+
+async def _tree(http: httpx.AsyncClient, repo: str, sha: str) -> dict[str, str] | None:
+    body = await ci_github.get(http, f"/repos/{repo}/git/trees/{sha}", {"recursive": 1})
+    if body["truncated"]:
+        return None
+    return {str(e["path"]): str(e["sha"]) for e in body["tree"] if e["type"] == "blob"}
+
+
+async def _carries(http: httpx.AsyncClient, repo: str, number: int, merge: str,
+                   head: str, deployed: dict[str, str]) -> bool:
+    """head содержит слияние, и изменённые PR файлы в нём те же, что в коммите слияния."""
+    compared = await ci_github.get(http, f"/repos/{repo}/compare/{merge}...{head}", {"per_page": 1})
+    if compared["status"] not in ("ahead", "identical"):
+        return False
+    paths = await _changed(http, repo, number)
+    if paths is None:
+        return False
+    merged = await _tree(http, repo, merge)
+    return merged is not None and all(merged.get(p) == deployed.get(p) for p in paths)
 
 
 async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
                  last: Failed, merges: list[tuple[int, str]]) -> int | None:
-    """id зелёного прогона, который новее падений и несёт все слияния, иначе None."""
+    """id прогона выкладки, который новее падений и несёт все слияния, иначе None."""
     body = await ci_github.get(
         http, f"/repos/{repo}/actions/workflows/{workflow}/runs",
         {"branch": base, "status": "success", "per_page": RECENT_GREEN})
@@ -94,10 +114,15 @@ async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
         if run["event"] not in DEPLOY_EVENTS or (run["id"], run["run_attempt"]) <= last:
             continue
         head = str(run["head_sha"])
+        if not SHA.fullmatch(head) or not await _deployed(http, repo, run):
+            return None
+        deployed = await _tree(http, repo, head)
+        if deployed is None:
+            return None
         for number, merge in merges:
-            if not await _carries(http, repo, number, merge, head):
-                return None  # новейший зелёный без этого слияния, старшие тем более
-        return run["id"] if await _deployed(http, repo, run["id"], run["run_attempt"]) else None
+            if not await _carries(http, repo, number, merge, head, deployed):
+                return None  # новейшая выкладка без этого изменения, старшие не в счёт
+        return run["id"]
     return None
 
 
@@ -127,6 +152,8 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
             bases.setdefault(str(pull["base"]["ref"]), []).append((number, merge))
         if not merged:
             return Resolution(repo, (), tuple(closed), heads=tuple(heads))
+        if repo not in DEPLOY_RECEIPTS:
+            return None
         known = set(workflows) or {(await ci_github.fetch_run(http, repo, run_id)).workflow_id
                                    for run_id, _ in runs}
         deploys: list[int] = []

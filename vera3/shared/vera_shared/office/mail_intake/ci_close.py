@@ -21,6 +21,7 @@ from vera_shared.office.mail_intake import ci_github, ci_resolve, ci_service
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable
 from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
+from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import _guard, latest
 from vera_shared.room.qa_release import require_review
 from vera_shared.room.task_errors import TaskBusy
@@ -39,7 +40,8 @@ _offset = 0  # очередь по кругу: открытые PR не долж
 class Incident:
     task_id: str
     repo: str
-    prs: tuple[int, ...]
+    prs: tuple[int, ...]  # из событий приёма и, сверх них, из ссылок карточки
+    failed_prs: tuple[int, ...]  # только из событий: связь с упавшим коммитом проверял приём
     runs: tuple[ci_resolve.Failed, ...]
     workflows: tuple[int, ...]  # пусто, если хоть одно старое событие их не назвало
     last_event: int
@@ -47,13 +49,16 @@ class Incident:
 
 def _well_formed(data: Any) -> bool:
     """Повреждённое событие оставляет свою карточку живой и не останавливает остальные."""
-    return (isinstance(data, dict) and isinstance(data.get("repo"), str)
-            and all(type(data.get(k)) is int for k in ("run_id", "run_attempt"))
-            and all(type(n) is int for n in data.get("prs") or ()))
+    if not isinstance(data, dict) or not isinstance(data.get("repo"), str):
+        return False
+    prs, workflow = data.get("prs", []), data.get("workflow")
+    return (all(type(data.get(k)) is int for k in ("run_id", "run_attempt"))
+            and isinstance(prs, list) and all(type(n) is int for n in prs)
+            and (workflow is None or type(workflow) is int))
 
 
 def _own(row: RoomTaskRow) -> bool:
-    return row.created_by == repo.AGENT and not row.personal
+    return row.created_by == repo.AGENT and not is_personal(row)
 
 
 def _incident(row: RoomTaskRow, events: list[Any]) -> Incident | None:
@@ -65,9 +70,12 @@ def _incident(row: RoomTaskRow, events: list[Any]) -> Incident | None:
     pull = re.compile(rf"https://github[.]com/{re.escape(name)}/pull/([1-9][0-9]*)", re.I)
     linked = {int(m[1]) for ref in row.refs or () if isinstance(ref, dict)
               and (m := pull.match(str(ref.get("ref") or "")))}
-    prs = linked.union(*(d.get("prs") or () for d in data))
+    failed = set().union(*(d.get("prs", []) for d in data))
+    if not failed:  # редактируемая ссылка может только добавить условие, но не стать доказательством
+        return None
     workflows = {d.get("workflow") for d in data}
-    return Incident(row.task_id, name, tuple(sorted(prs)),
+    return Incident(row.task_id, name, tuple(sorted(linked | failed)),
+                    tuple(sorted(failed)),
                     tuple(sorted({(d["run_id"], d["run_attempt"]) for d in data})),
                     () if None in workflows else tuple(sorted(workflows)), events[-1].id)
 
@@ -77,8 +85,13 @@ async def _candidates() -> list[Incident]:
         found = []
         for row in await repo.live_cards(s):
             if _own(row):
-                events = await repo.failures(s, row.task_id)
-                if events and (incident := _incident(row, events)):
+                try:
+                    events = await repo.failures(s, row.task_id)
+                    incident = _incident(row, events) if events else None
+                except Exception:  # одна испорченная запись не останавливает остальные карточки
+                    log.exception("ci incidents: %s unreadable", row.task_id)
+                    continue
+                if incident:
                     found.append(incident)
         return found
 
@@ -106,6 +119,7 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
         data = event.data or {}
         submitted = data.get("pr")
         if submitted and (str(data.get("repo", "")).casefold() != incident.repo.split("/")[1].casefold()
+                          or submitted not in incident.failed_prs
                           or dict(found.heads).get(submitted, "") != data.get("sha")):
             return "qa"  # на ОТК сдан другой PR или другая версия: заключение не про выложенное
         try:

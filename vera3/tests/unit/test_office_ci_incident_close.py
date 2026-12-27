@@ -45,13 +45,15 @@ class Github:
         self.green: list[dict] = []
         self.compare = "ahead"
         self.deploy: str | None = "success"
-        self.later: list[str] = []  # сообщения коммитов после слияния
+        self.at_head = "1" * 40  # содержимое файла PR в выложенной версии; в слиянии "1…1"
+        self.step = "success"
+        self.path = ".github/workflows/deploy.yml"
         self.branch_pr: list[dict] | None = None
 
     def merge(self, *, green_run: int = 100) -> None:
         self.pull.update(state="closed", merged_at="2026-12-27T10:00:00Z")
         self.green = [{**run_body(green_run, "success"), "event": "push",
-                       "head_branch": "master", "head_sha": "ef" * 20}]
+                       "head_branch": "master", "head_sha": "ef" * 20, "path": self.path}]
 
     def close(self) -> None:
         self.pull.update(state="closed", merged_at=None)
@@ -60,8 +62,15 @@ class Github:
         def handle(request: httpx.Request) -> httpx.Response:
             path = request.url.path
             if "/compare/" in path:
-                return httpx.Response(200, json={"status": self.compare, "commits": [
-                    {"commit": {"message": m}} for m in self.later]})
+                return httpx.Response(200, json={"status": self.compare})
+            if path.endswith("/files"):
+                return httpx.Response(200, json=[{"filename": "vera3/shared/a.py"},
+                                                 {"filename": "vera3/docs/a.md"}])
+            if "/git/trees/" in path:
+                blob = "1" * 40 if path.endswith(MERGE) else self.at_head
+                return httpx.Response(200, json={"truncated": False, "tree": [
+                    {"type": "blob", "path": "vera3/shared/a.py", "sha": blob},
+                    {"type": "blob", "path": "vera3/docs/a.md", "sha": path[-40:]}]})
             if path.endswith("/commits") and "/pulls/" in path:
                 return httpx.Response(200, json=[{"sha": SHA}])
             if "/pulls/" in path:
@@ -75,7 +84,9 @@ class Github:
                 green = request.url.params.get("status") == "success"
                 return httpx.Response(200, json={"workflow_runs": self.green if green else []})
             if path.endswith("/jobs"):
-                deploy = [{"name": "deploy", "conclusion": self.deploy}] if self.deploy else []
+                steps = [{"name": "Trigger restricted deploy", "conclusion": self.step}]
+                deploy = [{"name": "deploy", "conclusion": self.deploy,
+                           "steps": steps}] if self.deploy else []
                 return httpx.Response(200, json={"jobs": [
                     {"name": "test", "conclusion": "failure"}, *deploy]})
             return httpx.Response(200, json=self.runs[int(re.search(r"/runs/(\d+)", path)[1])])
@@ -151,8 +162,12 @@ async def test_closed_without_merge_closes(sqlite_db, github):
     lambda g: (g.merge(), setattr(g, "deploy", "skipped")),
     lambda g: (g.merge(), setattr(g, "deploy", None)),
     lambda g: (g.merge(), g.pull["base"].update(ref="feature")),
+    lambda g: (g.merge(), setattr(g, "at_head", "2" * 40)),
+    lambda g: (g.merge(), setattr(g, "step", "skipped")),
+    lambda g: (setattr(g, "path", ".github/workflows/listener-tests.yml"), g.merge()),
 ], ids=["open", "no-green", "green-before-failure", "green-without-merge", "deploy-skipped",
-        "no-deploy-job", "merged-into-branch"])
+        "no-deploy-job", "merged-into-branch", "change-undone-by-hand", "no-server-receipt",
+        "not-the-deploy-workflow"])
 async def test_unproven_stays_open(sqlite_db, github, spoil):
     await incident(sqlite_db, github)
     spoil(github)
@@ -199,16 +214,6 @@ async def test_review_of_another_pr_is_not_covered_by_the_first(sqlite_db, githu
     github.close()
     assert (await ci_close.run_once(github.transport()))["qa"] == 1
     assert (await card(sqlite_db)).status == "open"
-
-
-@pytest.mark.parametrize("message", [f'Revert "x"\n\nThis reverts commit {MERGE}.',
-                                     f"This reverts commit {SHA}.", f"Reverts {REPO}#191",
-                                     "Merge pull request #200 from zapleoceo/revert-191-fix"])
-async def test_reverted_merge_is_not_shipped(sqlite_db, github, message):
-    await incident(sqlite_db, github)
-    github.merge()
-    github.later = ["feat: other", message]
-    assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
 
 
 async def test_successful_rerun_of_the_failed_run_counts(sqlite_db, github):
@@ -258,12 +263,39 @@ async def test_card_made_personal_while_github_answered_is_left_alone(sqlite_db,
     assert (await card(sqlite_db)).status == "open"
 
 
-async def test_broken_event_does_not_stop_the_pass(sqlite_db, github):
+@pytest.mark.parametrize("data", [{"run_id": "x"}, {"prs": 7}, {"workflow": {}}, {"prs": [{}]}])
+async def test_broken_event_does_not_stop_the_pass(sqlite_db, github, data):
     await incident(sqlite_db, github)
     async with get_session() as s:
         await record_event(s, room="main", task_id=CARD, kind="ci_failed", agent="intake",
-                           data={"run_id": "x"})
+                           data={"repo": REPO, "run_id": 15, "run_attempt": 1, **data})
+        s.add(RoomTaskRow(room="main", task_id="ci-other", title="x", created_by="intake",
+                          status="open", fencing_token=0, paths=[], project="Vera", refs=[],
+                          created_at=utc_naive_now(), updated_at=utc_naive_now()))
+        await record_event(s, room="main", task_id="ci-other", kind="ci_failed", agent="intake",
+                           data={"repo": REPO, "run_id": 15, "run_attempt": 1, "prs": [191],
+                                 "workflow": 7})
     github.merge()
+    assert await ci_close.run_once(github.transport()) == {"mode": "on", "closed": 1}
+    assert (await card(sqlite_db)).status == "open"
+
+
+async def test_legacy_family_card_without_mark_is_personal(sqlite_db, github):
+    await incident(sqlite_db, github)
+    await change(personal=None, project="Family")
+    github.merge()
+    assert await ci_close.run_once(github.transport()) == {"mode": "on"}
+
+
+async def test_ref_alone_proves_nothing(sqlite_db, github):
+    github.branch_pr = []
+    await add_mail(sqlite_db, 1, "old", meta={"from": "x@y", "subject": "old"})
+    await ci_service.run_once(github.transport())
+    assert (await fail(sqlite_db, github, 15, pull_requests=[]))["card_opened"] == 1
+    async with get_session() as s:
+        row = (await s.execute(select(RoomTaskRow))).scalar_one()
+        row.refs = [{"kind": "url", "ref": PR_URL}]  # PR в событии нет: ссылку добавили руками
+    github.close()
     assert await ci_close.run_once(github.transport()) == {"mode": "on"}
 
 
