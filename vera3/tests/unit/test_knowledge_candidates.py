@@ -13,8 +13,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.knowledge.candidates import FactMoved, NoSuchFact, load_candidates
 from vera_shared.knowledge.accounts import load_accounts
+from vera_shared.knowledge.candidates import FactMoved, NoSuchFact, load_candidates
 from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.facts import FactStatus
