@@ -14,7 +14,12 @@ from urllib.parse import quote
 import httpx
 
 from vera_shared.office.mail_intake import ci_github
-from vera_shared.office.mail_intake.ci_github import SHA, GithubRateLimited, GithubUnavailable, RunFacts
+from vera_shared.office.mail_intake.ci_github import (
+    SHA,
+    GithubRateLimited,
+    GithubUnavailable,
+    RunFacts,
+)
 
 DEPLOY_EVENTS = ("push", "workflow_dispatch")
 RECENT_GREEN = 5
