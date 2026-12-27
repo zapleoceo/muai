@@ -29,6 +29,8 @@ def pull(files=1, **changes):
 
 
 def run(**changes):
+    if changes.get("run_attempt", 1) > 1:
+        changes.setdefault("run_started_at", "2026-12-27T15:43:27Z")
     return {"id": 29, "run_number": 5, "run_attempt": 1, "head_sha": SHA, "head_repository": REPO,
             "event": "pull_request", "path": ".github/workflows/deploy.yml", "status": "completed",
             "pull_requests": [{"number": 7, "head": {"sha": SHA}, "base": {"sha": BASE}}],
@@ -81,6 +83,12 @@ def test_ci_of_a_pull_request_to_master_is_known_for_every_project(repo, workflo
                                      {"head": {"sha": SHA, "repo": {"full_name": "fork/muai"}}}])
 def test_another_revision_is_stale(changes):
     assert role.readiness(ITEM, pull(**changes), [run()])[0] == "stale"
+
+
+def test_newer_unlinked_run_is_not_replaced_by_older_linked_success():
+    assert qa_source.latest_linked_run(ITEM, [run(), run(id=30, run_number=6, pull_requests=[])]) is None
+    assert qa_source.latest_linked_run(ITEM, [run(), run(id=30, run_number=6,
+        pull_requests=[{"number": 8, "head": {"sha": SHA}}])]) == run()
 
 
 def test_author_never_reviews_own_work():

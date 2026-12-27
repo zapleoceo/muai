@@ -15,7 +15,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.room.messages import add_message
-from vera_shared.room.qa_independence import back_to_server
+from vera_shared.room.qa_independence import back_to_server, checkout_fallback
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -102,8 +102,10 @@ async def _current(db, room, task_id, revision, kinds):
     return row, event
 
 
-async def _server(db, room, task_id, revision):
+async def _server(db, room, task_id, revision, *, recovered=None):
     row, old = await _current(db, room, task_id, revision, ("qa_submitted", "qa_running", "qa_fallback"))
     if old.kind == "qa_fallback" and not back_to_server(old, utc_naive_now()):
-        raise TaskBusy("Идёт ручная проверка")
+        previous = tuple(old.data.get(k) for k in ("ci", "ci_attempt", "base", "tree"))
+        if not recovered or recovered == previous or not checkout_fallback(old):
+            raise TaskBusy("Идёт ручная проверка")
     return row, old
