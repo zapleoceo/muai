@@ -7,7 +7,9 @@ import sys
 from pathlib import Path
 
 import pytest
-from server_dispatcher import service
+from server_dispatcher import bootstrap, live, service
+from vera_shared.inbox.runtime_delivery import run_one
+from vera_shared.inbox.runtime_rapid.rapid import process_event
 
 pytestmark = pytest.mark.asyncio
 
@@ -56,6 +58,35 @@ async def test_build_ports_reads_queue_name(monkeypatch):
     monkeypatch.delenv("DISPATCHER_QUEUE")
     assert service.build_ports(None, None).queue.queue == "agent.office"
     assert json.dumps(service.missing_config()) == "[]"
+
+
+async def test_configured_dispatcher_starts_shared_runtime_and_closes_the_engine(monkeypatch):
+    monkeypatch.setenv("DISPATCHER_MODE", "live")
+    for name in service.REQUIRED:
+        monkeypatch.setenv(name, "http://example.invalid" if name.endswith("URL") else "fixture")
+    events = []
+
+    async def init():
+        events.append("connect")
+
+    async def close():
+        events.append("close")
+
+    async def run(ports, stop, heartbeat, *, runtime):
+        assert runtime.process_event is process_event
+        assert runtime.deliver_one.func is run_one
+        assert runtime.deliver_one.keywords == {"server_dispatcher": True}
+        assert ports.queue is not None and not stop.is_set()
+        assert heartbeat == service.HEARTBEAT
+        events.append("run")
+        raise RuntimeError("fixture stops the worker")
+
+    monkeypatch.setattr(service, "init_engine", init)
+    monkeypatch.setattr(service, "close_engine", close)
+    monkeypatch.setattr(live, "run_live", run)
+    with pytest.raises(RuntimeError, match="fixture stops the worker"):
+        await service.main(bootstrap.build_runtime)
+    assert events == ["connect", "run", "close"]
 
 
 async def test_dispatcher_and_dashboard_packages_do_not_import_each_other():
