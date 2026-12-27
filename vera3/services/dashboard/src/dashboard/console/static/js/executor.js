@@ -26,6 +26,8 @@ const heldBy = ({holder}) => holder && (holder.agent !== "vera" || holder.sessio
 export function executorOf(item) {
   const id = heldBy(item), closed = FINAL.includes(item.state);
   if (id) return who(id, notStarted(item) ? "Назначен" : "Исполнитель", item.holder, item.holder.passport, ownFace(item.holder.agent));
+  // Никто не держит, а карточка на проверке: прежний исполнитель сейчас не работает, проверяющего называет этап.
+  if (item.board_stage === "check") return null;
   if (!low(item.responsible)) return null;
   if (low(item.responsible) === DISPATCHER) return closed ? null : byName(item, "Исполнителя подбирает");
   return byName(item, closed ? "Исполнитель" : "Назначен");

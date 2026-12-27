@@ -97,7 +97,8 @@ export function serviceFacts(card, item) {
     ["Причина", unseen(item.attention_reason)],
     ["Мешает сейчас", unseen(item.wait_obstacle)],
     ["Последняя запись", unseen(item.progress_text)],
-    ["Ответственный", card.responsible || (checkpointText(item) && "Не назначен")],
+    // Пока карточку держат, имя уже стоит сверху: второе здесь только сбивает.
+    ["Ответственный", !item.holder && (card.responsible || (checkpointText(item) && "Не назначен"))],
     ["Следующая проверка", checkpointText(item) && (item.next_checkpoint_at ? when(item.next_checkpoint_at) : "Не назначена")],
     pauseFact(card),
     ...estimateFacts(card),

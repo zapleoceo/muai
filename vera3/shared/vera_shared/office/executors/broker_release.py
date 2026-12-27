@@ -75,7 +75,20 @@ async def request_release(*, owner: str, sender: str, room: str, task_id: str, r
         log.warning("release request of broker run %s: %s", run_id, type(exc).__name__)
         await _say_unsent(room, task_id, f"Запрос на выпуск для {owner} не подтверждён")
         return False
+    await _name_next(room, task_id, owner)
     return True
+
+
+async def _name_next(room: str, task_id: str, owner: str) -> None:
+    """The release is asked of `owner`: the card names them, not the author. A taken card names its holder."""
+    try:
+        async with get_session() as s:
+            row = await _locked(s, room, task_id)
+            if row is not None and row.lease_holder is None:
+                row.responsible = owner
+                await s.commit()
+    except Exception as exc:
+        log.warning("release name of %s not written: %s", task_id, type(exc).__name__)
 
 
 async def _say_unsent(room: str, task_id: str, line: str) -> None:

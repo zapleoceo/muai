@@ -230,7 +230,7 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
             await tasks.update(room="main", task_id="T-held", agent="claude", fencing_token=1, next_action="Новый шаг")
         await expect(card.locator(".task-state .status")).to_have_text("Ждёт")
         await expect(card.locator(".task-bar i")).to_have_count(2)
-        await expect(inner).not_to_contain_text("Отвечает")
+        await expect(inner).not_to_contain_text("Отвечает")  # второго имени нет и при чужом responsible
         for key in ("step-done", "performers", "service"):
             assert await card.locator(f"[data-key={key}]").evaluate("e => e.open"), key
         assert errors == []
@@ -306,6 +306,7 @@ async def test_board_names_the_executor_once(served, chromium, width):
         _row("until", "waiting", "ждёт до срока", "Codex_Asus", waiting_until=_at(hours=4)),
         _row("free", "unassigned", "никто не взял", "Server_Dispatcher"),
         _row("stop", "blocked", "заблокирована", "owner"),
+        _row("review", "blocked", "заблокирована", "Codex_Asus", board_stage="check"),
     ]
     page, errors = await browser.open_console(chromium, served, width)
     try:
@@ -322,10 +323,13 @@ async def test_board_names_the_executor_once(served, chromium, width):
             await expect(board.locator(f"[data-task={ident}] .executor-line")).to_have_text(lines)
         await expect(board).not_to_contain_text("Acer_Project_Cleanup")
         await expect(board).not_to_contain_text("Отвечает")
+        await expect(board.locator("[data-task=two]")).not_to_contain_text("Дот")
+        await expect(board.locator("[data-task=review] .executor-line")).to_have_count(0)
+        await expect(board.locator("[data-task=review]")).not_to_contain_text("Исполнитель не назначен")
         for theme in ("dark", "light"):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", theme == "dark")
             colours = await board.locator(".status").evaluate_all("nodes => nodes.map(n => [n.closest('[data-task]').dataset.task, getComputedStyle(n).color])")
-            found = {ident: colour for ident, colour in colours if ident != "two"}
+            found = {ident: colour for ident, colour in colours if ident not in ("two", "review")}
             assert len(found) == len(set(found.values())) == 4, found
             await browser.shot(page, f"board-{theme}-{width}")
             await board.locator("[data-task=until]").scroll_into_view_if_needed()

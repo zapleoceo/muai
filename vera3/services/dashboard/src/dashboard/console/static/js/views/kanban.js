@@ -82,7 +82,7 @@ function card(item, open) {
       "Предварительная оценка PM ≈ " + hoursLabel(item.pm_work_estimate.hours)) : null,
     executorOf(item) && executorLine(executorOf(item)),
     // У выданной пачкой карточки об этом уже говорит её этап.
-    !item.batch && !executorOf(item) && !["done","cancelled"].includes(item.state) ? h("span", {}, "Исполнитель не назначен") : null,
+    !item.batch && !executorOf(item) && item.board_stage !== "check" && !["done","cancelled"].includes(item.state) ? h("span", {}, "Исполнитель не назначен") : null,
     // У ждущей карточки следующая проверка стоит в блоке ожидания.
     checkpointText(item) && !wait ? h("span", {}, checkpointText(item)) : null,
     remainingText(item) && h("span", {}, remainingText(item)),

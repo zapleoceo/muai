@@ -25,7 +25,7 @@ from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import plain_agent
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_lease import held_row, require_lease
+from vera_shared.room.task_lease import held_row, name_holder, require_lease
 from vera_shared.room.task_status import IN_PROGRESS, OPEN
 from vera_shared.room.tasks import _locked, clear_holder_wait, task_dict
 from vera_shared.room.transitions import HANDOFF, By, drop_lease, give_lease, move
@@ -147,6 +147,7 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         give_lease(row, agent, until=now + timedelta(seconds=lease_seconds), session=session, account=account,
                    instance=identity.instance_id if identity else None, epoch=identity.epoch if identity else None)
         drop_lease(row, HANDOFF)
+        name_holder(row)
         if row.status == OPEN:  # blocked остаётся blocked (S6)
             move(row, IN_PROGRESS, by=By.ACCEPT)
         clear_holder_wait(row)

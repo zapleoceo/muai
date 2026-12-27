@@ -79,6 +79,14 @@ def renewal_note(row: RoomTaskRow, now: datetime, *, session: str | None = None,
     return note or None
 
 
+def name_holder(row: RoomTaskRow) -> None:
+    """`responsible` follows the card: a new holder replaces an earlier name. A name that already
+    means this holder stays as written, so an assignment made by the owner or PM still matches."""
+    mine = {name.casefold() for name in (row.holder_session, row.lease_holder) if name}
+    if (row.responsible or "").casefold() not in mine:
+        row.responsible = row.holder_session or row.lease_holder
+
+
 def apply_claim(row: RoomTaskRow, *, agent: str, now: datetime, lease_seconds: int,
                 session: str | None, account: str | None,
                 identity: LeaseIdentity | None = None,
@@ -104,6 +112,8 @@ def apply_claim(row: RoomTaskRow, *, agent: str, now: datetime, lease_seconds: i
     else:
         give_lease(row, agent, until=until, session=session, account=account,
                    instance=_instance_of(identity), epoch=identity.epoch if identity else None)
+    if outcome in ("claimed", "takeover"):
+        name_holder(row)
     if outcome in ("claimed", "renewed"):
         clear_holder_wait(row)
         drop_lease(row, HANDOFF)

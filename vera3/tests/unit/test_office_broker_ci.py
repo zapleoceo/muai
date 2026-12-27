@@ -160,6 +160,7 @@ async def test_release_is_asked_only_after_a_green_ci(sqlite_db, pickup, github)
     assert "Полный CI проверяется на дереве выпуска" in request.body
     card = await _card(sqlite_db)
     assert card.waiting_until is None and card.note.startswith("CI исходного PR зелёный")
+    assert card.responsible == OWNER  # запрос на выпуск у него, имя автора с карточки ушло
 
 
 async def test_a_red_ci_returns_the_card_to_the_same_session_and_branch(sqlite_db, pickup, github) -> None:  # noqa: F811
