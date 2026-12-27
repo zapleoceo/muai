@@ -11,12 +11,12 @@ from pathlib import Path
 import httpx
 from vera_shared import flags
 from vera_shared.db.engine import close_engine, init_engine
+from vera_shared.inbox.dispatch_core.context_client import ContextClient
+from vera_shared.inbox.dispatch_core.decide import Ports
+from vera_shared.inbox.dispatch_core.owner_rules import load_owner_rules
 from vera_shared.inbox.project_rules import load_project_rules
 
-from server_dispatcher.context_client import ContextClient
-from server_dispatcher.decide import Ports
 from server_dispatcher.mode import ENV, dispatcher_mode
-from server_dispatcher.owner_rules import load_owner_rules
 from server_dispatcher.queue_client import DEFAULT_QUEUE, QueueClient, broker_http
 
 log = logging.getLogger("server_dispatcher")

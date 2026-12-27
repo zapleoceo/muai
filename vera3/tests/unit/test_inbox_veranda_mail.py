@@ -10,6 +10,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox.alarm import KIND
 from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.dispatch_core import decide_row
 from vera_shared.inbox.policy import EVENT_KIND, SOURCE_KIND, source_identity
 
 ADDRESS = "payments+1@example.invalid"
@@ -37,7 +38,7 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
     def mark_read(*args, **kw):
         pytest.fail("Veranda input must not modify Gmail")
 
-    monkeypatch.setattr(live, "decide", unexpected)
+    monkeypatch.setattr(decide_row, "decide", unexpected)
     monkeypatch.setattr(rapid.mark_read, "after_decision", mark_read)
     security = kind in {"signed_security", "unsigned_security"}
     meta = {"to": f"Project <{ADDRESS}>", "from": "noreply@bybit.com",

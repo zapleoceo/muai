@@ -7,7 +7,6 @@ from dashboard.console.inbox import finance_reports, rapid, repo
 from dashboard.console.inbox.project_sources import VERANDA_RECORD
 from dashboard.console.studio_team import state as st
 from financier_support import sql
-from server_dispatcher.rules import by_rule
 from test_financier_events import CTX, _seed
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
@@ -16,6 +15,7 @@ from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.dispatch_core.rules import by_rule
 from vera_shared.inbox.policy import SOURCE_KIND, ProjectChoice
 from vera_shared.timeutil import utc_naive_now
 

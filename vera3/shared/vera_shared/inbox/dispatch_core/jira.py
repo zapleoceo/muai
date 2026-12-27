@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 from vera_shared.inbox.contracts import Row
+from vera_shared.inbox.dispatch_core.decide import Decision
 from vera_shared.inbox.policy import ProjectChoice
 from vera_shared.inbox.routing import JIRA_ONLY, LOW_CONFIDENCE, NO_TEXT, SECOND_OUTAGE
 from vera_shared.inbox.work_hints import names_work
-
-from server_dispatcher.decide import Decision
 
 UNSURE = (LOW_CONFIDENCE, SECOND_OUTAGE)
 

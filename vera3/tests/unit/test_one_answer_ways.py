@@ -20,7 +20,6 @@ from dashboard.console.inbox import (
     routing_gate,
 )
 from dashboard.console.studio_team import state as st
-from server_dispatcher.prompt import build_prompt
 from sqlalchemy import select
 from test_bot_office_questions import BOT, ask, reply
 from test_bot_office_questions import OWNER as OWNER_ID
@@ -39,6 +38,7 @@ from vera_shared.inbox.clarification import (
     read_answer,
     request_clarification,
 )
+from vera_shared.inbox.dispatch_core.prompt import build_prompt
 from vera_shared.office import agent_answer, answer_rule
 from vera_shared.pult_bridge import ACTOR, SEAT
 from vera_shared.room import questions

@@ -23,9 +23,7 @@ from dashboard.console.inbox import (
 )
 from dashboard.console.studio_team import state as st
 from server_dispatcher import service
-from server_dispatcher.decide import decide
 from server_dispatcher.queue_client import QueueResult
-from server_dispatcher.verdict import RESPONSE_FORMAT
 from sqlalchemy import select
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
@@ -35,6 +33,8 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.inbox import alarm
 from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.dispatch_core.decide import decide
+from vera_shared.inbox.dispatch_core.verdict import RESPONSE_FORMAT
 from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.office.intake_common import office_room

@@ -17,7 +17,6 @@ from dashboard.console.inbox import (
 )
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
-from server_dispatcher.decide import Ports
 from server_dispatcher.queue_client import QueueResult
 from sqlalchemy import select
 from test_inbox_live_path_pg import (  # noqa: F401
@@ -32,6 +31,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import repo as items
 from vera_shared.inbox.clarification import KIND, request_clarification
+from vera_shared.inbox.dispatch_core.decide import Ports
 from vera_shared.inbox.parity import mismatches
 from vera_shared.inbox.wake import TRIAGE, wake
 from vera_shared.room import task_open

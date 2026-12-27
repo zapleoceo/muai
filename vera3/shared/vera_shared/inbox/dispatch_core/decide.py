@@ -10,24 +10,23 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from vera_shared.inbox.contracts import InboxItem
-from vera_shared.inbox.policy import BOTH, Policy, confidence_threshold, load_policy
-from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.inbox.routing import JIRA_ONLY, LOW_CONFIDENCE, SECOND_OUTAGE
-from vera_shared.timeutil import utc_naive_now
-
-from server_dispatcher.context_client import ContextResult
-from server_dispatcher.owner_rules import OwnerRules
-from server_dispatcher.prompt import build_prompt, has_text, read_text
-from server_dispatcher.queue_client import QueueResult
-from server_dispatcher.rules import FALLBACK, NO_CONTEXT, NO_TEXT, by_rule
-from server_dispatcher.trace import SLA_MS, Trace, sla_state
-from server_dispatcher.verdict import (
+from vera_shared.inbox.dispatch_core.context_client import ContextResult
+from vera_shared.inbox.dispatch_core.owner_rules import OwnerRules
+from vera_shared.inbox.dispatch_core.prompt import build_prompt, has_text, read_text
+from vera_shared.inbox.dispatch_core.queue_types import QueueResult
+from vera_shared.inbox.dispatch_core.rules import FALLBACK, NO_CONTEXT, NO_TEXT, by_rule
+from vera_shared.inbox.dispatch_core.trace import SLA_MS, Trace, sla_state
+from vera_shared.inbox.dispatch_core.verdict import (
     BadVerdict,
     Verdict,
     cut_codes,
     parse_verdict,
     with_marks,
 )
+from vera_shared.inbox.policy import BOTH, Policy, confidence_threshold, load_policy
+from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.inbox.routing import JIRA_ONLY, LOW_CONFIDENCE, SECOND_OUTAGE
+from vera_shared.timeutil import utc_naive_now
 
 CONTEXT_UNTIL_MS = 1_800
 # Модель зовётся, пока до SLA остаётся запас на запись решения.

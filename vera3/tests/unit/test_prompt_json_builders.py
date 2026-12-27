@@ -10,10 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 from dashboard.console import pm_brief, pm_role
-from server_dispatcher.prompt import build_prompt
 from vera_shared.agent_runtime.prompt import variable_part
 from vera_shared.graph import pair_roles_prompt, rel_verify
 from vera_shared.graph.pair_roles_types import Evidence, PackMessage, PairSide
+from vera_shared.inbox.dispatch_core.prompt import build_prompt
 from vera_shared.llm import agent_registry as registry
 from vera_shared.llm.redact_boundary import MaskedText, redact_messages
 from vera_shared.memory import judge

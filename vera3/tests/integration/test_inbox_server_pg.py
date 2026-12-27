@@ -700,13 +700,13 @@ async def test_veranda_sepay_receipt_is_preserved_without_a_card_or_alert(pg_sch
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inbox_store", ["kv", "tables"])
 async def test_live_decision_fence_and_receipt(pg_schema_reset, monkeypatch, inbox_store, tmp_path):
-    from server_dispatcher.context_client import ContextResult
-    from server_dispatcher.decide import Decision, Ports
     from server_dispatcher.live import _route, run_live
-    from server_dispatcher.owner_rules import OwnerRules
     from server_dispatcher.queue_client import QueueResult
     from vera_shared.inbox import attempts, job_lease
     from vera_shared.inbox import repo as inbox_repo
+    from vera_shared.inbox.dispatch_core.context_client import ContextResult
+    from vera_shared.inbox.dispatch_core.decide import Decision, Ports
+    from vera_shared.inbox.dispatch_core.owner_rules import OwnerRules
 
     url = _test_url()
     monkeypatch.setenv("OFFICE_ROOM", ROOM)
@@ -859,12 +859,12 @@ async def test_live_decision_fence_and_receipt(pg_schema_reset, monkeypatch, inb
 @pytest.mark.asyncio
 async def test_owner_pause_keeps_intake_and_delivery_running_and_resumes_d1(pg_schema_reset, monkeypatch, tmp_path):
     from dashboard.console.agents_dispatcher import set_dispatcher_mode
-    from server_dispatcher.context_client import ContextResult
-    from server_dispatcher.decide import Ports
     from server_dispatcher.live import run_live
-    from server_dispatcher.owner_rules import OwnerRules
     from server_dispatcher.queue_client import QueueResult
     from vera_shared.inbox import live_dispatcher
+    from vera_shared.inbox.dispatch_core.context_client import ContextResult
+    from vera_shared.inbox.dispatch_core.decide import Ports
+    from vera_shared.inbox.dispatch_core.owner_rules import OwnerRules
 
     url = _test_url()
     monkeypatch.setenv("DISPATCHER_MODE", "live")

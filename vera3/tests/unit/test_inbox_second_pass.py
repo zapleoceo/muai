@@ -7,7 +7,6 @@ import pytest
 from dashboard.console.inbox import handover, jobs, rapid, repo, second_pass
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
-from server_dispatcher.decide import decide
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
 from test_server_dispatcher_core import T0, Clock, FakeQueue, item, ok_result, ports
@@ -16,6 +15,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.inbox import alarm
 from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.dispatch_core.decide import decide
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import questions
 from vera_shared.timeutil import utc_naive_now

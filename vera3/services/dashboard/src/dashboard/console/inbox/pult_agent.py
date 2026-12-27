@@ -1,6 +1,4 @@
-"""The dispatcher's own decision code inside the Pult, for the time when the separate service does not answer.
-
-Imported lazily: server_dispatcher itself imports this package."""
+"""Use the shared decision code when the separate service does not answer."""
 from __future__ import annotations
 
 import asyncio
@@ -9,12 +7,12 @@ import time
 from collections.abc import Awaitable, Callable
 
 import httpx
-from server_dispatcher.context_client import ContextClient
-from server_dispatcher.decide import Ports
-from server_dispatcher.live import decide_row
-from server_dispatcher.owner_rules import load_owner_rules
-from server_dispatcher.queue_client import MAX_TOKENS, QueueResult
-from server_dispatcher.verdict import RESPONSE_FORMAT
+from vera_shared.inbox.dispatch_core.context_client import ContextClient
+from vera_shared.inbox.dispatch_core.decide import Ports
+from vera_shared.inbox.dispatch_core.decide_row import decide_row
+from vera_shared.inbox.dispatch_core.owner_rules import load_owner_rules
+from vera_shared.inbox.dispatch_core.queue_types import MAX_TOKENS, QueueResult
+from vera_shared.inbox.dispatch_core.verdict import RESPONSE_FORMAT
 from vera_shared.inbox.project_rules import load_project_rules
 from vera_shared.llm.client import LLMJobPending, chat_async
 

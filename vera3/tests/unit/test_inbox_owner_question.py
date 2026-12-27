@@ -139,7 +139,7 @@ async def test_a_refusal_before_the_repeat_leaves_no_repeat_and_names_the_questi
 
 
 async def test_a_threat_in_a_guessed_work_chat_is_an_alarm_not_a_question(sqlite_db):
-    from server_dispatcher.decide import decide
+    from vera_shared.inbox.dispatch_core.decide import decide
 
     verdict = '{"reaction": "security_alert", "project": "itstep", "confidence": 0.9, "summary": "Вход в кабинет"}'
     result = _route(await decide(item(), ports(FakeQueue(ok_result(verdict)), Clock(T0)), idem_prefix="t"))

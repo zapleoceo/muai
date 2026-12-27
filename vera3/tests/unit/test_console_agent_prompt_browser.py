@@ -8,9 +8,9 @@ import test_console_browser as browser
 from console_kit import client, console_app
 from dashboard.console import studio_broker
 from playwright.async_api import expect
-from server_dispatcher.owner_rules import load_owner_rules
-from server_dispatcher.prompt import build_prompt
 from test_server_dispatcher_core import item
+from vera_shared.inbox.dispatch_core.owner_rules import load_owner_rules
+from vera_shared.inbox.dispatch_core.prompt import build_prompt
 from vera_shared.inbox.project_rules import load_project_rules
 
 served = browser.served

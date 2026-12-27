@@ -13,10 +13,7 @@ from dashboard.console.inbox import jobs, policy, rapid, worker
 from dashboard.console.inbox import repo as inbox
 from dashboard.console.studio_team import state as st
 from golden_inbox_cases import Case
-from server_dispatcher.context_client import ContextResult
-from server_dispatcher.decide import Ports, QueuePort
 from server_dispatcher.live import TARGET_S, decide_row
-from server_dispatcher.owner_rules import load_owner_rules
 from server_dispatcher.queue_client import QueueResult
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
@@ -30,6 +27,9 @@ from vera_shared.inbox.clarification import (
     request_clarification,
 )
 from vera_shared.inbox.contracts import InboxCandidate
+from vera_shared.inbox.dispatch_core.context_client import ContextResult
+from vera_shared.inbox.dispatch_core.decide import Ports, QueuePort
+from vera_shared.inbox.dispatch_core.owner_rules import load_owner_rules
 from vera_shared.inbox.policy import QUESTION as QUESTION_TEXT
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, load_project_rules
 from vera_shared.inbox.wake import MEDIA, TRIAGE, wake

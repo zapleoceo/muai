@@ -385,7 +385,7 @@ unclaimed (нет подтверждения, включая доставку), 
 ## Спорные случаи
 
 Правила определил Claude Duet 25.12.2026. Решает по ним модель: они записаны в промпте диспетчера (`CASES` в
-`server_dispatcher/prompt.py`), код только исполняет её отметки `urgent`, `agent_instruction` и `has_code`
+`vera_shared.inbox.dispatch_core.prompt`), код только исполняет её отметки `urgent`, `agent_instruction` и `has_code`
 ([server-dispatcher.md](server-dispatcher.md#отметки-модели)). Где код ведёт себя иначе, случай
 [эталонного набора](golden-inbox.md) помечен `xfail` с причиной.
 

@@ -9,8 +9,6 @@ import pytest
 from dashboard.console.inbox import jobs, rapid
 from dashboard.console.studio_team import state
 from server_dispatcher import accounting, delivery_loop, live
-from server_dispatcher.context_client import ContextResult
-from server_dispatcher.decide import decide
 from server_dispatcher.queue_client import QueueClient, broker_http
 from test_server_dispatcher_core import (
     T0,
@@ -22,6 +20,8 @@ from test_server_dispatcher_core import (
     ports,
 )
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.dispatch_core.context_client import ContextResult
+from vera_shared.inbox.dispatch_core.decide import decide
 from vera_shared.llm.broker_errors import BrokerJobPending
 
 
@@ -293,7 +293,7 @@ async def test_parallel_live_jobs_keep_distinct_fences_and_shutdown_invalidates_
     assert not live_dispatcher.is_fresh(writes.await_args.args[2], live.utc_naive_now())
 
 def _agent_input(text="inbox event"):
-    from server_dispatcher.prompt import GOAL
+    from vera_shared.inbox.dispatch_core.prompt import GOAL
     return [{"role": "system", "content": GOAL}, {"role": "user", "content": text}]
 
 

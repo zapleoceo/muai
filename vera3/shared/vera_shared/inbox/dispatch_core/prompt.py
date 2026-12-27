@@ -9,12 +9,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.inbox.contracts import REACTIONS, InboxItem
+from vera_shared.inbox.dispatch_core.owner_rules import OwnerRules
 from vera_shared.inbox.revisit_prompt import GUIDE
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.office import answer_rule, decision_kind
-
-from server_dispatcher.owner_rules import OwnerRules
 
 THREAD_ITEMS = 8
 TEXT_CHARS = 600

@@ -7,7 +7,6 @@ import pytest
 from dashboard.console.inbox import jobs, store
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
-from server_dispatcher.decide import Ports
 from server_dispatcher.queue_client import QueueResult
 from sqlalchemy.dialects.postgresql import asyncpg
 from test_inbox_live_path_pg import (  # noqa: F401
@@ -21,6 +20,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import EntityAliasRow, EntityRow
 from vera_shared.inbox import addressing
 from vera_shared.inbox.clarification import KIND
+from vera_shared.inbox.dispatch_core.decide import Ports
 from vera_shared.inbox.wake import TRIAGE, wake
 from vera_shared.ingest import insert_events
 from vera_shared.timeutil import utc_naive_now
