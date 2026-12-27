@@ -54,6 +54,10 @@ async def test_only_messages_without_a_decision_are_counted_and_listed(sqlite_db
     ids, page = await undecided()
     assert ids == ["6", "4", "1", "10"]
     assert page["counts"]["undecided"] == 4
+    assert page["counts"]["pending_undecided"] == 1
+    assert page["counts"]["waiting_decision"] == 3
+    assert {row["id"]:row["undecided_kind"] for row in page["items"]} == {
+        "6": "waiting", "4": "pending", "1": "waiting", "10": "waiting"}
     assert not any(row["task"] for row in page["items"])
     assert next(row for row in page["items"] if row["id"] == "6")["clarification"]["event_id"] == "6"
 
@@ -66,7 +70,7 @@ async def test_only_messages_without_a_decision_are_counted_and_listed(sqlite_db
 
 
 async def test_one_number_for_the_tab_and_the_list(sqlite_db):
-    """Смешанный набор: карточки, реакции, вопрос, закрытые, незавершённый остаток. Второго числа в ответе нет."""
+    """Смешанный набор: карточки, реакции, вопрос, закрытые, незавершённый остаток. Сумма двух подгрупп совпадает с общим числом."""
     await configure()
     now = utc_naive_now()
     await st.put("inbox", "recovery", {"since": jobs.stamp(now)})
@@ -76,6 +80,7 @@ async def test_one_number_for_the_tab_and_the_list(sqlite_db):
     ids, page = await undecided()
     assert set(ids) == {"1", "4", "6", "10", "11", "12"}
     assert page["counts"]["undecided"] == len(ids) and page["undecided_more"] is False
+    assert page["counts"]["pending_undecided"] + page["counts"]["waiting_decision"] == len(ids)
     assert "waiting" not in page["sla"]
 
 
@@ -172,3 +177,16 @@ async def test_failed_reading_of_alarms_leaves_the_feed_open(sqlite_db, monkeypa
     page = await feed.inbox("", "history", "", "")
     assert len(page["items"]) == 1 and page["alarms"] == []
     assert "undelivered alarms not read" in caplog.text
+
+async def test_classified_reply_waits_are_not_a_dispatch_queue(sqlite_db):
+    old = utc_naive_now() - timedelta(days=3)
+    await add(sqlite_db, *(row for n in range(1, 12) for row in message(n, "reply_needed", at=old)))
+    ids, page = await undecided()
+    assert len(ids) == 11
+    assert page["counts"]["pending_undecided"] == 0
+    assert page["counts"]["waiting_decision"] == 11
+    assert {row["undecided_kind"] for row in page["items"]} == {"waiting"}
+    await add(sqlite_db, *message(12, None, status="deciding", decision="pending", at=old))
+    _, page = await undecided()
+    assert page["counts"]["pending_undecided"] == 1
+    assert page["counts"]["waiting_decision"] == 11

@@ -19,13 +19,13 @@ export const flowCards = (board, key) =>
 
 /** Из ответа остаются только номер, заголовок, канал и время: текст письма виджету не нужен. */
 export const inboxEntries = items => (items ?? []).filter(item => item.event_number)
-  .map(({event_number, title, source, at}) => ({id:event_number, title, source, at}));
+  .map(({event_number, title, source, at, undecided_kind}) => ({id:event_number, title, source, at, kind:undecided_kind}));
 
 export function inboxList(inbox) {
-  const cards = (inbox?.entries ?? []).map(({id, title, source, at}) => ({room:"inbox", id, title:title || "Входящее №" + id,
-    word:[channels[source] ?? source, when(at)].filter(Boolean).join(" · "), stage:"waiting", open:() => eventWindow(id)}));
-  return {cards, fact:shortfall(cards.length, inbox?.undecided),
-    empty:!inbox ? "Неизвестно: входящие сейчас недоступны." : inbox.undecided ? "Список сейчас не получен." : "Все входящие разобраны."};
+  const cards = (inbox?.entries ?? []).map(({id, title, source, at, kind}) => ({room:"inbox", id, title:title || "Входящее №" + id,
+    word:[kind==="pending"?"К разбору":kind==="waiting"?"Ждёт решения":null, channels[source] ?? source, when(at)].filter(Boolean).join(" · "), stage:"waiting", open:() => eventWindow(id)}));
+  return {cards, fact:[shortfall(cards.length, inbox?.undecided),inbox?.more?"Подсчёт неполный.":null].filter(Boolean).join(" · "),
+    empty:!inbox ? "Неизвестно: входящие сейчас недоступны." : inbox.undecided || inbox.more ? "Список сейчас не получен полностью." : "Все входящие разобраны."};
 }
 
 export function closedCards(changed) {

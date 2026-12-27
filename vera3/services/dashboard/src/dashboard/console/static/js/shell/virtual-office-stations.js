@@ -37,7 +37,8 @@ export function officeStations(s) {
     const veraCall=s.calls.vera;
     const at={
       in:{id:"in",count:s.state.inbox,state:s.state.inbox===null?"unknown":s.state.inbox?"work":"free",
-        word:s.state.inbox?"ждут решения":s.state.inbox===0?"всё разобрано":UNKNOWN,counts:inbox?.counts},
+        word:s.state.inbox?"к разбору"+(inbox?.more?" (неполный подсчёт)":""):s.state.inbox===0?"всё разобрано":UNKNOWN,
+        note:count(inbox?.waiting)===null?null:"Ждут решения: "+inbox.waiting+(inbox.more?"+":""),counts:inbox?.counts},
       dispatch:{id:"dispatch",...dispatcherView()}, pm:own("pm",leadView(lead,now)), queue:own("queue",{word:""}), check:own("check",checked?{word:checked.what+" "+ago(utcMs(checked.at),now)}:{}),
       release:own("release",{word:"",note:s.state.closed===null?null:"за сутки закрыто "+s.state.closed}),
       finance:own("finance",financeView(finance,now)),

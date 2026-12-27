@@ -579,7 +579,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
 
     async def inbox(route):
         await route.fulfill(json={"etag": "e", "items": [], "next": None, "clarifications": [],
-                                  "counts": {"undecided": 3}, "owners": {}, "sources": [], "projects": [], "sla": {}})
+                                  "counts": {"undecided": 3, "pending_undecided": 3, "waiting_decision": 0}, "owners": {}, "sources": [], "projects": [], "sla": {}})
 
     routes[re.compile(r"/console/api/inbox(?:\?|$)")] = inbox
 
@@ -737,7 +737,7 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
     routes["**/console/api/agents/activity"] = activity
     routes["**/console/api/finance/financier"] = money
     routes[re.compile(r"/console/api/inbox(?:\?|$)")] = lambda route: route.fulfill(
-        json={"etag": "e", "items": [], "next": None, "clarifications": [], "counts": {"undecided": 0}, "owners": {}, "sources": [],
+        json={"etag": "e", "items": [], "next": None, "clarifications": [], "counts": {"undecided": 0, "pending_undecided": 0, "waiting_decision": 0}, "owners": {}, "sources": [],
               "projects": [], "sla": {}})
     page, errors = await _open(chromium, served, 1280, {
         "inbox_error": False, "routes": {pattern: held(answer) for pattern, answer in routes.items()}})
