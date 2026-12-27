@@ -1,0 +1,28 @@
+name: Record exact QA checkout
+description: Bind a successful CI job to the exact merge, parents, tree and runtime attempt.
+inputs:
+  job-name:
+    description: Exact GitHub job display name, including matrix variant
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: receipt
+      shell: bash
+      env:
+        QA_JOB_NAME: ${{ inputs.job-name }}
+      run: |
+        [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+        if [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then exit 0; fi
+        read -r merge base head tree extra <<< "$(git show -s --format='%H %P %T' HEAD)"
+        [[ -z "$extra" && "$tree" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+        slot="$(printf '%s' "$QA_JOB_NAME" | sha256sum | cut -d ' ' -f 1)"
+        printf '%s %s %s %s\n' "$merge" "$base" "$head" "$tree" > "$RUNNER_TEMP/qa-job-checkout"
+        echo "name=qa-checkout-v2-$GITHUB_RUN_ATTEMPT-$merge-$base-$head-$tree-$slot" >> "$GITHUB_OUTPUT"
+    - uses: actions/upload-artifact@v7
+      if: steps.receipt.outputs.name
+      with:
+        name: ${{ steps.receipt.outputs.name }}
+        path: ${{ runner.temp }}/qa-job-checkout
+        retention-days: 7
+        if-no-files-found: error

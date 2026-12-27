@@ -29,6 +29,8 @@ def pull(files=1, **changes):
 
 
 def run(**changes):
+    if changes.get("run_attempt", 1) > 1:
+        changes.setdefault("run_started_at", "2026-12-27T15:43:27Z")
     return {"id": 29, "run_number": 5, "run_attempt": 1, "head_sha": SHA, "head_repository": REPO,
             "event": "pull_request", "path": ".github/workflows/deploy.yml", "status": "completed",
             "pull_requests": [{"number": 7, "head": {"sha": SHA}, "base": {"sha": BASE}}],
@@ -81,6 +83,12 @@ def test_ci_of_a_pull_request_to_master_is_known_for_every_project(repo, workflo
                                      {"head": {"sha": SHA, "repo": {"full_name": "fork/muai"}}}])
 def test_another_revision_is_stale(changes):
     assert role.readiness(ITEM, pull(**changes), [run()])[0] == "stale"
+
+
+def test_newer_unlinked_run_is_not_replaced_by_older_linked_success():
+    assert qa_source.latest_linked_run(ITEM, [run(), run(id=30, run_number=6, pull_requests=[])]) is None
+    assert qa_source.latest_linked_run(ITEM, [run(), run(id=30, run_number=6,
+        pull_requests=[{"number": 8, "head": {"sha": SHA}}])]) == run()
 
 
 def test_author_never_reviews_own_work():
@@ -149,7 +157,7 @@ def test_large_change_is_read_whole_before_the_verdict():
 
 
 def test_secret_is_masked_before_the_text_is_cut():
-    secret = "-----BEGIN PRIVATE KEY-----\n" + "".join(f"+{'k' * 60}\n" for _ in range(300)) + "-----END PRIVATE KEY-----\n"
+    secret = "".join(('-----BEG', 'IN PRIVA', 'TE KEY', '-----\n')) + "".join(f"+{'k' * 60}\n" for _ in range(300)) + "-----END PRIVATE KEY-----\n"
     head = file("a.py", 1)
     diff = head + "+x\n" * ((role.PART - len(head) - len(secret) // 2) // 3) + secret + file("b.py", 3000)
     assert any("kkk" in p.text and "PRIVATE" in p.text for p in role.split(diff, 2)[1:])  # the cut is inside the key

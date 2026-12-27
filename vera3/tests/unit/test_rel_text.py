@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+from vera_shared.graph.rel_cues import REJECT_NO_CUE
 from vera_shared.graph.rel_policy import has_relation_marker
 from vera_shared.graph.rel_text import End, Evidence, mentions, single_token_name
 from vera_shared.graph.rel_validate import (
@@ -61,7 +62,10 @@ def test_fact_must_name_both_ends():
     assert reason("Ivan Petrov", "Anna Lee",
                   ev("Anna Lee работает тут", ["Ivan Petrov"], ["Anna Lee"])) == REJECT_FACT
     assert reason("Ivan Petrov", "Anna Lee",
-                  ev("Ivan Petrov и Anna Lee", ["Ivan Petrov"], ["Anna Lee"])) is None
+                  ev("Ivan Petrov и Anna Lee — коллеги", ["Ivan Petrov"], ["Anna Lee"])) is None
+    # оба конца названы, но отношения в факте нет — отклоняет правило `rel_cues`
+    assert reason("Ivan Petrov", "Anna Lee",
+                  ev("Ivan Petrov и Anna Lee", ["Ivan Petrov"], ["Anna Lee"])) == REJECT_NO_CUE
 
 
 def test_without_evidence_old_behaviour():

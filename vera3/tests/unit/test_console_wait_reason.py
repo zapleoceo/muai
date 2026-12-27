@@ -102,6 +102,15 @@ async def test_facts_of_every_kind(served, chromium):
             snooze: of({owner_signal: 'deferred', snoozed_until: at, waiting_until: null}),
             pm: of({question_with: 'PM'}),
             agent: of({waits_for: {kind: 'agent', agent: 'dot'}, attention_reason: 'Ждём ответ по ревью'}),
+            external: of({board_stage: 'waiting', waits_for: {kind: 'external', agent: 'dot'},
+              attention_reason: 'Старое техническое ожидание', wait_elapsed: true,
+              next_step: 'Ждёт: первый обычный кадр\\nРазблокирует: появление фото\\nПроверка: при сохранении'}),
+            // Open holder-to-agent question can coexist with an older external next_step.
+            staleAgentStep: of({board_stage: 'waiting', question_with: null, waits_for: {kind: 'agent', agent: 'dot'},
+              next_step: 'Ждёт: первый обычный кадр\\nРазблокирует: появление фото\\nПроверка: при сохранении'}),
+            staleCiStep: of({board_stage: 'waiting', waits_for: {kind: 'ci', check: '#1148'},
+              next_step: 'Ждёт: первый обычный кадр\\nРазблокирует: появление фото\\nПроверка: при сохранении'}),
+            externalUnmarked: of({waits_for: {kind: 'external', agent: 'dot'}, attention_reason: 'Появление обычного кадра'}),
             task: of({waits_for: {kind: 'task', task_id: 'T-42', task_room: 'main', task_number: 902,
                                  task_title: 'Проверка данных', task_status: 'blocked'}}),
             hidden: of({waits_for: {kind: 'task'}}),
@@ -144,6 +153,19 @@ async def test_facts_of_every_kind(served, chromium):
         assert found["pause"]["kind"] == "pause" and found["pause"]["waits"] == "снятия паузы: Подожди меня"
         assert found["snooze"]["unblocks"].startswith("Срок ") and found["snooze"]["next"].startswith("До ")
         assert (found["pm"]["kind"], found["pm"]["waits"], found["pm"]["unblocks"]) == ("agent", "ответа PM", "Ответ PM")
+        assert found["external"]["waits"] == "первый обычный кадр"
+        assert found["external"]["unblocks"] == "появление фото"
+        assert "Контроль был" in found["external"]["next"]
+        for name in ("staleAgentStep", "staleCiStep"):
+            assert all(text not in _face(found[name]) for text in ("первый обычный кадр", "появление фото", "при сохранении"))
+        assert found["staleAgentStep"]["kind"] == "agent"
+        assert found["staleAgentStep"]["waits"].startswith("ответа ")
+        assert found["staleAgentStep"]["unblocks"].startswith("Ответ ")
+        assert found["staleAgentStep"]["unblocks"].split(maxsplit=1)[1].upper() in ("DOT", "ДОТ")
+        assert (found["staleCiStep"]["kind"], found["staleCiStep"]["waits"], found["staleCiStep"]["unblocks"]) == (
+            "ci", "успешного результата CI #1148", "Успешный результат CI #1148")
+        assert found["externalUnmarked"]["waits"] == "Появление обычного кадра"
+        assert found["externalUnmarked"]["unblocks"].startswith("Условие подтверждает ")
         assert found["agent"]["waits"] == "Ждём ответ по ревью"
         assert found["agent"]["unblocks"].startswith("Ответ ") and "другого" not in found["agent"]["unblocks"]
         assert found["task"]["waits"] == "закрытия карточки №902" and found["task"]["unblocks"] == "Закрытие карточки №902"

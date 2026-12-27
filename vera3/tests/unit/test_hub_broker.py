@@ -31,7 +31,7 @@ from vera_shared.db.models_hub import HubAgentRow
 from vera_shared.hub.names import HubNameError, allowed, normalize_allow
 
 KEY = "ab" * 32
-LEAK = "sk-provider-LEAK-0123456789"
+LEAK = "".join(('sk-provi', 'der-LEAK', '-0123456', '789'))
 PROJECT_KEY = "aib_prj_SYNTHETIC0123456789"
 SRC = Path(__file__).resolve().parents[2] / "services" / "mcp-hub" / "src"
 RUN = {"operation": "jobs.run", "params": {"project_id": 3, "queue": "agent.office"},

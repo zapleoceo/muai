@@ -12,7 +12,12 @@ from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.runtime_rapid.mark_read import ask_again, enabled, in_flight
-from vera_shared.inbox.runtime_rapid.mark_read_ci import LINKED, NOTHING_TO_DO, taken
+from vera_shared.inbox.runtime_rapid.mark_read_ci import (
+    LINKED,
+    NOTHING_TO_DO,
+    incident_dependency,
+    taken,
+)
 from vera_shared.inbox.runtime_rapid.mark_read_timing import WINDOW
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import event_key
@@ -52,8 +57,17 @@ async def _ready(letters: dict[int, Signal]) -> list[int]:
     """One query for all cards. The whole rule is applied to each of these letters afterwards."""
     keys = {key for item in letters.values() for key in item.task_ids}
     async with get_session() as s:
-        cards = await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys)))
+        cards = list(await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys))))
         held = {card.task_id for card in cards if taken(card)}
+        # The exact attempt and source PR are checked again by admitted; do not starve
+        # a handled incident simply because its administrative card has no lease.
+        dependencies = {card.task_id: dep for card in cards
+                        if card.task_id not in held and (dep := incident_dependency(card))}
+        if dependencies:
+            source_cards = await s.scalars(select(Task).where(
+                Task.room == ROOM, Task.task_id.in_(set(dependencies.values()))))
+            assigned = {source.task_id for source in source_cards if taken(source)}
+            held.update(ident for ident, dep in dependencies.items() if dep in assigned)
     return [ident for ident, item in letters.items() if held.issuperset(item.task_ids)]
 
 

@@ -33,8 +33,8 @@ async def missing_checkout(room, task_id, revision, base):
     """Ask an independent reviewer to inspect checkout evidence for a landed change."""
     async with get_session() as db:
         row, old = await _server(db, room, task_id, revision)
-        data = {**old.data, "ci": None, "base": base, "tree": None}
-        for field in ("manual", "recipient", "recipient_instance", "run", "job"):
+        data = {**old.data, "ci": None, "base": base, "tree": None, "checkout_fallback": True}
+        for field in ("manual", "recipient", "recipient_instance", "run", "job", "ci_attempt"):
             data.pop(field, None)
         await _write(db, row, "qa_fallback", data,
                      f"PR #{data['pr']}. Проверьте checkout, родителей и дерево в логах CI вручную "

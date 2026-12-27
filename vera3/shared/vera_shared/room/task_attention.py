@@ -23,7 +23,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.office import pm_engine
 from vera_shared.office.batch_stages import NOT_STARTED, Stage, batch_stages
-from vera_shared.office.dispatcher_names import DISPATCHER, DISPATCHERS
+from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, pm_rows, shown_estimate
 from vera_shared.office.question_route import jira_only
 from vera_shared.office.revision_snapshot import Pair, Snapshot, read_snapshots
@@ -217,6 +217,14 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[st
     return "work"
 
 
+def _wait_summary(row: RoomTaskRow) -> str | None:
+    for text in (row.next_action, row.waiting_reason):
+        match = re.search(r"^\s*жд[её]т\s*:\s*([^\n]+)", text or "", re.I | re.M)
+        if match:
+            return redact_view(match.group(1).strip())[:160]
+    return None
+
+
 def _board_action(row: RoomTaskRow, att: Attention, stage: BoardStage, now: datetime,
                   qa: LastEvent | None, snapshot: Snapshot | None, pending: bool) -> BoardAction | None:
     """Show an actual next role and only identify a person when the Room records one."""
@@ -254,14 +262,18 @@ def _board_action(row: RoomTaskRow, att: Attention, stage: BoardStage, now: date
     if stage == "waiting":
         actor = row.waiting_decision_owner
         return {"role": "Ожидание", "actor": redact_view(actor) if actor else None,
-                "availability": "configured" if actor else "unknown", "condition": None}
+                "availability": "configured" if actor else "unknown", "condition": _wait_summary(row)}
     if stage == "stuck":
         actor = att.question_with or row.waiting_decision_owner or held
         return {"role": "Разбор блокера", "actor": redact_view(actor) if actor else None,
                 "availability": "leased" if actor and actor == held else "unknown", "condition": None}
     assigned = row.responsible
-    actor = redact_view(held) if held else DISPATCHER if not assigned or assigned in DISPATCHERS else redact_view(assigned)
-    return {"role": "Исполнитель" if held else "Назначение", "actor": actor,
+    if not held and (not assigned or assigned in DISPATCHERS):
+        # A queued card has no executor. The PM role must coordinate assignment;
+        # a legacy dispatcher label does not prove that somebody is actively selecting.
+        return {"role": "Назначение PM", "actor": None, "availability": "unknown",
+                "condition": "Требуется подбор исполнителя PM"}
+    return {"role": "Исполнитель" if held else "Назначение", "actor": redact_view(held or assigned),
             "availability": "leased" if held else "configured", "condition": None}
 
 
@@ -439,7 +451,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                       and not is_personal(row)}
         for key, wait in (await board_external_waits(s, candidates)).items():
             waiting_action: BoardAction = {"role": "Ожидание", "actor": redact_view(wait.actor),
-                                           "availability": "configured", "condition": None}
+                                           "availability": "configured", "condition": _wait_summary(cards[key])}
             found[key] = replace(found[key], board_stage="waiting", board_action=waiting_action, board_wait=wait)
     return found
 

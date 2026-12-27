@@ -29,7 +29,7 @@ FUNCTIONS = {
     "qa_take": {
         "take": "async room, task_id, revision, sha, reviewer, instance=None",
         "assignment": "async room, task_id, revision, reviewer, sha, instance=None",
-        "start": "async room, task_id, revision, ci, base, tree, *, run=None, session=None, ci_span=None",
+        "start": "async room, task_id, revision, ci, base, tree, *, run=None, session=None, ci_span=None, ci_attempt=None, recover_checkout=False",
         "running": "async room, task_id, run",
         "remember_job": "async room, task_id, revision, job, policy",
     },
@@ -45,8 +45,9 @@ FUNCTIONS = {
     },
     "qa_queue": {
         "pending": "async room, after=0, *, review_only=False, urgent_only=False, reviewer=None, instance=None, "
-                   "cutoff=None, reservations=None",
-        "prior_verdict": "async room, task_id, repo, sha, developer, *, pr, base, tree",
+                   "cutoff=None, reservations=None, recover_checkout=False",
+        "prior_verdict": "async room, task_id, repo, sha, developer, *, pr, base, tree, ci, ci_attempt, session=None",
+        "prior_landed_pass": "async room, task_id, repo, pr, sha, *, session=None",
         "instructions": "async room, tasks",
     },
     "qa_release": {
