@@ -5,7 +5,7 @@ import json
 
 import pytest
 import pytest_asyncio
-from dashboard.console.inbox import addressing, doubts
+from dashboard.console.inbox import doubts
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
 from test_inbox_dispatch import add, event
@@ -16,7 +16,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import EntityAliasRow, EntityRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_links import EntityNicknameRow
-from vera_shared.inbox import policy
+from vera_shared.inbox import addressing, policy
 from vera_shared.inbox.clarification import KIND
 from vera_shared.inbox.wake import TRIAGE
 from vera_shared.timeutil import utc_naive_now

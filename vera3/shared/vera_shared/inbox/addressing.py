@@ -9,21 +9,21 @@ from datetime import timedelta
 
 from sqlalchemy import Select, func, select
 from sqlalchemy.exc import SQLAlchemyError
+
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_graph import EntityAliasRow as Alias
 from vera_shared.db.models_graph import EntityRow
+from vera_shared.inbox import doubts
+from vera_shared.inbox.contracts import Row
+from vera_shared.inbox.triage_safety import is_request, sensitive
+from vera_shared.ingest.envelope import parse_content
 from vera_shared.links.context_data import owner_entity_id
 from vera_shared.links.matcher_text import USERNAME, WORD, name_keys, same_word
 from vera_shared.links.name_forms import group_forms
 from vera_shared.links.nicknames import active_rules
 from vera_shared.telegram_accounts import foreign_accounts
 from vera_shared.timeutil import utc_naive_now
-
-from dashboard.console.inbox import doubts, mark_read_gate
-from dashboard.console.inbox.policy import Row
-from dashboard.console.inbox.routing_gate import is_request
-from dashboard.event_text import parse_content
 
 log = logging.getLogger(__name__)
 READ_S = 2.0
@@ -43,7 +43,7 @@ _MORE = re.compile(rf"\s*,?\s*(?:{_AND}\s|[-–—])", re.I)
 # проверишь?" tells about @x. After the sign "который…" or an opening quote is a story about the person, not a call.
 _EXPLICIT = re.compile(r"[,:](?!\s*(?:котор|[«\"“„‘']))", re.I)
 # Money, a term or access in a reply to another member without his username: the question stays with the owner.
-# `mark_read_gate.sensitive` does not know these words and is not changed. Match words/time expressions, not
+# The shared sensitivity check does not know these words. Match words/time expressions, not
 # arbitrary mentions of a day or the preposition "к" ("подойди к столу").
 _RU_DAY = (r"завтра|послезавтра|понедельник\w*|вторник\w*|сред[аеуы]|четверг\w*|пятниц\w*"
            r"|суббот\w*|воскресень\w*|вечер\w*|утр[ауо]|обед\w*")
@@ -257,7 +257,7 @@ async def apply(result: Row, row: Row, *, waits: int = 0) -> Row:
         if not untriaged and not _triaged(row) or untriaged and waits >= doubts.TRIAGE_WAITS:
             return result
         to, by_name = await addressed(row)
-        if to != OTHER or not by_name and (mark_read_gate.sensitive(row) or _keeps(row)):
+        if to != OTHER or not by_name and (sensitive(row) or _keeps(row)):
             return result
         if untriaged:
             return {**doubts.wait_triage(result), "triage_waits": waits + 1}

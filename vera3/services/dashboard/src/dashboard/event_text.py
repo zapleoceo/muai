@@ -12,25 +12,19 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
+from vera_shared.ingest.envelope import HEADER_KEYS as HEADER_KEYS
+from vera_shared.ingest.envelope import ParsedText as ParsedText
+from vera_shared.ingest.envelope import parse_content as parse_content
 from vera_shared.ingest.quotes import strip_quoted
 
-HEADER_KEYS = frozenset({"Author", "From", "To", "Cc", "Subject", "Chat", "Where",
-                         "Date", "Direction"})
 SNIPPET_CHARS = 160
-_HEADER_LINE = re.compile(r"^([A-Za-z]+):[ \t]*(.*)$")
 _ROLE_TAG = re.compile(r"\s*\[[a-z_]+\]\s*$")
 _ADDRESS = re.compile(r"^\s*\"?([^<\"]*?)\"?\s*<([^>]+)>\s*$")
 _HANDLE = re.compile(r"^\s*(.*?)\s*\((@[\w.]+)\)\s*$")
 _KIND_SUFFIX = re.compile(r"\s*\((?:channel|group|supergroup|private|user|bot)\)\s*$")
-
-
-@dataclass(frozen=True)
-class ParsedText:
-    headers: dict[str, str] = field(default_factory=dict)
-    body: str = ""
 
 
 @dataclass(frozen=True)
@@ -39,25 +33,6 @@ class EventLine:
     venue: str
     body: str
     subject: str = ""
-
-
-def parse_content(text: str | None) -> ParsedText:
-    headers: dict[str, str] = {}
-    lines = (text or "").splitlines()
-    pos = 0
-    for pos, line in enumerate(lines):
-        if line.strip() == "---":
-            pos += 1
-            break
-        match = _HEADER_LINE.match(line)
-        if match is None or match.group(1) not in HEADER_KEYS:
-            break
-        headers[match.group(1)] = match.group(2).strip()
-    else:
-        pos = len(lines)
-    if not headers:
-        return ParsedText({}, (text or "").strip())
-    return ParsedText(headers, "\n".join(lines[pos:]).strip())
 
 
 def clean_name(raw: str) -> str:
