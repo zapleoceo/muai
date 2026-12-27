@@ -1,6 +1,7 @@
 """Общая карта Офиса: свежие ответы, маршруты и раскрытие карточек."""
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -44,6 +45,32 @@ async def test_routes_in_both_windows(served, chromium, width):
             await route.locator(".or-send").click()
             assert await browser.no_sideways_scroll(page)
             await browser.shot(page, f"office-route-{width}-{selector[1:]}")
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [320, 375])
+async def test_compact_scene_keeps_station_label_and_count_readable(served, chromium, width):
+    page, errors = await _open(chromium, served, width, {"inbox_error": False})
+    try:
+        scene = page.locator("#launcher .vo-office .vo-scene")
+        plaque = scene.locator('[data-vo-station="pm"] .vo-plaque')
+        await expect(plaque.locator("b")).to_have_text("Координация")
+        await expect(plaque.locator("strong")).to_have_text(re.compile(r"^(\d+|—)$"))
+        assert await plaque.evaluate("""el => {
+          const label = el.querySelector('b'), count = el.querySelector('strong');
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          const station = el.closest('.vo-station').getBoundingClientRect();
+          const columns = getComputedStyle(el.closest('.vo-scene')).gridTemplateColumns.split(' ').length;
+          return columns === 2 && range.getClientRects().length === 1 && [label, count].every(node => {
+            const rect = node.getBoundingClientRect();
+            return rect.left >= station.left - 1 && rect.right <= station.right + 1;
+          });
+        }""")
+        assert await browser.no_sideways_scroll(page)
         assert not errors
     finally:
         await page.context.close()

@@ -121,4 +121,8 @@
  .vo-office .vo-scene { grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-rows:auto;
    grid-template-areas:"in dispatch pm" "queue check release" "finance vera watch" "hall hall hall"; }
 }
+@media(max-width:480px) {
+ .vo-office .vo-scene { grid-template-columns:repeat(2,minmax(0,1fr));
+   grid-template-areas:"in dispatch" "pm queue" "check release" "finance vera" "watch watch" "hall hall"; }
+}
 .or-team { pointer-events:none; }.or-team button { pointer-events:auto; }
