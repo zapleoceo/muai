@@ -8,6 +8,8 @@ import { freshBoard } from "../shell/office-route-data.js";
 import { invalidate, overviewData, store } from "../store.js";
 import { staleMark } from "../stale.js";
 import { liveView } from "../view.js";
+import { agentAccessView } from "./agent-access.js";
+import { studioSourceMatrix } from "./studio-source-matrix.js";
 import { agentDirectory } from "./agent-directory.js";
 import { agentExtras } from "./agents-extras.js";
 import { recordHeading, recordPanel } from "./agent-record.js";
@@ -46,7 +48,12 @@ export function agentsView(root, ctx) {
   const registry = promptRegistry(redraw);
   const staff = staffRegistry(redraw);
   const access = connectorAccess(redraw);
-  let pending = ctx.params;
+  // Each embedded view is mounted once; polling the page never replaces its focused controls.
+  const rightsHost=h("div",{class:"ag-rights-host","data-key":"rights-host"});
+  const sourcesHost=h("div",{class:"ag-sources-host","data-key":"sources-host"});
+  const rights=agentAccessView(rightsHost,{...ctx,params:{}},{matrix:true});
+  const sources=studioSourceMatrix(sourcesHost,ctx);
+  let pending = ctx.params, rightsReadAt=Date.now();
   let actors;
   const finder = agentDirectory(item => item.local ? open("finance") : choose(item.id, true));
   finder.back = () => search();
@@ -57,7 +64,13 @@ export function agentsView(root, ctx) {
   }
   function go(params) {
     pending = params;
-    if (!pending || !actors) return;
+    if (!pending) return;
+    if (pending.access) {
+      pending=null;
+      queueMicrotask(()=>root.querySelector(".ag-access-matrices")?.scrollIntoView({block:"start"}));
+      return;
+    }
+    if (!actors) return;
     const {agent, reference, profile, actor, search:term} = pending;
     const id = reference ? registeredId(reference) : profile ? profileId(profile) : actor ? identity(actor) : null;
     if (id && (actors.has(id) || finder.find(id))) return choose(id, true);
@@ -94,6 +107,7 @@ export function agentsView(root, ctx) {
   let unsubscribe;
   const view = liveView(root, async () => {
     if (root.querySelector(".ag-access[open]")) void access.refresh();
+    if (rightsHost.isConnected && Date.now()-rightsReadAt>=60000) {rightsReadAt=Date.now(); void rights.refresh();}
     const within = (load) => () => load(AbortSignal.timeout(PART_MS));
     extras.read("roles", "должности", async () => {
       await staff.load();
@@ -137,6 +151,7 @@ export function agentsView(root, ctx) {
     latest = { data:raw, reload };
     const data = gathered(raw);
     finder.update(data);
+    sources.update(extras.fresh("team")?.agents??(extras.settled("team")?null:undefined));
     if (pending) queueMicrotask(() => go(pending));
     const now = parseUtc(data.generated_at);
     const people = roster(data);
@@ -151,11 +166,15 @@ export function agentsView(root, ctx) {
     queueMicrotask(()=>{
       const slot=root.querySelector(".ag-routes");
       if(slot && !slot.contains(route.root))slot.append(route.root);
+      const matrix=root.querySelector(".ag-access-matrices");
+      if(matrix && !matrix.contains(rightsHost))matrix.append(rightsHost,sourcesHost);
     });
     return [h("div", { class: "page ag-screen" },
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
       counters(present),
       extras.notes(() => view.refresh({keepInput:true})),
+      h("div",{class:"ag-routes","data-draft":"","data-key":"routes"}),
+      h("div",{class:"ag-access-matrices","data-draft":"","data-key":"rights"}),
       agentMap(directory, people, selection, choose, open,
         (actor, all, items) => actor.stateName ? recordHeading(actor)
           : selectedPassport(actor, data, open, choose, all, items, () => search()),
@@ -189,8 +208,7 @@ export function agentsView(root, ctx) {
           const hubs = data.hubs?.filter(hub=>!directory.managed.some(s=>s.hub_name===hub.name && !managed.includes(s)));
           return settingsPanel(actor,flow,connectedAgents({...data,managed,roles:directory.roles,hubs},
             ctx,refreshAgents,saved,mounted,finance,registry),access.forActor(actor));
-        }, finder),
-      h("div",{class:"ag-routes","data-draft":"","data-key":"routes"}))];
+        }, finder, true))];
   }
   const presenceChanged = () => {
     if (!root.isConnected) removeEventListener(PRESENCE_EVENT, presenceChanged);

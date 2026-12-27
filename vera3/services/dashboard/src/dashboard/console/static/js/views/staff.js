@@ -9,9 +9,8 @@ import {structure} from "./roster.js";
 import {editAgent,run} from "./agents.js";
 import {channels,inputSummary,splitAgent,fullPersona} from "./agent-fields.js";
 import {flowView,editFlow,attemptList,flowLine} from "./flows.js";
+import {studioPolicies} from "./studio-policies.js";
 
-// дневной лимит необязателен (по умолчанию выключен): без него показываем только счёт за сегодня
-const quota=a=>a.policy.limit?a.used+" / "+a.policy.limit:String(a.used);
 const key=a=>a.agent_def_id;
 const find=(ctx,k)=>ctx.team.catalog.find(a=>key(a)===k);
 const name=(ctx,k)=>find(ctx,k)?.name||k;
@@ -108,19 +107,6 @@ function access(ctx){
         ids.length<ctx.agents.length&&assignee);
     })));
 }
-function policies(ctx,data){
-  const saved=data.catalog.filter(a=>!ctx.agents.includes(a));
-  const paused=data.allPlans.filter(p=>!data.plans.includes(p));
-  const full={...ctx,agents:data.catalog,team:{...data,agents:data.catalog,plans:data.allPlans}};
-  full.profile=(a,tab)=>profile(full,a,tab);
-  return box("pad",h("h1",{},"Правила Studio"),
-    !ctx.agents.length&&empty("Здесь появятся правила работы профилей Vera Studio: дневной лимит запросов и кому можно передавать результат. Профили создаются на «Карте связей»."),
-    ...ctx.agents.map(a=>box("tile stack",box("row",face(key(a)),box("copy",h("b",{},a.name),sub("Сегодня · "+quota(a)+" · получателей "+a.policy.peers.length)),
-      button("Настроить",()=>profile(ctx,a,"settings"),"plain","settings")),span(a.policy.rules||"Дополнительных правил нет"))),
-    (saved.length+paused.length)>0&&h("details",{class:"tile"},h("summary",{},"Стартовые шаблоны Studio"),
-      box("stack",sub("Здесь сохранены исходные профили и выключенные процессы. После изменения или запуска они появятся в рабочих списках."),
-        ...saved.map(a=>button(a.name,()=>profile(full,a),"text")), ...paused.map(p=>flowLine(full,p)))));
-}
 
 export async function teamView(ctx,section){
   if(["department","disconnected"].includes(section))return teamMap(ctx,section);
@@ -131,5 +117,5 @@ export async function teamView(ctx,section){
   if(section==="duties")return roles(ctx);
   if(["dispatch","tools","knowledge"].includes(section))return departmentView(ctx,section);
   const data=await ctx.teamData();
-  return ({access,policy:policies})[section]?.(ctx,data)??flowView(ctx,section,data);
+  return ({access,policy:(context,team)=>studioPolicies(context,team,profile)})[section]?.(ctx,data)??flowView(ctx,section,data);
 }
