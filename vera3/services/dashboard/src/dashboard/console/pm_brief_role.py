@@ -5,6 +5,7 @@ import logging
 from typing import Any
 
 from vera_shared.office import common_pool, pm_engine, pm_model_fit
+from vera_shared.office.pm_estimates import MISSING_ESTIMATE
 from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_role
@@ -57,6 +58,9 @@ async def _follow(row: Row) -> None:
     """Show on the card what its event waits for. The engine may also end the event without asking the role."""
     event = await store.require(row["engine"])
     if event["state"] in office_pm.ENDED:
+        if event["state"] == "done" and row.get("estimate_pending"):
+            await _give_back(row, MISSING_ESTIMATE)
+            return
         # The engine itself has given up, for example the Broker keeps failing. A stop by the owner is a decision.
         if event["state"] == "failed" and (ready := await _unprepared(row, FAILED)):
             try:
@@ -67,7 +71,7 @@ async def _follow(row: Row) -> None:
                 log.warning("Brief %s was not opened: %s", row["id"], type(exc).__name__)
         await office_pm.give_up(row["id"], event.get("error") or "Обработка остановлена")
         return
-    if (office_pm.waits_quota(event) and event["waits"].startswith("Ждёт лимита подписки")
+    if (not row.get("estimate_pending") and office_pm.waits_quota(event) and event["waits"].startswith("Ждёт лимита подписки")
             and await _quota_to_pool(row, event)):
         return
     if office_pm.waits_quota(event) and not pm_engine.takes_new():
@@ -95,17 +99,16 @@ async def _quota_to_pool(row: Row, event: Row) -> bool:
         return False
     async with st._use() as db:
         await office_pm.issue(db, {**row, **ready}, unprepared=True)
-    await routing.record(current, "done", "result", "Поручение передано в общий пул без ожидания квоты PM",
-                         due=None, error=None, waits=None, answer="Исходное поручение, ОТК обязателен.")
+    await routing.record(current, "done", "result", "Поручение сохранено на доске до оценки PM",
+                         due=None, error=None, waits=None, answer=MISSING_ESTIMATE)
     return True
 
 
 async def _unprepared(row: Row, why: str) -> Row | None:
-    """The card without a brief: the owner's own words. None: it must not go to the common pool, because the text
-    came from outsiders or names a device, the engine takes nothing new or PM is barred in the project.
+    """The owner's own words for a preparation card while PM still lacks an estimate.
 
-    Do not invent implementation details or discard any part of the goal. Without the PM's assessment, select
-    the conservative tier and QA."""
+    Do not invent implementation details or discard any part of the goal. An outside or device-specific order
+    stays with its normal workflow when PM cannot prepare it."""
     if (not row.get("trusted") or not pm_engine.takes_new()
             or common_pool.device_closed(row["project"], row["title"], row["goal"])):
         return None

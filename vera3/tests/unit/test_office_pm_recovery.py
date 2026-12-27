@@ -126,12 +126,13 @@ async def test_protocol_precedes_rules_without_changing_existing_reservations(sq
     key = (await submit())["task_id"]
     await pm.tick()
     row = await st.require(pm.KIND, key)
-    assert row["broker_key"].startswith("office-pm-v2-")
-    for current in (True, False):
-        reservation = dict(row, trusted=False, broker_key=row["broker_key"] if current else "office-pm-legacy")
+    assert row["broker_key"].startswith("office-pm-v3-")
+    for key in (row["broker_key"], "office-pm-v2-reserved", "office-pm-legacy"):
+        reservation = dict(row, trusted=False, broker_key=key)
         await pm._prepare(reservation, "project-specific")
         system, user = broker.await_args.kwargs["messages"]
         text = system["content"]
-        assert (text.index("Верни объект JSON") < text.index("project-specific")) is current
+        assert (text.index("Верни объект JSON") < text.index("project-specific")) is (key != "office-pm-legacy")
+        assert ("Передай work_estimate" in text) is (key == row["broker_key"])
         assert terms(owner=False) in text
         assert json.loads(user["content"])["trusted"] is False

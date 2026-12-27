@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office.executors.broker_marks import open_mark, run_name
+from vera_shared.office.pm_estimates import MISSING_ESTIMATE, pm_rows
 from vera_shared.room.owner_block import (
     BY_HOLDER,
     BY_OWNER,
@@ -105,6 +106,8 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
     if owner_wait(row):
         return GateRefusal("owner_wait", f"task {tid!r} waits for the owner's decision; "
                            "only the owner's wait/resolve lifts it")
+    if (await pm_rows(s, [row])).get((row.room, tid), {}).get("estimate_pending") is True:
+        return GateRefusal("pm_estimate_pending", MISSING_ESTIMATE)
     if via != "claim" and (pr := release_ref(row)):
         return GateRefusal("release_wait", f"task {tid!r} awaits review or release of {pr.short}")
     return None if broker_offer else await broker_run_refusal(s, row)

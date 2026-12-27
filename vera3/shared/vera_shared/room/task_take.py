@@ -13,6 +13,7 @@ from vera_shared.office import file_barrier, fitness, pm_lease_refusal, quota_or
 from vera_shared.office.batch_claims import BATCH, batch_id, keep_waiting
 from vera_shared.office.batches import Card, batch_mode, clean_files, new_files
 from vera_shared.office.executors.broker_reservations import take_turn
+from vera_shared.office.pm_estimates import pm_rows, shown_estimate
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.jira_only import require_not_jira_only
@@ -40,6 +41,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 session: str | None = None, account: str | None = None,
                 instance: str | None = None, takeover: bool = False,
                 estimate_hours: float | str | None = None,
+                estimate_reason: str | None = None,
                 ) -> dict[str, Any]:
     try:
         async with get_session() as s:
@@ -105,7 +107,13 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 row.title = title
             if paths is not None:
                 row.paths = paths
-            estimated = {} if attested else estimate.record(row, estimate_hours)
+            if not attested and estimate_hours is not None and not (estimate_reason or "").strip():
+                pm = (await pm_rows(s, [row])).get((room, task_id), {})
+                if initial := shown_estimate(pm):
+                    before = row.estimate_hours if row.estimate_hours is not None else initial["hours"]
+                    if estimate.hours(estimate_hours) != before:
+                        raise ValueError("Укажите причину новой оценки в estimate_reason.")
+            estimated = {} if attested else estimate.record(row, estimate_hours, estimate_reason)
             events: list[tuple[str, dict[str, Any] | None]]
             if outcome == "heartbeat":
                 events = [("metadata_updated", {"metadata_changed": True, **estimated} if estimated else None),

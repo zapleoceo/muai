@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.room.intervals import WORK, build_segments
@@ -80,19 +80,28 @@ def _performers(events, lease_until: datetime | None, now: datetime) -> list[dic
     return list(found.values())
 
 
+def _effort_events(now: datetime):
+    return select(
+        Event.room, Event.task_id, Event.agent, Event.session, Event.kind, Event.at,
+        Event.data["by"].as_string().label("by"),
+        Event.data["action"].as_string().label("action"),
+        Event.data["until"].as_string().label("until"),
+        Event.data["until_seconds"].label("wait_s"),
+        Event.data["estimate_hours"].label("estimate_hours"),
+        Event.data["previous_estimate_hours"].label("previous_hours"),
+        Event.data["estimate_reason"].as_string().label("estimate_reason"), *start_marks(Event),
+    ).where(Event.at <= now).order_by(Event.id)
+
+
 async def load_events(db: AsyncSession, room: str, task_id: str, now: datetime):
-    return await db.execute(
-        select(
-            Event.agent, Event.session, Event.kind, Event.at,
-            Event.data["by"].as_string().label("by"),
-            Event.data["action"].as_string().label("action"),
-            Event.data["until"].as_string().label("until"),
-            Event.data["until_seconds"].label("wait_s"),
-            Event.data["estimate_hours"].label("estimate_hours"),
-            Event.data["previous_estimate_hours"].label("previous_hours"),
-            Event.data["estimate_reason"].as_string().label("estimate_reason"), *start_marks(Event),
-        ).where(Event.room == room, Event.task_id == task_id, Event.at <= now).order_by(Event.id)
-    )
+    return await db.execute(_effort_events(now).where(Event.room == room, Event.task_id == task_id))
+
+
+async def load_event_groups(db: AsyncSession, keys: set[tuple[str, str]], now: datetime) -> dict[tuple[str, str], list]:
+    found: dict[tuple[str, str], list] = {}
+    for event in await db.execute(_effort_events(now).where(tuple_(Event.room, Event.task_id).in_(keys))):
+        found.setdefault((event.room, event.task_id), []).append(event)
+    return found
 
 
 async def _tokens(db: AsyncSession, room: str, task_id: str, marks: dict[str, list],

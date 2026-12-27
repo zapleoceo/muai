@@ -2,9 +2,9 @@
 import { batchText, notStarted } from "../batch-stage.js";
 import { h } from "../dom.js";
 import { executorOf, executorPill, otherResponsible } from "../executor.js";
-import { duration, parseUtc, when } from "../format.js";
+import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { avatar, modelOf, ownFace } from "../portraits.js";
-import { actorName, checkpointText, plain, since } from "../ui.js";
+import { actorName, agentName, checkpointText, plain, since } from "../ui.js";
 import { estimateFacts, pauseFact, timeBlock } from "./task-estimate.js";
 import { revisions } from "./revision.js";
 import { finished, headline, path } from "./task-state.js";
@@ -106,10 +106,17 @@ export function serviceFacts(card, item) {
 }
 
 export function taskSummary(card, item) {
+  const action = item.board_action;
   return h("section", {class: "task-summary", "aria-label": "Главное о задаче"},
     track(card, item),
     otherResponsible({...item, responsible: card.responsible}) ?
       h("span", {}, "Отвечает " + otherResponsible({...item, responsible: card.responsible}).name) :
       !finished(item) && !item.holder && !card.responsible ? h("span", {}, "Ответственный не назначен") : null,
-    revisions(item, true), doneStep(card, item), nextStep(card, item), timeBlock(card), people(card, item));
+    revisions(item, true),
+    action && ["check", "release"].includes(item.board_stage)
+      ? fold("board-action", "task-step", label(action.actor ? agentName(action.actor) : action.role), action.condition) : null,
+    item.assignment_reason ? fold("assignment", "task-step", label("Решение PM"), item.assignment_reason) : null,
+    item.pm_work_estimate ? fold("pm-estimate", "task-step", label("Предварительная оценка PM"),
+      hoursLabel(item.pm_work_estimate.hours), item.pm_work_estimate.reason) : null,
+    doneStep(card, item), nextStep(card, item), timeBlock(card), people(card, item));
 }

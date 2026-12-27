@@ -108,6 +108,10 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
         priority=row.priority, state=state, state_label=label, state_since=since,
+        board_stage=item.attention.board_stage or ("done" if state in (DONE, CANCELLED) else None),
+        board_action=item.attention.board_action,
+        estimate_pending=item.attention.estimate_pending,
+        pm_work_estimate=item.attention.pm_work_estimate,
         attention_reason=reason, wait_obstacle=obstacle,
         waiting_until=until, wait_elapsed=not asks and not item.attention.owner_paused and until is not None and until <= now,
         closed_24h=is_closed_24h(item, now), created_at=row.created_at,
@@ -176,12 +180,13 @@ async def board_view(now: datetime | None = None) -> QueueView:
     notes = await janitor_notes([(item.row.room, item.row.task_id) for item in items], now)
     waits = await board_waits(items, now, rules)
     projects = done_projects(tabs["done"], now, rules)
+    shown = await with_passports(
+        [queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits) for i in items], items)
     return QueueView(
         generated_at=now, tab="active", cursor=cursor,
         counts={"me": len(tabs["me"]), "work": len(tabs["work"]), "done": total},
         done_day=done_day(projects), done_projects=projects, completed_count=total,
-        items=await with_passports(
-            [queue_item(i, now, rules, notes.get((i.row.room, i.row.task_id)), waits) for i in items], items),
+        items=await task_estimate.with_forecasts(shown, [item.row for item in items], now),
     )
 
 
@@ -292,6 +297,8 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     batch = await card_batch(row, events, now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
     shown = await with_passports([queue_item(item, now, janitor=notes.get((room, task_id)), waits=batch)], [item])
+    if shown[0].board_stage == "work":
+        shown[0].forecast_at = estimate.ready_at
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
         task_number=number, **effort,

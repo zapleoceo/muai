@@ -3,33 +3,17 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Integer, String, select, tuple_
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
-from vera_shared.db.engine import Base, get_session
-from vera_shared.db.models import JsonType
+from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.revision_snapshot import Pair, Snapshot, read_snapshots
 
 from dashboard.console.task_links import Link, bindings
 
-Pair = tuple[str, int]
-
-
-class Snapshot(Base):
-    __tablename__ = "office_github_snapshot"
-    repo: Mapped[str] = mapped_column(String(64), primary_key=True)
-    number: Mapped[int] = mapped_column(Integer, primary_key=True)
-    attempted: Mapped[datetime] = mapped_column(DateTime)
-    checked: Mapped[datetime | None] = mapped_column(DateTime)
-    facts: Mapped[dict | None] = mapped_column(JsonType)
-
 
 async def snapshots(db: AsyncSession, links: list[Link]) -> dict[Pair, Snapshot]:
-    pairs = {(link.repo, link.number) for link in links}
-    if not pairs:
-        return {}
-    query = select(Snapshot).where(tuple_(Snapshot.repo, Snapshot.number).in_(pairs))
-    return {(row.repo, row.number): row for row in await db.scalars(query)}
+    return await read_snapshots(db, {(link.repo, link.number) for link in links})
 
 
 async def pending(before: datetime) -> list[Pair]:

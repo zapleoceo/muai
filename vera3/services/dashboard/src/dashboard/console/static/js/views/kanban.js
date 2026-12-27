@@ -1,19 +1,18 @@
 /** Доска без переключателей и без перерисовки: старая задача сверху, новая — внизу колонки.
  * Данные — ресурс `tasks` хранилища; сигнал меняет только карточки с другой подписью
  * (docs/console-live-store.md). */
-import { batchText, waitingTitle } from "../batch-stage.js";
+import { batchText } from "../batch-stage.js";
 import { h } from "../dom.js";
 import { executorLine, executorOf, otherResponsible } from "../executor.js";
 import { revisions } from "./revision.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
-import { reconcile } from "../keyed.js";
+import { busy, reconcile } from "../keyed.js";
 import { taskKey } from "../store.js";
-import { checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
+import { agentName, boardColumn, checkpointText, firstSentence, GROUPS, statusPill, statusText, statusTitle } from "../ui.js";
 import { RANGES } from "./column-time.js";
 import { waitFacts } from "./wait-facts.js";
 
-const TITLES = { me:"Ждут ответа", new:"Новые", work:"В работе", waiting:"Ждут срока", stuck:"Проблемы", done:"Готово" };
-const COLUMNS = GROUPS.map(([id]) => [id, TITLES[id]]);
+const COLUMNS = GROUPS;
 const created = item => item.created_at ? parseUtc(item.created_at).getTime() : NaN;
 function oldestFirst(a, b) {
   const x = created(a), y = created(b);
@@ -34,7 +33,15 @@ function janitorLine(item) {
 // Блок ожидания входит целиком: событие, сменившее вид или срок ожидания, перерисует карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
   executorOf(item), item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
-  item.remaining_hours, batchText(item), waitFacts(item), item.revisions, otherResponsible(item)]);
+  item.remaining_hours, item.forecast_at, batchText(item), waitFacts(item), item.revisions, otherResponsible(item),
+  item.assignment_reason, item.estimate_pending, item.pm_work_estimate, item.board_action]);
+
+function nextActor(item) {
+  const action = item.board_action;
+  if (!action || !["check", "release"].includes(item.board_stage)) return null;
+  const who = action.actor ? agentName(action.actor) : action.role;
+  return h("p", {class: "kmeta", "data-board-action": action.availability}, [who, action.condition].filter(Boolean).join(" · "));
+}
 
 /** «Ждёт», «Сейчас мешает», «Разблокирует», «Срок» коротко; полная причина в раскрытии. Раскрытие не открывает карточку. */
 function waitBlock(facts) {
@@ -66,6 +73,9 @@ function card(item, open) {
   const facts = [
     h("span", { class: "badge" }, item.project || "без проекта"),
     statusPill(item),
+    item.estimate_pending ? h("span", {}, "Подготовка · PM оценивает работу") : null,
+    item.pm_work_estimate ? h("span", {title: item.pm_work_estimate.reason},
+      "Предварительная оценка PM ≈ " + hoursLabel(item.pm_work_estimate.hours)) : null,
     executorOf(item) && executorLine(executorOf(item)),
     otherResponsible(item) && h("span", {}, "Отвечает " + otherResponsible(item).name),
     // У выданной пачкой карточки об этом уже говорит её этап.
@@ -73,6 +83,7 @@ function card(item, open) {
     // У ждущей карточки следующая проверка стоит в блоке ожидания.
     checkpointText(item) && !wait ? h("span", {}, checkpointText(item)) : null,
     remainingText(item) && h("span", {}, remainingText(item)),
+    item.forecast_at && h("span", {}, "Прогноз готовности " + when(item.forecast_at)),
     item.age_s != null ? h("span", { class: "age" }, duration(item.age_s)) : null,
   ];
   return h("li", {}, h("div", {
@@ -80,7 +91,10 @@ function card(item, open) {
     "data-task": item.task_id, "data-area": item.area, onclick: (e) => { if (!inside(e)) go(); },
     onkeydown: (e) => { if (!inside(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } },
   }, h("p", { class: "title" }, item.title), h("p", { class: "kmeta" }, ...facts),
+    nextActor(item),
     revisions(item),
+    item.assignment_reason ? h("p", { class: "kmeta", title: item.assignment_reason },
+      "Решение PM: " + firstSentence(item.assignment_reason, 160)) : null,
     batchText(item) ? h("p", { class: "kmeta", "data-batch": item.batch.stage }, batchText(item)) : null,
     wait ? waitBlock(wait) : item.attention_reason ? h("p", { class: "kmeta", title: item.attention_reason },
       firstSentence(item.attention_reason, 160)) : null, janitorLine(item)));
@@ -89,19 +103,11 @@ function card(item, open) {
 function column([id, title]) {
   return h("section", { class: "kcol", "data-column": id, "aria-label": title },
     h("h2", { class: "kcol-head" },
-      h("span", {}, h("span", { class: "kcol-title" }, title), " ", RANGES[id] ? h("span", { class: "kcol-range" }) : null),
+      h("span", {}, h("span", { class: "kcol-title" }, title), " ", RANGES[id] ? h("span", {
+        class: "kcol-range", title: id === "work" ? "Прогноз готовности" : "Сроки проверки ожиданий",
+      }) : null),
       h("span", { class: "count" }, "0")),
     h("ul", { class: "kcards" }));
-}
-
-function slaChip(sla, open) {
-  const value = sla?.share_pct;
-  const tooltip = value == null ? "Нет измерения SLA разработки за последние сутки"
-    : `${value}% задач приняты разработчиком за ${sla.target_s} с от готовности или быстрее. Цель — ${sla.target_pct}%.`;
-  return h("button", {type:"button", class:"plain ksla", title:tooltip, "aria-label":`SLA. ${tooltip}`,
-    "data-tone":value == null ? "neutral" : value >= sla.target_pct ? "good" : "warning",
-    onclick:() => open("sla")},
-    h("span", {}, "SLA"), h("strong", {}, value == null ? "—" : `${value}%`));
 }
 
 const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
@@ -114,15 +120,12 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
   const archiveError = h("p", { class: "error", role: "alert", hidden: true });
   const archive = h("div", { class: "karchive", hidden: true }, load, archiveError);
   if (loadCompleted) board.querySelector("[data-column='done']").append(archive);
-  const sla = h("span", { class: "ksla-slot" });
-  const root = h("div", { class: "kanban" },
-    h("div", { class: "toolbar kbar" }, sla,
-      h("button", { type: "button", class: "primary", "data-new-task": "", onclick: () => open("new-task") }, "Новая задача")),
-    board);
+  const root = h("div", { class: "kanban" }, h("div", { class: "toolbar kbar" }), board);
 
   function reveal() {
-    if (!firstColumn || !COLUMNS.some(([id]) => id === firstColumn)) return;
-    const target = board.querySelector(`[data-column="${firstColumn}"]`);
+    const column = boardColumn(firstColumn);
+    if (!COLUMNS.some(([id]) => id === column)) return;
+    const target = board.querySelector(`[data-column="${column}"]`);
     firstColumn = null;
     if (target) queueMicrotask(() => target.scrollIntoView({ block: "nearest", inline: "nearest" }));
   }
@@ -140,7 +143,10 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
   }
 
   function archiveControls(completed) {
-    if (!completed) return;
+    if (!completed) {
+      archive.hidden = true;
+      return;
+    }
     const hidden = !(completed.canLoad || completed.loading || completed.error);
     if (archive.hidden !== hidden) archive.hidden = hidden;
     if (load.disabled !== completed.loading) load.disabled = completed.loading;
@@ -156,16 +162,31 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
   /** Срок приближается и без новых данных: пока он на экране, подпись раз в минуту считается заново. */
   function ranges() {
     clearTimeout(clock);
+    let ticking = false;
     for (const [id, text] of Object.entries(RANGES)) {
-      setText(board.querySelector(`[data-column="${id}"] .kcol-range`), text(shownGroups[id] || []));
+      const label = text(shownGroups[id] || []);
+      setText(board.querySelector(`[data-column="${id}"] .kcol-range`), label);
+      ticking ||= Boolean(label);
     }
-    if (board.querySelector("[data-column=waiting] .kcol-range").textContent) {
+    if (ticking) {
       clock = setTimeout(() => root.isConnected && ranges(), 60000);
     }
   }
 
   /** @returns {boolean} held — часть правки ждёт, пока пользователь закончит с карточкой. */
   function update(groups, completed = null) {
+    const destinations = new Map();
+    for (const [id] of COLUMNS) {
+      for (const item of groups[id] || []) destinations.set(taskKey(item), id);
+    }
+    // Проверяем перенос до правки любой колонки. Иначе reconcile удержит старый узел,
+    // а другая колонка вставит второй экземпляр той же карточки и посчитает его.
+    for (const column of columns) {
+      for (const node of column.querySelector(".kcards").children) {
+        const destination = destinations.get(node.dataset.key);
+        if (destination && destination !== column.dataset.column && busy(node)) return true;
+      }
+    }
     let held = false;
     COLUMNS.forEach(([id], i) => {
       const items = [...(groups[id] || [])].sort(oldestFirst);
@@ -173,9 +194,6 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
         { key: taskKey, sig: cardSig, create: (item) => card(item, open) });
       held ||= stats.held;
     });
-    const waiting = columns[COLUMNS.findIndex(([id]) => id === "waiting")], title = waitingTitle(groups.waiting);
-    setText(waiting.querySelector(".kcol-title"), title);
-    if (waiting.getAttribute("aria-label") !== title) waiting.setAttribute("aria-label", title);
     shownGroups = groups;
     ranges();
     counts(completed);
@@ -189,15 +207,5 @@ export function kanbanBoard({ firstColumn = null, open, loadCompleted }) {
     counts(null);
   }
 
-  function setSla(data, shown = true) {
-    if (!shown) {
-      sla.replaceChildren();
-      return;
-    }
-    const next = slaChip(data, open);
-    const current = sla.firstElementChild;
-    if (!current || !current.isEqualNode(next)) sla.replaceChildren(next);
-  }
-
-  return { root, update, clearScopeRows, setSla, aim: (col) => { firstColumn = col; reveal(); } };
+  return { root, update, clearScopeRows, aim: (col) => { firstColumn = col; reveal(); } };
 }

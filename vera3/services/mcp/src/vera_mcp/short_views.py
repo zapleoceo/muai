@@ -36,6 +36,7 @@ def taken_card(task: dict[str, Any]) -> dict[str, Any]:
         "task_id": task["task_id"], "title": task["title"], "project": task["project"],
         "status": task["status"], "fencing_token": task["fencing_token"], "lease_until": task["lease_until"],
         "next_step": task["next_action"], "estimate_hours": task.get("estimate_hours"),
+        "pm_work_estimate": task.get("pm_work_estimate"),
         "answers": [short_question(q) for q in task.get("answered_questions") or []],
         "access": (task.get("access_guide") or {}).get("url")})
 

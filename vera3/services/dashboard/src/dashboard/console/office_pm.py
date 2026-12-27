@@ -24,9 +24,11 @@ from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.full_brief import ACTION, WRITER, card_step
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.owner_task import by_owner, keep_request
+from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import owner_block, snooze_until
 from vera_shared.room.personal import private_project
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
@@ -135,10 +137,10 @@ async def _reserve(row: dict, policy: dict, version: dict) -> dict | None:
                 and (live.get("brief") or live.get("broker_key"))):
             return live
         context = await related(db, row)
-        for field in ("complexity", "models", "qa_required", "decision_reason", "executor_model"):
+        for field in ("complexity", "models", "qa_required", "decision_reason", "executor_model", "work_estimate"):
             live.pop(field, None)
         return await st.put(KIND, row["id"], dict(live, **version, policy=policy, brief=None, broker_job=None,
-                            broker_key="office-pm-v2-" + uuid4().hex, broker_context=context))
+                            broker_key="office-pm-v3-" + uuid4().hex, broker_context=context))
 
 
 async def _prepare(row: dict, prompt: str) -> dict:
@@ -153,7 +155,8 @@ async def _prepare(row: dict, prompt: str) -> dict:
     # A pre-deployment reservation can be retried after POST with no job ID.
     # Its idempotency key must still describe exactly the old request.
     system, user = messages(row, prompt, row["broker_context"],
-                            rules_first=not row["broker_key"].startswith("office-pm-v2-"))
+                            rules_first=not row["broker_key"].startswith(("office-pm-v2-", "office-pm-v3-")),
+                            include_work_estimate=row["broker_key"].startswith("office-pm-v3-"))
     answer, _ = await chat_async_via_broker(
         agent="pm",
         messages=[{**system, "content": TEMPLATES["pm"] + "\n" + system["content"]}, user],
@@ -242,6 +245,12 @@ async def already_issued(db, live: dict) -> bool:
     key = live["id"]
     if not (card := await db.get(Task, (office_room(), key))):
         return False
+    if live.get("estimate_pending") and card.status in LIVE_STATUSES:
+        now = utc_naive_now()
+        if card.status != "open" or card.lease_holder or (await owner_block(db, card)).active:
+            return True
+        until = await snooze_until(db, card.room, key)
+        return until is not None and until > now
     for source in live["sources"]:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
@@ -250,16 +259,49 @@ async def already_issued(db, live: dict) -> bool:
     return True
 
 
+async def _prepare_estimate(db, live: dict, refs: list[dict], card: Task | None) -> None:
+    key, room = live["id"], office_room()
+    if card is None:
+        _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
+            title=live["title"], project=live["project"], priority=live["priority"], auto_pickup=False,
+            responsible=selection.PM, next_action=card_step(live["brief"]), refs=refs,
+            waiting_reason=MISSING_ESTIMATE)
+        if not created:
+            raise ValueError("room task id conflict")
+        if live["event_id"] is not None:
+            await keep_request(db, room, key, live["event_id"])
+        if card_step(live["brief"]) != live["brief"]:
+            await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
+                               source_kind="service", text=live["brief"], data={"action": ACTION})
+        await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
+                           source_kind="service", text=MISSING_ESTIMATE, data={"estimate_pending": True})
+    for source in live["sources"]:
+        receipt = await st.find(repo.RECEIPT, source)
+        if receipt and receipt.get("task_id") == key:
+            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=True, reason=MISSING_ESTIMATE))
+    await st.put(KIND, key, dict(live, state="retry", stage=PREPARATION, reason=MISSING_ESTIMATE,
+        estimate_pending=True, responsible=selection.PM, work_estimate=None, brief=None,
+        broker_key=None, broker_job=None, broker_context=None, engine=None, until=_after(600),
+        attempts=live.get("attempts", 0) + 1))
+
+
 async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     """Open the Room card with a ready brief. Joins the caller's `st.atomic()`.
 
-    `unprepared`: the PM wrote no brief, so the card goes to the common queue without a route."""
+    `unprepared`: preserve the incoming order while PM has no usable estimate."""
     if await already_issued(db, live):
         return
     key, room = live["id"], office_room()
     refs = [{"kind": "source", "ref": "office_pm:" + key}]
     if live["event_id"] is not None:
         refs.append({"kind": "event", "ref": str(live["event_id"])})
+    pending = bool(live.get("estimate_pending"))
+    previous = await db.get(Task, (room, key), with_for_update=True, populate_existing=True) if pending else None
+    if previous and (previous.status != "open" or previous.lease_holder or previous.project != live["project"]):
+        raise ValueError("preparation card changed before delivery")
+    if not live.get("work_estimate"):
+        await _prepare_estimate(db, live, refs, previous)
+        return
     lacking: Counter = Counter()
     found = None if unprepared else await executor(db, live, lacking)
     target, route, pool = found or (SERVER_DISPATCHER, None, None)
@@ -272,16 +314,28 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
                 executor_principal=route.principal if route else None, access_required=live["trusted"],
                 executor_reason=why)
     step = card_step(live["brief"])
-    _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
-        title=live["title"], project=live["project"], priority=live["priority"], auto_pickup=True,
-        responsible=target, next_action=step, refs=refs)
-    if not created:
-        raise ValueError("room task id conflict")
-    task = await db.get(Task, (room, key), with_for_update=True)
+    if previous is not None:
+        task = previous
+        task.auto_pickup, task.responsible, task.next_action = True, target, step
+        if task.waiting_reason == MISSING_ESTIMATE and not task.waiting_decision_owner:
+            task.waiting_reason = None
+            task.waiting_until = None
+        task.updated_at = utc_naive_now()
+    else:
+        _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
+            title=live["title"], project=live["project"], priority=live["priority"], auto_pickup=True,
+            responsible=target, next_action=step, refs=refs)
+        if not created:
+            raise ValueError("room task id conflict")
+        task = await db.get(Task, (room, key), with_for_update=True)
+    if estimated := live.get("work_estimate"):
+        await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
+                           source_kind="service", text=estimated["reason"],
+                           data={"pm_work_estimate": estimated, "estimate_pending": False})
     if step != live["brief"]:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
                            source_kind="service", text=live["brief"], data={"action": ACTION})
-    if live["event_id"] is not None:
+    if previous is None and live["event_id"] is not None:
         await keep_request(db, room, key, live["event_id"])
     if live["qa_required"]:
         await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
@@ -310,7 +364,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
             label = "Прямое поручение" if live["trusted"] else "Просьба из входящих"
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False,
                                                     reason=UNPREPARED if unprepared else waiting or f"{label} · ТЗ готово"))
-    await st.put(KIND, key, dict(live, state="ready", responsible=target, stage=stage,
+    await st.put(KIND, key, dict(live, state="ready", responsible=target, stage=stage, estimate_pending=False,
                                  reason=waiting or stage + (" · " + why if why else "")))
 
 

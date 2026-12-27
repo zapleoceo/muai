@@ -127,10 +127,11 @@ async def test_restart_during_extraction_takes_the_answer_of_the_same_job(sqlite
 
 async def test_timeout_is_repeated_three_times_and_then_reported(sqlite_db, monkeypatch, model, caplog):
     await _triaged(sqlite_db, monkeypatch)
-    monkeypatch.setattr(rl, "REL_EXTRACT_TIMEOUT_S", 0.05)
 
     async def hang(**_kw):
-        await asyncio.sleep(60)
+        # Trigger the timeout after the model is called, independent of database latency.
+        async with asyncio.timeout(0):
+            await asyncio.Future()
 
     model.side_effect = hang
     pauses = []

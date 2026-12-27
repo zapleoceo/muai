@@ -45,6 +45,7 @@ from vera_shared.office import (
     question_route,
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION
 from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, queue_list, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
@@ -54,7 +55,8 @@ from vera_shared.room.task_events import record_event
 pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
 BRIEF = json.dumps({**dict.fromkeys(pm_brief.FIELDS, "Проверить пульт"), "complexity": "standard", "model": "sonnet",
-                    "qa_required": True, "decision_reason": "Обычная доработка"})
+                    "qa_required": True, "decision_reason": "Обычная доработка",
+                    "work_estimate": {"hours": 2.5, "reason": "Доработка формы и проверка её поведения"}})
 RULES = "Справка PM: Берите ДД.ММ"
 WORK = json.dumps({"kind": "fact", "fact": next(iter(pm_role.facts_of(RULES)))})
 
@@ -377,7 +379,9 @@ async def test_a_long_brief_in_a_code_fence_is_issued_whole_at_once(broker):
     assert (await drive())["state"] == "done" and len(broker.bodies) == 1
     async with get_session() as db:
         card = await db.get(RoomTaskRow, ("main", "c"))
-        history = await db.scalar(select(RoomTaskEventRow.text).where(RoomTaskEventRow.kind == "metadata_updated"))
+        history = await db.scalar(select(RoomTaskEventRow.text).where(
+            RoomTaskEventRow.kind == "metadata_updated",
+            RoomTaskEventRow.data["action"].as_string() == full_brief.ACTION))
         assert len(card.next_action) == full_brief.NEXT_ACTION_MAX and card.next_action.startswith(full_brief.HEAD)
         assert "я" * 2500 in history and "Проверка в проде" in history and card.note is None
         assert await full_brief.whole_step(db, "main", "c", card.next_action) == history  # the reviewer sees all of it
@@ -427,14 +431,16 @@ async def test_a_trusted_order_without_a_brief_becomes_one_card(broker, fault, t
     await drive()
     for _ in range(3):
         await worker.tick(schedule=False)
-    assert len(broker.bodies) == turns and len(await store.rows()) == 1 and await shown() == []
+    assert len(broker.bodies) == turns and len(await store.rows()) == 1
+    assert await shown() == [("c", "retry", office_pm.MISSING_ESTIMATE)]
     async with get_session() as db:
         card, = await db.scalars(select(RoomTaskRow))
         assert not list(await db.scalars(select(RoomMessageRow)))  # nobody has to repeat the assignment
         assert (await db.scalar(select(func.count()).where(RoomTaskEventRow.kind == "created"))) == 1
-    assert (card.task_id, card.status, card.auto_pickup, card.responsible) == ("c", "open", True, SERVER_DISPATCHER)
-    assert pm_brief_role.FAILED in card.next_action and goal in (await brief_doc())["brief"]
-    assert (await brief_doc())["qa_required"] and await receipt_reason() == office_pm.UNPREPARED
+        assert goal in await full_brief.whole_step(db, "main", "c", card.next_action)
+    assert (card.task_id, card.status, card.auto_pickup) == ("c", "open", False)
+    assert pm_brief_role.FAILED in card.next_action and card.waiting_reason == office_pm.MISSING_ESTIMATE
+    assert (await brief_doc())["estimate_pending"] and await receipt_reason() == office_pm.MISSING_ESTIMATE
 
 
 async def _no_card():
@@ -792,19 +798,20 @@ async def test_a_ready_brief_waits_while_the_quota_of_its_executor_is_low(broker
     assert (await brief_doc())["state"] == "ready"
 
 
-async def test_trusted_brief_is_issued_to_pool_when_pm_quota_exhausted(broker):
+async def test_trusted_brief_stays_in_preparation_when_pm_quota_exhausted(broker):
     broker.replies = [SPENT]
     await order()
     for _ in range(6):
         await worker.tick(schedule=False)
     doc = await brief_doc()
-    assert doc["state"] == "ready" and doc["qa_required"] and doc["complexity"] == "complex"
-    assert "Добавить поле в Пульт" in doc["brief"]
+    assert (doc["state"], doc["stage"], doc["estimate_pending"]) == ("retry", PREPARATION, True)
+    assert doc["qa_required"] and doc["complexity"] == "complex"
     assert len(broker.bodies) == 1
     assert (await store.rows())[0]["state"] == "done"
     async with get_session() as db:
         task = await db.get(RoomTaskRow, ("main", "c"))
-        assert task.status == "open" and task.auto_pickup and task.lease_holder is None
+        assert task.status == "open" and not task.auto_pickup and task.lease_holder is None
+        assert "Добавить поле в Пульт" in task.next_action
         assert task.waiting_until is None
 
 
@@ -821,15 +828,15 @@ async def _next(who):
 
 @pytest.mark.parametrize("by_id", [False, True])
 @pytest.mark.parametrize("project", ["muai", "Vera", "aibroker", "sniffer", "personal"])
-async def test_a_trusted_brief_of_any_project_is_taken_from_the_pool(broker, project, by_id):
+async def test_a_trusted_brief_without_estimate_cannot_be_taken(broker, project, by_id):
     broker.replies = [SPENT]
     await order(project=project)
     for _ in range(4):
         await worker.tick(schedule=False)
-    assert (await brief_doc())["reason"] == await receipt_reason() == office_pm.UNPREPARED
+    assert (await brief_doc())["reason"] == await receipt_reason() == MISSING_ESTIMATE
     async with get_session() as db:
         card = await db.get(RoomTaskRow, ("main", "c"))
-        assert (card.responsible, card.auto_pickup, card.status) == (SERVER_DISPATCHER, True, "open")
+        assert (card.responsible, card.auto_pickup, card.status) == (office_pm.selection.PM, False, "open")
         assert not list(await db.scalars(select(RoomMessageRow)))  # nobody is told to wait
     who = await _worker("Free")
     if project == "personal":
@@ -838,9 +845,79 @@ async def test_a_trusted_brief_of_any_project_is_taken_from_the_pool(broker, pro
             await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
         who = await _worker("DOT")
     if by_id:
-        assert (await tasks.claim(room="main", task_id="c", lease_seconds=600, **who))["lease_holder"] == "dot"
+        with pytest.raises(tasks.TaskBusy, match="pm_estimate_pending"):
+            await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
     else:
-        assert await _next(who) == "c"
+        assert await _next(who) is None
+
+
+@pytest.mark.parametrize("preparation_timer", [False, True])
+async def test_pm_estimate_releases_the_same_preparation_card_without_a_second_open(broker, preparation_timer):
+    await order()
+    without = json.dumps({**json.loads(BRIEF), "work_estimate": None})
+    async with st.atomic(), st._use() as db:
+        live = await brief_doc()
+        await office_pm.issue(db, {**live, **pm_brief.brief(live, without)})
+    if preparation_timer:
+        async with get_session() as db:
+            card = await db.get(RoomTaskRow, ("main", "c"))
+            card.waiting_until = bot.utc_naive_now() + pm_engine.WINDOW
+    found = await read_card(room="main", task_id="c", events=5)
+    attention = found["task"]["attention"]
+    assert attention["estimate_pending"] and attention["board_stage"] == "new"
+    assert attention["board_action"]["role"] == "Подготовка"
+    assert attention["board_action"]["actor"] == pm_engine.PM
+    who = await _worker("DOT")
+    assert await _next(who) is None
+    async with st.atomic(), st._use() as db:
+        live = await brief_doc()
+        await office_pm.issue(db, {**live, **pm_brief.brief(live, BRIEF)})
+    assert await _next(who) == "c"
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, ("main", "c"))
+        assert card.estimate_hours is None  # оценка PM не является подтверждённым остатком исполнителя
+        assert card.waiting_until is None
+        events = list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "c")))
+    assert sum(event.kind == "created" for event in events) == 1
+    assert [event.data["pm_work_estimate"]["hours"] for event in events if (event.data or {}).get("pm_work_estimate")] == [2.5]
+
+
+async def test_pm_retries_a_preparation_card_when_a_valid_estimate_arrives(broker):
+    broker.replies = [json.dumps({**json.loads(BRIEF), "work_estimate": None}), BRIEF]
+    await order()
+    assert (await drive())["state"] == "done"
+    preparing = await brief_doc()
+    assert preparing["estimate_pending"] and preparing["broker_key"] is None
+    await st.put(office_pm.KIND, "c", {**preparing, "until": ""})
+    for _ in range(10):
+        await worker.tick(schedule=False)
+        if (await brief_doc())["state"] == "ready":
+            break
+    assert (await brief_doc())["state"] == "ready"
+    assert len(broker.bodies) == 2
+    assert not (await read_card(room="main", task_id="c", events=4))["task"]["attention"]["estimate_pending"]
+
+
+async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    await order()
+    queued = await brief_doc()
+    saved = pm_brief.brief(queued, BRIEF)
+    del saved["work_estimate"]
+    policy = await office_pm._policy(queued["project"])
+    async with st.atomic():
+        await st.put(office_pm.KIND, "c", {
+            **queued, **saved, **await office_pm._version(),
+            "policy": policy.receipt, "broker_key": "office-pm-v2-saved", "state": "retry", "until": "",
+        })
+    assert await office_pm.tick() and not broker.bodies
+    prepared = await brief_doc()
+    assert prepared["stage"] == office_pm.PREPARATION and prepared["estimate_pending"]
+    assert prepared["broker_key"] is None  # the next attempt can request the estimate through v3
+    who = await _worker("DOT")
+    assert await _next(who) is None
+    with pytest.raises(tasks.TaskBusy, match="pm_estimate_pending"):
+        await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
 
 
 @pytest.mark.parametrize("project", ["muai", "Vera"])

@@ -47,7 +47,8 @@ from vera_mcp.tool_names import new_names
 Lease = Annotated[int, Field(ge=60, le=MAX_LEASE_S)]
 Token = Annotated[int, Field(ge=1)]
 Qid = Annotated[int | None, Field(ge=1)]
-START = "Прочитай task_get и сразу впиши оценку: task_update(estimate_hours)."
+START = ("Прочитай task_get. Подтверди оценку PM или укажи свою, с причиной изменения, "
+         "через task_update(estimate_hours, estimate_reason).")
 WITHOUT_CARD = {"accept_offer": "office_accept", "rebind": "task_claim"}
 
 
@@ -89,13 +90,18 @@ async def task_next(
 async def task_claim(
     task_id: Ident, ctx: Context, instance: Instance = None, lease_seconds: Lease = DEFAULT_LEASE_S,
     takeover: bool = False,
+    estimate_hours: float | str | None = None,
+    estimate_reason: Annotated[str | None, Field(max_length=500)] = None,
 ) -> dict[str, Any]:
-    """Взять названную карточку или продлить свою, fencing_token из ответа передавай во все правки. takeover=true забирает её у своего потерянного экземпляра."""
+    """Взять карточку или продлить аренду (takeover=true для своего потерянного экземпляра) и передавать fencing_token из ответа во все правки. Подтверди оценку PM через estimate_hours и укажи estimate_reason, если она изменилась."""
     result = await room_task_claim(task_id, ctx, lease_seconds=lease_seconds, instance=instance,
-                                   session=await session_of(client_of(ctx), instance), takeover=takeover)
+                                   session=await session_of(client_of(ctx), instance), takeover=takeover,
+                                   estimate_hours=estimate_hours, estimate_reason=estimate_reason)
     if not result["ok"]:
         return result
-    return {"ok": True, **filled({"warning": result.get("warning")}), "task": taken_card(result["task"]), "next": START}
+    confirmed = estimate_hours is not None and not result.get("estimate_hint")
+    return {"ok": True, **filled({"warning": result.get("warning"), "estimate_hint": result.get("estimate_hint")}),
+            "task": taken_card(result["task"]), "next": "Прочитай task_get." if confirmed else START}
 
 
 async def task_finish(

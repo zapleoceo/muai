@@ -135,11 +135,11 @@ async def test_a_card_goes_from_the_queue_to_done(office):
 
         plain = await o.call("claude", "task_update", **held, progress="Read it")
         assert plain["ok"] and "remaining_hours" in plain["estimate"]
-        await o.call("claude", "task_update", **held, estimate_hours=2)
+        assert (await o.call("claude", "task_update", **held, estimate_hours=2))["ok"]
         done = await o.call("claude", "task_update", **held, progress="Half", remaining_hours=1.5,
-                            estimate_reason="tests", next_action="Finish", extend_seconds=3600)
-        grown = await o.call("claude", "task_update", **held, remaining_hours=3)
-        assert "estimate_reason" in grown["estimate"]
+                            next_action="Finish", extend_seconds=3600)
+        grown = await o.call("claude", "task_update", **held, remaining_hours=3, estimate_reason="More cases")
+        assert grown["ok"] and "estimate" not in grown
         assert "estimate" not in done and done["lease_until"] > plain["lease_until"]
         waiting = await o.call("claude", "task_update", **held, wait_seconds=600, wait_reason="CI")
         assert waiting["waiting_until"]
@@ -148,9 +148,13 @@ async def test_a_card_goes_from_the_queue_to_done(office):
 
         log = await task_progress.history(room="main", task_id="short-1", since_id=None, limit=50)
         reports = [event for event in log if event["kind"] == "progress"]
-        assert [event["data"].get("estimate_hours") for event in reports] == [None, 2, 1.5, 3]
-        assert reports[1]["text"] == "Осталось работы: 2 ч"
-        assert reports[2]["data"]["estimate_reason"] == "tests"
+        assert [(event["text"], event["data"].get("estimate_hours")) for event in reports] == [
+            ("Read it", None), ("Half", 1.5)]
+        assert "estimate_reason" not in reports[1]["data"]
+        estimates = [event["data"] for event in log if event["kind"] == "metadata_updated"
+                     and (event["data"] or {}).get("estimate_hours") is not None]
+        assert [(item["estimate_hours"], item.get("estimate_reason")) for item in estimates] == [
+            (2, None), (3, "More cases")]
 
         full = await o.call("claude", "task_get", **me, task_id="short-1", events=2)
         assert full["task"]["next_action"] == "Finish" and full["task"]["estimate_hours"] == 3

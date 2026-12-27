@@ -10,7 +10,10 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.agent_names import agent_name, model_title, shown_model
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
+from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_estimates import pm_rows
 from vera_shared.room.lease_keys import SESSION_KEY
+from vera_shared.room.personal import is_personal
 
 from dashboard.console.contracts import ExecutorView, QueueItem
 from dashboard.console.passport_view import passport_view
@@ -44,6 +47,14 @@ async def _launched(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[tuple[str,
             if fences.get((room, task)) == fence and display_text(name)}
 
 
+async def _pm_reasons(s: AsyncSession, raws: list[TaskItem]) -> dict[tuple[str, str], str]:
+    eligible = {(row.room, row.task_id): row for item in raws for row in (item.row,)
+                if row.room == office_room() and row.responsible and not is_personal(row)}
+    return {key: reason for key, body in (await pm_rows(s, eligible.values())).items()
+            if body.get("responsible") == eligible[key].responsible
+            and isinstance(body.get("executor_reason"), str) and (reason := display_text(body["executor_reason"]))}
+
+
 async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[QueueItem]:
     """Держатель находится по экземпляру, иначе по агенту и сессии. Ответственный записан только именем:
     если его носят разные агенты, паспорт не выбираем."""
@@ -68,8 +79,10 @@ async def with_passports(items: list[QueueItem], raws: list[TaskItem]) -> list[Q
             view = exact[ident] = _view(principal, label, own, info or {}, reg)
             named.setdefault(_low(own or principal), {})[principal] = view  # последний вход важнее
         launched = await _launched(s, held)
+        reasons = await _pm_reasons(s, raws)
     for item, raw in zip(items, raws, strict=True):
         row, sessions = raw.row, named.get(_low(raw.row.responsible), {})
+        item.assignment_reason = reasons.get((row.room, row.task_id))
         item.assignee = next(iter(sessions.values())) if row.responsible and len(sessions) == 1 else None
         if item.holder:
             view = (exact.get(row.holder_instance or "")

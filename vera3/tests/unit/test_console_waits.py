@@ -13,16 +13,19 @@ from dashboard.console.queue_view import board_view
 from dashboard.console.wait_numbers import hide_numbers
 from question_kit import for_the_owner
 from sqlalchemy import event
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import (
     RoomMessageRow,
     RoomTaskEventRow,
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.pult_bridge import ACTOR, SEAT
 from vera_shared.room import privacy
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.owner_task_actions import snooze_by_owner
+from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -297,6 +300,74 @@ async def test_review_place_is_the_last_word_of_the_reviewer(sqlite_db, kinds, p
     assert "review" not in board["none"].model_dump()
     changed = next(i for i in (await queue_changes(0, now, active_only=True)).items if i.task_id == "T")
     assert changed.review == place
+    stage = {"check": "check", "passed": "release", None: "work"}[place]
+    assert board["T"].board_stage == changed.board_stage == stage
+
+
+async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sqlite_db):
+    now = utc_naive_now()
+    before = now - timedelta(minutes=3)
+    reviewed = {"repo": "muai", "pr": 51, "sha": "a" * 40, "project": "muai"}
+    await _seed(sqlite_db,
+                _card("event", now, waiting_until=now + timedelta(hours=2)), _event("event", "waiting", before),
+                _card("owner", now, waiting_decision_owner="owner", waiting_reason="Нужен выбор",
+                      waiting_until=now + timedelta(hours=2)), _event("owner", "waiting", before),
+                _card("helper", now), RoomTaskQuestionRow(room="main", task_id="helper", asked_by="claude",
+                                                          question="Какой домен?", asked_at=before),
+                _event("helper", "question", before),
+                _card("review", now), _event("review", "qa_fallback", before,
+                                            data={"manual": True, "recipient": "reviewer"}),
+                _card("expired", now), _event("expired", "qa_fallback", now - timedelta(minutes=21),
+                                             data={"manual": True, "recipient": "former-reviewer"}),
+                _card("queued", now), _event("queued", "qa_submitted", before),
+                _card("engine", now), _event("engine", "qa_running", before, data={"run": "review-run"}),
+                _card("release", now), _event("release", "qa_passed", before),
+                _card("pack", now, project="muai", lease_holder=None, waiting_until=now + timedelta(hours=1),
+                      waiting_reason="Выпуск PR https://github.com/zapleoceo/muai/pull/52"), _event("pack", "waiting", before),
+                Snapshot(repo="muai", number=52, checked=now, attempted=now, facts={"ci": "success", "review": "pass"}),
+                _card("moved", now, project="muai"), _event("moved", "qa_passed", before, data=reviewed),
+                Snapshot(repo="muai", number=51, checked=now, attempted=now, facts={"sha": "b" * 40}),
+                _card("pause", now), _event("pause", "qa_passed", before))
+    await pause_by_owner(room="main", task_id="pause", reason="подождать")
+    expected = {"event": "waiting", "owner": "me", "helper": "waiting",
+                "review": "check", "expired": "check", "queued": "check", "engine": "check",
+                "release": "release", "pack": "release", "moved": "check", "pause": "paused"}
+    board = await _board(now)
+    assert {key: item.board_stage for key, item in board.items()} == expected
+    actions = {key: item.board_action.model_dump() for key, item in board.items()}
+    assert actions["owner"]["actor"] == "owner" and board["owner"].asks_owner
+    assert actions["helper"]["actor"] == board["helper"].question_with
+    assert actions["helper"]["role"] == "Ответ" and not board["helper"].asks_owner
+    assert actions["review"]["actor"] == "reviewer" and actions["review"]["availability"] == "reserved"
+    assert actions["expired"]["actor"] is None and actions["expired"]["availability"] == "unknown"
+    assert actions["queued"]["actor"] is None and actions["queued"]["availability"] == "unknown"
+    assert actions["engine"]["actor"] == "Движок департаментов" and actions["engine"]["availability"] == "reserved"
+    assert actions["release"]["role"] == "Координатор выпуска" and actions["release"]["actor"] is None
+    assert actions["moved"]["condition"] == "Повторно проверить изменившийся SHA"
+    assert actions["pause"]["actor"] == "owner"
+    delta = await queue_changes(0, now, active_only=True)
+    assert {item.task_id: item.board_stage for item in delta.items} == expected
+    assert {item.task_id: item.board_action.model_dump() for item in delta.items} == actions
+    async with sqlite_db() as db:
+        rows = [await db.get(RoomTaskRow, ("main", key)) for key in expected]
+        shown = await tasks_with_attention(db, rows, now)
+    assert {card["task_id"]: card["attention"]["board_stage"] for card in shown} == expected
+    assert {card["task_id"]: card["attention"]["board_action"] for card in shown} == actions
+
+
+async def test_assignment_reason_belongs_to_the_current_pm_assignment(sqlite_db):
+    now = utc_naive_now()
+    for key, who, personal in (("matching", "Acer", False), ("reassigned", "Asus", False),
+                               ("personal", "Acer", True)):
+        await _seed(sqlite_db, _card(key, now, project="muai", responsible=who, personal=personal,
+                                    refs=[{"kind": "source", "ref": "office_pm:" + key, "excerpt": ""}]),
+                    _event(key, "metadata_updated", now),
+                    ConsoleStudioItemRow(kind="office_pm", id=key, body={"project": "muai", "responsible": "Acer",
+                                         "executor_reason": "Подходит модель и доступ к проекту"}))
+    expected = {"matching": "Подходит модель и доступ к проекту", "reassigned": None, "personal": None}
+    assert {key: item.assignment_reason for key, item in (await _board(now)).items()} == expected
+    delta = await queue_changes(0, now, active_only=True)
+    assert {item.task_id: item.assignment_reason for item in delta.items} == expected
 
 
 async def test_delta_agrees_with_the_board(sqlite_db):
