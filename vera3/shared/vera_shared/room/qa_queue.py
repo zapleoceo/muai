@@ -14,6 +14,7 @@ from vera_shared.room.qa_independence import (
     RESERVE,
     authors_of,
     back_to_server,
+    checkout_fallback,
     free_for_person,
     is_author,
     may_review,
@@ -29,7 +30,7 @@ from vera_shared.timeutil import utc_naive_now
 
 
 async def pending(room: str, after: int = 0, *, review_only: bool = False, urgent_only=False,
-                  reviewer=None, instance=None, cutoff=None, reservations=None) -> list[dict[str, Any]]:
+                  reviewer=None, instance=None, cutoff=None, reservations=None, recover_checkout=False) -> list[dict[str, Any]]:
     """The queue of the server, or of one `reviewer`: what he may take now and his own reserves."""
     states = ["qa_submitted", "qa_fallback", "qa_running"]
     if not reviewer and not review_only:
@@ -65,9 +66,12 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
                     if mine:
                         extra["manual_until"] = reserved_until(e).isoformat() + "Z"
                 elif e.kind == "qa_fallback" and not back_to_server(e, now):
-                    if reservations is not None and row.priority == 0 and manual:
-                        reservations.append(reserved_until(e))
-                    continue
+                    if recover_checkout and checkout_fallback(e):
+                        extra.update(checkout_recovery=True, ci_attempt=e.data.get("ci_attempt"))
+                    else:
+                        if reservations is not None and row.priority == 0 and manual:
+                            reservations.append(reserved_until(e))
+                        continue
                 ready = e.at + RESERVE if e.kind == "qa_fallback" else e.at
                 if cutoff and row.priority != 0 and e.kind != "qa_running" and ready >= cutoff:
                     continue

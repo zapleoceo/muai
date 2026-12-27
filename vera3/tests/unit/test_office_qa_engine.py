@@ -1,6 +1,7 @@
 """The reviewer role end to end: real cards, transactions and engine. GitHub and the model are stand-ins."""
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from datetime import UTC, datetime, timedelta
@@ -45,12 +46,35 @@ class GitHub:
         if self.refuse:
             return self.refuse
         if path.endswith("/artifacts"):
+            if hasattr(self, "artifacts"):
+                return httpx.Response(200, json={"total_count": len(self.artifacts), "artifacts": self.artifacts})
             if getattr(self, "no_receipt", False):
                 return httpx.Response(200, json={"total_count": 0, "artifacts": []})
-            names = [f"qa-checkout-{n}-{'e'*40}-{BASE}-{SHA}-{TREE}" for n in (1, 2)]
-            return httpx.Response(200, json={"total_count": 2, "artifacts": [{"name": n} for n in names]})
+            run_id = int(path.split("/")[-2])
+            current = max((r for r in self.runs if r["id"] == run_id), key=lambda r: r["run_attempt"], default=run())
+            proof = f"{'e'*40}-{getattr(self, 'checkout_base', BASE)}-{SHA}-{TREE}"
+            artifacts = [{"name": f"qa-checkout-1-{proof}"}]
+            if current["run_attempt"] > 1:
+                artifacts = [{"name": f"qa-checkout-{current['run_attempt']}-{proof}",
+                              "workflow_run": {"id": run_id, "head_sha": SHA}, "expired": False,
+                              "created_at": "2026-12-27T15:44:10Z"}]
+            return httpx.Response(200, json={"total_count": len(artifacts), "artifacts": artifacts})
+        if path == "/git/ref/heads/master":
+            return httpx.Response(200, json={"ref": "refs/heads/master", "object": {
+                "type": "commit", "sha": getattr(self, "live_base", self.pull["base"]["sha"])}})
         if path.startswith("/git/commits/"):
-            return httpx.Response(200, json={"parents": [{"sha": BASE}, {"sha": SHA}], "tree": {"sha": TREE}})
+            return httpx.Response(200, json={"parents": [{"sha": getattr(self, "checkout_base", BASE)}, {"sha": SHA}],
+                                             "tree": {"sha": TREE}})
+        if path.endswith("/jobs"):
+            if hasattr(self, "jobs"):
+                jobs = self.jobs
+            else:
+                run_id, attempt = int(path.split("/")[-4]), int(path.split("/")[-2])
+                jobs = [{"name": "docs", "run_id": run_id, "run_attempt": attempt, "head_sha": SHA,
+                         "started_at": "2026-12-27T15:43:54Z", "completed_at": "2026-12-27T15:44:20Z",
+                         "status": "completed", "conclusion": "success",
+                         "steps": [{"name": "Run actions/checkout@v7", "conclusion": "success"}]}]
+            return httpx.Response(200, json={"total_count": len(jobs), "jobs": jobs})
         if path.startswith("/compare/"):
             assert request.headers["accept"] == "application/vnd.github.diff"
             return httpx.Response(200, text=self.diff)
@@ -364,6 +388,175 @@ async def test_open_pr_without_receipt_needs_manual_checkout(engine, github):
     github.no_receipt = True
     await poll()
     assert await events(engine, "qa_fallback")
+
+
+async def test_checkout_fallback_recovers_once_when_actual_receipt_changes(engine, github):
+    await card(engine)
+    await submit()
+    github.no_receipt = True
+    await poll()
+    [fallback] = await events(engine, "qa_fallback")
+    # Old production rows have the original server text, but no marker.
+    async with engine() as db:
+        row = await db.get(RoomTaskEventRow, fallback.id)
+        row.data = {k: v for k, v in row.data.items() if k != "checkout_fallback"}
+        await db.commit()
+    await poll()
+    assert await state() == "qa_fallback" and len(await events(engine, "qa_fallback")) == 1
+    github.no_receipt = False
+    github.runs = [run(id=30)]
+    await poll()
+    assert await state() == "qa_running"
+    await drive([answer()])
+    [passed] = await events(engine, "qa_passed")
+    assert passed.data["ci"] == 30
+    await poll()
+    assert len(await events(engine, "qa_running")) == 1
+
+
+async def test_checkout_recovery_does_not_restart_same_proof_or_reuse_old_event(engine, github):
+    await card(engine)
+    await submit()
+    await poll()
+    [started] = await events(engine, "qa_running")
+    await qa_verdict.finish(**KEY, revision=started.id, approved=None, reason="Checkout unavailable",
+                            evidence={"checkout_fallback": True})
+    await poll()
+    assert await state() == "qa_fallback" and len(await store.rows()) == 1
+    github.runs = [run(run_attempt=2)]
+    await poll()
+    assert await state() == "qa_running" and len(await store.rows()) == 2
+    first, second = await events(engine, "qa_running")
+    assert first.data["run"] != second.data["run"] and second.data["ci_attempt"] == 2
+
+
+async def test_checkout_recovery_does_not_take_a_reserved_manual_review(engine, github):
+    await card(engine)
+    await submit()
+    github.no_receipt = True
+    await poll()
+    [fallback] = await events(engine, "qa_fallback")
+    taken = await qa_take.take(**KEY, revision=fallback.id, sha=SHA, reviewer="claude-duet")
+    github.no_receipt = False
+    await poll()
+    assert await state() == "qa_fallback" and not await store.rows()
+    assert (await qa_take.assignment(**KEY, revision=taken["revision"], reviewer="claude-duet", sha=SHA))["manual"]
+
+
+async def test_live_base_not_stale_pr_link_controls_checkout(engine, github):
+    await card(engine)
+    await submit()
+    github.live_base = "f" * 40
+    await poll()  # old tested base cannot authorize the new target
+    assert await state() == "qa_fallback"
+    github.checkout_base = github.live_base
+    github.runs = [run(id=30)]  # GitHub link still reports its old base SHA
+    await poll()
+    assert await state() == "qa_running"
+    await drive([answer()])
+    [passed] = await events(engine, "qa_passed")
+    assert passed.data["base"] == github.live_base and passed.data["ci"] == 30
+
+
+@pytest.mark.parametrize("obstacle", [None, "old_only", "missing_job", "missing_time", "wrong_tree", "old_time", "wrong_source", "mixed_docs"])
+async def test_selective_rerun_requires_actual_job_receipts(github, obstacle):
+    stamp = "2026-12-27T15:43:27Z"
+    current = run(run_attempt=2, run_started_at=stamp)
+    workflow = {"id": current["id"], "head_sha": SHA}
+    proof = f"{'e'*40}-{BASE}-{SHA}-{TREE}"
+    prior = {"name": f"qa-checkout-1-{proof}", "created_at": "2026-12-27T15:18:39Z",
+             "workflow_run": workflow, "expired": False}
+    name = "test-shard (1)"
+    slot = hashlib.sha256(name.encode()).hexdigest()
+    artifact = {"name": f"qa-checkout-v2-2-{proof}-{slot}", "created_at": "2026-12-27T15:44:10Z",
+                "workflow_run": workflow, "expired": False}
+    job = {"name": name, "run_id": current["id"], "run_attempt": 2, "head_sha": SHA,
+           "started_at": "2026-12-27T15:43:54Z", "completed_at": "2026-12-27T16:02:16Z",
+           "status": "completed", "conclusion": "success",
+           "steps": [{"name": "Run actions/checkout@v7", "conclusion": "success"}]}
+    inherited = {**job, "name": "docs", "started_at": "2026-12-27T15:18:33Z",
+                 "completed_at": "2026-12-27T15:18:43Z"}
+    github.jobs = [job, inherited]
+    github.artifacts = [prior, artifact]
+    if obstacle == "old_only":
+        github.artifacts = [prior]
+    elif obstacle == "missing_job":
+        github.jobs.append({**job, "name": "test-shard (2)"})
+    elif obstacle == "missing_time":
+        job.pop("started_at")
+    elif obstacle == "mixed_docs":
+        github.artifacts.append({**prior, "name": f"qa-checkout-2-{proof.replace(TREE, 'f'*40)}"})
+    elif obstacle == "wrong_tree":
+        artifact["name"] = f"qa-checkout-v2-2-{proof.replace(TREE, 'f'*40)}-{slot}"
+    elif obstacle == "old_time":
+        artifact["created_at"] = prior["created_at"]
+    elif obstacle == "wrong_source":
+        artifact["workflow_run"] = {**workflow, "head_sha": BASE}
+    result = await office_qa_github.checkout_proof({"repo": "muai", "sha": SHA}, current)
+    assert result == ((BASE, TREE) if obstacle is None else None)
+
+
+@pytest.mark.parametrize("mode", ["full", "partial", "partial_missing"])
+async def test_current_docs_does_not_skip_actual_rerun_receipts(github, mode):
+    current = run(run_attempt=2)
+    workflow = {"id": current["id"], "head_sha": SHA}
+    proof = f"{'e'*40}-{BASE}-{SHA}-{TREE}"
+    start, end = "2026-12-27T15:43:54Z", "2026-12-27T15:44:20Z"
+    now, before = "2026-12-27T15:44:10Z", "2026-12-27T15:18:39Z"
+    receipt = {"name": f"qa-checkout-2-{proof}", "created_at": now, "workflow_run": workflow, "expired": False}
+    name = "test-shard (1)"
+    slot = hashlib.sha256(name.encode()).hexdigest()
+    actual = {**receipt, "name": f"qa-checkout-v2-2-{proof}-{slot}"}
+    job = {"name": "docs", "run_id": current["id"], "run_attempt": 2, "head_sha": SHA,
+           "started_at": start, "completed_at": end, "status": "completed", "conclusion": "success",
+           "steps": [{"name": "Run actions/checkout@v7", "conclusion": "success"}]}
+    github.jobs = [job, {**job, "name": name}]
+    github.artifacts = [receipt, actual]
+    if mode.startswith("partial"):
+        github.jobs.append({**job, "name": "test-shard (2)", "started_at": "2026-12-27T15:18:33Z",
+                            "completed_at": "2026-12-27T15:18:43Z"})
+        github.artifacts.append({**receipt, "name": f"qa-checkout-1-{proof}", "created_at": before})
+    if mode == "partial_missing":
+        github.artifacts.remove(actual)
+    item = {"repo": "muai", "sha": SHA}
+    assert await office_qa_github.checkout_proof(item, current) == (None if mode == "partial_missing" else (BASE, TREE))
+    if mode == "partial":
+        github.artifacts[-1]["expired"] = True
+        assert await office_qa_github.checkout_proof(item, current) is None
+    elif mode == "full":
+        actual["expired"] = True
+        assert await office_qa_github.checkout_proof(item, current) is None
+        actual["expired"] = False
+        receipt["workflow_run"] = {**workflow, "head_sha": BASE}
+        assert await office_qa_github.checkout_proof(item, current) is None
+
+
+async def test_short_preview_waits_for_new_full_checkout(engine, github, monkeypatch):
+    await card(engine)
+    await submit()
+    github.no_receipt = True
+
+    async def preview(_repo, current):
+        return current["id"] == 29
+
+    monkeypatch.setattr(office_qa_github, "preview_checkout", preview)
+    await poll()
+    assert await state() == "qa_submitted" and not await events(engine, "qa_fallback")
+    github.no_receipt = False
+    github.runs = [run(id=30)]
+    await poll()
+    await drive([answer()])
+    assert (await events(engine, "qa_passed"))[0].data["ci"] == 30
+
+
+async def test_preview_requires_exact_skipped_full_receipt_job(github):
+    current = run()
+    github.jobs = [{"name": "Tested tree receipt", "status": "completed", "conclusion": "skipped",
+                    "run_id": current["id"], "head_sha": SHA, "run_attempt": 1}]
+    assert await office_qa_github.preview_checkout("AIbroker", current)
+    assert not await office_qa_github.preview_checkout("muai", current)
+    github.jobs[0]["run_attempt"] = 2
+    assert not await office_qa_github.preview_checkout("AIbroker", current)
 
 
 async def test_merged_run_requires_checkout_evidence(engine, github, monkeypatch):

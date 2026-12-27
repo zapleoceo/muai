@@ -81,6 +81,16 @@ def reserve_over(event: Event, now: datetime) -> bool:
     return event.kind in ("qa_fallback", "qa_running") and reserved_until(event) <= now
 
 
+def checkout_fallback(event: Event) -> bool:
+    """Technical checkout evidence only; never an independent reservation or model failure."""
+    data = event.data or {}
+    return (event.kind == "qa_fallback" and event.agent == "office-qa" and not data.get("manual")
+            and (data.get("checkout_fallback") is True
+                 or (event.text or "").endswith("Привязка сборки не подтверждена.")
+                 or "Технический отказ: Сборка изменилась или отсутствует квитанция checkout." in (event.text or "")
+                 or "Технический отказ: PR слит во время проверки, сверьте checkout в логах CI." in (event.text or "")))
+
+
 def back_to_server(event: Event, now: datetime) -> bool:
     """Only a silent person gives the card back. A technical failure would repeat, so it waits for a person."""
     return event.kind == "qa_fallback" and bool(event.data.get("manual")) and reserve_over(event, now)

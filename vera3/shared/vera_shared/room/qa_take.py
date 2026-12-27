@@ -62,7 +62,7 @@ async def assignment(room, task_id, revision, reviewer, sha, instance=None):
         return dict(old.data)
 
 
-async def start(room, task_id, revision, ci, base, tree, *, run=None, session=None, ci_span=None, ci_attempt=None):
+async def start(room, task_id, revision, ci, base, tree, *, run=None, session=None, ci_span=None, ci_attempt=None, recover_checkout=False):
     """`run` is the engine event that performs the review. Without it the caller is the MCP worker.
 
     `ci_span` is the start and the end of the CI run as GitHub recorded them.
@@ -72,7 +72,8 @@ async def start(room, task_id, revision, ci, base, tree, *, run=None, session=No
     if ci_attempt is not None and (type(ci_attempt) is not int or ci_attempt < 1 or ci is None):
         raise ValueError("Не подтверждена попытка CI")
     async with _session(session) as db:
-        row, old = await _server(db, room, task_id, revision)
+        recovered = (ci, ci_attempt, base, tree) if recover_checkout and ci_attempt and run is not None else None
+        row, old = await _server(db, room, task_id, revision, recovered=recovered)
         if old.kind == "qa_running" and old.data.get("job"):
             return old.id, old.data, ""
         if run is None and engine_takes(task_id, old.kind, old.data):
@@ -80,6 +81,7 @@ async def start(room, task_id, revision, ci, base, tree, *, run=None, session=No
         if old.kind == "qa_running" and old.at > utc_naive_now() - timedelta(minutes=5):
             raise TaskBusy("ОТК уже выполняется")
         data = {**old.data, "ci": ci, "base": base, "tree": tree, "submission": old.data.get("submission", old.id)}
+        data.pop("checkout_fallback", None)
         data.pop("manual", None)
         data.pop("recipient", None)
         data.pop("recipient_instance", None)
