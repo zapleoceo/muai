@@ -7,6 +7,9 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.inbox import jobs
+from vera_shared.inbox.read_policy import Row
+from vera_shared.inbox.runtime_rapid import handover
 from vera_shared.inbox.wake import FAILED
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
@@ -14,15 +17,7 @@ from vera_shared.room import task_open
 from vera_shared.room.messages import add_message
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import (
-    failed,
-    handover,
-    jobs,
-    outage,
-    owner_question,
-    stuck,
-)
-from dashboard.console.inbox.policy import Row
+from dashboard.console.inbox import failed, outage, owner_question, stuck
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)

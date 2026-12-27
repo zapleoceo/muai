@@ -11,13 +11,8 @@ from pathlib import Path
 from vera_shared.db import studio_items as studio
 from vera_shared.inbox import job_lease as jobs
 from vera_shared.inbox import live_dispatcher
-from vera_shared.inbox import repo as repo
 from vera_shared.inbox.contracts import DispatcherReceipt, Row
 from vera_shared.inbox.dispatch_core.decide import Ports
-from vera_shared.inbox.dispatch_core.decide_row import _route as _route
-from vera_shared.inbox.dispatch_core.decide_row import (
-    _route_unplaced as _route_unplaced,
-)
 from vera_shared.inbox.dispatch_core.decide_row import decide_row
 from vera_shared.inbox.dispatch_core.trace import SLA_MS
 from vera_shared.office import question_handoff

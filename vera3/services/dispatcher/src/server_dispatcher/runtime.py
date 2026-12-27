@@ -12,8 +12,9 @@ type DeliverOne = Callable[[], Awaitable[bool]]
 
 
 class ProcessEvent(Protocol):
+    # The keyword is part of the callable contract. A protocol has no implementation that uses it.
     def __call__(self, ticket: Row, *, agent: DecisionAgent,
-                 target_s: float) -> Coroutine[Any, Any, DispatcherReceipt | None]: ...
+                 target_s: float) -> Coroutine[Any, Any, DispatcherReceipt | None]: ...  # noqa: F841
 
 
 @dataclass(frozen=True)

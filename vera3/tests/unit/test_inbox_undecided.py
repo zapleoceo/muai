@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.inbox import feed, jobs, marks, repo
+from dashboard.console.inbox import feed, marks
 from dashboard.console.queue_view import queue_view
 from dashboard.console.studio_team import state as st
 from test_inbox_dispatch import add, event
@@ -12,6 +12,8 @@ from test_inbox_recovery import configure
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
 from vera_shared.inbox.clarification import request_clarification
 from vera_shared.room import tasks
 from vera_shared.room.owner_actions import pause_by_owner

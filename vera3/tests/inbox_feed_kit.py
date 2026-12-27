@@ -7,11 +7,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from dashboard.console.inbox import repo
 from sqlalchemy import event
 from vera_shared.db import engine as engine_mod
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.inbox import event_repo as repo
 from vera_shared.projects.rules import OWNER_TG_ID
 from vera_shared.timeutil import utc_naive_now
 

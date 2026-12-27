@@ -9,13 +9,13 @@ from datetime import datetime, timedelta
 from sqlalchemy import or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.pm_recovery import ready_for_event
 from vera_shared.room import qa_source
 from vera_shared.room.ci_wait import CiCheck, CiVerdict
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.wait_link import awaited_checks
 
 from dashboard.console import office_qa_github as github
-from dashboard.pm_recovery import ready_for_event
 
 log = logging.getLogger(__name__)
 CHECK_EVERY = timedelta(minutes=5)  # a turn costs one request, the last one three

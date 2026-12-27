@@ -12,11 +12,11 @@ import secrets
 import time
 
 from fastapi import HTTPException, Request, Response
+from vera_shared.inbox.runtime_rapid import known_browsers
 
 from dashboard import closed_sessions
 from dashboard.auth import OWNER_ID, read_signed, sign
 from dashboard.closed_sessions import SessionCheckUnavailable
-from dashboard.console import known_browsers
 
 CONSOLE_COOKIE = "vera3_console"
 NONCE_COOKIE = "vera3_console_nonce"

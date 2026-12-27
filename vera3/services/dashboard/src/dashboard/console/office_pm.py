@@ -7,6 +7,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.delivery import delivery_issue, selection
 from vera_shared.llm.agent_registry import get_agent
 from vera_shared.llm.templates_dashboard import TEMPLATES
 from vera_shared.office import common_pool, fitness, pm_engine, pm_lease_refusal
@@ -31,7 +33,6 @@ from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import delivery_issue, repo, selection
 from dashboard.console.studio_team import state as st
 
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
@@ -199,7 +200,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
             if source.isdecimal() and int(source) != live["event_id"]:
-                from dashboard.console.inbox.routing_gate import notify
+                from vera_shared.inbox.routing_gate import notify
                 if not await notify(db, task, int(source)):
                     raise ValueError("PM fact does not match the task")
             label = "Прямое поручение" if live["trusted"] else "Просьба из входящих"

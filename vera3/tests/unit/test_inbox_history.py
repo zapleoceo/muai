@@ -2,9 +2,10 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import feed, repo
+from dashboard.console.inbox import feed
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import event_repo as repo
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

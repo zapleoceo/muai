@@ -19,7 +19,6 @@ from dashboard.console import (
 )
 from dashboard.console.department import api as department_api
 from dashboard.console.department import role_worker, roles, sending, store, worker
-from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import quota
 from sqlalchemy import func, select
@@ -36,6 +35,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.inbox import event_repo as repo
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.office import (
     agent_answer,

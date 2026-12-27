@@ -3,13 +3,6 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import office_pm
-from dashboard.console.inbox import (
-    delivery,
-    delivery_issue,
-    jobs,
-    pool_limits,
-    selection,
-)
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import listening, quota
 from sqlalchemy import select
@@ -25,6 +18,8 @@ from vera_mcp.room_passport import room_executor_report
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import delivery, delivery_issue, pool_limits, selection
 from vera_shared.office import common_pool
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import task_queue, task_update, tasks

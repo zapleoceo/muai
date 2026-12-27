@@ -4,12 +4,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from itertools import product
 
-from dashboard.console.inbox import jobs, recovery, recovery_query, repo
+from dashboard.console.inbox import recovery, recovery_query
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.runtime_rapid import recovery_links
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
@@ -75,6 +78,6 @@ async def check_links(ids: list[int]) -> None:
                 ("elsewhere", "open", [{"kind": "event", "ref": str(ids[4])}], "another")):
             db.add(Task(room=room, task_id=key, title=key, created_by="agent", status=status, refs=refs))
     async with get_session() as db:
-        assert await recovery._linked_ids(db, set(ids[:5])) == set(ids[:3])
-        assert [await recovery._linked(db, ident) for ident in ids[:5]] == [True, True, True, False, False]
-        assert await recovery._linked_ids(db, set()) == set()
+        assert await recovery_links._linked_ids(db, set(ids[:5])) == set(ids[:3])
+        assert [await recovery_links._linked(db, ident) for ident in ids[:5]] == [True, True, True, False, False]
+        assert await recovery_links._linked_ids(db, set()) == set()

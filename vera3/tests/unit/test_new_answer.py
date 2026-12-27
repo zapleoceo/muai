@@ -12,7 +12,7 @@ from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief_role
 from dashboard.console.department import store, worker
 from dashboard.console.financier import event_outcome, event_queue
-from dashboard.console.inbox import continuity, jobs, rapid, repo
+from dashboard.console.inbox import continuity
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import pm_turn, subscription
 from sqlalchemy import func, select
@@ -31,9 +31,11 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.inbox import business
+from vera_shared.inbox import business, jobs
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import KIND
 from vera_shared.inbox.policy import SOURCE_KIND, ProjectChoice
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.office import answer_rule
 
 pytestmark = pytest.mark.asyncio

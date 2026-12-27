@@ -3,20 +3,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.inbox import (
-    dispatch,
-    feed,
-    jobs,
-    markers,
-    rapid,
-    repo,
-    worker,
-)
+from dashboard.console.inbox import dispatch, feed, worker
 from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import bulk_markers
 from sqlalchemy import select
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.runtime_rapid import markers, rapid
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

@@ -5,18 +5,13 @@ import os
 
 from fastapi import APIRouter, HTTPException, Request
 from vera_shared.auth import internal_secret_ok
-from vera_shared.inbox.runtime_rapid.mark_read_timing import NEW as NEW
-from vera_shared.inbox.runtime_rapid.mark_read_timing import (
-    TRIAGE_WAITS as TRIAGE_WAITS,
-)
-from vera_shared.inbox.runtime_rapid.mark_read_timing import WINDOW as WINDOW
-from vera_shared.inbox.runtime_rapid.mark_read_timing import fresh as fresh
-from vera_shared.inbox.runtime_rapid.mark_read_timing import stamp as stamp
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid.mark_read_ci import admitted
+from vera_shared.inbox.runtime_rapid.mark_read_timing import WINDOW, fresh, stamp
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import message_id
 
-from dashboard.console.inbox import marks, repo
-from dashboard.console.inbox.mark_read_ci import admitted
+from dashboard.console.inbox import marks
 from dashboard.console.studio_team import state as st
 
 # Reactions of an inbox_items row that leave the letter nobody's business.

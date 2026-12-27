@@ -543,6 +543,7 @@ system/user). Неизменная часть идёт первой (цель, �
 из общего пакета `vera_shared.inbox`. В образе остаются Dispatcher и его общие зависимости.
 `build_runtime` создаёт `InboxRuntime`: `ProcessEvent` принимает входящее с агентом решений и
 бюджетом времени, а второй обработчик делает один проход доставки.
+Dispatcher и Пульт импортируют общий разбор, задания и доставку напрямую из `vera_shared.inbox`.
 В `infra/docker-compose.yml` служба выключена дважды: без
 `COMPOSE_PROFILES=dispatcher` не стартует вовсе, а с профилем при `DISPATCHER_MODE=off`
 только отмечает пульс (`/tmp/dispatcher-alive`) и не трогает базу.

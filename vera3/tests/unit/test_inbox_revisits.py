@@ -3,13 +3,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
-from dashboard.console.inbox import (
-    clarifications,
-    rapid,
-    reread,
-    revisit_match,
-    revisits,
-)
+from dashboard.console.inbox import clarifications, reread
 from fastapi import FastAPI, HTTPException
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -20,6 +14,7 @@ from vera_shared.inbox.clarification import (
     read_answer,
     request_clarification,
 )
+from vera_shared.inbox.runtime_rapid import rapid, revisit_match, revisits
 from vera_shared.room import tasks
 from vera_shared.room.owner_task_actions import snooze_by_owner
 from vera_shared.timeutil import utc_naive_now

@@ -4,11 +4,11 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import rapid
 from server_dispatcher import accounting, delivery_loop, live
 from server_dispatcher.runtime import InboxRuntime
 from test_server_dispatcher_core import T0, Clock, FakeQueue, ok_result, ports
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.runtime_rapid import rapid
 
 
 @pytest.fixture

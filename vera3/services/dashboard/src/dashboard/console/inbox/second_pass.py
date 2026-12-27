@@ -9,12 +9,14 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.clarification import is_answered
+from vera_shared.inbox.read_policy import CHANNELS, Row
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import jobs, recovery, repo
-from dashboard.console.inbox.policy import CHANNELS, Row
+from dashboard.console.inbox import recovery
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)

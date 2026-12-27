@@ -7,14 +7,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox import business
+from vera_shared.inbox import business, jobs
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import KIND
 from vera_shared.inbox.policy import load_policy
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.financier import event_outcome, event_queue
-from dashboard.console.inbox import jobs, repo
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)

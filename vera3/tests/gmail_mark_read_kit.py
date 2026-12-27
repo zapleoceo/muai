@@ -5,7 +5,7 @@ import json
 from datetime import timedelta
 
 import httpx
-from dashboard.console.inbox import mark_read_permit, repo
+from dashboard.console.inbox import mark_read_permit
 from dashboard.console.studio_team import state as st
 from fastapi import FastAPI
 from gmail_letter import MAILBOX, letter
@@ -18,6 +18,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid.mark_read_timing import stamp
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.timeutil import utc_naive_now
@@ -93,7 +95,7 @@ async def wire(monkeypatch, google, mode):
 async def post(transport, *, secret=SECRET, **changes):
     receipt = await st.find(repo.RECEIPT, "1")
     body = {"event_id": 1, "account": MAILBOX, "message_id": "abc123",
-            "decision": mark_read_permit.stamp(receipt or {}), **changes}
+            "decision": stamp(receipt or {}), **changes}
     async with httpx.AsyncClient(transport=transport, base_url="http://test-gmail") as client:
         return await client.post(gmail_mark_read.PATH, headers={"X-Internal-Secret": secret},
                                  json=body)

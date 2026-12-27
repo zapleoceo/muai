@@ -3,7 +3,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import failed, jobs, limits, recovery, repo, stuck_signal
+from dashboard.console.inbox import failed, recovery, stuck_signal
 from dashboard.console.studio_team import state as st
 from sqlalchemy import literal, select
 from test_inbox_dispatch import add, event
@@ -11,7 +11,8 @@ from test_inbox_recovery import configure, lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
-from vera_shared.inbox import job_lease
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import job_lease, jobs, limits
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
 from vera_shared.inbox.wake import FAILED, MEDIA, wake
 from vera_shared.timeutil import utc_naive_now

@@ -18,7 +18,7 @@ CODE_RULES = tuple(CodeRule(*row) for row in (
     ("dispatcher", "Формат решения", "vera_shared.inbox.dispatch_core.prompt:GOOD"),
     ("dispatcher", "Когда нужен исполнитель", "vera_shared.inbox.dispatch_core.prompt:OWN"),
     ("dispatcher", "Правила владельца, если поле в Пульте пустое", "vera_shared.inbox.dispatch_core.owner_rules:DEFAULT_RULES"),
-    ("dispatcher", "Повторная проверка вопроса", "dashboard.console.inbox.revisits:GUIDE"),
+    ("dispatcher", "Повторная проверка вопроса", "vera_shared.inbox.runtime_rapid.revisits:GUIDE"),
     ("triage", "Контекст владельца", "brain_triage.prompts:_TRIAGE_CONTEXT"),
     ("triage", "Правила проекта и вида события", "brain_triage.prompts:_TRIAGE_RULES"),
     ("triage", "Темы", "brain_triage.prompts:_TRIAGE_TOPICS"),

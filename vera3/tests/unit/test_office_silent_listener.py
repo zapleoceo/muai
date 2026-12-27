@@ -2,7 +2,6 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import selection
 from sqlalchemy import func, select
 from test_room_passport_poll import ctx
 from vera_mcp import room_tools
@@ -13,6 +12,7 @@ from vera_mcp.room_instance_tools import room_executor_register
 from vera_mcp.room_passport import room_executor_report
 from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox.delivery import selection
 from vera_shared.office.pm_presence import LISTENER, listening_at
 from vera_shared.room import passport_poll as poll
 from vera_shared.room.lease_keys import _clean_info

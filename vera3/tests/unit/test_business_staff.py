@@ -12,7 +12,7 @@ from dashboard.console.financier import (
     media_wait,
     owner_evidence,
 )
-from dashboard.console.inbox import dispatch, finance_reports, repo
+from dashboard.console.inbox import dispatch, finance_reports
 from dashboard.console.studio_team import state as st
 from financier_support import LEDGER_DDL, NOW, ddl, sql
 from sqlalchemy import select
@@ -42,6 +42,7 @@ from test_financier_events import CTX
 from test_inbox_recovery import configure
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.policy import SOURCE_KIND, source_identity
 from vera_shared.projects.rules import OWNER_TG_ID

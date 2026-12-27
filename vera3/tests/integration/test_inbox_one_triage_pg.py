@@ -11,14 +11,10 @@ import pytest_asyncio
 from ci_mail_kit import MAILBOX as CI_MAILBOX
 from ci_mail_kit import RUN, ci_letter
 from dashboard.console.inbox import (
-    jobs,
     mark_read_later,
     mark_read_permit,
     marks,
     mirror,
-    rapid,
-    repo,
-    store,
     worker,
 )
 from dashboard.console.studio_team import state as st
@@ -26,7 +22,12 @@ from gmail_letter import MAILBOX, letter
 from office_mail_fake import FakeGithub, run_body
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox import receipt_store as store
 from vera_shared.inbox.parity import mismatches
+from vera_shared.inbox.runtime_rapid import rapid
+from vera_shared.inbox.runtime_rapid.mark_read_timing import stamp
 from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.ingest import insert_events
 from vera_shared.ingest.gmail_ids import event_key
@@ -125,7 +126,7 @@ async def test_mark_read_permit_reads_the_real_decision(one_triage, monkeypatch)
     await rapid.process_event(await jobs.reserve(jobs.INPUT), agent=agent)
     receipt = await st.find(repo.RECEIPT, str(ident))
     asked = MarkRead(event_id=ident, message_id="abc123", account=MAILBOX,
-                     decision=mark_read_permit.stamp(receipt))
+                     decision=stamp(receipt))
     assert await mark_read_permit.refusal(asked) is None, (receipt, await marks.marks([ident]))
     await one_triage.execute("""UPDATE inbox_items SET reaction='needs_owner',
         kv_receipt = kv_receipt - 'dispatcher_reaction' WHERE source_ref=$1""", str(ident))
@@ -151,7 +152,7 @@ async def test_mark_read_permit_after_a_checked_ci_failure(one_triage, monkeypat
         receipt = await st.find(repo.RECEIPT, str(ident))
         return await mark_read_permit.refusal(MarkRead(
             event_id=ident, message_id="abc123", account=CI_MAILBOX,
-            decision=mark_read_permit.stamp(receipt)))
+            decision=stamp(receipt)))
 
     assert await refusal() == "not_admitted"  # still pending
     await ci_service.run_once(github.transport(), on_bound=bound.append)

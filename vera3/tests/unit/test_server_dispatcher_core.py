@@ -10,7 +10,6 @@ from datetime import datetime, timedelta
 import httpx
 import pytest
 from server_dispatcher import mode
-from server_dispatcher.live import _route
 from server_dispatcher.queue_client import (
     QueueClient,
     QueueResult,
@@ -21,6 +20,7 @@ from vera_shared.db.models_console import ConsolePrefRow, ConsoleStudioItemRow
 from vera_shared.inbox.contracts import REACTIONS, InboxItem
 from vera_shared.inbox.dispatch_core.context_client import ContextClient, ContextResult
 from vera_shared.inbox.dispatch_core.decide import Ports, decide
+from vera_shared.inbox.dispatch_core.decide_row import _route
 from vera_shared.inbox.dispatch_core.owner_rules import (
     DEFAULT_RULES,
     PREFS_KEY,

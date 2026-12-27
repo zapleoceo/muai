@@ -7,11 +7,11 @@ from sqlalchemy import BigInteger, String, case, cast, func, or_, select
 from sqlalchemy.orm import aliased
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox.runtime_rapid.recovery_links import protected as protected
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.read_policy import CHANNELS
+from vera_shared.inbox.runtime_rapid.recovery_links import protected
 from vera_shared.timeutil import utc_naive_now
-
-from dashboard.console.inbox import jobs, repo
-from dashboard.console.inbox.policy import CHANNELS
 
 _STOPPED = ("specialist", "fallback", "manual")  # states of a job that nothing resumes without a due time
 

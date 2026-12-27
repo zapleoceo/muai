@@ -3,14 +3,14 @@ from datetime import timedelta
 
 import pytest
 from dashboard import pm_supervision as pm
-from dashboard.console.inbox import delivery
-from dashboard.pm_recovery import _scheduled_return
 from test_office_silent_listener import _register
 from test_room_passport_poll import ctx
 from vera_mcp.room_inbox_wait import room_inbox_wait
 from vera_mcp.room_task_tools import room_task_next
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox.delivery import delivery
+from vera_shared.office.pm_recovery import _scheduled_return
 from vera_shared.room import task_queue, task_wait, tasks
 from vera_shared.room.source_kind import AGENT, writing_as
 from vera_shared.timeutil import utc_naive_now

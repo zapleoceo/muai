@@ -7,11 +7,13 @@ from datetime import UTC, datetime, timedelta
 from math import ceil
 from statistics import median
 
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.read_policy import Row, visible, work
+from vera_shared.inbox.runtime_rapid import ci, payments
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import ci, jobs, payments, repo
-from dashboard.console.inbox.policy import Row, visible, work
 from dashboard.console.studio_team import state as st
 
 

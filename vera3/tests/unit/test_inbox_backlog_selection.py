@@ -5,11 +5,12 @@ from datetime import timedelta
 
 import inbox_backlog_matrix as matrix
 import pytest
-from dashboard.console.inbox import feed, jobs, recovery
+from dashboard.console.inbox import feed, recovery
 from dashboard.console.studio_team import state as st
 from sqlalchemy import event as sql_event
 from test_inbox_dispatch import add, event
 from vera_shared.db.engine import get_session
+from vera_shared.inbox import jobs
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

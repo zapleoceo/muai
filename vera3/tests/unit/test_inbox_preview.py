@@ -1,7 +1,7 @@
 """Строка ленты Входящих: кто, где и текст вместо сырого заголовка ингестора."""
 from __future__ import annotations
 
-from dashboard.console.inbox.policy import preview
+from vera_shared.inbox.read_policy import preview
 
 TELEGRAM = ("Author: @petya [counterparty]\nFrom: Пётр Иванов\nChat: Проект Альфа (supergroup)\n"
             "Date: 2026-12-16T10:00:00+00:00\nDirection: received\n---\nПривет, когда созвон?")

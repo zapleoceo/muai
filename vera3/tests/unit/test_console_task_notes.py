@@ -1,12 +1,12 @@
 """Owner remarks reach the existing Room history without resuming work."""
 import pytest
 from console_kit import client, console_app, seed_tasks
-from dashboard.console.inbox import selection
 from sqlalchemy import func, select
 from test_room_passport_poll import ctx
 from vera_mcp.room_task_tools import room_task_history
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.inbox.delivery import selection
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

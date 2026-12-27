@@ -9,8 +9,6 @@ from vera_shared.inbox import jobs, live_dispatcher
 from vera_shared.inbox.clarification import KIND
 from vera_shared.inbox.runtime_rapid import revisits
 from vera_shared.inbox.runtime_rapid.reread import _snapshot
-from vera_shared.inbox.runtime_rapid.reread import complete as complete
-from vera_shared.inbox.runtime_rapid.reread import current as current
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 

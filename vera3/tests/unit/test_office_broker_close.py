@@ -68,7 +68,7 @@ async def _next(agent: str) -> dict | None:
 
 async def test_card_with_a_live_run_is_not_claimed_around_the_broker(
         sqlite_db, env) -> None:  # noqa: F811
-    from dashboard.console.inbox import delivery_safety
+    from vera_shared.inbox.delivery import delivery_safety
     from vera_shared.room.claim_gate import check_new_lease
     from vera_shared.timeutil import utc_naive_now
 

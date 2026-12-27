@@ -7,8 +7,7 @@ import pytest
 from ci_mail_kit import KEY, PAYLOAD, RUN, arrive, card, ci_env, ci_letter, journal
 from ci_path_kit import pr_card, settle, world
 from dashboard import watchdog_loop
-from dashboard.console.inbox import mark_read as caller
-from dashboard.console.inbox import mark_read_permit, rapid, repo
+from dashboard.console.inbox import mark_read_permit
 from dashboard.console.inbox.mark_read_later import ask_later
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import Gmail, audit
@@ -16,6 +15,10 @@ from office_mail_fake import MAILBOX, run_body
 from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid import mark_read as caller
+from vera_shared.inbox.runtime_rapid import rapid
+from vera_shared.inbox.runtime_rapid.mark_read_timing import stamp
 from vera_shared.ingest.gmail_mark_read import MarkRead
 from vera_shared.office.mail_intake import ci_service
 from vera_shared.timeutil import utc_naive_now
@@ -123,7 +126,7 @@ async def test_permit_applies_the_same_rule(sqlite_db, monkeypatch, reaction, co
     async with get_session() as db:
         db.add(InboxItemRow(source_kind="event", source_ref="1", reaction=reaction))
     asked = MarkRead(event_id=1, message_id="abc123", account=MAILBOX,
-                     decision=mark_read_permit.stamp(receipt))
+                     decision=stamp(receipt))
     assert await mark_read_permit.refusal(asked) == code
     monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", "")
     assert await mark_read_permit.refusal(asked) == (code or "not_admitted")

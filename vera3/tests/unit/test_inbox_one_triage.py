@@ -9,18 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import office_alarms
 from bot_telegram.owner_mail_worker import deliver_due
-from dashboard.console.inbox import (
-    alarm_context,
-    context,
-    handover,
-    jobs,
-    message,
-    mirror,
-    pult_agent,
-    rapid,
-    repo,
-    store,
-)
+from dashboard.console.inbox import message, mirror
 from dashboard.console.studio_team import state as st
 from server_dispatcher import service
 from server_dispatcher.queue_client import QueueResult
@@ -31,10 +20,19 @@ from test_server_dispatcher_core import T0, Clock, FakeQueue, item, ok_result, p
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.inbox import alarm
+from vera_shared.inbox import alarm, jobs
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import receipt_store as store
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.dispatch_core.decide import decide
 from vera_shared.inbox.dispatch_core.verdict import RESPONSE_FORMAT
+from vera_shared.inbox.runtime_rapid import (
+    alarm_context,
+    context,
+    handover,
+    pult_agent,
+    rapid,
+)
 from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.office.intake_common import office_room

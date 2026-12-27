@@ -5,12 +5,12 @@ from datetime import datetime
 
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox.contracts import InboxItem
+from vera_shared.inbox.read_policy import Row
 from vera_shared.inbox.wake import FAILED
+from vera_shared.ingest.event_text import one_line
 from vera_shared.timeutil import parse_iso_naive
 
 from dashboard.console.inbox.media_source import display
-from dashboard.console.inbox.policy import Row
-from dashboard.event_text import one_line
 
 REACTIONS = {
     "no_action": "Действий не требуется",

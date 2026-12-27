@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, or_, select, tuple_
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
+from vera_shared.inbox import event_repo as repo
 
 from dashboard.console.finance import bidv
 from dashboard.console.finance.ledger import STORE, period
@@ -29,7 +30,6 @@ from dashboard.console.finance.letter_query import (
     with_money,
 )
 from dashboard.console.finance.letter_read import folded, posted_proofs
-from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 
 

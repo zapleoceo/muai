@@ -13,24 +13,16 @@ from pathlib import Path
 
 import asyncpg
 import pytest
-from dashboard.console.inbox import (
-    audit,
-    catchup,
-    delivery_issue,
-    dispatch,
-    jobs,
-    pult_agent,
-    rapid,
-    repo,
-    selection,
-    server,
-    worker,
-)
+from dashboard.console.inbox import audit, catchup, dispatch, server, worker
 from dashboard.console.studio_team import state as st
 from server_dispatcher.runtime import InboxRuntime
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import delivery_issue, selection
+from vera_shared.inbox.runtime_rapid import pult_agent, rapid
 from vera_shared.ingest import insert_events
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_open import open_task
@@ -155,7 +147,7 @@ async def _exercise(conn, monkeypatch):
 
 
 async def _checks(conn, monkeypatch):
-    from dashboard.console.inbox import rapid
+    from vera_shared.inbox.runtime_rapid import rapid
 
     # An existing assignee still needs a receipt deadline. Never take a lease here.
     await open_task(
@@ -330,7 +322,8 @@ async def _processes(conn):
 import asyncio, os, sys
 sys.path[:0] = sys.argv[1:]
 from vera_shared.db.engine import init_engine, close_engine
-from dashboard.console.inbox import jobs, server
+from vera_shared.inbox import jobs
+from dashboard.console.inbox import server
 
 async def main():
     await init_engine(os.environ['TEST_DATABASE_URL'])
@@ -702,12 +695,13 @@ async def test_veranda_sepay_receipt_is_preserved_without_a_card_or_alert(pg_sch
 @pytest.mark.asyncio
 @pytest.mark.parametrize("inbox_store", ["kv", "tables"])
 async def test_live_decision_fence_and_receipt(pg_schema_reset, monkeypatch, inbox_store, tmp_path):
-    from server_dispatcher.live import _route, run_live
+    from server_dispatcher.live import run_live
     from server_dispatcher.queue_client import QueueResult
     from vera_shared.inbox import attempts, job_lease
     from vera_shared.inbox import repo as inbox_repo
     from vera_shared.inbox.dispatch_core.context_client import ContextResult
     from vera_shared.inbox.dispatch_core.decide import Decision, Ports
+    from vera_shared.inbox.dispatch_core.decide_row import _route
     from vera_shared.inbox.dispatch_core.owner_rules import OwnerRules
 
     url = _test_url()

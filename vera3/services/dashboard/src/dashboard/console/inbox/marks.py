@@ -7,11 +7,10 @@ from statistics import median
 from sqlalchemy import case, func, or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.routing import sla_state
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.timeutil import utc_naive_now
-
-from dashboard.console.inbox import repo
 
 REACTIONS = ("assign", "reply_needed", "no_action", "spam", "expected", "security_alert", "to_finance", "needs_owner")
 WAITING = ("needs_owner", "reply_needed", "security_alert")

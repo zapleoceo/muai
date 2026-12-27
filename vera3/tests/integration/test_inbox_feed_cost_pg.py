@@ -15,8 +15,7 @@ import pytest_asyncio
 # Пульт читает их при импорте; значения те же, что в tests/unit/conftest.py.
 for name, value in {"TOKEN_SECRET": "0" * 44, "TELEGRAM_BOT_TOKEN": "1:test", "OWNER_TELEGRAM_ID": "169510539"}.items():
     os.environ.setdefault(name, value)
-from dashboard.console.inbox import feed, repo, store
-from dashboard.console.inbox.policy import CHANNELS, SYSTEM, visible, work
+from dashboard.console.inbox import feed
 from inbox_feed_kit import (
     MAILBOX,
     assert_day_without_text,
@@ -30,6 +29,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models import ProjectMembershipRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import receipt_store as store
+from vera_shared.inbox.read_policy import CHANNELS, SYSTEM, visible, work
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

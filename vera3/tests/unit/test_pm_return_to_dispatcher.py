@@ -3,7 +3,6 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import office_pm
-from dashboard.console.inbox import delivery, delivery_issue, jobs, pickup_backoff
 from office_pm_helpers import listening, pm_turn, quota, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
@@ -15,6 +14,8 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import delivery, delivery_issue, pickup_backoff
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now

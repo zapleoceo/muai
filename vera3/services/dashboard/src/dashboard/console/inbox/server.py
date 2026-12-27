@@ -8,10 +8,11 @@ from contextlib import suppress
 
 import asyncpg
 from vera_shared.db.engine import get_engine
-from vera_shared.inbox import live_dispatcher, runtime_delivery
+from vera_shared.inbox import jobs, live_dispatcher, runtime_delivery
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.inbox.sla import DECISION_SLA_MS
 
-from dashboard.console.inbox import catchup, jobs, rapid
+from dashboard.console.inbox import catchup
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
 

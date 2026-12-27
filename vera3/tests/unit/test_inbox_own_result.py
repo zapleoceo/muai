@@ -2,13 +2,15 @@
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import jobs, rapid, repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from test_inbox_continuity import setup_inbox
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import lease
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.runtime_rapid import rapid
 
 pytestmark = pytest.mark.asyncio
 

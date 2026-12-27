@@ -6,6 +6,9 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.read_policy import Row, linked_history, visible, work
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
@@ -14,13 +17,10 @@ from dashboard.console.inbox import (
     continuity,
     delivery_recovery,
     finance_reports,
-    jobs,
     recovery,
-    repo,
     second_pass,
     stuck_signal,
 )
-from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
 

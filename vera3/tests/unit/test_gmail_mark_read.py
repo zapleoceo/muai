@@ -5,7 +5,6 @@ import json
 
 import httpx
 import pytest
-from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import (
     HOURS_AGO,
@@ -25,6 +24,7 @@ from ingestor_gmail import hub_http, mark_read
 from ingestor_gmail.message_parse import bulk_markers
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.inbox import event_repo as repo
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.timeutil import utc_naive_now
 
@@ -118,7 +118,7 @@ async def test_another_personal_mailbox_is_not_this_event(sqlite_db, monkeypatch
 async def changed_decision(sqlite_db):
     seen = await st.find(repo.RECEIPT, "1")
     await seed_decision(reason="revised")
-    from dashboard.console.inbox.mark_read_permit import stamp
+    from vera_shared.inbox.runtime_rapid.mark_read_timing import stamp
     return {"decision": stamp(seen)}, "decision_changed"
 
 

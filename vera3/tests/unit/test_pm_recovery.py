@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 import pytest
 from dashboard import pm_release_wait
 from dashboard import pm_supervision as pm
-from dashboard.pm_recovery import recover
 from dashboard.watchdog_blocked import dispatch_blocked
 from office_pm_helpers import coordinator_on
 from sqlalchemy import select
@@ -15,6 +14,7 @@ from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.janitor import service as janitor
 from vera_shared.office.janitor.prs import PrRef, PrStatus
 from vera_shared.office.janitor.rules import PROPOSE_CLOSE, decide
+from vera_shared.office.pm_recovery import recover
 from vera_shared.room import (
     queue_checks,
     task_progress,

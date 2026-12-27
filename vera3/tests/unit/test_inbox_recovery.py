@@ -4,15 +4,7 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import (
-    dispatch,
-    handover,
-    jobs,
-    rapid,
-    recovery,
-    repo,
-    worker,
-)
+from dashboard.console.inbox import dispatch, recovery, worker
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from server_dispatcher import live
@@ -20,8 +12,10 @@ from sqlalchemy import literal, select
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
-from vera_shared.inbox import job_lease
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import job_lease, jobs
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
+from vera_shared.inbox.runtime_rapid import handover, rapid
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

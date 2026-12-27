@@ -8,11 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-from dashboard.console.inbox import handover, rapid, repo
 from dashboard.console.studio_team import state as st
 from golden_inbox_cases import Case, load_cases
 from golden_inbox_kit import prepare_inbox, run_case, scripted_ports
-from server_dispatcher import live
 from sqlalchemy import select, update
 from test_inbox_addressing import GROUP, known, owner, row  # noqa: F401
 from test_inbox_dispatch import add, event
@@ -25,7 +23,10 @@ from vera_shared.db.models_graph import EntityAliasRow, EntityRow, MembershipRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox import addressing, policy
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.dispatch_core.decide_row import decide_row
+from vera_shared.inbox.runtime_rapid import handover, rapid
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
@@ -129,7 +130,7 @@ async def test_a_reply_to_another_closes_the_question_on_the_live_path(owner, sq
                                     "result": "Пришлю вечером."}))
     item = {**row("Пришлёшь фото с субботы?", meta={**TALK, "reply_to_msg_id": 10}, triage=ASKS, importance=40),
             "_project_choice": policy.ProjectChoice("personal", "verified", None, [])}
-    found, _ = await live.decide_row(ports(FakeQueue(verdict), Clock(utc_naive_now())), {"fence": "f"}, item, 5)
+    found, _ = await decide_row(ports(FakeQueue(verdict), Clock(utc_naive_now())), {"fence": "f"}, item, 5)
     assert found["route"] == "memory" and not found["review"] and found["outcome"] == addressing.TO_OTHER
 
 

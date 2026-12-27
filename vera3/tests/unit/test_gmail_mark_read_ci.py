@@ -5,10 +5,10 @@ from datetime import timedelta
 
 import pytest
 from ci_mail_kit import CARD, KEY, RUN, card, ci_env, ci_letter, journal
-from dashboard.console.inbox.mark_read_ci import admitted
 from office_mail_fake import REPO
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow
+from vera_shared.inbox.runtime_rapid.mark_read_ci import admitted
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

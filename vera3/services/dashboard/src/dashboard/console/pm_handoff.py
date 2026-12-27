@@ -5,6 +5,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox.delivery.selection import PM
 from vera_shared.office.intake_common import office_room
 from vera_shared.room import handoff
 from vera_shared.room.source_kind import HUMAN, writing_as
@@ -12,7 +13,6 @@ from vera_shared.room.tasks import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.contracts import HandoffOptions
-from dashboard.console.inbox.selection import PM
 
 # Session labels alone do not establish identity. No same-principal lease transfer.
 _PM = {PM: "dot", "PM_Astra_Cloud": "pm_astra_cloud"}

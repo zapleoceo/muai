@@ -12,8 +12,8 @@ import pytest
 from bot_telegram import office_alarms
 from bot_telegram.owner_mail_worker import deliver_due
 from console_kit import client, console_app, console_token
-from dashboard.console import known_browsers, session
-from dashboard.console.inbox import own_login, own_login_past, rapid, repo
+from dashboard.console import session
+from dashboard.console.inbox import own_login_past
 from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import _format_event
 from sqlalchemy import update
@@ -25,7 +25,9 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow, OwnerActionRow
 from vera_shared.inbox import alarm
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import owner_actions as oa
+from vera_shared.inbox.runtime_rapid import known_browsers, own_login, rapid
 from vera_shared.timeutil import utc_naive_now
 
 os.environ.setdefault("GMAIL_CLIENT_ID", "test")

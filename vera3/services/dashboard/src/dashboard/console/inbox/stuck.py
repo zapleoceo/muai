@@ -6,11 +6,12 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.read_policy import Row, linked_history, visible, work
 from vera_shared.inbox.wake import FAILED
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import jobs, repo
-from dashboard.console.inbox.policy import Row, linked_history, visible, work
 from dashboard.console.studio_team import state as st
 
 PAGE = 500

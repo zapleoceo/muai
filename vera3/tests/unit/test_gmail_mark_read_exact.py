@@ -7,14 +7,16 @@ import httpx
 import pytest
 from ci_mail_kit import KEY, PAYLOAD, RUN, arrive, ci_env, ci_letter, journal
 from ci_path_kit import change, pr_card, settle, world
-from dashboard.console.inbox import mark_read as caller
-from dashboard.console.inbox import mark_read_permit, repo
+from dashboard.console.inbox import mark_read_permit
 from dashboard.console.inbox.mark_read_later import ask_later
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import Gmail, audit
 from ingestor_gmail import mark_read as ingestor_mark_read
 from office_mail_fake import MAILBOX, REPO, run_body
 from vera_shared.db.models import EventRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid import mark_read as caller
+from vera_shared.inbox.runtime_rapid.mark_read_timing import stamp
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_mark_read import MarkRead
 
@@ -120,7 +122,7 @@ async def test_legacy_harmless_journal_without_provider_proof_is_refused(sqlite_
     receipt = await st.put(repo.RECEIPT, "1", {**ci_letter()[1], "decision": "memory",
                                                "task_id": None, "task_ids": []})
     asked = MarkRead(event_id=1, message_id=MID, account=MAILBOX,
-                     decision=mark_read_permit.stamp(receipt), exact=True)
+                     decision=stamp(receipt), exact=True)
     assert receipt["ci_key"] == KEY
     assert await mark_read_permit.refusal(asked) == "not_admitted"
     assert await mark_read_permit.refusal(asked.model_copy(update={"exact": False})) == "outside_exact_scope"

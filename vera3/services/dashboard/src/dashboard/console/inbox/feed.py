@@ -11,28 +11,10 @@ from functools import partial
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import owner_actions
 from vera_shared.inbox.alarm import undelivered_alarms
-from vera_shared.office.batch_stages import NOT_STARTED
-from vera_shared.office.intake_common import office_room
-from vera_shared.pult_bridge import VIA_MCP
-from vera_shared.redact_view import redact_view
-from vera_shared.timeutil import utc_naive_now
-
-from dashboard.console.areas import AreaRules, area_of, load_rules
-from dashboard.console.contracts import BatchStage, QueueItem
-from dashboard.console.financier.event_queue import event_results
-from dashboard.console.inbox import (
-    ci,
-    clarifications,
-    finance_rows,
-    marks,
-    recovery,
-    reply_resolution,
-    repo,
-)
-from dashboard.console.inbox.media_source import display
-from dashboard.console.inbox.policy import (
+from vera_shared.inbox.read_policy import (
     CHANNELS,
     SYSTEM,
     VERA,
@@ -46,6 +28,24 @@ from dashboard.console.inbox.policy import (
     visible,
     work,
 )
+from vera_shared.inbox.runtime_rapid import ci
+from vera_shared.office.batch_stages import NOT_STARTED
+from vera_shared.office.intake_common import office_room
+from vera_shared.pult_bridge import VIA_MCP
+from vera_shared.redact_view import redact_view
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.areas import AreaRules, area_of, load_rules
+from dashboard.console.contracts import BatchStage, QueueItem
+from dashboard.console.financier.event_queue import event_results
+from dashboard.console.inbox import (
+    clarifications,
+    finance_rows,
+    marks,
+    recovery,
+    reply_resolution,
+)
+from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.problem_details import dependency_problem, explain_problems
 from dashboard.console.inbox.sources import tiles
 from dashboard.console.project_filter import DisplayScope, display_scope

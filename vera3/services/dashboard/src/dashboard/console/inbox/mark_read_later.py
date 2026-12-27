@@ -10,15 +10,14 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_mcp import McpAuditRow as Audit
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid.mark_read import ask_again, enabled, in_flight
+from vera_shared.inbox.runtime_rapid.mark_read_ci import LINKED, NOTHING_TO_DO, taken
+from vera_shared.inbox.runtime_rapid.mark_read_timing import WINDOW
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.office.mail_intake.repository import ROOM
 from vera_shared.timeutil import utc_naive_now
-
-from dashboard.console.inbox import repo
-from dashboard.console.inbox.mark_read import ask_again, enabled, in_flight
-from dashboard.console.inbox.mark_read_ci import LINKED, NOTHING_TO_DO, taken
-from dashboard.console.inbox.mark_read_permit import WINDOW
 
 LETTERS, ASKED, TRIES = 500, 50, 3
 

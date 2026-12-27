@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dashboard.console.inbox import jobs, rapid
 from dashboard.console.studio_team import state
 from server_dispatcher import accounting, live
 from server_dispatcher.queue_client import QueueClient, broker_http
@@ -20,9 +19,11 @@ from test_server_dispatcher_core import (
     ok_result,
     ports,
 )
-from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox import jobs, live_dispatcher, repo
 from vera_shared.inbox.dispatch_core.context_client import ContextResult
 from vera_shared.inbox.dispatch_core.decide import decide
+from vera_shared.inbox.dispatch_core.decide_row import _route, decide_row
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.llm.broker_errors import BrokerJobPending
 
 
@@ -61,7 +62,7 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
     stop = asyncio.Event()
     ticket = {"id": "501", "fence": "test"}
     monkeypatch.setattr(live.studio, "find", AsyncMock(return_value={"enabled": True, "fast_dispatch": True}))
-    monkeypatch.setattr(live.repo, "get", AsyncMock(return_value=item()))
+    monkeypatch.setattr(repo, "get", AsyncMock(return_value=item()))
     pending = [ticket]
     reserve = AsyncMock(side_effect=lambda _: pending.pop() if pending else None)
     monkeypatch.setattr(live.jobs, "reserve", reserve)
@@ -190,7 +191,7 @@ async def test_model_can_link_only_to_a_confirmed_candidate(candidates, route):
 
     queue = FakeQueue(ok_result(json.dumps({"reaction": "assign", "same_task_id": "given"})))
     decision = await decide(item(), ports(queue, clock, Context()), idem_prefix="d1-live")
-    result = live._route(decision)
+    result = _route(decision)
     assert result["route"] == route
     assert result["linked"] == ("given" if route == "linked" else None)
     assert result["review"] is (route == "memory")
@@ -366,7 +367,7 @@ async def test_first_pulse_after_a_restart_repeats_the_last_result(owner_control
 async def test_only_work_for_an_executor_becomes_an_office_task(over, route, reaction, outcome):
     body = {"reaction": "assign", "task": {"title": "Сравнить", "type": "research"}, "confidence": .9, **over}
     decision = await decide(item(), ports(FakeQueue(ok_result(json.dumps(body))), Clock(T0)), idem_prefix="d1-live")
-    routed = live._route(decision)
+    routed = _route(decision)
     assert (routed["route"], routed["_dispatcher"]["reaction"], routed["outcome"]) == (route, reaction, outcome)
     assert not routed["review"]
 
@@ -393,14 +394,14 @@ async def test_a_repeated_manual_retry_asks_the_model_again(sqlite_db, monkeypat
         _, answer = jobs_by_key.setdefault(key, (body, json.dumps({"reaction": reaction, "confidence": 0.9})))
         return httpx.Response(200, json={"status": "done", "text": answer})
 
-    monkeypatch.setattr(live.repo, "get", AsyncMock(return_value=item()))
+    monkeypatch.setattr(repo, "get", AsyncMock(return_value=item()))
     row = {"id": 501, "project": "personal", "_renew_budget": True}
     async with broker_http("fixture-key", httpx.MockTransport(gateway)) as http:
         runtime = ports(QueueClient(http, "https://example.test"), Clock(T0))
         taken = []
         for fence in ("first", "second"):
             # Every press of the button resets the job, so the tickets differ only by the lease.
-            _, decision = await live.decide_row(
+            _, decision = await decide_row(
                 runtime, {"id": "501", "manual_retry": True, "fence": fence}, row, 20)
             taken.append((decision.decided_by == "rule:model_unavailable", decision.reaction))
             if changed:

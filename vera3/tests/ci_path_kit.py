@@ -4,7 +4,6 @@ from __future__ import annotations
 import httpx
 from ci_mail_kit import HELD, PAYLOAD, RUN
 from dashboard import watchdog_loop
-from dashboard.console.inbox import mark_read as caller
 from gmail_mark_read_kit import Gmail, wire
 from office_mail_fake import MAILBOX, PR_URL, FakeGithub, run_body
 from test_inbox_recovery import configure
@@ -12,6 +11,7 @@ from vera_shared.crypto import encrypt
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.inbox.runtime_rapid import mark_read as caller
 from vera_shared.office.mail_intake import ci_service
 from vera_shared.room.task_open import open_task
 

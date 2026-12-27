@@ -12,12 +12,12 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_inbox import InboxAttemptRow as Attempt
 from vera_shared.db.models_inbox import InboxItemRow as Item
+from vera_shared.inbox.read_policy import Row
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import stuck
 from dashboard.console.inbox.marks import decision_samples
-from dashboard.console.inbox.policy import Row
 from dashboard.console.sla import percentile
 
 OK_OUTCOMES = ("ok", "success")

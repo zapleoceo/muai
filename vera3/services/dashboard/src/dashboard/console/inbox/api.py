@@ -7,6 +7,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.inbox.read_policy import NAMES
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.room import privacy
 from vera_shared.room.source_kind import HUMAN
@@ -31,7 +32,6 @@ from dashboard.console.inbox.dispatcher_route import (
     OfficeDispatcherRoute,
     office_dispatcher_route,
 )
-from dashboard.console.inbox.policy import NAMES
 
 router = APIRouter(prefix="/console/api/inbox", dependencies=[Depends(session.require_console)])
 

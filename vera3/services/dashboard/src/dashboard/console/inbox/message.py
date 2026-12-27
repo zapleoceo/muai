@@ -7,12 +7,8 @@ from urllib.parse import quote
 import httpx
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, Request, Response
-from vera_shared.room import privacy
-
-from dashboard.console import whatsapp
-from dashboard.console.inbox import mail_parts, repo
-from dashboard.console.inbox import media_source as media
-from dashboard.console.inbox.policy import (
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.read_policy import (
     CHANNELS,
     NAMES,
     SYSTEM,
@@ -22,7 +18,12 @@ from dashboard.console.inbox.policy import (
     visible,
     work_source,
 )
-from dashboard.event_text import describe, parse_content
+from vera_shared.ingest.event_text import describe, parse_content
+from vera_shared.room import privacy
+
+from dashboard.console import whatsapp
+from dashboard.console.inbox import mail_parts
+from dashboard.console.inbox import media_source as media
 
 _MISSING = "Сообщение недоступно"
 _UNAVAILABLE = "Не удалось получить вложения из источника"

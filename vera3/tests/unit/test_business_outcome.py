@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from dashboard.console.finance import scope
 from dashboard.console.financier import deps, event_outcome, event_queue, event_review
-from dashboard.console.inbox import dispatch, finance_reports, jobs, repo
+from dashboard.console.inbox import dispatch, finance_reports
 from dashboard.console.studio_team import state as st
 from financier_support import NOW, REFS, TODAY, sql
 from sqlalchemy import select
@@ -24,6 +24,8 @@ from test_financier_events import CTX
 from test_inbox_recovery import configure
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
 from vera_shared.inbox.clarification import KIND as QUESTION
 
 pytestmark = pytest.mark.asyncio

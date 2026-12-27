@@ -10,12 +10,14 @@ import pytest_asyncio
 from dashboard.console.finance import scope
 from dashboard.console.financier import deps, event_queue, event_review
 from dashboard.console.financier.tools import Ctx
-from dashboard.console.inbox import finance_reports, jobs, repo
+from dashboard.console.inbox import finance_reports
 from dashboard.console.studio_team import state as st
 from test_inbox_one_triage_pg import _event, one_triage  # noqa: F401 — фикстура схемы
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import ProjectMembershipRow
 from vera_shared.db.models_money import EventMoneyRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.timeutil import utc_naive_now
 

@@ -19,6 +19,7 @@ from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.clarification import answer_fields, request_clarification
 from vera_shared.inbox.policy import Policy, ProjectChoice, verified_projects
+from vera_shared.inbox.receipt_store import RECEIPT
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.finance import scope
@@ -26,7 +27,6 @@ from dashboard.console.financier import media_wait, owner_evidence, statement_co
 from dashboard.console.financier.deps import naive
 from dashboard.console.financier.event_queue import KIND, NO_OPERATION
 from dashboard.console.financier.owner_evidence import MATCH
-from dashboard.console.inbox.store import RECEIPT
 from dashboard.console.studio_team import repo
 from dashboard.console.studio_team import state as st
 

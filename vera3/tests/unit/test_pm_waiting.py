@@ -3,7 +3,6 @@ from datetime import timedelta
 
 import pytest
 from dashboard import pm_supervision as pm
-from dashboard.console.inbox import coordinator, selection
 from dashboard.console.queue_view import board_view
 from dashboard.watchdog_blocked import dispatch_blocked
 from office_pm_helpers import coordinator_on, listening
@@ -12,6 +11,7 @@ from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox.delivery import coordinator, selection
 from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER, SERVER_DISPATCHER
 from vera_shared.room import task_progress, tasks
 from vera_shared.room.lease_instances import register_instance

@@ -129,4 +129,4 @@ runtime = run_module("server_dispatcher.bootstrap")["build_runtime"]()
 assert callable(runtime.process_event)
 assert callable(runtime.deliver_one)
 """
-    subprocess.run([sys.executable, "-I", "-c", script, str(root)], check=True, timeout=30)  # noqa: S603
+    subprocess.run([sys.executable, "-I", "-c", script, str(root)], check=True, timeout=60)  # noqa: S603

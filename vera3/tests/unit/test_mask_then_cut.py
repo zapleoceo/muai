@@ -25,9 +25,6 @@ from brain_search.rows import Candidate
 from brain_triage import prompts
 from dashboard.console.department import listener, listener_repo
 from dashboard.console.finance import obligations_api
-from dashboard.console.inbox import policy as inbox_policy
-from dashboard.console.inbox import repo as inbox_repo
-from dashboard.console.inbox.policy import preview, shown_text
 from media_worker import recognize
 from vera_mcp import read_tools
 from vera_mcp.room_event_tools import HISTORY_CHARS, room_inbox_event
@@ -37,6 +34,9 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.graph.dedup_read import _msg_snippet
 from vera_shared.graph.dossiers import _snippet
+from vera_shared.inbox import event_repo as inbox_repo
+from vera_shared.inbox import read_policy as inbox_policy
+from vera_shared.inbox.read_policy import preview, shown_text
 from vera_shared.ingest.envelope import message_body
 from vera_shared.journal import proposals
 from vera_shared.links import read as links_read
