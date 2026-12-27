@@ -4,13 +4,14 @@ from __future__ import annotations
 from fastapi import HTTPException
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox.delivery import selection
 from vera_shared.inbox.policy import AGENT_RULES_KIND
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.projects.rules import PROJECTS as MEMORY_PROJECTS
 
-from dashboard.console.inbox import dispatch, selection
+from dashboard.console.inbox import dispatch
 from dashboard.console.prompt_feedback import note_edit
 from dashboard.console.studio_team import state
 

@@ -8,8 +8,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from bot_telegram import react_loop, react_notify
-from dashboard.console.inbox.markers import own_service_notice
-from dashboard.console.inbox.policy import visible
 from ingestor_telegram.react_private import private_proof
 from owner_mail_support import deliver
 from sqlalchemy import select
@@ -19,6 +17,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_react import TelegramReactLog
 from vera_shared.db.react_context import ChatLine, chat_lines
+from vera_shared.inbox.read_policy import visible
+from vera_shared.inbox.runtime_rapid.markers import own_service_notice
 from vera_shared.telegram_react import urgent
 from vera_shared.timeutil import utc_naive_now
 

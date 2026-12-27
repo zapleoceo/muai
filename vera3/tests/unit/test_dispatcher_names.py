@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import importlib
 
-from dashboard.console.inbox import delivery_issue
+from vera_shared.inbox.delivery import delivery_issue
 from vera_shared.office import dispatcher_names as names
 from vera_shared.office import task_intake
 

@@ -19,8 +19,8 @@ from dashboard.console.prompt_feedback_rows import _row, _topics, _utc
 
 
 async def _eligible(db, ids):
-    from dashboard.console.inbox import history_scope
-    from dashboard.console.inbox.policy import CHANNELS, SYSTEM, visible
+    from vera_shared.inbox import history_scope
+    from vera_shared.inbox.read_policy import CHANNELS, SYSTEM, visible
 
     eligible = {}
     finance = aliased(Doc)
@@ -45,7 +45,7 @@ async def _personal_events(db, ids):
 
 
 async def _inbox(db, start, end, pending):
-    from dashboard.console.inbox import history_scope
+    from vera_shared.inbox import history_scope
 
     answers = {}
     for key, body in await db.execute(select(Doc.id, Doc.body).where(

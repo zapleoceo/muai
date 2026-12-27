@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
+from vera_shared.inbox import event_repo as repo
 
 from dashboard.console.finance import bidv, letter_cache, letter_extract, receipt
 from dashboard.console.finance.ledger import STORE
@@ -14,7 +15,6 @@ from dashboard.console.finance.letter_decisions import saved_ids
 from dashboard.console.finance.letter_fold import fold, place_quotes
 from dashboard.console.finance.letter_query import _scope, query
 from dashboard.console.finance.letter_words import ISSUED
-from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 
 

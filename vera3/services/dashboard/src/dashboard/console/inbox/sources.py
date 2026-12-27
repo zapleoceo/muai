@@ -4,10 +4,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.inbox.read_policy import NAMES
 from vera_shared.telegram_accounts import telegram_slots
 
 from dashboard.console import listener_devices, whatsapp
-from dashboard.console.inbox.policy import NAMES
 from dashboard.console.studio_team import state as st
 from dashboard.source_state import PROVIDERS, state_of
 

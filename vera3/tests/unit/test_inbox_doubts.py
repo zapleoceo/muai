@@ -3,19 +3,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import (
-    doubts,
-    handover,
-    jobs,
-    limits,
-    mark_read_gate,
-    rapid,
-    repo,
-)
 from dashboard.console.studio_team import state as st
 from test_inbox_one_triage import card, incoming, run, said
 from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
+from vera_shared.inbox import doubts, jobs, limits
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import (
     KIND as QUESTION,
 )
@@ -23,6 +16,7 @@ from vera_shared.inbox.clarification import (
     answer_clarification,
     request_clarification,
 )
+from vera_shared.inbox.runtime_rapid import handover, mark_read_gate, rapid
 from vera_shared.inbox.wake import TRIAGE
 
 UNSURE, SILENT, NO_TEXT = "rule:low_confidence", "rule:second_unavailable", "rule:no_text"

@@ -1,12 +1,12 @@
 """Personal and family cards go to Duet and DOT, whichever account DOT works under."""
 import pytest
-from dashboard.console.inbox import jobs
 from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
 from test_open_pool import _grant, _join, _offer
 from test_pool_rules import _claim, _step
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import jobs
 from vera_shared.office import pm_lease_refusal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import handoff, task_queue

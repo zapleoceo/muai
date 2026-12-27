@@ -6,11 +6,11 @@ from datetime import datetime, timedelta
 from sqlalchemy import literal_column, select, text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.limits import why
+from vera_shared.inbox.read_policy import Row
 from vera_shared.inbox.wake import FAILED
-
-from dashboard.console.inbox import jobs, repo
-from dashboard.console.inbox.limits import why
-from dashboard.console.inbox.policy import Row
 
 # Written as in the partial index of migration 137, otherwise Postgres reads every job.
 IS_FAILED = text("body->>'state' = 'failed'")

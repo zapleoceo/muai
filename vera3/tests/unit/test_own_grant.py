@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import jobs, own_grant, rapid, repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy import update
 from sqlalchemy.exc import OperationalError
@@ -14,8 +13,10 @@ from test_inbox_one_triage import card, one, said  # noqa: F401
 from test_inbox_recovery import configure, lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import OwnerActionRow
-from vera_shared.inbox import alarm, own_grants
+from vera_shared.inbox import alarm, jobs, own_grants
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import owner_actions as oa
+from vera_shared.inbox.runtime_rapid import own_grant, rapid
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("sqlite_db")]

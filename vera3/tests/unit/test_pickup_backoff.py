@@ -2,14 +2,6 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import (
-    delivery,
-    delivery_hold,
-    delivery_issue,
-    jobs,
-    pickup_backoff,
-    selection,
-)
 from dashboard.console.queue_view import board_view
 from office_pm_helpers import listen, listening
 from sqlalchemy import select
@@ -21,6 +13,14 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import (
+    delivery,
+    delivery_hold,
+    delivery_issue,
+    pickup_backoff,
+    selection,
+)
 from vera_shared.office import pm_presence
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import queue_addressing, tasks

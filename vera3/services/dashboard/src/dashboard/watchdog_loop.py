@@ -18,6 +18,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from vera_shared.inbox.runtime_rapid.mark_read import after_ci
 from vera_shared.office.janitor.service import run_once as janitor_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
 from vera_shared.room.session_forget import forget_step
@@ -25,7 +26,6 @@ from vera_shared.room.watchdog import run_once
 from vera_shared.voice_clip_retention import purge_expired_clips
 
 from dashboard.absent_responsible import replace_absent
-from dashboard.console.inbox.mark_read import after_ci
 from dashboard.console.inbox.mark_read_later import ask_later
 from dashboard.console.revision_sync import sync as sync_revisions
 from dashboard.loops import pause

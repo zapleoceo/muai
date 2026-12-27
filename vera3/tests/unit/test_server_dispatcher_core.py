@@ -10,32 +10,32 @@ from datetime import datetime, timedelta
 import httpx
 import pytest
 from server_dispatcher import mode
-from server_dispatcher.context_client import ContextClient, ContextResult
-from server_dispatcher.decide import Ports, decide
-from server_dispatcher.live import _route
-from server_dispatcher.owner_rules import (
-    DEFAULT_RULES,
-    PREFS_KEY,
-    OwnerRules,
-    load_owner_rules,
-)
-from server_dispatcher.prompt import build_prompt
 from server_dispatcher.queue_client import (
     QueueClient,
     QueueResult,
     broker_http,
     classify_refusal,
 )
-from server_dispatcher.rules import by_rule
-from server_dispatcher.trace import SLA_MS, Trace, sla_state
-from server_dispatcher.verdict import (
+from vera_shared.db.models_console import ConsolePrefRow, ConsoleStudioItemRow
+from vera_shared.inbox.contracts import REACTIONS, InboxItem
+from vera_shared.inbox.dispatch_core.context_client import ContextClient, ContextResult
+from vera_shared.inbox.dispatch_core.decide import Ports, decide
+from vera_shared.inbox.dispatch_core.decide_row import _route
+from vera_shared.inbox.dispatch_core.owner_rules import (
+    DEFAULT_RULES,
+    PREFS_KEY,
+    OwnerRules,
+    load_owner_rules,
+)
+from vera_shared.inbox.dispatch_core.prompt import build_prompt
+from vera_shared.inbox.dispatch_core.rules import by_rule
+from vera_shared.inbox.dispatch_core.trace import SLA_MS, Trace, sla_state
+from vera_shared.inbox.dispatch_core.verdict import (
     RESPONSE_FORMAT,
     RESULT_CHARS,
     BadVerdict,
     parse_verdict,
 )
-from vera_shared.db.models_console import ConsolePrefRow, ConsoleStudioItemRow
-from vera_shared.inbox.contracts import REACTIONS, InboxItem
 
 T0 = datetime(2026, 12, 19, 10, 0, 0)
 SECRET_TEXT = "пароль hunter2 от банка"
@@ -504,7 +504,7 @@ async def test_owner_rules_change_without_redeploy(sqlite_db, monkeypatch):
 
 
 def _agent_input(text="inbox event"):
-    from server_dispatcher.prompt import GOAL
+    from vera_shared.inbox.dispatch_core.prompt import GOAL
     return [{"role": "system", "content": GOAL}, {"role": "user", "content": text}]
 
 

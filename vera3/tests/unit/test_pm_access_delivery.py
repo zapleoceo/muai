@@ -3,7 +3,6 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import office_pm as pm
-from dashboard.console.inbox import delivery, delivery_issue, pickup_backoff, selection
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import listen, listening, pm_turn, quota, subscription
 from sqlalchemy import select
@@ -15,6 +14,12 @@ from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox.delivery import (
+    delivery,
+    delivery_issue,
+    pickup_backoff,
+    selection,
+)
 from vera_shared.office import pm_executor_selection
 from vera_shared.room import task_queue, tasks
 from vera_shared.room.lease_instances import register_instance

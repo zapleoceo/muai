@@ -4,7 +4,6 @@ from time import perf_counter
 
 import pytest
 from dashboard.console import office_pm
-from dashboard.console.inbox import delivery, delivery_issue, jobs
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import listening, pm_turn, quota, subscription
 from sqlalchemy import select
@@ -17,6 +16,8 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import delivery, delivery_issue
 from vera_shared.office import common_pool, device_route, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER

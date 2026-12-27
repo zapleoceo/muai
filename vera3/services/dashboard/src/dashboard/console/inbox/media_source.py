@@ -10,11 +10,10 @@ import re
 from dataclasses import dataclass
 
 import httpx
+from vera_shared.inbox.read_policy import Row
 from vera_shared.redact_view import redact_view
 from vera_shared.telegram_accounts import SLOT, telegram_account
 from vera_shared.telegram_peer import marked_chat_id
-
-from dashboard.console.inbox.policy import Row
 
 MAX_BYTES = 25 * 1024 * 1024
 IMAGES = {"image/png", "image/jpeg", "image/webp", "image/gif"}

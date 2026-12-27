@@ -5,9 +5,7 @@ import json
 
 import pytest
 import pytest_asyncio
-from dashboard.console.inbox import addressing, doubts
 from dashboard.console.studio_team import state as st
-from server_dispatcher import live
 from test_inbox_dispatch import add, event
 from test_inbox_one_triage import said
 from test_inbox_recovery import configure
@@ -16,8 +14,9 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_graph import EntityAliasRow, EntityRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_links import EntityNicknameRow
-from vera_shared.inbox import policy
+from vera_shared.inbox import addressing, doubts, policy
 from vera_shared.inbox.clarification import KIND
+from vera_shared.inbox.dispatch_core.decide_row import decide_row
 from vera_shared.inbox.wake import TRIAGE
 from vera_shared.timeutil import utc_naive_now
 
@@ -276,7 +275,7 @@ async def test_two_messages_in_a_row_give_one_question_from_the_right_one(owner,
     for n, text in texts.items():
         verdict = ok_result(json.dumps({"reaction": "needs_owner", "question": "Участвуете завтра?", "confidence": 0.9}))
         choice = policy.ProjectChoice("personal", "verified", None, [])
-        found[n], _ = await live.decide_row(ports(FakeQueue(verdict), Clock(utc_naive_now())), {"fence": "f"},
+        found[n], _ = await decide_row(ports(FakeQueue(verdict), Clock(utc_naive_now())), {"fence": "f"},
                                             {**row(text), "id": n, "_project_choice": choice}, 5)
     assert found[1]["review"] and found[1]["question"] and not found[2]["review"]
     assert found[2]["route"] == "memory" and not await st.find(KIND, "2")

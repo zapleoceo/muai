@@ -6,9 +6,9 @@ from typing import Annotated, Any
 
 from fastapi import HTTPException, Path, Query
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.ingest.event_text import describe, parse_content, snippet_of
 
 from dashboard.console.vera.gate import section_router
-from dashboard.event_text import describe, parse_content, snippet_of
 from dashboard.events_service import load_event_card, load_events_page
 from dashboard.events_view import (
     PAGE_STEP,

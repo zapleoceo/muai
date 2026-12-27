@@ -9,8 +9,6 @@ from typing import get_args
 import pytest
 from golden_inbox_cases import load_cases
 from golden_inbox_kit import prepare_inbox, run_case, scripted_ports
-from server_dispatcher.prompt import GOOD
-from server_dispatcher.verdict import RESPONSE_FORMAT, parse_verdict
 from sqlalchemy import select
 from vera_mcp.room_common import Matter
 from vera_shared.db.engine import get_session
@@ -22,6 +20,8 @@ from vera_shared.inbox.clarification import (
     answer_clarification,
     request_clarification,
 )
+from vera_shared.inbox.dispatch_core.prompt import GOOD
+from vera_shared.inbox.dispatch_core.verdict import RESPONSE_FORMAT, parse_verdict
 from vera_shared.office import agent_answer, answer_rule
 from vera_shared.office.decision_kind import (
     GUIDE,
@@ -259,9 +259,9 @@ async def test_the_golden_inbox_sends_the_owner_no_more_questions(sqlite_db, kin
 @pytest.mark.asyncio
 async def test_from_the_verdict_to_the_answer(sqlite_db):
     """One way for both entrances: the dispatcher or the executor names the kind, only the owner closes the question."""
-    from dashboard.console.inbox import routing_gate as gate
-    from server_dispatcher.decide import Decision
-    from server_dispatcher.live import _route
+    from vera_shared.inbox import routing_gate as gate
+    from vera_shared.inbox.dispatch_core.decide import Decision
+    from vera_shared.inbox.dispatch_core.decide_row import _route
     now = utc_naive_now()
     for n, kind in enumerate((None, *KINDS), 1):
         await _inbox("Прежний вопрос?", n)

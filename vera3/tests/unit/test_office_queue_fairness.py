@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from dashboard import pm_supervision as pm
 from dashboard.console.inbox import delivery_recovery as dr
-from dashboard.console.inbox import jobs, recovery
+from dashboard.console.inbox import recovery
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from office_pm_helpers import listen
@@ -17,6 +17,7 @@ from test_inbox_recovery import configure
 from test_inbox_routing import here
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.inbox import jobs
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 

@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, time
 from weakref import WeakKeyDictionary
 
 from vera_shared.finance import deposit_repo, feed
+from vera_shared.inbox import event_repo as repo
 
 from dashboard.console.finance import (
     bybit,
@@ -24,7 +25,6 @@ from dashboard.console.finance import (
     review_queue_repo,
 )
 from dashboard.console.financier import open_questions
-from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 
 KINDS = (ledger.STORE, "finance_review", bybit_sync.STORE, mono_sync.CACHE, poster_review.STORE)

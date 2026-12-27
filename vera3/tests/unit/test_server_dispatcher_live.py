@@ -6,12 +6,10 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dashboard.console.inbox import jobs, rapid
 from dashboard.console.studio_team import state
-from server_dispatcher import accounting, delivery_loop, live
-from server_dispatcher.context_client import ContextResult
-from server_dispatcher.decide import decide
+from server_dispatcher import accounting, live
 from server_dispatcher.queue_client import QueueClient, broker_http
+from server_dispatcher.runtime import InboxRuntime
 from test_server_dispatcher_core import (
     T0,
     Clock,
@@ -21,14 +19,18 @@ from test_server_dispatcher_core import (
     ok_result,
     ports,
 )
-from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox import jobs, live_dispatcher, repo
+from vera_shared.inbox.dispatch_core.context_client import ContextResult
+from vera_shared.inbox.dispatch_core.decide import decide
+from vera_shared.inbox.dispatch_core.decide_row import _route, decide_row
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.llm.broker_errors import BrokerJobPending
 
 
 @pytest.fixture
 def owner_control(monkeypatch):
     monkeypatch.setattr(live_dispatcher, "read_control", AsyncMock(return_value={}))
-    monkeypatch.setattr(delivery_loop.server, "run_one", AsyncMock(return_value=False))
+    return AsyncMock(return_value=False)
 
 
 @pytest.mark.parametrize("mode,status,age,active", [
@@ -60,7 +62,7 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
     stop = asyncio.Event()
     ticket = {"id": "501", "fence": "test"}
     monkeypatch.setattr(live.studio, "find", AsyncMock(return_value={"enabled": True, "fast_dispatch": True}))
-    monkeypatch.setattr(live.repo, "get", AsyncMock(return_value=item()))
+    monkeypatch.setattr(repo, "get", AsyncMock(return_value=item()))
     pending = [ticket]
     reserve = AsyncMock(side_effect=lambda _: pending.pop() if pending else None)
     monkeypatch.setattr(live.jobs, "reserve", reserve)
@@ -85,12 +87,11 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
 
     writes = AsyncMock(side_effect=put)
     monkeypatch.setattr(live.studio, "put", writes)
-    monkeypatch.setattr(live.rapid, "process_event", process)
     pulse_file = tmp_path / "pulse"
     async with asyncio.timeout(5):
-        await live.run_live(ports(queue, Clock(T0)), stop, pulse_file)
+        await live.run_live(ports(queue, Clock(T0)), stop, pulse_file, runtime=InboxRuntime(process, owner_control))
     reserve.assert_awaited_with(jobs.INPUT)
-    delivery_loop.server.run_one.assert_awaited_with(jobs.DELIVERY, server_dispatcher=True)
+    owner_control.assert_awaited_with()
     assert queue.calls[0][2] == "d1-live-test-7"
     capture.assert_awaited_once_with("server-dispatcher", 321, answer.usage, agent="D1", item=7, task_id="test-card")
     payload = next(call.args[2] for call in writes.await_args_list if call.args[2].get("last_item_id") == 7)
@@ -122,10 +123,10 @@ async def test_commit_error_retries_ticket_and_marks_pulse_unavailable(
 
     writes = AsyncMock(side_effect=put)
     monkeypatch.setattr(live.studio, "put", writes)
-    monkeypatch.setattr(live.rapid, "process_event", broken)
     pulse_file = tmp_path / "pulse"
     async with asyncio.timeout(5):
-        await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, pulse_file)
+        await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, pulse_file,
+                            runtime=InboxRuntime(broken, owner_control))
     assert retry.await_args.args[:2] == (jobs.INPUT, ticket)
     payload = next(call.args[2] for call in writes.await_args_list if call.args[2]["error"] == "OSError")
     assert payload["status"] == "error" and payload["error"] == "OSError"
@@ -149,9 +150,10 @@ async def test_route_preflight_refusal_never_reserves_a_live_job(owner_control, 
 
     monkeypatch.setattr(live.studio, "put", put)
     async with asyncio.timeout(5):
-        await live.run_live(ports(queue, Clock(T0)), stop, tmp_path / "pulse")
+        await live.run_live(ports(queue, Clock(T0)), stop, tmp_path / "pulse",
+                            runtime=InboxRuntime(rapid.process_event, owner_control))
     reserve.assert_not_awaited()
-    delivery_loop.server.run_one.assert_not_awaited()
+    owner_control.assert_not_awaited()
     assert not queue.calls
 
 
@@ -189,7 +191,7 @@ async def test_model_can_link_only_to_a_confirmed_candidate(candidates, route):
 
     queue = FakeQueue(ok_result(json.dumps({"reaction": "assign", "same_task_id": "given"})))
     decision = await decide(item(), ports(queue, clock, Context()), idem_prefix="d1-live")
-    result = live._route(decision)
+    result = _route(decision)
     assert result["route"] == route
     assert result["linked"] == ("given" if route == "linked" else None)
     assert result["review"] is (route == "memory")
@@ -255,10 +257,9 @@ async def test_a_lost_lease_interrupts_an_inflight_decision(monkeypatch):
         return next(renewals)
 
     monkeypatch.setattr(live, "LEASE_RENEW_S", 0)
-    monkeypatch.setattr(live.rapid, "process_event", process)
     monkeypatch.setattr(live.jobs, "renew", renew)
     with pytest.raises(live.LiveLeaseLost):
-        await live._process(ticket, AsyncMock())
+        await live._process(ticket, AsyncMock(), process_event=process)
     assert cancelled.is_set()
 
 
@@ -286,14 +287,14 @@ async def test_parallel_live_jobs_keep_distinct_fences_and_shutdown_invalidates_
 
     writes = AsyncMock(side_effect=put)
     monkeypatch.setattr(live.studio, "put", writes)
-    monkeypatch.setattr(live.rapid, "process_event", process)
     async with asyncio.timeout(3):
-        await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse")
+        await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse",
+                            runtime=InboxRuntime(process, owner_control))
     assert order == [("502", "second"), ("501", "first")]
     assert not live_dispatcher.is_fresh(writes.await_args.args[2], live.utc_naive_now())
 
 def _agent_input(text="inbox event"):
-    from server_dispatcher.prompt import GOAL
+    from vera_shared.inbox.dispatch_core.prompt import GOAL
     return [{"role": "system", "content": GOAL}, {"role": "user", "content": text}]
 
 
@@ -338,7 +339,8 @@ async def test_first_pulse_after_a_restart_repeats_the_last_result(owner_control
     monkeypatch.setattr(live.studio, "put", put)
     monkeypatch.setattr(live.jobs, "reserve", AsyncMock(return_value=None))
     async with asyncio.timeout(5):
-        await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse")
+        await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse",
+                            runtime=InboxRuntime(rapid.process_event, owner_control))
     assert (seen[0]["last_item_id"], seen[0]["last_result_at"]) == (7, T0.isoformat())
 
 
@@ -365,7 +367,7 @@ async def test_first_pulse_after_a_restart_repeats_the_last_result(owner_control
 async def test_only_work_for_an_executor_becomes_an_office_task(over, route, reaction, outcome):
     body = {"reaction": "assign", "task": {"title": "Сравнить", "type": "research"}, "confidence": .9, **over}
     decision = await decide(item(), ports(FakeQueue(ok_result(json.dumps(body))), Clock(T0)), idem_prefix="d1-live")
-    routed = live._route(decision)
+    routed = _route(decision)
     assert (routed["route"], routed["_dispatcher"]["reaction"], routed["outcome"]) == (route, reaction, outcome)
     assert not routed["review"]
 
@@ -392,14 +394,14 @@ async def test_a_repeated_manual_retry_asks_the_model_again(sqlite_db, monkeypat
         _, answer = jobs_by_key.setdefault(key, (body, json.dumps({"reaction": reaction, "confidence": 0.9})))
         return httpx.Response(200, json={"status": "done", "text": answer})
 
-    monkeypatch.setattr(live.repo, "get", AsyncMock(return_value=item()))
+    monkeypatch.setattr(repo, "get", AsyncMock(return_value=item()))
     row = {"id": 501, "project": "personal", "_renew_budget": True}
     async with broker_http("fixture-key", httpx.MockTransport(gateway)) as http:
         runtime = ports(QueueClient(http, "https://example.test"), Clock(T0))
         taken = []
         for fence in ("first", "second"):
             # Every press of the button resets the job, so the tickets differ only by the lease.
-            _, decision = await live.decide_row(
+            _, decision = await decide_row(
                 runtime, {"id": "501", "manual_retry": True, "fence": fence}, row, 20)
             taken.append((decision.decided_by == "rule:model_unavailable", decision.reaction))
             if changed:

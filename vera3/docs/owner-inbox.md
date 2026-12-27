@@ -77,7 +77,7 @@ flowchart TD
 Владелец открывает /console/#inbox. Пульт читает события по времени через events,
 выбирает channel, проверяет visible и work с учётом work_chats. Функции classify, signals и preview
 объясняют решение по сообщению. preview разбирает заголовок ингестора через
-`dashboard.event_text` (parse_content, describe): в ленте строка «автор · чат: текст»
+`vera_shared.ingest.event_text` (parse_content, describe): в ленте строка «автор · чат: текст»
 (чат опускается, если совпадает с автором, как в личке Telegram), а тело — только
 текст после `---`, без «Author: … From: … Chat: … Date: …». Метка шума не удаляет оригинал. Связи с сущностями и
 наличие индекса проверяет details. Состояние канала в tiles берётся отдельно от счётчика
@@ -385,7 +385,7 @@ unclaimed (нет подтверждения, включая доставку), 
 ## Спорные случаи
 
 Правила определил Claude Duet 25.12.2026. Решает по ним модель: они записаны в промпте диспетчера (`CASES` в
-`server_dispatcher/prompt.py`), код только исполняет её отметки `urgent`, `agent_instruction` и `has_code`
+`vera_shared.inbox.dispatch_core.prompt`), код только исполняет её отметки `urgent`, `agent_instruction` и `has_code`
 ([server-dispatcher.md](server-dispatcher.md#отметки-модели)). Где код ведёт себя иначе, случай
 [эталонного набора](golden-inbox.md) помечен `xfail` с причиной.
 

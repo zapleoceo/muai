@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from dashboard.console.studio_team import seed
-from dashboard.console.studio_team import state as st
+from vera_shared.db import studio_state as st
 
 KINDS = ("policy", "plan")
 EXPECTED = {"policy": 6, "plan": 3}

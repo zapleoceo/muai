@@ -11,12 +11,14 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox.delivery import coordinator, selection
 from vera_shared.office import pm_owner_choice
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.name_book import shown_name
+from vera_shared.office.pm_recovery import is_external
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.personal import is_personal
 from vera_shared.room.release_wait import release_ref
@@ -27,9 +29,6 @@ from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.wait_link import WAIT_PIN_CLEARED, awaited_ci, wait_events
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
-
-from dashboard.console.inbox import coordinator, selection
-from dashboard.pm_recovery import is_external
 
 log = logging.getLogger(__name__)
 ACTION = "responsible_replaced"

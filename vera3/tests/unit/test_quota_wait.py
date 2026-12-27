@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from dashboard.console import office_pm, pm_brief_role
 from dashboard.console.department import role_worker, roles, store, worker
-from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from test_department_sending import (  # noqa: F401 - broker and role are fixtures
@@ -17,6 +16,7 @@ from test_department_sending import (  # noqa: F401 - broker and role are fixtur
 )
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow
+from vera_shared.inbox import event_repo as repo
 from vera_shared.office import pm_engine
 from vera_shared.timeutil import owner_local
 

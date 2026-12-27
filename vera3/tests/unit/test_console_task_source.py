@@ -148,7 +148,7 @@ async def test_origin_gives_only_channel_and_time(sqlite_db, monkeypatch):
     async def never(*args, **kwargs):
         raise AssertionError("текст входящего не читается")
 
-    monkeypatch.setattr("dashboard.console.inbox.repo.events", never)
+    monkeypatch.setattr("vera_shared.inbox.event_repo.events", never)
     path = "/console/api/tasks/main/{}/origin{}"
     async with client(console_app(), signed_in=False) as c:
         assert (await c.get(path.format("plain", ""))).status_code == 401

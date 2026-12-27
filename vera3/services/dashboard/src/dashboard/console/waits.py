@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.inbox.runtime_rapid.owner_names import OWNER_NAMES as OWNER_NAMES
 from vera_shared.office.batch_claims import BATCH, HIDDEN
 from vera_shared.office.batch_stages import Stage, batch_stages
 from vera_shared.pult_bridge import ACTOR, SEAT
@@ -37,7 +38,6 @@ from dashboard.console.contracts import BatchStage, ReviewPlace, WaitsFor
 from dashboard.tasks_service import TaskItem
 
 FINAL = (DONE, CANCELLED)
-OWNER_NAMES = frozenset({"owner", "dima"})
 QUESTION_WINDOW = timedelta(days=7)
 QUESTION_LIMIT = 500
 _HELD, _WAITING, _OFFER = ("claimed", "handoff_accept"), "waiting", "handoff_offer"

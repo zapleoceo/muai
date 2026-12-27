@@ -2,12 +2,13 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import dispatch, feed, repo
+from dashboard.console.inbox import dispatch, feed
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from sqlalchemy import select
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.inbox import event_repo as repo
 from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now
 

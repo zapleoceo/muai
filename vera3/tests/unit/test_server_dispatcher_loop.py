@@ -4,10 +4,11 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import jobs, rapid
 from server_dispatcher import accounting, delivery_loop, live
+from server_dispatcher.runtime import InboxRuntime
 from test_server_dispatcher_core import T0, Clock, FakeQueue, ok_result, ports
 from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.runtime_rapid import rapid
 
 
 @pytest.fixture
@@ -16,9 +17,8 @@ def loop(monkeypatch, tmp_path):
     pulses = []
     monkeypatch.setattr(live_dispatcher, "read_control", AsyncMock(return_value={}))
     monkeypatch.setattr(live.studio, "find", AsyncMock(return_value={"enabled": True, "fast_dispatch": True}))
-    monkeypatch.setattr(delivery_loop.server, "run_one", AsyncMock(return_value=False))
 
-    async def run(tickets, enough):
+    async def run(tickets, enough, *, deliver_one=None):
         stop = asyncio.Event()
 
         async def put(kind, key, body):
@@ -29,8 +29,9 @@ def loop(monkeypatch, tmp_path):
         monkeypatch.setattr(live.studio, "put", put)
         monkeypatch.setattr(live.jobs, "reserve", AsyncMock(
             side_effect=lambda _: tickets.pop(0) if tickets else None))
+        runtime = InboxRuntime(rapid.process_event, deliver_one or AsyncMock(return_value=False))
         async with asyncio.timeout(5):
-            await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse")
+            await live.run_live(ports(FakeQueue(ok_result()), Clock(T0)), stop, tmp_path / "pulse", runtime=runtime)
         return pulses
 
     return run
@@ -48,15 +49,15 @@ async def test_lost_usage_record_keeps_the_decision(monkeypatch):
 
     decision = type("D", (), {"attempts": [], "usage": [{"job_id": 1}, {"job_id": 2}]})()
     monkeypatch.setattr(live, "decide_row", AsyncMock(return_value=({}, decision)))
-    monkeypatch.setattr(live.rapid, "process_event", process)
-    receipt, _, fault = await live._handle(ports(FakeQueue(ok_result()), Clock(T0)), {"id": "7", "fence": "f"})
+    receipt, _, fault = await live._handle(ports(FakeQueue(ok_result()), Clock(T0)),
+                                           {"id": "7", "fence": "f"}, process_event=process)
     assert receipt.item_id == 7 and fault is None and save.await_count == 2
     retry.assert_not_awaited()  # решение уже записано, второй раз входящее не разбирается
 
 
 @pytest.mark.asyncio
 async def test_crashed_pass_is_reported_and_the_next_input_is_taken(loop, monkeypatch):
-    async def handle(ports, ticket):
+    async def handle(ports, ticket, *, process_event):
         if ticket["id"] == "1":
             raise RuntimeError("test-only details")
         return rapid.DispatcherReceipt(2, None), live.utc_naive_now(), None
@@ -71,20 +72,18 @@ async def test_crashed_pass_is_reported_and_the_next_input_is_taken(loop, monkey
 async def test_stuck_deliveries_do_not_delay_new_inputs(loop, monkeypatch):
     running = 0
 
-    async def deliver(kind, *, server_dispatcher):
+    async def deliver():
         nonlocal running
-        assert kind == jobs.DELIVERY and server_dispatcher
         running += 1
         await asyncio.Event().wait()
 
-    async def handle(ports, ticket):
+    async def handle(ports, ticket, *, process_event):
         await asyncio.sleep(0)
         # Passes end within one tick of the clock, and the pulse names the latest of them.
         return rapid.DispatcherReceipt(int(ticket["id"]), None), T0 + timedelta(seconds=int(ticket["id"])), None
 
-    monkeypatch.setattr(delivery_loop.server, "run_one", deliver)
     monkeypatch.setattr(live, "_handle", handle)
-    await loop([{"id": "1"}, {"id": "2"}, {"id": "3"}], lambda body: body["last_item_id"] == 3)
+    await loop([{"id": "1"}, {"id": "2"}, {"id": "3"}], lambda body: body["last_item_id"] == 3, deliver_one=deliver)
     assert running == delivery_loop.DELIVERY_PARALLEL == 1
 
 
@@ -93,7 +92,7 @@ async def test_failed_delivery_pass_is_repeated(monkeypatch):
     done = asyncio.Event()
     outcomes = [OSError("test-only details"), True]
 
-    async def deliver(*args, **kwargs):
+    async def deliver():
         if not outcomes:
             done.set()
             return False
@@ -102,11 +101,10 @@ async def test_failed_delivery_pass_is_repeated(monkeypatch):
             raise result
         return result
 
-    monkeypatch.setattr(delivery_loop.server, "run_one", deliver)
     monkeypatch.setattr(delivery_loop, "IDLE_S", 0)
     allowed = asyncio.Event()
     allowed.set()
-    tasks = delivery_loop.start_deliveries(allowed)
+    tasks = delivery_loop.start_deliveries(allowed, deliver)
     async with asyncio.timeout(3):
         await done.wait()
     for task in tasks:

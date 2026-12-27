@@ -2,7 +2,7 @@
 ингесторов (telegram / gmail / slack / voice / claude / память агента)."""
 from __future__ import annotations
 
-from dashboard.event_text import clean_name, describe, parse_content
+from vera_shared.ingest.event_text import clean_name, describe, parse_content
 
 TELEGRAM = ("Author: Иван Тестов [counterparty]\nFrom: Иван (@ivan_t)\n"
             "Chat: Тестовый чат (group)\nDate: 2026-01-01T10:00:00+00:00\n"

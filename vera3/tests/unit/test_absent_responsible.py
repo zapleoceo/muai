@@ -6,8 +6,6 @@ from datetime import timedelta
 import pytest
 from dashboard import pm_supervision as pm
 from dashboard.absent_responsible import ACTION, replace_absent
-from dashboard.console.inbox import coordinator, selection
-from dashboard.pm_recovery import recover, worth_locking
 from dashboard.watchdog_blocked import dispatch_blocked
 from office_pm_helpers import coordinator_on, quota
 from room_kit import signal_key
@@ -16,10 +14,12 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox.delivery import coordinator, selection
 from vera_shared.office import live_signal
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.pm_presence import KEY
+from vera_shared.office.pm_recovery import recover, worth_locking
 from vera_shared.room import questions, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_actions import pause_by_owner

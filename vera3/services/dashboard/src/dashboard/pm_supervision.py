@@ -12,9 +12,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox.delivery import coordinator, delivery_hold, selection
 from vera_shared.office import device_route, fitness, pm_owner_choice
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_recovery import recover
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room import block_review_reply
 from vera_shared.room.attention import Attention
@@ -33,13 +35,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard import pm_review_wait, pm_waiting
 from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
-from dashboard.console.inbox import (
-    coordinator,
-    delivery_hold,
-    delivery_recovery,
-    selection,
-)
-from dashboard.pm_recovery import recover
+from dashboard.console.inbox import delivery_recovery
 from dashboard.pm_self_pickup import free_ready_cards
 
 log = logging.getLogger(__name__)

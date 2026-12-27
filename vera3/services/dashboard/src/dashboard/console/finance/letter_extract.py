@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from datetime import UTC
 
+from vera_shared.inbox import read_policy as policy
 from vera_shared.money.amounts import MONEY, parse_money
 from vera_shared.projects.source_identity import is_veranda_mail
 
@@ -11,7 +12,6 @@ from dashboard.console.finance import bidv, receipt
 from dashboard.console.finance import letter_parts as lp
 from dashboard.console.finance import letter_query as lq
 from dashboard.console.finance import letter_words as lw
-from dashboard.console.inbox import policy
 from dashboard.console.studio_team import state as st
 
 

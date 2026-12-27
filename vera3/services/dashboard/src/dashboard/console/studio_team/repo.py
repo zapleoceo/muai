@@ -3,19 +3,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, delete, func, literal_column, select, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import ColumnElement, delete, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from vera_shared.db.engine import allow_longer
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
+from vera_shared.db.studio_items import get_body as get_body
+from vera_shared.db.studio_items import upsert as upsert
+from vera_shared.db.studio_state import LOCK_KEY as LOCK_KEY
+from vera_shared.db.studio_state import LOCK_WAIT_S as LOCK_WAIT_S
+from vera_shared.db.studio_state import lock_all as lock_all
 
-# BEGIN IMMEDIATE of the old SQLite file serialised every Studio transaction; one advisory key
-# does the same across connections and processes.
-LOCK_KEY = 0x5653_5455_4449_4F
-LOCK_WAIT_S = 60
 FIELDS = frozenset({"at", "agent", "state", "plan"})
 
 
@@ -25,27 +23,6 @@ def field(name: str) -> ColumnElement[Any]:
     if name not in FIELDS:
         raise ValueError(f"unknown Studio field {name}")
     return literal_column(f"console_studio_items.body ->> '{name}'")
-
-
-async def lock_all(s: AsyncSession) -> None:
-    """Очередь за замком Студии может быть дольше общего lock_timeout (10 с) — ждём до LOCK_WAIT_S."""
-    if s.bind.dialect.name == "postgresql":
-        await allow_longer(s, lock_s=LOCK_WAIT_S)
-        await s.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": LOCK_KEY})
-
-
-async def get_body(s: AsyncSession, kind: str, key: str, *, lock: bool) -> dict[str, Any] | None:
-    query = select(Item.body).where(Item.kind == kind, Item.id == key)
-    if lock:
-        query = query.with_for_update()
-    return (await s.execute(query)).scalar_one_or_none()
-
-
-async def upsert(s: AsyncSession, kind: str, key: str, body: dict[str, Any]) -> None:
-    insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
-    statement = insert(Item).values(kind=kind, id=key, body=body)
-    await s.execute(statement.on_conflict_do_update(
-        index_elements=["kind", "id"], set_={"body": statement.excluded.body}))
 
 
 async def delete_before(s: AsyncSession, kind: str, at: str) -> None:

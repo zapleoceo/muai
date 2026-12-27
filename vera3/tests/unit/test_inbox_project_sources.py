@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from dashboard.console.inbox.project_sources import (
+from vera_shared.inbox.runtime_rapid.project_sources import (
     is_veranda_sepay,
     known_inbox_project,
 )

@@ -87,8 +87,8 @@ async def _count(table) -> int:
 
 
 async def test_ready_brief_survives_until_delivery_has_a_route(pg, monkeypatch):
-    from dashboard.console.inbox import delivery, selection
-    from dashboard.console.inbox import repo as inbox_repo
+    from vera_shared.inbox import event_repo as inbox_repo
+    from vera_shared.inbox.delivery import delivery, selection
 
     migration = Path(__file__).resolve().parents[2] / "infra/migrations/087_inbox_dispatch.sql"
     async with get_engine().connect() as conn:

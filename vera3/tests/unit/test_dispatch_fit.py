@@ -3,7 +3,6 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from dashboard.console.inbox import delivery_accept, delivery_issue, jobs, selection
 from dashboard.console.inbox.problem_details import active_reasons
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
@@ -15,6 +14,8 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import delivery_accept, delivery_issue, selection
 from vera_shared.office import (
     common_pool,
     fitness,

@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import dispatch, feed, rapid, repo
+from dashboard.console.inbox import dispatch, feed
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -14,6 +14,8 @@ from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.office.mail_intake import ci_service
 from vera_shared.room.task_open import open_task
 from vera_shared.timeutil import utc_naive_now

@@ -2,12 +2,6 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import (
-    delivery,
-    delivery_accept,
-    delivery_issue,
-    pickup_backoff,
-)
 from office_pm_helpers import listening
 from sqlalchemy import select
 from test_office_workspace_revocation import accepted
@@ -16,6 +10,12 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox.delivery import (
+    delivery,
+    delivery_accept,
+    delivery_issue,
+    pickup_backoff,
+)
 from vera_shared.office import device_route, pm_lease_refusal, pm_presence, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.registry.access_workspaces_service import revoke_workspace

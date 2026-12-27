@@ -7,6 +7,7 @@ import re
 from decimal import Decimal
 from email.utils import parseaddr
 
+from vera_shared.inbox import read_policy as policy
 from vera_shared.media_policy import classify_chat_kind
 from vera_shared.money.amounts import MASK, parse_money
 from vera_shared.redact_view import redact_view
@@ -27,7 +28,6 @@ from dashboard.console.finance.letter_words import (
     REPLY,
     SIGNED,
 )
-from dashboard.console.inbox import policy
 
 
 def _merchant(row: dict) -> dict:

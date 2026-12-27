@@ -2,7 +2,6 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import delivery, jobs, pickup_backoff, selection
 from dashboard.console.project_catalog import GROUPS
 from office_pm_helpers import listening
 from sqlalchemy import select
@@ -21,6 +20,8 @@ from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import delivery, pickup_backoff, selection
 from vera_shared.office import pm_presence
 from vera_shared.room import personal, queue_addressing
 from vera_shared.room.lease_check import LeaseIdentity

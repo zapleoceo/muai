@@ -9,7 +9,6 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from dashboard.console.inbox import jobs, store
 from dashboard.console.studio_team import state as st
 from office_flow_kit import (
     ASSIGN,
@@ -29,6 +28,8 @@ from test_inbox_live_path_pg import conn as live_path  # noqa: F401
 from vera_mcp import room_outgoing_tool, zalo_send
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow
+from vera_shared.inbox import jobs
+from vera_shared.inbox import receipt_store as store
 from vera_shared.office import task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.outbound_message import SendRefused

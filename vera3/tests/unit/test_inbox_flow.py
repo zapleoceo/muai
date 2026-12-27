@@ -4,13 +4,14 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import flow, jobs, marks, stuck, stuck_signal
+from dashboard.console.inbox import flow, marks, stuck, stuck_signal
 from dashboard.console.studio_team import state as st
 from test_inbox_dispatch import add, event
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxAttemptRow, InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import jobs
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 

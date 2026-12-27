@@ -3,11 +3,12 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import rapid, repo
 from dashboard.console.studio_team import state as st
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import KIND
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

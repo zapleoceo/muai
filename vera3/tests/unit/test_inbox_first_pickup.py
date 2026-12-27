@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console import office_pm
-from dashboard.console.inbox import dispatch, rapid, repo
+from dashboard.console.inbox import dispatch
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import pm_turn, quota, subscription
 from sqlalchemy import select
@@ -13,6 +13,8 @@ from test_inbox_routing import here
 from test_pm_access_delivery import _grant
 from test_pm_complexity import SONNET, _profile
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.office import pm_reach
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.timeutil import utc_naive_now

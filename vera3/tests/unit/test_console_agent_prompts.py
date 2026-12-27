@@ -103,7 +103,7 @@ async def test_choice_between_the_saved_prompt_and_the_code_template(sqlite_db, 
 
 async def test_every_code_rule_resolves_and_belongs_to_a_known_tool(sqlite_db):
     from dashboard.console import prompt_code_rules
-    from server_dispatcher.prompt import HAVE
+    from vera_shared.inbox.dispatch_core.prompt import HAVE
 
     assert {rule.tool for rule in prompt_code_rules.CODE_RULES} <= set(agent_registry.CATALOG)
     async with client(console_app()) as api:

@@ -8,10 +8,11 @@ import httpx
 import pytest
 from console_kit import BASE, client, console_app
 from dashboard.console import zalo_personal
-from dashboard.console.inbox import policy, repo
 from fastapi import HTTPException
 from test_inbox_dispatch import add, event
 from vera_shared.events.neighbours import chat_scope
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import read_policy as policy
 from vera_shared.ingest.authorship import OWNER, resolve_author
 
 pytestmark = pytest.mark.asyncio

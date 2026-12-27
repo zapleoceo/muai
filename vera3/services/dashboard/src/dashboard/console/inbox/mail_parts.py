@@ -8,11 +8,11 @@ from sqlalchemy import select
 from vera_shared.crypto import decrypt
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.inbox.read_policy import Row
 from vera_shared.ingest.gmail_ids import message_id
 
 from dashboard import google_consent as oauth
 from dashboard.console.inbox import media_source as media
-from dashboard.console.inbox.policy import Row
 
 
 async def _headers(account: str) -> dict[str, str]:

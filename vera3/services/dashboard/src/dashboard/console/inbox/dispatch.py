@@ -3,17 +3,11 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 from vera_shared import flags
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import routing_gate as gate
 from vera_shared.inbox.clarification import owner_answer
-from vera_shared.office import fitness
-from vera_shared.office.acl import OfficePrincipal
-from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.office.intake_common import office_room
-from vera_shared.office.task_intake import submit
-from vera_shared.room.jira_only import is_jira_only
-
-from dashboard.console.inbox import ci, context, repo, selection
-from dashboard.console.inbox import routing_gate as gate
-from dashboard.console.inbox.policy import (
+from vera_shared.inbox.delivery import selection
+from vera_shared.inbox.read_policy import (
     NAMES,
     Row,
     channel,
@@ -22,17 +16,23 @@ from dashboard.console.inbox.policy import (
     veranda_mail,
     visible,
 )
-from dashboard.console.inbox.project_sources import (
+from vera_shared.inbox.routing import HANDOVER as HANDOVER
+from vera_shared.inbox.routing import SKIP as SKIP
+from vera_shared.inbox.runtime_rapid import ci, context
+from vera_shared.inbox.runtime_rapid.project_sources import (
     is_veranda_sepay,
     known_inbox_project,
 )
+from vera_shared.office import fitness
+from vera_shared.office.acl import OfficePrincipal
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.intake_common import office_room
+from vera_shared.office.task_intake import submit
+from vera_shared.room.jira_only import is_jira_only
+
 from dashboard.console.studio_team import state as st
 
 ROLES = fitness.ROLE_LABELS
-SKIP = {"work": "Рабочий контекст IT STEP · Jira", "memory": "Информация без открытого поручения",
-        "noise": "Нет полезного действия · реклама, массовое уведомление или шум"}
-# Эти профили всегда ведёт исполнитель: код и деньги диспетчер сам не закрывает.
-HANDOVER = ("tech", "finance")
 DEFAULT_RULES = "Рабочие сообщения по SinOS и IT STEP: разбирать и показывать во Входящих, задачи в Офисе не создавать."
 
 

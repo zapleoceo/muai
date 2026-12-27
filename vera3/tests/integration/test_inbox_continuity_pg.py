@@ -6,11 +6,13 @@ from datetime import timedelta
 
 import pytest
 import pytest_asyncio
-from dashboard.console.inbox import continuity, jobs, recovery_query, repo
+from dashboard.console.inbox import continuity, recovery_query
 from dashboard.console.studio_team import state as st
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models import EventRow as Event
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
 from vera_shared.inbox.clarification import KIND
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now

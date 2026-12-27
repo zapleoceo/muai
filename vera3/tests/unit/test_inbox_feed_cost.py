@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 import vera_shared.db.engine as engine_mod
-from dashboard.console.inbox import feed, repo
+from dashboard.console.inbox import feed
 from inbox_feed_kit import (
     MAILBOX,
     assert_day_without_text,
@@ -20,6 +20,7 @@ from test_inbox_dispatch import add, event
 from test_inbox_undecided import card, message
 from vera_shared.db.models import ProjectMembershipRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
+from vera_shared.inbox import event_repo as repo
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

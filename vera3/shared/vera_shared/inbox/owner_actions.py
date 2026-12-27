@@ -1,7 +1,7 @@
 """Журнал действий владельца и подсказка к уведомлениям безопасности (T1 §4.1, §4.3, часть D2).
 
 Дуэт, Dot и пульт записывают, что владелец сделал в чужой системе. Письмо биржи с пометкой
-`security` (dashboard.console.inbox.security) получает подсказку «похоже на действие #N», но
+`security` (vera_shared.inbox.runtime_rapid.security) получает подсказку «похоже на действие #N», но
 ничем не закрывается: уведомление закрывает только владелец кнопкой «Это ожидаемо»
 (`mark_expected`). Подсказку даёт только запись ДО письма и только одному письму.
 """
@@ -25,7 +25,7 @@ WINDOW = timedelta(minutes=30)
 RETRO_SOURCE = "owner_retro"
 SOURCES = frozenset({"duet", "dot", "console"})
 # Допустимые значения: системы и действия — закрытые наборы, params — поля фиксированного формата.
-# Senders of letters about a login that name the device (dashboard.console.inbox.own_login).
+# Senders of letters about a login that name the device (vera_shared.inbox.runtime_rapid.own_login).
 LOGIN_SENDERS = {"notify.cloudflare.com": "cloudflare", "vercel.com": "vercel", "openrouter.ai": "openrouter",
                  "auth.opera.com": "opera", "x.ai": "grok", "mail.instagram.com": "instagram",
                  "mail.threads.net": "threads", "link.com": "link", "tm.openai.com": "openai"}

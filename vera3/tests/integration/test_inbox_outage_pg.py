@@ -6,13 +6,15 @@ import re
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import failed, jobs, limits, outage, store, stuck_signal
+from dashboard.console.inbox import failed, outage, stuck_signal
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 from test_inbox_live_path_pg import MIGRATIONS, Queue, _arrive, conn  # noqa: F401
 from test_inbox_resilience_pg import Dead, _pass
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox import jobs, limits
+from vera_shared.inbox import receipt_store as store
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

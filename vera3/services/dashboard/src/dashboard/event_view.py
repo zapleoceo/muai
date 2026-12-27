@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from dashboard.event_text import ParsedText
+from vera_shared.ingest.event_text import ParsedText
 
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PEOPLE_KEYS = ("From", "Author", "To", "Cc")
