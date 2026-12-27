@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
 DASHBOARD = "vera3/services/dashboard/"
 FINANCIER = Path(DASHBOARD, "src/dashboard/console/financier")
-FINANCE_RESUME = (FINANCIER / "resume.py").as_posix()
+FINANCE_RESUME = FINANCIER / "resume.py"
 FINANCE_RESUME_WORKERS = {FINANCIER / f"{name}.py" for name in (
     "agent", "backlog", "engine_role", "event_review", "gate", "passes", "review", "service",
 )}
@@ -38,17 +39,14 @@ def is_interface(path: str) -> bool:
 
 def finance_resume_reaches_interface() -> bool:
     """Resume handles broker receipts in the worker; a new consumer needs review."""
-    from affected_tests import references
-
     for file in Path(DASHBOARD, "src").rglob("*.py"):
-        if file in FINANCE_RESUME_WORKERS:
+        if file == FINANCE_RESUME or file in FINANCE_RESUME_WORKERS:
             continue
         source = file.read_text(encoding="utf-8")
-        if "resume" not in source:
-            continue
-        if any(ref.endswith(".financier.resume") or
-               (file.is_relative_to(FINANCIER) and ref.startswith(".") and ref.endswith(".resume"))
-               for ref in references(source)):
+        # Include literal dynamic imports and paths composed from the package name.
+        if re.search(r"\bresume\b", source) and (
+            file.is_relative_to(FINANCIER) or "financier.resume" in source or "dashboard.console.financier" in source
+        ):
             return True
     return False
 
@@ -104,7 +102,7 @@ def needs_browser(base: str, head: str) -> bool:
     """Use both revisions so renaming or deleting a browser test still runs its suite."""
     changed = _changed(base, head)
     for path in changed:
-        if is_interface(path) and (path != FINANCE_RESUME or finance_resume_reaches_interface()):
+        if is_interface(path) and (path != FINANCE_RESUME.as_posix() or finance_resume_reaches_interface()):
             return True
         name = PurePosixPath(path)
         if name.parent.as_posix() != "vera3/tests/unit" or not name.match("test_*.py"):

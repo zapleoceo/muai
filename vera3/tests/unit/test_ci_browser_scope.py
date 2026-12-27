@@ -92,6 +92,10 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     finance_route = commit(finance + "views/api.py", "from ..resume import Broker")
     changed_resume = commit(finance + "resume.py", "async def poll_receipt(): return 1")
     assert needs_browser(finance_route, changed_resume)
+    dynamic_route = commit(finance + "views/api.py",
+                           'from importlib import import_module\nBroker = import_module("..resume", __package__).Broker')
+    dynamic_resume = commit(finance + "resume.py", "async def poll_receipt(): return 2")
+    assert needs_browser(dynamic_route, dynamic_resume)
 
     run = subprocess.run
 
