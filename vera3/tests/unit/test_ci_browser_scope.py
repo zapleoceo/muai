@@ -144,34 +144,50 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     unknown_symbol = commit(registry, registry_source + "def get_agent(): pass\n")
     assert needs_browser(catalog_change, unknown_symbol)
 
-    # Server-side PM selection: bodies of functions stay backend, anything that can reach the UI does not.
-    office_pm = "vera3/services/dashboard/src/dashboard/console/office_pm.py"
-    fit = "vera3/shared/vera_shared/office/pm_model_fit.py"
-    commit("vera3/services/dashboard/src/dashboard/console/pm_brief.py", "from vera_shared.office import pm_model_fit")
-    pm_source = "from x import y\nCLASSES = {'a': 1}\nasync def executor(db): return 1\n"
-    pm_base = commit(office_pm, pm_source)
-    pm_body = commit(office_pm, pm_source.replace("return 1", "return 2"))
+    # Only existing private watchdog helpers are exempt, and only along the scheduled call chain.
+    dashboard = "vera3/services/dashboard/src/dashboard/"
+    watchdog = dashboard + "absent_responsible.py"
+    commit(app, startup)
+    commit(dashboard + "background.py", "from dashboard import watchdog_loop")
+    commit(dashboard + "watchdog_loop.py", "from .absent_responsible import replace_absent")
+    pm_source = "OPERATIONS = {'replace': 1}\nasync def _successor(db): return 1\n"
+    pm_base = commit(watchdog, pm_source)
+    pm_body = commit(watchdog, pm_source.replace("return 1", "return 2"))
     assert not needs_browser(pm_base, pm_body)
-    fit_base = commit(fit, pm_source)
-    fit_body = commit(fit, pm_source.replace("return 1", "return 2"))
-    assert not needs_browser(fit_base, fit_body)
-    fit_const = commit(fit, pm_source.replace("'a': 1", "'a': 2"))
-    assert needs_browser(fit_body, fit_const)
-    pm_const = commit(office_pm, pm_source.replace("'a': 1", "'a': 2"))
+
+    # The registry's special constant is not privileged in the watchdog.
+    pm_const = commit(watchdog, pm_source.replace("'replace': 1", "'replace': 2"))
     assert needs_browser(pm_body, pm_const)
-    pm_args = commit(office_pm, pm_source.replace("executor(db)", "executor(db, extra)"))
-    assert needs_browser(pm_const, pm_args)
-    pm_import = commit(office_pm, pm_source + "def added(): pass\n")
-    assert needs_browser(pm_args, pm_import)
-    ui_view = commit("vera3/services/dashboard/src/dashboard/console/pages.py", "def page(): return 1")
-    ui_counter = commit("vera3/services/dashboard/src/dashboard/console/pages.py", "def page(): return 2")
-    assert needs_browser(ui_view, ui_counter)
-    mixed_base = commit(office_pm, pm_source)
-    Path("vera3/services/dashboard/src/dashboard/console/pages.py").write_text("def page(): return 3", encoding="utf-8")
-    Path(office_pm).write_text(pm_source.replace("return 1", "return 9"), encoding="utf-8")
-    git("add", "-A")
-    git("commit", "-qm", "mixed")
-    assert needs_browser(mixed_base, git("rev-parse", "HEAD"))
+    pm_signature = commit(watchdog, pm_source.replace("_successor(db)", "_successor(db, extra)"))
+    assert needs_browser(pm_const, pm_signature)
+    pm_import = commit(watchdog, "import os\n" + pm_source)
+    assert needs_browser(pm_signature, pm_import)
+    pm_helper = commit(watchdog, pm_source + "def new_helper(): pass\n")
+    assert needs_browser(pm_import, pm_helper)
+
+    # Check consumers already present in both revisions, not only paths in the current diff.
+    commit(watchdog, pm_source)
+    for index, (path, contents) in enumerate((
+        (http_route, "from ..absent_responsible import replace_absent"),
+        (http_route, 'from importlib import import_module\nloop = import_module("dashboard.watchdog_loop")'),
+        (http_route, "import dashboard as d\nrun = d.watchdog_loop.tick"),
+        ("vera3/shared/vera_shared/office/pm_web.py", "from dashboard.watchdog_loop import run"),
+        (app, startup + "\nrun = background.watchdog_loop.tick"),
+    )):
+        consumer = commit(path, contents)
+        body = commit(watchdog, pm_source.replace("return 1", f"return {index + 10}"))
+        assert needs_browser(consumer, body)
+        if path == app:
+            commit(app, startup)
+        else:
+            git("rm", path)
+            git("commit", "-qm", "remove watchdog consumer")
+
+    office_pm = dashboard + "console/office_pm.py"
+    commit(dashboard + "console/studio_tasks.py", "from .office_pm import required")
+    mixed = commit(office_pm, "async def required(db): return 1")
+    mixed_body = commit(office_pm, "async def required(db): return 2")
+    assert needs_browser(mixed, mixed_body)
 
     run = subprocess.run
 

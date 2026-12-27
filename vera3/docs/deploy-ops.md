@@ -71,15 +71,13 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    tests in the exact diff. `is_interface` declares the production path rules and
    `needs_browser` also checks actual Chromium fixture references in changed tests
    in both revisions. A mention in a fixture string does not trigger the browser suite.
-   `BACKEND_SYMBOLS` names the one explicit boundary: a diff of `agent_registry.py`
-   that touches only `prepare_payload`, `_runtime` or `_replace_first` stays backend;
-   any other top-level change (`CATALOG`, templates, imports) still needs Chromium.
-   The same boundary covers server-side PM selection: the `vera_shared.office` modules
-   `pm_executor_profiles`, `pm_executor_selection`, `pm_lease_refusal`, `pm_model_fit`,
-   `pm_owner_choice` and the Dashboard files `console/office_pm.py`, `pm_supervision.py`,
-   `pm_presence.py`, `pm_waiting.py`, `absent_responsible.py`. Only changed function bodies
-   skip Chromium; imports, constants, signatures, decorators, classes and added or removed
-   top-level names, as well as any other Dashboard file in the same diff, still run it.
+   `BACKEND_SYMBOLS` names the reviewed function bodies. In `agent_registry.py` these
+   are `prepare_payload`, `_runtime` and `_replace_first`; the single literal `OPERATIONS`
+   table is specific to that module. In `absent_responsible.py`, `_successor` and
+   `_clear_wait_pin` stay backend only while the watchdog has no consumer outside the
+   scheduled chain. Changes to their imports, constants, signatures, decorators,
+   classes or top-level names still run Chromium. Mixed PM modules such as
+   `console/office_pm.py` keep the regular interface checks.
    Regular pull request updates run `docs`, `quality`, and up to 24 affected unit
    test files. Interface changes also run one Chromium job with up to two related
    test files or a console smoke test. The full suite starts on `release/*` pull
