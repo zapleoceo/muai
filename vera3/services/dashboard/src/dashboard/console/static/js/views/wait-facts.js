@@ -135,8 +135,9 @@ export function waitFacts(item) {
   const unfold = (text) => [text, hidden && "Сейчас: " + hidden].filter(Boolean).join("\n\n") || null;
   const full = unfold(reason && clip(reason) !== short ? given.replace(LEADING_MARKS, "") : null);
   const marks = statedMarks(reason);
-  // A concise, explicitly recorded current condition beats an older technical explanation.
-  const current = item.board_stage === "waiting" ? statedMarks(item.next_step) : {};
+  const wait = item.waits_for;
+  // next_step may retain an earlier external condition when the server now waits for a different event.
+  const current = item.board_stage === "waiting" && wait?.kind === "external" ? statedMarks(item.next_step) : {};
   const next = [current.next || marks.next, checkpoint(item), deadline(item)].filter(Boolean).join(" · ") || null;
   const facts = (kind, waits, unblocks, extra = {}) => ({kind, waits, unblocks, next, full, now, review: null, ...extra});
   const own = (what) => what + (short ? ": " + short : "");
@@ -155,7 +156,6 @@ export function waitFacts(item) {
     return facts("agent", short || (jira ? "решения в Jira" : "ответа " + item.question_with),
       jira ? "Решение в Jira" : "Ответ " + item.question_with);
   }
-  const wait = item.waits_for;
   if (wait?.kind === "external") {
     const condition = current.waits || marks.waits || short || waitLead(reason);
     const actor = wait.agent && agentName(wait.agent);
@@ -177,7 +177,7 @@ export function waitFacts(item) {
   // Длинная причина без строки «Ждёт:» не режется на полуслове: суть смотрят в полном тексте.
   // Текст без основания (`wait_basis`) событие не заменяет: в «Ждёт» тогда событие с сервера.
   const coded = reason && (MARKS.waits.test(reason) || reason.length <= LIMIT && !human(reason));
-  const waits = current.waits || (item.wait_basis ? what : short || (reason && !known ? coded ? IN_CODE : NOT_SHORT : what));
+  const waits = item.wait_basis ? what : short || (reason && !known ? coded ? IN_CODE : NOT_SHORT : what);
   if (waits === MISSING) return facts("missing", MISSING, "Неизвестно", {review: REVIEW});
-  return facts(kind, waits, current.unblocks || unblocks, dependency ? {dependency} : {});
+  return facts(kind, waits, unblocks, dependency ? {dependency} : {});
 }
