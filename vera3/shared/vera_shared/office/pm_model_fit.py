@@ -35,7 +35,7 @@ def _ranked_family(model: str) -> str | None:
     return found
 
 # A session whose subscription surely keeps less than this share after the card does not get it.
-QUOTA_FLOOR = 10.0
+QUOTA_FLOOR = 5.0
 # How a model suits the brief. It orders the candidates and never leaves one out.
 FAMILY, STRONGER, WEAKER, UNKNOWN_MODEL = 0, 1, 2, 3
 # What a session lacks: QUOTA_LOW leaves it out, MODEL and QUOTA_UNKNOWN only put it lower.

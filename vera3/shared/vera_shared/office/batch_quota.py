@@ -48,8 +48,8 @@ log = logging.getLogger(__name__)
 #: session, for the Broker). unknown: no reliable numbers, or cards in hand of which nobody knows the subscription
 Why = Literal["reserve", "shared", "unknown"]
 REASONS: dict[Why, str] = {
-    "reserve": "reserve: после этой карточки останется меньше 10% лимита подписки",
-    "shared": "shared: подписка может быть общей с Брокером, вместе останется меньше 10% лимита",
+    "reserve": "reserve: после этой карточки останется меньше 5% лимита подписки",
+    "shared": "shared: подписка может быть общей с Брокером, вместе останется меньше 5% лимита",
     "unknown": ("unknown: остаток подписки не подтверждён. Передайте паспорт со свежими лимитами из get_usage "
                 "(room_executor_report) и запросите работу снова")}
 RUNTIME = "aibroker-"  # of a server executor, its provider follows

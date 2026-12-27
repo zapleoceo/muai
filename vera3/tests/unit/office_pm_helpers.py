@@ -30,7 +30,7 @@ def quota(instance_id, principal="dot", used=40, runtime="Room MCP", epoch=1, *,
     """The registration of a session with a passport from get_usage. A PM card needs it to be handed out.
 
     used: percent of both windows, age: minutes since the measurement, address: the account, one per session
-    unless given. With the default cost of a run (5h 10%) the share left after a card is 90 - used."""
+    unless given. With the default cost of a run (5h 10%) the share left after a card is 90 - used, the floor is 5%."""
     at = datetime.now(UTC) - timedelta(minutes=age)
     resets = (at + timedelta(hours=4)).isoformat()
     limits = [{"window": window, "percent_used": used, "resets_at": resets, "measured_at": at.isoformat()}
