@@ -4,14 +4,13 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import ColumnElement, delete, func, literal_column, select, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import allow_longer
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
 from vera_shared.db.studio_items import get_body as get_body
+from vera_shared.db.studio_items import upsert as upsert
 
 # BEGIN IMMEDIATE of the old SQLite file serialised every Studio transaction; one advisory key
 # does the same across connections and processes.
@@ -33,13 +32,6 @@ async def lock_all(s: AsyncSession) -> None:
     if s.bind.dialect.name == "postgresql":
         await allow_longer(s, lock_s=LOCK_WAIT_S)
         await s.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": LOCK_KEY})
-
-
-async def upsert(s: AsyncSession, kind: str, key: str, body: dict[str, Any]) -> None:
-    insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
-    statement = insert(Item).values(kind=kind, id=key, body=body)
-    await s.execute(statement.on_conflict_do_update(
-        index_elements=["kind", "id"], set_={"body": statement.excluded.body}))
 
 
 async def delete_before(s: AsyncSession, kind: str, at: str) -> None:

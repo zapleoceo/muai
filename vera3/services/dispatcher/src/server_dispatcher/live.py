@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from dashboard.console.inbox import rapid
-from dashboard.console.studio_team import state as studio
+from vera_shared.db import studio_items as studio
 from vera_shared.inbox import addressing, doubts, live_dispatcher, receipt_text, repo
 from vera_shared.inbox import job_lease as jobs
 from vera_shared.inbox.contracts import Row

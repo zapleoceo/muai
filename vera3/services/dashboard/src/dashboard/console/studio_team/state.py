@@ -16,6 +16,7 @@ from weakref import WeakKeyDictionary
 
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db import studio_items
 from vera_shared.db.engine import get_session
 
 from dashboard.console.studio_team import repo
@@ -66,8 +67,7 @@ async def _use() -> AsyncIterator[AsyncSession]:
 
 async def find(kind: str, key: str) -> Row | None:
     async with _use() as s:
-        body = await repo.get_body(s, kind, key, lock=_tx.get() is not None)
-    return dict(body) if body else None
+        return await studio_items.find(kind, key, session=s, lock=_tx.get() is not None)
 
 
 async def require(kind: str, key: str) -> Row:
@@ -100,10 +100,8 @@ async def scheduled_duty_runs(duties: list[str]) -> dict[str, Row]:
 
 
 async def put(kind: str, key: str, body: Row) -> Row:
-    data = {**body, "id": key}
     async with _use() as s:
-        await repo.upsert(s, kind, key, data)
-    return data
+        return await studio_items.put(kind, key, body, session=s)
 
 
 async def drop_older(kind: str, before: str) -> None:
