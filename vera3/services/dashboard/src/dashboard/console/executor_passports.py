@@ -23,7 +23,6 @@ from dashboard.console.registrations import display_text
 from dashboard.console.revision_view import enrich
 from dashboard.tasks_service import TaskItem
 
-
 _TAKEN = ("claimed", "handoff_accept", "rebind")
 
 
