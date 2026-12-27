@@ -48,6 +48,8 @@ class FakeGithub:
             if path.endswith("/runs") and "/workflows/" in path:
                 return httpx.Response(200, json={"workflow_runs": [self.newest] if self.newest
                                                  else []})
+            if "/pulls/" in path:
+                return httpx.Response(200, json={"state": "open", "merged_at": None})
             if path.endswith("/pulls"):
                 return httpx.Response(200, json=[])
             if path.endswith("/jobs") and self.no_jobs:

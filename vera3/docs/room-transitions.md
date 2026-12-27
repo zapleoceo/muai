@@ -34,6 +34,7 @@
 | `owner_continue` | владелец нажал «Продолжить» | `open` `in_progress` `blocked` | `open` |
 | `owner_start` | владелец разрешил старт после recover | `open` `in_progress` `blocked` | `open` |
 | `ci_red` | проверка CI сданной работы: полный CI красный, предел доработок не исчерпан | `blocked` | `open` |
+| `ci_incident_resolved` | приём CI: PR инцидента выложен или закрыт без слияния ([office-mail-intake.md](./office-mail-intake.md)) | `open` `in_progress` `blocked` | `done` |
 
 Из `done` и `cancelled` переходов нет: для новой работы заводят новую карточку.
 
