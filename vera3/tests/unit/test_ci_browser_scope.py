@@ -128,6 +128,20 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     assert not needs_browser(registry_base, payload_only)
     catalog_change = commit(registry, registry_source.replace("'a': 1", "'a': 2"))
     assert needs_browser(payload_only, catalog_change)
+    # Exact #1141 shape: a literal OPERATIONS plus changed bodies of the backend functions.
+    exact = (registry_source + "OPERATIONS = {'x': ('a', 'b')}\n").replace("return 1", "return 3")
+    base_ops = commit(registry, registry_source.replace("'a': 1", "'a': 2"))
+    exact_head = commit(registry, exact.replace("'a': 1", "'a': 2"))
+    assert not needs_browser(base_ops, exact_head)
+    reordered = commit(registry, "async def prepare_payload(): return 3\ndef _runtime(): return 3\n"
+                       "CATALOG = {'a': 2}\nOPERATIONS = {'x': ('a', 'b')}\n")
+    assert needs_browser(exact_head, reordered)
+    two_catalogs = "CATALOG = {'a': 1}\nCATALOG = {'a': 2}\nasync def prepare_payload(): return 3\ndef _runtime(): return 3\n"
+    base_two = commit(registry, two_catalogs)
+    swapped = commit(registry, "CATALOG = {'a': 2}\nCATALOG = {'a': 1}\nasync def prepare_payload(): return 3\ndef _runtime(): return 3\n")
+    assert needs_browser(base_two, swapped)
+    contract = commit(registry, two_catalogs.replace("prepare_payload()", "prepare_payload(x)"))
+    assert needs_browser(base_two, contract)
     unknown_symbol = commit(registry, registry_source + "def get_agent(): pass\n")
     assert needs_browser(catalog_change, unknown_symbol)
 
