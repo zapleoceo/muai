@@ -102,7 +102,8 @@ export function officeRoute({jump,task}) {
         groups.questions.length>1?" +"+(groups.questions.length-1):""));
     const financeInfo=finance?.available===true?"В очереди финансиста · "+number(finance.queue):"";
     const scene=h("div",{class:"or-grid"},
-      place("in",span("icon",icon("jobs",28)),h("b",{},"Входящие"),h("strong",{},number(inbox?.undecided)),small("в очереди")),
+      place("in",span("icon",icon("jobs",28)),h("b",{},"Входящие"),h("strong",{},number(inbox?.pending)+(inbox?.more && Number.isInteger(inbox.pending)?"+": "")),small("к разбору"),
+        small("Ждут решения: "+number(inbox?.waiting)+(inbox?.more && Number.isInteger(inbox.waiting)?"+":""))),
       place("dispatch",face("dispatch","Д"),h("b",{},"Диспетчер"),span("sla",small("SLA · 24 часа"),h("strong",{},sla.percent),small(sla.target))),
       h("div",{class:"or-development"},
         act("dev",()=>toggle("development"),title("Разработка",groups?.development.length),load(groups?.development)),

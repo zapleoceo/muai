@@ -16,11 +16,11 @@ from vera_shared.inbox.delivery import (
     pool_limits,
     selection,
 )
-from vera_shared.office import common_pool, fitness, pm_lease_refusal
+from vera_shared.office import common_pool, fitness, pm_lease_refusal, pm_owner_choice
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
-from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED
+from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED, PM_WAITING_ASSIGNEE, UNPREPARED
 from vera_shared.room.personal import is_personal
 from vera_shared.room.task_events import record_event
 
@@ -58,7 +58,11 @@ async def _deliver_pm(db, item, task, now, policy):
     unchanged = (current and not renewed and policy.get("responsible") == target
                  and current.principal == policy.get("executor_principal"))
     automatic = task.auto_pickup and not policy.get("manual")
-    if (deadline and closes and now >= deadline and target and target not in DISPATCHERS
+    waiting_assignee = (SERVER_DISPATCHER if is_personal(task) or policy.get("stage") == UNPREPARED
+                        else PM_WAITING_ASSIGNEE)
+    scoped = automatic and waiting_assignee == PM_WAITING_ASSIGNEE
+    has_executor = target and target not in DISPATCHERS and target != PM_WAITING_ASSIGNEE
+    if (deadline and closes and now >= deadline and has_executor
             and (unchanged and details["state"] != "waiting_model"
                  or automatic and target == details.get("target"))):
         missed[target] = min(now, closes)
@@ -72,6 +76,9 @@ async def _deliver_pm(db, item, task, now, policy):
         current = routes.get(target)
         unchanged = bool(unchanged and current and current.principal == policy.get("executor_principal"))
         missed.pop("DOT", None)
+    if unchanged and scoped:
+        binding = await pm_owner_choice.executor_binding(db, current.instance_id, current.epoch, current.principal)
+        unchanged = binding is not None and all(policy.get(key) == value for key, value in binding.items())
     exhausted = pickup_backoff.unavailable(backoff, busy)
     details = item.body = {**details, pickup_backoff.MISSES: backoff.misses}
     missed = {
@@ -92,10 +99,18 @@ async def _deliver_pm(db, item, task, now, policy):
         else:
             jobs.finish(item, "sent", due=min(deadline, now + delivery_issue.CHECK))
         return False
-    replacement = next((label for label in routes if label not in expired), None)
+    replacement, binding = None, {}
+    for label, route in routes.items():
+        if label in expired:
+            continue
+        current_binding = await pm_owner_choice.executor_binding(
+            db, route.instance_id, route.epoch, route.principal) if scoped else {}
+        if current_binding is not None:
+            replacement, binding = label, current_binding
+            break
     if not replacement:
         recipient = details.get("recipient")
-        if (automatic and details["state"] == "sent" and target and target not in DISPATCHERS
+        if (automatic and details["state"] == "sent" and has_executor
                 and target == details.get("target") and deadline and now < deadline
                 and recipient and recipient == policy.get("executor_principal")
                 and not await delivery_hold._withdrawn(db, task, details)):
@@ -116,26 +131,28 @@ async def _deliver_pm(db, item, task, now, policy):
         if not policy.get("manual") and needs:
             reason += f" {needs}"
         if automatic:
-            if target != SERVER_DISPATCHER:
-                task.responsible, task.updated_at = SERVER_DISPATCHER, now
+            if target != waiting_assignee:
+                task.responsible, task.updated_at = waiting_assignee, now
                 if deadline and task.next_checkpoint_at in (deadline, closes):
                     task.next_checkpoint_at = None
                 pm = await db.get(Item, ("office_pm", task.task_id))
-                pm.body = {**pm.body, "responsible": SERVER_DISPATCHER,
-                           "executor_principal": None, "executor_model": None}
-            if target != SERVER_DISPATCHER or exhausted and details.get("reason") != reason:
+                pm.body = {**pm.body, "responsible": waiting_assignee,
+                           "executor_principal": None, "executor_model": None,
+                           "executor_instance": None, "executor_epoch": None}
+            if target != waiting_assignee or exhausted and details.get("reason") != reason:
                 await record_event(
                     db, room=task.room, task_id=task.task_id, kind="metadata_updated",
                     agent="office_dashboard", source_kind="service", text=reason,
-                    data={"responsible": SERVER_DISPATCHER, "delivery": "waiting_model"},
+                    data={"responsible": waiting_assignee, "delivery": "waiting_model"},
                 )
             pending = {k: v for k, v in details.items()
                        if k not in {"deadline", "sent_at", "recipient", "pool", pickup_backoff.WAIT}}
             item.body = await pickup_backoff.settle(
-                db, task, {**pending, "target": SERVER_DISPATCHER}, exhausted)
+                db, task, {**pending, "target": waiting_assignee}, exhausted)
         jobs.finish(item, "waiting_model", reason=reason, **retry_context,
                     due=now + timedelta(seconds=15))
-        return automatic and is_canary(task.project)
+        return (automatic and task.responsible != PM_WAITING_ASSIGNEE
+                and is_canary(task.project))
     route = routes[replacement]
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
     attempt = details.get("attempt", 0) + 3
@@ -145,7 +162,7 @@ async def _deliver_pm(db, item, task, now, policy):
     pm = await db.get(Item, ("office_pm", task.task_id), with_for_update=True, populate_existing=True)
     why = selection.route_reason(route) if policy.get("models") else None
     pm.body = {**pm.body, "responsible": replacement, "executor_principal": route.principal,
-               "executor_model": route.model, "executor_reason": why}
+               "executor_model": route.model, "executor_reason": why, **binding}
     if policy.get("models") and route.below and pm.body.get("trusted", True) and not pm.body.get("qa_required"):
         # A model below the brief is checked by QA, as the reason says. Once per card.
         pm.body = {**pm.body, "qa_required": True}

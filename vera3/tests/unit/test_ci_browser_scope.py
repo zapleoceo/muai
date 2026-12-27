@@ -144,6 +144,51 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     unknown_symbol = commit(registry, registry_source + "def get_agent(): pass\n")
     assert needs_browser(catalog_change, unknown_symbol)
 
+    # Only existing private watchdog helpers are exempt, and only along the scheduled call chain.
+    dashboard = "vera3/services/dashboard/src/dashboard/"
+    watchdog = dashboard + "absent_responsible.py"
+    commit(app, startup)
+    commit(dashboard + "background.py", "from dashboard import watchdog_loop")
+    commit(dashboard + "watchdog_loop.py", "from .absent_responsible import replace_absent")
+    pm_source = "OPERATIONS = {'replace': 1}\nasync def _successor(db): return 1\n"
+    pm_base = commit(watchdog, pm_source)
+    pm_body = commit(watchdog, pm_source.replace("return 1", "return 2"))
+    assert not needs_browser(pm_base, pm_body)
+
+    # The registry's special constant is not privileged in the watchdog.
+    pm_const = commit(watchdog, pm_source.replace("'replace': 1", "'replace': 2"))
+    assert needs_browser(pm_body, pm_const)
+    pm_signature = commit(watchdog, pm_source.replace("_successor(db)", "_successor(db, extra)"))
+    assert needs_browser(pm_const, pm_signature)
+    pm_import = commit(watchdog, "import os\n" + pm_source)
+    assert needs_browser(pm_signature, pm_import)
+    pm_helper = commit(watchdog, pm_source + "def new_helper(): pass\n")
+    assert needs_browser(pm_import, pm_helper)
+
+    # Check consumers already present in both revisions, not only paths in the current diff.
+    commit(watchdog, pm_source)
+    for index, (path, contents) in enumerate((
+        (http_route, "from ..absent_responsible import replace_absent"),
+        (http_route, 'from importlib import import_module\nloop = import_module("dashboard.watchdog_loop")'),
+        (http_route, "import dashboard as d\nrun = d.watchdog_loop.tick"),
+        ("vera3/shared/vera_shared/office/pm_web.py", "from dashboard.watchdog_loop import run"),
+        (app, startup + "\nrun = background.watchdog_loop.tick"),
+    )):
+        consumer = commit(path, contents)
+        body = commit(watchdog, pm_source.replace("return 1", f"return {index + 10}"))
+        assert needs_browser(consumer, body)
+        if path == app:
+            commit(app, startup)
+        else:
+            git("rm", path)
+            git("commit", "-qm", "remove watchdog consumer")
+
+    office_pm = dashboard + "console/office_pm.py"
+    commit(dashboard + "console/studio_tasks.py", "from .office_pm import required")
+    mixed = commit(office_pm, "async def required(db): return 1")
+    mixed_body = commit(office_pm, "async def required(db): return 2")
+    assert needs_browser(mixed, mixed_body)
+
     run = subprocess.run
 
     def fail_git_show(command, **kwargs):

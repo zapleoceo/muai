@@ -15,8 +15,17 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import jobs
-from vera_shared.inbox.delivery import delivery, delivery_issue, pickup_backoff
+from vera_shared.inbox.delivery import (
+    delivery,
+    delivery_issue,
+    pickup_backoff,
+    selection,
+)
+from vera_shared.office import pm_lease_refusal, pm_owner_choice
+from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
+from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -67,7 +76,7 @@ async def test_pm_request_waits_for_the_next_visit(sqlite_db, monkeypatch, manua
         assert len(list(await db.scalars(requests))) == 1
         await delivery._advance(db, ticket, task, until)
         assert ticket.body["state"] == "waiting_model"
-        assert task.responsible == ("Acer_Panel" if manual else SERVER_DISPATCHER)
+        assert task.responsible == ("Acer_Panel" if manual else PM_WAITING_ASSIGNEE)
 
 
 @pytest.mark.parametrize("state", ["sent", "waiting_model"])
@@ -84,7 +93,7 @@ async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlit
         await _read(db, deadline - timedelta(seconds=30))
         for dt in (0, 15):
             await delivery._advance(db, ticket, task, deadline + timedelta(seconds=dt))
-            assert task.responsible == ticket.body["target"] == pm.body["responsible"] == SERVER_DISPATCHER
+            assert task.responsible == ticket.body["target"] == pm.body["responsible"] == PM_WAITING_ASSIGNEE
             assert not task.lease_holder and not task.next_checkpoint_at
             assert not pm.body["executor_principal"] and not pm.body["executor_model"]
             assert pm.body["department_owner"] == "pm"
@@ -95,15 +104,64 @@ async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlit
         assert sum((e.data or {}).get("delivery") == "waiting_model" for e in events) == 1
         db.add_all([_profile("Acer_Vera", SONNET), here("Acer_Vera"), quota("Acer_Vera")])
         await db.flush()
-        await delivery._advance(db, ticket, task, deadline + timedelta(seconds=30))
+        now = deadline + timedelta(seconds=30)
+        waiting = pm.body
+        for legacy in (PM_WAITING_ASSIGNEE, SERVER_DISPATCHER, None):
+            task.responsible = legacy
+            if legacy is None:
+                pm.body = {**waiting, "executor_principal": "dot",
+                           "executor_instance": "Acer_Panel", "executor_epoch": 1}
+            assert not await offers_repo.can_receive_offer(db, task, now, "dot")
+            assert await pm_lease_refusal.refusal(
+                db, task, now, "dot", "Acer_Vera", None, explicit=True) == pm_owner_choice.PM_WAITING_PICK
+        pm.body = waiting
+        task.responsible = PM_WAITING_ASSIGNEE
+        await delivery._advance(db, ticket, task, now)
         assert task.responsible == ticket.body["target"] == pm.body["responsible"] == "Acer_Vera"
         assert ticket.body["state"] == "sent" and ticket.body["attempt"] == 6
         assert ticket.body["recipient"] == pm.body["executor_principal"] == "dot"
-        assert task.next_checkpoint_at == deadline + timedelta(seconds=30) + delivery_issue.ACK
+        assert (pm.body["executor_instance"], pm.body["executor_epoch"]) == ("Acer_Vera", 1)
+        correct = LeaseIdentity("Acer_Vera", 1)
+        assert await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Vera", correct) is None
+        for wrong in (LeaseIdentity("Acer_Vera", 2), LeaseIdentity("Acer_Panel", 1)):
+            assert await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Vera", wrong)
+        bound = pm.body
+        pm.body = {key: value for key, value in bound.items() if key not in {"executor_instance", "executor_epoch"}}
+        assert await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Vera", correct) is None
+        assert await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Panel", LeaseIdentity("Acer_Panel", 1))
+        pm.body = bound
+        assert task.next_checkpoint_at == now + delivery_issue.ACK
         for field in ("brief", "models", "qa_required", "access_required", "project", "department_owner"):
             assert pm.body[field] == original[field]
         requests = await db.scalars(select(Message).where(Message.task_id == key, Message.status == "request"))
         assert len(list(requests)) == 2
+
+
+async def test_pm_does_not_offer_to_a_generation_that_resumed_after_ranking(sqlite_db, monkeypatch):
+    key, deadline = await _issued(sqlite_db, monkeypatch)
+    find = selection.pm_routes
+
+    async def reconnect_after_ranking(db, *args, **kwargs):
+        routes = await find(db, *args, **kwargs)
+        if "Acer_Vera" in routes:
+            inst = await db.get(Instance, "Acer_Vera")
+            inst.epoch = routes["Acer_Vera"].epoch + 1
+            await db.flush()
+        return routes
+
+    async with sqlite_db() as db:
+        task = await db.get(Task, ("main", key))
+        ticket = await db.get(Item, (jobs.DELIVERY, key))
+        await _read(db, deadline - timedelta(seconds=30))
+        await delivery._advance(db, ticket, task, deadline)
+        db.add_all([_profile("Acer_Vera", SONNET), here("Acer_Vera"), quota("Acer_Vera")])
+        await db.flush()
+        monkeypatch.setattr(selection, "pm_routes", reconnect_after_ranking)
+        await delivery._advance(db, ticket, task, deadline + timedelta(seconds=15))
+        pm = await db.get(Item, (office_pm.KIND, key))
+        assert task.responsible == pm.body["responsible"] == PM_WAITING_ASSIGNEE
+        assert pm.body["executor_instance"] is None and pm.body["executor_epoch"] is None
+        assert ticket.body["state"] == "waiting_model"
 
 
 async def test_pm_reconnect_keeps_the_original_request_before_ack_deadline(sqlite_db, monkeypatch):
@@ -142,7 +200,7 @@ async def test_pm_reconnect_keeps_the_original_request_before_ack_deadline(sqlit
         assert not task.lease_holder
         await _read(db, deadline - timedelta(seconds=30))
         await delivery._advance(db, ticket, task, deadline)
-        assert task.responsible == SERVER_DISPATCHER
+        assert task.responsible == PM_WAITING_ASSIGNEE
         assert ticket.body["unanswered"] == ["Acer_Panel"]
 
 
@@ -162,7 +220,7 @@ async def test_pm_explicit_assignment_remains_in_place(sqlite_db, monkeypatch):
         assert "владельцем" in ticket.body["reason"]
 
 
-@pytest.mark.parametrize("previous", ["Acer_Panel", SERVER_DISPATCHER])
+@pytest.mark.parametrize("previous", ["Acer_Panel", SERVER_DISPATCHER, PM_WAITING_ASSIGNEE])
 async def test_new_manual_assignment_is_not_delayed_by_old_misses(sqlite_db, monkeypatch, previous):
     key, _ = await _issued(sqlite_db, monkeypatch)
     old = jobs.stamp(utc_naive_now() - timedelta(minutes=1))

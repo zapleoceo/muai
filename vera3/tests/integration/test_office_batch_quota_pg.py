@@ -408,7 +408,7 @@ async def test_a_day_without_quota_does_not_end_the_offers(pg_db, monkeypatch): 
     monkeypatch.setattr(shadow, "ROUTER_TIMEOUT_S", 5.0)
     _projects(monkeypatch, pickup=False)
     await _ready(pg_db, monkeypatch, [], 0, 0)
-    who, entry, offer = await _broker(pg_db, 85.0), RoomTaskEventRow, OfficeOfferRow
+    who, entry, offer = await _broker(pg_db, 86.0), RoomTaskEventRow, OfficeOfferRow
     await open_task(pg_db, "t1")
 
     async def _passes():

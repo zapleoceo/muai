@@ -44,12 +44,12 @@ from vera_shared.office.session_quota import (
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
-#: reserve: less than a tenth would be left. shared: it would be, if this is the subscription of the Broker (or of a
+#: reserve: less than a twentieth would be left. shared: it would be, if this is the subscription of the Broker (or of a
 #: session, for the Broker). unknown: no reliable numbers, or cards in hand of which nobody knows the subscription
 Why = Literal["reserve", "shared", "unknown"]
 REASONS: dict[Why, str] = {
-    "reserve": "reserve: после этой карточки останется меньше 10% лимита подписки",
-    "shared": "shared: подписка может быть общей с Брокером, вместе останется меньше 10% лимита",
+    "reserve": "reserve: после этой карточки останется меньше 5% лимита подписки",
+    "shared": "shared: подписка может быть общей с Брокером, вместе останется меньше 5% лимита",
     "unknown": ("unknown: остаток подписки не подтверждён. Передайте паспорт со свежими лимитами из get_usage "
                 "(room_executor_report) и запросите работу снова")}
 RUNTIME = "aibroker-"  # of a server executor, its provider follows

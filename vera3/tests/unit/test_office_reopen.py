@@ -110,15 +110,17 @@ async def test_two_passes_after_reopen_advance_the_epoch_once(sqlite_db, canary)
 
 @pytest.mark.parametrize("status", ["done", "blocked"])
 async def test_release_not_to_open_keeps_the_epoch(sqlite_db, canary, status: str) -> None:
-    from vera_shared.office.dispatch import live
+    from vera_shared.office.dispatch import live, offers_repo
 
     handle = await ready_executor()
     await set_policy(sqlite_db, ["claude"])
     await open_task(sqlite_db, "t1")
-    _, _, first = await _accepted(sqlite_db, handle)
+    offer, _, first = await _accepted(sqlite_db, handle)
     await _release(handle, first.fencing_token, status)
     assert await live.offer_due(router(), "main", "t1") == 0
-    assert await _offers(sqlite_db) == [(1, 1, "accepted")]
+    assert await _offers(sqlite_db) == [(offer.offer_epoch, offer.round, "accepted")]
+    async with sqlite_db() as s:
+        assert await offers_repo.dispatch_epoch(s, "main", "t1", create=False) == offer.offer_epoch
 
 
 async def test_expired_lease_in_progress_is_not_a_reopen(sqlite_db, canary) -> None:

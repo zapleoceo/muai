@@ -46,6 +46,7 @@ from vera_shared.office import (
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, queue_list, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
@@ -706,7 +707,7 @@ async def test_drain_takes_nothing_new_and_publishes_one_card_without_an_executo
     async with get_session() as db:
         task = (await db.scalars(select(RoomTaskRow).where(RoomTaskRow.task_id == "c"))).one()
         assert task.status == "open" and task.auto_pickup and task.lease_holder is None
-        assert task.responsible == SERVER_DISPATCHER and task.waiting_until is None
+        assert task.responsible == PM_WAITING_ASSIGNEE and task.waiting_until is None
         events = await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "c"))
         assert sum((e.data or {}).get("delivery") == "awaiting_executor" for e in events) == 1
 
@@ -770,7 +771,7 @@ async def test_a_ready_brief_waits_while_the_quota_of_its_executor_is_low(broker
     assert pm_model_fit.lacking([pm_model_fit.QUOTA_LOW], ("sonnet", "sol")) in await receipt_reason()
     async with sqlite_db() as db:
         card = await db.get(RoomTaskRow, ("main", "c"))
-        assert card.responsible == SERVER_DISPATCHER and card.status == "open"
+        assert card.responsible == PM_WAITING_ASSIGNEE and card.status == "open"
     assert len(broker.bodies) == 1
     assert (await brief_doc())["state"] == "ready"
 

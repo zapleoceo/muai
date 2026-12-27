@@ -15,6 +15,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import jobs
 from vera_shared.inbox.clarification import request_clarification
+from vera_shared.inbox.wake import FAILED
 from vera_shared.room import tasks
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.timeutil import utc_naive_now
@@ -56,6 +57,10 @@ async def test_only_messages_without_a_decision_are_counted_and_listed(sqlite_db
     ids, page = await undecided()
     assert ids == ["6", "4", "1", "10"]
     assert page["counts"]["undecided"] == 4
+    assert page["counts"]["pending_undecided"] == 1
+    assert page["counts"]["waiting_decision"] == 3
+    assert {row["id"]:row["undecided_kind"] for row in page["items"]} == {
+        "6": "waiting", "4": "pending", "1": "waiting", "10": "waiting"}
     assert not any(row["task"] for row in page["items"])
     assert next(row for row in page["items"] if row["id"] == "6")["clarification"]["event_id"] == "6"
 
@@ -68,7 +73,7 @@ async def test_only_messages_without_a_decision_are_counted_and_listed(sqlite_db
 
 
 async def test_one_number_for_the_tab_and_the_list(sqlite_db):
-    """Смешанный набор: карточки, реакции, вопрос, закрытые, незавершённый остаток. Второго числа в ответе нет."""
+    """Смешанный набор: карточки, реакции, вопрос, закрытые, незавершённый остаток. Сумма двух подгрупп совпадает с общим числом."""
     await configure()
     now = utc_naive_now()
     await st.put("inbox", "recovery", {"since": jobs.stamp(now)})
@@ -78,6 +83,7 @@ async def test_one_number_for_the_tab_and_the_list(sqlite_db):
     ids, page = await undecided()
     assert set(ids) == {"1", "4", "6", "10", "11", "12"}
     assert page["counts"]["undecided"] == len(ids) and page["undecided_more"] is False
+    assert page["counts"]["pending_undecided"] + page["counts"]["waiting_decision"] == len(ids)
     assert "waiting" not in page["sla"]
 
 
@@ -142,6 +148,34 @@ async def test_unfinished_input_from_the_backlog_is_included(sqlite_db):
     assert ids == ["1"] and page["counts"]["undecided"] == 1
 
 
+async def test_live_dispatch_without_receipt_is_pending_even_after_source_triage(sqlite_db):
+    await configure()
+    now = utc_naive_now()
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now - timedelta(hours=1))})
+    await add(sqlite_db, *(event(n, received_at=now - timedelta(minutes=3)) for n in (1, 2, 4)),
+              *(InboxItemRow(source_kind="event", source_ref=str(n), status="deciding", steps=[]) for n in (1, 2)),
+              *message(3, "reply_needed", at=now - timedelta(days=3)),
+              InboxItemRow(source_kind="event", source_ref="4", status="new", job_state=FAILED, steps=[]))
+    for n in (1, 2):
+        await st.put(jobs.INPUT, str(n), {"state": "queued", "fence": f"lease-{n}",
+                                          "due": jobs.stamp(now + timedelta(minutes=5))})
+    await st.put(jobs.INPUT, "4", {"state": FAILED, "manual_review": True})
+    unfinished, _ = await feed.recovery.unfinished_ids(feed.BACKLOG_LIMIT)
+    assert unfinished == {4}
+    found, processing, _ = await marks.undecided_ids(set())
+    assert found == {1, 2, 3, 4}
+    assert processing == {1, 2}
+    async with sqlite_db() as db:
+        assert await request_clarification(db, 2, "Какой срок согласовать?")
+
+    ids, page = await undecided()
+    assert set(ids) == {"1", "2", "3", "4"}
+    assert page["counts"]["pending_undecided"] == 2
+    assert page["counts"]["waiting_decision"] == 2
+    assert {row["id"]: row["undecided_kind"] for row in page["items"]} == {
+        "1": "pending", "2": "waiting", "3": "waiting", "4": "pending"}
+
+
 async def test_cards_do_not_raise_the_counter_and_stay_in_tasks(sqlite_db):
     waiting = card("waiting")
     waiting.waiting_until = utc_naive_now() + timedelta(hours=2)
@@ -174,3 +208,16 @@ async def test_failed_reading_of_alarms_leaves_the_feed_open(sqlite_db, monkeypa
     page = await feed.inbox("", "history", "", "")
     assert len(page["items"]) == 1 and page["alarms"] == []
     assert "undelivered alarms not read" in caplog.text
+
+async def test_classified_reply_waits_are_not_a_dispatch_queue(sqlite_db):
+    old = utc_naive_now() - timedelta(days=3)
+    await add(sqlite_db, *(row for n in range(1, 12) for row in message(n, "reply_needed", at=old)))
+    ids, page = await undecided()
+    assert len(ids) == 11
+    assert page["counts"]["pending_undecided"] == 0
+    assert page["counts"]["waiting_decision"] == 11
+    assert {row["undecided_kind"] for row in page["items"]} == {"waiting"}
+    await add(sqlite_db, *message(12, None, status="deciding", decision="pending", at=old))
+    _, page = await undecided()
+    assert page["counts"]["pending_undecided"] == 1
+    assert page["counts"]["waiting_decision"] == 11
