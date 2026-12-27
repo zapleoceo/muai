@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import datetime
 
 import pytest
+from vera_shared.knowledge import model_facts as facts_module
 from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.extraction import (
     MAX_QUESTION,
@@ -19,7 +20,12 @@ from vera_shared.knowledge.extraction import (
 )
 from vera_shared.knowledge.facts import Fact, FactStatus
 from vera_shared.knowledge.facts_repo import next_versions
-from vera_shared.knowledge.model_facts import BadAnswer, model_facts, parse_facts
+from vera_shared.knowledge.model_facts import (
+    MAX_FACTS,
+    BadAnswer,
+    model_facts,
+    parse_facts,
+)
 from vera_shared.knowledge.queue import Change, Mutation, SourceRef
 
 DAY = datetime(2026, 12, 24, 10)
@@ -174,6 +180,28 @@ def test_model_keeps_explicit_new_attribute(attribute, value):
     view = _view(value)
     answer = _answer({"kind": "statement", "attribute": attribute, "value": value, "quote": value})
     assert [(f.attribute, f.value) for f in parse_facts(answer, view, WORK, _mutation(view))] == [(attribute, value)]
+
+
+def test_model_fact_limit_is_twelve():
+    view = _view(" ".join(f"Пункт {n}" for n in range(1, 14)))
+    answer = _answer(*({"attribute": "план", "value": f"Пункт {n}", "quote": f"Пункт {n}"}
+                       for n in range(1, 14)))
+    facts = parse_facts(answer, view, WORK, _mutation(view))
+    assert MAX_FACTS == len(facts) == 12
+    assert [f.value for f in facts] == [f"Пункт {n}" for n in range(1, 13)]
+
+
+@pytest.mark.asyncio
+async def test_broker_schema_and_token_budget_match_new_fact_limit(monkeypatch):
+    async def ask(messages, **kwargs):
+        schema = kwargs["response_format"]["json_schema"]["schema"]
+        assert schema["properties"]["facts"]["maxItems"] == 12
+        assert kwargs["max_tokens"] == 1800
+        assert "не более 12" in messages[0]["content"].lower()
+        return '{"facts":[]}', {}
+
+    monkeypatch.setattr(facts_module, "chat_async", ask)
+    assert await facts_module.ask_broker("Синтетика", 1, "test") == '{"facts":[]}'
 
 
 def test_the_number_of_a_fact_must_be_in_its_quote():

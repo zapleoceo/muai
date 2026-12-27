@@ -87,6 +87,7 @@ async def test_qa_receives_review_scope_and_reason_in_broker_request(sqlite_db):
     request = await registry.prepare_payload("otk", {
         "messages": [{"role": "system", "content": original}, {"role": "user", "content": "Проверить PR"}]})
     prompt = request["messages"][0]["content"]
-    assert all(part in prompt for part in ("одно представленное изменение", "критериям задачи", "SHA", "CI", original))
+    expected_role = "Ты проверяешь одно изменение по цели карточки. Что именно смотреть и что отвечать, сказано ниже."
+    assert prompt == expected_role + "\n\n" + original
     assert "раз в час" not in prompt and "лимиты подписок" not in prompt
     assert request["messages"][1]["content"] == "Проверить PR"

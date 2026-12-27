@@ -125,6 +125,26 @@ async def test_healthz_needs_no_token(mcp_client):
 
 
 @pytest.mark.asyncio
+async def test_memory_instruction_in_initialize_result(mcp_client):
+    async with mcp_client() as c:
+        r = await c.post("/mcp", json=_rpc("initialize", {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "unit-test", "version": "1"},
+        }), headers=_auth(CLAUDE_TOKEN))
+    assert r.status_code == 200
+    instructions = r.json()["result"]["instructions"]
+    expected = (
+        "Записывай через remember всё, что может пригодиться в будущем: решения, факты, предпочтения, "
+        "обещания, задачи, планы, контакты, сроки, выводы из работы. Сначала поищи, нет ли уже такой записи. "
+        "Письма и чаты сохраняются сами: не копируй их целиком, но вывод из них записывай. "
+        "Сомневаешься, запиши. Пароли, ключи и коды не записывай."
+    )
+    assert expected in instructions
+    assert "Instagram" not in instructions and "Trello" not in instructions
+    assert "приватность и требования согласия" in instructions
+
+
+@pytest.mark.asyncio
 async def test_right_token_lists_every_tool(mcp_client):
     async with mcp_client() as c:
         r = await c.post("/mcp", json=_rpc("tools/list"), headers=_auth(CLAUDE_TOKEN))
