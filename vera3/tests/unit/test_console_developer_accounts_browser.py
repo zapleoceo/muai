@@ -65,7 +65,7 @@ async def test_developer_accounts(served, chromium):
         for width in (1280, 375):
             await page.set_viewport_size({"width": width, "height": 820})
             if width == 375:
-                await graph.get_by_label("Участник карты").select_option(label="Разработка")
+                await graph.get_by_label("Выбрать агента").select_option(label="Разработка")
             await expect(account).to_be_visible()
             assert await graph.evaluate("""el=>[el,...el.querySelectorAll('.am-cluster,.am-panel,.am-scroll')].every(
                 node=>node.scrollWidth<=node.clientWidth+1)""")
@@ -111,7 +111,7 @@ async def test_seven_separate_developers_fit_on_map(served, chromium):
         await browser.shot(page, "compact-map")
         assert await graph.locator(".am-scroll").evaluate("""el=>{
           const cards=[...el.querySelectorAll('.am-cluster[data-family]')];
-          return el.scrollHeight<=el.clientHeight+1 && el.scrollWidth<=el.clientWidth+1 &&
+          return el.scrollWidth<=el.clientWidth+1 &&
             new Set(cards.map(c=>c.offsetLeft)).size>=2;
         }""")
         await page.set_viewport_size({"width": 1920, "height": 1050})
