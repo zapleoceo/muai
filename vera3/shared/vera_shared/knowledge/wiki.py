@@ -19,6 +19,7 @@ from vera_shared.knowledge.entity_keys import entity_key, entity_of
 from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, scope_account
 from vera_shared.knowledge.facts import FactStatus
 from vera_shared.knowledge.origins import personal_mark
+from vera_shared.knowledge.personal_events import explicitly_personal
 from vera_shared.knowledge.scope import Origin, Reader, filter_visible
 from vera_shared.knowledge.wiki_repo import load_cards, load_facts, load_relations
 
@@ -104,7 +105,7 @@ def _fact(row: Any) -> Statement:
 
 
 def _supported(row: Any) -> bool:
-    """Источник факта на месте: событие, а у ответа и вопрос. Ставшее личным закрывается."""
+    """Источник факта на месте: событие, а у ответа и вопрос. Ставшее явно личным закрывается."""
     if row["event_id"] is None or row["event_status"] in WITHDRAWN_STATUSES:
         return False
     if row["asked"] and (row["question_id"] is None or row["question_status"] in WITHDRAWN_STATUSES):
@@ -116,7 +117,10 @@ def _supported(row: Any) -> bool:
 async def open_facts(s: AsyncSession, reader: Reader, *statuses: FactStatus) -> tuple[list[Statement], int]:
     """Факты в этих состояниях с доступным источником и сколько их всего."""
     rows = await load_facts(s, *statuses)
-    return await _visible([_fact(row) for row in rows if _supported(row)], reader), len(rows)
+    named = await explicitly_personal(s, {
+        row[name] for row in rows if row["pilot"] for name in ("event_id", "question_id") if row[name] is not None})
+    kept = [row for row in rows if _supported(row) and not (row["pilot"] and named & {row["event_id"], row["question_id"]})]
+    return await _visible([_fact(row) for row in kept], reader), len(rows)
 
 
 async def _visible(found: list[Statement], reader: Reader) -> list[Statement]:

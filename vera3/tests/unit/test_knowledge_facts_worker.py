@@ -33,7 +33,7 @@ def desk(monkeypatch):
     async def claim(limit, scope):
         return [Claimed(Mutation(VIEW.ref, state["change"], 1), 0, 1, "lease")] if scope.needs_model else []
 
-    async def read(_):
+    async def read(*_):
         return state["found"]
 
     async def finish(_, facts=()):

@@ -9,14 +9,22 @@ import pytest_asyncio
 from console_kit import client, console_app
 from dashboard.console.pult_operations import OPERATIONS
 from dashboard.console.vera import wiki as routes
+from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox.policy import record_answer
+from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.candidates import FactMoved, NoSuchFact, load_candidates
 from vera_shared.knowledge.entity_keys import entity_key
+from vera_shared.knowledge.event_context import load_contexts
+from vera_shared.knowledge.extraction import RULE, UNMARKED_RULE
 from vera_shared.knowledge.facts import FactStatus
+from vera_shared.knowledge.origins import personal_mark, readable_rows
 from vera_shared.knowledge.scope import Reader
 from vera_shared.knowledge.wiki import load_wiki
+from vera_shared.office.intake_common import office_room
 from wiki_kit import NOW, add_entity, add_event, add_fact, knowledge_tables
 
 URL = "/console/api/vera/wiki"
@@ -33,6 +41,20 @@ async def cafe(sqlite_db) -> int:
 async def _mark(event: int, personal: bool | None) -> None:
     async with get_session() as s:
         s.add(InboxItemRow(source_kind="event", source_ref=str(event), personal=personal, occurred_at=NOW))
+
+
+async def _named_personal(verdict: int, answered: int) -> None:
+    """Диспетчер назвал проект личным, владелец ответил «это личное»: отметка на записи остаётся пустой."""
+    async with get_session() as s:
+        s.add(InboxItemRow(source_kind="event", source_ref=str(verdict), occurred_at=NOW,
+                           kv_receipt={"project": "family"}))
+        await record_answer(s, answered, None, "это личное", "О чём это?")
+
+
+async def _personal_card(event: int) -> None:
+    async with get_session() as s:
+        s.add(RoomTaskRow(room=office_room(), task_id=f"vera-inbox-{event}", title="t", created_by="dot",
+                          personal=True, refs=[{"kind": "event", "ref": str(event)}]))
 
 
 @pytest.mark.asyncio
@@ -88,6 +110,46 @@ async def test_what_became_personal_is_closed_everywhere(cafe, status):
     found = ({st.text for st in (await load_candidates()).items} if status == "proposed"
              else {st.text for t in (await load_wiki()).topics for st in t.statements})
     assert found == {"cleared"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["proposed", "confirmed"])
+async def test_only_the_rules_cycle_fact_survives_an_empty_mark(cafe, status):
+    """Без отметки виден факт цикла правил; факт модели и прохода по истории — нет."""
+    for key, rule, run, mark in (("pilot", UNMARKED_RULE, None, None), ("history", RULE, 7, None),
+                                 ("model-cycle", RULE, None, None), ("model", None, None, None),
+                                 ("own", UNMARKED_RULE, None, True), ("carded", UNMARKED_RULE, None, None)):
+        event = await add_event(key)
+        await add_fact(entity_key(cafe), event, key, key=key, status=status)
+        await _mark(event, mark)
+        async with get_session() as s:
+            await s.execute(text("UPDATE knowledge_facts SET rule = :rule, run_id = :run WHERE value = :key"),
+                            {"rule": rule, "run": run, "key": key})
+        if key == "carded":
+            await _personal_card(event)
+    found = ({st.text for st in (await load_candidates()).items} if status == "proposed"
+             else {st.text for t in (await load_wiki()).topics for st in t.statements})
+    assert found == {"pilot"}
+
+
+@pytest.mark.asyncio
+async def test_an_unmarked_record_is_work_for_parsing_only(cafe):
+    """Решение владельца 27.12.2026: цикл правил берёт запись без отметки, остальные читатели — нет."""
+    unmarked, personal, cleared, carded = [await add_event(key) for key in ("u", "p", "c", "card")]
+    for event, mark in ((unmarked, None), (personal, True), (cleared, False), (carded, None)):
+        await _mark(event, mark)
+    await _personal_card(carded)
+    verdict, answered = await add_event("v"), await add_event("ans")
+    await _named_personal(verdict, answered)
+    events = [unmarked, personal, cleared, carded, verdict, answered]
+    async with get_session() as s:
+        parsing = await load_contexts(s, events, unmarked_is_work=True)
+        strict = await load_contexts(s, events)
+        readable = await readable_rows(s, events, Reader.OWNER, await load_accounts(s))
+    assert [parsing[event].private for event in events] == [False, True, False, True, True, True]
+    # строгий режим прежний: у события без отметки и без Входящих ответ владельца он не читает
+    assert [strict[event].private for event in events] == [True, True, False, True, True, False]
+    assert personal_mark(None, None) is None and readable <= set(events)
 
 
 @pytest.mark.asyncio

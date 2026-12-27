@@ -37,7 +37,7 @@
 
 | Переключатель | Тип | Умолчание | Допустимо | Срок | Службы | Назначение |
 |---|---|---|---|---|---|---|
-| `OFFICE_ROOM` | text | `main` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance, ingestor-telegram | Комната карточек Офиса. |
+| `OFFICE_ROOM` | text | `main` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance, ingestor-telegram, brain-triage | Комната карточек Офиса. |
 | `OFFICE_AUTO_PICKUP` | toggle | `on` | on, off | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Новые карточки можно брать из общей очереди. |
 | `OFFICE_SELF_PICKUP` | text | `muai` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Проекты через запятую, где исполнители берут карточки сами; пусто возвращает прежнюю раздачу. |
 | `OFFICE_DISPATCH_CANARY` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Проекты через запятую, где диспетчер рассылает предложения. |

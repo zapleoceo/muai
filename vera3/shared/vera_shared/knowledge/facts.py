@@ -57,6 +57,9 @@ class SourceUnavailable(ValueError):
     """Исходная ревизия отозвана или недоступна."""
 
 
+#: Хвост `rule` у факта, записанного по правилу «пустая отметка — рабочее».
+UNMARKED_SUFFIX = "+unmarked"
+
 @dataclass(frozen=True)
 class Evidence:
     """На чём стоит вывод: факт и точная ревизия источника, которую видели при выводе."""
