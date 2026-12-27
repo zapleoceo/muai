@@ -11,8 +11,11 @@ from vera_shared.knowledge.facts import FactStatus
 
 _EVENT = ("e.id AS event_id, e.source, e.account, e.metadata->>'board_id' AS board, e.occurred_at, "
           "e.triage_status AS event_status")
-_PERSONAL = ("EXISTS (SELECT 1 FROM inbox_items i WHERE i.source_kind = 'event' AND i.personal IS TRUE"
-             " AND i.source_ref = CAST({}.id AS text))")
+# Факт цикла правил (`pilot`) записан и по записи без отметки, поэтому закрывает его только явная отметка события.
+_PILOT = "(f.rule IS NOT NULL AND f.run_id IS NULL)"
+_PERSONAL = ("EXISTS (SELECT 1 FROM inbox_items i WHERE i.source_kind = 'event' AND {mark}"
+             " AND i.source_ref = CAST({event}.id AS text))")
+_STRICT = "i.personal IS NOT FALSE"
 _RELATIONS = f"""
 SELECT r.id, r.subject_entity_id AS subject, r.object_entity_id AS object, r.predicate, r.fact, {_EVENT}
 FROM relationships r LEFT JOIN events e ON e.id = r.derived_from_event_id WHERE r.is_current"""
@@ -21,11 +24,12 @@ FROM relationships r LEFT JOIN events e ON e.id = r.derived_from_event_id WHERE 
 # Выводы (`derived_from`) опираются ещё и на чужие источники, поэтому без их проверки не показываются.
 _FACTS = f"""
 SELECT f.fact_id, f.version, f.entity_id, f.attribute, f.value, f.unit, f.status, {_EVENT},
-       e.project, {_PERSONAL.format("e")} AS personal,
+       e.project, {_PERSONAL.format(event="e", mark=f"(i.personal IS TRUE OR i.personal IS NULL AND NOT {_PILOT})")}
+       AS personal, {_PILOT} AS pilot,
        f.question_key IS NOT NULL AS asked, q.id AS question_id, q.source AS question_source,
        q.account AS question_account, q.metadata->>'board_id' AS question_board,
        q.triage_status AS question_status,
-       q.project AS question_project, {_PERSONAL.format("q")} AS question_personal
+       q.project AS question_project, {_PERSONAL.format(event="q", mark=_STRICT)} AS question_personal
 FROM knowledge_facts f JOIN knowledge_events k ON k.event_key = f.event_key
 LEFT JOIN events e ON e.id = k.event_row_id AND NOT k.retracted AND k.revision = f.revision
 LEFT JOIN knowledge_events a ON a.event_key = f.question_key

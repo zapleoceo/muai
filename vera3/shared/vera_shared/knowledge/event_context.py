@@ -11,8 +11,8 @@ from vera_shared.knowledge.extraction import EventContext
 from vera_shared.knowledge.facts import Fact
 from vera_shared.knowledge.personal_events import explicitly_personal
 
-# Личное для разбора фактов только явное: запись без отметки разбирается как рабочая (решение владельца 27.12.2026).
-# Доступ на чтение это не меняет: там пустая отметка по-прежнему закрывает (миграция 124, `origins`, `privacy`).
+# Пустая отметка Входящих читается как личное (миграция 124). Одно исключение — `unmarked_is_work`: штатный разбор
+# по правилам берёт такую запись как рабочую (решение владельца 27.12.2026).
 _CONTEXT = text("""
 SELECT e.id, e.project, (SELECT CASE WHEN min(a.entity_id) = max(a.entity_id) THEN min(a.entity_id) END
     FROM event_entities a WHERE a.event_id = e.id AND a.role = 'author' AND a.scope_ok) AS author,
@@ -23,15 +23,14 @@ FROM events e WHERE e.id IN :ids""").bindparams(bindparam("ids", type_=BigIntege
 
 
 async def load_contexts(s: AsyncSession, row_ids: Iterable[int], *,
-                        unmarked_is_personal: bool = False) -> dict[int, EventContext]:
-    """`unmarked_is_personal` — для тех, кому нужно строгое правило доступа, а не правило разбора фактов.
-
-    Разбору фактов личное называют и карточка Офиса, диспетчер или ответ (`explicitly_personal`)."""
+                        unmarked_is_work: bool = False) -> dict[int, EventContext]:
+    """`unmarked_is_work` — только цикл правил и его факты. Личное тогда ищется и рядом с записью
+    (`explicitly_personal`): пустой отметки для этого мало."""
     ids = list(row_ids)
     if not ids:
         return {}
-    rows = (await s.execute(_CONTEXT, {"ids": ids, "strict": unmarked_is_personal})).all()
-    named = set() if unmarked_is_personal else await explicitly_personal(s, ids)
+    rows = (await s.execute(_CONTEXT, {"ids": ids, "strict": not unmarked_is_work})).all()
+    named = await explicitly_personal(s, ids) if unmarked_is_work else set()
     return {row[0]: EventContext(row[1], row[2], bool(row[3]) or row[0] in named) for row in rows}
 
 

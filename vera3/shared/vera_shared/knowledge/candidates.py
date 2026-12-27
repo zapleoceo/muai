@@ -80,6 +80,8 @@ async def _still_said(s: AsyncSession, fact: Fact, row_id: int | None) -> bool:
     state = (await s.execute(text("SELECT seq, retracted FROM knowledge_events WHERE event_key = :key"),
                              {"key": event_key(*fact.source.event)})).one()
     question = (await load_questions(s, [view], is_open)).get(view.row_id)
-    context = (await load_contexts(s, [view.row_id])).get(view.row_id, EventContext())
+    # Кандидата цикла правил сверяют по тому же правилу, по которому он записан.
+    contexts = await load_contexts(s, [view.row_id], unmarked_is_work=fact.rule is not None and fact.run_id is None)
+    context = contexts.get(view.row_id, EventContext())
     return (tuple(state) == (fact.seq, False) and fact.question == (question.ref if question else None)
             and not kept_out(view, context, question) and fact.entity_id == topic_of(context, question))

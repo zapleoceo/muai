@@ -40,7 +40,7 @@ async def _personal_events(db, ids):
     """Events that are personal themselves, undecided ones included, or have a personal card."""
     if not ids:
         return set()
-    contexts = await load_contexts(db, ids, unmarked_is_personal=True)
+    contexts = await load_contexts(db, ids)
     return {ident for ident, context in contexts.items() if context.private} | await personal_card_events(db, set(ids))
 
 

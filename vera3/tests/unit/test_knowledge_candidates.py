@@ -9,6 +9,7 @@ import pytest_asyncio
 from console_kit import client, console_app
 from dashboard.console.pult_operations import OPERATIONS
 from dashboard.console.vera import wiki as routes
+from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
@@ -97,25 +98,42 @@ async def test_an_answer_is_closed_together_with_its_question(cafe, status):
 @pytest.mark.parametrize("status", ["proposed", "confirmed"])
 async def test_what_became_personal_is_closed_everywhere(cafe, status):
     for topic, key, mark in (("project:veranda", "p", True), (entity_key(cafe), "own", True),
-                             (entity_key(cafe), "undecided", None), (entity_key(cafe), "cleared", False),
-                             (entity_key(cafe), "carded", None)):
+                             (entity_key(cafe), "undecided", None), (entity_key(cafe), "cleared", False)):
         event = await add_event(key)
         await add_fact(topic, event, key, key=key, status=status)
         await _mark(event, mark)
-        if key == "carded":
-            await _personal_card(event)
     family = await add_event("fam")
     await add_fact("project:veranda", family, "fam", key="fam", status=status)
     async with get_session() as s:
         (await s.get(EventRow, family)).project = "family"
     found = ({st.text for st in (await load_candidates()).items} if status == "proposed"
              else {st.text for t in (await load_wiki()).topics for st in t.statements})
-    assert found == {"cleared", "undecided"}
+    assert found == {"cleared"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["proposed", "confirmed"])
+async def test_only_the_rules_cycle_fact_survives_an_empty_mark(cafe, status):
+    """Без отметки виден факт цикла правил; факт модели и прохода по истории — нет."""
+    for key, rule, run, mark in (("pilot", "rules-3", None, None), ("history", "rules-3", 7, None),
+                                 ("model", None, None, None), ("own", "rules-3", None, True),
+                                 ("carded", "rules-3", None, None)):
+        event = await add_event(key)
+        await add_fact(entity_key(cafe), event, key, key=key, status=status)
+        await _mark(event, mark)
+        async with get_session() as s:
+            await s.execute(text("UPDATE knowledge_facts SET rule = :rule, run_id = :run WHERE value = :key"),
+                            {"rule": rule, "run": run, "key": key})
+        if key == "carded":
+            await _personal_card(event)
+    found = ({st.text for st in (await load_candidates()).items} if status == "proposed"
+             else {st.text for t in (await load_wiki()).topics for st in t.statements})
+    assert found == {"pilot"}
 
 
 @pytest.mark.asyncio
 async def test_an_unmarked_record_is_work_for_parsing_only(cafe):
-    """Решение владельца 27.12.2026: разбор берёт запись без отметки, строгие читатели — нет."""
+    """Решение владельца 27.12.2026: цикл правил берёт запись без отметки, остальные читатели — нет."""
     unmarked, personal, cleared, carded = [await add_event(key) for key in ("u", "p", "c", "card")]
     for event, mark in ((unmarked, None), (personal, True), (cleared, False), (carded, None)):
         await _mark(event, mark)
@@ -124,8 +142,8 @@ async def test_an_unmarked_record_is_work_for_parsing_only(cafe):
     await _named_personal(verdict, answered)
     events = [unmarked, personal, cleared, carded, verdict, answered]
     async with get_session() as s:
-        parsing = await load_contexts(s, events)
-        strict = await load_contexts(s, events, unmarked_is_personal=True)
+        parsing = await load_contexts(s, events, unmarked_is_work=True)
+        strict = await load_contexts(s, events)
         readable = await readable_rows(s, events, Reader.OWNER, await load_accounts(s))
     assert [parsing[event].private for event in events] == [False, True, False, True, True, True]
     # строгий режим прежний: у события без отметки и без Входящих ответ владельца он не читает

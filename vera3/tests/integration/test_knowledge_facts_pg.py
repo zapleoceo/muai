@@ -177,6 +177,18 @@ async def test_the_archive_is_never_taken(db):
     assert {row[0]: row[3] for row in await queue_rows(db)} == {"old": "pending", "new": "done"}
 
 
+@pytest.mark.parametrize(("mode", "facts"), [("rules", 1), ("model", 0)])
+async def test_only_the_rules_cycle_takes_an_unmarked_record(db, monkeypatch, mode, facts):
+    monkeypatch.setenv("KNOWLEDGE_FACTS", mode)
+    monkeypatch.setattr(facts_worker, "queue_usable", lambda _: False)
+    for key, mark in (("unmarked", None), ("personal", True)):
+        await db.execute("INSERT INTO inbox_items (source_kind, source_ref, status, steps, personal)"
+                         " VALUES ('event', $1, 'new', '[]', $2)", str(await _decision(db, key)), mark)
+    await run_pass(10)
+    await run_facts(10, _forbidden)
+    assert len(await _facts(db)) == facts
+
+
 async def test_off_leaves_the_queue_as_it_was(db, monkeypatch):
     await _decision(db, "a")
     await run_pass(10)
