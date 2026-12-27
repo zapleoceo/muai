@@ -91,7 +91,7 @@ async def test_the_author_cannot_review_its_own_work_under_the_other_name(rename
 
 
 async def test_the_reviewer_in_the_journal_is_the_agent_itself(rename):
-    await _card("R1", "claude")
+    await _card("R1", "codex")
     proof = {"pr": 1, "base": "b"*40, "tree": "c"*40}
     verdict = {**proof, "repo": "muai", "sha": SHA, "reviewed_by": "hub/claude", "ci_status": "success", "review": "ok"}
     async with get_session() as s:

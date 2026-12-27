@@ -21,6 +21,11 @@ def test_system_review_keeps_the_recommended_class(project, level, model):
 async def test_holder_can_start_review_without_pm(sqlite_db):
     await tasks.open_task(**KEY, title="Fix", project="muai", agent="dot", paths=None)
     await tasks.claim(**KEY, agent="dot", lease_seconds=900)
+    async with sqlite_db() as db:
+        row = await db.get(Task, ("main", "qa-test"))
+        row.refs = [{"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/12"}]
+    with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
+        await tasks.release(**HELD, status="done", note="готово")
     with pytest.raises(ValueError, match="Репозиторий"):
         await qa_submit.submit(**HELD, repo="sniffer", pr=12, sha=SHA)
     for _ in range(2):

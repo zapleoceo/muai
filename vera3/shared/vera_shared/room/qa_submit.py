@@ -33,7 +33,7 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
         expected = system_repo(row.project)
         if room == "main" and expected and expected != repo:
             raise ValueError("Репозиторий PR не соответствует проекту карточки")
-        if not previous and room == "main" and expected and not is_personal(row):
+        if (not previous or (previous.data or {}).get("qa_required") is False) and room == "main" and expected and not is_personal(row):
             # An explicit code submission by the lease holder also covers cards created outside PM.
             await _guard(db, row)
             previous = await _write(db, row, "qa_required", {"role": "developer", "qa_required": True},
@@ -45,7 +45,7 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
                 "developer_instance": row.holder_instance}
         # Terminal engine verdicts need fresh GitHub evidence. The queue reuses an identical tested diff.
         verify = previous.kind in ("qa_passed", "qa_deployed", "qa_rejected") and engine_owns(task_id, sha)
-        if not verify and _same_version(previous, data) and not _own_verdict(previous, row):
+        if not verify and _same_version(previous, data) and not await _own_verdict(db, previous, row):
             if previous.kind in ("qa_passed", "qa_deployed") and await _back_for_rework(db, row, previous):
                 previous = await _write(db, row, previous.kind, {**previous.data, "carried_from": previous.id},
                                         f"ОТК: SHA {sha} не менялся, прежнее заключение действует")

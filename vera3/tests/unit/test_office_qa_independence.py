@@ -112,6 +112,19 @@ async def test_new_lease_number_and_new_holder_keep_the_verdict_and_new_sha_drop
         await close(other, 2)
 
 
+async def test_reviewer_who_then_contributed_cannot_pass_the_verdict_on(sqlite_db):
+    author, codex = await developer(sqlite_db), await hello("codex")
+    await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")
+    await expire(sqlite_db)
+    assert await claimed(codex, "codex") == 2
+    await progress(**KEY, agent="codex", instance=codex, fencing_token=2, result="Исправил файл")
+    await expire(sqlite_db)
+    assert await claimed(author) == 3
+    with pytest.raises(tasks.TaskBusy, match="участник разработки"):
+        await close(author, 3)
+    assert (await submit(author, 3))["status"] == "qa_submitted"
+
+
 async def test_reviewer_who_took_the_card_cannot_close_it_on_his_own_word(sqlite_db):
     author, codex = await developer(sqlite_db), await hello("codex")
     passed = await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")

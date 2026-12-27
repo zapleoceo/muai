@@ -80,7 +80,7 @@ async def _begin(item: Row, pull: Row, run: Row) -> None:
         if prior:
             revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"], *proof, run=key,
                                               session=db, ci_span=ci_span)
-            evidence = {k: prior[k] for k in ("reviewed_by", "carried_from")} | {"ci_status": "success"}
+            evidence = {k: prior[k] for k in ("reviewed_by", "carried_from", "reviewer_instance")} | {"ci_status": "success"}
             await _finish(item, revision, prior["approved"], prior["reason"], evidence)
             return
         row = await roles.enqueue(ID, "office", "review", key, payload)
