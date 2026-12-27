@@ -144,16 +144,25 @@ def test_quick_runs_the_gates_without_pytest(repo: Path, stub_py: Path) -> None:
     assert "=== pytest" not in done.stdout
 
 
-def test_quick_fails_on_a_symbol_missing_from_docs(repo: Path, stub_py: Path) -> None:
+@pytest.mark.parametrize("documented", [True, False])
+def test_quick_requires_behavioral_docs_not_internal_symbol_names(repo: Path, stub_py: Path, documented: bool) -> None:
     code = repo / "vera3" / "shared" / "pkg"
     code.mkdir(parents=True)
     (code / "new.py").write_text("class Backoff:\n    pass\n")
+    if not documented:
+        (repo / "vera3" / "docs" / "b.md").unlink()
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "symbol")
     done = _run(repo, stub_py, "--quick")
-    assert done.returncode == 1
-    assert "'Backoff' not mentioned" in done.stdout
-    assert "RESULT: FAIL" in done.stdout
+    assert "'Backoff' not mentioned" not in done.stdout
+    if documented:
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "docs gate passed" in done.stdout
+        assert "RESULT: QUICK" in done.stdout
+    else:
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert "vera3/docs was not updated" in done.stdout
+        assert "RESULT: FAIL" in done.stdout
 
 
 def test_ruff_of_the_ci_version_comes_from_the_cache(repo: Path, stub_py: Path) -> None:
