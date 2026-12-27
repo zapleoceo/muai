@@ -85,6 +85,40 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     selector = commit("vera3/scripts/ci_browser_scope.py", "WORKER_IMPORTERS = set()")
     assert not needs_browser(changed_nightly, selector)
 
+    finance = "vera3/services/dashboard/src/dashboard/console/financier/"
+    app = "vera3/services/dashboard/src/dashboard/app.py"
+    startup = "from dashboard import background\nloops = background.specs()"
+    commit(finance + "agent.py", "from dashboard.console.financier import resume")
+    commit(app, startup)
+    finance_worker = commit(finance + "card.py", "from dashboard.console.financier.service import DAILY_EVERY_S")
+    resume = commit(finance + "resume.py", "async def poll_receipt(): pass")
+    assert not needs_browser(finance_worker, resume)
+    http_route = "vera3/services/dashboard/src/dashboard/console/report_api.py"
+    for index, (path, source) in enumerate((
+        (finance + "views/api.py", "from ..resume import Broker"),
+        (finance + "views/api.py", 'from importlib import import_module\nBroker = import_module("..resume", __package__).Broker'),
+        (http_route, "from .financier import resume"),
+        (http_route, "from dashboard.console.financier.agent import broker_ask"),
+    )):
+        route = commit(path, source)
+        revised = commit(finance + "resume.py", f"async def poll_receipt(): return {index}")
+        assert needs_browser(route, revised)
+        git("rm", path)
+        git("commit", "-qm", "remove finance route fixture")
+    scheduler_route = commit(app, startup + "\nask = background.financier.broker_ask")
+    after_scheduler_route = commit(finance + "resume.py", "async def poll_receipt(): return 5")
+    assert needs_browser(scheduler_route, after_scheduler_route)
+
+    unit = "vera3/tests/unit/"
+    Path("vera3/tests/ci_shard_timings.json").write_text("{}", encoding="utf-8")
+    quick_base = commit(unit + "test_related_browser.py",
+                        "from dashboard.console.financier import resume\ndef test_related(chromium): pass")
+    commit(finance + "resume.py", "async def poll_receipt(): return 6")
+    explicit = ("test_alpha_browser.py", "test_beta_browser.py", "test_gamma.py")
+    for name in explicit:
+        quick_head = commit(unit + name, "def test_changed(chromium): pass")
+    assert set(scope["quick_tests"](quick_base, quick_head)["browser"]) == {f"tests/unit/{name}" for name in explicit}
+
     run = subprocess.run
 
     def fail_git_show(command, **kwargs):
