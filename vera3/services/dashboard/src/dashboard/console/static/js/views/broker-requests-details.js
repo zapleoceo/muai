@@ -18,7 +18,7 @@ export function detailsView(data) {
     ["Статус", states(summary.state)], ["Создан", stamp(summary.created_at)], ["Проект", summary.project],
     ["Режим запуска", ...requestMode(summary.kind)], ["Сценарий", summary.workflow],
     ["Назначение", capabilityName(summary.capability)],
-    ["Провайдер", summary.provider], ["Модель запроса", summary.model],
+    ["Провайдер", summary.provider], ["Модель в журнале", summary.model],
     ["Фактическая модель", summary.model_served], ["Стоимость", cost(summary.cost_usd)],
     ["Время ответа", duration(summary.latency_ms)], ["Время в очереди", duration(summary.wait_ms)],
     ["Токены вход / выход", number(summary.tokens_in) + " / " + number(summary.tokens_out)],
@@ -34,7 +34,7 @@ export function detailsView(data) {
         hint && h("small", { class: "breq-mode-hint" }, hint))])),
     ...(plan ? [h("section", { "aria-label": "Кандидаты маршрута" },
       h("h3", {}, "Кандидаты маршрута"),
-      plan.deadline_ms == null ? null : sub("Бюджет на запуск шага " + duration(plan.deadline_ms)),
+      plan.deadline_ms == null ? null : sub("Бюджет маршрута " + duration(plan.deadline_ms)),
       ...(plan.steps.length ? plan.steps.map(step => box("breq-attempt",
         h("strong", {}, step.follow_latest && step.model
           ? "Запасная модель " + step.model : step.model || step.provider || "—"),

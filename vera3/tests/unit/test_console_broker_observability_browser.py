@@ -80,13 +80,16 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
     assert await drawer.get_by_text("Версия цепочки", exact=True).evaluate(
         "element => element.nextElementSibling.textContent"
     ) == "3"
-    for value in ("agent.office.qa", "test-model", "served-model", "selected-model"):
+    assert await drawer.get_by_text("Модель в журнале", exact=True).evaluate(
+        "element => element.nextElementSibling.textContent"
+    ) == "test-model"
+    for value in ("agent.office.qa", "served-model", "selected-model"):
         await drawer.locator(".breq-facts").get_by_text(value, exact=True).wait_for()
     plan = drawer.get_by_role("region", name="Кандидаты маршрута")
     assert await plan.locator(".breq-attempt strong").all_text_contents() == [
         "timed-out-model", "Запасная модель pinned-model",
     ]
-    assert "Бюджет на запуск шага 90 000 мс" in (await plan.inner_text()).replace("\xa0", " ")
+    assert "Бюджет маршрута 90 000 мс" in (await plan.inner_text()).replace("\xa0", " ")
     planned_step = plan.locator(".breq-attempt").filter(has_text="timed-out-model")
     assert "Тайм-аут 45 000 мс" in (await planned_step.inner_text()).replace("\xa0", " ")
     await planned_step.get_by_text("Бесплатный уровень").wait_for()
