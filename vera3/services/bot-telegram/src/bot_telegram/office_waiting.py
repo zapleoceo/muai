@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.control import OFFICE_WAITING_SIGNAL, get_control
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
@@ -20,6 +21,7 @@ from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic, digest_time
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import humanize
+from vera_shared.room.messages import add_message
 from vera_shared.room.office_report import task_link
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.stall_rules import short
@@ -74,6 +76,20 @@ async def _mark_card(db: AsyncSession, room: str, card: WaitingCard) -> None:
                        text=f"Карточку никто не берёт: {NO_QUOTA}. Нужен свежий паспорт с лимитами")
 
 
+async def _remind_condition_owner(db: AsyncSession, room: str, card: WaitingCard, now: datetime) -> None:
+    if card.private or card.external_wait is None:
+        return
+    event, recipient, due = card.external_wait
+    if due > now:
+        return
+    message_id = f"office-external-wait:{event}"
+    if await db.scalar(select(Message.id).where(Message.room == room, Message.message_id == message_id)):
+        return
+    await add_message(db, room=room, message_id=message_id, from_agent="watchdog",
+                      task_id=card.task_id, to_agent=recipient, status="request",
+                      body="Срок контроля истёк. Подтверди выполнение внешнего условия или обнови ожидание.")
+
+
 async def _announce(now: datetime) -> bool:
     """The cards are marked as announced together with the message about them."""
     room = office_room()
@@ -88,6 +104,10 @@ async def _announce(now: datetime) -> bool:
         told, cursor = item.body["cards"], "after" if general else "quick_after"
         fresh, after = await waiting_cards(db, room, now, told=told, after=item.body.get(cursor, ""),
                                            self_pickup_only=not general)
+        for card in fresh:
+            if card.external_wait:
+                await _remind_condition_owner(db, room, card, now)
+        fresh = [card for card in fresh if card.external_wait is None]
         if not fresh:
             if after != item.body.get(cursor, ""):
                 item.body = {**item.body, cursor: after}

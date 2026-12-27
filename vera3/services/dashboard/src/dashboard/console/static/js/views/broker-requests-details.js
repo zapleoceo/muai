@@ -3,22 +3,55 @@ import { box, empty, h, number, stamp, sub } from "../kit.js";
 import { capabilityName } from "./broker-labels.js";
 import { cost, duration, requestMode, shown, states } from "./broker-requests-words.js";
 
+const skippedReasons = {
+  dispatcher_quick: "Пропущен при быстрой проверке",
+  media_capability: "Модель не поддерживает тип вложения",
+};
+const routeTiers = { free: "Бесплатный уровень", paid: "Платный уровень" };
+
 export function detailsView(data) {
   const summary = data.summary;
   const job = data.job;
+  const route = job?.route;
+  const plan = route?.plan;
   const rows = [
     ["Статус", states(summary.state)], ["Создан", stamp(summary.created_at)], ["Проект", summary.project],
     ["Режим запуска", ...requestMode(summary.kind)], ["Сценарий", summary.workflow],
     ["Назначение", capabilityName(summary.capability)],
-    ["Провайдер", summary.provider], ["Модель", summary.model_served || summary.model], ["Стоимость", cost(summary.cost_usd)],
+    ["Провайдер", summary.provider], ["Модель в журнале", summary.model],
+    ["Фактическая модель", summary.model_served], ["Стоимость", cost(summary.cost_usd)],
     ["Время ответа", duration(summary.latency_ms)], ["Время в очереди", duration(summary.wait_ms)],
     ["Токены вход / выход", number(summary.tokens_in) + " / " + number(summary.tokens_out)],
   ];
   if (job) rows.push(["Задание", job.id], ["Повторов", number(job.retry_count)]);
+  if (route) rows.push(["Цепочка", route.queue || "Без сохранённой цепочки"],
+    ["Версия цепочки", route.version], ["Выбранный шаг", route.chosen?.model || route.chosen?.provider]);
+  const steps = route?.steps ?? [];
+  const skippedSteps = route?.skipped_steps ?? [];
   return [
     h("dl", { class: "breq-facts" }, ...rows.flatMap(([key, value, hint]) =>
       [h("dt", {}, key), h("dd", {}, h("span", {}, String(shown(value))),
         hint && h("small", { class: "breq-mode-hint" }, hint))])),
+    ...(plan ? [h("section", { "aria-label": "Кандидаты маршрута" },
+      h("h3", {}, "Кандидаты маршрута"),
+      plan.deadline_ms == null ? null : sub("Бюджет маршрута " + duration(plan.deadline_ms)),
+      ...(plan.steps.length ? plan.steps.map(step => box("breq-attempt",
+        h("strong", {}, step.follow_latest && step.model
+          ? "Запасная модель " + step.model : step.model || step.provider || "—"),
+        sub([step.provider, routeTiers[step.tier], step.follow_latest && "Автообновление модели",
+          step.timeout_ms == null ? null : "Тайм-аут " + duration(step.timeout_ms)]
+          .filter(Boolean).join(" · ")))) : [empty("В плане нет шагов.")]))] : []),
+    ...(route ? [h("h3", {}, "Исполненные шаги"),
+      ...(steps.length ? steps.map(step => box("breq-attempt",
+        h("strong", {}, step.model || step.provider || "—"),
+        sub([step.provider, states(step.outcome), step.ms == null ? null : "Время " + duration(step.ms)]
+          .filter(Boolean).join(" · "))))
+        : [empty("Шаги не записаны.")])] : []),
+    ...(skippedSteps.length ? [h("h3", {}, "Пропущенные шаги"), ...skippedSteps.map(step => box("breq-attempt",
+      h("strong", {}, step.model || step.provider || "—"),
+      sub([step.provider, skippedReasons[step.reason] ?? step.reason,
+        step.timeout_ms == null ? null : "Тайм-аут по настройке " + duration(step.timeout_ms)]
+        .filter(Boolean).join(" · "))))] : []),
     h("h3", {}, "Попытки"),
     ...(data.attempts.length ? data.attempts.map(attempt => box("breq-attempt",
       h("strong", {}, attempt.model_served || attempt.model || attempt.provider || "—"),

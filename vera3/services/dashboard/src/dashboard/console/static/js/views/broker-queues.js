@@ -89,7 +89,8 @@ export function brokerQueues(root, ctx) {
     const active = activeSettings(q);
     detail.replaceChildren(...[
       box("bq-head", box("bq-heading", h("h3", {}, chainName(q.name)), named(q.name) && h("small", {}, q.name)),
-        h("small", {}, KIND[q.kind] || q.kind)),
+        h("small", {}, [KIND[q.kind] || q.kind, q.active_version == null ? null : `Версия ${q.active_version}`]
+          .filter(Boolean).join(" · "))),
       q.kind === "system" ? box("bq-locked", h("small", {},
         "Системная цепочка для обычного чата всех проектов.")) : null,
       editable(q) ? stepsForm(screen, q) : active && box("bq-steps", active.steps.map(step => stepText(step)).join(" → ")),
