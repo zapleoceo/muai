@@ -61,6 +61,13 @@ CATALOG = {
     "rel-extract": ("Извлечение связей", "rel_extract", None),
     "rel-verify": ("Проверка связей", "rel_verify", None),
 }
+# Серверная идентичность владельца и операции: tool -> (operation_owner, operation).
+# Отдельные метки, не заменяют agent/employee. Финансист и чужие операции остаются за своим владельцем.
+OPERATIONS = {
+    "dispatcher": ("dispatcher", "decision"),
+    "triage": ("dispatcher", "triage"),
+    "triage-batch": ("dispatcher", "triage-batch"),
+}
 DYNAMIC = {"voice-session", "voice-merge", "claude-session", "claude-merge", "triage-batch", *GRAPH}
 # Рабочая запись агента (get_agent(runtime=True)) читалась из базы на каждый вызов модели.
 # Теперь живёт в процессе столько секунд: правка в Пульте доходит до других процессов
@@ -175,7 +182,9 @@ async def save_combined(role: str, agent: str, text: str, role_version: int, too
 def _runtime(tool: dict, role: dict) -> dict:
     # Broker accepts at most 20 decimal digits. Reserve the high 32 bits for the role.
     version = (role["version"] << 32) | tool["version"]
-    return {**tool, "employee": role["id"], "employee_version": role["version"], "tool_version": tool["version"],
+    owner, operation = OPERATIONS.get(tool["id"], (None, None))
+    identity = {"operation_owner": owner, "operation": operation} if owner else {}
+    return {**tool, **identity, "employee": role["id"], "employee_version": role["version"], "tool_version": tool["version"],
             "version": version, "prompt": _compose(role["prompt"], tool["prompt"]),
             "role_prompt": role["prompt"], "tool_prompt": tool["prompt"]}
 
@@ -291,6 +300,13 @@ async def prepare_payload(agent: str, payload: dict, *,
     labels["employee"] = entry["employee"]
     labels["employee_version"] = str(entry["employee_version"])
     labels["tool_version"] = str(entry["tool_version"])
+    # Пара серверная: у dispatcher/triage/triage-batch вычисленные значения, у прочих агентов
+    # одноимённые метки вызывающего удаляются.
+    labels.pop("operation_owner", None)
+    labels.pop("operation", None)
+    if "operation_owner" in entry:
+        labels["operation_owner"] = entry["operation_owner"]
+        labels["operation"] = entry["operation"]
     if agent == "studio":
         labels.setdefault("agent", agent)
         labels["registry_agent"] = agent
