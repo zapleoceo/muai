@@ -1,0 +1,79 @@
+"""A fresh pending CI mail is reconsidered only with the exact successful attempt."""
+from datetime import timedelta
+
+import pytest
+from ci_mail_kit import KEY, RUN, arrive, ci_env
+from ci_path_kit import change, settle, world
+from test_gmail_mark_read_exact import proven
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_office_mail import OfficeMailItemRow
+from vera_shared.office.mail_intake import ci_mark_proof, ci_pending_green
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def env(monkeypatch):
+    ci_env(monkeypatch)
+    monkeypatch.delenv("GMAIL_MARK_READ_EXACT", raising=False)
+    monkeypatch.setattr(ci_pending_green, "_last", {})
+
+
+async def pending(monkeypatch):
+    google, github, calls = await world(
+        monkeypatch, "on", run=proven(RUN, status="in_progress", conclusion=None))
+    await arrive()
+    await settle()
+    assert "UNREAD" in google.labels and not calls
+    await change(OfficeMailItemRow, KEY,
+                 created_at=utc_naive_now() - ci_pending_green.INTERVAL - timedelta(seconds=1))
+    return google, github, calls
+
+
+async def test_exact_pending_attempt_turns_green_and_read(sqlite_db, monkeypatch):
+    google, github, calls = await pending(monkeypatch)
+    github.runs[RUN] = proven(RUN, "success")
+    await settle()
+    async with get_session() as db:
+        item = await db.get(OfficeMailItemRow, KEY)
+        assert item.reason == "succeeded"
+        assert ci_mark_proof.valid(item.data, KEY, item.reason)
+    assert calls and "UNREAD" not in google.labels
+    count = len(calls)
+    await settle()
+    assert len(calls) == count
+
+
+@pytest.mark.parametrize("change_", [
+    {"run_attempt": 2}, {"repository": {"full_name": "other/repo"}},
+    {"conclusion": "cancelled"}, {"conclusion": "failure"}, {"run_number": None},
+])
+async def test_other_results_keep_pending_unread(sqlite_db, monkeypatch, change_):
+    google, github, calls = await pending(monkeypatch)
+    github.runs[RUN] = {**proven(RUN, "success"), **change_}
+    await settle()
+    async with get_session() as db:
+        assert (await db.get(OfficeMailItemRow, KEY)).reason == "pending"
+    assert "UNREAD" in google.labels and not calls
+
+
+async def test_unlisted_scope_prevents_recheck(sqlite_db, monkeypatch):
+    google, github, calls = await pending(monkeypatch)
+    monkeypatch.setenv("GMAIL_MARK_READ_EXACT", "[]")
+    github.runs[RUN] = proven(RUN, "success")
+    count = github.calls
+    await settle()
+    assert github.calls == count and "UNREAD" in google.labels and not calls
+
+
+async def test_real_failure_letter_after_pending_is_not_swallowed(sqlite_db, monkeypatch):
+    google, github, calls = await pending(monkeypatch)
+    github.runs[RUN] = proven(RUN)
+    await arrive(2, letter_id="def456")
+    await settle()
+    async with get_session() as db:
+        item = await db.get(OfficeMailItemRow, KEY)
+        assert item.decision in ("notified", "card_opened")
+        assert item.task_ids
+    assert "UNREAD" in google.labels and not calls

@@ -22,7 +22,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import flags
 from vera_shared.db.engine import get_session
-from vera_shared.office.mail_intake import ci_github, ci_mark_proof, ci_resolve, ci_rules, trust
+from vera_shared.office.mail_intake import (
+    ci_github,
+    ci_mark_proof,
+    ci_pending_green,
+    ci_resolve,
+    ci_rules,
+    trust,
+)
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable, RunFacts
 from vera_shared.office.mail_intake.ci_mail import CiMail, failure_repo, run_from_text
@@ -114,7 +121,12 @@ async def _record(event_id: int, key: str, v: Verified | None, reason: str | Non
         if at is not None and at >= event_id:
             return "duplicate"
         prior = await repo.seen(s, key)
-        if prior is not None:
+        # A notification may arrive again when its previously pending attempt finishes.
+        # That is the first real result, not a duplicate of the pending observation.
+        resolving_pending = (not dry and prior is not None and prior.decision == "ignored"
+                             and prior.reason == "pending" and v is not None
+                             and v.skip != "pending")
+        if prior is not None and not resolving_pending:
             decision = "duplicate"
             tasks = list(prior.task_ids) if prior.decision in ("notified", "card_opened") else []
         elif v is None or v.skip:
@@ -122,10 +134,14 @@ async def _record(event_id: int, key: str, v: Verified | None, reason: str | Non
         else:
             decision, tasks, reason = await _route(s, v, key, now, dry)
         if decision != "duplicate":
-            await repo.add_item(s, key=key, kind="ci", decision=decision, reason=reason,
-                                task_ids=tasks, now=now,
-                                data=(v.mark_proof if v and not dry and decision == "ignored"
-                                      else None))
+            proof = v.mark_proof if v and not dry and decision == "ignored" else None
+            if resolving_pending and prior is not None:
+                # Keep the unique journal key, replacing only its preliminary result.
+                prior.decision, prior.reason = decision, reason
+                prior.task_ids, prior.data = tasks, proof
+            else:
+                await repo.add_item(s, key=key, kind="ci", decision=decision, reason=reason,
+                                    task_ids=tasks, now=now, data=proof)
         if not dry:
             await repo.bind_attempt(s, event_id, key, tasks, now)
         await repo.set_cursor(s, CONSUMER, event_id, now)
@@ -199,4 +215,6 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None,
             done[decision] = done.get(decision, 0) + 1
             if on_bound and current == "on":
                 on_bound(event_id)
+        if on_bound and current == "on" and not done.get("stopped"):
+            await ci_pending_green.recheck(http)
     return {"mode": current, **done}
