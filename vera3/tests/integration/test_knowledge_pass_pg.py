@@ -193,18 +193,18 @@ async def test_a_wrong_confirmation_is_recalled(db):
     assert len((await load_wiki()).topics) == 1
 
 
-async def test_personal_waits_unmarked_and_a_code_is_examined(db):
+async def test_personal_waits_unmarked_is_work_and_a_code_is_examined(db):
     rows = [await _said(db, 1), await _said(db, 2), await _said(db, 3, "Решили, код 482913"), await _said(db, 4)]
     for row, mark in ((rows[0], True), (rows[1], None), (rows[3], False)):
         await db.execute("INSERT INTO inbox_items (source_kind, source_ref, status, steps, personal)"
                          " VALUES ('event', $1, 'new', '[]', $2)", str(row), mark)
     await drain()
     run = await run_pass(10)
-    assert (run.counts["personal"], run.counts["code"], run.counts["facts"]) == (2, 1, 1)
+    assert (run.counts["personal"], run.counts["code"], run.counts["facts"]) == (1, 1, 2)
     assert await db.fetch("SELECT event_row_id FROM knowledge_events WHERE facts_rule IS NULL ORDER BY 1") == [
-        (rows[0],), (rows[1],)]
+        (rows[0],)]
     await db.execute("UPDATE inbox_items SET personal = false")
-    assert (await run_pass(10)).counts["facts"] == 2
+    assert (await run_pass(10)).counts["facts"] == 1
 
 
 async def test_undo_returns_the_events_but_not_the_verdicts(db):

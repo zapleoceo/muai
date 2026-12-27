@@ -12,11 +12,16 @@ from dashboard.console.vera import wiki as routes
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.knowledge.candidates import FactMoved, NoSuchFact, load_candidates
+from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.entity_keys import entity_key
+from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.facts import FactStatus
+from vera_shared.knowledge.origins import personal_mark, readable_rows
 from vera_shared.knowledge.scope import Reader
 from vera_shared.knowledge.wiki import load_wiki
+from vera_shared.office.intake_common import office_room
 from wiki_kit import NOW, add_entity, add_event, add_fact, knowledge_tables
 
 URL = "/console/api/vera/wiki"
@@ -33,6 +38,12 @@ async def cafe(sqlite_db) -> int:
 async def _mark(event: int, personal: bool | None) -> None:
     async with get_session() as s:
         s.add(InboxItemRow(source_kind="event", source_ref=str(event), personal=personal, occurred_at=NOW))
+
+
+async def _personal_card(event: int) -> None:
+    async with get_session() as s:
+        s.add(RoomTaskRow(room=office_room(), task_id=f"vera-inbox-{event}", title="t", created_by="dot",
+                          personal=True, refs=[{"kind": "event", "ref": str(event)}]))
 
 
 @pytest.mark.asyncio
@@ -77,17 +88,37 @@ async def test_an_answer_is_closed_together_with_its_question(cafe, status):
 @pytest.mark.parametrize("status", ["proposed", "confirmed"])
 async def test_what_became_personal_is_closed_everywhere(cafe, status):
     for topic, key, mark in (("project:veranda", "p", True), (entity_key(cafe), "own", True),
-                             (entity_key(cafe), "undecided", None), (entity_key(cafe), "cleared", False)):
+                             (entity_key(cafe), "undecided", None), (entity_key(cafe), "cleared", False),
+                             (entity_key(cafe), "carded", None)):
         event = await add_event(key)
         await add_fact(topic, event, key, key=key, status=status)
         await _mark(event, mark)
+        if key == "carded":
+            await _personal_card(event)
     family = await add_event("fam")
     await add_fact("project:veranda", family, "fam", key="fam", status=status)
     async with get_session() as s:
         (await s.get(EventRow, family)).project = "family"
     found = ({st.text for st in (await load_candidates()).items} if status == "proposed"
              else {st.text for t in (await load_wiki()).topics for st in t.statements})
-    assert found == {"cleared"}
+    assert found == {"cleared", "undecided"}
+
+
+@pytest.mark.asyncio
+async def test_an_unmarked_record_is_work_for_parsing_only(cafe):
+    """Решение владельца 27.12.2026: разбор берёт запись без отметки, строгие читатели — нет."""
+    unmarked, personal, cleared, carded = [await add_event(key) for key in ("u", "p", "c", "card")]
+    for event, mark in ((unmarked, None), (personal, True), (cleared, False), (carded, None)):
+        await _mark(event, mark)
+    await _personal_card(carded)
+    events = [unmarked, personal, cleared, carded]
+    async with get_session() as s:
+        parsing = await load_contexts(s, events)
+        strict = await load_contexts(s, events, unmarked_is_personal=True)
+        readable = await readable_rows(s, events, Reader.OWNER, await load_accounts(s))
+    assert [parsing[event].private for event in events] == [False, True, False, True]
+    assert [strict[event].private for event in events] == [True, True, False, True]
+    assert personal_mark(None, None) is None and readable <= set(events)
 
 
 @pytest.mark.asyncio
