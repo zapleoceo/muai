@@ -1,37 +1,55 @@
-"""Значки пунктов бокового меню Пульта квадратные и не сжимаются (ширины 375, 768, 1280 px)."""
-import re
-from pathlib import Path
+"""Значки пунктов меню окна «Офис» квадратные в настоящем Chromium на 375/768/1280; соседнее окно не тронуто."""
+from __future__ import annotations
 
-from dashboard.console.pages import STATIC_DIR
+import pytest
+import test_console_browser as shared
+from test_console_library import WEBP, library
 
-CSS = Path(STATIC_DIR) / "css" / "apps.css"
+served = shared.served
+chromium = shared.chromium
+__all__ = ["library"]
+pytestmark = pytest.mark.asyncio
 
-
-def _rule(selector: str) -> dict[str, str]:
-    text = CSS.read_text(encoding="utf-8")
-    match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", text)
-    assert match, selector
-    return dict(part.split(":", 1) for part in match.group(1).split(";") if ":" in part)
-
-
-def test_item_images_have_equal_fixed_sides_and_do_not_shrink():
-    rule = _rule(".section-strip>aside .item img")
-    assert rule["width"] == rule["height"] == "20px"
-    assert rule["flex"] == "none"
+SECTIONS = ("tasks", "prompt-proposals", "agents-live")
+BOX = "el => { const r = el.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }"
 
 
-def test_item_svg_icons_do_not_shrink_in_two_line_labels():
-    assert _rule(".section-strip>aside .item svg")["flex"] == "none"
+async def _paint_library(page, folder) -> None:
+    names = await page.evaluate("""async keys => {
+      const {ICONS} = await import("/console/static/js/library.js");
+      return keys.map(key => ICONS[key]);
+    }""", [*SECTIONS, "app:office"])
+    for theme in ("aluminum", "graphite"):
+        for name in names:
+            for size in ("sm-24", "sm-48", "sm-64", "64", "128", "256"):
+                (folder / theme / f"{name}-{size}.webp").write_bytes(WEBP)
 
 
-def test_header_icon_rule_is_untouched_and_item_rule_comes_after_it():
-    text = CSS.read_text(encoding="utf-8")
-    assert _rule(".section-strip>aside img")["width"] == "30px"
-    assert text.index(".section-strip>aside img{") < text.index(".section-strip>aside .item img{")
+@pytest.mark.parametrize("width", [375, 768, 1280])
+async def test_office_menu_icons_are_square_and_other_windows_keep_theirs(library, served, chromium, width):
+    page, problems = await shared.open_console(chromium, served, width)
+    try:
+        await _paint_library(page, library)
+        await page.reload(wait_until="domcontentloaded")
+        await page.goto(f"{served}/console/#tasks")
+        office = shared.window(page, "office").locator("aside")
+        await office.locator('[data-section="prompt-proposals"] img').wait_for(state="attached")
+        items = [office.locator(f'[data-section="{key}"] img') for key in ("tasks", "prompt-proposals")]
+        if width == 375:
+            for item in items:
+                assert not await item.is_visible()
+        else:
+            for item in items:
+                assert await item.evaluate(BOX) == [20, 20]
+            assert await office.locator(".app-heading img").evaluate("el => el.getBoundingClientRect().width") == 30
+        await shared.shot(page, f"{width}-office-menu")
 
-
-def test_no_media_rule_resizes_item_images_unevenly():
-    for path in (Path(STATIC_DIR) / "css").glob("*.css"):
-        for body in re.findall(r"\.item\s+img\s*\{([^}]*)\}", path.read_text(encoding="utf-8")):
-            sides = dict(p.split(":", 1) for p in body.split(";") if ":" in p)
-            assert sides.get("width") == sides.get("height"), path
+        await page.goto(f"{served}/console/#agents-live")
+        team = shared.window(page, "team").locator('aside [data-section="agents-live"] img')
+        await team.wait_for(state="attached")
+        if width != 375:
+            assert await team.evaluate(BOX) == [30, 20]
+        # 404 — значки остальных разделов, которых в тестовой библиотеке нет: вместо них рисованные
+        assert not [p for p in problems if "404" not in p]
+    finally:
+        await page.context.close()
