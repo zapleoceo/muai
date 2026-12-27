@@ -156,6 +156,7 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 }
 @container(max-width:410px){
   .section-strip>aside .item :is(svg,img){display:none}
+  .win[data-win="office"] .section-strip>aside .item :is(svg,img){display:block}
 }
 .sections-menu{display:none}
 /* An outward ring gets cropped by the horizontal section scroller and the dock. */

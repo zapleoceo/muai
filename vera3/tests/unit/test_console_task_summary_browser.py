@@ -138,7 +138,7 @@ STATES = {
     "problem": ("Нет движения", "Исполнитель не ответил на два запроса", "уже 3 ч", "work", "serious"),
     "blocked": ("Заблокирована", "Дальше: Дмитрий разрешает Хабу запись в репозитории", "уже 39 мин", "work", "critical"),
     "done": ("Готово", None, ":", "done", "good"),
-    "new": ("Никто не взял", "диспетчер подбирает исполнителя", "уже 2 мин", "created", "warning"),
+    "new": ("Никто не взял", "требуется назначение PM", "уже 2 мин", "created", "warning"),
 }
 
 
@@ -318,7 +318,7 @@ async def test_board_names_the_executor_once(served, chromium, width):
             "same": ["Исполнитель Claude, Acer: Порядок Claude Opus 5.6"],
             "two": ["Исполнитель Claude, Acer: Порядок Claude Opus 5.6"],
             "until": ["Назначен Codex Asus модель неизвестна"],
-            "free": ["Исполнителя подбирает Диспетчер"], "stop": ["Назначен Дима"],
+            "free": ["Требуется назначение PM"], "stop": ["Назначен Дима"],
         }.items():
             await expect(board.locator(f"[data-task={ident}] .executor-line")).to_have_text(lines)
         await expect(board).not_to_contain_text("Acer_Project_Cleanup")

@@ -1670,8 +1670,25 @@ async def test_broker_usage_and_queue(served, chromium, monkeypatch, width):
     async with page.expect_request(lambda req: "/broker/requests?" in req.url
                                    and "workflow=daily-report" in req.url and "tz=UTC" in req.url):
         await panel.get_by_role("button", name="Запросы по этой строке").click()
-    assert await content.get_by_label("Сценарий", exact=True).input_value() == "daily-report"
-    assert await content.get_by_label("По дату", exact=True).input_value() == "2026-12-07"
+    table = content.get_by_role("table", name="Запросы Брокера")
+    project_filter = table.get_by_role("button", name="Проект", exact=True)
+    assert await project_filter.get_attribute("data-filtered") == "true"
+    await project_filter.click()
+    project = page.get_by_role("dialog", name="Проект", exact=True)
+    assert await project.get_by_label("Сценарий", exact=True).input_value() == "daily-report"
+    async with page.expect_request(lambda req: "/broker/requests?" in req.url
+                                   and "workflow=daily-report" in req.url and "to=2026-12-07" in req.url
+                                   and "tz=UTC" in req.url):
+        await project.get_by_role("button", name="Применить").click()
+    time_filter = table.get_by_role("button", name="Время", exact=True)
+    assert await time_filter.get_attribute("data-filtered") == "true"
+    await time_filter.click()
+    time_menu = page.get_by_role("dialog", name="Время", exact=True)
+    assert await time_menu.get_by_label("По дату", exact=True).input_value() == "2026-12-07"
+    async with page.expect_request(lambda req: "/broker/requests?" in req.url
+                                   and "workflow=daily-report" in req.url and "to=2026-12-07" in req.url
+                                   and "tz=UTC" in req.url):
+        await time_menu.get_by_role("button", name="Применить").click()
     await go(page, "broker", "usage")
     rendered = content.locator(".rendered")
     async with page.expect_request("**/studio/usage?start=*&end=*"):

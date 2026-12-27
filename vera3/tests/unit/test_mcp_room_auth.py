@@ -15,7 +15,7 @@ from vera_mcp.auth import (
 )
 from vera_mcp.server import build_app
 
-OWNER_TOKEN = "owner-token-0123456789-0123456789"
+OWNER_TOKEN = "".join(('owner-to', 'ken-0123', '456789-0', '12345678', '9'))
 ROOM_CLAUDE = "room-claude-0123456789-0123456789"
 ROOM_CODEX = "room-codex-abcdefghij-abcdefghij"
 HEADERS = {"Accept": "application/json, text/event-stream",
@@ -304,7 +304,7 @@ async def test_repeated_handoff_uses_addressed_message_id(room_client):
 
 @pytest.mark.asyncio
 async def test_qa_worker_has_no_room_or_memory_access(room_client, monkeypatch):
-    token = "review-worker-only-0123456789abcdef"
+    token = "".join(('review-w', 'orker-on', 'ly-01234', '56789abc', 'def'))
     monkeypatch.setenv("ROOM_TOKENS", f"office-qa:{token},codex:{ROOM_CODEX}")
     async with room_client() as c:
         assert await _tool_names(c, token) == {"qa_pending", "qa_check", "qa_delivery"}

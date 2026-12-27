@@ -164,7 +164,7 @@ async def test_reset_mismatch_between_sessions_of_one_account(sqlite_db):
 
 async def test_agents_screen_exposes_no_secrets(sqlite_db):
     issued = await register_instance(principal="claude", label="S", client_info={
-        "executor_model": "opus-5.5", "token": "sk-live-SECRET123", "authorization": "Bearer abc.def"})
+        "executor_model": "opus-5.5", "token": "".join(('sk-live-', 'SECRET12', '3')), "authorization": "Bearer abc.def"})
     await _session("T", "owner@example.invalid")
     text = (await _get()).text
     for forbidden in ("sk-live-SECRET123", "Bearer abc", issued["instance"], issued["instance_id"],

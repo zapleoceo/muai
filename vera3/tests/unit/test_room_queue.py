@@ -284,6 +284,7 @@ async def test_display_keeps_a_typed_external_wait_in_its_own_work_cycle(sqlite_
                  for tid, row in zip(keys, rows, strict=True)}
         assert board["external"].state == "unassigned" and board["external"].wait_elapsed
         assert board["external"].attention_reason == "Подтверждение среды"
+        assert board["external"].waits_for.kind == "external"
         assert board["external"].waits_for.agent == decision_owner
         assert board["ci"].waits_for.kind == "ci"
         assert board["ci"].waits_for.check == "muai#121 · quality · SHA aaaaaaaaa"

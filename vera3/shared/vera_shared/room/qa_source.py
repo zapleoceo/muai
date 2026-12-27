@@ -55,3 +55,14 @@ def latest_run(item: Row, runs: list[Row]) -> Row | None:
     """The newest own run: a later attempt or run replaces the earlier result."""
     own = [run for run in runs if own_run(item, run)]
     return max(own, key=lambda r: (r["run_number"], r.get("run_attempt") or 1), default=None)
+
+
+
+def latest_linked_run(item: Row, runs: list[Row]) -> Row | None:
+    """Newest own run linked to the exact PR and source; its base needs checkout verification."""
+    def linked(r):
+        return any(p.get("number") == item["pr"] and (p.get("head") or {}).get("sha") == item["sha"]
+                   for p in r.get("pull_requests") or [])
+    # An explicitly different PR can be ignored, an unlinked newer run cannot.
+    latest = latest_run(item, [r for r in runs if not r.get("pull_requests") or linked(r)])
+    return latest if latest and linked(latest) else None

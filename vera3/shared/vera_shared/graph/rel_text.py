@@ -67,6 +67,25 @@ def mentions(fact: str | None, end: End) -> bool:
     return any(_matches(k, w) for k in _keys(end.names) for w in words)
 
 
+def first_mention(fact: str | None, end: End) -> int | None:
+    """Позиция (в символах свёрнутого по регистру факта), где конец назван впервые.
+
+    Автор назван «я»/«мой» — берётся первое местоимение. None — конец не назван."""
+    if not fact:
+        return None
+    low = fact.casefold()
+    if end.author:
+        hit = _FIRST_PERSON.search(low)
+        if hit:
+            return hit.start()
+    keys = _keys(end.names)
+    for m in re.finditer(r"[^\W\d_]{2,}", low):
+        word = word_key(m.group(0))
+        if any(_matches(k, word) for k in keys):
+            return m.start()
+    return None
+
+
 def fact_names_both_ends(evidence: Evidence) -> bool:
     return (mentions(evidence.fact, evidence.subject)
             and mentions(evidence.fact, evidence.object))

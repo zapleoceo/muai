@@ -182,3 +182,65 @@ async def test_stats_have_numbers_only(db):
     shown = format_stats(stats)
     assert "gmail / 1" in shown
     assert not any(hidden in shown for hidden in (SECRET_TEXT, "somebody", MAILBOX))
+
+
+async def test_prefilter_preserves_source_index_retry_and_live_ingest(db, monkeypatch):
+    generic = await add_event(db, "noop", "Обычный разговор без решения")
+    candidate = await add_event(db, "candidate")
+    await forget_changes(db)
+
+    async def crash(*_):
+        raise RuntimeError("crash")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(intake_repo, "save_archive", crash)
+        with pytest.raises(RuntimeError):
+            await run_pass(10)
+    assert await db.fetchval("SELECT count(*) FROM knowledge_events") == 0
+    report = await run_pass(10)
+    assert report.counts == {"prefiltered": 1, "queued": 1}
+    assert await queue_rows(db) == [("candidate", 1, "new", "pending")]
+    assert await db.fetchval("SELECT count(*) FROM knowledge_events") == 2
+    assert [tuple(r) for r in await db.fetch(
+        "SELECT event_id, processed_seq FROM knowledge_events ORDER BY event_id")] == [
+        ("candidate", 0), ("noop", -1)]
+    assert await db.fetchval("SELECT content_text FROM events WHERE id = $1", generic) == (
+        "Обычный разговор без решения")
+    assert (await run_pass(10)).archive == 0
+
+    # Legitimate ready transition/replay of exactly the same body with a newly available signal.
+    await db.execute("UPDATE events SET triage_status = 'processing' WHERE id = $1", generic)
+    await db.execute("""
+        UPDATE events SET triage_status = 'done', triage_metadata =
+            '{"signals":[{"type":"decision","summary":"Решили проверить"}]}'::jsonb
+        WHERE id = $1""", generic)
+    await run_pass(10)
+    assert await queue_rows(db) == [
+        ("candidate", 1, "new", "pending"), ("noop", 1, "new", "pending")]
+    assert await db.fetchval("SELECT processed_seq FROM knowledge_events WHERE event_id = 'noop'") == 0
+    await db.execute("DELETE FROM knowledge_cursors")
+    assert (await run_pass(10)).counts == {"unchanged": 2}
+    assert len(await queue_rows(db)) == 2
+
+    # Existing source and audit survive; normal live edit and withdrawal still enqueue.
+    await db.execute("UPDATE events SET content_text = 'Новое сообщение' WHERE id = $1", candidate)
+    await db.execute("UPDATE events SET triage_status = 'hidden' WHERE id = $1", generic)
+    await run_pass(10)
+    assert await queue_rows(db) == [
+        ("candidate", 1, "new", "pending"), ("candidate", 2, "changed", "pending"),
+        ("noop", 1, "new", "pending"), ("noop", 2, "retracted", "pending")]
+    assert await db.fetchval("SELECT count(*) FROM events") == 2
+
+
+async def test_prefilter_marker_ends_on_edit_or_withdrawal_without_late_candidate(db):
+    changed = await add_event(db, "edit", "Обычный разговор без решения")
+    hidden = await add_event(db, "hidden", "Обычный разговор без решения")
+    # Both incoming journal entries are indexed first; the archive sees them unchanged.
+    assert (await run_pass(10)).counts == {"prefiltered": 2, "unchanged": 2}
+    assert await db.fetchval("SELECT count(*) FROM knowledge_events WHERE processed_seq = -1") == 2
+    await db.execute("UPDATE events SET content_text = 'Решили перенести встречу' WHERE id = $1", changed)
+    await db.execute("UPDATE events SET triage_status = 'hidden' WHERE id = $1", hidden)
+    await run_pass(10)
+    assert await queue_rows(db) == [
+        ("edit", 2, "changed", "pending"), ("hidden", 2, "retracted", "pending")]
+    assert await db.fetchval("SELECT count(*) FROM knowledge_events WHERE processed_seq = 0") == 2

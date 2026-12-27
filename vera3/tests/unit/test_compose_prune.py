@@ -25,3 +25,9 @@ def test_builder_prune_daily_with_age_filter() -> None:
     cmd = _prune_command()
     assert "n % 24" in cmd
     assert "docker builder prune -f --filter until=72h" in cmd
+
+
+def test_old_copies_run_hourly_from_a_read_only_directory() -> None:
+    assert "sh /prune/old_copies.sh" in _prune_command()
+    assert "- ./prune:/prune:ro" in COMPOSE.read_text(encoding="utf-8")
+

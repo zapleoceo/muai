@@ -101,7 +101,10 @@ async def test_touch_keeps_large_targets(served, chromium):
     await context.add_cookies(cookies)
     page = await context.new_page()
     await page.goto(f"{served}/console/#broker-requests")
-    apply = window(page, "broker").get_by_role("button", name="Применить")
+    header = window(page, "broker").get_by_role("table", name="Запросы Брокера").get_by_role("button", name="Время", exact=True)
+    await header.click()
+    assert (await header.bounding_box())["height"] >= 44
+    apply = page.get_by_role("dialog", name="Время").get_by_role("button", name="Применить")
     await apply.wait_for()
     assert (await apply.bounding_box())["height"] >= 44
     await context.close()

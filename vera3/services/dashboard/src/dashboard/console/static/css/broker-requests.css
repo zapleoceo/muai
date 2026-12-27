@@ -3,14 +3,13 @@
 .breq-list { min-width:0 }
 .breq-heading { flex-wrap:wrap; gap:8px }
 .bo-export { display:inline-flex; align-items:center; justify-content:center; min-width:var(--target); min-height:var(--target); color:var(--br-color); padding:4px 8px }
-.breq-form,.breq-fields { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px }
-.breq-form { grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.35fr) }
-.breq-form .field { min-width:0 }
-.breq-form input,.breq-form select { width:100%; min-width:0 }
-.breq-more,.breq-actions { grid-column:1 / -1 }
-.breq-more summary { cursor:pointer; width:max-content }
-.breq-fields { margin-top:8px }
-.breq-range { display:grid; grid-column:span 2; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+.breq-controls { gap:6px; flex-wrap:wrap; align-items:center }
+.breq-controls .breq-active { flex:1; min-width:0; gap:4px; flex-wrap:wrap }
+.breq-active:empty { display:none }
+.breq-column-form .field :is(input,select) { max-width:100%; min-width:0; width:100% }
+.breq-column-form .breq-order { gap:6px; flex-wrap:wrap }
+.breq-column-form .breq-order [aria-pressed=true] { color:var(--accent); background:var(--tint) }
+.breq-column-pick { display:flex; gap:10px; align-items:center; min-height:var(--target); cursor:pointer }
 .breq-status:empty,.breq-paging:empty { display:none }
 .breq-status,.breq-paging { display:flex; flex-wrap:wrap; gap:8px }
 .breq-notice { margin:0; color:var(--muted) }
@@ -18,20 +17,24 @@
 .breq-scroll,.breq-top-scroll { max-width:100%; overflow-x:auto; overscroll-behavior-x:contain }
 .breq-top-scroll { margin-inline:1px; padding-bottom:2px; scrollbar-color:var(--muted) var(--pane) }
 .breq-top-scroll > div { height:4px }
-.breq-table { width:100%; min-width:1030px; border-collapse:collapse; table-layout:fixed }
+.breq-table { width:100%; min-width:var(--breq-min-width,1030px); border-collapse:collapse; table-layout:fixed }
 .breq-table th,.breq-table td { padding:7px 9px; text-align:left; vertical-align:middle }
-.breq-table th:nth-child(2),.breq-table th:nth-child(7) { width:15% }
-.breq-table th:nth-child(4) { width:13% }
-.breq-table th:nth-child(9) { width:7% }
+.breq-table th:is([data-column=id],[data-column=model]) { width:15% }
+.breq-table th[data-column=type] { width:13% }
+.breq-table th[data-column=tokens] { width:7% }
+.breq-table th:is([data-column=time],[data-column=provider]) { width:11% }
+.breq-table th[data-column=cost] { width:10% }
 .breq-table td { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-.breq-table td:nth-child(4) { white-space:normal }
+.breq-table td[data-column=type] { white-space:normal }
 .breq-table tbody tr.selected { background:var(--tint) }
 .breq-table tbody tr[data-key] { cursor:pointer }
 .breq-table .breq-sort,.breq-table .breq-id { display:inline-block; padding:3px 0; max-width:100%; min-height:var(--target);
   border:0; background:none; box-shadow:none; color:inherit; font:inherit; text-align:left; cursor:pointer;
   vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .breq-table .breq-id { color:var(--br-color); text-decoration:underline }
-.breq-table th > span { margin-left:4px; color:var(--br-color) }
+.breq-table .breq-sort { display:block; width:100%; white-space:normal; overflow-wrap:normal; text-overflow:clip }
+.breq-header-mark { color:var(--muted); display:inline-block; margin-inline-start:1px; white-space:nowrap; font-size:var(--fs-s) }
+.breq-sort[data-filtered=true],.breq-sort[data-filtered=true] .breq-header-mark,.breq-table th[aria-sort]:not([aria-sort=none]) .breq-header-mark { color:var(--accent) }
 .breq-state { display:inline-block; max-width:100%; padding:2px 7px; border-radius:var(--radius-pill); background:var(--control); }
 .breq-state:is([data-state="done"],[data-state="ok"]) { color:var(--green); background:var(--green-soft); }
 .breq-state:is([data-state="error"],[data-state="failed"]) { color:var(--red); background:var(--red-soft); }
@@ -50,23 +53,16 @@
   .breq-grid { --breq-details-stacked:1 }
   .breq-grid:has(.breq-drawer:not([hidden])) { grid-template-columns:minmax(0,1fr) }
   .breq-drawer { grid-row:1; position:static; max-height:none; border:0; border-bottom:1px solid var(--line); border-radius:0; background:none; padding:8px 0 16px }
-  .breq-form,.breq-fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
-@container(max-width:400px) {
-  .breq-range { grid-template-columns:minmax(0,1fr) }
-  .breq-form :is(input,select), .breq-actions button { max-width:100% }
-  .breq-actions { flex-wrap:wrap }
-}
-
 /* Keep sorting and all fields in the same table when a drawer narrows the list. */
 .breq-table-area { container: request-list / inline-size }
-.breq-actions .breq-toggle { margin-inline-start:auto }
-.breq-actions .breq-toggle[aria-pressed=true] { color:var(--accent); background:var(--tint) }
+.breq-controls .breq-toggle { margin-inline-start:auto }
+.breq-controls .breq-toggle[aria-pressed=true] { color:var(--accent); background:var(--tint) }
 @container request-list (min-width:780px) and (max-width:1029px) {
   .breq-table-area:not(.breq-wide) .breq-table { min-width:0 }
   .breq-table-area:not(.breq-wide) .breq-table :is(td,th) { padding:8px 4px }
-  .breq-table-area:not(.breq-wide) .breq-table :is(th:nth-child(2),th:nth-child(7)) { width:12% }
-  .breq-table-area:not(.breq-wide) .breq-table .breq-sort { white-space:normal; overflow-wrap:anywhere }
+  .breq-table-area:not(.breq-wide) .breq-table th:is([data-column=id],[data-column=model]) { width:12% }
+  .breq-table-area:not(.breq-wide) .breq-table .breq-sort { white-space:normal; overflow-wrap:normal }
 }
 @container request-list (max-width:779px) {
   .breq-table-area:not(.breq-wide) .breq-table { display:block; min-width:0 }
@@ -82,7 +78,7 @@
   }
   .breq-table-area:not(.breq-wide) .breq-table td {
     display:grid; justify-items:start; align-content:start; min-width:0; gap:3px;
-    border:0; padding:0; white-space:normal; overflow-wrap:anywhere; font-size:var(--fs-m);
+    border:0; padding:0; height:auto; overflow:visible; white-space:normal; overflow-wrap:anywhere; font-size:var(--fs-m);
   }
   .breq-table-area:not(.breq-wide) td::before { content:attr(data-label); color:var(--muted); font-size:var(--fs-s) }
   .breq-table-area:not(.breq-wide) td[colspan] { grid-column:1/-1 }

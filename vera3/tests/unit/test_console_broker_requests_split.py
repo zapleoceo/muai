@@ -20,16 +20,15 @@ EXPORTS = {
     "broker-requests.js": ["brokerRequests"],
     "broker-requests-words.js": ["columns", "cost", "duration", "modes", "periods", "requestMode", "shown",
                                  "states"],
-    "broker-requests-filters.js": ["filterFields"],
+    "broker-requests-filters.js": ["requestControls"],
     "broker-requests-details.js": ["detailsView", "requestDrawer"],
     "broker-requests-reads.js": ["interval", "requestReads", "zone"],
 }
 _IMPORT = re.compile(r"""^import\b[^"']*["'](\.{1,2}/[^"']+)["']""", re.MULTILINE)
-#: поля формы в порядке разметки `filterFields` и кнопки формы, как в коде экрана
-FIELDS = ["range", "request_id", "status", "request_kind", "from", "to", "project_name", "provider_name",
-          "model_name", "workflow", "capability", "label", "latency_min", "latency_max", "tokens_min",
-          "tokens_max", "cost_min", "cost_max"]
-FORM_BUTTONS = ["Применить", "Сбросить", "Широкая таблица"]
+#: Каждая видимая колонка имеет отдельное меню; фильтры не вынесены над таблицей.
+FIELDS = [["range", "from", "to"], ["request_id", "label"], ["project_name", "workflow", "capability"],
+          ["request_kind"], ["status"], ["provider_name"], ["model_name"], ["latency_min", "latency_max"],
+          ["tokens_min", "tokens_max"], ["cost_min", "cost_max"]]
 HEADERS = ["Время", "ID запроса", "Проект", "Режим запуска", "Статус", "Провайдер", "Модель",
            "Время ответа", "Токены", "Стоимость"]
 ROW = {"ref": "job-4", "request_id": "job-4", "state": "running", "project": "vera",
@@ -131,14 +130,18 @@ async def test_exports_and_timer_stop_in_the_browser(served, chromium, sqlite_db
         keys, made = await page.evaluate(start)
     assert keys == ["aim", "dispose", "refresh"]
     assert made == [5_000]  # один таймер на экран
-    fields = await page.evaluate("() => [...window.__breq.root.querySelectorAll('.breq-form [name]')].map(e => e.name)")
-    assert fields == FIELDS
-    buttons = await page.evaluate(
-        "() => [...window.__breq.root.querySelectorAll('.breq-form button')].map(e => e.textContent.trim())")
-    assert buttons == FORM_BUTTONS
+    assert await page.locator(".breq-form").count() == 0
     headers = await page.evaluate(
-        "() => [...window.__breq.root.querySelectorAll('.breq-table thead button')].map(e => e.textContent)")
+        "() => [...window.__breq.root.querySelectorAll('.breq-table thead button')].map(e => e.getAttribute('aria-label'))")
     assert headers == HEADERS
+    for index, name in enumerate(HEADERS):
+        await page.evaluate("i => window.__breq.root.querySelectorAll('.breq-table thead button')[i].click()", index)
+        menu = page.get_by_role("dialog", name=name, exact=True)
+        fields = await menu.locator(".breq-column-form [name]").evaluate_all("es => es.map(e => e.name)")
+        assert fields == FIELDS[index]
+        assert await menu.get_by_role("button", name="По возрастанию ↑").count() == 1
+        assert await menu.get_by_role("button", name="По убыванию ↓").count() == 1
+        await menu.get_by_role("button", name="Закрыть", exact=True).click()
 
     # Таймер читает список, пока экран открыт.
     before = reads["requests"]

@@ -63,7 +63,7 @@ function taskView(task) {
   }
   if (task.delivery || task.holder==="vera" || task.handoff || state==="handoff_pending")
     return describe(task.handoff ? "Передаётся" : "Доставляется", assigned
-      ? "Ждём, когда "+assigned+" подтвердит приём" : "Диспетчер подбирает исполнителя", "new");
+      ? "Ждём, когда "+assigned+" подтвердит приём" : "Ждёт назначения PM", "new");
   if (task.waiting_until) return describe(statusText(task),
     task.wait || task.next || (task.wait_elapsed ? "Нужна сверка" : "Ждём до указанного срока"),
     task.wait_elapsed ? "stop" : "until");
@@ -71,7 +71,7 @@ function taskView(task) {
     return describe("Ответ получен", task.attention_reason || "Исполнителю нужно принять ответ и продолжить задачу", "new");
   if (["unassigned","open"].includes(state))
     return describe(task.returned ? "Возвращено в очередь" : assigned ? "Не принято" : "Ищем исполнителя",
-      task.attention_reason || (assigned ? "Ждём подтверждения от "+assigned : "Диспетчер подбирает исполнителя"), "new");
+      task.attention_reason || (assigned ? "Ждём подтверждения от "+assigned : "Ждёт назначения PM"), "new");
   if (state==="paused") return describe(statusText(task), task.next || "Пауза вручную", "wait");
   if (state==="needs_owner") return describe(statusText(task), task.next, "wait");
   if (task.group==="stuck" || ["blocked","stale_progress","lease_expired","recovery_hold"].includes(state)) {

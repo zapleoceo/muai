@@ -5,9 +5,9 @@ import { knownName } from "./names.js";
 import { ownFace } from "./portraits.js";
 import { actorName, agentName } from "./ui.js";
 
-const DISPATCHER = "server_dispatcher", FINAL = ["done", "cancelled"];
+const DISPATCHER = "server_dispatcher", LEGACY = "acer_dispatcher", FINAL = ["done", "cancelled"];
 // Владелец и диспетчер не модели: спрашивать у них паспорт незачем.
-const PLAIN = new Set([DISPATCHER, "owner", "dima"]);
+const PLAIN = new Set([DISPATCHER, LEGACY, "pm", "owner", "dima"]);
 
 /** Имя из книги, а пока она не прочитана, из паспорта. Место и занятие уже в имени. */
 function who(id, role, holder, passport, face) {
@@ -29,7 +29,10 @@ export function executorOf(item) {
   // Никто не держит, а карточка на проверке: прежний исполнитель сейчас не работает, проверяющего называет этап.
   if (item.board_stage === "check") return null;
   if (!low(item.responsible)) return null;
-  if (low(item.responsible) === DISPATCHER) return closed ? null : byName(item, "Исполнителя подбирает");
+  if ([DISPATCHER,LEGACY].includes(low(item.responsible))) {
+    if (closed || item.board_stage === "waiting" || item.board_stage === "paused") return null;
+    return {id:"pm", role:"Требуется назначение", name:"PM", agent:null, face:"pm", model:null};
+  }
   return byName(item, closed ? "Исполнитель" : "Назначен");
 }
 

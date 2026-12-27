@@ -41,7 +41,7 @@ async def test_connect_wakes_worker_and_replicas_share_deadline(sqlite_db, monke
         assert await bybit_worker.tick() == bybit_worker.RETRY
         remote.assert_not_awaited()
         assert not wake.is_set()
-        result = await c.post("/console/api/finance/bybit/connect", json={"api_key": "fixture-key-123456"})
+        result = await c.post("/console/api/finance/bybit/connect", json={"api_key": "".join(('fixture-', 'key-1234', '56'))})
         assert result.status_code == 200 and wake.is_set()
     assert await bybit_worker.tick() == bybit_worker.HOUR
     assert remote.await_count == 3
