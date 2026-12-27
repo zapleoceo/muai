@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -198,14 +198,15 @@ async def check(room: str, task_id: str, key: str, digest: str, checker: Actor, 
 async def start(room: str, task_id: str, key: str, author: Actor, *,
                 owner_approved: bool = False, by_answer: bool = False,
                 request_id: str | None = None, fingerprint: str | None = None,
-                ready: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
+                ready: Callable[[], None] | None = None) -> dict[str, Any]:
     """Израсходовать проверку прямо перед отправкой.
 
     `owner_approved` — владелец нажал кнопку в боте, это знает сервер. `by_answer` — его «да»
     ищется среди ответов в карточке, словам автора веры нет. `request_id` (только Zalo) —
     повтор отправленной заявки вернёт её итог с `duplicate`, не начиная отправку и не требуя
-    связи. `ready` — проверка готовности канала: вызывается только для новой отправки, под
-    блокировкой, после всех проверок и до записи `started`; отказ ничего не расходует.
+    связи. `ready` — быстрый (без ожиданий и ввода-вывода) запрет готовности канала: вызывается
+    только для новой отправки, под блокировкой, после всех проверок и до записи `started`;
+    отказ ничего не расходует. Сам опрос канала идёт до блокировки, внутри неё сети нет.
     """
     async with get_session() as db:
         row = await _row(db, room, task_id)
@@ -230,7 +231,7 @@ async def start(room: str, task_id: str, key: str, author: Actor, *,
         else:
             await _one_at_a_time(db, last["digest"])
         if ready is not None:
-            await ready()
+            ready()
         return await _write(db, row, author, {
             **last, "step": STARTED, "note": "Подтвердил владелец" if approved else None})
 

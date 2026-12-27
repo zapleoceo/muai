@@ -22,8 +22,10 @@ BEFORE = {
     "SendRefused", "Actor", "Message", "Card", "coordinator", "message_digest", "telegram_link",
     "confirm_code", "find", "words_of", "earlier_uncertain", "earlier_sent", "exists",
     "prepare", "check", "start", "finish", "record_direct",
+    # Zalo request_id (карточка muai-office-v6-zalo-outbound-request-dedupe-20261227).
+    "ZALO", "request_fingerprint", "prepare_request",
 }
-STEPS = {"prepare", "check", "start", "finish", "record_direct"}
+STEPS = {"prepare", "prepare_request", "check", "start", "finish", "record_direct"}
 
 
 def _tree(name: str) -> ast.Module:

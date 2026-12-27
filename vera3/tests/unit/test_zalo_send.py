@@ -132,7 +132,8 @@ async def test_a_repeat_by_another_actor_or_with_another_text_is_refused(zalo):
     for name in ("prepare", "start"):
         with pytest.raises(SendRefused, match="request_id_reused"):
             await step(name, task_id, request_id=RID, text="Другой текст")
-    other = await card()
+    other = await card("c2")
+    assert other != task_id
     with pytest.raises(SendRefused):
         await step("start", other, request_id=RID)
     assert len(zalo.sent) == 1
@@ -255,7 +256,7 @@ async def test_a_repeated_prepare_of_one_request_keeps_its_code(zalo):
 
 
 async def test_edge_whitespace_changes_the_request(zalo):
-    waiting = await card()
+    waiting = await card("c2")
     await step("prepare", waiting, request_id=RID)
     with pytest.raises(SendRefused, match="request_id_reused"):
         await step("ok", waiting, "dot", "d", request_id=RID, text=f"{TEXT} ")
@@ -296,9 +297,10 @@ async def test_unknown_stays_protected_and_other_requests_go(zalo):
     with pytest.raises(SendRefused, match="unknown"):
         await step("prepare", task_id)
     zalo.answer = {"result": "sent", "message_id": "9"}
-    other = await checked()
-    assert (await step("start", other))["step"] == "sent"
-    assert (await step("prepare", await card(), text="Другой текст"))["check_enough"]
+    again = await card("c2")
+    assert not (await step("prepare", again))["check_enough"]  # чужая неясная попытка: нужно «да» владельца
+    await checked(task_id, text="Другой текст")
+    assert (await step("start", task_id, text="Другой текст"))["step"] == "sent"
     assert len(zalo.sent) == 2
 
 
