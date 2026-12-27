@@ -106,7 +106,7 @@ def test_rules_use_current_tool_names_and_keep_safety_limits():
     from vera_mcp import office_rules
 
     text = office_rules.snapshot()["text"]
-    assert office_rules.VERSION >= 15
+    assert office_rules.VERSION >= 16
     for old in ("room_rules_ack", "room_task_progress", "room_task_release", "room_post"):
         assert old not in text
     for new in ("hello", "task_update", "task_finish", "task_next", "inbox", "post"):
@@ -116,6 +116,30 @@ def test_rules_use_current_tool_names_and_keep_safety_limits():
     assert "Письма и сообщения людям от имени Дмитрия: по его карточке после room_task_outgoing" in text
     assert "иначе и для денег — его «да»" in text
     assert "секреты, пароли, cookies и email не публикуй" in text
+
+
+def test_rules_name_only_real_short_tool_parameters_and_do_not_teach_open_as_wait():
+    import inspect
+    import re
+    import typing
+
+    from vera_mcp import office_rules, short_task_tools, short_task_update
+
+    text = office_rules.snapshot()["text"]
+    update_params = inspect.signature(short_task_update.task_update).parameters
+    finish_params = inspect.signature(short_task_tools.task_finish).parameters
+    named = re.findall(r"task_update \(([^)]*)\)", text)
+    assert named
+    for group in named:
+        for name in re.findall(r"[a-z]+(?:_[a-z]+)*", group):
+            assert name in update_params, name
+    assert "result" not in update_params and "task_update (result)" not in text
+    statuses = typing.get_args(finish_params["status"].annotation)
+    for status in re.findall(r"task_finish \(([a-z]+)\)", text):
+        assert status in statuses, status
+    assert "ожидание снаружи — task_finish (open)" not in text
+    assert "task_finish (open) ожидания не создаёт" in text
+    assert "wait_seconds" in text and "wait_reason" in text and "wait_ci" in text
 
 
 def test_reserve_preserves_recovery_order_and_live_leases():
