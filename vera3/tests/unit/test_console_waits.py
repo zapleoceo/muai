@@ -445,3 +445,12 @@ async def test_wait_for_a_named_card_shows_the_card_and_the_deadline(sqlite_db):
     assert _wait(board["T"]) == {"kind": "task", "task_id": "dep-1", "since": since, "task_room": "main",
                                  "task_number": 41, "task_title": "Карточка dep-1", "task_status": "in_progress"}
     assert board["T"].waiting_until == until and _wait(board["other"]) == {"kind": "time"}
+
+async def test_external_condition_is_not_an_agent_question(sqlite_db):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("T", now, waiting_decision_owner="dot",
+                               waiting_reason="Ждёт обычный кадр",
+                               waiting_until=now + timedelta(hours=1)))
+    board = await _board(now)
+    assert board["T"].waits_for.kind == "external"
+    assert board["T"].waits_for.agent == "dot"

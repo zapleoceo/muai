@@ -3,11 +3,11 @@ import { batchStatus, batchText } from "../batch-stage.js";
 import { duration, parseUtc, when } from "../format.js";
 import { actorName, plain, since, statusOf } from "../ui.js";
 import { gist, lead } from "./task-words.js";
-import { statedWait } from "./wait-facts.js";
+import { statedWait, waitFacts } from "./wait-facts.js";
 
 const FINAL = ["done", "cancelled"];
 const EXPLAINED = ["answered", "handoff_pending", "needs_owner", "recovery_hold"];
-const DISPATCHER = "Server_Dispatcher";
+const DISPATCHERS = new Set(["Server_Dispatcher", "Acer_Dispatcher"]);
 const UNCLEAR = "Причина записана технически, полный текст внутри";
 
 export const finished = (item) => FINAL.includes(item.state);
@@ -70,7 +70,7 @@ function current(card, item, status) {
     return {text: item.progress_text ? `последний отчёт ${duration(item.progress_age_s)} назад` : "отчётов ещё нет"};
   }
   if (item.attention_reason) return why(card, item, item.attention_reason, item.state === "blocked" && blockedBy(card)?.text);
-  if (item.state === "unassigned" && card.responsible === DISPATCHER) return {text: "диспетчер подбирает исполнителя"};
+  if (item.state === "unassigned" && DISPATCHERS.has(card.responsible)) return {text: "требуется назначение PM"};
   return {text: EXPLAINED.includes(item.state) && item.state_label !== status.word ? item.state_label : null};
 }
 
@@ -89,6 +89,10 @@ export function headline(card, item) {
   if (item.question_with) {
     const text = item.question_with === "Jira" ? "решение в Jira" : "ответ " + item.question_with;
     return {tone, word: "Ждёт", text, side: lasts(item.state_since)};
+  }
+  if (item.waits_for?.kind === "external") {
+    const facts = waitFacts(item);
+    return {tone, word: "Ждёт", text: facts.waits, full: facts.full, by: author(last(card, "waiting")), side: facts.next};
   }
   if (item.waiting_until) {
     const late = item.wait_elapsed ?? item.state === "stale_progress", event = last(card, "waiting");
