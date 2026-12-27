@@ -19,8 +19,8 @@ from vera_shared.redact_view import redact_tree, redact_view
 
 _AGENT = "nightly-analyst"
 _, _WORKFLOW, _QUEUE = registry.CATALOG[_AGENT]
-_MODELS = {"opencode-sub": "glm-5.4", "codex-sub": "gpt-6.2-astra", "claude-sub": "claude-opus-5-5"}
-_VERSIONS = (1, 2)  # 1: Astra, Opus. 2: первой добавлена GLM из OpenCode Go.
+_MODELS_V1 = {"codex-sub": "gpt-6.2-astra", "claude-sub": "claude-opus-5-5"}
+_MODELS = {1: _MODELS_V1, 2: {"opencode-sub": "glm-5.4", **_MODELS_V1}}
 _Id = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^\S+$")]
 _Key = Annotated[str, StringConstraints(min_length=1, max_length=320, pattern=r"^\S+$")]
 
@@ -128,9 +128,10 @@ def _verified(data: dict, version: int) -> bool:
         return False
     chosen = route.get("chosen")
     provider = data.get("provider")
-    if not isinstance(chosen, dict) or not isinstance(provider, str) or provider not in _MODELS:
+    model = _MODELS.get(version, {}).get(provider) if isinstance(provider, str) else None
+    if not isinstance(chosen, dict) or model is None:
         return False
-    allowed = (_MODELS[provider], f"{provider}/{_MODELS[provider]}")
+    allowed = (model, f"{provider}/{model}")
     return (route["version"] == version and chosen.get("provider") == provider
             and chosen.get("model") in allowed and data.get("model") in allowed
             and (data.get("model_served") is None or data["model_served"] in allowed)
@@ -147,7 +148,7 @@ async def _request(payload: dict) -> str:
                              params={"require_subscription": "true"}, timeout=10)
     info = ready.raise_for_status().json()
     if (not isinstance(info, dict) or info.get("queue") != _QUEUE or info.get("ready") is not True
-            or type(info.get("version")) is not int or info["version"] not in _VERSIONS):
+            or type(info.get("version")) is not int or info["version"] not in _MODELS):
         raise RuntimeError("Нет подтверждённой подписочной очереди")
     job = await _post(client, "/v1/jobs", {"queue": _QUEUE}, payload)
     ident = job.get("job_id") if isinstance(job, dict) else None

@@ -97,6 +97,10 @@ async def test_both_versions_of_the_queue_are_accepted(sqlite_db, monkeypatch, v
     assert na.save_receipt.await_args.kwargs["success"] is True
 
 
+def test_version_one_rejects_opencode_receipt() -> None:
+    assert not na._verified(_job("opencode-sub", "glm-5.4"), 1)
+
+
 @pytest.mark.parametrize("change", [
     {"provider": "openai"}, {"model_served": "glm-5.4"}, {"model_served": "gpt-6.2-sol"}, {"billing_type": "paid"},
     {"billed_usd": 1}, {"route": {}}, {"route": {**_INFO, "chosen": {"provider": "codex-sub"}}},
