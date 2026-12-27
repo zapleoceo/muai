@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.inbox.contracts import REACTIONS, InboxItem
+from vera_shared.inbox.revisit_prompt import GUIDE
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.llm.templates_core import TEMPLATES
 from vera_shared.office import answer_rule, decision_kind
@@ -102,7 +103,6 @@ def build_prompt(rules: OwnerRules, item: InboxItem, context: dict[str, Any] | N
     if project and project_rules:
         stable += f"\n\nПравила проекта {project} для этого входящего:\n{project_rules}"
     if related_example:
-        from dashboard.console.inbox.revisits import GUIDE
         stable += "\n\n" + GUIDE
     if owner_answer and answer_agent:
         stable += "\n\n" + answer_rule.AGENT_NOTE

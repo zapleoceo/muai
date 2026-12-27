@@ -11,6 +11,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox import attempts, policy
 from vera_shared.inbox.clarification import KIND, answer_author
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.inbox.revisit_prompt import GUIDE as GUIDE
 from vera_shared.office.answer_rule import is_agent
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
@@ -18,13 +19,6 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import history_scope, jobs, recovery, repo, revisit_match
 from dashboard.console.inbox.policy import describe_preview
-
-GUIDE = ("Перечитай открытый вопрос current_question с учётом явных правил владельца и проекта. "
-         "Пример или examples из той же переписки служат только контекстом. Если примеров нет, "
-         "решай по текущему входящему. При противоречиях уточни один конкретный вопрос без "
-         "контактов и секретов, не повторяя уже известное. Это отдельная проверка. "
-         "Ответ к примеру относится только к нему. Не переноси решение, поручение или разрешение. "
-         "Оцени текущий контекст самостоятельно. При сомнении оставь вопрос владельцу.")
 
 
 def _same_thread_only(row):

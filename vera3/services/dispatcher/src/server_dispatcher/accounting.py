@@ -5,8 +5,7 @@ import asyncio
 import logging
 from datetime import datetime
 
-from dashboard.console.inbox.policy import Row
-from dashboard.console.inbox.rapid import DispatcherReceipt
+from vera_shared.inbox.contracts import DispatcherReceipt, Row
 from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.timeutil import utc_naive_now
 

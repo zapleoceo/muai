@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +13,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import attempts, business
 from vera_shared.inbox.answer_intent import is_no_task_answer, no_task_reason
 from vera_shared.inbox.clarification import learn_answer, owner_answer, read_answer
+from vera_shared.inbox.contracts import DispatcherReceipt as DispatcherReceipt
 from vera_shared.inbox.policy import verified_projects
 from vera_shared.inbox.routing import MODEL_OUTAGE, OUTAGES
 from vera_shared.inbox.sla import DECISION_SLA_MS
@@ -69,13 +69,6 @@ WAITING_TEXT = ("pending", "processing", "media_pending")
 # The media worker always ends with a text or a refusal and wakes the job. This check covers a lost wake-up.
 MEDIA_CHECK = timedelta(minutes=5)
 DecisionAgent = Callable[[Row, float], Awaitable[Row]]
-
-
-@dataclass(frozen=True)
-class DispatcherReceipt:
-    item_id: int
-    room_status: str | None
-    task_id: str | None = None
 
 
 async def _ci(row: Row) -> Row:

@@ -11,6 +11,7 @@ from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox import attempts, business, live_dispatcher, policy
 from vera_shared.inbox.clarification import KIND, answer_author
+from vera_shared.inbox.contracts import DispatcherReceipt
 from vera_shared.inbox.routing import OUTAGES
 from vera_shared.office.answer_rule import is_agent
 from vera_shared.office.intake_common import office_room
@@ -206,7 +207,6 @@ async def complete(ticket, row, result, commit):
                                 "project": marker["project"], "reason": "Вопрос владельцу · " + question}
         jobs.finish(job, "decided")
         if audit:
-            from dashboard.console.inbox.rapid import DispatcherReceipt
             await attempts.record_batch(db, audit["item_id"], audit["attempts"])
             return DispatcherReceipt(audit["item_id"], None)
         return None

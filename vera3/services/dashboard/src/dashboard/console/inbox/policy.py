@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any
 
+from vera_shared.inbox.contracts import Row as Row
 from vera_shared.ingest_policy import (
     is_ignored_chat,
     is_ignored_sender,
@@ -32,7 +32,6 @@ STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d
 MESSENGERS = ("telegram", "whatsapp", "zalo", "instagram", "slack", "gmail")
 # Приёмники, которые при подключении отдают прежнюю переписку с пометкой history.
 LINKED = ("whatsapp", "zalo")
-Row = dict[str, Any]
 VERANDA_REASON = "Письмо сохранено в проекте Веранда"
 
 
