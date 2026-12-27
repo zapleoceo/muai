@@ -86,6 +86,28 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
         await shows("work", "В работе (15 мин — 2 ч)", 3)
         await shows("waiting", "Ждут (10 мин — 3 дн)", 3)
         await expect(root.locator("[data-column=me]")).to_have_count(0)
+        roles = {"new": "PM", "work": "профильный исполнитель", "check": "ОТК", "release": "CI/CD",
+                 "waiting": "PM", "stuck": "PM", "paused": "владелец"}
+        for column, role in roles.items():
+            await expect(root.locator(f"[data-column={column}] .kcol-role")).to_have_text("Роль: " + role)
+        hints = {
+            "work": "Профильный исполнитель ведёт работу при поддержке PM.",
+            "release": ("PM координирует выпуск. ОТК или уполномоченный выпускающий "
+                        "сливает изменения и проверяет выкладку."),
+            "paused": "Решение принимает владелец, PM сопровождает.",
+        }
+        for column, hint in hints.items():
+            region = root.locator(f"[data-column={column}]")
+            await expect(region).to_have_accessible_description(hint)
+            await expect(region.locator(".kcol-role")).to_have_attribute("title", hint)
+        release_head = root.locator("[data-column=release] .kcol-head")
+        release_detail = release_head.locator(".kcol-role-detail")
+        await expect(release_detail).to_have_text(
+            "PM координирует\nОТК или выпускающий · слияние и проверка", use_inner_text=True)
+        await release_detail.scroll_into_view_if_needed()
+        await expect(release_detail).to_be_in_viewport()
+        await expect(release_detail).to_be_visible()
+        await expect(root.locator("[data-column=done] .kcol-role")).to_have_count(0)
         wait = root.locator("[data-column=waiting]")
         await expect(wait.locator("[data-task=t-1] [data-wait-what]")).to_contain_text("Проверки GitHub")
         await expect(wait.locator("[data-task=t-1] [data-wait-next]")).to_contain_text("Срок")
