@@ -109,6 +109,16 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     after_scheduler_route = commit(finance + "resume.py", "async def poll_receipt(): return 5")
     assert needs_browser(scheduler_route, after_scheduler_route)
 
+    unit = "vera3/tests/unit/"
+    Path("vera3/tests/ci_shard_timings.json").write_text("{}", encoding="utf-8")
+    quick_base = commit(unit + "test_related_browser.py",
+                        "from dashboard.console.financier import resume\ndef test_related(chromium): pass")
+    commit(finance + "resume.py", "async def poll_receipt(): return 6")
+    explicit = ("test_alpha_browser.py", "test_beta_browser.py", "test_gamma.py")
+    for name in explicit:
+        quick_head = commit(unit + name, "def test_changed(chromium): pass")
+    assert set(scope["quick_tests"](quick_base, quick_head)["browser"]) == {f"tests/unit/{name}" for name in explicit}
+
     run = subprocess.run
 
     def fail_git_show(command, **kwargs):

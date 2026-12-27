@@ -176,7 +176,7 @@ def needs_browser(base: str, head: str) -> bool:
 
 
 def quick_tests(base: str, head: str) -> dict[str, list[str]]:
-    """Select related unit tests and, for interface changes, one small browser job."""
+    """Select related unit tests and browser tests for one quick job."""
     from affected_tests import BROWSER, ranked
 
     changed = _changed(base, head)
@@ -190,9 +190,13 @@ def quick_tests(base: str, head: str) -> dict[str, list[str]]:
             browser_files.add(path)
     timings = json.loads(Path("vera3/tests/ci_shard_timings.json").read_text(encoding="utf-8"))
     matches = ranked(changed, tests, timings)
+    browser_matches = [path for path in matches if path in browser_files]
+    explicit = [path for path in browser_matches if path in changed]
+    related = [path for path in browser_matches if path not in changed]
+    browser = explicit + related[:max(0, 2 - len(explicit))]
     return {
         "unit": [path.removeprefix("vera3/") for path in matches if path not in browser_files][:24],
-        "browser": [path.removeprefix("vera3/") for path in matches if path in browser_files][:2]
+        "browser": [path.removeprefix("vera3/") for path in browser]
         or [SMOKE_FALLBACK.removeprefix("vera3/")],
     }
 
