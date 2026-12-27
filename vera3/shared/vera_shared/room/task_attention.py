@@ -134,7 +134,8 @@ def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot
     return None
 
 
-def _pipeline(snapshot: Snapshot | None, now: datetime, expected: str | None) -> tuple[BoardStage, str, BoardAction] | None:
+def _pipeline(snapshot: Snapshot | None, now: datetime, expected: str | None,
+              reviewed_at: datetime | None) -> tuple[BoardStage, str, BoardAction] | None:
     if not snapshot or not snapshot.checked:
         return None
     facts = snapshot.facts or {}
@@ -142,6 +143,10 @@ def _pipeline(snapshot: Snapshot | None, now: datetime, expected: str | None) ->
     if not isinstance(head, str) or not _SHA.fullmatch(head) or (expected and expected != head):
         return None
     if facts.get("state") == "merged" and _confirmed_revert(facts):
+        if reviewed_at is not None and snapshot.checked < reviewed_at:
+            return None
+        if reviewed_at is None and not _fresh(snapshot, now):
+            return None
         reason = "PR отменён в ветке выпуска"
         return "stuck", reason, {"role": "Разбор отката", "actor": pm_engine.PM,
                                  "availability": "configured", "condition": reason}
@@ -416,9 +421,11 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             reported_work = report and stage in ("new", "work", "stuck")
             if current and clear and (stage in ("check", "release") or reported_work):
                 expected = report[1] if report else None
+                reviewed_at = None
                 if qa and current == reviewed.get(key):
                     expected = (qa[3] or {}).get("sha")
-                if pipeline := _pipeline(snapshots.get(current), now, expected):
+                    reviewed_at = qa[2]
+                if pipeline := _pipeline(snapshots.get(current), now, expected, reviewed_at):
                     stage, label, action = pipeline
                     att = replace(att, state=BLOCKED if stage == "stuck" else WAITING, label_ru=label)
             found[key] = replace(att, board_stage=stage, batch_stage=batch,
