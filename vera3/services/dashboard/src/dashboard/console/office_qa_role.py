@@ -71,9 +71,10 @@ def _ci_span(run: Row) -> list[str] | None:
 
 async def _begin(item: Row, pull: Row, run: Row) -> None:
     """Put the event and mark the card in one transaction, so nobody else starts the same submission."""
-    prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"])
     key, payload = review.event(item)
     proof = (run["id"], pull["base"]["sha"], run["head_commit"]["tree_id"])
+    prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"],
+                                         pr=item["pr"], base=proof[1], tree=proof[2])
     ci_span = _ci_span(run)
     async with st.atomic(), st._use() as db:
         if prior:

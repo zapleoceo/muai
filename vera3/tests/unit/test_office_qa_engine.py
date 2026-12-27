@@ -442,6 +442,19 @@ async def test_binary_file_goes_to_a_person(engine, github):
     assert fallback.data["recipient"] == "claude-duet" and "i.png" in fallback.text
 
 
+@pytest.mark.parametrize("changed", ["pr", "base", "tree"])
+async def test_same_commit_on_another_pull_or_tree_needs_fresh_review(engine, github, changed):
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer(False, "Ошибка в расчёте")])
+    [first] = await events(engine, "qa_rejected")
+    data = first.data
+    proof = {k: data[k] for k in ("pr", "base", "tree")}
+    proof[changed] = proof["pr"] + 1 if changed == "pr" else "f" * 40
+    assert await qa_queue.prior_verdict(**KEY, repo=data["repo"], sha=data["sha"], developer="codex", **proof) is None
+
+
 async def test_same_sha_of_a_new_holder_keeps_the_verdict(engine, github):
     await card(engine)
     await submit()
