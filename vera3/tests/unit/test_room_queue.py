@@ -216,6 +216,79 @@ async def test_attention_follows_dependencies_across_pages(sqlite_db):
     assert (await r.room_task_next(CLAUDE))["task"]["task_id"] == "after"
 
 
+async def test_display_keeps_a_typed_external_wait_in_its_own_work_cycle(sqlite_db) -> None:
+    from dashboard.console.queue_view import queue_item
+    from dashboard.tasks_service import TaskItem
+    from vera_shared.room.task_attention import attention_map
+    from vera_shared.room.task_events import record_event
+    from vera_shared.room.task_update import update_held
+
+    now = datetime(2026, 12, 27, 4)
+    fence = 4
+    decision_owner = "Server_Dispatcher"
+    ci = {"repo": "muai", "pr": 121, "check": "quality", "head_sha": "a" * 40}
+    keys = ("external", "ci", "legacy", "manual", "resolved", "reclaimed", "reassigned")
+    async with get_session() as db:
+        for task_id in keys:
+            db.add(RoomTaskRow(room="main", task_id=task_id, created_by="dot", project="muai", status="open",
+                               auto_pickup=False, responsible="claude",
+                               fencing_token=fence + (task_id == "external"),
+                               created_at=now - timedelta(days=1), updated_at=now - timedelta(minutes=2)))
+        await db.flush()
+        for task_id in ("external", "ci", "legacy", "resolved", "reclaimed", "reassigned"):
+            facts = {"ci": ci} if task_id == "ci" else {} if task_id == "legacy" else {"decision_owner": decision_owner}
+            await record_event(db, room="main", task_id=task_id, kind="waiting", agent="claude",
+                               fencing_token=fence, at=now - timedelta(minutes=3), text="Подтверждение среды",
+                               data={**facts, "until_seconds": 60})
+            if task_id == "external":
+                await record_event(db, room="main", task_id=task_id, kind="rebind", agent="claude",
+                                   fencing_token=fence + 1, at=now - timedelta(seconds=150), data={"mode": "rebind"})
+            if task_id == "reassigned":
+                changed = await db.get(RoomTaskRow, ("main", task_id))
+                changed.status, changed.lease_holder = "in_progress", "claude"
+                changed.lease_until = now + timedelta(hours=1)
+                await update_held(db, changed, responsible="codex")
+                changed.status, changed.lease_holder, changed.lease_until = "open", None, None
+            await record_event(db, room="main", task_id=task_id, kind="watchdog_action", agent="watchdog",
+                               source_kind="service", fencing_token=fence + (task_id == "external"),
+                               at=now - timedelta(minutes=2),
+                               data={"action": "pm_requeue", "auto_pickup": False, "from": "unassigned"})
+        await record_event(db, room="main", task_id="resolved", kind="wait_resolved", agent="owner",
+                           source_kind="human", fencing_token=fence, at=now - timedelta(minutes=1),
+                           data={"by": "owner"})
+        reclaimed = await db.get(RoomTaskRow, ("main", "reclaimed"))
+        reclaimed.status, reclaimed.fencing_token = "in_progress", fence + 1
+        reclaimed.lease_holder, reclaimed.lease_until = "codex", now + timedelta(hours=1)
+        await record_event(db, room="main", task_id="reclaimed", kind="claimed", agent="codex",
+                           fencing_token=fence + 1, at=now - timedelta(minutes=1))
+
+    async with get_session() as db:
+        rows = [await db.get(RoomTaskRow, ("main", tid)) for tid in keys]
+        external = rows[0]
+        raw = await attention_map(db, rows, now)
+        displayed = await attention_map(db, rows, now, for_display=True)
+        key = ("main", "external")
+        assert raw[key].state == "unassigned" and raw[key].board_stage is None
+        assert displayed[key].board_stage == "waiting"
+        assert displayed[key].board_action is not None and displayed[key].board_action["actor"] == decision_owner
+        assert {tid: displayed["main", tid].board_stage for tid in keys} == {
+            "external": "waiting", "ci": "waiting", "legacy": "new", "manual": "new",
+            "resolved": "new", "reclaimed": "work", "reassigned": "new",
+        }
+        assert (external.status, external.lease_holder, external.lease_until, external.fencing_token) == (
+            "open", None, None, fence + 1,
+        )
+        assert (external.waiting_until, external.waiting_reason, external.waiting_decision_owner) == (None, None, None)
+
+        board = {tid: queue_item(TaskItem(row, displayed["main", tid]), now)
+                 for tid, row in zip(keys, rows, strict=True)}
+        assert board["external"].state == "unassigned" and board["external"].wait_elapsed
+        assert board["external"].attention_reason == "Подтверждение среды"
+        assert board["external"].waits_for.agent == decision_owner
+        assert board["ci"].waits_for.kind == "ci"
+        assert board["ci"].waits_for.check == "muai#121 · quality · SHA aaaaaaaaa"
+
+
 async def test_next_picks_by_priority_then_age_and_claims_with_fencing(sqlite_db):
     await queued("low", priority=3)
     await queued("urgent", priority=0)

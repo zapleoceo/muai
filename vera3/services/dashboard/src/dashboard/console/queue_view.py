@@ -41,6 +41,7 @@ from dashboard.console.contracts import (
     QueueItem,
     QueueView,
     TaskCard,
+    WaitsFor,
 )
 from dashboard.console.executor_passports import with_passports
 from dashboard.console.project_filter import display_scope
@@ -104,6 +105,15 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     if until is not None and not asks and not item.attention.owner_paused:
         # Лимит подписки принадлежит исполнителю, а не задаче (docs/agent-room.md): основанием он не считается.
         basis = "missing" if not _text(row.waiting_reason) else "quota" if quota_only(row.waiting_reason) else None
+    waits_for = waits.waits_for.get((row.room, row.task_id)) if waits else None
+    if board_wait := item.attention.board_wait:
+        label, reason, until = "Внешнее ожидание", _text(board_wait.reason), board_wait.until
+        if ci := board_wait.ci:
+            check = _text(f"{ci.repo}#{ci.pr} · {ci.check} · SHA {ci.head_sha[:9]}")
+            waits_for = WaitsFor(kind="ci", check=check)
+        else:
+            waits_for = (WaitsFor(kind="owner") if board_wait.actor == "owner" else
+                         WaitsFor(kind="agent", agent=_text(board_wait.actor)))
     return QueueItem(
         room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
@@ -124,7 +134,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         remaining_hours=None if row.status in (DONE, CANCELLED) else row.estimate_hours,
         janitor=JanitorNote(**{**janitor, "reason": redact_view(janitor["reason"])})
         if janitor else None,
-        waits_for=waits.waits_for.get((row.room, row.task_id)) if waits else None,
+        waits_for=waits_for,
         held_since=waits.held_since.get((row.room, row.task_id)) if waits else None,
         batch=waits.batch.get((row.room, row.task_id)) if waits else None,
         review=waits.review.get((row.room, row.task_id)) if waits else None,

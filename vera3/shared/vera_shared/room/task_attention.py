@@ -26,6 +26,7 @@ from vera_shared.office.dispatcher_names import DISPATCHER, DISPATCHERS
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, pm_rows, shown_estimate
 from vera_shared.office.question_route import jira_only
 from vera_shared.office.revision_snapshot import Pair, Snapshot, read_snapshots
+from vera_shared.office.wait_alert_routing import board_external_waits
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import (
     BLOCKED,
@@ -307,6 +308,16 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             found[key] = replace(found[key], board_stage=stage, batch_stage=batch,
                                  board_action=action,
                                  estimate_pending=pending, pm_work_estimate=shown_estimate(brief))
+        candidates = {key: row for key, row in cards.items()
+                      if found[key].board_stage == "new" and found[key].state == UNASSIGNED
+                      and not found[key].estimate_pending and not found[key].owner_paused
+                      and row.status == "open" and not row.lease_holder and not row.auto_pickup
+                      and not row.pending_handoff_to and not row.waiting_reason and row.responsible
+                      and not is_personal(row)}
+        for key, wait in (await board_external_waits(s, candidates)).items():
+            action: BoardAction = {"role": "Ожидание", "actor": redact_view(wait.actor),
+                                   "availability": "configured", "condition": None}
+            found[key] = replace(found[key], board_stage="waiting", board_action=action, board_wait=wait)
     return found
 
 
