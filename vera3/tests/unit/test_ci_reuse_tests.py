@@ -408,3 +408,16 @@ def test_release_train_keeps_deferred_migrations_for_after_the_merge(repo, tmp_p
     first, later = out.split("Отложенные миграции")
     assert "200_now.sql" in first and "199_expired.sql" in first and "201_later.sql" not in first
     assert "201_later.sql" in later and "200_now.sql" not in later
+
+
+def test_affected_receipt_requires_exact_scope_tree_and_green_job():
+    profile = "affected-" + "a" * 64
+    jobs = [*CORE_JOBS, {"name": "console-e2e (1)", "conclusion": "success"}]
+    receipt = TREE + "-" + profile
+    fetch = api({"run_attempt": 1}, jobs=jobs, trees=(receipt,))
+    assert already_tested(REPO, SHA, TREE, fetch, NOW, browser_profile=profile)
+    assert not already_tested(REPO, SHA, TREE, fetch, NOW)
+    assert not already_tested(REPO, SHA, TREE, fetch, NOW, browser_profile="affected-" + "b" * 64)
+    assert not already_tested(REPO, SHA, "e" * 40, fetch, NOW, browser_profile=profile)
+    assert not already_tested(REPO, SHA, TREE, api({"run_attempt": 1}, jobs=CORE_JOBS, trees=(receipt,)), NOW, browser_profile=profile)
+    assert not already_tested(REPO, SHA, TREE, api({"run_attempt": 2}, jobs=jobs, trees=(receipt,)), NOW, browser_profile=profile)

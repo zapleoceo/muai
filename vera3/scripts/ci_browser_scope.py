@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import json
 import subprocess
 import sys
@@ -287,8 +288,127 @@ def quick_tests(base: str, head: str) -> dict[str, list[str]]:
     }
 
 
+# Explicit screen ownership. Shared CSS, shell/bootstrap and unknown backend
+# dependencies retain the full gate. Do not infer coverage from a test name.
+_SCREEN_TESTS = {
+    "kanban.css": ("test_console_column_time_browser.py", "test_console_wait_columns_browser.py",
+                   "test_console_drag_browser.py", "test_console_task_actions_browser.py"),
+    "office-route.css": ("test_office_route_browser.py",),
+    "virtual-office.css": ("test_virtual_office_browser.py", "test_virtual_office_people_browser.py"),
+    "virtual-office-scene.css": ("test_virtual_office_browser.py", "test_virtual_office_people_browser.py"),
+}
+_STATIC = DASHBOARD + "src/dashboard/console/static/"
+_SCREEN_PATHS = {
+    **{"css/" + name: tests for name, tests in _SCREEN_TESTS.items()},
+    "js/views/kanban.js": _SCREEN_TESTS["kanban.css"],
+    "js/shell/office-route.js": _SCREEN_TESTS["office-route.css"],
+    "js/shell/office-route-data.js": _SCREEN_TESTS["office-route.css"],
+    **{"js/shell/" + name + ".js": _SCREEN_TESTS["virtual-office.css"] for name in (
+        "virtual-office", "virtual-office-scene", "virtual-office-art", "virtual-office-path",
+        "virtual-office-motion", "virtual-office-flight", "virtual-office-people",
+        "virtual-office-model", "virtual-office-panel", "virtual-office-state", "virtual-office-stations",
+        "virtual-office-flow", "virtual-office-details", "virtual-office-words", "virtual-office-cards",
+        "virtual-office-links", "virtual-office-reads",
+    )},
+}
+
+
+# Screen groups from the console's existing view module namespaces and tests.
+# Select targeted test cases in the multi-screen fixture instead of re-running
+# its unrelated screens. Unknown common modules (kit, api, main, shared CSS)
+# deliberately have no group.
+_GROUPS = (
+    (("broker-", "broker.js"), ("broker.css", "broker-"),
+     ("test_console_broker_*_browser.py", "test_console_opencode_browser.py"),
+     ("test_broker_owner_usage", "test_broker_usage_and_queue", "test_broker_and_vera_data",
+      "test_broker_admin", "test_empty_broker_sections")),
+    (("finance-", "finance.js"), ("finance.css",),
+     ("test_finance*_browser.py",), ()),
+    (("agent-", "agents-", "agents.js", "studio-policies.js", "studio-source-matrix.js", "staff.js"),
+     ("agent-", "agents-", "agents.css"),
+     ("test_console_agent*_browser.py", "test_agent_usage_browser.py", "test_console_staff_roles_browser.py",
+      "test_console_studio_policy_browser.py", "test_console_dispatcher_passport_browser.py",
+      "test_console_developer_accounts_browser.py", "test_virtual_office_browser.py"),
+     ("test_agent_form_keeps_active_state_when_the_model_catalog_fails",
+      "test_agent_form_offers_only_models_the_account_lists_and_keeps_the_saved_one",
+      "test_late_agent_save_does_not_close_the_new_task_draft",
+      "test_executors_distinguish_two_sessions_and_responsibility",
+      "test_office_people_structure_and_studio_templates", "test_activity_boundaries_and_hidden_studio",
+      "test_directory_keeps_office_when_studio_is_down")),
+    (("office-projects.js", "office-project-actions.js"), ("office-projects.css",),
+     ("test_office_projects_browser.py", "test_office_project_transfer_browser.py",
+      "test_console_project_filters_browser.py"), ("test_office_people_structure_and_studio_templates",)),
+    (("office-journal.js", "journal-table.js", "department-journal.js"), ("journal.css",),
+     ("test_console_office_journal_browser.py",), ("test_department_console_roundtrip",)),
+    (("vera-wiki", "vera-people", "vera-map", "vera-person.js"), ("vera-map.css",),
+     ("test_console_wiki_browser.py", "test_console_people_map_browser.py",
+      "test_virtual_office_people_browser.py"), ("test_broker_and_vera_data",)),
+)
+
+
+def _screen_tests(path: str) -> tuple[str, ...] | None:
+    relative = path.removeprefix(_STATIC)
+    if relative in _SCREEN_PATHS:
+        return _SCREEN_PATHS[relative]
+    for scripts, styles, patterns, cases in _GROUPS:
+        name = PurePosixPath(relative).name
+        matches = ((relative.startswith("js/views/") and any(name.startswith(key) for key in scripts))
+                   or (relative.startswith("css/") and any(name.startswith(key) for key in styles)))
+        if not matches:
+            continue
+        unit = Path("vera3/tests/unit")
+        files = []
+        for pattern in patterns:
+            found = sorted(file.name for file in unit.glob(pattern) if uses_chromium(file.read_bytes()))
+            if not found:
+                return None
+            files.extend(found)
+        return tuple(sorted(set(files))) + tuple(f"test_console_browser.py::{name}" for name in cases)
+    return None
+
+
+def _existing_asset(base: str, path: str) -> bool:
+    return subprocess.run(["git", "cat-file", "-e", f"{base}:{path}"], capture_output=True, check=False).returncode == 0
+
+
+def release_browser_plan(base: str, head: str) -> dict:
+    """Bounded screen selection; incomplete/unknown scope requires all browsers."""
+    changed = _changed(base, head)
+    selected = set()
+    for path in changed:
+        if path.endswith(".md"):
+            continue
+        if path.startswith(_STATIC):
+            # New or renamed assets can have undiscovered consumers.
+            if not Path(path).is_file() or not _existing_asset(base, path):
+                return {"profile": "browser", "browser": []}
+            owned = _screen_tests(path)
+            if not owned:
+                return {"profile": "browser", "browser": []}
+            selected.update("tests/unit/" + name for name in owned)
+        elif path.startswith("vera3/tests/unit/test_"):
+            source = subprocess.run(["git", "show", f"{head}:{path}"], capture_output=True, check=False)
+            if source.returncode:
+                return {"profile": "browser", "browser": []}
+            if uses_chromium(source.stdout):
+                selected.add(path.removeprefix("vera3/"))
+        else:
+            # A mixed release with any unclassified runtime change cannot prove
+            # these are the only affected screens.
+            return {"profile": "browser", "browser": []}
+    files = sorted(selected)
+    if not files or not all(Path("vera3", name.split("::", 1)[0]).is_file() for name in files):
+        return {"profile": "browser", "browser": []}
+    digest = hashlib.sha256(json.dumps(files, separators=(",", ":")).encode()).hexdigest()
+    visual = [p for p in changed if not p.endswith(".md")]
+    return {"profile": "affected-" + digest, "browser": files,
+            "visual_candidate": len(visual) == 1 and visual[0].removeprefix(_STATIC + "css/") in _SCREEN_TESTS}
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--quick"]:
         print(json.dumps(quick_tests(*sys.argv[2:])))
+    elif sys.argv[1:2] == ["--release"]:
+        print(json.dumps(release_browser_plan(*sys.argv[2:])))
     else:
         print("true" if needs_browser(*sys.argv[1:]) else "false")

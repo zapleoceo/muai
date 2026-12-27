@@ -21,12 +21,10 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - **Vulture** dead-code detector on the files this push touched
      (`--min-confidence 80`) — surfaces unused funcs, classes, vars
      that ruff's `F401`/`F841` miss.
-   - **Docs name-sync** — extract every public symbol added/removed in
-     the diff (lowercase `def foo`, PascalCase `class Bar`; skip
-     `_private`, `test_*`, dunders). Each **added** name must appear
-     somewhere in `vera3/docs/`; each **removed** name must NOT remain
-     in `vera3/docs/` (orphaned reference = stale doc). Opt-out:
-     `docs-not-needed`. The secret scan and docs name-sync run before Python dependencies are installed.
+   - Behavioral docs are still required by the docs gate, including new public
+     MCP tools, environment settings and tables. No mandatory enumeration of
+     ordinary Python function/class names; the old name-sync script is optional
+     diagnostics, not a CI or preflight gate.
    - **Monitor smoke** runs all `test_monitor*.py` with only pytest when the
      monitor, its tests or CI configuration change. It covers OOM reports,
      sustained alerts and recovery. A failure blocks both test matrices.
@@ -81,8 +79,16 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Regular pull request updates run `docs`, `quality`, and up to 24 affected unit
    test files. Interface changes also run one Chromium job with up to two related
    test files or a console smoke test. The full suite starts on `release/*` pull
-   requests or the `ready_for_review` event on an individual PR. The five
-   Chromium shards run only when that pre-merge diff includes interface changes.
+   requests or the `ready_for_review` event on an individual PR. The browser
+   gate uses `release_browser_plan`: explicitly mapped screens run all of their
+   selected tests (not the quick ranking's two-file cap). Known groups cover Kanban, Virtual Office, Office map, Broker, Finance, Agents/access/policy, Projects, Journal, Wiki and People; multi-screen fixtures use the relevant named cases. Unknown or mixed
+   runtime changes retain full Chromium when needed; manual recovery retains the
+   full gate. Premerge records exact tree plus the digest of the sorted affected
+   browser test paths. A push recomputes the profile from its exact diff and
+   accepts that receipt only with green core jobs and the affected browser job.
+   Affected receipts from selective reruns are not reused without exact attempt proof; use fresh premerge or manual recovery. Full receipts and no-browser receipts retain their existing checks.
+   `browser-nightly.yml` runs all five Chromium shards on master at 19:00 UTC
+   (02:00 local UTC+7), independently of release and without deploying.
    The browser scope includes Dashboard files, shared modules that Dashboard
    imports, Chromium tests and their CI configuration. The import check excludes
    the worker-only prompt_review.py consumer while it is reached only through the
@@ -516,7 +522,7 @@ git config core.hooksPath vera3/scripts/hooks
 
 - **Режим по умолчанию — гейт.** `RESULT: PASS` (код 0) только если выполнен
   весь обязательный набор и он зелёный: гейты docs / secret scan / ruff /
-  vulture / docs name-sync, полный pytest вместе с PG-интеграцией, пороги
+  vulture, полный pytest вместе с PG-интеграцией, пороги
   покрытия, diff-cover. Не хватает PG URL, `pytest-cov`, `diff-cover`, ruff или
   vulture — `RESULT: INCOMPLETE` (код 3) со списком пропусков. Упал гейт —
   `FAIL` (код 1). Не удался `git fetch` — блокер `stale base: fetch failed`,
