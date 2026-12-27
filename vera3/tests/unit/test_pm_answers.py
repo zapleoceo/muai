@@ -338,6 +338,28 @@ async def test_dispatcher_stage_reads_the_latest_mark_and_delivery_after_lock(sq
     assert await _asked() == []
 
 
+async def test_dispatcher_stage_falls_back_when_the_card_changes_project(sqlite_db):
+    qid = await _ask(project="muai", expired=False)
+    await _old(qid, 4)
+    await _mark(qid, pm_engine.WITH_PM, task_id=T)
+    now = utc_naive_now()
+    await question_handoff.poll_dispatcher(now)
+    assert await question_handoff.route_next(now, set())
+    assert (await _attention()).question_with == "Server_Dispatcher"
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, (R, T))).project = "vera"
+
+    await question_handoff.poll_dispatcher(now)
+    assert await _asked() == []
+    assert await question_handoff.route_next(now, set())
+    assert not await question_handoff.route_next(now, set())
+    async with get_session() as db:
+        mark = (await db.get(Item, (pm_engine.MARK, str(qid)))).body
+        assert (mark["state"], mark["room"], mark["task_id"], mark["qid"]) == (pm_engine.WITH_PRIVATE, R, T, qid)
+        assert not mark.get("dispatcher_ack_at")
+    assert await _asked() == [("claude-duet", False), ("dot", False)]
+
+
 async def test_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypatch):
     monkeypatch.setenv("PM_ENGINE", "on")
     qid = await _ask()

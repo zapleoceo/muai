@@ -151,8 +151,11 @@ def _dispatcher_mark(mark: AliasedClass[Item]) -> ColumnElement[bool]:
              .order_by(Event.id.desc()).limit(1).correlate(Task).scalar_subquery())
     return and_(body["state"].as_string() == pm_engine.WITH_DISPATCHER, body["version"].as_integer() == _VERSION,
                 body["room"].as_string() == Question.room, body["task_id"].as_string() == Question.task_id,
-                body["qid"].as_integer() == Question.qid, Task.project == "muai", Task.personal.is_not(True),
-                func.coalesce(pause, "") != "paused")
+                body["qid"].as_integer() == Question.qid, func.coalesce(pause, "") != "paused")
+
+
+def _dispatcher_scope() -> ColumnElement[bool]:
+    return and_(Task.project.is_not_distinct_from("muai"), Task.personal.is_not(True))
 
 
 async def _dispatcher_pass(db: AsyncSession, question: Question, mark: Item, now: datetime, *, acknowledged: bool) -> None:
@@ -170,7 +173,7 @@ async def poll_dispatcher(now: datetime) -> None:
     async with get_session() as db:
         if (await _dispatcher_control(db, lock=True)).get("mode") == "paused":
             return
-        query = _open_questions(mark, aliased(Item)).where(_dispatcher_mark(mark))
+        query = _open_questions(mark, aliased(Item)).where(_dispatcher_mark(mark), _dispatcher_scope())
         qid = await _lock_candidate(db, query.where(Question.qid.not_in(await in_jira(db))))
         if qid is not None and (found := await _current_candidate(db, query, qid)):
             question, task, held = found
@@ -210,7 +213,8 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
         left = or_(left, mark.id.is_(None))
     async with get_session() as db:
         due = mark.body["until"].as_string() <= now.isoformat(timespec="seconds")
-        offered = and_(_dispatcher_mark(mark), due if await _dispatcher_ready(db, now) else True)
+        fallback = or_(due, ~_dispatcher_scope()) if await _dispatcher_ready(db, now) else True
+        offered = and_(_dispatcher_mark(mark), fallback)
         repeat = and_(state == pm_engine.WITH_PRIVATE, mark.body[pm_engine.REPEATED].as_string().is_(None), due)
         query = _open_questions(mark, delivery).where(or_(left, offered, repeat))
         if (qid := await _lock_candidate(db, query.where(Question.qid.not_in([*await in_jira(db), *failed])))) is None:
