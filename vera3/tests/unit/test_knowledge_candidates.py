@@ -16,6 +16,7 @@ from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox.policy import record_answer
 from vera_shared.knowledge.accounts import load_accounts
+from vera_shared.knowledge.answers import parent_contexts
 from vera_shared.knowledge.candidates import FactMoved, NoSuchFact, load_candidates
 from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.event_context import load_contexts
@@ -150,6 +151,20 @@ async def test_an_unmarked_record_is_work_for_parsing_only(cafe):
     # строгий режим прежний: у события без отметки и без Входящих ответ владельца он не читает
     assert [strict[event].private for event in events] == [True, True, False, True, True, False]
     assert personal_mark(None, None) is None and readable <= set(events)
+
+
+@pytest.mark.asyncio
+async def test_a_question_is_closed_by_what_stands_next_to_it(cafe):
+    """Отметка «рабочее» не открывает вопрос личной карточки; пустая отметка вопроса остаётся личной."""
+    carded, cleared, unmarked, unfiled = [await add_event(key) for key in ("card", "c", "u", "none")]
+    for event, mark in ((carded, False), (cleared, False), (unmarked, None)):
+        await _mark(event, mark)
+    await _personal_card(carded)
+    await _personal_card(unfiled)
+    events = [carded, cleared, unmarked, unfiled]
+    async with get_session() as s:
+        contexts = await parent_contexts(s, events)
+    assert [contexts[event].private for event in events] == [True, False, True, True]
 
 
 @pytest.mark.asyncio

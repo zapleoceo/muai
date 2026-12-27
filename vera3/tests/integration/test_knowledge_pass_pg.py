@@ -20,6 +20,7 @@ from knowledge_pg_kit import (
     run_sql,
 )
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.graph.merge import merge_entities
 from vera_shared.knowledge import extraction, facts_pass, facts_report
 from vera_shared.knowledge.answers import load_questions
@@ -42,6 +43,7 @@ from vera_shared.knowledge.facts_worker import run_facts
 from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.queue import revision_of
 from vera_shared.knowledge.wiki import load_wiki
+from vera_shared.office.intake_common import office_room
 
 pytestmark = [
     pytest.mark.skipif(not os.environ.get("RUN_INTEGRATION_TESTS"),
@@ -336,7 +338,34 @@ async def test_messages_answered_are_read_with_the_same_queries(db):
         s.execute = counted
         found = await load_questions(s, views, lambda *_: True)
     assert [found[row].text for row in replies] == [f"Обсудим поставку {n}" for n in range(1, 4)]
-    assert len(asked) == 4
+    assert len(asked) == 8, "четыре запроса из восьми — поиск явно личного у исходных вопросов"
+
+
+async def _personal_card(db, row: int) -> None:
+    await db.execute("INSERT INTO inbox_items (source_kind, source_ref, personal, task_id, occurred_at, created_at,"
+                     " updated_at) VALUES ('event', $1, false, 'own-card', now(), now(), now())", str(row))
+    async with get_session() as s:
+        s.add(RoomTaskRow(room=office_room(), task_id="own-card", title="t", created_by="dot", personal=True, refs=[]))
+
+
+async def test_a_question_of_a_personal_card_gives_no_fact(db):
+    root = await _said(db, 1, "Меняем поставщика?", value=None)
+    await _said(db, 2, "да", reply=1, value=None)
+    await _personal_card(db, root)
+    await drain()
+    run = await run_pass(10)
+    assert (run.counts["facts"], await _facts(db)) == (0, [])
+
+
+async def test_a_candidate_is_not_confirmed_after_its_question_got_a_personal_card(db):
+    root = await _said(db, 1, "Меняем поставщика?", value=None)
+    await _said(db, 2, "да", reply=1, value=None)
+    await drain()
+    await run_pass(10)
+    [st] = await _waiting()
+    await _personal_card(db, root)
+    with pytest.raises(FactMoved):
+        await decide(_id(st), st.version, True, "test")
 
 
 async def test_a_closed_source_waits_for_its_turn(db):

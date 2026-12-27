@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,7 @@ from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, EventHead, EventView, event_key
 from vera_shared.knowledge.extraction import EventContext, Question
 from vera_shared.knowledge.intake_repo import load_views
+from vera_shared.knowledge.personal_events import explicitly_personal
 
 _REPLY = ("reply_to_msg_id", "external_reply", "in_thread", "in_reply_to")
 
@@ -48,6 +50,16 @@ async def answering_rows(s: AsyncSession, views: Iterable[EventHead]) -> frozens
                      if (v.source, v.account, parent_event_id(v)) in asked)
 
 
+async def parent_contexts(s: AsyncSession, row_ids: Iterable[int]) -> dict[int, EventContext]:
+    """Исходный вопрос читается строго и проверяется ещё и рядом с записью: его текст уходит в факт из ответа,
+    поэтому личная карточка или вердикт закрывают его и при отметке «рабочее»."""
+    ids = list(row_ids)
+    contexts = await load_contexts(s, ids)
+    for row_id in await explicitly_personal(s, ids):
+        contexts[row_id] = replace(contexts.get(row_id, EventContext()), personal=True)
+    return contexts
+
+
 async def load_questions(s: AsyncSession, views: Iterable[EventView],
                          is_open: Callable[[str, str], bool]) -> dict[int, Question | None]:
     """На что отвечает событие: исходное сообщение или None, если его не видно. Не ответов в словаре нет.
@@ -62,7 +74,7 @@ async def load_questions(s: AsyncSession, views: Iterable[EventView],
         {"keys": sorted({key for key in replies.values() if key})})).all()
     known = {row[0]: (row[1], row[2]) for row in rows}
     parents = {v.row_id: v for v in await load_views(s, [row[1] for row in rows], is_open) if isinstance(v, EventView)}
-    contexts = await load_contexts(s, parents)
+    contexts = await parent_contexts(s, parents)
     found: dict[int, Question | None] = {}
     for row_id, key in replies.items():
         parent_row, revision = known.get(key or "", (None, None))
