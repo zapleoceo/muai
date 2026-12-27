@@ -170,7 +170,7 @@ def test_rollback_command_returns_the_previous_release(stack):
     assert stack.deploy(second).returncode == 0
     third = stack.commit("v3")
     assert stack.deploy(third).returncode == 0
-    assert stack.rollback_tags() == {second}
+    assert stack.rollback_tags() == {stack.first, second}   # две копии
 
     done = stack.rollback()
     assert done.returncode == 0, done.stdout + done.stderr
@@ -183,6 +183,95 @@ def test_rollback_command_returns_the_previous_release(stack):
     fourth = stack.commit("v4")   # входной скрипт принимает следующий коммит после отката
     assert stack.deploy(fourth).returncode == 0
     assert (stack.ref("deployed"), stack.ref("previous")) == (fourth, second)
+
+
+def test_two_copies_are_kept_and_the_older_one_can_be_restored(stack):
+    shas = [stack.first]
+    for version in ("v2", "v3", "v4"):
+        shas.append(stack.commit(version))
+        assert stack.deploy(shas[-1]).returncode == 0
+    assert stack.rollback_tags() == {shas[1], shas[2]}
+    assert stack.rollback("--list").stdout.split() == [shas[2], shas[1]]
+
+    done = stack.rollback(shas[1])   # на два выпуска назад
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (stack.running(), stack.tree(), stack.ref("deployed"), stack.ref("previous")) == (
+        {"img-v2"}, "v2", shas[1], "")
+
+
+@pytest.mark.parametrize("keep", ["two", "0"])
+def test_a_bad_number_removes_no_rollback_copy(stack, keep):
+    second = stack.commit("v2")
+    assert stack.deploy(second).returncode == 0
+    third = stack.commit("v3")
+    done = stack.deploy(third, IMAGE_ROLLBACK_KEEP=keep)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert stack.rollback_tags() == {stack.first, second}
+    assert "старые копии не сняты" in done.stdout
+
+
+def _two_releases(stack: Stack) -> list[str]:
+    shas = [stack.first]
+    for version in ("v2", "v3"):
+        shas.append(stack.commit(version))
+        assert stack.deploy(shas[-1]).returncode == 0
+    return shas
+
+
+def _manifests(stack: Stack) -> set[str]:
+    return {path.name for path in (stack.checkout / ".git/vera3-images").iterdir() if path.suffix != ".drop"}
+
+
+def test_a_failed_inventory_removes_nothing(stack):
+    shas = _two_releases(stack)
+    stack.set("fail_images", "")
+    done = stack.deploy(stack.commit("v4"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "список откатных копий не получен" in done.stdout
+    assert stack.rollback_tags() == set(shas)
+    assert _manifests(stack) == set(shas)
+
+
+def test_a_failed_removal_keeps_the_manifest_for_the_next_pass(stack):
+    shas = _two_releases(stack)
+    stack.set("fail_rmi", "")
+    shas.append(stack.commit("v4"))
+    done = stack.deploy(shas[-1])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "не снят" in done.stdout
+    assert stack.rollback_tags() == _manifests(stack) == set(shas[:3])
+
+    (stack.state / "fail_rmi").unlink()
+    shas.append(stack.commit("v5"))
+    assert stack.deploy(shas[-1]).returncode == 0
+    assert stack.rollback_tags() == _manifests(stack) == set(shas[2:4])
+
+
+def test_an_incomplete_previous_copy_stops_the_cleanup(stack):
+    shas = _two_releases(stack)
+    (stack.checkout / ".git/vera3-deploy-dirty").touch()   # снимок v3 не будет сделан
+    shas.append(stack.commit("v4"))
+    done = stack.deploy(shas[-1])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "неполна" in done.stdout
+    assert stack.rollback_tags() == set(shas[:2])
+
+
+def test_only_known_manifests_of_compose_services_are_cleaned(stack):
+    shas = _two_releases(stack)
+    stray = "0" * 40
+    (stack.state / f"tags/vera3-gateway@rollback-{stray}").write_bytes(b"img-x\n")
+    manifest = stack.checkout / f".git/vera3-images/{stack.first}"
+    before = manifest.stat()
+    manifest.write_bytes(manifest.read_bytes() + b"vera3-retired\n")
+    os.utime(manifest, ns=(before.st_atime_ns, before.st_mtime_ns))   # порядок версий по mtime
+    (stack.state / f"tags/vera3-retired@rollback-{stack.first}").write_bytes(b"img-v1\n")
+    shas.append(stack.commit("v4"))
+    assert stack.deploy(shas[-1]).returncode == 0
+    left = {path.name for path in (stack.state / "tags").glob("*@rollback-*")}
+    assert f"vera3-gateway@rollback-{stray}" in left
+    assert f"vera3-retired@rollback-{stack.first}" in left
+    assert f"vera3-gateway@rollback-{stack.first}" not in left
 
 
 def test_interrupted_rollback_can_be_repeated(stack):

@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 
 from vera_shared.graph.identity import canonical_name_parts
+from vera_shared.graph.rel_cues import cue_reject_reason
 from vera_shared.graph.rel_text import (
     Evidence,
     claims_to_be_author,
@@ -153,13 +154,16 @@ def _weak_name(name: str | None, entity_type: str | None, strong: bool) -> bool:
 def relationship_reject_reason(
     *, subject_name: str | None, subject_type: str | None, predicate: str,
     object_name: str | None, object_type: str | None, confidence: float,
-    evidence: Evidence | None = None,
+    evidence: Evidence | None = None, check_cues: bool = True,
 ) -> str | None:
     """Почему связь нельзя писать в граф. None — можно.
 
     `evidence` (факт и сведения о концах) включает проверки «одно слово без
     сильного идентификатора» и «факт называет оба конца»; без него действуют
-    только проверки по именам и типам.
+    только проверки по именам и типам. `check_cues` добавляет проверку «факт
+    называет само отношение, деньги и приглашения им не служат, направление
+    верное» (`rel_cues`); чистка накопленного её не включает: решение о
+    погашении старых строк за владельцем.
     """
     if confidence < MIN_CONFIDENCE:
         return REJECT_LOW_CONFIDENCE
@@ -181,4 +185,4 @@ def relationship_reject_reason(
         return REJECT_WEAK_NAME
     if not fact_names_both_ends(evidence):
         return REJECT_FACT
-    return None
+    return cue_reject_reason(predicate, evidence) if check_cues else None

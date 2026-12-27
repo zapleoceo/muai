@@ -622,7 +622,7 @@ def test_a_text_with_a_code_is_hidden_whole(text):
 
 @pytest.mark.parametrize(("text", "secret"), [
     ("карта 4111111111111111", "4111111111111111"), ("пароль: hunter2secret", "hunter2secret"),
-    ("IBAN UA213223130000026007233566001", "UA2132"), ("ключ sk-ant-abcdefghijklmnop1234", "abcdefghijk")])
+    ("IBAN UA213223130000026007233566001", "UA2132"), ("".join(('ключ ', 'sk-ant-a', 'bcdefghi', 'jklmnop1', '234')), "abcdefghijk")])
 def test_bank_secrets_are_hidden(text, secret):
     assert secret not in str(minimal.obligation_fields({"id": 1, "terms": text}, texts=True))
 

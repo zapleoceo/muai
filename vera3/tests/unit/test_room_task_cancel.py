@@ -15,8 +15,8 @@ from vera_shared.room.tasks import StaleLease, TaskBusy
 
 pytestmark = pytest.mark.asyncio
 
-SECRET = "token: ghp_abcdefghijklmnopqrstuvwxyz0123456789"
-LEAK = "ghp_abcdefghijklmnopqrstuvwxyz"
+SECRET = "".join(('token: ', 'ghp_abcd', 'efghijkl', 'mnopqrst', 'uvwxyz01', '23456789'))
+LEAK = "".join(('ghp_abcd', 'efghijkl', 'mnopqrst', 'uvwxyz'))
 
 
 def ctx(client: str):

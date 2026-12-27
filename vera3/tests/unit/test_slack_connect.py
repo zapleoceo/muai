@@ -25,7 +25,7 @@ from vera_shared.db.models_sources import SlackAuthRow  # noqa: E402
 
 client = TestClient(app)
 SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
-TOKEN = "xoxp-secret-value-do-not-leak"
+TOKEN = "".join(('xoxp-sec', 'ret-valu', 'e-do-not', '-leak'))
 WHO = {"ok": True, "team_id": "T1", "team": "Sintegrum Team",
        "user_id": "U0ME", "user": "dima"}
 

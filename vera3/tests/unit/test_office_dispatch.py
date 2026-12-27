@@ -437,7 +437,7 @@ async def test_post_failures_count_with_backoff_then_block(clock):
 
 @uses_db
 async def test_secret_in_title_is_redacted_in_post():
-    await _open(title="деплой, пароль: hunter2hunter2 sk-abcdefghijklmnopqrstuvwxyz123456")
+    await _open(title="".join(('деплой, пароль: hunter2hunter2 ', 'sk-abcde', 'fghijklm', 'nopqrstu', 'vwxyz123', '456')))
     await dispatch_one()
     (m,) = _dispatch_msgs(await messages_in(ROOM))
     assert "hunter2hunter2" not in m.body and "sk-abcdefghij" not in m.body

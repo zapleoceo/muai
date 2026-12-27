@@ -103,7 +103,8 @@ def _reject_reason(row: Row, snapshot: dict[str, Any]) -> str | None:
         predicate=row["predicate"], object_name=row["object_name"],
         object_type=row["object_type"], confidence=float(row["confidence"]),
         evidence=Evidence(row.get("fact"), end(row["subject_entity_id"]),
-                          end(row["object_entity_id"])))
+                          end(row["object_entity_id"])),
+        check_cues=False)   # новые правила `rel_cues` старые строки не гасят: решает владелец
 
 
 def _extracted_reasons(snapshot: dict[str, Any]) -> dict[int, str]:

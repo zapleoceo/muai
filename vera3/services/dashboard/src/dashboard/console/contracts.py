@@ -53,7 +53,7 @@ class JanitorNote(BaseModel):
 class WaitsFor(BaseModel):
     """Кого или чего ждёт карточка (docs/agents-now.md). Пустые поля: сервер этого не знает
     или не вправе назвать, например карточку другой области."""
-    kind: Literal["owner", "agent", "task", "time", "ci"]
+    kind: Literal["owner", "agent", "task", "time", "ci", "external"]
     agent: str | None = None
     session: str | None = None
     task_id: str | None = None

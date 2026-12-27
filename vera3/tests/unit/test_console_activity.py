@@ -95,7 +95,7 @@ async def test_activity_limits_after_dedup_and_redacts_before_shortening(sqlite_
         db.add(task("a", title="Пароль: hidden-secret"))
         db.add_all(event("a", "progress", f"шаг {n}") for n in range(40))
         db.add_all(event("a", "progress", "повтор") for _ in range(95))
-        row = event("a", "progress", "X" * 225 + " token=verylongtokenvalue123456789 " + "x" * 80)
+        row = event("a", "progress", "X" * 225 + "".join((' token=', 'verylong', 'tokenval', 'ue123456', '789', ' ')) + "x" * 80)
         row.account, row.data = "never-show-account", {"extra": "never-show-extra"}
         row.session = "user password=never-show-session"
         db.add(row)

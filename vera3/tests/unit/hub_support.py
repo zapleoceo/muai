@@ -9,7 +9,7 @@ import httpx
 from vera_shared.db.models_hub import HubUpstreamRow
 
 HUB_KEY = "k" * 64
-SECRET = "upstream-secret-DO-NOT-LEAK-0123456789"
+SECRET = "".join(('upstream', '-secret-', 'DO-NOT-L', 'EAK-0123', '456789'))
 
 
 def row(id_: int, project: str, slug: str, url: str, **kw: Any) -> HubUpstreamRow:

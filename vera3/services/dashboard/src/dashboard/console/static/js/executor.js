@@ -5,9 +5,9 @@ import { knownName } from "./names.js";
 import { ownFace } from "./portraits.js";
 import { actorName, agentName } from "./ui.js";
 
-const DISPATCHER = "server_dispatcher", FINAL = ["done", "cancelled"];
+const DISPATCHER = "server_dispatcher", LEGACY = "acer_dispatcher", FINAL = ["done", "cancelled"];
 // Владелец и диспетчер не модели: спрашивать у них паспорт незачем.
-const PLAIN = new Set([DISPATCHER, "owner", "dima"]);
+const PLAIN = new Set([DISPATCHER, LEGACY, "pm", "owner", "dima"]);
 
 /** Имя из книги, а пока она не прочитана, из паспорта. Место и занятие уже в имени. */
 function who(id, role, holder, passport, face) {
@@ -27,14 +27,17 @@ export function executorOf(item) {
   const id = heldBy(item), closed = FINAL.includes(item.state);
   if (id) return who(id, notStarted(item) ? "Назначен" : "Исполнитель", item.holder, item.holder.passport, ownFace(item.holder.agent));
   if (!low(item.responsible)) return null;
-  if (low(item.responsible) === DISPATCHER) return closed ? null : byName(item, "Исполнителя подбирает");
+  if ([DISPATCHER,LEGACY].includes(low(item.responsible))) {
+    if (closed || item.board_stage === "waiting" || item.board_stage === "paused") return null;
+    return {id:"pm", role:"Требуется назначение", name:"PM", agent:null, face:"pm", model:null};
+  }
   return byName(item, closed ? "Исполнитель" : "Назначен");
 }
 
 /** Ответственный, если это не сам исполнитель. Место ему в подробностях, а не рядом с исполнителем. */
 export function otherResponsible(item) {
   const id = heldBy(item), owner = low(item.responsible);
-  return id && owner && owner !== low(id) && owner !== DISPATCHER ? byName(item, "Отвечает") : null;
+  return id && owner && owner !== low(id) && ![DISPATCHER,LEGACY].includes(owner) ? byName(item, "Отвечает") : null;
 }
 
 /** Плашка: имя и модель. `face` это портрет, если для него есть место. */
