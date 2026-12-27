@@ -19,7 +19,8 @@ from vera_shared.redact_view import redact_tree, redact_view
 
 _AGENT = "nightly-analyst"
 _, _WORKFLOW, _QUEUE = registry.CATALOG[_AGENT]
-_MODELS = {"codex-sub": "gpt-6.2-astra", "claude-sub": "claude-opus-5-5"}
+_MODELS = {"opencode-sub": "glm-5.4", "codex-sub": "gpt-6.2-astra", "claude-sub": "claude-opus-5-5"}
+_VERSIONS = (1, 2)  # 1: Astra, Opus. 2: первой добавлена GLM из OpenCode Go.
 _Id = Annotated[str, StringConstraints(min_length=1, max_length=128, pattern=r"^\S+$")]
 _Key = Annotated[str, StringConstraints(min_length=1, max_length=320, pattern=r"^\S+$")]
 
@@ -146,7 +147,7 @@ async def _request(payload: dict) -> str:
                              params={"require_subscription": "true"}, timeout=10)
     info = ready.raise_for_status().json()
     if (not isinstance(info, dict) or info.get("queue") != _QUEUE or info.get("ready") is not True
-            or type(info.get("version")) is not int or info["version"] != 1):
+            or type(info.get("version")) is not int or info["version"] not in _VERSIONS):
         raise RuntimeError("Нет подтверждённой подписочной очереди")
     job = await _post(client, "/v1/jobs", {"queue": _QUEUE}, payload)
     ident = job.get("job_id") if isinstance(job, dict) else None

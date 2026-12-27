@@ -48,7 +48,7 @@ async def test_only_subscription_queue_and_shared_prefix(sqlite_db, monkeypatch)
     monkeypatch.setattr(na.broker, "broker_enabled", lambda: True)
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         monkeypatch.setattr(na.broker, "_client", AsyncMock(return_value=client))
-        for change in ({"ready": False}, {"queue": "another"}, {"version": 2}, {"version": True}):
+        for change in ({"ready": False}, {"queue": "another"}, {"version": 3}, {"version": True}):
             readiness.update({**_INFO, **change})
             with pytest.raises(RuntimeError):
                 await na.ask("select", _SELECT)
@@ -76,8 +76,29 @@ async def test_only_subscription_queue_and_shared_prefix(sqlite_db, monkeypatch)
         assert message["workflow"] == "office.nightly"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", [1, 2])
+async def test_both_versions_of_the_queue_are_accepted(sqlite_db, monkeypatch, version):
+    """Пульт выходит раньше Брокера, поэтому до и после выпуска работает с обеими версиями."""
+    info = {**_INFO, "version": version}
+
+    def respond(request):
+        return httpx.Response(200, json=info) if request.method == "GET" else httpx.Response(202, json={"job_id": 13})
+
+    reply = _job("opencode-sub", "glm-5.4") if version == 2 else _job()
+    reply["route"]["version"] = version
+    monkeypatch.setattr(na, "poll_job", AsyncMock(return_value={**reply, "text": '{"targets":[]}'}))
+    monkeypatch.setattr(na, "save_receipt", AsyncMock())
+    monkeypatch.setattr(na.broker, "BROKER_URL", "https://example.invalid")
+    monkeypatch.setattr(na.broker, "broker_enabled", lambda: True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(na.broker, "_client", AsyncMock(return_value=client))
+        assert await na.ask("select", _SELECT) == {"targets": []}
+    assert na.save_receipt.await_args.kwargs["success"] is True
+
+
 @pytest.mark.parametrize("change", [
-    {"provider": "openai"}, {"model_served": "gpt-6.2-sol"}, {"billing_type": "paid"},
+    {"provider": "openai"}, {"model_served": "glm-5.4"}, {"model_served": "gpt-6.2-sol"}, {"billing_type": "paid"},
     {"billed_usd": 1}, {"route": {}}, {"route": {**_INFO, "chosen": {"provider": "codex-sub"}}},
     {"tool_calls": [{}]}, {"finish_reason": "length"}, {"refusal": "denied"},
 ])

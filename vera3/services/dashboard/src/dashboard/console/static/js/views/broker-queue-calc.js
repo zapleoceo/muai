@@ -4,7 +4,7 @@ import { chainName } from "./broker-labels.js";
 export const QUEUES_PATH = "studio/broker/queues";
 export const CAPABILITIES = ["chat:fast", "chat:smart", "chat:sales", "chat:code", "chat:edit", "chat:batch",
   "structured", "prefilter", "translate", "vision", "video"];
-export const OPENCODE_TIMEOUT_MS = 300_000; // отвечает дольше других и выполняет задания по одному
+export const OPENCODE_TIMEOUT_MS = 300_000; // отвечает дольше других
 const VIDEO_TIMEOUT_MS = 420_000;
 export const STEP_TIMEOUT_MS = 8000;
 export const SUBSCRIPTION_TIMEOUT_MS = 60_000; // подписочный CLI только запускается несколько секунд
