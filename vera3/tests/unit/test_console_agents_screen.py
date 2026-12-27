@@ -257,7 +257,7 @@ async def test_dispatcher_card_numbers(sqlite_db):
                                 received_at=now - timedelta(minutes=10),
                                 decided_at=None if wait is None else
                                 now - timedelta(minutes=10) + timedelta(seconds=wait))
-        s.add_all([item(1, 5), item(2, 10), item(3, 40), item(4, None, "new"),
+        s.add_all([item(1, 5), item(2, 10), item(3, 80), item(4, None, "new"),
                    InboxItemRow(source_kind="mail", source_ref="fresh", status="new",
                                 received_at=now - timedelta(seconds=3))])
         await s.flush()
@@ -270,7 +270,7 @@ async def test_dispatcher_card_numbers(sqlite_db):
         await s.commit()
     d = (await _get()).json()["dispatcher"]
     assert d["queue"] == 2 and d["total"] == 4 and d["within"] == 2 and d["share_pct"] == 50.0
-    assert d["p50_s"] == 10.0 and d["p90_s"] == 40.0
+    assert d["p50_s"] == 10.0 and d["p90_s"] == 80.0
     assert d["misses"] == {"timeout": 1, "undecided": 1}
     assert d["model"] == "m-good" and d["alive"] is None and (d["mode"], d["pulse_source"]) == ("off", "none")
     assert [e["error_kind"] for e in d["errors"]] == ["timeout"]
@@ -339,7 +339,7 @@ async def _misses(sqlite_db, attempts_by_item):
     now = utc_naive_now()
     async with sqlite_db() as s:
         items = []
-        for ref, wait in (("slow", 40), ("failed", 50), ("order", 60)):
+        for ref, wait in (("slow", 70), ("failed", 80), ("order", 90)):
             row = InboxItemRow(source_kind="mail", source_ref=ref, status="decided",
                                received_at=now - timedelta(minutes=10),
                                decided_at=now - timedelta(minutes=10) + timedelta(seconds=wait))

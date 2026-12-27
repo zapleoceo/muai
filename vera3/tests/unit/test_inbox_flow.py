@@ -77,7 +77,7 @@ async def test_report_groups_sources_without_content(sqlite_db, monkeypatch):
             InboxItemRow(id=2, source_kind="event", source_ref="2", source="gmail", received_at=now, status="decided",
                          decision_ms=2_000, sla_state="in_time", kv_receipt={"decision": "memory"}),
             InboxItemRow(id=3, source_kind="event", source_ref="3", source="gmail", received_at=now, status="decided",
-                         decision_ms=40_000, sla_state="late", kv_receipt={"decision": "memory"}),
+                         decision_ms=70_000, sla_state="late", kv_receipt={"decision": "memory"}),
             InboxAttemptRow(item_id=3, n=1, outcome="error", at=now),
             InboxAttemptRow(item_id=3, n=2, outcome="ok", at=now + timedelta(minutes=1)),
             # The first model of the chain ran out of time and the second one answered in the same pass.

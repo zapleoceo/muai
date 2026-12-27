@@ -281,7 +281,7 @@ async def _checks(conn, monkeypatch):
         ok = (await _event("normal", source="gmail"))[0]["event_id"]
         ident = (await _event("old", source="gmail"))[0]["event_id"]
         await conn.execute(
-            "UPDATE events SET received_at=timezone('UTC',now())-interval '35 seconds' WHERE id=$1",
+            "UPDATE events SET received_at=timezone('UTC',now())-interval '65 seconds' WHERE id=$1",
             ident,
         )
         for _ in range(4):
