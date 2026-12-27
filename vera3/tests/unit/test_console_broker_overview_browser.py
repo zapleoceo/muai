@@ -97,6 +97,12 @@ async def test_overview_monitoring(served, chromium, width, monkeypatch):
         await monitor.locator(".bm-traffic").wait_for()
         async with page.expect_request(lambda req: "broker/requests?" in req.url and "status=failed" in req.url):
             await monitor.get_by_role("button", name="Журнал ошибок").click()
+        if width == 1280:
+            await shared.go(page, "broker", "usage")
+            await monitor.locator(".bm-queue").wait_for()
+            async with page.expect_request(lambda req: "broker/requests?" in req.url and
+                                           "status=pending" in req.url and "type=job" in req.url):
+                await monitor.locator(".bm-queue").get_by_role("button", name="7 Ожидают").click()
         assert not errors
     finally:
         await page.context.close()

@@ -2,7 +2,7 @@
 import { box, button, h, tool } from "../kit.js";
 import { reconcile } from "../keyed.js";
 import { requestDrawer } from "./broker-requests-details.js";
-import { filterFields } from "./broker-requests-filters.js";
+import { requestControls } from "./broker-requests-filters.js";
 import { interval, requestReads, zone } from "./broker-requests-reads.js";
 import { columns, requestMode, shown } from "./broker-requests-words.js";
 
@@ -19,19 +19,14 @@ export function brokerRequests(root, ctx = {}) {
   const paging = box("breq-paging");
   const notice = h("p", { class: "breq-notice", role: "status", hidden: true });
   const queue = box("row wrap breq-status");
-  const utc = h("small", { hidden: true }, "Даты по UTC");
   const out = h("a", { class: "bo-export", download: "aibroker-requests.csv" }, "CSV");
   const details = box("breq-details");
   const title = h("h2", { id: "broker-request-title", tabIndex: -1 });
   const close = tool("Закрыть карточку", "close", () => closeDetails(true));
   const drawer = h("aside", { class: "breq-drawer", hidden: true, "aria-labelledby": title.id },
     box("row between breq-drawer-head", title, close), details);
-  const form = h("form", { class: "breq-form", onsubmit: event => { event.preventDefault(); apply(); } },
-    ...filterFields(), box("row wrap breq-actions",
-      h("button", { class: "primary", type: "submit" }, "Применить"),
-      button("Сбросить", () => reset(), "plain"), utc));
-  const headers = columns.map(([key, name]) => h("th", { scope: "col" },
-    button(name, () => changeSort(key), "breq-sort"), h("span", { "aria-hidden": true })));
+  const controls = requestControls(s, { changed: () => turn(0), columnsChanged: redrawColumns, reset, zone });
+  const {headers, toolbar, visible} = controls;
   const emptyRow = h("tr", { hidden: true }, h("td", { colSpan: columns.length }, "Нет запросов по этим фильтрам."));
   const table = h("table", { class: "breq-table", "aria-label": "Запросы Брокера" },
     h("thead", {}, h("tr", {}, ...headers)), body, h("tbody", {}, emptyRow));
@@ -62,79 +57,76 @@ export function brokerRequests(root, ctx = {}) {
     scroll.scrollLeft = 0;
   }, "plain breq-toggle");
   wide.setAttribute("aria-pressed", "false");
-  form.querySelector(".breq-actions").append(wide);
+  toolbar.append(wide);
   const grid = box("breq-grid", box("breq-list stack",
     box("row between breq-heading", h("h1", {}, "Запросы"),
       box("row", tool("Обновить запросы", "refresh", () => refresh(true)), out)),
-    queue, form, notice,
+    queue, toolbar, notice,
     tableArea,
     paging), drawer);
   root.replaceChildren(box("br pad", grid));
   scrollSize.observe(grid);
   scrollSize.observe(scroll);
   scrollSize.observe(table);
-  const { refresh, refreshDetails } = requestReads(s, { out, details, queue, form, utc, notice, paging, emptyRow },
-    { rows, turn, apply });
+  const { refresh, refreshDetails } = requestReads(s, { out, details, queue, notice, paging, emptyRow },
+    { rows, turn, filterStatus });
   const { openDetails, closeDetails } = requestDrawer(s, { drawer, title, details, body }, { rows, refreshDetails });
 
-  function apply() {
-    s.query = new URLSearchParams();
-    for (const [key, value] of new FormData(form)) {
-      if (value.trim()) s.query.set(key, value.trim());
-    }
-    turn(0);
-  }
-
   function reset() {
-    form.reset();
+    controls.closeMenu();
+    s.query = new URLSearchParams({ range: "all" });
     s.filterZone = zone;
-    utc.hidden = true;
     s.sort = "time";
     s.dir = "desc";
-    apply();
+    turn(0);
   }
 
   function aim(parameters) {
     if (!parameters?.requestFilters) return;
-    form.reset();
-    for (const [key, value] of Object.entries(parameters.requestFilters)) {
-      const control = form.elements.namedItem(key);
-      if (control && value) control.value = value;
-    }
+    controls.closeMenu();
+    controls.aim(parameters.requestFilters);
     s.filterZone = "UTC";
-    utc.hidden = false;
-    form.querySelector("details").open = true;
     s.sort = "time";
     s.dir = "desc";
     closeDetails(false);
-    apply();
+    turn(0);
   }
 
-  function changeSort(key) {
-    s.dir = key === s.sort && s.dir === "desc" ? "asc" : "desc";
-    s.sort = key;
+  function filterStatus(status) {
+    controls.closeMenu();
+    s.query = new URLSearchParams({ range: "all", status });
+    s.filterZone = zone;
+    s.sort = "time";
+    s.dir = "desc";
     turn(0);
+  }
+
+  function redrawColumns() {
+    controls.paint();
+    emptyRow.firstElementChild.colSpan = s.visible.length;
+    table.style.setProperty("--breq-min-width", Math.round(1030 * s.visible.length / columns.length) + "px");
+    rows();
   }
 
   function turn(next) {
     s.page = next;
-    headers.forEach((header, index) => {
-      const active = columns[index][0] === s.sort;
-      header.setAttribute("aria-sort", active ? (s.dir === "asc" ? "ascending" : "descending") : "none");
-      header.lastElementChild.textContent = active ? (s.dir === "asc" ? "↑" : "↓") : "";
-    });
+    controls.paint();
     void refresh(true);
   }
 
   function rows() {
     reconcile(body, s.items, {
       key: row => row.ref,
-      sig: row => JSON.stringify([row, s.selected === row.ref]),
+      sig: row => JSON.stringify([row, s.selected === row.ref, s.visible]),
       create: row => {
-        const cells = columns.map(([key, label, value]) => {
+        const displayed = visible();
+        const cells = displayed.map(([key, label, value], index) => {
           const text = String(shown(value(row)));
-          return h("td", { "data-label": label, title: key === "type" ? requestMode(row.kind)[1] ?? text : text }, key === "id"
-            ? h("button", { type: "button", class: "breq-id", "aria-current": row.ref === s.selected ? "true" : null,
+          return h("td", { "data-label": label, "data-column": key, title: key === "type" ? requestMode(row.kind)[1] ?? text : text },
+            key === "id" || index === 0 && !s.visible.includes("id")
+            ? h("button", { type: "button", class: key === "status" ? "breq-id breq-state" : "breq-id",
+              "data-state": key === "status" ? row.state : null, "aria-label": key === "id" ? null : "Открыть запрос " + (row.request_id || row.ref),
+              "aria-current": row.ref === s.selected ? "true" : null,
               onclick: () => openDetails(row) }, text)
             : h("span", { class: key === "status" ? "breq-state" : null,
               "data-state": key === "status" ? row.state : null }, text));
@@ -152,6 +144,7 @@ export function brokerRequests(root, ctx = {}) {
 
   // Окно закрыто: таймер и наблюдатель останавливаются сразу, поздние ответы отбрасываются.
   function dispose() {
+    controls.closeMenu();
     clearInterval(timer);
     scrollSize.disconnect();
     ++s.seq;
@@ -163,6 +156,7 @@ export function brokerRequests(root, ctx = {}) {
     if (!root.isConnected) dispose();
     else if (!document.hidden && root.getClientRects().length) void refresh();
   }, interval);
+  redrawColumns();
   if (ctx.params?.requestFilters) aim(ctx.params);
   else turn(0);
   return { aim, refresh: ({ keepInput } = {}) => refresh(!keepInput), dispose };
