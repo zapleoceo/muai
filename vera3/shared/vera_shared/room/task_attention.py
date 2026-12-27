@@ -5,6 +5,7 @@
 последнюю отсрочку и последнее слово о сдаче на проверку (`owner_block.last_events`), а не всю историю."""
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -26,7 +27,7 @@ from vera_shared.office.dispatcher_names import DISPATCHER, DISPATCHERS
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, pm_rows, shown_estimate
 from vera_shared.office.question_route import jira_only
 from vera_shared.office.revision_snapshot import Pair, Snapshot, read_snapshots
-from vera_shared.office.wait_alert_routing import board_external_waits
+from vera_shared.office.wait_alert_routing import BoardWait, board_external_waits
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import (
     BLOCKED,
@@ -54,6 +55,7 @@ from vera_shared.room.owner_block import (
     key_parts,
     last_events,
     of_keys,
+    owner_wait,
     pause_slots,
     snooze_event,
     snooze_of,
@@ -70,6 +72,7 @@ from vera_shared.timeutil import parse_iso_naive
 CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
 _LATEST_QA = "latest_qa"
 _READY_TO_RELEASE = ("qa_passed", "qa_deployed")
+_SHA = re.compile("[0-9a-f]{40}")
 
 
 def _reviewed_pr(row: RoomTaskRow, qa: LastEvent | None) -> Pair | None:
@@ -90,6 +93,30 @@ def _head_changed(qa: LastEvent, snapshot: Snapshot | None) -> bool:
     return bool(sha and head and sha != head)
 
 
+def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot | None) -> BoardWait | None:
+    actor, until, reason = row.waiting_decision_owner, row.waiting_until, row.waiting_reason
+    if not actor or owner_wait(row) or actor in (row.depends_on or ()) or not until or not reason:
+        return None
+    if not qa or not _reviewed_pr(row, qa):
+        return None
+    data = qa[3] or {}
+    head = data.get("sha")
+    if not isinstance(head, str) or not _SHA.fullmatch(head):
+        return None
+    if qa[1] == "qa_deployed":
+        merge, deploy = data.get("merge"), data.get("deploy")
+        if (isinstance(merge, str) and _SHA.fullmatch(merge) and type(deploy) is int
+                and deploy > 0 and data.get("http") == 200):
+            return BoardWait(actor, until, reason, None)
+    if snapshot and snapshot.checked and snapshot.checked >= qa[2]:
+        facts = snapshot.facts or {}
+        deploy, tip = facts.get("deploy_run"), facts.get("tip")
+        if (facts.get("sha") == head and facts.get("state") == "merged" and facts.get("release") == "deployed"
+                and type(deploy) is int and deploy > 0 and isinstance(tip, str) and _SHA.fullmatch(tip)):
+            return BoardWait(actor, until, reason, None)
+    return None
+
+
 def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[str, LastEvent],
                  batch: Stage | None, snapshot: Snapshot | None, *,
                  awaits_release: bool, estimate_pending: bool) -> BoardStage:
@@ -100,8 +127,7 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[st
         return "paused"
     if att.question_blocked or att.dependency_blocked:
         return "stuck"
-    owner_wait = row.waiting_decision_owner == "owner" and row.waiting_until is not None and bool(row.waiting_reason)
-    if att.state == NEEDS_OWNER or owner_wait:
+    if att.state == NEEDS_OWNER or (owner_wait(row) and row.waiting_until is not None and row.waiting_reason):
         return "me"
     qa = marks.get(_LATEST_QA)
     if qa and qa[1] in _READY_TO_RELEASE:
@@ -228,10 +254,10 @@ async def _first_question_marks(s: AsyncSession, part: list[Key],
             {(room, tid): at for room, tid, at in answered_rows if (room, tid) in mine})
 
 
-async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: dict[Key, Attention]) -> None:
+async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: dict[Key, Attention]) -> set[Key]:
     """Queue eligibility requires done in the same room, even outside this page."""
-    pending = {key: {(r.room, dep) for dep in r.depends_on}
-               for key, r in cards.items() if found[key].state == UNASSIGNED and r.depends_on}
+    pending = {key: {(r.room, dep) for dep in r.depends_on} for key, r in cards.items()
+               if r.depends_on and (found[key].state == UNASSIGNED or r.waiting_decision_owner)}
     statuses = {key: row.status for key, row in cards.items()}
     missing = {key for deps in pending.values() for key in deps if key not in statuses}
     for part in key_parts(missing):
@@ -239,14 +265,19 @@ async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: d
         for room, tid, status in await s.execute(
                 select(t.room, t.task_id, t.status).where(of_keys(t.room, t.task_id, part))):
             statuses[room, tid] = status
+    unresolved: set[Key] = set()
     for key, deps in pending.items():
         left = [statuses.get(dep) for dep in deps if statuses.get(dep) != "done"]
         if not left:
+            continue
+        unresolved.add(key)
+        if found[key].state != UNASSIGNED:
             continue
         broken = None in left or "cancelled" in left or key in deps
         label = "Проверьте зависимость задачи" if broken else f"Ждёт завершения других задач · {len(left)}"
         found[key] = replace(found[key], state=BLOCKED if broken else WAITING, label_ru=label,
                              dependency_blocked=broken)
+    return unresolved
 
 
 async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
@@ -289,7 +320,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             found[key] = replace(found[key], batched=True)
     # Supervision must still reconcile deadlines even when a dependency is missing.
     if for_display:
-        await _dependencies(s, cards, found)
+        unresolved = await _dependencies(s, cards, found)
         batched = {key for key, details in found.items() if details.batched}
         stages = await batch_stages(s, batched, now) if batched else {}
         reviewed = {key: pr for key, row in cards.items() if (pr := _reviewed_pr(row, last.get(key, {}).get(_LATEST_QA)))}
@@ -304,9 +335,15 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             pending = brief.get("estimate_pending") is True
             stage = _board_stage(row, found[key], now, last.get(key, {}), batch, snapshot,
                                  awaits_release=key in release, estimate_pending=pending)
-            action = _board_action(row, found[key], stage, now, last.get(key, {}).get(_LATEST_QA), snapshot, pending)
+            qa = last.get(key, {}).get(_LATEST_QA)
+            wait = (_post_deploy_wait(row, qa, snapshot)
+                    if stage == "release" and key not in unresolved and not found[key].question_with
+                    and found[key].state != RECOVERY_HOLD and not row.pending_handoff_to else None)
+            if wait:
+                stage = "waiting"
+            action = _board_action(row, found[key], stage, now, qa, snapshot, pending)
             found[key] = replace(found[key], board_stage=stage, batch_stage=batch,
-                                 board_action=action,
+                                 board_action=action, board_wait=wait,
                                  estimate_pending=pending, pm_work_estimate=shown_estimate(brief))
         candidates = {key: row for key, row in cards.items()
                       if found[key].board_stage == "new" and found[key].state == UNASSIGNED
@@ -315,9 +352,9 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                       and not row.pending_handoff_to and not row.waiting_reason and row.responsible
                       and not is_personal(row)}
         for key, wait in (await board_external_waits(s, candidates)).items():
-            action: BoardAction = {"role": "Ожидание", "actor": redact_view(wait.actor),
-                                   "availability": "configured", "condition": None}
-            found[key] = replace(found[key], board_stage="waiting", board_action=action, board_wait=wait)
+            waiting_action: BoardAction = {"role": "Ожидание", "actor": redact_view(wait.actor),
+                                           "availability": "configured", "condition": None}
+            found[key] = replace(found[key], board_stage="waiting", board_action=waiting_action, board_wait=wait)
     return found
 
 
