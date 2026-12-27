@@ -1,7 +1,7 @@
 """A PM card always finds a live session with access. The brief orders the candidates, it does not leave them out.
 
 One rule (`pm_model_fit.judge`) for the first choice, an offer, a return and a self-pickup. Only no access, no
-connection and a quota that is surely below 10% after the card leave a session out. An unknown quota, an old
+connection and a quota that is surely below 5% after the card leave a session out. An unknown quota, an old
 measurement, a weaker or an unknown model only put it lower. The quota is the one of `batch_quota.share_left`:
 fresh, of the whole account, with the cards it holds, from the Broker for a server."""
 from collections import Counter
@@ -94,7 +94,7 @@ async def _as_in_life(sqlite_db):
     await _session(sqlite_db, "Stale", ASTRA, quota("Stale", age=45))
     await _session(sqlite_db, "Plain", None, _bare("Plain"))
     await _session(sqlite_db, "Odd", ODD, quota("Odd", used=20))
-    await _session(sqlite_db, "Low", OPUS, quota("Low", used=85))
+    await _session(sqlite_db, "Low", OPUS, quota("Low", used=86))
 
 
 @pytest.mark.asyncio
@@ -159,14 +159,14 @@ async def test_a_busy_session_waits_and_a_free_one_takes_the_card(sqlite_db):
 
 @pytest.mark.asyncio
 async def test_one_account_of_several_sessions_is_counted_with_its_cards(sqlite_db):
-    """75% used leaves 15% after a card. A card that one session of the account holds takes 10% more from both.
+    """76% used leaves 14% after a card. A card that one session of the account holds takes 10% more from both.
 
     Another address of the same provider would count it too (batch_quota: nobody has checked it), so the
     session of another account here is of another provider."""
     await add(sqlite_db, _grant(1, "dot"))
-    await _session(sqlite_db, "First", OPUS, quota("First", used=75, address=SHARED, max_parallel=2))
-    await _session(sqlite_db, "Second", OPUS, quota("Second", used=75, address=SHARED))
-    await _session(sqlite_db, "Other", OPUS, quota("Other", used=75, provider="openai"))
+    await _session(sqlite_db, "First", OPUS, quota("First", used=76, address=SHARED, max_parallel=2))
+    await _session(sqlite_db, "Second", OPUS, quota("Second", used=76, address=SHARED))
+    await _session(sqlite_db, "Other", OPUS, quota("Other", used=76, provider="openai"))
     assert set(await _routes(sqlite_db)) == {"First", "Second", "Other"}
     now = utc_naive_now()
     await add(sqlite_db, Task(room="main", task_id="held", project="Vera", created_by="owner",
@@ -175,7 +175,7 @@ async def test_one_account_of_several_sessions_is_counted_with_its_cards(sqlite_
                               lease_until=now + timedelta(hours=1)))
     lacking = Counter()
     routes = await _routes(sqlite_db, lacking=lacking)
-    assert list(routes) == ["Other"] and routes["Other"].quota == 15.0
+    assert list(routes) == ["Other"] and routes["Other"].quota == 14.0
     assert lacking[pm_model_fit.QUOTA_LOW] == 2
 
 
@@ -226,14 +226,14 @@ def test_the_reason_of_a_wait_without_sessions_and_with_busy_ones():
     nobody = selection.waiting_for(COMPLEX)
     assert nobody.startswith("Ожидает исполнителя") and "нет живой сессии с доступом к проекту" in nobody
     busy = selection.waiting_for(COMPLEX, Counter({selection.BUSY: 1, pm_model_fit.QUOTA_LOW: 2}))
-    assert "меньше 10% подписки — 2" in busy and "подходящие заняты — 1" in busy
+    assert "меньше 5% подписки — 2" in busy and "подходящие заняты — 1" in busy
     assert "Astra / Opus" in busy and "acer" not in busy.casefold()
 
 
 @pytest.mark.asyncio
 async def test_the_owner_choice_is_not_judged(sqlite_db):
     await add(sqlite_db, _grant(1, "dot"))
-    await _session(sqlite_db, "Chosen", SOL, quota("Chosen", used=85))
+    await _session(sqlite_db, "Chosen", SOL, quota("Chosen", used=86))
     assert list(await _routes(sqlite_db, manual="Chosen")) == ["Chosen"]
 
 
@@ -256,10 +256,10 @@ async def _refusal(sqlite_db, key, session, agent="dot", offered=None):
 async def test_a_self_pickup_follows_the_same_order(sqlite_db):
     await add(sqlite_db, _grant(1, "dot"), *_card("brief"))
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
-    await _session(sqlite_db, "Low", ASTRA, quota("Low", used=85))
+    await _session(sqlite_db, "Low", ASTRA, quota("Low", used=86))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
     refused, offered = await _refusal(sqlite_db, "brief", "Low")
-    assert refused.startswith("pm_requirements") and "меньше 10%" in refused and not offered
+    assert refused.startswith("pm_requirements") and "меньше 5%" in refused and not offered
     # A weaker session leaves a fresh card to the better free one, it is offered after it.
     refused, offered = await _refusal(sqlite_db, "brief", "Weak", offered=("Weak", "Strong"))
     assert refused.startswith("pm_requirements") and "лучше подходит" in refused
@@ -477,7 +477,7 @@ async def test_of_two_weaker_models_the_nearer_one_is_first(sqlite_db):
 async def test_return_after_pin_cleanup_uses_the_normal_pickup_gates(sqlite_db):
     haiku = await _live(sqlite_db, "Haiku", HAIKU)
     sonnet = await _live(sqlite_db, "Sonnet", SONNET, provider="openai")
-    low = await _live(sqlite_db, "Low", OPUS, used=85)
+    low = await _live(sqlite_db, "Low", OPUS, used=86)
     server = await _live(sqlite_db, "Server", OPUS, principal="broker-claude")
     parked = await register_instance(principal="dot", label="Parked", session="Parked")
     now = utc_naive_now()

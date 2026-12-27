@@ -44,7 +44,7 @@ from vera_shared.office.session_quota import (
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
-#: reserve: less than a tenth would be left. shared: it would be, if this is the subscription of the Broker (or of a
+#: reserve: less than a twentieth would be left. shared: it would be, if this is the subscription of the Broker (or of a
 #: session, for the Broker). unknown: no reliable numbers, or cards in hand of which nobody knows the subscription
 Why = Literal["reserve", "shared", "unknown"]
 REASONS: dict[Why, str] = {

@@ -10,7 +10,11 @@ from math import isfinite
 from typing import Any, Literal
 
 from vera_shared.db.models_office_registry import OfficeExecutorRow
-from vera_shared.office.executors.broker_port import BrokerAccount, BrokerQuotaWindow
+from vera_shared.office.executors.broker_port import (
+    BrokerAbsentWindow,
+    BrokerAccount,
+    BrokerQuotaWindow,
+)
 from vera_shared.office.executors.broker_quota import CLOCK_SKEW, Login
 
 _PROVIDERS = {"anthropic": "claude", "claude": "claude", "openai": "codex", "chatgpt": "codex", "codex": "codex"}
@@ -71,7 +75,15 @@ def quota_user(row: OfficeExecutorRow, key: tuple[str, str], now: datetime,
         limits = measured
     windows = _windows(limits or ()) if limits else None
     account = BrokerAccount(row.executor_id, quota_windows=windows, fingerprint=key[1]) if windows else None
-    return SessionQuota((key[0], row.executor_id), not_after(account, now, first), now)
+    return SessionQuota((key[0], row.executor_id), _weekly_only(key[0], not_after(account, now, first)), now)
+
+
+def _weekly_only(provider: str, account: BrokerAccount | None) -> BrokerAccount | None:
+    """Codex has a weekly limit only (owner, 27.12): no 5-hour window in its report means there is none."""
+    windows = {window.window: window for window in account.quota_windows} if account else {}
+    if provider != "codex" or "5h" in windows or "week" not in windows:
+        return account
+    return replace(account, absent_windows=(BrokerAbsentWindow("5h", windows["week"].measured_at),))
 
 
 def first_received(reports: Iterable[tuple[datetime | None, Any]]) -> dict[str, datetime]:

@@ -125,6 +125,12 @@ async def test_a_session_without_a_passport_or_with_an_old_one_is_unknown(sqlite
     assert await _left(sqlite_db, one) == UNKNOWN
 
 
+@pytest.mark.parametrize(("provider", "cards"), [("openai", 4), ("anthropic", None)])
+async def test_codex_has_a_weekly_limit_only(sqlite_db, provider, cards) -> None:
+    one = await _report(await _join("One"), _windows(0, 87)[1:], provider=provider)
+    assert await _left(sqlite_db, one) == (UNKNOWN if cards is None else Left(cards, "reserve"))
+
+
 async def test_a_window_of_one_model_counts_as_the_week(sqlite_db) -> None:
     extra = {"window": "week_fable", "percent_used": 91}
     one = await _report(await _join("One"), [*_windows(0, 5, week_label="Weekly · all models"), extra])
