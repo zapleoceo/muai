@@ -7,7 +7,7 @@ from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief, pm_brief_role, studio_tasks
 from dashboard.console.department import store
 from dashboard.console.studio_team import state as st
-from office_pm_helpers import pm_turn, subscription
+from office_pm_helpers import pm_test_route, pm_turn, subscription
 from sqlalchemy import select
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -145,7 +145,8 @@ async def test_late_pm_delivery_commits_issue_once_and_only_updates_current_rece
             return ticket.body["state"]
 
     assert await advance(now) == "waiting_model"
-    route = selection._Route("dot", "claude-sonnet-5-5")
+    async with sqlite_db() as db:
+        route = await pm_test_route(db, "Panel")
     routes.return_value = {"Panel": route}
     why = selection.route_reason(route)
     with monkeypatch.context() as m:

@@ -40,6 +40,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.office import pm_engine
 from vera_shared.room import messages, questions, tasks
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
 
 URL = os.environ.get("TEST_DATABASE_URL")
@@ -119,7 +120,9 @@ async def test_ready_brief_survives_until_delivery_has_a_route(pg, monkeypatch):
     now = utc_naive_now()
     assert (await advance(now))[0] == "waiting_model"
     assert await _count(RoomMessageRow) == 0
-    route = selection._Route("dot", "claude-sonnet-5-5")
+    instance = await register_instance(principal="dot", label="Panel", session="Panel")
+    route = selection._Route("dot", "claude-sonnet-5-5",
+                             instance_id=instance["instance_id"], epoch=instance["epoch"])
     routes.return_value = {"Panel": route}
     why = selection.route_reason(route)
     assert await asyncio.gather(*(advance(now + timedelta(seconds=20)) for _ in range(2))) == [

@@ -18,6 +18,7 @@ from vera_shared.inbox.delivery import coordinator, selection
 from vera_shared.office import live_signal
 from vera_shared.office.absence import presence_of
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.pm_owner_choice import ISSUED, PM_WAITING_ASSIGNEE
 from vera_shared.office.pm_presence import KEY
 from vera_shared.office.pm_recovery import recover, worth_locking
 from vera_shared.room import questions, tasks
@@ -90,6 +91,23 @@ async def test_live_lease_stays_and_its_holder_becomes_responsible(sqlite_db):
     before = await _state(sqlite_db)
     assert await replace_absent() == ["card"]
     assert await _state(sqlite_db) == {**before, "responsible": "Dev"}
+
+
+async def test_absent_pm_assignment_returns_to_pm_selection(sqlite_db):
+    await _register(sqlite_db, "Dev", "claude")
+    await _card(sqlite_db, created_by="office_dashboard", responsible="Dev", project="Vera")
+    async with sqlite_db() as db:
+        db.add(ConsoleStudioItemRow(kind="office_pm", id="card", body={
+            "state": "ready", "stage": ISSUED, "project": "Vera", "responsible": "Dev", "access_required": True,
+            "executor_principal": "claude", "executor_instance": "original", "executor_epoch": 2,
+        }))
+    assert await replace_absent() == ["card"]
+    assert (await _state(sqlite_db))["responsible"] == PM_WAITING_ASSIGNEE
+    async with sqlite_db() as db:
+        item = await db.get(ConsoleStudioItemRow, ("office_pm", "card"))
+        assert item.body["responsible"] == PM_WAITING_ASSIGNEE
+        assert all(item.body[key] is None for key in ("executor_principal", "executor_instance", "executor_epoch"))
+    assert await replace_absent() == []
 
 
 @pytest.mark.parametrize("wait", [

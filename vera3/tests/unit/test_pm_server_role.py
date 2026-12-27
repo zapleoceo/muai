@@ -27,6 +27,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.office import pm_engine
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.room import questions, tasks
 from vera_shared.timeutil import utc_naive_now
 
@@ -349,7 +350,8 @@ async def test_a_self_pickup_card_waits_for_nobody(sqlite_db, engine, monkeypatc
     assert (await _brief())["stage"] == (office_pm.ISSUED if taken else office_pm.CHOOSING)
     async with get_session() as db:
         card = await db.scalar(select(RoomTaskRow))
-        assert (card.responsible, card.auto_pickup, card.next_checkpoint_at) == (SERVER_DISPATCHER, True, None)
+        responsible = SERVER_DISPATCHER if taken else PM_WAITING_ASSIGNEE
+        assert (card.responsible, card.auto_pickup, card.next_checkpoint_at) == (responsible, True, None)
         assert not list(await db.scalars(select(RoomMessageRow)))
     assert (await _brief())["state"] == "ready"
 

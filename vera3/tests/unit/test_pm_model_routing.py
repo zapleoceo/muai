@@ -9,6 +9,7 @@ from datetime import timedelta
 
 import pytest
 from dashboard.absent_responsible import replace_absent
+from dashboard.console.inbox.delivery_recovery import recheck_delivery
 from office_pm_helpers import listening, quota
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -23,6 +24,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.delivery import selection
+from vera_shared.inbox.limits import DELIVERY, stamp
 from vera_shared.office import (
     batch_quota,
     pm_access,
@@ -31,11 +33,13 @@ from vera_shared.office import (
     pm_model_fit,
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.pm_owner_choice import ISSUED, PM_WAITING_ASSIGNEE
 from vera_shared.office.pm_recovery import recover
 from vera_shared.room import task_queue
 from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_attention import attention_map
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 OPUS = "claude-opus-5-6"
@@ -474,7 +478,8 @@ async def test_of_two_weaker_models_the_nearer_one_is_first(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_return_after_pin_cleanup_uses_the_normal_pickup_gates(sqlite_db):
+@pytest.mark.parametrize("ticket_state", [None, "accepted", "missing"])
+async def test_return_after_pin_cleanup_uses_the_normal_pickup_gates(sqlite_db, ticket_state):
     haiku = await _live(sqlite_db, "Haiku", HAIKU)
     sonnet = await _live(sqlite_db, "Sonnet", SONNET, provider="openai")
     low = await _live(sqlite_db, "Low", OPUS, used=85)
@@ -485,18 +490,40 @@ async def test_return_after_pin_cleanup_uses_the_normal_pickup_gates(sqlite_db):
     card.responsible = "Parked"
     brief.body = {**brief.body, "state": "ready", "project": card.project,
                   "responsible": "Parked", "executor_principal": "dot"}
+    if ticket_state:
+        brief.body = {**brief.body, "stage": ISSUED, "title": "Пульт", "goal": "Добавить поле"}
+        await add(sqlite_db, Item(kind="inbox", id="config", body={"enabled": True, "fast_dispatch": True}),
+                  Item(kind="inbox", id="recovery", body={"since": stamp(now - timedelta(days=1))}))
     await add(sqlite_db, _grant(1, "dot"), card, brief)
     async with sqlite_db() as db:
         (await db.get(Instance, parked["instance_id"])).last_seen_at = now - timedelta(days=3)
+        event = await record_event(db, room=card.room, task_id=card.task_id, kind="created")
+        key = str(event.id)
+        if ticket_state == "accepted":
+            db.add(Item(kind=DELIVERY, id=key, body={
+                "id": key, "room": card.room, "task": card.task_id, "state": "accepted",
+                "at": stamp(now - timedelta(hours=1)), "target": "Parked", "attempt": 3,
+            }))
 
     assert await replace_absent(now) == ["c"]
     assert await _taken(sqlite_db, sonnet) is None
     async with sqlite_db() as db:
+        ticket = await db.get(Item, (DELIVERY, key))
+        if ticket_state == "accepted":
+            assert ticket.body["state"] == "accepted" and "due" not in ticket.body
         row = await db.get(Task, ("main", "c"))
         row.waiting_until = now - timedelta(seconds=1)
         label = (await attention_map(db, [row], now))["main", "c"]
         assert await recover(db, row, label, now)
-        assert (row.status, row.responsible, row.lease_holder) == ("open", None, None)
+        expected = PM_WAITING_ASSIGNEE if ticket_state else None
+        assert (row.status, row.responsible, row.lease_holder) == ("open", expected, None)
+    if ticket_state:
+        assert await _taken(sqlite_db, sonnet) is None
+        assert await recheck_delivery("main", "c", dispatch=True)
+        async with sqlite_db() as db:
+            ticket = await db.get(Item, (DELIVERY, key))
+            row = await db.get(Task, ("main", "c"))
+            assert row.responsible == "Sonnet" and ticket.body["state"] == "sent"
     assert await _taken(sqlite_db, server, "broker-claude") is None
     assert await _taken(sqlite_db, low) is None
     assert await _taken(sqlite_db, haiku) is None
