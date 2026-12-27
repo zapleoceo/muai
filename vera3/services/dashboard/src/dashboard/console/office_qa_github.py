@@ -83,35 +83,6 @@ async def pull(repo: str, number: int) -> Row:
     return await qa_landing.with_landing(read, repo, (await _get(f"/repos/zapleoceo/{repo}/pulls/{number}")).json())
 
 
-async def review_runs(item: Row, pull: Row, runs: list[Row]) -> list[Row]:
-    """After merge GitHub drops pull_requests. Only recover a unique branch, time, base and tree match."""
-    if pull.get("merged") is not True or pull.get(qa_landing.LANDING) != "" or pull.get("number") != item["pr"]:
-        return runs
-    branch = pull["head"].get("ref")
-    start, end = pull.get("created_at"), pull.get("merged_at")
-    if not branch or not start or not end or qa_source.pull_problem(item, pull):
-        return runs
-    candidates = [r for r in runs if not r.get("pull_requests") and qa_source.own_run(item, r)
-                  and r.get("head_branch") == branch and start <= (r.get("created_at") or "") <= end]
-    if not candidates:
-        return runs
-    root = f"/repos/zapleoceo/{item['repo']}"
-    related = (await _get(root + "/pulls", {"head": "zapleoceo:" + branch, "state": "all", "per_page": 2})).json()
-    if len(related) != 1 or related[0]["number"] != item["pr"]:
-        return runs
-    base, sha = pull["base"]["sha"], item["sha"]
-    compare = (await _get(f"{root}/compare/{base}...{sha}")).json()
-    if compare.get("merge_base_commit", {}).get("sha") != base or not compare.get("commits"):
-        return runs
-    head = compare["commits"][-1]
-    if head["sha"] != sha:
-        return runs
-    tree = head["commit"]["tree"]["sha"]
-    link = {"number": item["pr"], "base": {"sha": base}, "head": {"sha": sha}}
-    return [dict(r, pull_requests=[link]) if r in candidates and (r.get("head_commit") or {}).get("tree_id") == tree
-            else r for r in runs]
-
-
 async def diff(repo: str, base: str, sha: str) -> str:
     """The comparison of two commits never changes, so the parts of one review share a single request."""
     key = (repo, base, sha)

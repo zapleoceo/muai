@@ -34,6 +34,7 @@ FUNCTIONS = {
         "remember_job": "async room, task_id, revision, job, policy",
     },
     "qa_verdict": {
+        "missing_checkout": "async room, task_id, revision, base",
         "finish": "async room, task_id, revision, approved, reason, *, reviewer='office-qa', instance=None, "
                   "evidence=None, session=None",
         "note_ci": "async room, task_id, revision, run, conclusion, *, stuck=False",

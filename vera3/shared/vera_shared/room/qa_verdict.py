@@ -29,6 +29,18 @@ async def note_ci(room, task_id, revision, run, conclusion, *, stuck=False):
         return True
 
 
+async def missing_checkout(room, task_id, revision, base):
+    """Ask an independent reviewer to inspect checkout evidence for a landed change."""
+    async with get_session() as db:
+        row, old = await _server(db, room, task_id, revision)
+        data = {**old.data, "ci": None, "base": base, "tree": None}
+        for field in ("manual", "recipient", "recipient_instance", "run", "job"):
+            data.pop(field, None)
+        await _write(db, row, "qa_fallback", data,
+                     f"Слитый PR #{data['pr']}. Проверьте checkout, родителей и дерево в логах CI вручную "
+                     "через room_task_qa_take. Привязка сборки не подтверждена.")
+
+
 async def reject_source(room, task_id, revision, reason, *, session=None):
     """Return a submission whose exact code cannot be read, without inventing a review."""
     async with _session(session) as db:

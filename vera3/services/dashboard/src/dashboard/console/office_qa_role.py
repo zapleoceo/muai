@@ -112,10 +112,12 @@ async def _take(item: Row, runs: list[Row]) -> None:
     except github.Missing:
         await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], "PR не найден.")
         return
-    runs = await github.review_runs(item, pull, runs)
     run = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
     if problem := qa_source.pull_problem(item, pull):
         await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], problem)
+        return
+    if pull.get("merged") and run is None:
+        await qa_verdict.missing_checkout(item["room"], item["task_id"], item["revision"], pull["base"]["sha"])
         return
     if run is None:
         return
@@ -138,11 +140,18 @@ async def _take(item: Row, runs: list[Row]) -> None:
 async def _poll(repo: str, items: list[Row]) -> None:
     global _turn
     runs = await github.recent_runs(repo)
-    seen = {run["head_sha"] for run in runs}
-    if older := [item for item in items if item["sha"] not in seen]:
-        # An old green run may have left the list. One card per poll keeps the shared limit.
+    # Workflow lists can omit PR links even for the newest run. Hydrate one SHA per poll.
+    missing = []
+    for item in items:
+        latest = qa_source.latest_run(item, runs)
+        if not latest or not any(p.get("number") == item["pr"] and (p.get("head") or {}).get("sha") == item["sha"]
+                                 for p in latest.get("pull_requests") or []):
+            missing.append(item["sha"])
+    if missing:
         _turn += 1
-        runs += await github.runs_of(repo, older[_turn % len(older)]["sha"])
+        sha = missing[_turn % len(missing)]
+        runs = [r for r in runs if r["head_sha"] != sha] + await github.runs_of(repo, sha)
+        items = [i for i in items if i["sha"] == sha or i["sha"] not in missing]
     for item in items:
         try:
             await _take(item, runs)
@@ -243,7 +252,9 @@ def _decide(answer: roles.Answer) -> Step:
         pull = await github.pull(item["repo"], item["pr"])
         runs = await github.runs_of(item["repo"], item["sha"])
         text = await github.diff(item["repo"], pull["base"]["sha"], item["sha"])
-        runs = await github.review_runs(item, pull, runs)
+        if (pull.get("merged") and not qa_source.pull_problem(item, pull)
+                and not qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)):
+            return _manual(item, revision, "PR слит во время проверки, сверьте checkout в логах CI")
         state, why = review.still_current(memo, item, pull, runs, text)
         if state == "stale":
             return _refuse(item, revision, why)
@@ -265,7 +276,7 @@ async def apply(row: Row, answer: roles.Answer) -> Any:
 
 
 async def _on_quota(row: Row, _message: str) -> Any:
-    """The card does not stand until the reset: Duet or DOT reviews it now."""
+    """Offer the card to independent reviewers."""
     async def step(_row: Row, item: Row, revision: int, _data: Row, _goal: str) -> roles.Fail:
         return _manual(item, revision, "Лимит подписки исчерпан")
     return await _with_card(row, step)

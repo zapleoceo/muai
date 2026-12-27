@@ -17,7 +17,7 @@ from dashboard.console import (
 from dashboard.console.department import roles, routing, store, worker
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
-from test_office_qa_role import BASE, CHOICE, REPO, SHA, TREE, file, pull, run
+from test_office_qa_role import BASE, CHOICE, REPO, SHA, file, pull, run
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import (
     qa,
@@ -335,7 +335,7 @@ async def test_run_missing_from_the_list_is_read_by_sha(engine, github, monkeypa
     await submit()
 
     async def newest(repo):
-        return [run(head_sha=BASE)]
+        return [run(pull_requests=[]), run(head_sha=BASE)]
     monkeypatch.setattr(office_qa_github, "recent_runs", newest)
     await poll()
     assert await state() == "qa_running"
@@ -351,25 +351,18 @@ async def test_unrelated_red_run_does_not_hide_green(engine, github):
     assert not await events(engine, "ci_failed")
 
 
-async def test_merged_run_requires_unique_branch_and_tested_tree(monkeypatch):
-    item = {**KEY, "repo": "muai", "pr": 7, "sha": SHA, "developer": "codex"}
-    merged = pull(number=7, merged=True, state="closed", landing="", created_at="2026-01-01", merged_at="2026-01-03",
-                  head={"ref": "fix", "repo": REPO, "sha": SHA})
-    candidate = run(pull_requests=[], head_branch="fix", created_at="2026-01-02")
-    pulls = [{"number": 7}]
-    compare = {"merge_base_commit": {"sha": BASE}, "commits": [{"sha": SHA, "commit": {"tree": {"sha": TREE}}}]}
+async def test_merged_run_requires_checkout_evidence(engine, github, monkeypatch):
+    await card(engine)
+    await submit()
 
-    async def read(path, params=None):
-        return httpx.Response(200, json=pulls if path.endswith("/pulls") else compare)
+    async def landed(repo, number):
+        return pull(number=7, merged=True, state="closed", landing="")
 
-    monkeypatch.setattr(office_qa_github, "_get", read)
-    recovered = await office_qa_github.review_runs(item, merged, [candidate])
-    assert office_qa.readiness(item, merged, recovered)[0] == "go"
-    for different in ({"head_branch": "wrong"}, {"created_at": "2026-01-04"}, {"head_commit": {"tree_id": SHA}}):
-        runs = await office_qa_github.review_runs(item, merged, [{**candidate, **different}])
-        assert office_qa.readiness(item, merged, runs)[0] == "wait"
-    pulls.append({"number": 8})
-    assert await office_qa_github.review_runs(item, merged, [candidate]) == [candidate]
+    github.runs = [run(pull_requests=[])]
+    monkeypatch.setattr(office_qa_github, "pull", landed)
+    await poll()
+    [event] = await events(engine, "qa_fallback")
+    assert "checkout" in event.text and event.data["ci"] is None
 
 
 async def test_red_ci_waits_and_is_told_once(engine, github):
