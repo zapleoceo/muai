@@ -71,9 +71,10 @@ async def test_review_reject_retry_deliver(sqlite_db):
     fallback = await qa_verdict.finish(**KEY, revision=running, approved=None, reason="Unavailable")
     async with sqlite_db() as db:
         messages = list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.status == "request")))
-        assert [m.to_agent for m in messages] == ["claude-duet"]
-    verdict = {**KEY, "revision": fallback["revision"], "approved": True, "reason": "Checked",
-               "evidence": {"sha": "e"*40, "ci": 2, "ci_status": "success", "base": BASE}}
+        assert not messages
+    taken = await qa_take.take(**KEY, revision=fallback["revision"], sha="e"*40, reviewer="claude-duet")
+    verdict = {**KEY, "revision": taken["revision"], "approved": True, "reason": "Checked",
+               "evidence": {"sha": "e"*40, "ci": 2, "ci_status": "success", "base": BASE, "tree": TREE}}
     with pytest.raises(tasks.TaskBusy):
         await qa_verdict.finish(**verdict, reviewer="dot")
     passed = await qa_verdict.finish(**verdict, reviewer="claude-duet")

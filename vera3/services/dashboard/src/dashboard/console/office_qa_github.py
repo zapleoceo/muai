@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 from vera_shared.office.mail_intake import ci_github
-from vera_shared.room import qa_landing, qa_source
+from vera_shared.room import qa, qa_landing, qa_source
 
 Row = dict[str, Any]
 DIFFS = 4
@@ -81,6 +81,33 @@ async def pull(repo: str, number: int) -> Row:
     async def read(path: str, params: Row) -> Any:
         return (await _get(path, params)).json()
     return await qa_landing.with_landing(read, repo, (await _get(f"/repos/zapleoceo/{repo}/pulls/{number}")).json())
+
+
+async def checkout_tree(item: Row, pull: Row, run: Row) -> str | None:
+    """The checked out merge and both parents from this attempt, never the source tree."""
+    try:
+        return await _checkout(item, pull, run)
+    except Missing:
+        return None
+
+
+async def _checkout(item: Row, pull: Row, run: Row) -> str | None:
+    path = f"/repos/zapleoceo/{item['repo']}/actions/runs/{run['id']}/artifacts"
+    page = (await _get(path, {"per_page": 100})).json()
+    prefix = f"qa-checkout-{run['run_attempt']}-"
+    receipts = [a for a in page["artifacts"] if a["name"].startswith(prefix)]
+    if len(receipts) != 1 or page["total_count"] > len(page["artifacts"]) or receipts[0].get("expired"):
+        return None
+    parts = receipts[0]["name"].removeprefix(prefix).split("-")
+    if len(parts) != 4 or not all(qa.SHA.fullmatch(p) for p in parts):
+        return None
+    merge, base, head, tree = parts
+    if (base, head) != (pull["base"]["sha"], item["sha"]):
+        return None
+    commit = (await _get(f"/repos/zapleoceo/{item['repo']}/git/commits/{merge}")).json()
+    if [p["sha"] for p in commit["parents"]] != [base, head] or commit["tree"]["sha"] != tree:
+        return None
+    return tree
 
 
 async def diff(repo: str, base: str, sha: str) -> str:

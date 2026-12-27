@@ -44,6 +44,13 @@ class GitHub:
         self.calls.append(path)
         if self.refuse:
             return self.refuse
+        if path.endswith("/artifacts"):
+            if getattr(self, "no_receipt", False):
+                return httpx.Response(200, json={"total_count": 0, "artifacts": []})
+            names = [f"qa-checkout-{n}-{'e'*40}-{BASE}-{SHA}-{TREE}" for n in (1, 2)]
+            return httpx.Response(200, json={"total_count": 2, "artifacts": [{"name": n} for n in names]})
+        if path.startswith("/git/commits/"):
+            return httpx.Response(200, json={"parents": [{"sha": BASE}, {"sha": SHA}], "tree": {"sha": TREE}})
         if path.startswith("/compare/"):
             assert request.headers["accept"] == "application/vnd.github.diff"
             return httpx.Response(200, text=self.diff)
@@ -206,7 +213,7 @@ async def test_a_failed_trial_is_not_repeated_by_the_engine(engine, github, monk
     await poll()
     assert await state() == "qa_fallback"
     [fallback] = await events(engine, "qa_fallback")
-    assert fallback.data["recipient"] == "claude-duet" and not qa_switch.engine_takes("code", fallback.kind, fallback.data)
+    assert "recipient" not in fallback.data and not qa_switch.engine_takes("code", fallback.kind, fallback.data)
     await poll()
     assert len(await store.rows()) == 1 and await state() == "qa_fallback"
 
@@ -265,7 +272,7 @@ async def test_github_is_asked_only_for_waiting_cards_and_once_per_repository(en
     await submit()
     for _ in range(5):
         await office_qa_role.intake()
-    assert github.calls == ["/actions/workflows/deploy.yml/runs"]
+    assert github.calls == ["/actions/workflows/deploy.yml/runs", "/pulls/7"]
     assert await state() == "qa_submitted"
     assert next(iter(office_qa_role._next_poll.values())) > time.monotonic() + 290
 
@@ -313,9 +320,9 @@ async def test_constant_failure_is_given_to_a_person(engine, github, monkeypatch
     assert len(asked) == (office_qa_role.FAILURES if broken == "model" else 1)
     [fallback] = await events(engine, "qa_fallback")
     assert (await last_event())["state"] == "failed"
-    assert fallback.data["recipient"] == "claude-duet" and f"{office_qa_role.FAILURES} раз подряд" in fallback.text
+    assert "recipient" not in fallback.data and f"{office_qa_role.FAILURES} раз подряд" in fallback.text
     async with engine() as s:
-        assert [m.to_agent for m in await s.scalars(select(RoomMessageRow))] == ["claude-duet"]
+        assert not list(await s.scalars(select(RoomMessageRow)))
 
 
 async def test_broker_failures_hand_the_card_over(engine, github):
@@ -327,7 +334,7 @@ async def test_broker_failures_hand_the_card_over(engine, github):
     assert len(asked) == 3 and (await last_event())["state"] == "failed"
     await poll()
     [fallback] = await events(engine, "qa_fallback")
-    assert "timeout" in fallback.text and fallback.data["recipient"] == "claude-duet"
+    assert "timeout" in fallback.text and "recipient" not in fallback.data
 
 
 async def test_run_missing_from_the_list_is_read_by_sha(engine, github, monkeypatch):
@@ -335,10 +342,42 @@ async def test_run_missing_from_the_list_is_read_by_sha(engine, github, monkeypa
     await submit()
 
     async def newest(repo):
-        return [run(head_sha=BASE)]
+        return [run(pull_requests=[]), run(head_sha=BASE)]
     monkeypatch.setattr(office_qa_github, "recent_runs", newest)
     await poll()
     assert await state() == "qa_running"
+
+
+async def test_unrelated_red_run_does_not_hide_green(engine, github):
+    await card(engine)
+    await submit()
+    other = {"number": 8, "base": {"sha": BASE}, "head": {"sha": SHA}}
+    github.runs = [run(), run(run_number=6, pull_requests=[other], conclusion="failure")]
+    await poll()
+    assert await state() == "qa_running"
+    assert not await events(engine, "ci_failed")
+
+
+async def test_open_pr_without_receipt_needs_manual_checkout(engine, github):
+    await card(engine)
+    await submit()
+    github.no_receipt = True
+    await poll()
+    assert await events(engine, "qa_fallback")
+
+
+async def test_merged_run_requires_checkout_evidence(engine, github, monkeypatch):
+    await card(engine)
+    await submit()
+
+    async def landed(repo, number):
+        return pull(number=7, merged=True, state="closed", landing="")
+
+    github.runs = [run(pull_requests=[])]
+    monkeypatch.setattr(office_qa_github, "pull", landed)
+    await poll()
+    [event] = await events(engine, "qa_fallback")
+    assert "checkout" in event.text and event.data["ci"] is None
 
 
 async def test_red_ci_waits_and_is_told_once(engine, github):
@@ -398,7 +437,7 @@ async def test_change_that_became_different_is_read_again(engine, github):
     class Moving(list):
         def pop(self, index=0):
             if len(self) == 2:
-                github.pull = pull(base={"ref": "master", "sha": TREE, "repo": REPO})
+                office_qa_github._diffs.clear()  # simulate a fresh read on a different worker
                 github.diff = file("a.py", 2)
             return super().pop(index)
     asked, _ = await drive(Moving([answer(), answer(False, "Ошибка")]))
@@ -439,7 +478,20 @@ async def test_binary_file_goes_to_a_person(engine, github):
     await poll()
     await drive([answer()])
     [fallback] = await events(engine, "qa_fallback")
-    assert fallback.data["recipient"] == "claude-duet" and "i.png" in fallback.text
+    assert "recipient" not in fallback.data and "i.png" in fallback.text
+
+
+@pytest.mark.parametrize("changed", ["pr", "base", "tree"])
+async def test_same_commit_on_another_pull_or_tree_needs_fresh_review(engine, github, changed):
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer(False, "Ошибка в расчёте")])
+    [first] = await events(engine, "qa_rejected")
+    data = first.data
+    proof = {k: data[k] for k in ("pr", "base", "tree")}
+    proof[changed] = proof["pr"] + 1 if changed == "pr" else "f" * 40
+    assert await qa_queue.prior_verdict(**KEY, repo=data["repo"], sha=data["sha"], developer="codex", **proof) is None
 
 
 async def test_same_sha_of_a_new_holder_keeps_the_verdict(engine, github):
@@ -448,10 +500,9 @@ async def test_same_sha_of_a_new_holder_keeps_the_verdict(engine, github):
     await poll()
     await drive([answer(False, "Ошибка в расчёте")])
     token = await change_holder(engine, "codex")
-    refused = await submit("codex", token)  # judged code stays judged for the next holder too
-    assert (refused["status"], refused["reason"]) == ("qa_rejected", "Ошибка в расчёте")
-    await submit("codex", token, sha=BASE)
-    await submit("codex", token)
+    pending = await submit("codex", token)
+    assert pending["status"] == "qa_submitted"
+    assert (await submit("codex", token))["revision"] == pending["revision"]
     await poll()
     first, carried = await events(engine, "qa_rejected")
     assert carried.data["developer"] == "codex" and carried.data["carried_from"] == first.id

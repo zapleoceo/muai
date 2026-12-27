@@ -29,6 +29,18 @@ async def note_ci(room, task_id, revision, run, conclusion, *, stuck=False):
         return True
 
 
+async def missing_checkout(room, task_id, revision, base):
+    """Ask an independent reviewer to inspect checkout evidence for a landed change."""
+    async with get_session() as db:
+        row, old = await _server(db, room, task_id, revision)
+        data = {**old.data, "ci": None, "base": base, "tree": None}
+        for field in ("manual", "recipient", "recipient_instance", "run", "job"):
+            data.pop(field, None)
+        await _write(db, row, "qa_fallback", data,
+                     f"PR #{data['pr']}. Проверьте checkout, родителей и дерево в логах CI вручную "
+                     "через room_task_qa_take. Привязка сборки не подтверждена.")
+
+
 async def reject_source(room, task_id, revision, reason, *, session=None):
     """Return a submission whose exact code cannot be read, without inventing a review."""
     async with _session(session) as db:
@@ -56,6 +68,8 @@ async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, 
                     or data.get("base") and data["base"] != proof.get("base")):
                 raise TaskBusy("Подтвердите CI и проверенную версию")
             data.update({k: proof[k] for k in ("ci", "ci_status", "base")})
+            if proof.get("tree"):
+                data["tree"] = proof["tree"]
         elif evidence:
             data.update(evidence)
         data["reviewer"] = reviewer
@@ -64,11 +78,11 @@ async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, 
             event = await _write(db, row, "qa_rejected", data, f"ОТК {ref}. Проверка модели не завершилась. {reason}",
                                  to=row.lease_holder)
         elif approved is None:
-            recipient = "dot" if data["developer"] == "claude-duet" else "claude-duet"
-            data["recipient"] = recipient
-            text = (f"ОТК {ref}. Технический отказ: {reason}. Проверьте код и результат CI. "
-                    "Ответьте room_task_qa_verdict по номеру события qa_fallback.")
-            event = await _write(db, row, "qa_fallback", data, text, to=recipient)
+            data.pop("recipient", None)
+            data.pop("recipient_instance", None)
+            text = (f"ОТК {ref}. Технический отказ: {reason}. Нужна независимая проверка из очереди ОТК. "
+                    "Возьмите через room_task_qa_take и проверьте код и CI.")
+            event = await _write(db, row, "qa_fallback", data, text)
         else:
             if not reason.strip():
                 raise ValueError("Нужен результат проверки")

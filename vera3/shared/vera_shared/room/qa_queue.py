@@ -15,6 +15,7 @@ from vera_shared.room.qa_independence import (
     authors_of,
     back_to_server,
     free_for_person,
+    is_author,
     may_review,
     reserve_over,
     reserved_by,
@@ -78,22 +79,31 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
     return items
 
 
-async def prior_verdict(room, task_id, repo, sha, developer):
+async def prior_verdict(room, task_id, repo, sha, developer, *, pr, base, tree):
     """The review this card already has for the SHA, unless its reviewer now holds the card.
 
-    Technical refusals and reviews made before the CI check was required do not count.
+    Require the same pull, base and tested tree. Incomplete evidence cannot authorize reuse.
     """
+    if not pr or not base or not tree:
+        return None
     async with get_session() as db:
+        row = await db.get(Task, (room, task_id))
+        if not row:
+            return None
+        authors = (await authors_of(db, [row]))[task_id]
         events = await db.scalars(select(Event).where(
             Event.room == room, Event.task_id == task_id, Event.kind.in_(("qa_passed", "qa_rejected")))
             .order_by(Event.id.desc()))
         for event in events:
             data = event.data or {}
             reviewer = data.get("reviewed_by") or data.get("reviewer")
-            if (data.get("repo") == repo and data.get("sha") == sha and reviewer and reviewer != developer
-                    and data.get("ci_status") and data.get("review")):
+            if (data.get("repo") == repo and data.get("sha") == sha and reviewer
+                    and not is_author((reviewer, data.get("reviewer_instance")), authors)
+                    and (reviewer != developer or row.lease_holder == developer)
+                    and data.get("pr") == pr and data.get("base") == base and data.get("tree") == tree
+                    and data.get("ci_status") == "success" and data.get("review")):
                 return {"approved": event.kind == "qa_passed", "reason": data["review"], "reviewed_by": reviewer,
-                        "carried_from": event.id}
+                        "carried_from": event.id, "reviewer_instance": data.get("reviewer_instance")}
     return None
 
 
