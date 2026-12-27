@@ -32,11 +32,12 @@ const actorKey=a=>a.reference||JSON.stringify([a.agent,a.session]);
 function team(items) {
   const people=new Map();
   for (const item of items??[]) {
+    if (item.area!=="work") continue;
     const a=item.holder;
     if (!a) continue;
     const name=responsible(item), key=actorKey(a);
     const id=/astra|астра/i.test(name)?"astra":a.agent==="dot"?"dot":["duet","claude-duet"].includes(a.agent)?"duet":"dev";
-    if (!people.has(key)) people.set(key,{id,name,key,actor:identity(a)});
+    if (!people.has(key)) people.set(key,{id,name,key,actor:identity(a),ref:a.reference});
   }
   return [...people.values()];
 }
@@ -46,7 +47,10 @@ function travel(root,event) {
   function endpoint(actor) {
     const station=stationOf(actor);
     if (station) return root.querySelector(".or-"+station);
-    return [...root.querySelectorAll(".or-team [data-actor]")].find(node=>node.dataset.actor===identity(actor));
+    if (!actor.reference && !actor.session) return;
+    const matches=[...root.querySelectorAll(".or-team [data-actor]")].filter(node=>
+      actor.reference?node.dataset.ref===actor.reference:node.dataset.actor===identity(actor));
+    return matches.length===1?matches[0]:null;
   }
   const from=endpoint(event.source), to=endpoint(event.target);
   if (!from || !to || from===to) return;
@@ -62,9 +66,10 @@ function travel(root,event) {
   flight.onfinish=flight.oncancel=()=>mark.remove();
 }
 
-function currentEvent(activity) {
+function currentEvent(activity,board) {
   const list=activity?.transfers??[];
-  return list.find(e=>["handoff_accept","offer_accepted"].includes(e.kind)&&e.source&&e.target&&e.room&&e.task_id&&utcMs(e.at)!==null);
+  return list.find(e=>["handoff_accept","offer_accepted"].includes(e.kind)&&e.source&&e.target&&e.room&&e.task_id&&utcMs(e.at)!==null&&
+    board?.items?.some(i=>i.area==="work"&&i.room===e.room&&i.task_id===e.task_id));
 }
 
 export function officeRoute({jump,task}) {
@@ -78,11 +83,11 @@ export function officeRoute({jump,task}) {
   }
   function draw() {
     const {board,inbox,activity,finance,nameOf=executorName}=data;
-    const groups=routeGroups(board), sla=routeSla(inbox?.sla), people=team(groups?.dev), e=currentEvent(activity);
+    const groups=routeGroups(board), sla=routeSla(inbox?.sla), people=team(groups?.dev), e=currentEvent(activity,board);
     const act=(k,fn,...parts)=>h("button",{type:"button",class:"or-"+k,"data-key":k,
       "aria-expanded":names[k]?String(selected===k):null,onclick:fn},...parts);
     const place=(id,...content)=>act(id,()=>names[id]?toggle(id):jump(id),...content);
-    const member=(p)=>h("span",{title:p.name,"data-actor":p.actor},face(p.id,p.name),small(p.name));
+    const member=(p)=>h("span",{title:p.name,"data-actor":p.actor,"data-ref":p.ref},face(p.id,p.name),small(p.name));
     const question=groups?.questions[0];
     const header=span("bar",...Object.entries(labels).map(([id,label])=>dot(id,label)),
       question&&place("questions","Эскалация · ",question.question_with||"Владелец",
@@ -105,7 +110,7 @@ export function officeRoute({jump,task}) {
       span("branches",span("discard","↳ Мусор"),span("record","↳ Только запись → Вера")));
     const latest=e&&h("button",{type:"button",class:"or-last","data-key":"event-"+e.id,onclick:()=>task(e.room,e.task_id)},
       small(when(e.at)),h("b",{},sayEvent(e,nameOf)),span("subject",brief(e.title,8)));
-    const rows=groups?.[selected];
+    const rows=groups?.[selected]?.filter(i=>i.area==="work");
     const detail=selected&&list(person?rows?.filter(i=>i.holder && actorKey(i.holder)===person.key):rows);
     patchChildren(root,[header,h("div",{class:"or-scroll"},scene),latest,detail].filter(Boolean),true);
     if (e && last!==undefined && last!==e.id && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -119,7 +124,7 @@ export function officeRoute({jump,task}) {
     return h("section",{class:"or-list","data-key":"items-"+selected},
       h("div",{},h("b",{},person?.name||names[selected]),!["questions","send"].includes(selected)&&h("button",{type:"button",onclick:open},"Открыть раздел ↗"),
         h("button",{type:"button",onclick:()=>toggle(null)},"Закрыть")),
-      !items?.length&&small(items?selected==="send"?"На доске нет назначенных исходящих":"Карточек нет":"Доска недоступна"),
+      !items?.length&&small(items?selected==="send"?"На доске нет назначенных исходящих":"Нет рабочих карточек":"Доска недоступна"),
       ...(items??[]).slice(0,limit).map(i=>h("button",{type:"button","data-key":JSON.stringify([i.room,i.task_id]),
         onclick:()=>task(i.room,i.task_id)},dot(routeState(i),labels[routeState(i)]),
         h("b",{},responsible(i)),span("subject",i.title||i.task_id),

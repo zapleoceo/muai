@@ -37,7 +37,7 @@ export function routeGroups(board) {
   for (const item of openCards(board)) {
     const role=place(item);
     groups[role].push(item);
-    if (item.question_with || item.asks_owner) groups.questions.push(item);
+    if (item.area==="work" && (item.question_with || item.asks_owner)) groups.questions.push(item);
   }
   groups.development=[...groups.pm,...groups.dev];
   return groups;
