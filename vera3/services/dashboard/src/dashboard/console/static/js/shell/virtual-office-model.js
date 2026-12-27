@@ -27,10 +27,17 @@ export function dataState(key, record, now) {
 }
 
 /** Чем занята открытая карточка. Одно правило для чисел сводки и для списков за ними. */
-export function flowStage(item) {
+export function waitsOnBoard(item) {
+  if (item.board_stage != null) return ["waiting","me"].includes(item.board_stage);
+  // Legacy card: keep pending handoffs and dependencies, but not paused or blocked cards.
   const {group} = statusOf(item);
-  if (group === "stuck") return "problems";
-  return group === "waiting" || ["waiting","handoff_pending","paused"].includes(item.state) ? "wait" : null;
+  if (item.state === "paused" || item.owner_signal === "deferred" || group === "stuck") return false;
+  return ["waiting","me"].includes(group) || ["waiting","handoff_pending"].includes(item.state);
+}
+
+export function flowStage(item) {
+  if (waitsOnBoard(item)) return "wait";
+  return statusOf(item).group === "stuck" ? "problems" : null;
 }
 
 export function mapData(board, inbox) {
