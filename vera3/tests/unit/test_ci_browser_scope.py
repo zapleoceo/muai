@@ -265,3 +265,82 @@ def test_release_scope_covers_named_screen_family(asset, covered, monkeypatch):
     result = select("base", "head")
     assert result["profile"].startswith("affected-")
     assert "tests/unit/" + covered in result["browser"]
+
+
+@pytest.mark.parametrize(("asset", "covered"), [
+    ("js/views/agents-screen.js", (
+        "test_console_staff_roles_browser.py",
+        "test_console_live_state_browser.py::test_background_agents_refresh_keeps_filters_and_scroll",
+        "test_console_section_touch_browser.py::test_touch_controls_in_sections",
+        "test_console_browser.py::test_agent_form_keeps_active_state_when_the_model_catalog_fails",
+    )),
+    ("css/agent-access.css", (
+        "test_console_agent_matrix_browser.py",
+        "test_console_section_touch_browser.py::test_touch_controls_in_sections",
+    )),
+    ("js/views/finance.js", (
+        "test_finance_centres_browser.py", "test_finance_poster_browser.py", "test_finance_section_browser.py",
+        "test_console_static_version.py",
+    )),
+    ("js/views/kanban.js", ("test_console_column_time_browser.py", "test_console_wait_columns_browser.py",
+                            "test_console_drag_browser.py", "test_console_task_actions_browser.py",
+                            "test_console_browser.py::test_board_live_titles_age_and_reorder_keep_the_right_action")),
+    ("js/views/inbox-item.js", ("test_inbox_browser.py", "test_inbox_problems_browser.py")),
+])
+def test_quick_scope_keeps_screen_regressions_and_named_cases(asset, covered, monkeypatch):
+    select = scope["quick_tests"]
+    monkeypatch.chdir(VERA.parent)
+    monkeypatch.syspath_prepend(str(VERA / "scripts"))
+    monkeypatch.setitem(select.__globals__, "_changed", lambda *_: [scope["_STATIC"] + asset])
+    browser = select("base", "head")["browser"]
+    expected = {"tests/unit/" + name for name in covered}
+    assert expected <= set(browser)
+    assert len(browser) == len(set(browser))
+    assert "tests/unit/test_console_browser.py" not in browser  # retain scoped cases, not the whole multi-screen suite
+    assert scope["SMOKE_FALLBACK"].removeprefix("vera3/") not in browser
+    if asset == "js/views/inbox-item.js":
+        assert set(browser) == expected
+        # Quick ownership alone cannot certify a selective release.
+        release = scope["release_browser_plan"]
+        monkeypatch.setitem(release.__globals__, "_existing_asset", lambda *_: True)
+        assert release("base", "head") == {"profile": "browser", "browser": []}
+
+
+def test_quick_scope_keeps_explicit_files_and_caps_unmapped_fallback(tmp_path, monkeypatch):
+    select = scope["quick_tests"]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(VERA / "scripts"))
+    unit = Path("vera3/tests/unit")
+    unit.mkdir(parents=True)
+    Path("vera3/tests/ci_shard_timings.json").write_text("{}", encoding="utf-8")
+    sources = {
+        "test_multi_browser.py": "def test_own(chromium): pass\ndef test_other(chromium): pass",
+        "test_mapped_browser.py": "def test_mapped(chromium): pass",
+        "test_renamed_browser.py": "def test_replacement(chromium): pass",
+        **{f"test_{name}_browser.py": "def test_related(chromium): return 'unknown.js'"
+           for name in ("alpha", "beta", "gamma")},
+        "test_unit.py": "def test_unit(): pass",
+    }
+    for name, source in sources.items():
+        (unit / name).write_text(source, encoding="utf-8")
+    known = scope["_STATIC"] + "js/views/example.js"
+    unknown = scope["_STATIC"] + "js/views/unknown.js"
+    owned = ("test_multi_browser.py::test_own", "test_mapped_browser.py",
+             "test_renamed_browser.py::test_old_name", "test_missing_browser.py")
+    monkeypatch.setitem(select.__globals__, "_screen_tests", lambda path: owned if path == known else None)
+    changed = [known, unknown, str(unit / "test_multi_browser.py"), str(unit / "test_unit.py")]
+    monkeypatch.setitem(select.__globals__, "_changed", lambda *_: changed)
+    result = select("base", "head")
+    assert set(result["browser"]) == {
+        "tests/unit/test_multi_browser.py",  # explicitly changed whole file supersedes its mapped case
+        "tests/unit/test_mapped_browser.py",
+        "tests/unit/test_renamed_browser.py",  # missing case falls back to the existing whole test
+        "tests/unit/test_alpha_browser.py",  # exactly one ranked fallback, because one explicit browser file
+    }
+    assert result["unit"] == ["tests/unit/test_unit.py"]
+    changed[:] = [unknown]
+    assert select("base", "head")["browser"] == [
+        "tests/unit/test_alpha_browser.py", "tests/unit/test_beta_browser.py",
+    ]
+    changed[:] = [unknown.replace("unknown.js", "unrelated.js")]
+    assert select("base", "head")["browser"] == ["tests/unit/test_console_gestures.py"]
