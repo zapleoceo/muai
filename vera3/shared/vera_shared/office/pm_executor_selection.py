@@ -31,8 +31,17 @@ async def eligible(db, task, now, ranked):
     if not policy and not private:
         return ranked
     # A personal card keeps its own rule: only Duet and DOT, nothing is judged.
-    known = await pm_executor_profiles.profiles(db, now, unknown=True)
     manual = (policy or {}).get("manual")
+    bound = (policy or {}).get("executor_instance")
+    epochs: dict[str, int] = {}
+    known = await pm_executor_profiles.profiles(db, now, unknown=True, epochs=epochs)
+    if target := pm_owner_choice.selected_target(task, policy or {}):
+        if bound:
+            if epochs.get(bound) != policy.get("executor_epoch"):
+                return ()
+            ranked = tuple(ident for ident in ranked if ident == bound)
+        else:
+            ranked = tuple(ident for ident in ranked if known.get(ident, ())[:2] == target)
     # The owner's own choice is not judged. Any other hand-out is ordered by the brief,
     # as in pm_routes.
     models = () if manual or private else (policy or {}).get("models") or ()

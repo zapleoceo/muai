@@ -30,7 +30,7 @@ def quota(instance_id, principal="dot", used=40, runtime="Room MCP", epoch=1, *,
     """The registration of a session with a passport from get_usage. A PM card needs it to be handed out.
 
     used: percent of both windows, age: minutes since the measurement, address: the account, one per session
-    unless given. With the default cost of a run (5h 10%) the share left after a card is 90 - used."""
+    unless given. With the default cost of a run (5h 10%) the share left after a card is 90 - used, the floor is 5%."""
     at = datetime.now(UTC) - timedelta(minutes=age)
     resets = (at + timedelta(hours=4)).isoformat()
     limits = [{"window": window, "percent_used": used, "resets_at": resets, "measured_at": at.isoformat()}
@@ -68,13 +68,27 @@ async def pm_turn() -> None:
     await pm_server_role.intake()
 
 
+async def pm_test_route(db, name):
+    """A deterministic ranked route for a registered Room instance."""
+    instance_id = f"fixture-pm-{name}"
+    model = "claude-sonnet-5-5"
+    inst = await db.get(Instance, instance_id)
+    if inst is None:
+        inst = Instance(instance_id=instance_id, principal="dot", label=name, epoch=1,
+                        client_info={"session": name, "executor_model": model},
+                        secret_sha256="0" * 64, last_seen_at=utc_naive_now())
+        db.add(inst)
+        await db.flush()
+    return office_pm.selection._Route("dot", model, instance_id=inst.instance_id, epoch=inst.epoch)
+
+
 def subscription(monkeypatch, *, registered=True):
     """Enable the PM role and return the mock that answers its model requests."""
     if registered:
         async def routes(db, now, project, goal, **kwargs):
             active, _ = await office_pm.selection.presence(now)
             names = ("Acer_Panel", "Acer_Vera", "Acer_Office", "DOT")
-            return {name: office_pm.selection._Route("dot", "claude-sonnet-5-5") for name in names
+            return {name: await pm_test_route(db, name) for name in names
                     if name.casefold() in active or name == "Acer_Office" and project != "Vera"}
         monkeypatch.setattr(office_pm.selection, "pm_routes", routes)
     monkeypatch.setattr(office_pm, "_policy", AsyncMock(return_value=SimpleNamespace(

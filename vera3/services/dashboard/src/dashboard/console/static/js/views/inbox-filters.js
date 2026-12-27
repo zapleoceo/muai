@@ -69,8 +69,12 @@ export function filterControls(s, n) {
     const {data} = s;
     const total = data.counts[UNDECIDED] ?? 0;
     const narrowed = s.source || s.reaction || n.search.value.trim() || (s.mineOnly && !undecided(s));
-    const waits = (narrowed ? "всего " : "") + total + (data.undecided_more ? "+" : "");
-    n.slaNote.textContent = slaText(data.sla) + (total ? ". Ждут решения: " + waits : "");
+    const qualifier = narrowed ? "всего " : "";
+    const suffix = data.undecided_more ? "+" : "";
+    const waits = qualifier + total + suffix;
+    const split = Number.isInteger(data.counts.pending_undecided) && Number.isInteger(data.counts.waiting_decision);
+    n.slaNote.textContent = slaText(data.sla) + (split ? ". К разбору: " + qualifier + data.counts.pending_undecided + suffix +
+      " · Ждут решения: " + qualifier + data.counts.waiting_decision + suffix : total ? ". Ждут решения: " + waits : "");
     const mode = [UNDECIDED,"history"].includes(s.decision) ? s.decision : "";
     patchChildren(n.modes, [[UNDECIDED,"Ждут решения · " + waits], ["","Лента"], ["history","История"]].map(([id,label]) =>
       button(label, () => {

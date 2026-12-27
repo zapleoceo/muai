@@ -36,10 +36,17 @@ WORKER_CALLERS = {
     "dashboard.console.prompt_nightly": "dashboard/background.py",
 }
 WORKER_IMPORTER = "dashboard/console/prompt_review.py"
-# Dashboard imports these modules for UI values (CATALOG, TEMPLATES, ...). Editing only the listed
-# functions (broker payload preparation, runtime metadata) changes no imported UI value.
+AGENT_REGISTRY = "vera3/shared/vera_shared/llm/agent_registry.py"
+PM_WATCHDOG = DASHBOARD + "src/dashboard/absent_responsible.py"
+# The watchdog reaches the app only through the background lifecycle.
+WATCHDOG_WORKERS = {"dashboard.absent_responsible", "dashboard.watchdog_loop", "dashboard.background", "dashboard.*"}
+WATCHDOG_BOUNDARY = {
+    "dashboard.app": FINANCE_BOUNDARY["dashboard.app"],
+    "dashboard.pult_worker": {"dashboard.background", "dashboard.background.specs"},
+}
 BACKEND_SYMBOLS = {
-    "vera3/shared/vera_shared/llm/agent_registry.py": {"prepare_payload", "_runtime", "_replace_first"},
+    AGENT_REGISTRY: {"prepare_payload", "_runtime", "_replace_first"},
+    PM_WATCHDOG: {"_successor", "_clear_wait_pin"},
 }
 RESERVED_OPERATIONS = "OPERATIONS"
 BROWSER_CONFIG = {
@@ -61,20 +68,26 @@ def is_interface(path: str) -> bool:
 
 def finance_resume_reaches_interface() -> bool:
     """Keep Chromium when code crosses into the finance worker chain."""
+    return _worker_reaches_interface(
+        (Path(DASHBOARD, "src"),), FINANCE_WORKERS, FINANCE_BOUNDARY, FINANCE_PACKAGE)
+
+
+def _worker_reaches_interface(roots: tuple[Path, ...], workers: set[str],
+                              boundary: dict[str, set[str]], package_prefix: str = "") -> bool:
     from affected_tests import module_name
 
-    for file in Path(DASHBOARD, "src").rglob("*.py"):
+    for file in (file for root in roots for file in root.rglob("*.py")):
         module = module_name(file.as_posix())
-        if module in FINANCE_WORKERS:
+        if module in workers:
             continue
         package = module if file.name == "__init__.py" else module.rpartition(".")[0]
         try:
             names = finance_imports(file.read_text(encoding="utf-8"), package)
         except (ImportError, SyntaxError):
             return True
-        for name in names - FINANCE_BOUNDARY.get(module, set()):
-            if name in (FINANCE_PACKAGE, f"{FINANCE_PACKAGE}.*") or any(
-                name == worker or name.startswith(worker + ".") for worker in FINANCE_WORKERS
+        for name in names - boundary.get(module, set()):
+            if (package_prefix and name in (package_prefix, f"{package_prefix}.*")) or any(
+                name == worker or name.startswith(worker + ".") for worker in workers
             ):
                 return True
     return False
@@ -88,6 +101,8 @@ def finance_imports(source: str, package: str) -> set[str]:
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
             for alias in node.names:
+                if alias.name == "dashboard":
+                    names.add("dashboard.*")
                 if alias.name == "dashboard.background":
                     if alias.asname:
                         scheduler_aliases.add(alias.asname)
@@ -128,15 +143,15 @@ def _is_operations(node: ast.stmt) -> bool:
     return True
 
 
-def _top_level(source: bytes, backend: set[str]) -> list[str]:
+def _top_level(source: bytes, backend: set[str], *, registry: bool = False) -> list[str]:
     """Ordered AST dumps of significant top-level statements.
 
     Backend functions keep only their contract (name, decorators, arguments, returns), and
-    a single literal OPERATIONS assignment is dropped; everything else, including order, counts.
+    only the agent registry may ignore a single literal OPERATIONS assignment.
     """
     body = [node for node in ast.parse(source).body
             if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))]  # docstring
-    operations = [node for node in body if _is_operations(node)]
+    operations = [node for node in body if _is_operations(node)] if registry else []
     items = []
     for node in body:
         if len(operations) == 1 and node is operations[0]:
@@ -160,7 +175,7 @@ def only_backend_symbols_changed(path: str, base: str, head: str) -> bool:
             return False
         sources.append(shown.stdout)
     try:
-        before, after = (_top_level(source, backend) for source in sources)
+        before, after = (_top_level(source, backend, registry=path == AGENT_REGISTRY) for source in sources)
     except SyntaxError:
         return False
     return before == after
@@ -215,11 +230,18 @@ def _changed(base: str, head: str) -> list[str]:
     return diff.decode("utf-8", errors="surrogateescape").rstrip("\0").split("\0")
 
 
+def _pm_watchdog_backend(path: str, base: str, head: str) -> bool:
+    return (path == PM_WATCHDOG and only_backend_symbols_changed(path, base, head)
+            and not _worker_reaches_interface((Path(DASHBOARD, "src"), Path("vera3/shared")),
+                                              WATCHDOG_WORKERS, WATCHDOG_BOUNDARY))
+
+
 def needs_browser(base: str, head: str) -> bool:
     """Use both revisions so renaming or deleting a browser test still runs its suite."""
     changed = _changed(base, head)
     for path in changed:
-        if is_interface(path) and (path != FINANCE_RESUME.as_posix() or finance_resume_reaches_interface()):
+        if (is_interface(path) and (path != FINANCE_RESUME.as_posix() or finance_resume_reaches_interface())
+                and not _pm_watchdog_backend(path, base, head)):
             return True
         name = PurePosixPath(path)
         if name.parent.as_posix() != "vera3/tests/unit" or not name.match("test_*.py"):

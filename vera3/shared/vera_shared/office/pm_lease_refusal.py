@@ -146,9 +146,17 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
     policy = await pm_owner_choice.policy_for(db, task)
     if not policy:
         return None
+    if not chosen and pm_owner_choice.awaits_pick(task, policy):
+        return pm_owner_choice.PM_WAITING_PICK
     private = is_personal(task)
     known = await pm_executor_profiles.profiles(db, now, unknown=True)
     manual = policy.get("manual")
+    if not chosen and (target := pm_owner_choice.selected_target(task, policy)):
+        profile = known.get(ident) if identity else None
+        bound = policy.get("executor_instance")
+        if (not profile or profile[:2] != target or agent != target[0]
+                or bound and (ident != bound or identity.epoch != policy.get("executor_epoch"))):
+            return "PM выдал карточку другому экземпляру. Дождитесь повторного подбора."
     choices = [ident for ident, (principal, label, _) in known.items()
                if principal == agent and (identity is None or identity.instance_id == ident)
                and (session == label or (identity is not None and not session))

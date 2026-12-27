@@ -1,4 +1,4 @@
-"""Что GitHub говорит о полном CI сданного PR: итог на SHA, упавшие тесты, вливание master в ветку."""
+"""Что GitHub говорит о CI сданного PR: итог на SHA, упавшие тесты, вливание master в ветку."""
 from __future__ import annotations
 
 import logging
@@ -17,7 +17,7 @@ from vera_shared.room.ci_wait import OWNER, CiCheck
 log = logging.getLogger(__name__)
 Row = dict[str, Any]
 
-#: задание, которое собирает итог всех тестов
+#: проверка CI исходного PR
 CHECK = "test"
 #: снятый прогон ничего не говорит о коде: очередь CI общая, пачка снимает одиночные прогоны
 NO_VERDICT = frozenset({None, "cancelled", "skipped", "stale", "neutral", "action_required"})
@@ -38,7 +38,7 @@ class CiState:
 
 
 def full_ci(project: str, pr_url: str | None, sha: str | None) -> CiCheck | None:
-    """Проверка, которую ждёт сданный PR; None — у проекта нет известного CI."""
+    """Проверка, которую ждёт сданный PR. Её итог может относиться к короткому прогону."""
     repo = github_repos().get(project) or ""
     owner, _, name = repo.partition("/")
     number = _number(pr_url, repo)
