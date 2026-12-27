@@ -105,7 +105,7 @@ def _confirmed_revert(facts: dict) -> bool:
     return bool(facts.get("release") == "unverified" and isinstance(sha, str) and _SHA.fullmatch(sha))
 
 
-def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot | None, now: datetime) -> BoardWait | None:
+def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot | None) -> BoardWait | None:
     actor, until, reason = row.waiting_decision_owner, row.waiting_until, row.waiting_reason
     if not actor or owner_wait(row) or actor in (row.depends_on or ()) or not until or not reason:
         return None
@@ -116,7 +116,7 @@ def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot
     if not isinstance(head, str) or not _SHA.fullmatch(head):
         return None
     facts = {}
-    if snapshot and snapshot.checked and _fresh(snapshot, now) and snapshot.checked >= qa[2]:
+    if snapshot and snapshot.checked and snapshot.checked >= qa[2]:
         facts = snapshot.facts or {}
     same_head = facts.get("sha") == head and facts.get("state") == "merged"
     if same_head and _confirmed_revert(facts):
@@ -404,7 +404,10 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             qa = last.get(key, {}).get(_LATEST_QA)
             clear = (key not in unresolved and not att.question_with and not row.pending_handoff_to
                      and att.state not in (BLOCKED, RECOVERY_HOLD))
-            wait = (_post_deploy_wait(row, qa, snapshot, now) if stage == "release" and key not in release and clear else None)
+            wait = (
+                _post_deploy_wait(row, qa, snapshot)
+                if stage == "release" and key not in release and clear else None
+            )
             if wait:
                 stage = "waiting"
             action = _board_action(row, att, stage, now, qa, snapshot, pending)

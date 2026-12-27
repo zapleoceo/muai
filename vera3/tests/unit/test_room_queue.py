@@ -337,6 +337,9 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
                   "new_head": "check", "stale": "release", "owner": "me", "missing_dependency": "stuck",
                   "next_release": "release"}
         assert {r["task_id"]: r["attention"]["board_stage"] for r in cards} == stages
+        after_snapshot_expiry = now + timedelta(minutes=20)
+        published, = await tasks_with_attention(db, [rows[0]], after_snapshot_expiry)
+        assert published["attention"]["board_stage"] == "waiting"
         for row in rows[:2]:
             details = displayed["main", row.task_id]
             item = queue_item(TaskItem(row, details), now)
