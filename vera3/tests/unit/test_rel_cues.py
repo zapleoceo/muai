@@ -109,7 +109,8 @@ def test_empty_fact_is_not_this_rules_business():
 def test_first_mention_positions():
     fact = "Борис Лем — клиент Анны Орловой"
     assert first_mention(fact, End(BORIS)) == 0
-    assert first_mention(fact, End(ANNA)) == fact.casefold().index("анны")
+    # «Анны» ключ короткого имени «Анна» не ловит (падеж меняет основу), фамилия ловит
+    assert first_mention(fact, End(ANNA)) == fact.casefold().index("орловой")
     assert first_mention(fact, End(("Игорь Тестов",))) is None
     assert first_mention(None, End(BORIS)) is None
     assert first_mention("Я знаю Анну Орлову", End(("Борис",), author=True)) == 0
