@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import re
 
+from vera_shared.inbox.triage_safety import SENSITIVE_TEXT as _SENSITIVE
+from vera_shared.inbox.triage_safety import SENSITIVE_TOPICS as _TOPICS
+from vera_shared.inbox.triage_safety import URL as _URL
+from vera_shared.inbox.triage_safety import sensitive as sensitive
 from vera_shared.ingest.gmail_mark_read import BULK_REASONS
 
 from dashboard.console.inbox import security
@@ -13,27 +17,8 @@ _LOW = 50
 _QUIET_REACTIONS = ("memory", "noise", "news", "notice", "no_action", "ci")
 OPEN = ("task_id", "question", "review", "clarification", "fallback", "handover", "pm_preparing",
         "answer_unresolved", "security", "project_rule", "low_confidence")
-# Money, documents: the owner reads these himself.
-_TOPICS = frozenset({"финансы", "должники", "зарплата", "документы", "виза"})
-_URL = re.compile(r"https?://\S+", re.I)
 # "Run failed: workflow - branch (sha)". A title written by a person ends with "(Issue #N)" and the like.
 RUN_SUBJECT = re.compile(r"\[[^\]]+\] (?:PR )?[Rr]un failed(?: at startup)?: .+ - .+ \([0-9a-f]{7}\)")
-# Judged by the subject only: footers of every mailing speak of passwords, prices and terms.
-_SENSITIVE = re.compile(
-    r"[$€₫₽₴]|оплат|плат[её]ж|сч[её]т|квитанц|чек\b|списан|задолж|долг|тариф|invoice|payment|receipt|billing|"
-    r"charged|subscription|refund|"
-    r"безопасност|парол|код\b|вход[ае]?\b|войти|подозрительн|взлом|security|password|"
-    r"sign(?:ed)?.?in|log(?:ged)?.?in|verification|one.time|\bcode\b|\botp\b|2fa|"
-    r"договор|контракт|документ|виза|паспорт|налог|штраф|истека|до \d{1,2}[ ./]|"
-    r"contract|agreement|document|visa|passport|\btax|expir|until|renew", re.I)
-
-
-def sensitive(row: Row) -> bool:
-    """Money, documents, dates or sign-in in the subject, the text or the topics of an input of any source."""
-    text = _URL.sub(" ", f"{(row.get('meta') or {}).get('subject') or ''} {row.get('content') or ''}")
-    topics = (row.get("triage") or {}).get("topics") or []
-    return bool(_SENSITIVE.search(text) or _TOPICS & {str(topic).casefold() for topic in topics}
-                or any(pattern.search(text) for pattern, _ in security.SUBJECTS))
 
 
 def _final(receipt: Row) -> bool:
@@ -65,6 +50,7 @@ def _plain_news(row: Row) -> bool:
     signals, topics = triage.get("signals"), triage.get("topics")
     if not isinstance(signals, list) or not isinstance(topics, list) or not row.get("content"):
         return False
+    # Footers of every mailing speak of passwords, prices and terms.
     subject = _URL.sub(" ", str(meta["subject"]))
     return (_bulk(meta.get("bulk")) and _low(row.get("importance"))
             and triage.get("needs_action") is False

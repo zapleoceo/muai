@@ -11,6 +11,9 @@ from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.inbox import policy
 from vera_shared.inbox.clarification import read_answer, request_clarification
+from vera_shared.inbox.triage_safety import important as important
+from vera_shared.inbox.triage_safety import is_request as is_request
+from vera_shared.inbox.triage_safety import is_simple as is_simple
 from vera_shared.inbox.wake import TRIAGE
 from vera_shared.office import pm_access
 from vera_shared.office.intake_common import office_room
@@ -45,33 +48,6 @@ def owner_priority(default: int | None, *instructions: str | None) -> int | None
     if default in (None, 1, 2) and any(_URGENT.match(value or "") for value in instructions):
         return 0
     return default
-
-
-_REQUEST = re.compile(
-    r"[?？]|\b(?:прошу|нужно|надо|срочно|должен|требуется|пожалуйста|сдела|проверь|проверить|"
-    r"отправ|пришл|подготов|согласу|реши|напомни|исправ|оплат|перевед|срок|подтверд|"
-    r"urgent|please|action required|deadline|can you|could you|due\b)", re.I)
-
-
-def important(row: Row) -> bool:
-    return bool((row.get("triage") or {}).get("needs_action") is True
-                or row.get("nature") == "my_intent" or (row.get("importance") or 0) >= 70
-                or row.get("source") in {"voice_command", "manual", "vera_chat"}
-                or any(s.get("type") in {"task", "anomaly", "question"} for s in signals(row)))
-
-
-def is_request(row: Row) -> bool:
-    """The words ask for something: a question, a request or a term."""
-    return bool(_REQUEST.search(f"{(row.get('meta') or {}).get('subject') or ''} {row.get('content') or ''}"))
-
-
-def is_simple(row: Row) -> bool:
-    """Triaged, unimportant, without a request, a task or a dated fact."""
-    triage = row.get("triage") or {}
-    return (row.get("status") == "done" and triage.get("needs_action") is False
-            and not important(row) and (row.get("importance") or 0) < 50
-            and all(s.get("type") in {"news", "offer", "event"} and not s.get("date") for s in signals(row))
-            and not is_request(row))
 
 
 def _delivery(row: Row, item: Row, text: str) -> Row:

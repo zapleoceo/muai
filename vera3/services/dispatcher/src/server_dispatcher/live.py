@@ -8,9 +8,9 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import addressing, doubts, jobs, rapid
+from dashboard.console.inbox import addressing, jobs, rapid
 from dashboard.console.studio_team import state as studio
-from vera_shared.inbox import live_dispatcher, receipt_text, repo
+from vera_shared.inbox import doubts, live_dispatcher, receipt_text, repo
 from vera_shared.inbox.contracts import Row
 from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
 from vera_shared.inbox.project_rules import inbox_project_key

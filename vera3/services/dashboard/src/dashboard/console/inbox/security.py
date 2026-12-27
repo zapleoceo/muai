@@ -15,22 +15,13 @@ import re
 from dataclasses import dataclass
 
 from vera_shared.inbox import owner_actions
+from vera_shared.inbox.triage_safety import SECURITY_SUBJECTS as SUBJECTS
 
 from dashboard.console.inbox.policy import Row
 
 log = logging.getLogger(__name__)
 # Домен отправителя → система журнала. Только биржи: обычная почта github/google не затрагивается.
 SENDERS = {"bybit.com": "bybit", "binance.com": "binance", "okx.com": "okx"}
-# Тема письма → действие (первое совпадение).
-SUBJECTS = (
-    (re.compile(r"api.{0,30}(?:creat|создан)", re.IGNORECASE), "api_key_created"),
-    (re.compile(r"api.{0,30}(?:chang|modif|updat|измен|обнов)", re.IGNORECASE), "api_settings_changed"),
-    (re.compile(r"whitelist|белый список", re.IGNORECASE), "withdrawal_whitelist_changed"),
-    (re.compile(r"new (?:device|login|sign.?in)|новое устройство|новый вход", re.IGNORECASE), "login_new_device"),
-    (re.compile(r"password (?:chang|reset)|пароль.{0,20}измен", re.IGNORECASE), "password_changed"),
-    (re.compile(r"(?:2fa|two.factor|authenticator).{0,30}(?:chang|disabl|enabl|измен)", re.IGNORECASE),
-     "two_factor_changed"),
-)
 _FROM = re.compile(r"[\w.+-]+@([\w.-]+)")
 _IP = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
