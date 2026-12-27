@@ -21,6 +21,7 @@ from vera_shared.office.executors.broker_return_record import RETURNED
 from vera_shared.office.files_in_work import files_free_since, files_wait
 from vera_shared.office.name_book import shown_name
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
+from vera_shared.office.wait_alert_routing import expired_external_wait
 from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
 from vera_shared.room.personal import is_personal
@@ -55,6 +56,7 @@ class WaitingCard:
     private: bool
     since: datetime
     reason: str | None
+    external_wait: tuple[int, str, datetime] | None = None
 
 
 async def _available_since(db: AsyncSession, task: Task, now: datetime) -> datetime:
@@ -172,6 +174,11 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
             continue
         since = await _available_since(db, task, now)
         if now - since < _patience(task) or await _same_free_period(db, task, told.get(key)):
+            continue
+        external = await expired_external_wait(db, task, replied)
+        if external:
+            found.append((task.priority > _URGENT, since, WaitingCard(
+                key, task.fencing_token, "", is_personal(task), since, None, external)))
             continue
         if quota is None:
             quota = await nobody_has_room(db, (room, key))
