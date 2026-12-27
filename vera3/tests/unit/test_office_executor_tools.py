@@ -134,7 +134,12 @@ def test_rules_name_only_real_short_tool_parameters_and_do_not_teach_open_as_wai
         for name in re.findall(r"[a-z]+(?:_[a-z]+)*", group):
             assert name in update_params, name
     assert "result" not in update_params and "task_update (result)" not in text
-    statuses = typing.get_args(finish_params["status"].annotation)
+    annotation = finish_params["status"].annotation
+    if isinstance(annotation, str):  # модуль с `from __future__ import annotations`
+        statuses = tuple(re.findall(r"['\"]([a-z]+)['\"]", annotation))
+    else:
+        statuses = typing.get_args(annotation)
+    assert statuses, annotation
     for status in re.findall(r"task_finish \(([a-z]+)\)", text):
         assert status in statuses, status
     assert "ожидание снаружи — task_finish (open)" not in text
