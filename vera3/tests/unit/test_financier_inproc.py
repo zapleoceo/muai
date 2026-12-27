@@ -21,7 +21,7 @@ async def _owned():
 def _quiet(monkeypatch):
     """Замок всегда наш, чужие циклы ничего не делают."""
     monkeypatch.setattr(loops_owner, "ownership", _owned)
-    for module in (background.office_pm, background.inbox_worker, background.finance_inbox, background.mono_sync,
+    for module in (background.inbox_worker, background.finance_inbox, background.mono_sync,
                    background.fx_worker, background.poster_sync, background.scheduler, background.prompt_nightly):
         monkeypatch.setattr(module, "loop", AsyncMock())
     monkeypatch.setattr(watchdog_loop, "watchdog_loop", AsyncMock())

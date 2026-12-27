@@ -1,4 +1,4 @@
-"""PM_ENGINE on Postgres: two processes with different values never work on the same brief or question."""
+"""PM_ENGINE on Postgres: only the PM role advances briefs, with mode-safe writes."""
 from __future__ import annotations
 
 import asyncio
@@ -148,26 +148,25 @@ async def _behind_the_lock(*steps):
     return await asyncio.gather(*running)
 
 
-@pytest.mark.parametrize("old_first", [False, True])
-async def test_the_engine_and_the_old_pm_never_share_a_brief(pg, monkeypatch, old_first):
+@pytest.mark.parametrize("drain_first", [False, True])
+async def test_on_and_drain_share_one_brief_turn(pg, monkeypatch, drain_first):
     await _order()
     monkeypatch.setattr(pm_engine, "_mode", MODE.get)
-    steps = [_as("on", pm_server_role.intake), _as("off", office_pm._claim)]
-    await _behind_the_lock(*(reversed(steps) if old_first else steps))
+    steps = [_as("on", pm_server_role.intake), _as("drain", pm_server_role.intake)]
+    await _behind_the_lock(*(reversed(steps) if drain_first else steps))
     row = await st.require(office_pm.KIND, "c")
-    events = await store.rows()
-    assert (row["state"] == "running") != bool(row.get("engine"))
-    assert bool(row.get("engine")) == bool(events)
+    event, = await store.rows()
+    assert row["state"] == "queued" and row["engine"] == event["id"]
+    assert event["data"]["payload"]["task_id"] == "c"
 
 
-async def test_the_old_pm_does_not_take_a_stored_turn_and_a_late_apply_is_refused(pg, monkeypatch):
+async def test_a_late_apply_is_refused_after_off_and_accepted_in_drain(pg, monkeypatch):
     await _order()
     await worker.tick(schedule=False)
     event, = await store.rows()
     assert event["state"] == "running"
     late = await pm_server_role.apply(event, roles.Answer(BRIEF, {}))
     monkeypatch.setenv("PM_ENGINE", "off")
-    assert await office_pm._claim() is None
     with pytest.raises(sending.Superseded):
         await role_worker._finish(event, late)
     assert await _count(RoomTaskRow) == 0 and (await store.require(event["id"]))["state"] == "running"
@@ -176,17 +175,26 @@ async def test_the_old_pm_does_not_take_a_stored_turn_and_a_late_apply_is_refuse
     assert await _count(RoomTaskRow) == 1 and (await st.require(office_pm.KIND, "c"))["state"] == "ready"
 
 
-async def test_the_engine_does_not_take_a_turn_of_the_old_pm(pg, monkeypatch):
+@pytest.mark.parametrize("mode", ["off", "drain"])
+async def test_an_abandoned_legacy_brief_stays_queued_until_on(pg, monkeypatch, mode):
     await _order()
-    monkeypatch.setenv("PM_ENGINE", "off")
-    row = await office_pm._claim()
-    row = await office_pm._reserve(row, {"version": 1}, {"prompt_version": "1", "prompt_hash": "h"})
     async with st.atomic():
-        await st.put(office_pm.KIND, "c", {**row, "until": ""})
-    monkeypatch.setenv("PM_ENGINE", "on")
+        row = await st.require(office_pm.KIND, "c")
+        await st.put(office_pm.KIND, "c", {**row, "state": "running", "attempts": 1,
+                                          "broker_key": "office-pm-v3-legacy", "broker_job": 42, "until": ""})
+    monkeypatch.setenv("PM_ENGINE", mode)
     await worker.tick(schedule=False)
     assert await store.rows() == []
-    assert (await office_pm._claim())["broker_key"] == row["broker_key"]
+    assert await _count(RoomTaskRow) == 0
+    studio_broker.post_job.assert_not_awaited()
+
+    monkeypatch.setenv("PM_ENGINE", "on")
+    await pm_server_role.intake()
+    event, = await store.rows()
+    row = await st.require(office_pm.KIND, "c")
+    assert row["state"] == "queued" and row["engine"] == event["id"]
+    assert event["data"]["payload"]["task_id"] == "c"
+    studio_broker.post_job.assert_not_awaited()
 
 
 async def test_a_question_moves_once_from_pm_to_the_curators_and_then_to_the_owner(pg, monkeypatch):

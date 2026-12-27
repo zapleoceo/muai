@@ -1,8 +1,6 @@
-"""PM_ENGINE decides who works as PM: off, the default, keeps the old queue; on starts the role of the engine.
-drain is the step between them: both sides finish what they have and take nothing new.
+"""PM_ENGINE controls the department PM role. It takes new work in on, finishes started work in drain, and is off in off.
 
-The bot, the dashboard and mcp read the variable, and during a rollout their values may differ. So it only decides
-who takes new work. Who has a started turn is stored in the database: `engine` in the brief, the mark of a question.
+The bot, dashboard and mcp read this setting. Existing briefs and questions retain their recorded owner.
 """
 from __future__ import annotations
 
