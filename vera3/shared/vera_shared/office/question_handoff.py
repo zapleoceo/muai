@@ -20,7 +20,7 @@ from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox import live_dispatcher_keys
 from vera_shared.office import pm_engine
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
@@ -127,14 +127,14 @@ async def _dispatcher_eligible(db: AsyncSession, task: Task, question: Question)
 
 
 async def _dispatcher_control(db: AsyncSession, *, lock: bool = False) -> dict:
-    item = await db.get(Item, (live_dispatcher.CONTROL_KIND, live_dispatcher.KEY),
+    item = await db.get(Item, (live_dispatcher_keys.CONTROL_KIND, live_dispatcher_keys.KEY),
                         populate_existing=True, with_for_update=lock)
     return item.body if item else {}
 
 
 async def _dispatcher_ready(db: AsyncSession, now: datetime) -> bool:
     control = await _dispatcher_control(db)
-    runtime = await db.get(Item, (_RUNTIME, live_dispatcher.KEY), populate_existing=True)
+    runtime = await db.get(Item, (_RUNTIME, live_dispatcher_keys.KEY), populate_existing=True)
     if not runtime or type(runtime.body.get("version")) is not int or runtime.body["version"] != _VERSION:
         return False
     if control.get("mode") == "paused":
@@ -191,9 +191,9 @@ async def poll_dispatcher(now: datetime) -> None:
             valid = held.body["until"] > now.isoformat(timespec="seconds")
             await _dispatcher_pass(db, task, question, held, now,
                                    acknowledged=valid and await _dispatcher_eligible(db, task, question))
-        runtime = await db.get(Item, (_RUNTIME, live_dispatcher.KEY), with_for_update=True)
+        runtime = await db.get(Item, (_RUNTIME, live_dispatcher_keys.KEY), with_for_update=True)
         if not runtime:
-            runtime = Item(kind=_RUNTIME, id=live_dispatcher.KEY)
+            runtime = Item(kind=_RUNTIME, id=live_dispatcher_keys.KEY)
             db.add(runtime)
         runtime.body = {"version": _VERSION, "checked_at": now.isoformat()}
 
