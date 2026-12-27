@@ -47,7 +47,7 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
                         {"provider": "codex-sub", "model": "text-only-model", "reason": "media_capability"},
                     ],
                 }},
-                "attempts": [{"model": "confirmed-model", "status": "ok"}],
+                "attempts": [] if width == 375 else [{"model": "confirmed-model", "status": "ok"}],
             }
         else:
             result = {"by_status": {"pending": 2, "running": 1}}
@@ -75,8 +75,11 @@ async def test_broker_observability_views(served, chromium, sqlite_db, width):
                for path, q in seen if path == "requests")
     await table.get_by_role("button", name="job-4", exact=True).click()
     drawer = page.get_by_role("complementary", name="job-4")
-    await drawer.get_by_text("confirmed-model").wait_for()
     await drawer.get_by_text("Версия цепочки", exact=True).wait_for()
+    if width == 375:
+        assert await drawer.get_by_role("heading", name="Попытки", exact=True).count() == 0
+    else:
+        await drawer.get_by_text("confirmed-model").wait_for()
     assert await drawer.get_by_text("Версия цепочки", exact=True).evaluate(
         "element => element.nextElementSibling.textContent"
     ) == "3"

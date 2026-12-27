@@ -28,6 +28,7 @@ export function detailsView(data) {
     ["Версия цепочки", route.version], ["Выбранный шаг", route.chosen?.model || route.chosen?.provider]);
   const steps = route?.steps ?? [];
   const skippedSteps = route?.skipped_steps ?? [];
+  const attempts = data.attempts;
   return [
     h("dl", { class: "breq-facts" }, ...rows.flatMap(([key, value, hint]) =>
       [h("dt", {}, key), h("dd", {}, h("span", {}, String(shown(value))),
@@ -52,12 +53,14 @@ export function detailsView(data) {
       sub([step.provider, skippedReasons[step.reason] ?? step.reason,
         step.timeout_ms == null ? null : "Тайм-аут по настройке " + duration(step.timeout_ms)]
         .filter(Boolean).join(" · "))))] : []),
-    h("h3", {}, "Попытки"),
-    ...(data.attempts.length ? data.attempts.map(attempt => box("breq-attempt",
-      h("strong", {}, attempt.model_served || attempt.model || attempt.provider || "—"),
-      sub([states(attempt.status), stamp(attempt.created_at), attempt.error_kind, attempt.http_status].filter(Boolean).join(" · ")),
-      attempt.key_label && sub("Ключ · " + attempt.key_label),
-      sub(cost(attempt.cost_usd) + " · " + duration(attempt.latency_ms)))) : [empty("Попыток ещё нет.")]),
+    ...(attempts.length || !steps.length ? [
+      h("h3", {}, "Попытки"),
+      ...(attempts.length ? attempts.map(attempt => box("breq-attempt",
+        h("strong", {}, attempt.model_served || attempt.model || attempt.provider || "—"),
+        sub([states(attempt.status), stamp(attempt.created_at), attempt.error_kind, attempt.http_status].filter(Boolean).join(" · ")),
+        attempt.key_label && sub("Ключ · " + attempt.key_label),
+        sub(cost(attempt.cost_usd) + " · " + duration(attempt.latency_ms)))) : [empty("Попыток ещё нет.")]),
+    ] : []),
   ];
 }
 
