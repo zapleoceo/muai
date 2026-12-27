@@ -296,6 +296,11 @@ body.dark {
 .fin-lines-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fin-lines-row.total { border-top: 1px solid var(--line); padding-top: 2px; font-weight: var(--fw-semibold); }
 .fin-lines-ticks { position: relative; height: 16px; margin-left: 50px; }
+/* Money ticks may need extra decimals; reserve their width and align dates to the plot. */
+.fin-money-body { grid-template-columns: minmax(44px,max-content) minmax(0,1fr); row-gap: 8px; }
+.fin-money-scale { display: grid; }
+.fin-money-scale small { grid-area: 1 / 1; position: relative; right: auto; align-self: start; justify-self: end; }
+.fin-lines-chart .fin-money-body .fin-lines-ticks { grid-column: 2; margin-inline: 0; }
 .fin-lines-ticks small { position: absolute; transform: translateX(-50%); font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 .fin-lines-ticks small.start { transform: none; }
 .fin-lines-ticks small.end { transform: translateX(-100%); }

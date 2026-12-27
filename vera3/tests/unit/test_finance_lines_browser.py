@@ -368,3 +368,45 @@ async def test_main_screen_stale_rate_is_labelled(served, chromium):
         assert not errors
     finally:
         await page.context.close()
+
+@pytest.mark.asyncio
+async def test_narrow_money_axis_keeps_ticks_distinct(served, chromium):
+    today = ledger.today()
+    await st.put(balances.STORE, "USD", {"snapshots": [
+        {"day": (today - timedelta(days=2-n)).isoformat(), "account": "Synthetic", "balance": str(-2340+n*10)}
+        for n in range(3)], "rev": 1})
+    page, errors = await browser.open_console(chromium, served, 375, "#finance")
+    try:
+        await page.wait_for_load_state("networkidle")
+        view = browser.window(page, "finance").locator(".fin-page")
+        aggregate = view.get_by_role("figure", name="Общий баланс в USD")
+        await aggregate.wait_for()
+        await aggregate.locator(".fin-lines-plot").press("Home")
+        assert (await aggregate.locator(".fin-lines-total").inner_text()).replace("\xa0", " ") == "≈ -2 340"
+        for width in (320, 375):
+            await page.set_viewport_size({"width": width, "height": 740})
+            labels = await aggregate.locator(".fin-lines-scale small").all_text_contents()
+            assert len(labels) >= 4 and len(labels) == len(set(labels)), labels
+            assert all("тыс" in label for label in labels)
+            assert any("2,335" in label for label in labels)
+            layout = await aggregate.evaluate("""figure => {
+                const scale = figure.querySelector('.fin-lines-scale').getBoundingClientRect();
+                const plot = figure.querySelector('.fin-lines-plot').getBoundingClientRect();
+                const ticks = figure.querySelector('.fin-lines-ticks').getBoundingClientRect();
+                const labels = Array.from(figure.querySelectorAll('.fin-lines-scale small'));
+                return { scale: scale.toJSON(), plot: plot.toJSON(), ticks: ticks.toJSON(),
+                    labels:labels.map(label => ({box:label.getBoundingClientRect().toJSON(), top:label.style.top, label:label.textContent})) };
+            }""")
+            scale, plot, ticks = (layout[key] for key in ("scale", "plot", "ticks"))
+            assert abs(ticks["left"] - plot["left"]) < 1, layout
+            for label in layout["labels"]:
+                box = label["box"]
+                expected = scale["top"] + float(label["top"].rstrip("%")) * scale["height"] / 100
+                assert box["left"] >= scale["left"] - 1 and box["right"] <= scale["right"] + 1, layout
+                assert abs(box["top"] + box["height"]/2 - expected) < 1, layout
+            assert await browser.no_sideways_scroll(page)
+        await aggregate.locator(".fin-lines-plot").press("End")
+        assert (await aggregate.locator(".fin-lines-total").inner_text()).replace("\xa0", " ") == "≈ -2 320"
+        assert not errors
+    finally:
+        await page.context.close()
