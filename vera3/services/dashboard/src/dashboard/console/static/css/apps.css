@@ -14,6 +14,8 @@
 .section-strip>aside{width:190px;border-right:1px solid var(--line);padding:20px 9px 14px;display:flex;flex-direction:column;gap:3px}
 .section-strip>aside .office{font-size:var(--fs-xl);letter-spacing:-.6px;margin:0 9px 17px}
 .section-strip>aside img{width:30px}
+.section-strip>aside .item img{width:20px;height:20px;flex:none}
+.section-strip>aside .item svg{flex:none}
 .section-strip>aside .item{padding:9px 11px;font-size:var(--fs-base);font-weight:var(--fw-medium);white-space:nowrap;gap:11px}
 .section-strip>aside .item svg{color:var(--accent)}.section-strip>aside .selected{color:var(--ink);font-weight:var(--fw-semibold)}.section-strip>aside .item.selected{background:var(--nav-active);color:var(--ink);font-weight:var(--fw-medium)}
 .section-strip>aside hr{height:1px;background:var(--line);margin:13px 9px 11px;border:none;flex:none}
