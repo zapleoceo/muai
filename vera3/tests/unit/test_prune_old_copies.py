@@ -31,7 +31,7 @@ def _run(tmp_path: Path, images: list[tuple[int, str, str, str]], used: str = "r
     (tmp_path / "images").write_bytes(rows.encode())
     (tmp_path / "used").write_bytes(f"used|{used}\n".encode())
     path = f"{tmp_path.as_posix()}{os.pathsep}{os.environ['PATH']}"
-    subprocess.run(["sh", SCRIPT.as_posix()], env={**os.environ, "PATH": path, **env},
+    subprocess.run(["sh", SCRIPT.as_posix()], env={**os.environ, "PATH": path, "IMAGE_PRUNE_REPOS": "academy-api aibroker-api aibroker-agent-worker", **env},
                    capture_output=True, timeout=60, check=False)
     removed = tmp_path / "removed"
     return set(removed.read_text(encoding="utf-8").split()) if removed.exists() else set()
@@ -83,4 +83,8 @@ def test_only_listed_repositories_with_a_latest_are_touched(tmp_path: Path) -> N
 def test_a_tag_moved_meanwhile_is_kept(tmp_path: Path) -> None:
     (tmp_path / "retagged").touch()
     assert _run(tmp_path, _ACADEMY) == set()
+
+
+def test_the_shipped_manifest_touches_no_foreign_repository(tmp_path: Path) -> None:
+    assert _run(tmp_path, _ACADEMY, IMAGE_PRUNE_REPOS="") == set()
 
