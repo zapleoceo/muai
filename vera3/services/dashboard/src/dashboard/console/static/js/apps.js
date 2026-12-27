@@ -86,7 +86,7 @@ const agentAccessView = lazy(() => import("./views/agent-access.js"), "agentAcce
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposalsView", "prompt-proposals");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
-const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings"]);
+const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings", "agent-access"]);
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
@@ -131,10 +131,10 @@ export const APPS = {
     symbol: "team",
     render: teamView,
     sections: [
-      ["agents-live", "Карта связей", "team", agentsScreenView],
+      ["agents-live", "Агенты и доступы", "team", agentsScreenView],
       ["agent-usage", "Расходы агентов", "jobs", agentUsageView],
       ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
-      ["access", "Доступ агентов", "overview"], ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
+      ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
     ],
   },
   broker: {
@@ -226,6 +226,7 @@ export function parseRoute(key) {
     return { app: "team", section: "agents-live", params: { agent: "sniffer", routeKey: "agents-live" } };
   }
   if (sniffer) return { app: "vera", section: "sniffer", params: sniffer };
+  if (key === "access") return { app:"team", section:"agents-live", params:{access:true,routeKey:"agents-live"} };
   if (key === "agents-live:dispatcher")
     return { app: "team", section: "agents-live", params: { agent: "dispatcher", routeKey: key } };
   if (key.startsWith("task:")) {

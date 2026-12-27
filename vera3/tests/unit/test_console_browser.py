@@ -71,7 +71,7 @@ STUDIO = {
 STUDIO_SECTIONS = {
     "broker": ["usage", "pool", "models", "assignment", "broker-requests", "broker-subscriptions"],
     "vera": ["sources", "processing"],
-    "team": ["agents-live", "schedule", "approvals", "access", "policy", "log"],
+    "team": ["agents-live", "schedule", "approvals", "policy", "log"],
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "agent-access", "office-journal"]
 SEARCH_READS = ["overview", "queue"]
@@ -1519,13 +1519,16 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     for section in ("flows", "approvals", "log", "access", "policy"):
         assert not await window(page, "team").locator(f"aside [data-section='{section}']").count()
     # Старые ссылки и шаблоны доступны и без включённых профилей.
-    for section in ("flows", "schedule", "approvals", "log", "access", "assignment"):
+    for section in ("flows", "schedule", "approvals", "log", "assignment"):
         app = "broker" if section == "assignment" else "team"
         await page.goto(f"{served}/console/#{section}")
         node = window(page, app).locator(".content")
         await node.locator(f'[data-studio-section="{section}"] h1').first.wait_for(timeout=5000)
         assert "Атлас" not in await node.inner_text()
         assert "Утренняя планёрка" not in await node.inner_text()
+    await page.goto(f"{served}/console/#access")
+    await window(page, "team").get_by_role("region", name="Доступы к коннекторам").wait_for()
+    await page.wait_for_url("**/#agents-live")
     await page.goto(f"{served}/console/#policy")
     await content.get_by_text("Стартовые шаблоны Studio").click(timeout=5000)
     assert "Утренняя планёрка" in await content.inner_text()
@@ -2294,7 +2297,7 @@ async def test_empty_broker_sections(served, chromium, monkeypatch, width):
         await panel.get_by_role("button", name="Создать агента", exact=True).wait_for()
         await panel.get_by_label("Закрыть карточку").click()
         await content.get_by_role("button", name="Карта связей", exact=True).click()
-        await window(page, "team").get_by_role("heading", name="Карта связей", exact=True).first.wait_for()
+        await window(page, "team").get_by_role("heading", name="Агенты и настройки", exact=True).first.wait_for()
         await page.evaluate("location.hash = 'jobs'")
         await content.get_by_role("heading", name="Запросы", exact=True).wait_for()
         await content.get_by_text("Нет запросов по этим фильтрам.").wait_for()

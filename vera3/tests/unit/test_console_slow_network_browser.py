@@ -512,7 +512,7 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
     await page.evaluate(f"async () => (await {STORE}).invalidate()")
     await page.evaluate("location.hash = 'agents-live'")
     screen = window(page, "team").locator(".ag-screen")
-    await expect(screen.get_by_role("heading", name="Карта связей")).to_be_visible()
+    await expect(screen.get_by_role("heading", name="Агенты и настройки")).to_be_visible()
     waiting = screen.locator("[data-key='extras-waiting']")
     await expect(waiting).to_have_text("Загружаем: Офис…")
     top = "document.querySelector('.ag-screen [data-key=extras]').nextElementSibling.getBoundingClientRect().top"
@@ -544,7 +544,7 @@ async def test_agents_screen_keeps_the_part_it_already_has(served, chromium, wid
     page, _ = await open_console(chromium, served, width, "#agents-live")
     screen = window(page, "team").locator(".ag-screen")
     await expect(screen.locator("[data-key='extras-waiting']")).to_have_count(0)
-    await expect(screen.get_by_role("heading", name="Карта связей")).to_be_visible()
+    await expect(screen.get_by_role("heading", name="Агенты и настройки")).to_be_visible()
     await page.route("**/api/agents/activity", lambda route: route.fulfill(status=503, json={"detail": "Занято"}))
     await expect(screen.locator("[data-key='extras-failed']")).to_contain_text(
         re.compile(r"журнал взаимодействий \(показано на \d\d\.\d\d, \d\d:\d\d\)"), timeout=20000)

@@ -4,16 +4,18 @@ import { box, button, h, input, stamp, sub, toast } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { GROUPS, accessModel, accessOf, hasAccess, missing } from "./agent-access-model.js";
 import { accessRow, confirmAll, pickList, stateTag, warnBroad } from "./agent-access-parts.js";
+import { matrixGrid } from "./agent-access-matrix.js";
 import { accessLog } from "./agent-access-log.js";
 import { agentForm, rotateHubToken } from "./vera-hub-edit.js";
 
 const READ_MS = 15000, WRITE_MS = 25000;
 const MODES = [["agents", "По агентам"], ["connectors", "По коннекторам"]];
 
-export function agentAccessView(host, ctx) {
+export function agentAccessView(host, ctx, {matrix = false} = {}) {
   let model = null, mode = "agents", failed = "", notice = "", busy = false, reads = 0, wanted = null;
   const chosen = {agents:null, connectors:null};
   const search = input("", {type:"search", autocomplete:"off"});
+  const connectorSearch = input("Коннектор", {type:"search",autocomplete:"off","aria-label":"Найти коннектор"});
   const modes = h("div", {class:"tabs", role:"group", "aria-label":"Как показать доступ"}, ...MODES.map(([id, text]) => {
     const tab = button(text, () => { mode = id; search.value = ""; notice = ""; paint(); });
     tab.dataset.mode = id;
@@ -23,9 +25,13 @@ export function agentAccessView(host, ctx) {
   const detail = h("section", {class:"aa-detail", "aria-label":"Права"});
   const warning = h("p", {class:"note", role:"status", hidden:true});
   const log = accessLog();
-  const root = h("div", {class:"page vera-page aa-page", "data-hub-live":""}, h("h1", {}, "Доступ агентов"),
-    sub("Переключатель сразу меняет право на сервере."), box("aa-tools", modes, search), warning,
-    box("aa-columns", list, detail), log.node);
+  const root = matrix ? h("section", {class:"aa-page aa-embedded", "data-hub-live":"", "aria-label":"Доступы к коннекторам"},
+    h("h2", {}, "Доступы к коннекторам"), box("aa-tools", search, connectorSearch,
+      button("Обновить", () => reload(), "plain"), button("Добавить внешнего агента", () => agentForm(null, reload), "plain")),
+    warning, detail, log.node)
+    : h("div", {class:"page vera-page aa-page", "data-hub-live":""}, h("h1", {}, "Доступ агентов"),
+      sub("Переключатель сразу меняет право на сервере."), box("aa-tools", modes, search), warning,
+      box("aa-columns", list, detail), log.node);
 
   const subject = () => model?.subjects.find(row => row.key === chosen.agents);
   const connector = () => model?.connectors.find(row => row.id === chosen.connectors);
@@ -37,10 +43,14 @@ export function agentAccessView(host, ctx) {
       api.hubAccess(AbortSignal.timeout(READ_MS)), api.agentConnectors(AbortSignal.timeout(READ_MS))]);
     if (current !== reads) return;
     const ok = result => result.status === "fulfilled" ? result.value : null;
-    failed = [!ok(hub) && "Внешние агенты не загрузились.", !ok(inner) && "Агенты Веры не загрузились.",
-      (!ok(hub) || !ok(inner)) && "Обновите раздел, чтобы повторить.",
-      ok(inner)?.unavailable?.length && "Список агентов SnifferBot сейчас недоступен."].filter(Boolean).join(" ");
-    model = ok(hub) || ok(inner) ? accessModel(ok(hub), ok(inner)) : null;
+    const external=ok(hub), internal=ok(inner);
+    const hubData=Array.isArray(external?.clients)&&Array.isArray(external?.categories)&&
+      external.categories.every(group=>Array.isArray(group?.connectors))?external:null;
+    const innerData=Array.isArray(internal?.subjects)&&Array.isArray(internal?.connectors)?internal:null;
+    failed = [!hubData && "Внешние агенты не загрузились.", !innerData && "Агенты Веры не загрузились.",
+      (!hubData || !innerData) && "Обновите раздел, чтобы повторить.",
+      innerData?.unavailable?.length && "Список агентов SnifferBot сейчас недоступен."].filter(Boolean).join(" ");
+    model = hubData || innerData ? accessModel(hubData,innerData) : null;
     if (wanted) aimAt(wanted);
     paint();
   }
@@ -57,7 +67,8 @@ export function agentAccessView(host, ctx) {
       fresh = await send();
       toast(done, "success");
     } catch (error) {
-      notice = (error.status >= 400 && error.status < 500 ? "Не сохранено. " + error.message
+      notice = (error.status === 409 ? "Не сохранено. Права уже изменились, перечитываем." :
+        error.status >= 400 && error.status < 500 ? "Не сохранено. Изменение не разрешено."
         : "Сервер не подтвердил изменение.");
     }
     busy = false;
@@ -77,19 +88,23 @@ export function agentAccessView(host, ctx) {
       if (who.kind === "client") {
         const answer = await api.setHubAccess({client_id:who.id, connector_id:what.id, level, expected_rev:who.rev},
           AbortSignal.timeout(WRITE_MS));
-        if (answer?.client?.access?.[what.id]?.level !== level) throw new Error("not confirmed");
+        if (answer?.client?.id!==who.id || !Number.isSafeInteger(answer.client.rev) ||
+            answer.client.access?.[what.id]?.level!==level) throw new Error("not confirmed");
         return answer;
       }
       const answer = await api.setAgentConnector({subject_id:who.id, connector_id:what.id, grant:level !== "none",
         expected_rev:who.rev}, AbortSignal.timeout(WRITE_MS));
-      if (answer?.subject?.allow?.includes(what.id) !== (level !== "none")) throw new Error("not confirmed");
+      if (answer?.subject?.id!==who.id || !Number.isSafeInteger(answer.subject.rev) ||
+          !Array.isArray(answer.subject.allow) || answer.subject.allow.includes(what.id)!==(level!=="none"))
+        throw new Error("not confirmed");
       return null;
     }, `${who.label}, ${what.title}: ${said}`);
   }
 
   function set(who, what, level) {
     if (busy) return;
-    const {via} = accessOf(model, who, what);
+    const {via,change} = accessOf(model, who, what);
+    if(!change)return;
     if (level === "none" && ["all", "project"].includes(via)) warnBroad(who, what, via, () => send(who, what, level));
     else void send(who, what, level);
   }
@@ -161,6 +176,15 @@ export function agentAccessView(host, ctx) {
   }
 
   function paint() {
+    if (matrix) {
+      search.placeholder = "Найти агента";
+      search.setAttribute("aria-label", "Найти агента");
+      warning.textContent = [notice, failed].filter(Boolean).join(" ");
+      warning.hidden = !warning.textContent;
+      patchChildren(detail, model ? [matrixGrid(model,search.value,connectorSearch.value,busy,set,
+        who=>ctx.open("agent-access",{key:who.key}))] : [failed ? button("Повторить",reload,"plain") : sub("Читаем права…")], true);
+      return;
+    }
     const agents = mode === "agents";
     for (const tab of modes.children) tab.setAttribute("aria-pressed", String(tab.dataset.mode === mode));
     search.placeholder = agents ? "Найти агента" : "Найти коннектор";
@@ -204,6 +228,7 @@ export function agentAccessView(host, ctx) {
   }
 
   search.oninput = paint;
+  connectorSearch.oninput = paint;
   root.addEventListener("hubchange", () => { void reload(); void log.refresh(); });
   host.replaceChildren(root);
   paint();
