@@ -55,7 +55,7 @@ def readiness(item: Row, pull: Row, runs: list[Row]) -> tuple[str, str]:
         return "stale", "Автор не проверяет свою работу"
     if problem := qa_source.pull_problem(item, pull):
         return "stale", problem
-    run = qa_source.latest_run(item, runs)
+    run = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
     if run is None or run["status"] != "completed":
         return "wait", "CI этого SHA ещё не завершён"
     if run["conclusion"] != "success":
@@ -154,6 +154,10 @@ def still_current(memo: Row, item: Row, pull: Row, runs: list[Row], diff: str) -
     state, reason = readiness(item, pull, runs)
     if memo["sha"] != item["sha"]:
         return "stale", "Проверен другой SHA"
+    if state == "go":
+        run = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
+        if memo["base"] != pull["base"]["sha"] or memo["tree"] != run["head_commit"]["tree_id"]:
+            return "stale", "Изменилась база или дерево CI, сдайте PR заново"
     if state == "go" and _digest(diff) != memo["digest"]:
         return "again", "Изменение относительно master стало другим"
     return state, reason

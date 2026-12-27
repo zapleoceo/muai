@@ -31,6 +31,7 @@ def pull(files=1, **changes):
 def run(**changes):
     return {"id": 29, "run_number": 5, "run_attempt": 1, "head_sha": SHA, "head_repository": REPO,
             "event": "pull_request", "path": ".github/workflows/deploy.yml", "status": "completed",
+            "pull_requests": [{"number": 7, "head": {"sha": SHA}, "base": {"sha": BASE}}],
             "conclusion": "success", "head_commit": {"tree_id": TREE}, **changes}
 
 
@@ -54,6 +55,9 @@ def read_all(memo, diff, answers):
 
 
 @pytest.mark.parametrize(("runs", "state"), [
+    ([run(pull_requests=[])], "wait"),
+    ([run(pull_requests=[{"number": 8, "head": {"sha": SHA}, "base": {"sha": BASE}}])], "wait"),
+    ([run(head_commit={})], "wait"),
     ([run()], "go"), ([], "wait"), ([run(status="in_progress", conclusion=None)], "wait"),
     ([run(conclusion="failure")], "wait"), ([run(conclusion="cancelled")], "wait"),
     ([run(head_sha=BASE)], "wait"), ([run(event="push")], "wait"),
@@ -186,8 +190,10 @@ def test_verdict_belongs_to_the_current_sha_and_change():
     diff = file("a.py")
     memo = role.begin(ITEM, pull(), run(), diff)
     moved = pull(base={"ref": "master", "sha": TREE, "repo": REPO})
-    assert role.still_current(memo, ITEM, moved, [run()], diff)[0] == "go"
-    assert role.still_current(memo, ITEM, moved, [run()], file("a.py", 2))[0] == "again"
+    assert role.still_current(memo, ITEM, moved, [run()], diff)[0] == "wait"
+    fresh = run(pull_requests=[{"number": 7, "head": {"sha": SHA}, "base": {"sha": TREE}}])
+    assert role.still_current(memo, ITEM, moved, [fresh], diff)[0] == "stale"
+    assert role.still_current(memo, ITEM, pull(), [run()], file("a.py", 2))[0] == "again"
     assert role.still_current(memo, ITEM, pull(), [run(conclusion="failure")], diff)[0] == "wait"
     assert role.still_current(memo, ITEM, pull(head={"sha": BASE, "repo": REPO}), [run()], diff)[0] == "stale"
     other = {**ITEM, "sha": BASE}

@@ -17,7 +17,7 @@ from dashboard.console import (
 from dashboard.console.department import roles, routing, store, worker
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
-from test_office_qa_role import BASE, CHOICE, REPO, SHA, TREE, file, pull, run
+from test_office_qa_role import BASE, CHOICE, REPO, SHA, file, pull, run
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import (
     qa,
@@ -398,7 +398,7 @@ async def test_change_that_became_different_is_read_again(engine, github):
     class Moving(list):
         def pop(self, index=0):
             if len(self) == 2:
-                github.pull = pull(base={"ref": "master", "sha": TREE, "repo": REPO})
+                office_qa_github._diffs.clear()  # simulate a fresh read on a different worker
                 github.diff = file("a.py", 2)
             return super().pop(index)
     asked, _ = await drive(Moving([answer(), answer(False, "Ошибка")]))
@@ -461,10 +461,9 @@ async def test_same_sha_of_a_new_holder_keeps_the_verdict(engine, github):
     await poll()
     await drive([answer(False, "Ошибка в расчёте")])
     token = await change_holder(engine, "codex")
-    refused = await submit("codex", token)  # judged code stays judged for the next holder too
-    assert (refused["status"], refused["reason"]) == ("qa_rejected", "Ошибка в расчёте")
-    await submit("codex", token, sha=BASE)
-    await submit("codex", token)
+    pending = await submit("codex", token)
+    assert pending["status"] == "qa_submitted"
+    assert (await submit("codex", token))["revision"] == pending["revision"]
     await poll()
     first, carried = await events(engine, "qa_rejected")
     assert carried.data["developer"] == "codex" and carried.data["carried_from"] == first.id

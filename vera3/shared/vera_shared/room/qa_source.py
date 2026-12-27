@@ -39,6 +39,13 @@ def pull_problem(item: Row, pull: Row) -> str | None:
 
 def own_run(item: Row, run: Row) -> bool:
     """The run belongs to the project CI of this pull request revision."""
+    if item.get("review_base"):
+        links = run.get("pull_requests") or []
+        if not any(p.get("number") == item["pr"] and (p.get("head") or {}).get("sha") == item["sha"]
+                   and (p.get("base") or {}).get("sha") == item["review_base"] for p in links):
+            return False
+        if not qa.SHA.fullmatch((run.get("head_commit") or {}).get("tree_id") or ""):
+            return False
     return (run.get("head_sha") == item["sha"] and run.get("event") == "pull_request"
             and _full_name(run.get("head_repository")) == f"zapleoceo/{item['repo']}".lower()
             and run.get("path") == f".github/workflows/{WORKFLOWS[item['repo']]}.yml")

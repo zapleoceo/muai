@@ -6,6 +6,7 @@ from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import REPOS, SHA, _guard, _write, latest, system_repo
 from vera_shared.room.qa_independence import LEASE, reserve_over, reserved_until
 from vera_shared.room.qa_release import _back_for_rework, _own_verdict
+from vera_shared.room.qa_switch import engine_owns
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_lease import held_row
 from vera_shared.timeutil import utc_naive_now
@@ -42,7 +43,9 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
         await _guard(db, row)
         data = {"repo": repo, "pr": pr, "sha": sha, "developer": agent, "project": row.project,
                 "developer_instance": row.holder_instance}
-        if _same_version(previous, data) and not _own_verdict(previous, row):
+        # Terminal engine verdicts need fresh GitHub evidence. The queue reuses an identical tested diff.
+        verify = previous.kind in ("qa_passed", "qa_deployed", "qa_rejected") and engine_owns(task_id, sha)
+        if not verify and _same_version(previous, data) and not _own_verdict(previous, row):
             if previous.kind in ("qa_passed", "qa_deployed") and await _back_for_rework(db, row, previous):
                 previous = await _write(db, row, previous.kind, {**previous.data, "carried_from": previous.id},
                                         f"ОТК: SHA {sha} не менялся, прежнее заключение действует")

@@ -159,11 +159,12 @@ async def test_the_engine_reviews_a_merged_revision_once(engine, github, served)
     await drive([answer()])
     [passed] = await events(engine, "qa_passed")
     assert passed.data["sha"] == SHA and passed.data["ci"] == run()["id"]
-    assert (await submit())["status"] == "qa_passed"  # the same revision again starts nothing
+    assert (await submit())["status"] == "qa_submitted"  # validate GitHub evidence before reuse
     await poll()
     async with engine() as db:
         kinds = [e.kind for e in await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "code"))]
-    assert kinds.count("qa_running") == kinds.count("qa_passed") == 1 and "qa_deployed" not in kinds
+    assert kinds.count("qa_running") == kinds.count("qa_passed") == 2 and "qa_deployed" not in kinds
+    assert (await events(engine, "qa_passed"))[-1].data["carried_from"] == passed.id
 
 
 async def test_the_engine_waits_for_green_ci_of_a_merged_revision(engine, github, served):  # noqa: F811

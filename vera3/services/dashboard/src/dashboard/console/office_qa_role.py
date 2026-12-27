@@ -128,7 +128,8 @@ async def _take(item: Row, runs: list[Row]) -> None:
     if state == "stale":
         await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], reason)
     elif state == "go":
-        await _begin(item, pull, run)
+        matched = qa_source.latest_run({**item, "review_base": pull["base"]["sha"]}, runs)
+        await _begin(item, pull, matched)
 
 
 async def _poll(repo: str, items: list[Row]) -> None:
@@ -214,6 +215,8 @@ async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
         pull = await github.pull(item["repo"], item["pr"])
         if problem := qa_source.pull_problem(item, pull):
             return _refuse(item, revision, problem)
+        if pull["base"]["sha"] != data["base"]:
+            return _refuse(item, revision, "База PR изменилась после проверки CI, сдайте PR заново")
         run = {"id": data["ci"], "head_commit": {"tree_id": data["tree"]}}
         memo = review.begin(item, pull, run, await github.diff(item["repo"], pull["base"]["sha"], item["sha"]))
         memo["policy"] = policy.receipt
