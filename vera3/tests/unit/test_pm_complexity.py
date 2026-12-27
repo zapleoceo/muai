@@ -15,6 +15,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_executor_selection, pm_lease_refusal, pm_model_fit
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_take import claim
 from vera_shared.timeutil import utc_naive_now
 
@@ -31,6 +32,18 @@ def _profile(session, model, principal="dot", age=0):
     return Instance(instance_id=session, principal=principal, epoch=1, label="Acer_Other",
                     secret_sha256="0" * 64, client_info={"session": session, "executor_model": model},
                     last_seen_at=utc_naive_now() - timedelta(minutes=age))
+
+
+async def _candidate(sqlite_db, name, model):
+    registered = await register_instance(principal="dot", label=name, session=name,
+                                         client_info={"executor_model": model})
+    ident = registered["instance_id"]
+    async with sqlite_db() as db:
+        inst = await db.get(Instance, ident)
+        listening(inst, utc_naive_now())
+        db.add(quota(ident, epoch=inst.epoch))
+    await add(sqlite_db, here(name))
+    return registered
 
 
 @pytest.mark.parametrize("scope", ["архитектура", "изменение прав", "права доступа", "оплата", "обновление БД",
@@ -69,25 +82,25 @@ def test_ordinary_and_ambiguous():
 
 @pytest.mark.asyncio
 async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sqlite_db, monkeypatch):
-    """Without any session the card waits in «Новые». A weaker free session takes it with a note and QA, a
-    session of the recommended family that has come is offered first."""
+    """A weaker live session can be assigned with QA; Astra leads only while the choice is open."""
     broker = subscription(monkeypatch, registered=False)
     recommendation = dict(SIMPLE, complexity="complex", model="astra", qa_required=True)
     broker.return_value = json.dumps(recommendation), {}
-    key = await pm.enqueue(task_id="test-urgent", project="Vera", title="Пульт",
-                           goal="Поменять цвет иконки", trusted=True, priority=0)
+    unassigned = await pm.enqueue(task_id="test-urgent", project="Vera", title="Пульт",
+                                  goal="Поменять цвет иконки", trusted=True, priority=0)
     await pm_turn()
-    wait = await st.require(pm.KIND, key)
+    wait = await st.require(pm.KIND, unassigned)
     assert wait["state"] == "ready" and wait["stage"] == pm.CHOOSING and pm_lease_refusal.waiting() in wait["reason"]
     assert "Ожидает исполнителя" in wait["reason"] and "Astra / Opus" in wait["reason"]
-    await add(sqlite_db, here("Acer_Panel"), listening(_profile("Acer_Panel", SOL), utc_naive_now()))
-    await add(sqlite_db, quota("Acer_Panel"))
+    panel = await _candidate(sqlite_db, "Acer_Panel", SOL)
+    panel_id = panel["instance_id"]
     # A new issue exercises initial selection. The first card already belongs to delivery.
     key = await pm.enqueue(task_id="test-routed", project="Vera", title="Пульт",
                            goal="Поменять цвет кнопки", trusted=True, priority=0)
     await pm_turn()
     ready = await st.require(pm.KIND, key)
     assert ready["state"] == "ready" and ready["executor_model"] == SOL, ready.get("reason")
+    assert (ready["executor_instance"], ready["executor_epoch"]) == (panel_id, panel["epoch"])
     assert SOL in ready["executor_reason"] and "ниже рекомендованной" in ready["executor_reason"]
     assert "acer" not in ready["executor_reason"].casefold()
     assert ready["models"] == ["astra", "opus"] and ready["priority"] == 0 and ready["qa_required"]
@@ -99,15 +112,17 @@ async def test_a_complex_card_waits_only_for_a_live_session_and_prefers_astra(sq
         assert "qa_required" in await db.scalars(select(Event.kind))
         assert ready["executor_reason"] in await db.scalars(select(Event.text))
         now = utc_naive_now()
-        assert await pm_executor_selection.eligible(db, task, now, ("Acer_Panel",)) == ("Acer_Panel",)
-    await add(sqlite_db, here("Acer_Vera"), listening(_profile("Acer_Vera", ASTRA), utc_naive_now()), quota("Acer_Vera"))
+        assert await pm_executor_selection.eligible(db, task, now, (panel_id,)) == (panel_id,)
+    astra_id = (await _candidate(sqlite_db, "Acer_Vera", ASTRA))["instance_id"]
     async with sqlite_db() as db:
-        task = await db.get(pm.Task, ("main", key))
-        # The recommended family is offered before the weaker one, nobody is left out.
-        assert await pm_executor_selection.eligible(db, task, utc_naive_now(), ("Acer_Panel", "Acer_Vera")) == (
-            "Acer_Vera", "Acer_Panel")
-    # The session the card was handed to keeps it.
-    lease = await claim(room="main", task_id=key, agent="dot", session="Acer_Panel", lease_seconds=300)
+        pending = await db.get(pm.Task, ("main", unassigned))
+        bound = await db.get(pm.Task, ("main", key))
+        candidates = (panel_id, astra_id)
+        now = utc_naive_now()
+        assert await pm_executor_selection.eligible(db, pending, now, candidates) == (astra_id, panel_id)
+        assert await pm_executor_selection.eligible(db, bound, now, candidates) == (panel_id,)
+    lease = await claim(room="main", task_id=key, agent="dot", session="Acer_Panel",
+                        instance=panel["instance"], lease_seconds=300)
     assert lease["fencing_token"] == 1
 
 

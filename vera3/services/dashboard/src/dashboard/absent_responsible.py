@@ -65,7 +65,8 @@ async def _successor(db: AsyncSession, row: Task, now: datetime) -> str:
 def _pm_controls_selection(row: Task, policy: dict | None) -> bool:
     return bool(policy and policy.get("state") == "ready" and "access_required" in policy
                 and policy.get("responsible") == row.responsible and not policy.get("manual")
-                and policy.get("stage") != pm_owner_choice.UNPREPARED and not is_self_pickup(row.project))
+                and policy.get("stage") in (pm_owner_choice.CHOOSING, pm_owner_choice.ISSUED)
+                and not is_self_pickup(row.project))
 
 
 def _clear_pm_selection(item: Item) -> None:

@@ -22,6 +22,7 @@ from vera_shared.office import common_pool, device_route, task_intake
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.owner_task import owner_acts
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.room import handoff, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_events import record_event
@@ -335,7 +336,7 @@ async def test_pm_card_with_a_device_never_moves_to_the_pool(sqlite_db):
         listening(await db.get(Instance, joined["instance_id"]), utc_naive_now() + timedelta(seconds=1))
         assert (await db.get(RoomTaskRow, ("main", "studio-1"))).responsible == "Acer_Vera"
     later = utc_naive_now() + delivery_issue.ACK + timedelta(seconds=1)
-    assert await _step(sqlite_db, later, "studio-1") == (SERVER_DISPATCHER, "waiting_model")
+    assert await _step(sqlite_db, later, "studio-1") == (PM_WAITING_ASSIGNEE, "waiting_model")
     async with sqlite_db() as db:
         assert common_pool.DEVICE in (await db.get(Item, (jobs.DELIVERY, "studio-1"))).body["reason"]
 
@@ -375,7 +376,7 @@ async def test_owner_ready_brief_retries_without_losing_device_admission(sqlite_
                                        goal=goal, trusted=True, priority=2) == key
     assert broker.await_count == 1
     if directed:
-        assert await _step(sqlite_db, utc_naive_now(), key) == (SERVER_DISPATCHER, "waiting_model")
+        assert await _step(sqlite_db, utc_naive_now(), key) == (PM_WAITING_ASSIGNEE, "waiting_model")
         async with sqlite_db() as db:
             row = await db.get(RoomTaskRow, ("main", key))
             assert await device_route.owner_text(db, row) == ("Проверка", goal)
