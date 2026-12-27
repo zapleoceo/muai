@@ -8,10 +8,10 @@ from contextlib import suppress
 
 import asyncpg
 from vera_shared.db.engine import get_engine
-from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox import live_dispatcher, runtime_delivery
 from vera_shared.inbox.sla import DECISION_SLA_MS
 
-from dashboard.console.inbox import catchup, delivery, jobs, rapid
+from dashboard.console.inbox import catchup, jobs, rapid
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
 
@@ -40,22 +40,20 @@ async def _listen(wake: asyncio.Event) -> None:
 
 
 async def run_one(kind: str, *, server_dispatcher: bool = False) -> bool:
+    if kind == jobs.DELIVERY:
+        return await runtime_delivery.run_one(server_dispatcher=server_dispatcher)
     ticket = await jobs.reserve(kind)
     if not ticket:
         return False
     try:
         async with asyncio.timeout(10):
-            if kind == jobs.INPUT:
-                if live_dispatcher.configured_live():
-                    await rapid.process_event(ticket, target_s=DECISION_SLA_MS / 1000)
-                else:
-                    await rapid.process_event(ticket)
+            if live_dispatcher.configured_live():
+                await rapid.process_event(ticket, target_s=DECISION_SLA_MS / 1000)
             else:
-                await delivery.deliver(ticket, server_dispatcher=server_dispatcher)
+                await rapid.process_event(ticket)
     except asyncio.CancelledError:
-        if kind == jobs.INPUT:
-            with suppress(Exception):
-                await jobs.give_back(ticket)
+        with suppress(Exception):
+            await jobs.give_back(ticket)
         raise
     except Exception as exc:
         await jobs.retry(kind, ticket, exc)

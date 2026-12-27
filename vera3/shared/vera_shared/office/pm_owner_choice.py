@@ -10,6 +10,8 @@ from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.task_fields import ASSIGNED
 
+CHOOSING = "ТЗ готово, ждёт исполнителя"
+ISSUED = "ТЗ выдано"
 
 async def policy_for(db, task) -> dict | None:
     if getattr(task, "created_by", None) != "office_dashboard" or task.room != office_room():

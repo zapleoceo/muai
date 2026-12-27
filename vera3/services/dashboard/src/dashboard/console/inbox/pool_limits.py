@@ -1,36 +1,32 @@
-"""Pool limits per account. Many sessions of one account must not hold or miss every card."""
+"""Compatibility import for vera_shared.inbox.delivery.pool_limits."""
 
-from __future__ import annotations
+import sys
+from typing import TYPE_CHECKING
 
-from datetime import datetime
+from vera_shared.inbox.delivery import pool_limits as _implementation
 
-from sqlalchemy.ext.asyncio import AsyncSession
-from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.pool_limits import KIND, MISSES, OFFERS, PAUSE, closed
+if TYPE_CHECKING:
+    from vera_shared.inbox.delivery.pool_limits import (
+        KIND as KIND,
+    )
+    from vera_shared.inbox.delivery.pool_limits import (
+        MISSES as MISSES,
+    )
+    from vera_shared.inbox.delivery.pool_limits import (
+        OFFERS as OFFERS,
+    )
+    from vera_shared.inbox.delivery.pool_limits import (
+        PAUSE as PAUSE,
+    )
+    from vera_shared.inbox.delivery.pool_limits import (
+        answered as answered,
+    )
+    from vera_shared.inbox.delivery.pool_limits import (
+        closed as closed,
+    )
+    from vera_shared.inbox.delivery.pool_limits import (
+        missed as missed,
+    )
 
-from dashboard.console.inbox import jobs
-from dashboard.console.inbox.policy import Row
-
-__all__ = ["KIND", "MISSES", "OFFERS", "PAUSE", "answered", "closed", "missed"]
-
-
-async def missed(db: AsyncSession, task: Task, ticket: Row, deadline: datetime) -> None:
-    """Count one unanswered pool offer for its account, once per offer."""
-    name = ticket.get("recipient")
-    if not ticket.get("pool") or not name:
-        return
-    offer = f"{task.room}:{task.task_id}:{jobs.stamp(deadline)}"
-    row = await db.get(Item, (KIND, name), with_for_update=True)
-    if row is None:
-        db.add(Item(kind=KIND, id=name, body={"count": 1, "at": jobs.stamp(deadline), "offer": offer}))
-        await db.flush()
-    elif row.body["offer"] != offer:
-        row.body = {"count": row.body["count"] + 1, "at": max(row.body["at"], jobs.stamp(deadline)), "offer": offer}
-
-
-async def answered(db: AsyncSession, ticket: Row) -> None:
-    """An accepted pool offer ends the series of misses."""
-    if (ticket.get("pool") and ticket.get("recipient")
-            and (row := await db.get(Item, (KIND, ticket["recipient"]), with_for_update=True))):
-        row.body = {**row.body, "count": 0}
+# Both entry points must share globals for callers that replace a collaborator.
+sys.modules[__name__] = _implementation

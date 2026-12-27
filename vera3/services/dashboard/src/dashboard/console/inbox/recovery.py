@@ -4,16 +4,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import cast, or_, select
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import select
 from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.clarification import is_answered
+from vera_shared.inbox.runtime_rapid.recovery_links import _linked as _linked
+from vera_shared.inbox.runtime_rapid.recovery_links import _linked_ids as _linked_ids
 from vera_shared.inbox.wake import FAILED
-from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import history_scope, jobs, repo
@@ -134,27 +133,6 @@ async def _has_card(event_id: int) -> bool:
     # The active list alone cannot protect an archived or cancelled obligation.
     async with st._use() as db:
         return await _linked(db, event_id)
-
-
-async def _linked(db, event_id: int) -> bool:
-    return bool(await _linked_ids(db, {event_id}))
-
-
-async def _linked_ids(db, ids: set[int]) -> set[int]:
-    """The inputs that a card names by its key or by a reference, whatever the state of the card."""
-    if not ids:
-        return set()
-    keys = {f"vera-inbox-{ident}": ident for ident in ids}
-    query = select(Task.task_id, Task.refs).where(Task.room == office_room())
-    if db.get_bind().dialect.name == "postgresql":
-        query = query.where(or_(Task.task_id.in_(keys), cast(Task.refs, JSONB).contains([{"kind": "event"}])))
-    wanted, found = {str(ident): ident for ident in ids}, set()
-    for task, refs in await db.execute(query):
-        named = {str(ref.get("ref")) for ref in refs or [] if isinstance(ref, dict) and ref.get("kind") == "event"}
-        found.update(wanted[ref] for ref in named & wanted.keys())
-        if task in keys:
-            found.add(keys[task])
-    return found
 
 
 async def retry_one(event_id: int, *, tail: bool = False) -> Row:

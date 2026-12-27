@@ -3,8 +3,6 @@ WORKDIR /app
 COPY shared/constraints/ /constraints/
 COPY shared/ /tmp/shared/
 RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/shared && rm -rf /tmp/shared
-COPY services/dashboard/ /tmp/dashboard/
-RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/dashboard && rm -rf /tmp/dashboard
 COPY services/dispatcher/pyproject.toml ./
 COPY services/dispatcher/src/ ./src/
 COPY services/dispatcher/bootstrap.py ./bootstrap.py

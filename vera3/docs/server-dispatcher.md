@@ -539,8 +539,11 @@ system/user). Неизменная часть идёт первой (цель, �
 ## Служба
 
 Контейнер `vera3-dispatcher` запускает `python /app/bootstrap.py` из `services/dispatcher/Dockerfile`.
-После проверки режима и настроек bootstrap передаёт Dispatcher два обработчика из Dashboard:
-разбор входящего и один проход доставки. В `infra/docker-compose.yml` служба выключена дважды: без
+После проверки режима и настроек bootstrap подключает разбор входящего и один проход доставки
+из общего пакета `vera_shared.inbox`. В образе остаются Dispatcher и его общие зависимости.
+`build_runtime` создаёт `InboxRuntime`: `ProcessEvent` принимает входящее с агентом решений и
+бюджетом времени, а второй обработчик делает один проход доставки.
+В `infra/docker-compose.yml` служба выключена дважды: без
 `COMPOSE_PROFILES=dispatcher` не стартует вовсе, а с профилем при `DISPATCHER_MODE=off`
 только отмечает пульс (`/tmp/dispatcher-alive`) и не трогает базу.
 

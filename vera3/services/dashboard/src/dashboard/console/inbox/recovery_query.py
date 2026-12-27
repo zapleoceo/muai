@@ -7,21 +7,13 @@ from sqlalchemy import BigInteger, String, case, cast, func, or_, select
 from sqlalchemy.orm import aliased
 from vera_shared.db.models import EventRow as E
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_inbox import InboxItemRow as Mirror
+from vera_shared.inbox.runtime_rapid.recovery_links import protected as protected
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import jobs, repo
 from dashboard.console.inbox.policy import CHANNELS
 
 _STOPPED = ("specialist", "fallback", "manual")  # states of a job that nothing resumes without a due time
-
-
-def protected(key):
-    # Never overwrite a financial posting, owner's resolution, or an existing assignment.
-    return select(Mirror.id).where(
-        Mirror.source_kind == "event", Mirror.source_ref == key,
-        or_(Mirror.tx_id.is_not(None), Mirror.task_id.is_not(None), Mirror.owner_action_id.is_not(None),
-            Mirror.status == "closed", Mirror.reaction.in_(("to_finance", "expected")))).exists()
 
 
 def item_event_id(item):
