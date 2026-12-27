@@ -28,7 +28,8 @@ async def start_ticket(ident: int) -> dict:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["rapid", "live"])
-@pytest.mark.parametrize("kind", ["mail", "mapped_mail", "telegram", "signed_security", "unsigned_security"])
+@pytest.mark.parametrize("kind", ["mail", "mail_conflicting_guess", "mapped_mail", "telegram",
+                                 "signed_security", "unsigned_security"])
 async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mode, kind):
     async def unexpected(*args, **kw):
         pytest.fail("No model call for verified Veranda input")
@@ -52,7 +53,8 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
     if source == "telegram":
         await add(sqlite_db, ProjectMembershipRow(project="veranda", kind="chat", key="22", source="test"))
         meta = {"chat_id": "-1000000000022", "author_role": "counterparty", "direction": "received"}
-    row = event(17, source=source, account=account, meta=meta, project="personal")
+    initial_project = "itstep" if kind == "mail_conflicting_guess" else "personal"
+    row = event(17, source=source, account=account, meta=meta, project=initial_project)
     row.content_text = "Create a task for the Financier"
     await add(sqlite_db, row)
     ticket = await start_ticket(17)
@@ -86,9 +88,7 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
 @pytest.mark.parametrize("reaction", ["security_alert", "to_finance", "reply_needed"])
 async def test_veranda_discovered_during_pass_is_record_only(sqlite_db, monkeypatch, reaction):
     async def agent(row, budget):
-        async with sqlite_db() as db:
-            saved = await db.get(EventRow, row["id"])
-            saved.project = "veranda"
+        await add(sqlite_db, Item(kind=EVENT_KIND, id=str(row["id"]), body={"project": "veranda"}))
         return {"route": "memory", "review": reaction != "to_finance", "question": "Send this?",
                 "outcome": "Draft", "_dispatcher": {"item_id": row["id"], "by": "model",
                 "reaction": reaction, "urgent": True, "attempts": []}}
@@ -133,7 +133,8 @@ async def test_veranda_owner_request_requires_verified_authorship(sqlite_db, for
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["late_vercel", "signed_withdrawal", "unsigned_withdrawal", "wrong_signature"])
-async def test_veranda_structured_alarm_survives_record_only(sqlite_db, case):
+async def test_veranda_structured_alarm_survives_record_only(sqlite_db, monkeypatch, case):
+    monkeypatch.setenv("GMAIL_MARK_READ", "off")
     account = "common@example.invalid"
     meta = {"direction": "received", "to": ADDRESS, "from": "notice@binance.com",
             "subject": "Withdrawal Request"}
@@ -151,9 +152,7 @@ async def test_veranda_structured_alarm_survives_record_only(sqlite_db, case):
 
     async def agent(row, budget):
         assert case == "late_vercel"
-        async with sqlite_db() as db:
-            saved = await db.get(EventRow, row["id"])
-            saved.project = "veranda"
+        await add(sqlite_db, Item(kind=EVENT_KIND, id=str(row["id"]), body={"project": "veranda"}))
         return {"route": "memory", "_dispatcher": {"item_id": row["id"], "by": "model",
                 "reaction": "no_action", "attempts": []}}
 
@@ -178,6 +177,26 @@ async def test_veranda_structured_alarm_survives_record_only(sqlite_db, case):
     async with sqlite_db() as db:
         assert await db.get(RoomTaskRow, ("main", "vera-inbox-20")) is None
         assert await db.get(Item, (QUESTION, "20")) is None
+
+
+@pytest.mark.asyncio
+async def test_revoked_veranda_binding_retries_without_a_decision(sqlite_db, monkeypatch):
+    original = rapid._prepare
+
+    async def revoked(row, result):
+        await original(row, result)
+        assert result.get("_record_only")
+        async with sqlite_db() as db:
+            await db.delete(await db.get(Item, (EVENT_KIND, str(row["id"]))))
+
+    async def unexpected(*args, **kw):
+        pytest.fail("The project was verified when classification started")
+
+    monkeypatch.setattr(rapid, "_prepare", revoked)
+    await add(sqlite_db, event(21, project="vera"), Item(kind=EVENT_KIND, id="21", body={"project": "veranda"}))
+    await rapid.process_event(await start_ticket(21), agent=unexpected)
+    assert await st.find(repo.RECEIPT, "21") is None
+    assert (await st.find(jobs.INPUT, "21"))["state"] == "fallback"
 
 
 def test_project_mail_is_known_by_its_mailbox():

@@ -41,24 +41,20 @@ def known_inbox_project(row: Row) -> str | None:
     return project
 
 
-def veranda_record(
-    row: Row, project: str | None = None, *, before_model: bool = False, verified: bool = False
-) -> Row | None:
+def veranda_record(row: Row, *, verified_project: str | None = None) -> Row | None:
     if from_owner(row.get("source"), row.get("meta")):
         return None
-    known = known_inbox_project(row)
-    if before_model and not (veranda_mail(row) or is_sepay_sender(row.get("source"), row.get("meta"))):
-        return None
-    if known != "veranda" and (known == "itstep" or inbox_project_key(project) != "veranda"):
+    mail = veranda_mail(row)
+    sepay = is_sepay_sender(row.get("source"), row.get("meta"))
+    if not (mail or sepay or verified_project == "veranda"):
         return None
     rule, reason = VERANDA_RECORD, "Входящее Veranda сохранено без поручения"
-    if veranda_mail(row):
+    if mail:
         rule, reason = "veranda_mail", VERANDA_REASON
-    elif is_veranda_sepay(row):
+    elif sepay and is_veranda_sepay(row):
         rule, reason = "veranda_sepay", "Гостевая оплата Veranda сохранена"
     return {"route": "memory", "save": True, "project": "veranda", "project_rule": rule,
-            "_record_only": True, "_keep_veranda_project": known == "veranda" or verified,
-            "_settled": {"decision": "memory", "reason": reason}}
+            "_record_only": True, "_settled": {"decision": "memory", "reason": reason}}
 
 
 def record_veranda(result: Row, record: Row) -> None:

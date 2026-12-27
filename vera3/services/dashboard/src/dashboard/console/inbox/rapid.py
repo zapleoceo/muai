@@ -14,7 +14,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import attempts, business
 from vera_shared.inbox.answer_intent import is_no_task_answer, no_task_reason
 from vera_shared.inbox.clarification import learn_answer, owner_answer, read_answer
-from vera_shared.inbox.policy import resolve_project
+from vera_shared.inbox.policy import verified_projects
 from vera_shared.inbox.routing import MODEL_OUTAGE, OUTAGES
 from vera_shared.inbox.sla import DECISION_SLA_MS
 from vera_shared.inbox.wake import MEDIA, TRIAGE
@@ -102,7 +102,7 @@ def _triaged_meanwhile(row: Row, result: Row, status: str) -> bool:
 
 
 async def _reaction(row: Row, budget: float, agent: DecisionAgent) -> Row:
-    if record := project_sources.veranda_record(row, before_model=True):
+    if record := project_sources.veranda_record(row):
         return record
     if markers.own_service_notice(row):
         return {"route": "memory", "reaction": "notice"}
@@ -133,7 +133,7 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent) -> Row:
     decision = await gate.prepare(row)
     choice = row.get("_project_choice")
     if (choice and choice.reason == "verified"
-            and (record := project_sources.veranda_record(row, choice.project, verified=True))):
+            and (record := project_sources.veranda_record(row, verified_project=choice.project))):
         return record
     if decision:
         if not (decision.get("review") and choice and choice.question):
@@ -147,8 +147,6 @@ async def _reaction(row: Row, budget: float, agent: DecisionAgent) -> Row:
 
 async def _prepare(row: Row, result: Row) -> None:
     await gate.stamped(row, result)
-    if not result.get("_record_only") and (record := project_sources.veranda_record(row, result.get("project"))):
-        project_sources.record_veranda(result, record)
     if result.get("_dispatcher", {}).get("reaction") == "to_finance":
         result["route"] = "to_finance"
     if result["route"] not in dispatch.ROLES or result["route"] == "tech":
@@ -166,18 +164,14 @@ async def _prepare(row: Row, result: Row) -> None:
     result.update(target=target)
 
 
-async def _veranda_at_commit(db: AsyncSession, row: Row, result: Row) -> Row | None:
+async def _veranda_at_commit(db: AsyncSession, row: Row) -> Row | None:
     if gate.by_owner(row):
         return None
-    if record := project_sources.veranda_record(row, result.get("project")):
+    if record := project_sources.veranda_record(row):
         return record
-    if (not row.get("_project_choice") or result.get("review") or result.get("own")
-            or result["route"] in (*dispatch.ROLES, "linked", "to_finance")
-            or handover.is_alarm(result) or handover.is_urgent(row, result)
-            or (row.get("source") == "gmail" and mark_read.enabled())):
-        choice = await resolve_project(row, session=db)
-        if choice.reason == "verified":
-            return project_sources.veranda_record(row, choice.project, verified=True)
+    choices = await verified_projects([row], db)
+    if choice := choices.get(row["id"]):
+        return project_sources.veranda_record(row, verified_project=choice.project)
     return None
 
 
@@ -323,12 +317,12 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         latest = {**row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
                   "importance": fresh.importance, "project": fresh.project, "source": fresh.source,
                   "account": fresh.account, "meta": fresh.metadata_ or {}, "content": fresh.content_text}
-        if result.get("_record_only") and result.get("_keep_veranda_project"):
-            if project_sources.known_inbox_project(latest) != "veranda":
-                choice = await resolve_project(latest, session=db)
-                result["_keep_veranda_project"] = choice.reason == "verified" and choice.project == "veranda"
-        elif record := await _veranda_at_commit(db, latest, result):
+        if record := await _veranda_at_commit(db, latest):
             project_sources.record_veranda(result, record)
+        elif result.get("_record_only"):
+            # The binding changed after we skipped classification. Retry without recording that decision.
+            jobs.finish_input(job, "fallback")
+            return None
         record_only = result.get("_record_only")
         if record_only and not result.get("security") and (login := own_login.notice(latest)):
             await security.annotate(latest, result, login=login)
@@ -398,7 +392,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 reason = f"По ответу {'агента ' + helper if helper else 'владельца'} направлено в память."
         else:
             decision, reason = "pending", "Передано профильному обработчику"
-        if result.get("_keep_veranda_project"):
+        if record_only:
             fresh.project = "veranda"
         elif result.get("project_rule") == business.RULE and not hand:
             fresh.project = result["project"]

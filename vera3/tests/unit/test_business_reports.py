@@ -180,7 +180,7 @@ async def test_veranda_tied_operation_does_not_handoff_the_source_message(sqlite
 @pytest.mark.parametrize("bound,over", [
     ("sim", {"nature": "my_intent"}),
     ("personal", {}),
-    (None, {"project": "sim"}),  # only a guess of the triage
+    (None, {"project": "veranda"}),  # only a guess of the triage
     (None, {"project": "other"}),
 ])
 async def test_other_messages_still_go_to_finance(sqlite_db, one, bound, over):
