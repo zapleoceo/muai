@@ -47,6 +47,7 @@ from vera_shared.room.attention import (
     attention,
     attention_dict,
 )
+from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.owner_block import (
     BY_OWNER,
     HOLDER_PAUSE,
@@ -74,6 +75,7 @@ from vera_shared.timeutil import parse_iso_naive
 
 CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
 _LATEST_QA = "latest_qa"
+_LATEST_WAIT = "latest_wait"
 _READY_TO_RELEASE = ("qa_passed", "qa_deployed")
 _SHA = re.compile("[0-9a-f]{40}")
 _SNAPSHOT_TTL = timedelta(minutes=15)
@@ -218,6 +220,16 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[st
     if att.state == UNASSIGNED or not row.lease_holder:
         return "new"
     return "work"
+
+
+def _fresh_wait_after_review(row: RoomTaskRow, now: datetime, marks: dict[str, LastEvent]) -> bool:
+    """A current non-CI wait declared after review is a new condition, not old QA work."""
+    wait, qa, handed = marks.get(_LATEST_WAIT), marks.get(_LATEST_QA), marks.get(HAND_IN)
+    return bool(wait and row.waiting_until and row.waiting_until > now
+                and (row.waiting_reason or "").strip() and not quota_only(row.waiting_reason)
+                and not (wait[3] or {}).get("ci")
+                and (qa is None or wait[0] > qa[0])
+                and (not handed_in(handed) or wait[0] > handed[0]))
 
 
 def _wait_summary(row: RoomTaskRow) -> str | None:
@@ -378,6 +390,8 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
     slots = attention_slots()
     if for_display or latest_qa is not None:
         slots[_LATEST_QA] = RoomTaskEventRow.kind.in_(("qa_required", *SUBMISSIONS))
+    if for_display:
+        slots[_LATEST_WAIT] = RoomTaskEventRow.kind == "waiting"
     last = await last_events(s, cards, slots)
     found: dict[Key, Attention] = {}
     pause_text: dict[int, Key] = {}
@@ -458,6 +472,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                 stage = "waiting"
             action = _board_action(row, att, stage, now, qa, snapshot, pending)
             reported_work = report and stage in ("new", "work", "stuck")
+            pipeline = None
             if current and clear and (stage in ("check", "release") or reported_work):
                 expected = report[1] if report else None
                 reviewed_at = None
@@ -467,6 +482,12 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                 if pipeline := _pipeline(snapshots.get(current), now, expected, reviewed_at):
                     stage, label, action = pipeline
                     att = replace(att, state=BLOCKED if stage == "stuck" else WAITING, label_ru=label)
+            # A later holder wait survives release of the lease. A genuinely active/failed
+            # pipeline or an explicit PR wait still belongs to CI/CD, not external waiting.
+            if (not pipeline and stage in ("check", "release") and key not in release and clear
+                    and att.state in (WAITING, UNASSIGNED) and _fresh_wait_after_review(row, now, last.get(key, {}))):
+                stage = "waiting"
+                action = _board_action(row, att, stage, now, qa, snapshot, pending)
             found[key] = replace(att, board_stage=stage, batch_stage=batch,
                                  board_action=action, board_wait=wait,
                                  estimate_pending=pending, pm_work_estimate=shown_estimate(brief))

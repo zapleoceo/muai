@@ -381,6 +381,61 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
         assert card["attention"]["board_stage"] == "release"
 
 
+async def test_fresh_future_wait_takes_precedence_over_old_qa_but_not_live_pipeline(sqlite_db) -> None:
+    from dashboard.console.queue_view import board_view
+    from vera_shared.office.revision_snapshot import Snapshot
+    from vera_shared.room.task_events import record_event
+
+    now = datetime(2026, 12, 27, 6)
+    reviewed = "a" * 40
+    until = now + timedelta(hours=4)
+    reason = "Проверка завершена. Ждём подтверждения внешнего условия."
+    update = (now - timedelta(minutes=2)).isoformat() + "Z"
+    cases = {"released": "waiting", "review": "waiting", "later_qa": "check",
+             "pinned_ci": "check", "explicit_release": "release",
+             "active_ci": "check", "failed_ci": "stuck"}
+    async with get_session() as db:
+        for number, task_id in enumerate(cases, 1):
+            waiting_reason = ("Выпуск PR https://github.com/zapleoceo/muai/pull/52"
+                              if task_id == "explicit_release" else reason)
+            db.add(RoomTaskRow(room="main", task_id=task_id, project="muai", created_by="dot",
+                               responsible="codex", status="open", auto_pickup=False, waiting_until=until,
+                               waiting_reason=waiting_reason, waiting_decision_owner="pm" if task_id != "pinned_ci" else None,
+                               created_at=now - timedelta(days=1), updated_at=now))
+            qa = "qa_submitted" if task_id in ("review", "later_qa", "pinned_ci") else "qa_passed"
+            data = {"project": "muai", "repo": "muai", "pr": number, "sha": reviewed}
+            wait_data = {"until_seconds": 14400, "decision_owner": "pm"} if task_id != "pinned_ci" else {
+                "until_seconds": 14400, "ci": {"repo": "muai", "pr": number, "check": "quality", "head_sha": reviewed}}
+            if task_id != "later_qa":
+                await record_event(db, room="main", task_id=task_id, kind=qa, agent="office-qa",
+                                   at=now - timedelta(minutes=4), data=data)
+            await record_event(db, room="main", task_id=task_id, kind="waiting", agent="codex",
+                               at=now - timedelta(minutes=3), text=waiting_reason, data=wait_data)
+            await record_event(db, room="main", task_id=task_id, kind="released", agent="codex",
+                               at=now - timedelta(minutes=2), data={"status": "open"})
+            if task_id == "later_qa":
+                await record_event(db, room="main", task_id=task_id, kind=qa, agent="office-qa",
+                                   at=now - timedelta(minutes=1), data=data)
+            if task_id in ("active_ci", "failed_ci"):
+                failed = task_id == "failed_ci"
+                db.add(Snapshot(repo="muai", number=number, attempted=now, checked=now, facts={
+                    "sha": reviewed, "state": "open", "ci": "failed" if failed else "running",
+                    "ci_run": number, "ci_activity": {"status": "completed" if failed else "in_progress",
+                                                     "updated_at": update, "conclusion": "failure" if failed else None}}))
+
+    board = {item.task_id: item for item in (await board_view(now)).items}
+    assert {name: item.board_stage for name, item in board.items()} == cases
+    for name in ("released", "review"):
+        assert board[name].attention_reason == reason and board[name].waiting_until == until
+        assert board[name].board_action.role == "Ожидание" and board[name].board_action.actor == "pm"
+        assert board[name].waits_for.kind == "external" and board[name].waits_for.agent == "pm"
+    assert board["active_ci"].board_action.role == "CI/CD"
+    assert board["failed_ci"].board_action.role == "Разбор проверки"
+    async with get_session() as db:
+        rows = [await db.get(RoomTaskRow, ("main", task_id)) for task_id in cases]
+        assert all(row.status == "open" and row.lease_holder is None and row.waiting_until == until for row in rows)
+
+
 async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_db) -> None:
     from vera_shared.office.revision_snapshot import Snapshot
     from vera_shared.room.task_attention import attention_map

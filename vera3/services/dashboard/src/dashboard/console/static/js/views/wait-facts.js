@@ -58,11 +58,24 @@ export function statedMarks(text) {
   return found;
 }
 
+/** The actual waiting clause can follow completed milestones or precede a checkpoint.
+ * Undefined = not written; null = written but not safe/short enough to show intact. */
+function naturalWait(text) {
+  const clauses = (text || "").split(/(?<=[.!?…])\s+|;\s*|\n+/)
+    .map(part => part.trim().replace(/^(?:[-*•]\s+|\*\*)/, ""))
+    .filter(part => /^(?:жд[её](?:м|т)|ожида(?:ем|ет|ется))(?=\s)/iu.test(part));
+  return clauses.length ? clauses.map(waitGist).find(Boolean) ?? null : undefined;
+}
+
 /** Короткая причина: метка, весь короткий текст, первая строка или целая фраза. */
 export function shortReason(text, allowLead = false) {
   if (!text) return null;
   // Строка «Ждёт:» со служебным текстом не подменяется соседней фразой отчёта.
   if (MARKS.waits.test(text)) return statedWait(text);
+  if (allowLead) {
+    const condition = naturalWait(text);
+    if (condition !== undefined) return condition && plain(condition);
+  }
   const whole = waitGist(text);
   if (whole) return plain(whole);
   const first = text.split("\n").map((part) => part.trim()).find(Boolean);
@@ -140,7 +153,9 @@ export function waitFacts(item) {
   const full = unfold(reason && reason !== short ? given.replace(LEADING_MARKS, "") : null);
   const marks = statedMarks(reason);
   // next_step may retain an earlier external condition when the server now waits for a different event.
-  const current = item.board_stage === "waiting" && wait?.kind === "external" ? statedMarks(item.next_step) : {};
+  const explicit = MARKS.waits.test(reason) ? undefined : naturalWait(reason);
+  const current = item.board_stage === "waiting" && wait?.kind === "external" && explicit === undefined
+    ? statedMarks(item.next_step) : {};
   const next = [current.next || marks.next, checkpoint(item), deadline(item)].filter(Boolean).join(" · ") || null;
   const facts = (kind, waits, unblocks, extra = {}) => ({kind, waits, unblocks, next, full, now, review: null, ...extra});
   const own = (what) => what + (short ? ": " + short : "");
