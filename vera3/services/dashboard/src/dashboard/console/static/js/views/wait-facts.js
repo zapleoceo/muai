@@ -21,6 +21,7 @@ const IN_CODE = "Записано служебным текстом, он ниж
 const MARK_ONLY = "Записана только служебная метка, а события по ней не видно. Нужен разбор";
 const SOME_OBSTACLE = "Есть другая помеха, она описана ниже в раскрытии";
 const LEADING_MARKS = /^(?:\s*(?:depends_on|question)=[^\s,;]+[\s,;]*)+/;  // как `_MARK` в wait_link.py
+const DEPENDENCY_STATUS = new Map([["open", "Открыта"], ["in_progress", "В работе"], ["blocked", "Заблокирована"]]);
 
 const clip = (text) => {
   const clean = plain(text).replace(/\s+/g, " ").trim();
@@ -91,13 +92,13 @@ function checkpoint(item) {
 }
 
 /** Событие по виду из `waits_for`: [чего ждём, кто или что снимет]. Имя только то, что отдал сервер. */
-function event(wait, stated, elapsed) {
+function event(wait, stated, elapsed, dependency) {
   if (wait?.kind === "agent") {
     const who = wait.agent ? agentName(wait.agent) : "другого исполнителя";
     return ["ответа " + who, "Ответ " + who];
   }
   if (wait?.kind === "task") {
-    const card = wait.task_id ? "карточки " + wait.task_id : "другой карточки";
+    const card = dependency ? "карточки №" + dependency.number : "другой карточки";
     return ["закрытия " + card, "Закрытие " + card];
   }
   if (wait?.kind === "ci") {
@@ -109,9 +110,16 @@ function event(wait, stated, elapsed) {
     : "Событие не привязано: снимет срок или шаг исполнителя")];
 }
 
+function dependencyOf(wait) {
+  if (wait?.kind !== "task" || !wait.task_room || !wait.task_id
+      || !Number.isSafeInteger(wait.task_number) || wait.task_number <= 0) return null;
+  return {href: `#task:${encodeURIComponent(wait.task_room)}:${encodeURIComponent(wait.task_id)}`,
+    number: wait.task_number, title: wait.task_title, status: DEPENDENCY_STATUS.get(wait.task_status) || "Статус неизвестен"};
+}
+
 /**
  * @returns {null | {kind:string, waits:string, unblocks:string, next:string|null, full:string|null,
- *   review:string|null, now:string|null}}
+ *   review:string|null, now:string|null, dependency?:{href:string, number:number, title:string|null, status:string}}}
  * now: помеха, которая держит карточку после вышедшего срока (`wait_obstacle`).
  * kind: owner (ответ владельца), pause (пауза или отложено владельцем), agent, task, ci, decision, time, missing.
  */
@@ -151,7 +159,8 @@ export function waitFacts(item) {
     return facts("missing", MISSING, "Неизвестно", {review: item.wait_basis === "quota" ? QUOTA : REVIEW});
   }
   const kind = wait?.kind === "owner" ? "decision" : wait?.kind ?? "time";
-  const [what, unblocks] = event(wait, kind === "time" ? marks.unblocks : null, item.wait_elapsed);
+  const dependency = dependencyOf(wait);
+  const [what, unblocks] = event(wait, kind === "time" ? marks.unblocks : null, item.wait_elapsed, dependency);
   if (!reason && given && !known) {
     return facts("missing", MISSING, "Неизвестно", {review: MARK_ONLY, full: unfold(given.trim())});
   }
@@ -160,5 +169,5 @@ export function waitFacts(item) {
   const coded = reason && (MARKS.waits.test(reason) || reason.length <= LIMIT && !human(reason));
   const waits = item.wait_basis ? what : short || (reason && !known ? coded ? IN_CODE : NOT_SHORT : what);
   if (waits === MISSING) return facts("missing", MISSING, "Неизвестно", {review: REVIEW});
-  return facts(kind, waits, unblocks);
+  return facts(kind, waits, unblocks, dependency ? {dependency} : {});
 }

@@ -163,7 +163,7 @@ async def test_time_and_card(sqlite_db):
                 _card("self", now, depends_on=["self"]))
     board = await _board(now)
     assert _wait(board["time"]) == {"kind": "time", "since": since}
-    assert _wait(board["T"]) == {"kind": "task", "task_id": "dep", "agent": "codex", "session": "s-9"}
+    assert _wait(board["T"]) == {"kind": "task"}  # the dependency has no public number
     for key in ("passed", "after-closed", "self", "dep"):
         assert board[key].waits_for is None, key
 
@@ -187,7 +187,8 @@ async def test_card_of_another_area_is_not_named(sqlite_db, monkeypatch):
     await _seed(sqlite_db, _card("hidden", now, project="ClientWork", lease_holder="codex", holder_session="s-9"),
                 _card("open", now), _card("T", now, depends_on=["hidden"]),
                 _card("both", now, depends_on=["hidden", "open"]),
-                _card("same", now, project="ClientWork", depends_on=["hidden"]))
+                _card("same", now, project="ClientWork", depends_on=["hidden"]),
+                _event("hidden", "created", now), _event("open", "created", now))
     board = await _board(now)
     assert _wait(board["T"]) == {"kind": "task"}
     assert board["both"].waits_for.task_id == "open"
@@ -198,8 +199,11 @@ async def test_card_of_another_area_is_not_named(sqlite_db, monkeypatch):
     (None, None, True), ("claude-duet", None, True), ("codex", "DOT", True), ("codex", "s-1", False), ("claude", None, False)])
 async def test_number_of_the_awaited_card_follows_its_visibility(sqlite_db, actor, session, named):
     now = utc_naive_now()
-    await _seed(sqlite_db, _card("marked", now, personal=True), _card("open", now),
-                _card("T", now, depends_on=["marked"]), _card("both", now, depends_on=["marked", "open"]))
+    await _seed(sqlite_db, _card("marked", now, personal=True, title="Личная проверка"),
+                _card("open", now, status="blocked", title="Проверка результата"),
+                _card("T", now, depends_on=["marked"]), _card("both", now, depends_on=["marked", "open"]),
+                _event("marked", "created", now, id=31), _event("open", "created", now, id=32),
+                _event("open", "progress", now, id=33))
     caller, seat = ACTOR.set(actor), SEAT.set({"session": session} if session else None)
     try:
         board = await _board(now)
@@ -208,7 +212,11 @@ async def test_number_of_the_awaited_card_follows_its_visibility(sqlite_db, acto
         SEAT.reset(seat)
     assert board["T"].waits_for.task_id == ("marked" if named else None)
     assert named or _wait(board["T"]) == {"kind": "task"}
-    assert board["both"].waits_for.task_id == ("marked" if named else "open")
+    dependency = board["both"].waits_for
+    assert (dependency.task_id, dependency.task_room, dependency.task_number,
+            dependency.task_title, dependency.task_status) == (
+        ("marked", "main", 31, "Личная проверка", "in_progress") if named else
+        ("open", "main", 32, "Проверка результата", "blocked"))
     with privacy.reading_as(False):
         assert _wait((await _board(now))["T"]) == {"kind": "task"}
 
@@ -277,10 +285,12 @@ async def test_secret_like_names_are_dropped(sqlite_db):
     now = utc_naive_now()
     await _seed(sqlite_db, _card("handoff", now, pending_handoff_to=SECRET),
                 _card("dep", now, holder_session=SECRET), _card("T", now, depends_on=["dep"]),
-                _card(SECRET, now), _card("masked", now, depends_on=[SECRET]))
+                _card(SECRET, now), _card("masked", now, depends_on=[SECRET]),
+                _event("dep", "created", now, id=25), _event(SECRET, "created", now, id=26))
     board = await _board(now)
     assert _wait(board["handoff"]) == {"kind": "agent"}
-    assert _wait(board["T"]) == {"kind": "task", "task_id": "dep", "agent": "claude"}
+    assert _wait(board["T"]) == {"kind": "task", "task_id": "dep", "agent": "claude", "task_room": "main",
+                                 "task_number": 25, "task_title": "Карточка dep", "task_status": "in_progress"}
     assert _wait(board["masked"]) == {"kind": "task"}
 
 
@@ -422,7 +432,8 @@ async def test_wait_for_a_named_card_shows_the_card_and_the_deadline(sqlite_db):
     wait = {"waiting_until": until, "depends_on": ["dep-1"]}
     await _seed(sqlite_db, _card("dep-1", now, lease_holder=None, lease_until=None),
                 _card("T", now, waiting_reason="depends_on=dep-1", **wait), _event("T", "waiting", since),
-                _card("other", now, waiting_reason="жду окно, не dep-1", **wait))
+                _card("other", now, waiting_reason="жду окно, не dep-1", **wait), _event("dep-1", "created", now, id=41))
     board = await _board(now)
-    assert _wait(board["T"]) == {"kind": "task", "task_id": "dep-1", "since": since}
+    assert _wait(board["T"]) == {"kind": "task", "task_id": "dep-1", "since": since, "task_room": "main",
+                                 "task_number": 41, "task_title": "Карточка dep-1", "task_status": "in_progress"}
     assert board["T"].waiting_until == until and _wait(board["other"]) == {"kind": "time"}

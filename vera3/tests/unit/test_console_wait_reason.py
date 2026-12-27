@@ -102,7 +102,8 @@ async def test_facts_of_every_kind(served, chromium):
             snooze: of({owner_signal: 'deferred', snoozed_until: at, waiting_until: null}),
             pm: of({question_with: 'PM'}),
             agent: of({waits_for: {kind: 'agent', agent: 'dot'}, attention_reason: 'Ждём ответ по ревью'}),
-            task: of({waits_for: {kind: 'task', task_id: 'T-42'}}),
+            task: of({waits_for: {kind: 'task', task_id: 'T-42', task_room: 'main', task_number: 902,
+                                 task_title: 'Проверка данных', task_status: 'blocked'}}),
             hidden: of({waits_for: {kind: 'task'}}),
             decision: of({waits_for: {kind: 'owner'}, attention_reason: 'выбор тарифа'}),
             time: of({waits_for: {kind: 'time'}, attention_reason: 'Ждём окно релиза'}),
@@ -145,8 +146,11 @@ async def test_facts_of_every_kind(served, chromium):
         assert (found["pm"]["kind"], found["pm"]["waits"], found["pm"]["unblocks"]) == ("agent", "ответа PM", "Ответ PM")
         assert found["agent"]["waits"] == "Ждём ответ по ревью"
         assert found["agent"]["unblocks"].startswith("Ответ ") and "другого" not in found["agent"]["unblocks"]
-        assert found["task"]["waits"] == "закрытия карточки T-42" and found["task"]["unblocks"] == "Закрытие карточки T-42"
+        assert found["task"]["waits"] == "закрытия карточки №902" and found["task"]["unblocks"] == "Закрытие карточки №902"
+        assert found["task"]["dependency"] == {"href": "#task:main:T-42", "number": 902,
+                                               "title": "Проверка данных", "status": "Заблокирована"}
         assert found["hidden"]["unblocks"] == "Закрытие другой карточки"
+        assert "dependency" not in found["hidden"]
         assert found["decision"]["kind"] == "decision" and found["decision"]["unblocks"] == "Решение Дмитрия"
         assert found["time"]["waits"] == "Ждём окно релиза" and found["time"]["full"] is None
         assert found["time"]["unblocks"] == "Событие не привязано: снимет срок или шаг исполнителя"
@@ -183,7 +187,8 @@ async def test_facts_of_every_kind(served, chromium):
             assert "Причина не указана" not in facts["waits"] and "executor_quota" not in facts["waits"], name
         for name in ("basisTask", "basisQuotaTask"):
             assert (found[name]["kind"], found[name]["waits"], found[name]["unblocks"], found[name]["review"]) == (
-                "task", "закрытия карточки T-42", "Закрытие карточки T-42", None), name
+                "task", "закрытия другой карточки", "Закрытие другой карточки", None), name
+            assert "dependency" not in found[name]
         assert found["basisQuota"]["full"] == "executor_quota"  # полный текст всё равно в раскрытии
         # Срок без события и без текста — по-прежнему «Причина не указана».
         assert (found["basisTime"]["kind"], found["basisTime"]["unblocks"]) == ("missing", "Неизвестно")
@@ -241,7 +246,7 @@ async def test_obstacle_after_the_deadline_has_its_own_line(served, chromium):
             assert OBSTACLE not in facts["waits"], name
             waits = {"stated": "замер Codex после сброса лимита 27.12", "short": "Ждём окно"}.get(reason)
             if waits is None and kind == "task":
-                waits = "закрытия карточки T-9"
+                waits = "закрытия другой карточки"
             elif waits is None:
                 waits = {"long": "Коротко не записано, полная причина ниже"}.get(
                     reason, "Причина не указана" if reason in ("mark", "none")
@@ -355,7 +360,8 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
             await expect(block(key)).to_have_attribute("data-wait", "missing")
             await expect(block(key).locator("[data-wait-what]")).to_have_text("Ждёт: Причина не указана")
         await expect(block("w-quota").locator(".kwait-review")).to_contain_text("лимит исполнителя")
-        await expect(block("w-task").locator("[data-wait-by]")).to_have_text("Разблокирует: Закрытие карточки T-42")
+        await expect(block("w-task").locator("[data-wait-by]")).to_have_text("Разблокирует: Закрытие другой карточки")
+        await expect(block("w-task").get_by_role("link")).to_have_count(0)
         await expect(block("w-owner")).to_have_attribute("data-wait", "owner")
         await expect(block("w-owner").locator("[data-wait-by]")).to_contain_text("Ответ Дмитрия")
         await expect(block("w-pause")).to_have_attribute("data-wait", "pause")
@@ -390,9 +396,13 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
         await expect(long.locator(".kwait-text")).to_be_hidden()
 
         # Событие меняет основание: карточка с таймером получила зависимость, у пустой появилась причина.
-        await reread(_item("w-report", attention_reason="depends_on=T-7", waits_for={"kind": "task", "task_id": "T-7"}),
+        await reread(_item("w-report", attention_reason="depends_on=T-7",
+                           waits_for={"kind": "task", "task_id": "T-7", "task_room": "main", "task_number": 907,
+                                      "task_title": "Ревью изменений", "task_status": "in_progress"}),
                      _item("w-none", attention_reason="Ждём доступ к стенду", waits_for={"kind": "time"}))
-        await expect(block("w-report").locator("[data-wait-by]")).to_have_text("Разблокирует: Закрытие карточки T-7")
+        await expect(block("w-report").locator("[data-wait-by]")).to_have_text(
+            "Разблокирует: Закрытие карточки №907 · Ревью изменений · В работе")
+        await expect(block("w-report").get_by_role("link")).to_have_attribute("href", "#task:main:T-7")
         await expect(block("w-none")).to_have_attribute("data-wait", "time")
         await expect(block("w-none").locator("[data-wait-what]")).to_have_text("Ждёт: Ждём доступ к стенду")
         await expect(block("w-none").locator(".kwait-review")).to_have_count(0)

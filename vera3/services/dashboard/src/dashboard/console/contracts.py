@@ -54,6 +54,10 @@ class WaitsFor(BaseModel):
     agent: str | None = None
     session: str | None = None
     task_id: str | None = None
+    task_room: str | None = None
+    task_number: int | None = None
+    task_title: str | None = None
+    task_status: str | None = None
     since: datetime | None = None
     check: str | None = None
 

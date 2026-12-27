@@ -49,10 +49,14 @@ function waitBlock(facts) {
   const row = (name, value, extra = {}) => value ? h("p", { class: "kwait-row", ...extra },
     h("span", { class: "kwait-name" }, name + ": "), h("span", { class: "kwait-value" }, value)) : null;
   const summary = h("summary", { "aria-expanded": "false" }, "Полная причина");
+  const dep = facts.dependency;
+  const unblock = dep ? h("span", {}, "Закрытие карточки ",
+    h("a", { href: dep.href, class: "kwait-dependency" }, [`№${dep.number}`, dep.title].filter(Boolean).join(" · ")),
+    " · " + dep.status) : facts.unblocks;
   return h("div", { class: "kwait", "data-wait": facts.kind },
     row("Ждёт", facts.waits, { "data-wait-what": "" }),
     row("Сейчас мешает", facts.now, { "data-wait-now": "" }),
-    row("Разблокирует", facts.unblocks, { "data-wait-by": "" }),
+    row("Разблокирует", unblock, { "data-wait-by": "" }),
     row(facts.kind === "pause" ? "Пауза" : "Срок и проверка", facts.next, { "data-wait-next": "" }),
     facts.review ? h("p", { class: "kwait-review", role: "note" }, facts.review) : null,
     facts.full ? h("details", { class: "kwait-full",
@@ -61,8 +65,8 @@ function waitBlock(facts) {
     summary, h("p", { class: "kwait-text" }, facts.full)) : null);
 }
 
-/** Щелчок и клавиши внутри раскрытия причины остаются в нём. */
-const inside = (e) => Boolean(e.target.closest?.(".kwait-full"));
+/** Вложенные элементы ожидания обрабатывают собственные щелчки и клавиши. */
+const inside = (e) => Boolean(e.target.closest?.(".kwait-full, .kwait-dependency"));
 
 const remainingText = item => item.remaining_hours != null ? `Осталось ≈ ${hoursLabel(item.remaining_hours)}`
   : item.holder ? "без оценки" : null;
