@@ -8,7 +8,7 @@ FLAGS = (
     Flag("INBOX_STORE", "mode", "", "Откуда читать разбор; пусто — таблицы", INBOX, ("kv", "tables"),
          strict=True, until="2027-03-31"),
     Flag("INBOX_OWNER_RULES", "text", "", "Правила владельца, если их нет в Пульте; пусто — правила в коде", OFFICE),
-    Flag("GMAIL_MARK_READ", "mode", "off", "Отмечать разобранные рассылки прочитанными в Gmail", (*INBOX, "ingestor-gmail"),
+    Flag("GMAIL_MARK_READ", "mode", "off", "Отмечать разобранные неважные письма прочитанными в Gmail", (*INBOX, "ingestor-gmail"),
          ("off", "dry_run", "on")),
     Flag("GMAIL_MARK_READ_EXACT", "text", "",
          "Пилот по точным парам ящик/письмо; не задан — прежний режим, пустой — никого",
