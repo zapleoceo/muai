@@ -1,4 +1,4 @@
-"""Полный CI сданного PR до запроса на выпуск: зелёный, красный, снятый, отсутствующий прогон, новый SHA."""
+"""CI сданного PR до запроса на выпуск: зелёный, красный, снятый, отсутствующий прогон, новый SHA."""
 from __future__ import annotations
 
 import re
@@ -157,8 +157,9 @@ async def test_release_is_asked_only_after_a_green_ci(sqlite_db, pickup, github)
     (request,) = await _messages(sqlite_db)
     assert request.message_id == "office-release:101" and request.to_agent == OWNER
     assert PR in request.body and SHA in request.body and NO_CI not in request.body
+    assert "Полный CI проверяется на дереве выпуска" in request.body
     card = await _card(sqlite_db)
-    assert card.waiting_until is None and card.note.startswith("Полный CI зелёный")
+    assert card.waiting_until is None and card.note.startswith("CI исходного PR зелёный")
 
 
 async def test_a_red_ci_returns_the_card_to_the_same_session_and_branch(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -175,7 +176,7 @@ async def test_a_red_ci_returns_the_card_to_the_same_session_and_branch(sqlite_d
     assert (again.session_id, again.base_branch, again.base_sha) == (SESSION, BRANCH, SHA)
     assert TEST in again.prompt and "test-shard (1)" in again.prompt and "1 failed" in again.prompt
     assert SECRET not in again.prompt and "Cleaning up" not in again.prompt
-    assert "доработка №1, полный CI красный" in again.prompt
+    assert "доработка №1, CI исходного PR красный" in again.prompt
 
 
 async def test_a_refused_session_starts_a_clean_one(sqlite_db, pickup, github) -> None:  # noqa: F811
