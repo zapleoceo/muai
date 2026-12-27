@@ -10,9 +10,13 @@ from vera_shared.inbox.triage_safety import SENSITIVE_TEXT as _SENSITIVE
 from vera_shared.inbox.triage_safety import SENSITIVE_TOPICS as _TOPICS
 from vera_shared.inbox.triage_safety import URL as _URL
 from vera_shared.inbox.triage_safety import sensitive as sensitive
-from vera_shared.ingest.gmail_mark_read import BULK_REASONS
 
 _LOW = 50
+# Below this the triage calls a letter trivial: a money or documents topic (a report, a cashback, a job
+# advert) no longer keeps it. Card operations and access notices sit above it.
+_TRIVIAL = 30
+# Saves a letter to a project without asking the model: a routing rule, not a doubt.
+_ROUTING_RULES = ("veranda_mail",)
 _QUIET_REACTIONS = ("memory", "noise", "news", "notice", "no_action", "ci")
 OPEN = ("task_id", "question", "review", "clarification", "fallback", "handover", "pm_preparing",
         "answer_unresolved", "security", "project_rule", "low_confidence")
@@ -30,32 +34,28 @@ def _final(receipt: Row) -> bool:
             # A routine letter the agent wanted to ask about is closed without a question.
             and (receipt.get("reaction") in _QUIET_REACTIONS
                  or receipt.get("reaction") == "ask" and reaction == "no_action")
-            and not any(receipt.get(key) for key in OPEN))
-
-
-def _bulk(value: object) -> bool:
-    """The ingestor writes a list of reasons; anything else is not proof of a mailing."""
-    return (isinstance(value, list) and bool(value)
-            and all(isinstance(reason, str) and reason in BULK_REASONS for reason in value))
+            and not any(receipt.get(key) for key in OPEN
+                        if not (key == "project_rule" and receipt.get(key) in _ROUTING_RULES)))
 
 
 def _low(value: object) -> bool:
     return type(value) is int and 0 <= value < _LOW
 
 
-def _plain_news(row: Row) -> bool:
-    """A mailing without a request, an anomaly, money, documents or sign-in in it."""
+def _unimportant(row: Row) -> bool:
+    """Any letter the triage rated low, without a request, an anomaly, money or sign-in in it."""
     meta, triage = row["meta"], row["triage"]
     signals, topics = triage.get("signals"), triage.get("topics")
     if not isinstance(signals, list) or not isinstance(topics, list) or not row.get("content"):
         return False
     # Footers of every mailing speak of passwords, prices and terms.
     subject = _URL.sub(" ", str(meta["subject"]))
-    return (_bulk(meta.get("bulk")) and _low(row.get("importance"))
+    importance = row.get("importance")
+    return (_low(importance)
             and triage.get("needs_action") is False
             and all(isinstance(s, dict) and s.get("type") in ("news", "offer", "event")
                     for s in signals)
-            and not _TOPICS & {str(t).casefold() for t in topics}
+            and (importance < _TRIVIAL or not _TOPICS & {str(t).casefold() for t in topics})
             and not any(pattern.search(subject) for pattern, _ in security.SUBJECTS)
             and not _SENSITIVE.search(subject))
 
@@ -74,4 +74,4 @@ def may_mark_read(row: Row, receipt: Row | None) -> bool:
         return False
     # A failed run is nobody's letter. One the Office has checked is admitted by mark_read_ci.
     failed_run = ci_notice(row) and RUN_SUBJECT.fullmatch(str(meta["subject"]).strip())
-    return bool(failed_run) or _plain_news(row)
+    return bool(failed_run) or _unimportant(row)

@@ -11,7 +11,8 @@ from vera_shared.timeutil import utc_naive_now
 NEW = timedelta(hours=1)
 # The decision is usually saved before triage ends; the letter is looked at again after these pauses.
 TRIAGE_WAITS = (0, 20, 60, 180, 600)
-WINDOW = NEW + timedelta(seconds=sum(TRIAGE_WAITS))
+# A failed run can wait hours for its incident card to be handled.
+WINDOW = timedelta(hours=24)
 
 def stamp(receipt: Row) -> str:
     """Version of the whole saved decision: any later change gives another one."""

@@ -106,4 +106,4 @@ async def audit():
         return list(await db.scalars(select(McpAuditRow).order_by(McpAuditRow.id)))
 
 
-HOURS_AGO = timedelta(hours=3)
+HOURS_AGO = timedelta(hours=25)  # past the permit window

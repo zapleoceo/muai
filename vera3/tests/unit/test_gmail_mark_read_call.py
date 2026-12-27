@@ -57,6 +57,14 @@ async def test_owner_reply_dismissal_is_not_a_general_mark_read_admission():
     {"triage__signals": [{"type": "offer"}]},
     {"triage__signals": [{"type": "event", "date": "2027-01-01"}]},
     {"receipt__importance": None},
+    # A letter written to the owner is sorted too, not only mailings.
+    {"meta__bulk": None},
+    {"meta__bulk": []},
+    # Trivial for the triage: the topic of a report or a job advert does not keep it.
+    {"importance": 29, "triage__topics": ["финансы"]},
+    {"importance": 10, "triage__topics": ["документы"]},
+    # Saved to a project by a routing rule, without a doubt about the letter.
+    {"receipt__project_rule": "veranda_mail"},
 ])
 async def test_what_a_mailing_may_carry(changes):
     assert may_mark_read(*letter(**changes))
@@ -93,10 +101,6 @@ async def test_doubt_keeps_a_failed_run_unread(changes):
 
 
 @pytest.mark.parametrize("changes", [
-    {"meta__bulk": []},  # personal letter
-    {"meta__bulk": True},
-    {"meta__bulk": "list-unsubscribe"},
-    {"meta__bulk": ["something-else"]},
     {"meta__attachment_names": ["a.pdf"]},
     {"meta__direction": "sent"},
     {"source": "telegram"},
@@ -108,8 +112,10 @@ async def test_doubt_keeps_a_failed_run_unread(changes):
     {"meta__subject": "Новый вход в Instagram"},
     {"meta__subject": "Unrecognized device signed in to your account"},
     {"meta__subject": "Договор продлён"},
-    {"triage__topics": ["документы"]},
-    {"triage__topics": ["финансы"]},
+    {"importance": 30, "triage__topics": ["документы"]},
+    {"importance": 40, "triage__topics": ["финансы"]},
+    {"importance": 10, "meta__subject": "Your invoice 123 is ready"},
+    {"receipt__project_rule": "veranda_sepay"},
     {"triage__needs_action": True},
     {"triage__needs_action": None},
     {"triage__signals": [{"type": "task"}]},
