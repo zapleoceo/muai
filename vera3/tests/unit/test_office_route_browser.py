@@ -69,16 +69,22 @@ async def test_only_confirmed_transfer_moves(served, chromium):
           const {officeRoute}=await import('./static/js/shell/office-route.js');
           const route=officeRoute({});
           document.body.append(route.root);
-          const event={source:{agent:'pm'},target:{agent:'otk'},room:'main',task_id:'one',
+          const event={source:{agent:'pm'},target:{agent:'codex',session:'second'},room:'main',task_id:'one',
                        title:'Карточка',at:new Date().toISOString()};
           function update(transfers) {
-            route.update({activity:{transfers},nameOf:a=>a.agent});
+            const items=['first','second'].map(session=>({holder:{agent:'codex',session},state:'in_progress'}));
+            route.update({board:{items},activity:{transfers},nameOf:a=>a.agent});
             return [!!route.root.querySelector('.or-last'),!!route.root.querySelector('.or-flight')];
           }
-          return [update([]),update([{...event,id:'a',kind:'handoff_offer'}]),
+          const initial=update([]);
+          const portrait=route.root.querySelector('.or-pm img');
+          if (!portrait.src.startsWith(new URL('library/avatars/',document.baseURI).href)) throw Error(portrait.src);
+          portrait.dispatchEvent(new Event('error'));
+          if (!portrait.hidden) throw Error('fallback');
+          return [initial,update([{...event,target:{agent:'codex',session:'absent'},id:'x',kind:'handoff_accept'}]),update([{...event,id:'a',kind:'handoff_offer'}]),
             update([{...event,id:'b',kind:'handoff_accept'}])];
         }""")
-        assert marks == [[False, False], [False, False], [True, True]]
+        assert marks == [[False, False], [True, False], [False, False], [True, True]]
         assert not errors
     finally:
         await page.context.close()

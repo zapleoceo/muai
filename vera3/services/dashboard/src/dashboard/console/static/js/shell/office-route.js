@@ -1,4 +1,5 @@
 /** Общая схема рабочего стола и карты связей. Стрелки маршрута не означают случившуюся передачу. */
+import { identity } from "../views/agents-participants.js";
 import { h } from "../dom.js";
 import { utcMs, when } from "../format.js";
 import { icon } from "../kit.js";
@@ -13,7 +14,9 @@ const labels={work:"В работе",wait:"Ждут",problem:"Проблемы"}
 const span=(cls,...content)=>h("span",{class:"or-"+cls},...content);
 const small=text=>h("small",{},text);
 const number=n=>Number.isInteger(n)&&n>=0?String(n):"—";
-const face=(id,name)=>h("span",{class:"or-face","data-face":id,"aria-hidden":"true"},name.slice(0,1));
+const face=(id,name)=>h("span",{class:"or-face","data-face":id,"aria-hidden":"true"},name.slice(0,1),
+  h("img",{"data-local":id,alt:"",loading:"lazy",onerror:event=>{event.target.hidden=true;},
+    src:"library/avatars/office-v10-"+id+".webp"}));
 const dot=(id,text)=>h("span",{"data-tone":id},h("i",{}),text);
 const title=(label,n)=>span("title",h("b",{},label),h("strong",{},number(n)));
 const names={send:"Исходящие",development:"Разработка",finance:"Финансы",check:"ОТК",questions:"Эскалация",queue:"Без исполнителя"};
@@ -33,7 +36,7 @@ function team(items) {
     if (!a) continue;
     const name=responsible(item), key=actorKey(a);
     const id=/astra|астра/i.test(name)?"astra":a.agent==="dot"?"dot":["duet","claude-duet"].includes(a.agent)?"duet":"dev";
-    if (!people.has(key)) people.set(key,{id,name,key});
+    if (!people.has(key)) people.set(key,{id,name,key,actor:identity(a)});
   }
   return [...people.values()];
 }
@@ -43,8 +46,7 @@ function travel(root,event) {
   function endpoint(actor) {
     const station=stationOf(actor);
     if (station) return root.querySelector(".or-"+station);
-    const face=actor.agent==="dot"?"dot":["claude-duet","duet"].includes(actor.agent)?"duet":null;
-    return face && root.querySelector('.or-team [data-face="'+face+'"]');
+    return [...root.querySelectorAll(".or-team [data-actor]")].find(node=>node.dataset.actor===identity(actor));
   }
   const from=endpoint(event.source), to=endpoint(event.target);
   if (!from || !to || from===to) return;
@@ -80,7 +82,7 @@ export function officeRoute({jump,task}) {
     const act=(k,fn,...parts)=>h("button",{type:"button",class:"or-"+k,"data-key":k,
       "aria-expanded":names[k]?String(selected===k):null,onclick:fn},...parts);
     const place=(id,...content)=>act(id,()=>names[id]?toggle(id):jump(id),...content);
-    const member=(p)=>h("span",{title:p.name},face(p.id,p.name),small(p.name));
+    const member=(p)=>h("span",{title:p.name,"data-actor":p.actor},face(p.id,p.name),small(p.name));
     const question=groups?.questions[0];
     const header=span("bar",...Object.entries(labels).map(([id,label])=>dot(id,label)),
       question&&place("questions","Эскалация · ",question.question_with||"Владелец",
