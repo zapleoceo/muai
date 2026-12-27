@@ -1,4 +1,4 @@
-"""vera3-dispatcher: python -m server_dispatcher.service. Режим — DISPATCHER_MODE (по умолчанию off)."""
+"""Start the Dispatcher service in DISPATCHER_MODE (off by default)."""
 from __future__ import annotations
 
 import asyncio
@@ -6,6 +6,7 @@ import contextlib
 import logging
 import os
 import signal
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -18,6 +19,7 @@ from vera_shared.inbox.project_rules import load_project_rules
 
 from server_dispatcher.mode import ENV, dispatcher_mode
 from server_dispatcher.queue_client import DEFAULT_QUEUE, QueueClient, broker_http
+from server_dispatcher.runtime import InboxRuntime
 
 log = logging.getLogger("server_dispatcher")
 
@@ -61,7 +63,7 @@ async def _heartbeat() -> None:
         await asyncio.sleep(HEARTBEAT_EVERY_S)
 
 
-async def main() -> None:
+async def main(build_runtime: Callable[[], InboxRuntime] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     mode = dispatcher_mode()
     if mode == "off" or (missing := missing_config()):
@@ -71,6 +73,8 @@ async def main() -> None:
             log.info("%s=off — idle", ENV)
         await _heartbeat()
         return
+    if build_runtime is None:
+        raise RuntimeError("Dispatcher live mode requires the container bootstrap")
     await init_engine()
     try:
         async with httpx.AsyncClient() as search, broker_http(os.environ["BROKER_PROJECT_KEY"]) as broker:
@@ -82,7 +86,7 @@ async def main() -> None:
             with contextlib.suppress(NotImplementedError):
                 loop.add_signal_handler(signal.SIGTERM, stop.set)
             try:
-                await run_live(ports, stop, HEARTBEAT)
+                await run_live(ports, stop, HEARTBEAT, runtime=build_runtime())
             finally:
                 with contextlib.suppress(NotImplementedError):
                     loop.remove_signal_handler(signal.SIGTERM)

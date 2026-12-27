@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from dashboard.console.inbox import jobs, store
+from dashboard.console.inbox import jobs, rapid, store
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
 from server_dispatcher.queue_client import QueueResult
@@ -67,7 +67,7 @@ async def _triaged(link, key: str, *, status: str, importance: int, needs_action
 
 async def _decided(key: str, reaction: str):
     queue = Says(reaction)
-    await live._handle(Ports(Context(), queue, rules), await jobs.reserve(jobs.INPUT))
+    await live._handle(Ports(Context(), queue, rules), await jobs.reserve(jobs.INPUT), process_event=rapid.process_event)
     return await st.find(store.RECEIPT, key)
 
 

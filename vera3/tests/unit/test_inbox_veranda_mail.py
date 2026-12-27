@@ -60,7 +60,7 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
     await add(sqlite_db, row)
     ticket = await start_ticket(17)
     if mode == "live":
-        await live._process(ticket, unexpected)
+        await live._process(ticket, unexpected, process_event=rapid.process_event)
     else:
         await rapid.process_event(ticket, agent=unexpected)
     result = await st.find(repo.RECEIPT, "17")

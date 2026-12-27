@@ -538,8 +538,9 @@ system/user). Неизменная часть идёт первой (цель, �
 
 ## Служба
 
-Контейнер `vera3-dispatcher` (`services/dispatcher/Dockerfile`, `python -m
-server_dispatcher.service`). В `infra/docker-compose.yml` он выключен дважды: без
+Контейнер `vera3-dispatcher` запускает `python /app/bootstrap.py` из `services/dispatcher/Dockerfile`.
+После проверки режима и настроек bootstrap передаёт Dispatcher два обработчика из Dashboard:
+разбор входящего и один проход доставки. В `infra/docker-compose.yml` служба выключена дважды: без
 `COMPOSE_PROFILES=dispatcher` не стартует вовсе, а с профилем при `DISPATCHER_MODE=off`
 только отмечает пульс (`/tmp/dispatcher-alive`) и не трогает базу.
 

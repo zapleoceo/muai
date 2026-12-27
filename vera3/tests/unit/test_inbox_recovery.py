@@ -382,7 +382,7 @@ async def test_a_planned_stop_spends_no_attempt(sqlite_db, monkeypatch):
     for _ in range(jobs.QUICK_FAILURES + 1):
         started = asyncio.Event()
         ticket = await jobs.reserve(jobs.INPUT)
-        attempt = asyncio.create_task(live._handle(None, ticket))
+        attempt = asyncio.create_task(live._handle(None, ticket, process_event=rapid.process_event))
         async with asyncio.timeout(5):
             await started.wait()
         attempt.cancel()

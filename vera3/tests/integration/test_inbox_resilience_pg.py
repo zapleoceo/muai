@@ -12,6 +12,7 @@ from dashboard.console.inbox import (
     jobs,
     limits,
     owner_question,
+    rapid,
     store,
     stuck_signal,
 )
@@ -55,7 +56,7 @@ class Unsure(Queue):
 async def _pass(queue, second=None):
     ticket = await jobs.reserve(jobs.INPUT)
     assert ticket is not None
-    await live._handle(Ports(Context(), queue, rules, second=second), ticket)
+    await live._handle(Ports(Context(), queue, rules, second=second), ticket, process_event=rapid.process_event)
 
 
 async def test_a_long_outage_ends_with_one_card_and_no_question(conn):  # noqa: F811

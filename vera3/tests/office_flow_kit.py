@@ -14,7 +14,7 @@ from bot_telegram.office_closures import pass_once
 from bot_telegram.office_notice_worker import send_next_notice
 from bot_telegram.office_questions import send_next
 from bot_telegram.owner_mail_worker import deliver_due
-from dashboard.console.inbox import jobs
+from dashboard.console.inbox import jobs, rapid
 from server_dispatcher import live
 from server_dispatcher.queue_client import QueueResult
 from sqlalchemy import func, select, update
@@ -106,7 +106,7 @@ async def triage(answer: QueueResult = ASSIGN) -> bool:
     if ticket is None:
         return False
     model = Model(answer)
-    _, _, fault = await live._handle(Ports(Context(), model, _rules), ticket)
+    _, _, fault = await live._handle(Ports(Context(), model, _rules), ticket, process_event=rapid.process_event)
     assert (fault, model.asked) == (None, 1)
     return True
 

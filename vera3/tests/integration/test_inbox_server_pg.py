@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import asyncpg
@@ -26,6 +27,7 @@ from dashboard.console.inbox import (
     worker,
 )
 from dashboard.console.studio_team import state as st
+from server_dispatcher.runtime import InboxRuntime
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, get_session, init_engine
@@ -839,7 +841,8 @@ async def test_live_decision_fence_and_receipt(pg_schema_reset, monkeypatch, inb
 
         monkeypatch.setattr(job_lease, "reserve", reserve)
         stop = asyncio.Event()
-        runner = asyncio.create_task(run_live(Ports(Context(), Queue(), rules), stop, tmp_path / "d1-pulse"))
+        runtime = InboxRuntime(rapid.process_event, partial(server.run_one, jobs.DELIVERY, server_dispatcher=True))
+        runner = asyncio.create_task(run_live(Ports(Context(), Queue(), rules), stop, tmp_path / "d1-pulse", runtime=runtime))
         try:
             async with asyncio.timeout(6):
                 for key in concurrent:
@@ -909,7 +912,8 @@ async def test_owner_pause_keeps_intake_and_delivery_running_and_resumes_d1(pg_s
         assert await jobs.activate()
         _answers(monkeypatch, fallback)
         heartbeat = tmp_path / "dispatcher-heartbeat"
-        runner = asyncio.create_task(run_live(Ports(Context(), Queue(), rules), stop, heartbeat))
+        runtime = InboxRuntime(rapid.process_event, partial(server.run_one, jobs.DELIVERY, server_dispatcher=True))
+        runner = asyncio.create_task(run_live(Ports(Context(), Queue(), rules), stop, heartbeat, runtime=runtime))
         async with asyncio.timeout(4):
             while not heartbeat.exists():
                 await asyncio.sleep(0.02)

@@ -8,12 +8,11 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import rapid
 from vera_shared.db import studio_items as studio
 from vera_shared.inbox import job_lease as jobs
 from vera_shared.inbox import live_dispatcher
 from vera_shared.inbox import repo as repo
-from vera_shared.inbox.contracts import Row
+from vera_shared.inbox.contracts import DispatcherReceipt, Row
 from vera_shared.inbox.dispatch_core.decide import Ports
 from vera_shared.inbox.dispatch_core.decide_row import _route as _route
 from vera_shared.inbox.dispatch_core.decide_row import (
@@ -26,6 +25,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher.accounting import outcome_of, record_usage
 from server_dispatcher.delivery_loop import start_deliveries
+from server_dispatcher.runtime import DecisionAgent, InboxRuntime, ProcessEvent
 
 log = logging.getLogger(__name__)
 POLL_S = 1
@@ -47,8 +47,8 @@ async def _keep_lease(ticket: Row) -> None:
             raise LiveLeaseLost
 
 
-async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherReceipt | None:
-    work = asyncio.create_task(rapid.process_event(ticket, agent=agent, target_s=TARGET_S))
+async def _process(ticket: Row, agent: DecisionAgent, *, process_event: ProcessEvent) -> DispatcherReceipt | None:
+    work = asyncio.create_task(process_event(ticket, agent=agent, target_s=TARGET_S))
     keep = asyncio.create_task(_keep_lease(ticket))
     try:
         done, _ = await asyncio.wait((work, keep), return_when=asyncio.FIRST_COMPLETED)
@@ -77,7 +77,8 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
     })
 
 
-async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:
+async def _handle(ports: Ports, ticket: Row, *,
+                  process_event: ProcessEvent) -> tuple[DispatcherReceipt | None, datetime, str | None]:
     fault: str | None = None
     usage: list[Row] = []
 
@@ -99,7 +100,7 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
 
     try:
         async with asyncio.timeout(TARGET_S + 1):
-            receipt = await _process(ticket, agent)
+            receipt = await _process(ticket, agent, process_event=process_event)
     except asyncio.CancelledError:
         with suppress(Exception):
             await jobs.give_back(ticket)
@@ -128,7 +129,7 @@ def _last_done(pulse: object) -> tuple[datetime | None, int | None]:
         return None, None
 
 
-async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
+async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path, *, runtime: InboxRuntime) -> None:
     last_pulse: datetime | None = None
     last_result: datetime | None = None
     last_item_id: int | None = None
@@ -140,7 +141,8 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     waiting_stop = asyncio.create_task(stop.wait())
     processing: set[asyncio.Task] = set()
     delivering = asyncio.Event()
-    deliveries = [*start_deliveries(delivering), asyncio.create_task(question_handoff.run_dispatcher_questions(delivering))]
+    deliveries = [*start_deliveries(delivering, runtime.deliver_one),
+                  asyncio.create_task(question_handoff.run_dispatcher_questions(delivering))]
     try:
         with suppress(Exception):
             last_result, last_item_id = _last_done(await studio.find(live_dispatcher.KIND, live_dispatcher.KEY))
@@ -189,7 +191,7 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                         ticket = await jobs.reserve(jobs.INPUT)
                         if not ticket:
                             break
-                        processing.add(asyncio.create_task(_handle(ports, ticket)))
+                        processing.add(asyncio.create_task(_handle(ports, ticket, process_event=runtime.process_event)))
 
                 now = utc_naive_now()
                 if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:

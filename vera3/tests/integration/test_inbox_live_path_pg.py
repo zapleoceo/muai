@@ -15,7 +15,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 from bot_telegram.office_notice_worker import send_next_notice
-from dashboard.console.inbox import handover, jobs, store, worker
+from dashboard.console.inbox import handover, jobs, rapid, store, worker
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
 from server_dispatcher.queue_client import QueueResult
@@ -128,7 +128,7 @@ async def _arrive(text: str) -> int:
 
 async def _decide(queue: Queue):
     """Решение: код живого диспетчера, тот же вызов, что в службе."""
-    receipt, _, fault = await live._handle(Ports(Context(), queue, rules), await jobs.reserve(jobs.INPUT))
+    receipt, _, fault = await live._handle(Ports(Context(), queue, rules), await jobs.reserve(jobs.INPUT), process_event=rapid.process_event)
     assert fault is None and len(queue.calls) == 1
     return receipt
 
