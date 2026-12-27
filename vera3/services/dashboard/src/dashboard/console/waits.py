@@ -9,7 +9,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from sqlalchemy import Row, and_, func, or_, select
+from sqlalchemy import Row, and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
@@ -26,6 +26,7 @@ from vera_shared.room.attention import (
     NEEDS_OWNER,
     RECOVERY_HOLD,
 )
+from vera_shared.room.owner_block import key_parts
 from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.privacy import may_name
 from vera_shared.room.qa import KINDS as QA_KINDS
@@ -46,6 +47,7 @@ _REVIEW: dict[str, ReviewPlace] = {"qa_submitted": "check", "qa_running": "check
 
 Key = tuple[str, str]
 Marks = dict[tuple[str, str, str], datetime]
+Dependency = tuple[RoomTaskRow, int | None]
 
 
 @dataclass(frozen=True)
@@ -99,17 +101,17 @@ async def _marks(s: AsyncSession, keys: set[Key]) -> tuple[Marks, set[Key]]:
             {(room, task_id) for room, task_id, _, _, batches in rows if batches})
 
 
-async def _open_dependencies(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[Key, RoomTaskRow]:
+async def _open_dependencies(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[Key, Dependency]:
     wanted = {(r.room, str(d)) for r in rows for d in r.depends_on or []}
-    if not wanted:
-        return {}
-    t = RoomTaskRow
-    found = await s.scalars(
-        select(t).options(load_only(t.room, t.task_id, t.project, t.personal, t.refs, t.paths, t.lease_holder,
-                                    t.holder_session, t.lease_until))
-        .where(t.room.in_({r for r, _ in wanted}), t.task_id.in_({d for _, d in wanted}),
-               t.status.notin_(FINAL)))
-    return {_key(row): row for row in found if _key(row) in wanted}
+    t, e = RoomTaskRow, RoomTaskEventRow
+    number = select(func.min(e.id)).where(e.room == t.room, e.task_id == t.task_id).correlate(t).scalar_subquery()
+    found: dict[Key, Dependency] = {}
+    for part in key_parts(wanted):
+        query = (select(t, number).options(load_only(t.room, t.task_id, t.title, t.status, t.project, t.personal,
+                                                    t.refs, t.paths, t.lease_holder, t.holder_session, t.lease_until))
+                 .where(tuple_(t.room, t.task_id).in_(part), t.status.notin_(FINAL)))
+        found.update({_key(row): (row, public_number) for row, public_number in await s.execute(query)})
+    return found
 
 
 async def _reviews(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[Key, ReviewPlace]:
@@ -180,7 +182,7 @@ def reader_may_name(card: RoomTaskRow | Row) -> bool:
     return may_name(card) and (reads_personal() or not is_personal(card))
 
 
-def _dependency(row: RoomTaskRow, keys: Collection[str], found: dict[Key, RoomTaskRow], rules: AreaRules,
+def _dependency(row: RoomTaskRow, keys: Collection[str], found: dict[Key, Dependency], rules: AreaRules,
                 now: datetime, since: datetime | None = None) -> WaitsFor | None:
     """Карточку другой области, с номером-секретом или невидимую читателю не называем: только факт ожидания."""
     cards = [found[(row.room, str(d))] for d in keys
@@ -188,18 +190,21 @@ def _dependency(row: RoomTaskRow, keys: Collection[str], found: dict[Key, RoomTa
     if not cards:
         return None
     area = area_of(row, rules)
-    shown = next((c for c in cards if area_of(c, rules) == area and _name(c.task_id) and reader_may_name(c)), None)
-    if shown is None:
+    named = next(((c, number) for c, number in cards
+                  if number is not None and area_of(c, rules) == area and _name(c.task_id) and reader_may_name(c)), None)
+    if named is None:
         return WaitsFor(kind="task", since=since)
+    shown, number = named
     live = _live(shown, now)
-    return WaitsFor(kind="task", task_id=shown.task_id, since=since,
+    return WaitsFor(kind="task", task_id=shown.task_id, task_room=shown.room, task_number=number,
+                    task_title=redact_view(shown.title or "") or None, task_status=shown.status, since=since,
                     agent=_name(shown.lease_holder) if live else None,
                     session=_name(shown.holder_session) if live else None)
 
 
 def _wait(item: TaskItem, now: datetime, rules: AreaRules, marks: Marks,
           questions: dict[Key, tuple[str, datetime]],
-          found: dict[Key, RoomTaskRow]) -> WaitsFor | None:
+          found: dict[Key, Dependency]) -> WaitsFor | None:
     """Первая подходящая причина: владелец, агент, срок, карточка."""
     row, att = item.row, item.attention
     declared = marks.get((*_key(row), _WAITING))

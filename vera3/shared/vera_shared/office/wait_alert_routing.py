@@ -70,7 +70,7 @@ def _carried_between(first: int | None, last: int | None, fences: list[int | Non
     return len(fences) == last - first and all(fence == first + i for i, fence in enumerate(fences, 1))
 
 
-def _same_task(left: AliasedClass[Event], right: AliasedClass[Event]) -> ColumnElement[bool]:
+def _same_task(left: type[Event] | AliasedClass[Event], right: type[Event] | AliasedClass[Event]) -> ColumnElement[bool]:
     return and_(left.room == right.room, left.task_id == right.task_id)
 
 

@@ -109,7 +109,8 @@ async def test_sync_and_read(sqlite_db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_deploy_requires_tip_and_job(monkeypatch):
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+async def test_deploy_requires_tip_and_job(monkeypatch, event):
     from unittest.mock import Mock
 
     async def get(path, params=None):
@@ -117,9 +118,12 @@ async def test_deploy_requires_tip_and_job(monkeypatch):
             return Mock(json=lambda: {"commit": {"sha": SHA}})
         if "/compare/" in path:
             return Mock(json=lambda: {"behind_by": 0})
-        run = {"head_branch": "master", "head_sha": SHA, "event": "push", "path": ".github/workflows/deploy.yml",
+        assert path.endswith("/actions/workflows/deploy.yml/runs") and "event" not in params
+        run = {"head_branch": "master", "head_sha": SHA, "event": event, "path": ".github/workflows/deploy.yml",
                "status": "completed", "conclusion": "success", "run_number": 5, "run_attempt": 2, "id": 97}
-        return Mock(json=lambda: {"workflow_runs": [run]})
+        old = {**run, "event": "push", "run_number": 4, "id": 96, "conclusion": "failure"}
+        unrelated = {**run, "head_sha": "b" * 40, "run_number": 6, "id": 98}
+        return Mock(json=lambda: {"workflow_runs": [old, unrelated, run]})
 
     monkeypatch.setattr(github_facts.github, "_get", get)
     jobs = AsyncMock(return_value=[{"name": "deploy", "conclusion": "skipped"}])
@@ -127,6 +131,9 @@ async def test_deploy_requires_tip_and_job(monkeypatch):
     pull = {"landing": "", "merge_commit_sha": "c" * 40}
     assert (await github_facts._release("muai", pull))["release"] == "merged"
     jobs.return_value[0]["conclusion"] = "success"
-    assert (await github_facts._release("muai", pull))["release"] == "deployed"
+    deployed = await github_facts._release("muai", pull)
+    assert (deployed["release"], deployed["deploy_run"]) == ("deployed", 97)
     pull["landing"] = "reverted"
-    assert (await github_facts._release("muai", pull))["release"] == "unverified"
+    assert await github_facts._release("muai", pull) == {"release": "unverified"}
+    pull[github_facts.qa_landing.LANDING_REVERT] = "e" * 40
+    assert await github_facts._release("muai", pull) == {"release": "unverified", "revert_sha": "e" * 40}
