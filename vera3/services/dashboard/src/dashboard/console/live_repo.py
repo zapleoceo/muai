@@ -12,7 +12,7 @@ from sqlalchemy import and_, cast, func, literal, null, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
-from vera_shared.db.models import EventRow
+from vera_shared.db.models import EventRow, JsonType
 from vera_shared.db.models_console import ConsolePrefRow
 from vera_shared.db.models_hub import HubCategoryRow, HubUpstreamRow
 from vera_shared.db.models_inbox import InboxAttemptRow, InboxItemRow
@@ -86,7 +86,8 @@ async def changed_tasks(s: AsyncSession, after: int, limit: int,
         events.c.room == t.room, linked,
         or_(events.c.kind != "heartbeat", events.c.data["metadata_changed"].as_boolean().is_(True)))
         .correlate(t).exists())
-    parents = (select(literal(0), t.room, t.task_id, literal("dependency_changed"), null(), null())
+    # PostgreSQL resolves an untyped NULL in the subquery as text before UNION.
+    parents = (select(literal(0), t.room, t.task_id, literal("dependency_changed"), cast(null(), JsonType), null())
                .where(t.status.not_in(("done", "cancelled")), changed_dependency).limit(limit + 1).subquery())
     rows = (await s.execute(select(events).union_all(select(parents)))).all()
     top = max((int(r[0]) for r in rows), default=after)
