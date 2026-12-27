@@ -93,8 +93,13 @@ async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None =
     prev_status = row.status
     renewal = renewal_note(row, now)
     # The first request must stay known: the choice of a device does not follow notes of the holder.
-    replaced = ({"before": {"next_action": row.next_action or ""}}
-                if next_action is not None and next_action != row.next_action else {})
+    before: dict[str, Any] = {}
+    after: dict[str, Any] = {}
+    if next_action is not None and next_action != row.next_action:
+        before["next_action"] = row.next_action or ""
+    if clean_resp is not None and clean_resp != row.responsible:
+        before["responsible"] = row.responsible
+        after["responsible"] = clean_resp
     metadata_changed = any(value is not None and value != getattr(row, key)
                            for key, value in (
                                ("next_action", next_action), ("responsible", clean_resp),
@@ -150,8 +155,10 @@ async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None =
         data = {"metadata_changed": True}
     if auto_pickup is not None:
         data = {**(data or {}), "auto_pickup": auto_pickup}
-    if replaced:
-        data = {**(data or {}), **replaced}
+    if before:
+        data = {**(data or {}), "before": before}
+    if after:
+        data = {**(data or {}), "after": after}
     if kind == "progress" or metadata_changed:
         await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent, at=now,
                            session=row.holder_session, account=row.holder_account,

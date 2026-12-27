@@ -221,12 +221,13 @@ async def test_display_keeps_a_typed_external_wait_in_its_own_work_cycle(sqlite_
     from dashboard.tasks_service import TaskItem
     from vera_shared.room.task_attention import attention_map
     from vera_shared.room.task_events import record_event
+    from vera_shared.room.task_update import update_held
 
     now = datetime(2026, 12, 27, 4)
     fence = 4
     decision_owner = "Server_Dispatcher"
     ci = {"repo": "muai", "pr": 121, "check": "quality", "head_sha": "a" * 40}
-    keys = ("external", "ci", "legacy", "manual", "resolved", "reclaimed")
+    keys = ("external", "ci", "legacy", "manual", "resolved", "reclaimed", "reassigned")
     async with get_session() as db:
         for task_id in keys:
             db.add(RoomTaskRow(room="main", task_id=task_id, created_by="dot", project="muai", status="open",
@@ -234,7 +235,7 @@ async def test_display_keeps_a_typed_external_wait_in_its_own_work_cycle(sqlite_
                                fencing_token=fence + (task_id == "external"),
                                created_at=now - timedelta(days=1), updated_at=now - timedelta(minutes=2)))
         await db.flush()
-        for task_id in ("external", "ci", "legacy", "resolved", "reclaimed"):
+        for task_id in ("external", "ci", "legacy", "resolved", "reclaimed", "reassigned"):
             facts = {"ci": ci} if task_id == "ci" else {} if task_id == "legacy" else {"decision_owner": decision_owner}
             await record_event(db, room="main", task_id=task_id, kind="waiting", agent="claude",
                                fencing_token=fence, at=now - timedelta(minutes=3), text="Подтверждение среды",
@@ -242,6 +243,12 @@ async def test_display_keeps_a_typed_external_wait_in_its_own_work_cycle(sqlite_
             if task_id == "external":
                 await record_event(db, room="main", task_id=task_id, kind="rebind", agent="claude",
                                    fencing_token=fence + 1, at=now - timedelta(seconds=150), data={"mode": "rebind"})
+            if task_id == "reassigned":
+                changed = await db.get(RoomTaskRow, ("main", task_id))
+                changed.status, changed.lease_holder = "in_progress", "claude"
+                changed.lease_until = now + timedelta(hours=1)
+                await update_held(db, changed, responsible="codex")
+                changed.status, changed.lease_holder, changed.lease_until = "open", None, None
             await record_event(db, room="main", task_id=task_id, kind="watchdog_action", agent="watchdog",
                                source_kind="service", fencing_token=fence + (task_id == "external"),
                                at=now - timedelta(minutes=2),
@@ -266,7 +273,7 @@ async def test_display_keeps_a_typed_external_wait_in_its_own_work_cycle(sqlite_
         assert displayed[key].board_action is not None and displayed[key].board_action["actor"] == decision_owner
         assert {tid: displayed["main", tid].board_stage for tid in keys} == {
             "external": "waiting", "ci": "waiting", "legacy": "new", "manual": "new",
-            "resolved": "new", "reclaimed": "work",
+            "resolved": "new", "reclaimed": "work", "reassigned": "new",
         }
         assert (external.status, external.lease_holder, external.lease_until, external.fencing_token) == (
             "open", None, None, fence + 1,
