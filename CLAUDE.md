@@ -9,10 +9,8 @@ and record the result in the original task.
 what is live. Detailed docs: [`vera3/docs/`](vera3/docs/). This file is a
 stub kept for legacy tooling that expects a top-level `CLAUDE.md`.
 
-**Office closure rule (binding):** every verified task closure requires a separate
-short Telegram report to the owner, with verified start/ready times and elapsed
-interval. Ordinary closures send automatically at all hours without coordinator
-approval. Preserve the receipt or delivery blocker and never replay an uncertain send. Follow the existing
+**Office closure rule (binding):** При закрытии карточки напиши итог для владельца: 1–3 простых предложения. Отправит бот. Сам сообщений о закрытии не отправляй.
+Preserve verified start/ready times, elapsed interval, delivery receipt or blocker in the task evidence; never replay an uncertain send. Follow the existing
 [coordination protocol](vera3/docs/coordination-protocol.md#проверенный-результат-и-подтверждённая-отправка).
 
 ## Quick facts
