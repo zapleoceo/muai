@@ -102,6 +102,22 @@ def test_inbox_policy_precedes_project_work_in_both_entry_points():
     assert "без прямого поручения владельца" in policy
 
 
+def test_rules_use_current_tool_names_and_keep_safety_limits():
+    from vera_mcp import office_rules
+
+    text = office_rules.snapshot()["text"]
+    assert office_rules.VERSION >= 15
+    for old in ("room_rules_ack", "room_task_progress", "room_task_release", "room_post"):
+        assert old not in text
+    for new in ("hello", "task_update", "task_finish", "task_next", "inbox", "post"):
+        assert new in text
+    assert text.count("room_executor_report") == 1
+    assert "Личное веди в Vera, IT STEP только в Jira" in text
+    assert "Письма и сообщения людям от имени Дмитрия: по его карточке после room_task_outgoing" in text
+    assert "иначе и для денег — его «да»" in text
+    assert "секреты, пароли, cookies и email не публикуй" in text
+
+
 def test_reserve_preserves_recovery_order_and_live_leases():
     from vera_mcp import office_rules
 
