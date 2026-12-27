@@ -85,13 +85,19 @@ async def pull(repo: str, number: int) -> Row:
 
 async def checkout_tree(item: Row, pull: Row, run: Row) -> str | None:
     """The checked out merge and both parents from this attempt, never the source tree."""
+    result = await checkout_proof(item, run)
+    return result[1] if result and result[0] == pull["base"]["sha"] else None
+
+
+async def checkout_proof(item: Row, run: Row) -> tuple[str, str] | None:
+    """Historical base and tested tree from the immutable checkout receipt and Git commit."""
     try:
-        return await _checkout(item, pull, run)
+        return await _checkout(item, run)
     except Missing:
         return None
 
 
-async def _checkout(item: Row, pull: Row, run: Row) -> str | None:
+async def _checkout(item: Row, run: Row) -> tuple[str, str] | None:
     path = f"/repos/zapleoceo/{item['repo']}/actions/runs/{run['id']}/artifacts"
     page = (await _get(path, {"per_page": 100})).json()
     prefix = f"qa-checkout-{run['run_attempt']}-"
@@ -102,12 +108,12 @@ async def _checkout(item: Row, pull: Row, run: Row) -> str | None:
     if len(parts) != 4 or not all(qa.SHA.fullmatch(p) for p in parts):
         return None
     merge, base, head, tree = parts
-    if (base, head) != (pull["base"]["sha"], item["sha"]):
+    if head != item["sha"]:
         return None
     commit = (await _get(f"/repos/zapleoceo/{item['repo']}/git/commits/{merge}")).json()
     if [p["sha"] for p in commit["parents"]] != [base, head] or commit["tree"]["sha"] != tree:
         return None
-    return tree
+    return base, tree
 
 
 async def diff(repo: str, base: str, sha: str) -> str:

@@ -9,7 +9,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.room.privacy import visible
-from vera_shared.room.qa import KINDS, _paused, no_code
+from vera_shared.room.qa import KINDS, SHA, _paused, no_code
 from vera_shared.room.qa_independence import (
     RESERVE,
     authors_of,
@@ -21,6 +21,7 @@ from vera_shared.room.qa_independence import (
     reserved_by,
     reserved_until,
     reviewer_of,
+    verdict_by,
 )
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_status import HELD_STATUSES
@@ -106,6 +107,38 @@ async def prior_verdict(room, task_id, repo, sha, developer, *, pr, base, tree):
                         "carried_from": event.id, "reviewer_instance": data.get("reviewer_instance")}
     return None
 
+
+async def prior_landed_pass(room, task_id, repo, pr, sha):
+    """Most recent actual verdict must approve this exact revision, independently.
+
+    The caller must still validate the landed PR, historical CI and checkout proof.
+    A technical rejection/fallback has no review and cannot replace a real verdict.
+    """
+    async with get_session() as db:
+        row = await db.get(Task, (room, task_id))
+        if not row:
+            return None
+        events = await db.scalars(select(Event).where(
+            Event.room == room, Event.task_id == task_id, Event.kind.in_(("qa_passed", "qa_rejected")))
+            .order_by(Event.id.desc()))
+        for event in events:
+            data = event.data or {}
+            if not data.get("review"):
+                continue
+            if (event.kind != "qa_passed" or data.get("project") != row.project
+                    or any(data.get(k) != v for k, v in (("repo", repo), ("pr", pr), ("sha", sha)))
+                    or data.get("ci_status") != "success" or type(data.get("ci")) is not int
+                    or data["ci"] <= 0 or not all(SHA.fullmatch(str(data.get(k) or "")) for k in ("base", "tree"))):
+                return None
+            reviewers = verdict_by(data)
+            authors = (await authors_of(db, [row]))[task_id]
+            if not reviewers or any([await may_review(db, row, who, authors) for who in reviewers]):
+                return None
+            return {"reason": data["review"], "reviewed_by": data.get("reviewed_by") or data["reviewer"],
+                    "reviewer_instance": data.get("reviewer_instance"), "carried_from": event.id,
+                    "ci": data["ci"], "base": data["base"], "tree": data["tree"],
+                    "coverage": data.get("coverage"), "policy": data.get("policy")}
+    return None
 
 async def instructions(room, tasks):
     if not tasks:

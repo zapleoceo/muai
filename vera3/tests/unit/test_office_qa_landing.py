@@ -170,6 +170,65 @@ async def test_the_engine_reviews_a_merged_revision_once(engine, github, served)
     assert (await events(engine, "qa_passed"))[-1].data["carried_from"] == passed.id
 
 
+@pytest.mark.parametrize("legacy,linkless", [(False, False), (True, False), (True, True)])
+async def test_landed_repeat_preserves_historical_checkout(engine, github, served, legacy, linkless):  # noqa: F811
+    served(commit(MERGE))
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer()])
+    [passed] = await events(engine, "qa_passed")
+    if legacy:
+        async with engine() as db:
+            row = await db.get(RoomTaskEventRow, passed.id)
+            row.data = {**row.data, "base": OTHER, "tree": "1" * 40}
+            await db.commit()
+        github.runs = [run(head_commit={"tree_id": "1" * 40})]
+    if linkless:
+        github.runs[0]["pull_requests"] = []
+    github.pull = merged(base={**merged()["base"], "sha": OTHER})
+    await submit()
+    await poll()
+    first, second = await events(engine, "qa_passed")
+    assert second.data["carried_from"] == first.id
+    assert second.data["base"] == "b" * 40 and second.data["tree"] == "c" * 40
+    assert await state() == "qa_passed"
+
+
+@pytest.mark.parametrize("obstacle", ["different_diff", "wrong_run", "red", "missing_receipt", "other_pr", "reverted"])
+async def test_landed_repeat_does_not_carry_unproven_version(engine, github, served, obstacle):  # noqa: F811
+    served(commit(MERGE))
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer()])
+    [passed] = await events(engine, "qa_passed")
+    async with engine() as db:
+        row = await db.get(RoomTaskEventRow, passed.id)
+        row.data = {**row.data, "base": OTHER, "tree": "1" * 40}
+        await db.commit()
+    github.runs = [run(head_commit={"tree_id": "1" * 40})]
+    if obstacle == "different_diff":
+        from dashboard.console import office_qa_github
+        office_qa_github._diffs.clear()
+        github.diff = file("a.py", body="+different")
+    elif obstacle == "wrong_run":
+        github.runs[0]["id"] = 30
+    elif obstacle == "red":
+        github.runs[0]["conclusion"] = "failure"
+    elif obstacle == "missing_receipt":
+        github.no_receipt = True
+    elif obstacle == "other_pr":
+        github.runs[0]["pull_requests"][0]["number"] = 8
+    else:
+        served(commit(MERGE), undo(MERGE))
+    github.pull = merged(base={**merged()["base"], "sha": OTHER})
+    await submit()
+    await poll()
+    assert len(await events(engine, "qa_passed")) == 1
+    assert await state() in {"qa_fallback", "qa_rejected", "qa_submitted"}
+
+
 async def test_the_engine_waits_for_green_ci_of_a_merged_revision(engine, github, served):  # noqa: F811
     served(commit(MERGE))
     github.runs = [run(conclusion="failure")]

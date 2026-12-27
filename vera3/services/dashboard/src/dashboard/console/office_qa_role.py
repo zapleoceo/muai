@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -13,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from vera_shared.room import (
+    qa,
     qa_broker,
     qa_queue,
     qa_source,
@@ -106,6 +108,52 @@ def _hangs(repo: str, run: Row) -> bool:
     return repo in STUCK and datetime.now(UTC) - started > STUCK[repo]
 
 
+async def _restore_landed(item: Row, pull: Row, runs: list[Row]) -> bool:
+    """Reuse an independent, already accepted landed revision using its historical CI evidence.
+
+    GitHub's current base of a merged PR may have moved. Never infer a checkout from
+    that mutable field, and never carry a review of different code.
+    """
+    if not pull.get("merged") or item.get("developer") == qa.WORKER:
+        return False
+    prior = await qa_queue.prior_landed_pass(item["room"], item["task_id"], item["repo"], item["pr"], item["sha"])
+    if not prior:
+        return False
+    run = qa_source.latest_run(item, runs)
+    if (not run or run["id"] != prior["ci"] or run["status"] != "completed"
+            or run["conclusion"] != "success"):
+        return False
+    proof = await github.checkout_proof(item, run)
+    if not proof:
+        return False
+    base, tree = proof
+    links = run.get("pull_requests") or []
+    if links and not any(p.get("number") == item["pr"] and (p.get("head") or {}).get("sha") == item["sha"]
+                         and (p.get("base") or {}).get("sha") == base for p in links):
+        return False
+    if (prior["base"], prior["tree"]) != proof:
+        # Older engine verdicts stored the source commit tree rather than the checkout.
+        # Require the recorded source tree and the identical complete reviewed diff.
+        source_tree = (run.get("head_commit") or {}).get("tree_id")
+        coverage = prior.get("coverage") or {}
+        if not source_tree or prior["tree"] != source_tree or not coverage.get("digest") or coverage.get("unseen"):
+            return False
+        try:
+            diff = await github.diff(item["repo"], base, item["sha"])
+            review.split(diff, pull["changed_files"])
+        except (github.Missing, review.Incomplete):
+            return False
+        if hashlib.sha256(diff.encode()).hexdigest() != coverage["digest"]:
+            return False
+    key, _ = review.event(item)
+    evidence = {k: prior[k] for k in ("reviewed_by", "carried_from", "reviewer_instance", "coverage", "policy")
+                if prior[k] is not None} | {"ci_status": "success"}
+    async with st.atomic(), st._use() as db:
+        revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"],
+                                            run["id"], base, tree, run=key, session=db, ci_span=_ci_span(run))
+        await _finish(item, revision, True, prior["reason"], evidence)
+    return True
+
 async def _take(item: Row, runs: list[Row]) -> None:
     try:
         pull = await github.pull(item["repo"], item["pr"])
@@ -117,6 +165,8 @@ async def _take(item: Row, runs: list[Row]) -> None:
         await qa_verdict.reject_source(item["room"], item["task_id"], item["revision"], problem)
         return
     if pull.get("merged") and run is None:
+        if await _restore_landed(item, pull, runs):
+            return
         await qa_verdict.missing_checkout(item["room"], item["task_id"], item["revision"], pull["base"]["sha"])
         return
     if run is None:
@@ -136,6 +186,8 @@ async def _take(item: Row, runs: list[Row]) -> None:
     elif state == "go":
         tree = await github.checkout_tree(item, pull, run)
         if not tree:
+            if await _restore_landed(item, pull, runs):
+                return
             await qa_verdict.missing_checkout(item["room"], item["task_id"], item["revision"], pull["base"]["sha"])
             return
         await _begin(item, pull, {**run, "tested_tree": tree})
