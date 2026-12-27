@@ -252,7 +252,7 @@ async def test_the_bot_hands_over_what_pm_did_not_finish(sqlite_db, monkeypatch,
     assert (await _attention()).question_with == "Duet и Dot"
 
 
-@pytest.mark.parametrize("worker", ["ready", "absent", "stale", "stopped_after_offer", "paused_after_offer"])
+@pytest.mark.parametrize("worker", ["ready", "absent", "stale", "stopped_after_offer", "paused_after_offer", "owner_paused"])
 async def test_dispatcher_acknowledges_one_pm_question_or_leaves_it_to_curators(sqlite_db, worker):
     qid = await _ask(project="muai", expired=False)
     await _old(qid, 4)
@@ -266,18 +266,27 @@ async def test_dispatcher_acknowledges_one_pm_question_or_leaves_it_to_curators(
                         body={"mode": "live", "status": "ok", "checked_at": now.isoformat()}))
 
     assert await question_handoff.route_next(now, set())
-    if worker in {"ready", "stopped_after_offer", "paused_after_offer"}:
+    if worker in {"ready", "stopped_after_offer", "paused_after_offer", "owner_paused"}:
         assert (await _attention()).question_with == "Server_Dispatcher" and await _asked() == []
         if worker == "ready":
             await question_handoff.poll_dispatcher(now)
             await question_handoff.poll_dispatcher(now)
         elif worker == "stopped_after_offer":
             assert await question_handoff.route_next(now + timedelta(seconds=25), set())
-        else:
+        elif worker == "paused_after_offer":
             async with get_session() as db:
                 db.add(Item(kind=live_dispatcher.CONTROL_KIND, id=live_dispatcher.KEY, body={"mode": "paused"}))
             await question_handoff.poll_dispatcher(now)
             assert await question_handoff.route_next(now, set())
+        else:
+            from vera_shared.room import owner_actions
+
+            await owner_actions.pause_by_owner(room=R, task_id=T, reason="Подождать")
+            await question_handoff.poll_dispatcher(now)
+            assert not await question_handoff.route_next(now + timedelta(minutes=1), set())
+            assert await _asked() == []
+            assert (await _attention()).question_with == "Server_Dispatcher"
+            return
 
     assert await _asked() == [("claude-duet", False), ("dot", False)]
     async with get_session() as db:
@@ -292,6 +301,41 @@ async def test_dispatcher_acknowledges_one_pm_question_or_leaves_it_to_curators(
     assert not await _sent()
     await _reply(qid)
     assert await _sent() and not await _sent()
+
+
+@pytest.mark.parametrize("mode", ["poll_after_private", "bot_after_owner_delivery"])
+async def test_dispatcher_stage_reads_the_latest_mark_and_delivery_after_lock(sqlite_db, monkeypatch, mode):
+    qid = await _ask(project="muai", expired=False)
+    await _old(qid, 4)
+    await _mark(qid, pm_engine.WITH_PM, task_id=T)
+    now = utc_naive_now()
+    await question_handoff.poll_dispatcher(now)
+    assert await question_handoff.route_next(now, set())
+    original = question_handoff._lock_candidate
+
+    async def competing_write(db, query):
+        ident = await original(db, query)
+        assert ident == qid
+        mark = await db.get(Item, (pm_engine.MARK, str(qid)))
+        if mode == "poll_after_private":
+            mark.body = {**mark.body, "state": pm_engine.WITH_PRIVATE, "dispatcher_ack_at": "first"}
+        else:
+            db.add(Item(kind=pm_engine.DELIVERY, id=str(qid), body={"state": "sent"}))
+        await db.flush()
+        return ident
+
+    monkeypatch.setattr(question_handoff, "_lock_candidate", competing_write)
+    if mode == "poll_after_private":
+        await question_handoff.poll_dispatcher(now)
+    else:
+        assert await question_handoff.route_next(now + timedelta(minutes=1), set())
+    async with get_session() as db:
+        mark = (await db.get(Item, (pm_engine.MARK, str(qid)))).body
+        if mode == "poll_after_private":
+            assert mark["state"] == pm_engine.WITH_PRIVATE and mark["dispatcher_ack_at"] == "first"
+        else:
+            assert mark["state"] == pm_engine.WITH_DISPATCHER and not mark.get("dispatcher_ack_at")
+    assert await _asked() == []
 
 
 async def test_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypatch):

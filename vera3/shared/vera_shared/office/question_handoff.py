@@ -8,7 +8,8 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import ColumnElement, Select, and_, or_, select
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select
+from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm.util import AliasedClass
@@ -16,6 +17,7 @@ from sqlalchemy.orm.util import AliasedClass
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow as Message
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import live_dispatcher
@@ -24,7 +26,7 @@ from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_route import first_responder, in_jira, jira_only
 from vera_shared.room.messages import add_message
-from vera_shared.room.owner_block import pause_state
+from vera_shared.room.owner_block import OWNER_PAUSE, pause_slots, pause_state
 from vera_shared.room.personal import is_personal, plain_agent
 from vera_shared.room.questions import question_message_id
 from vera_shared.room.task_status import FINAL_STATUSES
@@ -103,6 +105,18 @@ def _open_questions(mark: AliasedClass[Item], delivery: AliasedClass[Item]) -> S
                    delivery.id.is_(None), ~pm_engine.owner_turn(mark)))
 
 
+async def _lock_candidate(db: AsyncSession, query: Select[tuple[Question, Task, Item]]) -> int | None:
+    return await db.scalar(query.with_only_columns(Question.qid).order_by(Question.qid).limit(1)
+                           .with_for_update(of=(Task, Question), skip_locked=True))
+
+
+async def _current_candidate(db: AsyncSession, query: Select[tuple[Question, Task, Item]],
+                             qid: int) -> Row[tuple[Question, Task, Item]] | None:
+    # PostgreSQL can lock the card after a competing transaction committed a new mark. Read again under that lock.
+    found = (await db.execute(query.where(Question.qid == qid).execution_options(populate_existing=True))).first()
+    return found if found and not jira_only(found[1]) else None
+
+
 async def _dispatcher_eligible(db: AsyncSession, task: Task, question: Question) -> bool:
     return (task.project == "muai" and not is_personal(task) and not jira_only(task)
             and plain_agent(question.asked_by).casefold() not in _SKIP_ASKERS
@@ -133,9 +147,12 @@ async def _dispatcher_ready(db: AsyncSession, now: datetime) -> bool:
 
 def _dispatcher_mark(mark: AliasedClass[Item]) -> ColumnElement[bool]:
     body = mark.body
+    pause = (select(Event.kind).where(Event.room == Task.room, Event.task_id == Task.task_id, pause_slots()[OWNER_PAUSE])
+             .order_by(Event.id.desc()).limit(1).correlate(Task).scalar_subquery())
     return and_(body["state"].as_string() == pm_engine.WITH_DISPATCHER, body["version"].as_integer() == _VERSION,
                 body["room"].as_string() == Question.room, body["task_id"].as_string() == Question.task_id,
-                body["qid"].as_integer() == Question.qid)
+                body["qid"].as_integer() == Question.qid, Task.project == "muai", Task.personal.is_not(True),
+                func.coalesce(pause, "") != "paused")
 
 
 async def _dispatcher_pass(db: AsyncSession, question: Question, mark: Item, now: datetime, *, acknowledged: bool) -> None:
@@ -153,11 +170,9 @@ async def poll_dispatcher(now: datetime) -> None:
     async with get_session() as db:
         if (await _dispatcher_control(db, lock=True)).get("mode") == "paused":
             return
-        query = (_open_questions(mark, aliased(Item)).where(
-            _dispatcher_mark(mark), Task.project == "muai", Task.personal.is_not(True),
-            Question.qid.not_in(await in_jira(db)))
-            .order_by(Question.qid).limit(1).with_for_update(of=(Task, Question), skip_locked=True))
-        if found := (await db.execute(query)).first():
+        query = _open_questions(mark, aliased(Item)).where(_dispatcher_mark(mark))
+        qid = await _lock_candidate(db, query.where(Question.qid.not_in(await in_jira(db))))
+        if qid is not None and (found := await _current_candidate(db, query, qid)):
             question, task, held = found
             valid = held.body["until"] > now.isoformat(timespec="seconds")
             await _dispatcher_pass(db, question, held, now,
@@ -197,13 +212,13 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
         due = mark.body["until"].as_string() <= now.isoformat(timespec="seconds")
         offered = and_(_dispatcher_mark(mark), due if await _dispatcher_ready(db, now) else True)
         repeat = and_(state == pm_engine.WITH_PRIVATE, mark.body[pm_engine.REPEATED].as_string().is_(None), due)
-        query = (_open_questions(mark, delivery).where(or_(left, offered, repeat),
-                 Question.qid.not_in([*await in_jira(db), *failed]))
-                 .order_by(Question.qid).limit(1).with_for_update(of=(Task, Question), skip_locked=True))
-        if not (found := (await db.execute(query)).first()):
+        query = _open_questions(mark, delivery).where(or_(left, offered, repeat))
+        if (qid := await _lock_candidate(db, query.where(Question.qid.not_in([*await in_jira(db), *failed])))) is None:
             return False
+        if not (found := await _current_candidate(db, query, qid)):
+            failed.add(qid)
+            return True
         question, task, held = found
-        qid = question.qid
         try:
             async with db.begin_nested():
                 if held and held.body["state"] == pm_engine.WITH_PRIVATE:
