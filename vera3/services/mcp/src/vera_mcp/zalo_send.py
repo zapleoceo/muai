@@ -1,10 +1,11 @@
 """Личный Zalo Димы: одно текстовое сообщение через приёмник `vera3-ingestor-zalo`.
 
-Вызывается только из `room_task_outgoing` после `outbound.start`, то есть после проверки или «да»
-владельца. Своих правил здесь нет. Повтора нет: неясный ответ становится `unknown`.
+Сообщение уходит из `room_task_outgoing` после `outbound.start`. Повтора нет: неясный ответ
+становится `unknown`.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 
@@ -37,9 +38,11 @@ async def _ask(route: str, body: dict[str, str], timeout: float) -> dict:
 
 
 async def require_ready() -> None:
-    """До `start`: иначе проверка израсходуется на отправку, которой не было."""
+    """Ограничить ожидание приёмника до записи `started` под блокировкой карточки."""
     try:
-        ready = bool(os.getenv("ZALO_SEND_SOCKET")) and (await _ask("ready", {}, _READY_TIMEOUT)).get("ready")
+        async with asyncio.timeout(_READY_TIMEOUT):
+            ready = bool(os.getenv("ZALO_SEND_SOCKET")) and (
+                await _ask("ready", {}, _READY_TIMEOUT)).get("ready")
     except (httpx.HTTPError, OSError, ValueError):
         ready = False
     if ready is not True:
