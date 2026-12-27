@@ -108,7 +108,7 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict) -> None:
     if run.pr.url and run.release_request is None:
         run.ci = full_ci(run.project_key, run.pr.url, full_sha(published))
         if run.ci is not None:
-            run.release_request = "Запрос на выпуск уйдёт после полного CI"
+            run.release_request = "Запрос на выпуск уйдёт после проверки CI исходного PR"
             return
         run.release_to, run.release_request = await release_target(run.project_key)
 
