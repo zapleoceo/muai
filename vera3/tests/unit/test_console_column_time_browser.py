@@ -100,6 +100,13 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
             region = root.locator(f"[data-column={column}]")
             await expect(region).to_have_accessible_description(hint)
             await expect(region.locator(".kcol-role")).to_have_attribute("title", hint)
+        release_head = root.locator("[data-column=release] .kcol-head")
+        release_detail = release_head.locator(".kcol-role-detail")
+        await expect(release_detail).to_have_text(
+            "PM координирует\nОТК или выпускающий · слияние и проверка", use_inner_text=True)
+        await release_detail.scroll_into_view_if_needed()
+        await expect(release_detail).to_be_in_viewport()
+        await expect(release_detail).to_be_visible()
         await expect(root.locator("[data-column=done] .kcol-role")).to_have_count(0)
         wait = root.locator("[data-column=waiting]")
         await expect(wait.locator("[data-task=t-1] [data-wait-what]")).to_contain_text("Проверки GitHub")

@@ -123,7 +123,9 @@ function column([id, title]) {
         class: "kcol-range", title: id === "work" ? "Прогноз готовности" : "Сроки проверки ожиданий",
       }) : null),
       h("span", { class: "count" }, "0"),
-      role ? h("span", { class: "kcol-role", "data-role": role, title: hint }, "Роль: " + role) : null),
+      role ? h("span", { class: "kcol-role", "data-role": role, title: hint }, "Роль: " + role) : null,
+      id === "release" ? h("span", { class: "kcol-role-detail" },
+        "PM координирует", h("br"), "ОТК или выпускающий · слияние и проверка") : null),
     h("ul", { class: "kcards" }));
 }
 
