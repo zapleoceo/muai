@@ -76,7 +76,7 @@ async def test_d1_pass_uses_the_leased_job_and_reports_actual_result(
 
     async def process(picked, *, agent, target_s):
         assert picked is ticket
-        assert target_s == 30
+        assert target_s == 60
         verdict = await agent({"id": 501, "project": "personal"}, 6)
         assert verdict["route"] == "memory" and verdict["outcome"] == "Просит счёт"
         assert verdict["_dispatcher"]["reaction"] == "reply_needed"
