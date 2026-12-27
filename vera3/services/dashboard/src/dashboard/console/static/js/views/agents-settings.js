@@ -137,7 +137,9 @@ export function revealSettings(root) {
   const graphic = panel.closest(".am-shell")?.querySelector(".am-graphic");
   if (content && graphic && graphic.getBoundingClientRect().bottom <= panel.getBoundingClientRect().top + 1) {
     const top = content.getBoundingClientRect().top;
-    const room = Math.min(graphic.offsetHeight, Math.round(content.clientHeight * .65));
+    // The compact roster is in the outer page flow, not a fixed-height map.
+    // Reveal the chosen settings at once rather than leaving them under the fold.
+    const room = panel.closest(".am-compact") ? 12 : Math.min(graphic.offsetHeight, Math.round(content.clientHeight * .65));
     content.scrollTop += selection ? panel.getBoundingClientRect().top - top - room
       : graphic.getBoundingClientRect().top - top;
   }

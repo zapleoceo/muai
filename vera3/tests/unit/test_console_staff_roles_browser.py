@@ -38,6 +38,17 @@ async def test_role_map_and_assignment(served, chromium, width):
         graph = page.locator(".am-shell")
         panel = graph.locator(".am-panel")
         await expect(graph.locator(".am-node[data-role]")).to_have_count(9)
+        await expect(graph.locator("vera-agent-orbit")).to_have_count(0)
+        await expect(graph.locator(".am-roster")).to_be_visible()
+        # A plain roster must remain in the page flow at phone and desktop widths:
+        # the first/last button must not be clipped by a nested scrolling stage.
+        assert await graph.locator(".am-roster").evaluate("""el => {
+            const bounds = el.getBoundingClientRect();
+            return [...el.querySelectorAll('.am-node')].every(button => {
+                const r = button.getBoundingClientRect();
+                return r.top >= bounds.top && r.bottom <= bounds.bottom + 1;
+            }) && getComputedStyle(el.parentElement).overflowY === 'visible';
+        }""")
         await browser.shot(page, f"roles-{width}")
         for name in ("Разработка", "ОТК", "SnifferBot", "Секретарь", "Сыщик-поисковик", "Переводчик"):
             await expect(graph.get_by_role("button", name=name, exact=True)).to_have_count(1)

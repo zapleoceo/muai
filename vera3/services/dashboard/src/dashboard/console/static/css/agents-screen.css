@@ -166,11 +166,11 @@ button.am-event:hover { background:var(--hover) }
 .ag-screen .am-compact .am-header { flex-wrap:wrap; }
 .ag-screen .am-compact .am-header h2 { white-space:normal; }
 .ag-screen .am-compact .am-header select { width:min(100%,220px); }
-.ag-screen .am-compact.am-orbit .am-stage { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,108px),1fr)); gap:6px; padding:8px; background:none; height:auto; overflow:visible; }
+.ag-screen .am-compact.am-orbit .am-stage { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,108px),1fr)); gap:6px; padding:8px; background:none; height:auto; min-height:0; max-height:none; align-self:start; overflow:visible; }
 .ag-screen .am-compact.am-orbit .am-stage::before { content:none; }
 .ag-screen .am-compact.am-orbit .am-node { position:relative; inset:auto; transform:none; width:100%; padding:6px; display:grid; justify-items:center; }
 .ag-screen .am-compact.am-orbit .am-node-icon { width:32px; height:32px; border-radius:var(--radius-control); box-shadow:none; background:var(--surface); }
 .ag-screen .am-compact.am-orbit .am-panel { border-inline-start:none; height:auto; max-height:none; overflow:visible; }
-.ag-screen .am-compact.am-orbit .am-scroll { max-height:340px; overflow:auto; }
+.ag-screen .am-compact.am-orbit .am-scroll { display:block; max-height:none; overflow:visible; }
 .ag-screen .am-compact.am-orbit .am-history { max-height:330px; overflow:auto; }
 .ag-screen .am-compact.am-orbit .am-stage[data-development=true] { grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr)); }
