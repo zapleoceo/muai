@@ -89,7 +89,7 @@ async def test_dry_intake_never_asks(sqlite_db, monkeypatch):
 async def test_old_letter_is_not_marked(sqlite_db, monkeypatch, field):
     _, _, calls = await world(monkeypatch, "dry_run")
     await pr_card()
-    await arrive(**{field: utc_naive_now() - timedelta(hours=2)})
+    await arrive(**{field: utc_naive_now() - timedelta(hours=25)})
     await settle()
     assert (await st.find(repo.RECEIPT, "1"))["ci_key"] == KEY and not calls
 

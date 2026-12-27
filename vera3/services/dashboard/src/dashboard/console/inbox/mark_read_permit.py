@@ -20,7 +20,8 @@ from dashboard.console.studio_team import state as st
 NEW = timedelta(hours=1)
 # The decision is usually saved before triage ends; the letter is looked at again after these pauses.
 TRIAGE_WAITS = (0, 20, 60, 180, 600)
-WINDOW = NEW + timedelta(seconds=sum(TRIAGE_WAITS))
+# A failed run waits for somebody to take or close its card, which often takes hours.
+WINDOW = timedelta(hours=24)
 # Reactions of an inbox_items row that leave the letter nobody's business.
 _QUIET = (None, "no_action", "spam")
 router = APIRouter()
