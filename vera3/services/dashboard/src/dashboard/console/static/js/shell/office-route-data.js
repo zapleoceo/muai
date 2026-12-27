@@ -1,6 +1,6 @@
 /** Одна классификация для чисел и открываемых списков. Очередь без держателя не доказывает работу. */
 import { statusOf, executorName } from "../ui.js";
-import { openCards, stationOf, zoneOf } from "./virtual-office-model.js";
+import { openCards, stationOf, waitsOnBoard, zoneOf } from "./virtual-office-model.js";
 import { utcMs } from "../format.js";
 
 export function routeState(card) {
@@ -43,7 +43,7 @@ export function routeGroups(board) {
     // permits names or links here; otherwise keep just the anonymous count and tone.
     const entry=item.public_route ? item : {route_state:routeState(item)};
     groups[role].push(entry);
-    if (["waiting","me"].includes(item.board_stage)) groups.waiting.push(entry);
+    if (waitsOnBoard(item)) groups.waiting.push(entry);
     if (item.public_route && (item.question_with || item.asks_owner)) groups.questions.push(item);
   }
   groups.development=[...groups.pm,...groups.dev];
