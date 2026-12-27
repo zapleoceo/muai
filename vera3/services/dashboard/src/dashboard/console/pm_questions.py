@@ -163,7 +163,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail:
             # The card or the rules may have changed while the model was thinking.
             to = await first_responder(db, task, question)
             fits = to == pm_engine.WITH_PM and (await office_pm._policy(task.project, db)).receipt == policy.receipt
-            await pass_on(db, question, to)
+            await pass_on(db, question, to, offer_dispatcher=not fits)
             if fits:
                 await _hint(db, question, verdict.text)
 
