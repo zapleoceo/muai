@@ -22,6 +22,10 @@ from vera_shared.knowledge.queue import Cursor, EventState, queue_key
 INTAKE_LOCK_KEY = 7_340_129
 ARCHIVE = "archive"
 _START = datetime(1970, 1, 1)
+# Explicit durable proof that the first revision was intentionally never queued.
+# A zero watermark without a queue row may be a skipped row removed by retention.
+# Real processed mutation numbers are positive; 0 means not processed.
+_PREFILTERED_INITIAL = -1
 
 
 @dataclass
@@ -123,25 +127,29 @@ async def load_tracked(s: AsyncSession, row_ids: Iterable[int], views: Iterable[
     keys = [event_key(v.source, v.account, v.event_id) for v in views]
     rows = await s.execute(text(
         "SELECT e.source, e.account, e.event_id, e.event_row_id, e.revision, e.seq, e.retracted,"
-        " (e.seq = 1 AND e.processed_seq = 0 AND NOT e.retracted AND NOT EXISTS ("
+        " (e.seq = 1 AND e.processed_seq = :prefiltered AND NOT e.retracted AND NOT EXISTS ("
         " SELECT 1 FROM knowledge_queue q WHERE q.event_key = e.event_key AND q.seq = e.seq))"
         " FROM knowledge_events e WHERE e.event_row_id = ANY(CAST(:rows AS bigint[]))"
         " OR e.event_key = ANY(CAST(:keys AS varchar[]))"),
-        {"rows": list(row_ids), "keys": keys})
+        {"rows": list(row_ids), "keys": keys, "prefiltered": _PREFILTERED_INITIAL})
     return [Tracked(r[0], r[1], r[2], r[3], EventState(r[4], r[5], r[6]), bool(r[7])) for r in rows]
 
 
 async def write_plan(s: AsyncSession, plan: Plan, now: datetime) -> None:
-    """`processed_seq` здесь не трогается: его ведёт обработка."""
+    """Отмечаем только первичный предфильтр; реальные номера обработанных мутаций не меняем."""
     if plan.tracked:
         await s.execute(text(
             "INSERT INTO knowledge_events (event_key, source, account, event_id, event_row_id, revision, seq,"
-            " retracted, updated_at) VALUES (:key, :source, :account, :event, :row, :revision, :seq,"
-            " :retracted, :now) ON CONFLICT (event_key) DO UPDATE SET event_row_id = EXCLUDED.event_row_id,"
+            " retracted, processed_seq, updated_at) VALUES (:key, :source, :account, :event, :row, :revision, :seq,"
+            " :retracted, :processed, :now) ON CONFLICT (event_key) DO UPDATE SET event_row_id = EXCLUDED.event_row_id,"
             " revision = EXCLUDED.revision, seq = EXCLUDED.seq, retracted = EXCLUDED.retracted,"
+            " processed_seq = CASE WHEN knowledge_events.processed_seq = :prefiltered"
+            " THEN EXCLUDED.processed_seq ELSE knowledge_events.processed_seq END,"
             " updated_at = EXCLUDED.updated_at"),
             [{"key": key, "source": t.source, "account": t.account, "event": t.event_id, "row": t.row_id,
-              "revision": t.state.revision, "seq": t.state.seq, "retracted": t.state.retracted, "now": now}
+              "revision": t.state.revision, "seq": t.state.seq, "retracted": t.state.retracted, "now": now,
+              "processed": _PREFILTERED_INITIAL if t.unqueued_initial else 0,
+              "prefiltered": _PREFILTERED_INITIAL}
              for key, t in plan.tracked.items()])
     if plan.items:
         await s.execute(text(

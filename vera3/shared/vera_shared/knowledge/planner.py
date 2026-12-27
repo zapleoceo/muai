@@ -37,7 +37,7 @@ class Tracked:
     event_id: str
     row_id: int | None
     state: EventState
-    # Initial revision was never queued or its old skipped audit row has expired.
+    # Initial revision was deliberately prefiltered and never queued.
     unqueued_initial: bool = False
 
     @property
@@ -133,7 +133,7 @@ class _Planner:
                 self._unchanged(view, tracked)
                 return
             # The initial event may acquire a decision signal on a legitimate journal/archive replay.
-            # No previous lease or queue row exists: materialize that same mutation, not a new revision.
+            # The durable marker proves it was never queued: materialize the same mutation, not a new revision.
             mutation = Mutation(ref, Change.NEW, tracked.state.seq)
         verdict = sift(sift_input(view, mutation, view.row_id in self.answers), SeenMutations())
         fresh = Tracked(ref.source, ref.account, ref.event_id, view.row_id, state_after(mutation))
@@ -147,7 +147,7 @@ class _Planner:
                     self.plan.counts["prefiltered"] += 1
                 return
             if replay and not verdict.keep:
-                # Do not recreate a skipped audit row after its normal retention period.
+                # No newly eligible candidate: keep the initial revision unqueued.
                 self._unchanged(view, tracked)
                 return
         score = priority(mutation.change, importance=view.core_importance, decision=verdict.decision,

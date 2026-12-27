@@ -201,6 +201,9 @@ async def test_prefilter_preserves_source_index_retry_and_live_ingest(db, monkey
     assert report.counts == {"prefiltered": 1, "queued": 1}
     assert await queue_rows(db) == [("candidate", 1, "new", "pending")]
     assert await db.fetchval("SELECT count(*) FROM knowledge_events") == 2
+    assert [tuple(r) for r in await db.fetch(
+        "SELECT event_id, processed_seq FROM knowledge_events ORDER BY event_id")] == [
+        ("candidate", 0), ("noop", -1)]
     assert await db.fetchval("SELECT content_text FROM events WHERE id = $1", generic) == (
         "Обычный разговор без решения")
     assert (await run_pass(10)).archive == 0
@@ -214,6 +217,7 @@ async def test_prefilter_preserves_source_index_retry_and_live_ingest(db, monkey
     await run_pass(10)
     assert await queue_rows(db) == [
         ("candidate", 1, "new", "pending"), ("noop", 1, "new", "pending")]
+    assert await db.fetchval("SELECT processed_seq FROM knowledge_events WHERE event_id = 'noop'") == 0
     await db.execute("DELETE FROM knowledge_cursors")
     assert (await run_pass(10)).counts == {"unchanged": 2}
     assert len(await queue_rows(db)) == 2
@@ -226,3 +230,17 @@ async def test_prefilter_preserves_source_index_retry_and_live_ingest(db, monkey
         ("candidate", 1, "new", "pending"), ("candidate", 2, "changed", "pending"),
         ("noop", 1, "new", "pending"), ("noop", 2, "retracted", "pending")]
     assert await db.fetchval("SELECT count(*) FROM events") == 2
+
+
+async def test_prefilter_marker_ends_on_edit_or_withdrawal_without_late_candidate(db):
+    changed = await add_event(db, "edit", "Обычный разговор без решения")
+    hidden = await add_event(db, "hidden", "Обычный разговор без решения")
+    # Both incoming journal entries are indexed first; the archive sees them unchanged.
+    assert (await run_pass(10)).counts == {"prefiltered": 2, "unchanged": 2}
+    assert await db.fetchval("SELECT count(*) FROM knowledge_events WHERE processed_seq = -1") == 2
+    await db.execute("UPDATE events SET content_text = 'Решили перенести встречу' WHERE id = $1", changed)
+    await db.execute("UPDATE events SET triage_status = 'hidden' WHERE id = $1", hidden)
+    await run_pass(10)
+    assert await queue_rows(db) == [
+        ("edit", 2, "changed", "pending"), ("hidden", 2, "retracted", "pending")]
+    assert await db.fetchval("SELECT count(*) FROM knowledge_events WHERE processed_seq = 0") == 2
