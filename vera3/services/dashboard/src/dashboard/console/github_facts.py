@@ -61,6 +61,9 @@ def _activity(run: Row) -> Row:
 
 async def _release(repo: str, pull: Row) -> Row:
     if pull.get(qa_landing.LANDING) != "":
+        undo = pull.get(qa_landing.LANDING_REVERT)
+        if isinstance(undo, str) and qa.SHA.fullmatch(undo):
+            return {"release": "unverified", "revert_sha": undo}
         return {"release": "unverified"}
     if repo not in ("muai", "AIbroker"):
         return {"release": "merged"}

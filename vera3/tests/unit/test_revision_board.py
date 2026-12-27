@@ -98,4 +98,6 @@ async def test_deploy_requires_tip_and_job(monkeypatch, event):
     deployed = await github_facts._release("muai", pull)
     assert (deployed["release"], deployed["deploy_run"]) == ("deployed", 97)
     pull["landing"] = "reverted"
-    assert (await github_facts._release("muai", pull))["release"] == "unverified"
+    assert await github_facts._release("muai", pull) == {"release": "unverified"}
+    pull[github_facts.qa_landing.LANDING_REVERT] = "e" * 40
+    assert await github_facts._release("muai", pull) == {"release": "unverified", "revert_sha": "e" * 40}

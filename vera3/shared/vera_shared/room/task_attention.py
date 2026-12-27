@@ -100,6 +100,11 @@ def _fresh(snapshot: Snapshot | None, now: datetime) -> bool:
     return bool(snapshot and snapshot.checked and now - _SNAPSHOT_TTL <= snapshot.checked <= now)
 
 
+def _confirmed_revert(facts: dict) -> bool:
+    sha = facts.get("revert_sha")
+    return bool(facts.get("release") == "unverified" and isinstance(sha, str) and _SHA.fullmatch(sha))
+
+
 def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot | None, now: datetime) -> BoardWait | None:
     actor, until, reason = row.waiting_decision_owner, row.waiting_until, row.waiting_reason
     if not actor or owner_wait(row) or actor in (row.depends_on or ()) or not until or not reason:
@@ -110,15 +115,20 @@ def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot
     head = data.get("sha")
     if not isinstance(head, str) or not _SHA.fullmatch(head):
         return None
+    facts = {}
+    if snapshot and snapshot.checked and _fresh(snapshot, now) and snapshot.checked >= qa[2]:
+        facts = snapshot.facts or {}
+    same_head = facts.get("sha") == head and facts.get("state") == "merged"
+    if same_head and _confirmed_revert(facts):
+        return None
     if qa[1] == "qa_deployed":
         merge, deploy = data.get("merge"), data.get("deploy")
         if (isinstance(merge, str) and _SHA.fullmatch(merge) and type(deploy) is int
                 and deploy > 0 and data.get("http") == 200):
             return BoardWait(actor, until, reason, None)
-    if snapshot and snapshot.checked and _fresh(snapshot, now) and snapshot.checked >= qa[2]:
-        facts = snapshot.facts or {}
+    if same_head:
         deploy, tip = facts.get("deploy_run"), facts.get("tip")
-        if (facts.get("sha") == head and facts.get("state") == "merged" and facts.get("release") == "deployed"
+        if (facts.get("release") == "deployed"
                 and type(deploy) is int and deploy > 0 and isinstance(tip, str) and _SHA.fullmatch(tip)):
             return BoardWait(actor, until, reason, None)
     return None
@@ -132,6 +142,10 @@ def _pipeline(snapshot: Snapshot | None, now: datetime, expected: str | None) ->
     if not isinstance(head, str) or not _SHA.fullmatch(head) or (expected and expected != head):
         return None
     if facts.get("state") == "merged":
+        if _confirmed_revert(facts):
+            reason = "PR отменён в ветке выпуска"
+            return "stuck", reason, {"role": "Разбор отката", "actor": pm_engine.PM,
+                                     "availability": "configured", "condition": reason}
         tip = facts.get("tip")
         if not isinstance(tip, str) or not _SHA.fullmatch(tip):
             return None

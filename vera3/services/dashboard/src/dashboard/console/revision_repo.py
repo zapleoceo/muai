@@ -15,7 +15,7 @@ from dashboard.console.task_links import Link, bindings
 
 def _state(facts: dict | None) -> tuple:
     facts = facts or {}
-    fields = ("sha", "state", "ci", "ci_run", "review", "release", "deploy_run", "tip")
+    fields = ("sha", "state", "ci", "ci_run", "review", "release", "deploy_run", "tip", "revert_sha")
     activity = [facts.get(key) or {} for key in ("ci_activity", "deploy_activity")]
     return tuple(facts.get(key) for key in fields) + tuple(
         (run.get("status"), run.get("conclusion")) for run in activity)
