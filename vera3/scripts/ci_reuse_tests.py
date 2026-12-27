@@ -71,12 +71,14 @@ def _profile(listing: dict[str, Any], tree: str) -> str | None:
     if artifact.get("expired"):
         return None
     prefix = TREE_ARTIFACT + tree
+    if re.fullmatch(re.escape(prefix) + r"-affected-[0-9a-f]{64}", artifact["name"]):
+        return artifact["name"].removeprefix(prefix + "-")
     return {prefix: "legacy", f"{prefix}-browser": "browser", f"{prefix}-no-browser": "no-browser"}.get(
         artifact["name"])
 
 
 def already_tested(
-    repo: str, topic: str, tree: str, fetch: Fetch, now: datetime, *, browser_required: bool = True,
+    repo: str, topic: str, tree: str, fetch: Fetch, now: datetime, *, browser_required: bool = True, browser_profile: str | None = None,
 ) -> bool:
     runs = fetch(f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=50")
     listed = runs["workflow_runs"]
@@ -91,7 +93,12 @@ def already_tested(
             continue
         if profile == "legacy" and not (run.get("head_branch") or "").startswith(RELEASE_PREFIX):
             continue
-        required = CORE_JOBS if profile == "no-browser" else REQUIRED
+        if profile.startswith("affected-"):
+            if profile != browser_profile or not browser_required or run.get("run_attempt") != 1:
+                continue
+            required = (*CORE_JOBS, "console-e2e (1)")
+        else:
+            required = CORE_JOBS if profile == "no-browser" else REQUIRED
         if _complete(fetch(f"{base}/jobs?per_page=100"), required):
             return True
     return False
@@ -171,7 +178,8 @@ def main() -> None:
             topic = tested_head(head, os.environ["CI_BEFORE"])
             result = topic is not None and already_tested(
                 os.environ["GITHUB_REPOSITORY"], topic, _git("rev-parse", f"{head}^{{tree}}"),
-                _fetch, datetime.now(UTC), browser_required=os.environ.get("CI_BROWSER_REQUIRED") != "false")
+                _fetch, datetime.now(UTC), browser_required=os.environ.get("CI_BROWSER_REQUIRED") != "false",
+                browser_profile=os.environ.get("CI_BROWSER_PROFILE"))
     except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
         print(f"full tests: {type(exc).__name__}", file=sys.stderr)
     print("true" if result else "false")

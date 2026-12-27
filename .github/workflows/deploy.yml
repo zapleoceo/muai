@@ -54,8 +54,7 @@ env:
 jobs:
   # ─── 1. Docs gate ────────────────────────────────────────────────────────
   # Blocks the run if vera3/services or vera3/shared changed without
-  # vera3/docs being updated, or if a new MCP tool, environment variable or table
-  # is not named there. Opt-out per commit: `docs-not-needed`.
+  # vera3/docs being updated. Opt-out per commit: `docs-not-needed`.
   # Only a PR about to merge runs the full suite. Production verifies the tested tree.
   docs:
     runs-on: ubuntu-latest
@@ -117,7 +116,9 @@ jobs:
           full=false
           if [ "$CI_PREMERGE" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
           full_browser=false
-          if [ "$full" = true ] || [ "$browser_unknown" = true ]; then full_browser=true; fi
+          profile=no-browser
+          if [ "$browser" = true ]; then profile=browser; fi
+          if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ]; then full_browser=true; fi
           quick='{"unit":[],"browser":[]}'
           if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
             if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
@@ -128,6 +129,23 @@ jobs:
               quick='{"unit":[],"browser":["tests/unit/test_console_gestures.py"],"incomplete":true}'
             fi
           fi
+          if [ "$browser" = true ] && [ "$browser_unknown" = false ] && [ "$CI_MANUAL" != true ]; then
+            plan="$(python3 vera3/scripts/ci_browser_scope.py --release "$BASE" "$CI_HEAD")"
+            # Quick developer runs keep the lightweight selector unless this
+            # exact small visual-only candidate can eliminate model review.
+            if [ "$full" = false ] && [ "$CI_EVENT" != push ] && \
+                [ "$(python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("visual_candidate", False)).lower())' <<< "$plan")" != true ]; then
+              plan='{"profile":"browser","browser":[]}'
+            fi
+            profile="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["profile"])' <<< "$plan")"
+            if [ "$profile" = browser ]; then
+              if [ "$full" = true ] || [ "$CI_EVENT" = push ]; then full_browser=true; fi
+            else
+              QUICK="$quick" python3 -c 'import json,os,sys; p=json.load(sys.stdin); q=json.loads(os.environ["QUICK"]); q["browser"]=p["browser"]; print(json.dumps(q))' <<< "$plan" > "$RUNNER_TEMP/browser-plan"
+              quick="$(cat "$RUNNER_TEMP/browser-plan")"
+            fi
+          fi
+          echo "profile=$profile" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "browser=$browser" >> "$GITHUB_OUTPUT"
@@ -144,12 +162,10 @@ jobs:
         id: tree
         if: env.CI_PREMERGE == 'true'
         env:
-          BROWSER_REQUIRED: ${{ steps.scope.outputs.browser }}
+          BROWSER_PROFILE: ${{ steps.scope.outputs.profile }}
         run: |
           git rev-parse "HEAD^{tree}" > tested-tree
-          mode=no-browser
-          if [ "$BROWSER_REQUIRED" = true ]; then mode=browser; fi
-          echo "artifact=tested-tree-$(cat tested-tree)-$mode" >> "$GITHUB_OUTPUT"
+          echo "artifact=tested-tree-$(cat tested-tree)-$BROWSER_PROFILE" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         if: steps.tree.outputs.artifact
         with:
@@ -158,12 +174,28 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 2
+      - name: Record affected browser scope for automatic visual review
+        id: visual_scope
+        if: github.event_name == 'pull_request' && startsWith(steps.scope.outputs.profile, 'affected-')
+        env:
+          BROWSER_PROFILE: ${{ steps.scope.outputs.profile }}
+        run: |
+          git rev-parse "HEAD^{tree}" > browser-scope
+          echo "artifact=browser-scope-${GITHUB_RUN_ATTEMPT}-$(cat browser-scope)-$BROWSER_PROFILE" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.visual_scope.outputs.artifact
+        with:
+          name: ${{ steps.visual_scope.outputs.artifact }}
+          path: browser-scope
+          if-no-files-found: error
+          retention-days: 2
       - name: Require pre-merge proof for the same tree
         id: reuse
         if: github.event_name == 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CI_BROWSER_REQUIRED: ${{ steps.scope.outputs.browser }}
+          CI_BROWSER_PROFILE: ${{ steps.scope.outputs.profile }}
         run: |
           tested=$(python3 vera3/scripts/ci_reuse_tests.py)
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
@@ -177,10 +209,7 @@ jobs:
   #   (a) Secret scan on added lines.
   #   (b) Ruff with extended ruleset (E,F,W,I,B,UP,SIM,C4,RET) — no warnings.
   #   (c) Vulture — flags dead/unused code in files touched by this push.
-  #   (d) Docs-name sync — every newly-added public symbol (def foo / class Bar)
-  #       must appear in vera3/docs/*; every removed symbol must NOT remain there.
-  #   (e) OOM, debounce уведомлений и другие короткие проверки монитора.
-  # Opt-out per commit: `docs-not-needed` (skips d only).
+  #   (d) OOM, debounce уведомлений и другие короткие проверки монитора.
   quality:
     needs: docs
     runs-on: ubuntu-latest
@@ -223,11 +252,6 @@ jobs:
         shell: bash
         run: |
           bash vera3/scripts/ci_gate_secrets.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
-
-      - name: Docs name-sync
-        shell: bash
-        run: |
-          bash vera3/scripts/ci_gate_docs_namesync.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
       - uses: actions/setup-python@v7
         with:

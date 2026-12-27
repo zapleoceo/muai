@@ -221,6 +221,47 @@ def test_workflow_requires_premerge_and_browser_scope():
     assert "--recovery-base" in plan and '"$BASE" "$CI_HEAD"' in plan
     assert 'if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick' in plan
     assert '"incomplete":true' in plan
-    assert 'if [ "$full" = true ] || [ "$browser_unknown" = true ]; then full_browser=true; fi' in plan
+    assert '--release "$BASE" "$CI_HEAD"' in plan
+    assert 'if [ "$full" = true ] || [ "$CI_EVENT" = push ]; then full_browser=true; fi' in plan
+    assert not any(step.get("name") == "Docs name-sync" for step in jobs["quality"]["steps"])
+    assert "--release" not in next(step["run"] for step in jobs["quality"]["steps"] if step.get("id") == "base")
     verify = next(step for step in jobs["console-e2e"]["steps"] if step.get("name") == "Verify affected tests were selected")
     assert ".incomplete == true" in verify["if"] and "exit 1" in verify["run"]
+
+
+def test_release_screen_scope_is_exact_and_unknown_scope_retains_full(monkeypatch):
+    select = scope["release_browser_plan"]
+    css = scope["_STATIC"] + "css/kanban.css"
+    paths = [css, "vera3/docs/console.md"]
+    monkeypatch.setitem(select.__globals__, "_changed", lambda *_: paths)
+    monkeypatch.setitem(select.__globals__, "_existing_asset", lambda *_: True)
+    monkeypatch.chdir(VERA.parent)
+    selected = select("base", "head")
+    assert selected["profile"].startswith("affected-") and selected["visual_candidate"]
+    assert set(selected["browser"]) == {"tests/unit/" + name for name in scope["_SCREEN_TESTS"]["kanban.css"]}
+    paths.reverse()
+    assert select("base", "head") == selected
+    paths.append(scope["_STATIC"] + "css/office-route.css")
+    assert select("base", "head")["profile"] != selected["profile"]
+    paths.append(scope["_STATIC"] + "css/controls.css")
+    assert select("base", "head") == {"profile": "browser", "browser": []}
+
+
+@pytest.mark.parametrize(("asset", "covered"), [
+    ("js/views/broker-requests.js", "test_console_broker_requests_timer_browser.py"),
+    ("js/views/finance-overview.js", "test_finance_figures_browser.py"),
+    ("js/views/agent-access.js", "test_console_agent_matrix_browser.py"),
+    ("js/views/studio-policies.js", "test_console_studio_policy_browser.py"),
+    ("js/views/office-projects.js", "test_office_projects_browser.py"),
+    ("js/views/office-journal.js", "test_console_office_journal_browser.py"),
+    ("js/views/vera-wiki.js", "test_console_wiki_browser.py"),
+    ("js/views/vera-people.js", "test_console_people_map_browser.py"),
+])
+def test_release_scope_covers_named_screen_family(asset, covered, monkeypatch):
+    select = scope["release_browser_plan"]
+    monkeypatch.chdir(VERA.parent)
+    monkeypatch.setitem(select.__globals__, "_changed", lambda *_: [scope["_STATIC"] + asset])
+    monkeypatch.setitem(select.__globals__, "_existing_asset", lambda *_: True)
+    result = select("base", "head")
+    assert result["profile"].startswith("affected-")
+    assert "tests/unit/" + covered in result["browser"]

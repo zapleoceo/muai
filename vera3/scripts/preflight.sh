@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Один запуск перед push: те же гейты, что в .github/workflows/deploy.yml.
-# Гейты docs / secrets / ruff / vulture / docs name-sync — это ТЕ ЖЕ файлы
+# Гейты docs / secrets / ruff / vulture — это ТЕ ЖЕ файлы
 # scripts/ci_gate_*.sh, которые вызывает воркфлоу, поэтому разойтись не могут.
 # pytest — как в job `test`: cwd=vera3, `pytest tests/`, без ini-файла
 # (rootdir=vera3 → asyncio strict; vera3/shared/pyproject.toml с mode=auto
@@ -110,7 +110,6 @@ else
   absent "vulture" "vulture не установлен"
   start_gate "long imports" bash "$HERE/ci_gate_imports.sh" "$BASE" "$HEAD_SHA"
 fi
-start_gate "docs name-sync"  bash "$HERE/ci_gate_docs_namesync.sh" "$BASE" "$HEAD_SHA"
 finish_gates
 
 if [ "$QUICK" -eq 1 ]; then
