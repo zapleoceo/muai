@@ -18,6 +18,7 @@ from vera_shared.room.attention import (
     CANCELLED,
     DONE,
     LEASE_EXPIRED,
+    PAUSED,
     STALE_PROGRESS,
     UNASSIGNED,
     WAITING,
@@ -94,6 +95,10 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
     if item.attention.question_with:
         until = None  # the open question matters more than an older deadline
     reason, obstacle = item.attention_reason, None
+    if not asks and item.attention.owner_paused:
+        reason = item.attention.pause_reason or reason
+    elif item.attention.state == PAUSED:
+        reason = _text((row.waiting_reason or "").strip()) or item.attention.pause_reason or reason
     if until and not asks and not item.attention.owner_paused:
         written = _text(row.waiting_reason)
         if until > now:

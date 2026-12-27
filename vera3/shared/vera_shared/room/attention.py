@@ -60,6 +60,7 @@ class Attention:
     batch_stage: Stage | None = None
     estimate_pending: bool = False
     pm_work_estimate: dict[str, Any] | None = None
+    pause_reason: str | None = None  # only populated for operator display
 
 
 def humanize(delta: timedelta) -> str:

@@ -23,7 +23,7 @@ from vera_shared.db.models_room import (
 from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.pult_bridge import ACTOR, SEAT
 from vera_shared.room import privacy
-from vera_shared.room.owner_actions import pause_by_owner
+from vera_shared.room.owner_actions import pause_by_owner, resume_by_owner
 from vera_shared.room.owner_task_actions import snooze_by_owner
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.timeutil import utc_naive_now
@@ -116,6 +116,37 @@ async def test_recovery_and_owner_pause_wait_for_the_owner_and_snooze_waits_for_
     assert board["hold"].waits_for.kind == "owner"
     assert _wait(board["pause"]) == {"kind": "owner"}
     assert _wait(board["snooze"]) == {"kind": "time"}
+    assert board["pause"].attention_reason == "подождать"
+    assert board["snooze"].attention_reason == "позже"
+
+
+async def test_pause_reason_current_and_holder_wait_reason_preferred(sqlite_db):
+    now = utc_naive_now()
+    await _seed(
+        sqlite_db, _card("holder", now, waiting_reason="Не начинать до согласованной даты.",
+                         waiting_until=now + timedelta(hours=4)),
+        _event("holder", "paused", now, data={"by": "holder"}, text="Неактуальная подпись"),
+        _card("event-only", now, waiting_reason="  "),
+        _event("event-only", "paused", now - timedelta(minutes=2), text="Прежняя пауза"),
+        _event("event-only", "resumed", now - timedelta(minutes=1)),
+        _event("event-only", "paused", now, text="Текущая пауза"),
+        _card("resumed", now),
+        _event("resumed", "paused", now - timedelta(minutes=1), text="Прежняя пауза"),
+        _event("resumed", "resumed", now),
+        _card("owner", now),
+    )
+    await pause_by_owner(room="main", task_id="owner", reason="Старая пауза")
+    await resume_by_owner(room="main", task_id="owner", reason="Продолжить")
+    await pause_by_owner(room="main", task_id="owner", reason="Новая пауза")
+    board = await _board(utc_naive_now())
+    assert board["holder"].attention_reason == "Не начинать до согласованной даты."
+    assert board["event-only"].attention_reason == "Текущая пауза"
+    assert board["resumed"].attention_reason is None
+    assert board["owner"].attention_reason == "Новая пауза"
+    for name in ("holder", "event-only"):
+        assert board[name].board_stage == "paused" and board[name].owner_signal is None
+        assert board[name].waiting_until is None and board[name].state == "paused"
+    assert board["owner"].owner_signal == "deferred"
 
 
 async def test_handoff_names_the_receiver_until_the_lease_ends(sqlite_db):
