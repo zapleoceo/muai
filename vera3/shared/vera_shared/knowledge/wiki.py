@@ -19,9 +19,9 @@ from vera_shared.knowledge.entity_keys import entity_key, entity_of
 from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, scope_account
 from vera_shared.knowledge.facts import FactStatus
 from vera_shared.knowledge.origins import personal_mark
+from vera_shared.knowledge.personal_events import explicitly_personal
 from vera_shared.knowledge.scope import Origin, Reader, filter_visible
 from vera_shared.knowledge.wiki_repo import load_cards, load_facts, load_relations
-from vera_shared.room.privacy import personal_card_events
 
 #: Супергруппа для владельца — та же группа.
 _ONE_KIND = {"supergroup": "group"}
@@ -117,9 +117,9 @@ def _supported(row: Any) -> bool:
 async def open_facts(s: AsyncSession, reader: Reader, *statuses: FactStatus) -> tuple[list[Statement], int]:
     """Факты в этих состояниях с доступным источником и сколько их всего."""
     rows = await load_facts(s, *statuses)
-    carded = await personal_card_events(
+    named = await explicitly_personal(
         s, {row[name] for row in rows for name in ("event_id", "question_id") if row[name] is not None})
-    kept = [row for row in rows if _supported(row) and not carded & {row["event_id"], row["question_id"]}]
+    kept = [row for row in rows if _supported(row) and not named & {row["event_id"], row["question_id"]}]
     return await _visible([_fact(row) for row in kept], reader), len(rows)
 
 

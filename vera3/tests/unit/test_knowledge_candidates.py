@@ -13,6 +13,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox.policy import record_answer
 from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.candidates import FactMoved, NoSuchFact, load_candidates
 from vera_shared.knowledge.entity_keys import entity_key
@@ -38,6 +39,14 @@ async def cafe(sqlite_db) -> int:
 async def _mark(event: int, personal: bool | None) -> None:
     async with get_session() as s:
         s.add(InboxItemRow(source_kind="event", source_ref=str(event), personal=personal, occurred_at=NOW))
+
+
+async def _named_personal(verdict: int, answered: int) -> None:
+    """Диспетчер назвал проект личным, владелец ответил «это личное»: отметка на записи остаётся пустой."""
+    async with get_session() as s:
+        s.add(InboxItemRow(source_kind="event", source_ref=str(verdict), occurred_at=NOW,
+                           kv_receipt={"project": "family"}))
+        await record_answer(s, answered, None, "это личное", "О чём это?")
 
 
 async def _personal_card(event: int) -> None:
@@ -111,13 +120,15 @@ async def test_an_unmarked_record_is_work_for_parsing_only(cafe):
     for event, mark in ((unmarked, None), (personal, True), (cleared, False), (carded, None)):
         await _mark(event, mark)
     await _personal_card(carded)
-    events = [unmarked, personal, cleared, carded]
+    verdict, answered = await add_event("v"), await add_event("ans")
+    await _named_personal(verdict, answered)
+    events = [unmarked, personal, cleared, carded, verdict, answered]
     async with get_session() as s:
         parsing = await load_contexts(s, events)
         strict = await load_contexts(s, events, unmarked_is_personal=True)
         readable = await readable_rows(s, events, Reader.OWNER, await load_accounts(s))
-    assert [parsing[event].private for event in events] == [False, True, False, True]
-    assert [strict[event].private for event in events] == [True, True, False, True]
+    assert [parsing[event].private for event in events] == [False, True, False, True, True, True]
+    assert [strict[event].private for event in events] == [True, True, False, True, True, True]
     assert personal_mark(None, None) is None and readable <= set(events)
 
 
