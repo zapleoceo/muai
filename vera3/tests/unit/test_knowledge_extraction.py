@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
@@ -10,12 +11,14 @@ from vera_shared.knowledge.extraction import (
     MAX_QUESTION,
     MAX_VALUE,
     RULE,
+    UNMARKED_RULE,
     EventContext,
     Question,
     kept_out,
     rule_facts,
 )
-from vera_shared.knowledge.facts import FactStatus
+from vera_shared.knowledge.facts import Fact, FactStatus
+from vera_shared.knowledge.facts_repo import next_versions
 from vera_shared.knowledge.model_facts import BadAnswer, model_facts, parse_facts
 from vera_shared.knowledge.queue import Change, Mutation, SourceRef
 
@@ -168,3 +171,12 @@ def test_the_number_of_a_fact_must_be_in_its_quote():
     answers = _answer({"attribute": "сумма", "value": "1200000 за кофе", "quote": "1 200 000 VND"},
                       {"attribute": "сумма", "value": "5000", "quote": "за кофе"})
     assert [f.value for f in parse_facts(answers, view, WORK, _mutation(view))] == ["1200000 за кофе"]
+
+
+def test_the_cycle_mark_is_not_a_new_rule():
+    """Проход по истории и цикл правил разбирают одну ревизию: факт один, второй версии нет."""
+    mutation = Mutation(SourceRef("vera_chat", "dima", "1", "r"), Change.NEW, 1)
+    fact = Fact("person:1", "решение", "едем", "author", mutation.ref, rule=RULE, seq=1)
+    for before, after in ((RULE, UNMARKED_RULE), (UNMARKED_RULE, RULE)):
+        assert next_versions([replace(fact, rule=before)], replace(fact, rule=after), mutation) == []
+    assert len(next_versions([replace(fact, rule="rules-1")], replace(fact, rule=UNMARKED_RULE), mutation)) == 2

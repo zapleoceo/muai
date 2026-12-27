@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.knowledge.events_view import event_key
 from vera_shared.knowledge.facts import (
     LIVE,
+    UNMARKED_SUFFIX,
     Evidence,
     Fact,
     FactStatus,
@@ -118,9 +119,11 @@ async def save_verdict(s: AsyncSession, fact: Fact, reviewer: str) -> None:
 def _read_again(last: Fact, fresh: Fact) -> list[Fact]:
     """Ту же ревизию разобрали снова, например новым правилом. Решение человека о ней остаётся в силе."""
     same = (last.value, last.unit, last.question) == (fresh.value, fresh.unit, fresh.question)
+    # Метка цикла правил не делает правило новым: иначе он и проход по истории переписывали бы факт друг за другом.
+    same_rule = (last.rule or "").removesuffix(UNMARKED_SUFFIX) == (fresh.rule or "").removesuffix(UNMARKED_SUFFIX)
     if last.status is FactStatus.PROPOSED:
         # У нового правила своя точность, поэтому и кандидат у него свой.
-        return [] if same and last.rule == fresh.rule else [replace(last, status=FactStatus.SUPERSEDED), fresh]
+        return [] if same and same_rule else [replace(last, status=FactStatus.SUPERSEDED), fresh]
     if same:
         return []
     return [fresh] if last.status is FactStatus.REJECTED else []
