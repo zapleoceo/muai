@@ -9,6 +9,8 @@
 # deploy_entrypoint.sh), refs/vera3/previous — здоровая до неё (ставится здесь).
 DEPLOYED_REF=refs/vera3/deployed
 PREVIOUS_REF=refs/vera3/previous
+# shellcheck source=prune/retention.sh
+source "$(dirname "${BASH_SOURCE[0]}")/prune/retention.sh"
 
 
 git_checkout() { git -C "$CHECKOUT_DIR" "$@"; }
@@ -124,20 +126,99 @@ restore_release() {
 }
 
 
-# После успеха прошлая здоровая версия — цель следующего отката, теги старше неё снимаются.
-# Сбой здесь не повод проваливать принятую выкладку: лишний тег только занимает место.
+# Все откатные теги одним запросом. Сбой запроса — не то же, что отсутствие тега: после сбоя
+# уборка не снимает ничего.
+rollback_inventory() {
+    docker images --filter 'reference=vera3-*:rollback-*' --format '{{.Repository}}:{{.Tag}}' </dev/null
+}
+
+
+# Полна ли версия $1 по уже полученному списку тегов $2.
+listed_snapshot() {
+    local file image
+    file=$(snapshot_file "$1")
+    [ -s "$file" ] || return 1
+    while read -r image; do
+        grep -qxF -- "$image:rollback-$1" <<< "$2" || return 1
+    done < "$file"
+}
+
+
+# Версии с полным снимком по списку тегов $1, новейшая по времени замены первой (mtime манифеста).
+saved_releases() {
+    local dir names release
+    dir=$(dirname "$(snapshot_file x)")
+    [ -d "$dir" ] || return 0
+    names=$(ls -t "$dir") || return 1
+    for release in $names; do
+        [[ "$release" =~ ^[0-9a-f]{40}$ ]] || continue
+        if listed_snapshot "$release" "$1"; then
+            echo "$release"
+        fi
+    done
+}
+
+
+# Снимает теги одной старой версии: только из её манифеста и только сервисов из compose ($3).
+# Метка .drop ставится до удаления: после сбоя следующий проход доделывает уже неполную версию.
+drop_release() {
+    local release="$1" tags="$2" services="$3" file image left=""
+    file=$(snapshot_file "$release")
+    : > "$file.drop" || return 0
+    while read -r image; do
+        grep -qxF -- "$image:rollback-$release" <<< "$tags" || continue
+        if ! grep -qxF -- "${image#vera3-}" <<< "$services"; then
+            left=1
+        elif ! docker rmi "$image:rollback-$release" >/dev/null 2>&1 </dev/null; then
+            echo "ВНИМАНИЕ: тег $image:rollback-$release не снят, список образов этой версии сохранён"
+            left=1
+        fi
+    done < "$file"
+    if [ -z "$left" ]; then
+        rm -f -- "$file" "$file.drop"
+    fi
+}
+
+
+# После успеха прошлая здоровая версия — цель следующего отката. Текущая и previous не снимаются
+# никогда; всего с previous остаётся IMAGE_ROLLBACK_KEEP версий.
+# Сбой здесь не повод проваливать принятую выкладку: лишний тег только занимает место. Если список
+# тегов, версий или сервисов не получен или защищённая версия неполна, не снимается ничего.
 remember_previous_release() {
-    local healthy="$1" keep tagged
-    if [ -n "$healthy" ] && [ "$healthy" != "$(release_commit HEAD)" ]; then
+    local healthy="$1" current previous tags saved services keep file release
+    current=$(release_commit HEAD)
+    if [ -n "$healthy" ] && [ "$healthy" != "$current" ]; then
         if ! git_checkout update-ref "$PREVIOUS_REF" "$healthy"; then
             echo "ВНИМАНИЕ: $PREVIOUS_REF не обновлена, команда отката вернёт более старую версию"
             return 0
         fi
+        touch -c "$(snapshot_file "$healthy")" || true
     fi
-    keep=$(release_commit "$PREVIOUS_REF") || return 0
-    for tagged in $(docker images --filter 'reference=vera3-*:rollback-*' --format '{{.Repository}}:{{.Tag}}' || true); do
-        if [ "${tagged##*:}" != "rollback-$keep" ]; then
-            docker rmi "$tagged" >/dev/null 2>&1 || true
+    previous=$(release_commit "$PREVIOUS_REF") || return 0
+    # С пустым или неверным числом список оставляемых вышел бы пустым и сняли бы всё.
+    if ! [[ "$IMAGE_ROLLBACK_KEEP" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ВНИМАНИЕ: IMAGE_ROLLBACK_KEEP='$IMAGE_ROLLBACK_KEEP' не число от 1, старые копии не сняты"
+        return 0
+    fi
+    if ! tags=$(rollback_inventory) || ! saved=$(saved_releases "$tags") ||
+        ! services=$(cd "$TARGET_DIR/infra" && docker compose config --services </dev/null); then
+        echo "ВНИМАНИЕ: список откатных копий не получен, старые копии не сняты"
+        return 0
+    fi
+    if ! listed_snapshot "$previous" "$tags" ||
+        { [ -s "$(snapshot_file "$current")" ] && ! listed_snapshot "$current" "$tags"; }; then
+        echo "ВНИМАНИЕ: копия текущей или прошлой версии неполна, старые копии не сняты"
+        return 0
+    fi
+    keep=$({ echo "$previous"; grep -vxF -e "$previous" -e "$current" <<< "$saved" || true; } |
+        head -n "$IMAGE_ROLLBACK_KEEP")
+    for file in "$(dirname "$(snapshot_file x)")"/*; do
+        release=${file##*/}
+        [[ "$release" =~ ^[0-9a-f]{40}$ ]] || continue
+        [ "$release" != "$current" ] && [ "$release" != "$previous" ] || continue
+        ! grep -qxF -- "$release" <<< "$keep" || continue
+        if listed_snapshot "$release" "$tags" || [ -e "$file.drop" ]; then
+            drop_release "$release" "$tags" "$services"
         fi
     done
 }

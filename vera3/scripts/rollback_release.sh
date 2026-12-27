@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# rollback_release.sh [--previous] — вернуть прод на здоровую версию:
+# rollback_release.sh [--previous | --list | <коммит>] — вернуть прод на здоровую версию:
 #   ssh hetzner-root bash /var/www/muai-checkout/vera3/scripts/rollback_release.sh
 #
 # Обычно цель — refs/vera3/previous, версия до работающей. Если последняя выкладка сорвалась (флаг
 # vera3-deploy-dirty), цель — refs/vera3/deployed. Автовозврат мог её уже поднять: тогда скрипт
 # ничего не меняет и отвечает кодом 20. Уйти ещё на версию раньше в этом случае — --previous.
+# Хранится несколько версий (infra/prune/retention.sh): --list показывает их, <коммит> из списка
+# возвращает любую.
 # Ничего не собирает: берёт сохранённые образы. Миграции назад не катит. Обрыв связи не мешает.
 #
 # Коммит из master не исчезает: следующая выкладка вернёт и отменённый код. Исправьте или
@@ -27,11 +29,15 @@ rollback() {
     previous=$(release_commit "$PREVIOUS_REF" || true)
     dirty="$(git_checkout rev-parse --absolute-git-dir)/vera3-deploy-dirty"
     target="$previous"
-    if [ -e "$dirty" ] && [ "$WANT" != --previous ]; then
+    if [ -e "$dirty" ] && [ -z "$WANT" ]; then
         target="$deployed"
+    fi
+    if [ -n "$WANT" ] && [ "$WANT" != --previous ]; then
+        target=$(release_commit "$WANT" || true)
     fi
     if ! has_snapshot "$target"; then
         echo "Откатываться не на что: нет сохранённых образов версии '${target:-неизвестна}'"
+        echo "Сохранены: $(saved_releases "$(rollback_inventory)" | tr '\n' ' ')"
         exit 19
     fi
     if [ "$target" = "$deployed" ] && runs_release "$target" && verify_stack restored; then
@@ -47,15 +53,21 @@ rollback() {
         echo "ОТКАТ НЕ ПРИНЯТ: см. строки ПЛОХО выше"
         exit 12
     fi
-    if [ "$target" = "$previous" ]; then
+    # Явно выбранная версия может быть старше previous: та ссылка тогда указывала бы вперёд.
+    if [ -n "$previous" ] && { [ "$target" = "$previous" ] || [ "$target" != "$deployed" ]; }; then
         git_checkout update-ref -d "$PREVIOUS_REF"
     fi
     rm -f -- "$dirty"
     echo "откачено: $target. Миграции остались в базе, отменённый код — в master."
 }
 
-if [ -n "$WANT" ] && [ "$WANT" != --previous ]; then
-    echo "usage: rollback_release.sh [--previous]" >&2
+if [ "$WANT" = --list ]; then
+    tags=$(rollback_inventory)
+    saved_releases "$tags"
+    exit 0
+fi
+if [ -n "$WANT" ] && [ "$WANT" != --previous ] && ! [[ "$WANT" =~ ^[0-9a-f]{7,40}$ ]]; then
+    echo "usage: rollback_release.sh [--previous | --list | <коммит>]" >&2
     exit 2
 fi
 take_lock
