@@ -19,6 +19,7 @@ from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.candidates import FactMoved, NoSuchFact, load_candidates
 from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.event_context import load_contexts
+from vera_shared.knowledge.extraction import RULE, UNMARKED_RULE
 from vera_shared.knowledge.facts import FactStatus
 from vera_shared.knowledge.origins import personal_mark, readable_rows
 from vera_shared.knowledge.scope import Reader
@@ -115,9 +116,9 @@ async def test_what_became_personal_is_closed_everywhere(cafe, status):
 @pytest.mark.parametrize("status", ["proposed", "confirmed"])
 async def test_only_the_rules_cycle_fact_survives_an_empty_mark(cafe, status):
     """Без отметки виден факт цикла правил; факт модели и прохода по истории — нет."""
-    for key, rule, run, mark in (("pilot", "rules-3", None, None), ("history", "rules-3", 7, None),
-                                 ("model", None, None, None), ("own", "rules-3", None, True),
-                                 ("carded", "rules-3", None, None)):
+    for key, rule, run, mark in (("pilot", UNMARKED_RULE, None, None), ("history", RULE, 7, None),
+                                 ("model-cycle", RULE, None, None), ("model", None, None, None),
+                                 ("own", UNMARKED_RULE, None, True), ("carded", UNMARKED_RULE, None, None)):
         event = await add_event(key)
         await add_fact(entity_key(cafe), event, key, key=key, status=status)
         await _mark(event, mark)

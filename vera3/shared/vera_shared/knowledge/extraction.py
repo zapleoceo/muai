@@ -20,6 +20,8 @@ from vera_shared.projects.rules import VALID_PROJECTS
 from vera_shared.room.personal import private_project
 
 RULE = "rules-3"
+#: Факт цикла `rules`: при нём запись без отметки читается как рабочая, и по метке это помнят показ и подтверждение.
+UNMARKED_RULE = f"{RULE}+unmarked"
 DECISION, ANSWER = "решение", "ответ"
 MAX_VALUE = 500
 MAX_QUESTION = 300

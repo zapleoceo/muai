@@ -23,6 +23,7 @@ from vera_shared.graph.unmerge import unmerge
 from vera_shared.knowledge import facts_worker
 from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.events_view import event_key
+from vera_shared.knowledge.extraction import UNMARKED_RULE
 from vera_shared.knowledge.facts import Fact, evidence_of
 from vera_shared.knowledge.facts_lock import lock_fact_moves
 from vera_shared.knowledge.facts_repo import load_history
@@ -187,6 +188,7 @@ async def test_only_the_rules_cycle_takes_an_unmarked_record(db, monkeypatch, mo
     await run_pass(10)
     await run_facts(10, _forbidden)
     assert len(await _facts(db)) == facts
+    assert [r[0] for r in await db.fetch("SELECT rule FROM knowledge_facts")] == [UNMARKED_RULE] * facts
 
 
 async def test_off_leaves_the_queue_as_it_was(db, monkeypatch):

@@ -11,7 +11,7 @@ from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.answers import load_questions
 from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.events_view import EventView, event_key
-from vera_shared.knowledge.extraction import EventContext, kept_out, topic_of
+from vera_shared.knowledge.extraction import UNMARKED_RULE, EventContext, kept_out, topic_of
 from vera_shared.knowledge.facts import Fact, FactStatus, move
 from vera_shared.knowledge.facts_lock import lock_fact_writes
 from vera_shared.knowledge.facts_repo import load_history, save_verdict
@@ -81,7 +81,7 @@ async def _still_said(s: AsyncSession, fact: Fact, row_id: int | None) -> bool:
                              {"key": event_key(*fact.source.event)})).one()
     question = (await load_questions(s, [view], is_open)).get(view.row_id)
     # Кандидата цикла правил сверяют по тому же правилу, по которому он записан.
-    contexts = await load_contexts(s, [view.row_id], unmarked_is_work=fact.rule is not None and fact.run_id is None)
+    contexts = await load_contexts(s, [view.row_id], unmarked_is_work=fact.rule == UNMARKED_RULE)
     context = contexts.get(view.row_id, EventContext())
     return (tuple(state) == (fact.seq, False) and fact.question == (question.ref if question else None)
             and not kept_out(view, context, question) and fact.entity_id == topic_of(context, question))

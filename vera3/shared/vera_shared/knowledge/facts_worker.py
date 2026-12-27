@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from dataclasses import replace
 from datetime import timedelta
 
 from vera_shared.db.engine import get_session
@@ -14,7 +15,7 @@ from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.answers import load_questions
 from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.events_view import EventView
-from vera_shared.knowledge.extraction import EventContext, Question, rule_facts
+from vera_shared.knowledge.extraction import UNMARKED_RULE, EventContext, Question, rule_facts
 from vera_shared.knowledge.facts import Fact
 from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.mode import FactsMode, facts_mode, facts_since
@@ -77,6 +78,8 @@ async def _process(item: Claimed, ask: Ask | None, unmarked_is_work: bool) -> st
         await postpone_item(item, "revision_changed", CHANGED_RETRY)
         return "changed"
     facts = await _extract(found, item, ask)
+    if unmarked_is_work:
+        facts = [replace(fact, rule=UNMARKED_RULE) for fact in facts]
     if not await finish_item(item, facts):
         return "outdated"
     return "facts" if facts else "empty"

@@ -7,12 +7,13 @@ from typing import Any
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.knowledge.extraction import UNMARKED_RULE
 from vera_shared.knowledge.facts import FactStatus
 
 _EVENT = ("e.id AS event_id, e.source, e.account, e.metadata->>'board_id' AS board, e.occurred_at, "
           "e.triage_status AS event_status")
 # Факт цикла правил (`pilot`) записан и по записи без отметки, поэтому закрывает его только явная отметка события.
-_PILOT = "(f.rule IS NOT NULL AND f.run_id IS NULL)"
+_PILOT = f"(COALESCE(f.rule, '') = '{UNMARKED_RULE}')"
 _PERSONAL = ("EXISTS (SELECT 1 FROM inbox_items i WHERE i.source_kind = 'event' AND {mark}"
              " AND i.source_ref = CAST({event}.id AS text))")
 _STRICT = "i.personal IS NOT FALSE"
