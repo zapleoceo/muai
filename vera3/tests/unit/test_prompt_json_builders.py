@@ -155,8 +155,6 @@ ALLOWED = {
     (CONSOLE + "department/decision.py", "parts"): "ключ",
     (CONSOLE + "studio_team/engine.py", "[key, agent['version'], rev, prompt, priority, previous, run, index, "
                                         "scope.receipt]"): "отпечаток",
-    (CONSOLE + "office_pm.py", "(project.casefold(), ' '.join(title.casefold().split()), "
-                               "' '.join(goal.casefold().split()), trusted)"): "отпечаток",
     # Ниже маскирования целого запроса не было и раньше: поля отбирает сам модуль.
     (CONSOLE + "department/decision.py", "context"): "событие и документы скрыты при чтении",
     (CONSOLE + "studio_team/engine.py", "context"): "источники Студии",
