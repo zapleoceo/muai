@@ -4,9 +4,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 COPY shared/constraints/ /constraints/
 COPY shared/ /tmp/shared/
 RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/shared && rm -rf /tmp/shared
-# Запасной разбор входящих в пульте идёт тем же кодом, что и служба диспетчера.
-COPY services/dispatcher/ /tmp/dispatcher/
-RUN pip install --no-cache-dir -c /constraints/default.txt /tmp/dispatcher && rm -rf /tmp/dispatcher
 COPY services/dashboard/pyproject.toml ./
 # Правила триажа из кода пульт показывает только для чтения (prompt_code_rules.py).
 COPY services/brain-triage/src/brain_triage/ ./src/brain_triage/

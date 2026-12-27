@@ -14,11 +14,11 @@ class CodeRule(NamedTuple):
 
 
 CODE_RULES = tuple(CodeRule(*row) for row in (
-    ("dispatcher", "Что есть у диспетчера", "server_dispatcher.prompt:HAVE"),
-    ("dispatcher", "Формат решения", "server_dispatcher.prompt:GOOD"),
-    ("dispatcher", "Когда нужен исполнитель", "server_dispatcher.prompt:OWN"),
-    ("dispatcher", "Правила владельца, если поле в Пульте пустое", "server_dispatcher.owner_rules:DEFAULT_RULES"),
-    ("dispatcher", "Повторная проверка вопроса", "dashboard.console.inbox.revisits:GUIDE"),
+    ("dispatcher", "Что есть у диспетчера", "vera_shared.inbox.dispatch_core.prompt:HAVE"),
+    ("dispatcher", "Формат решения", "vera_shared.inbox.dispatch_core.prompt:GOOD"),
+    ("dispatcher", "Когда нужен исполнитель", "vera_shared.inbox.dispatch_core.prompt:OWN"),
+    ("dispatcher", "Правила владельца, если поле в Пульте пустое", "vera_shared.inbox.dispatch_core.owner_rules:DEFAULT_RULES"),
+    ("dispatcher", "Повторная проверка вопроса", "vera_shared.inbox.runtime_rapid.revisits:GUIDE"),
     ("triage", "Контекст владельца", "brain_triage.prompts:_TRIAGE_CONTEXT"),
     ("triage", "Правила проекта и вида события", "brain_triage.prompts:_TRIAGE_RULES"),
     ("triage", "Темы", "brain_triage.prompts:_TRIAGE_TOPICS"),

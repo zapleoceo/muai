@@ -6,7 +6,6 @@ import pytest
 from dashboard.console import office_pm as pm
 from dashboard.console import pm_brief, pm_brief_role, studio_tasks
 from dashboard.console.department import store
-from dashboard.console.inbox import delivery, delivery_issue, jobs, repo, selection
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import pm_turn, subscription
 from sqlalchemy import select
@@ -14,6 +13,9 @@ from test_inbox_dispatch import add
 from test_inbox_routing import here
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import delivery, delivery_issue, selection
 from vera_shared.office.request_terms import terms
 from vera_shared.timeutil import utc_naive_now
 

@@ -2,11 +2,13 @@
 import importlib
 
 import pytest
-from dashboard.console.inbox import dispatch, feed, repo, security
+from dashboard.console.inbox import dispatch, feed
 from dashboard.console.studio_team import state as st
 from sqlalchemy.exc import OperationalError
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import owner_actions as oa
+from vera_shared.inbox.runtime_rapid import security
 from vera_shared.timeutil import utc_naive_now
 
 importlib.import_module("vera_shared.db.models_office_registry")  # FK office_offers → office_executors

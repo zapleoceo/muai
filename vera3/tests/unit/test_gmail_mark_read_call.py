@@ -8,15 +8,16 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import yaml
-from dashboard.console.inbox import mark_read as caller
-from dashboard.console.inbox import rapid, repo
-from dashboard.console.inbox.mark_read_ci import admitted
-from dashboard.console.inbox.mark_read_gate import may_mark_read
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import SECRET, WORK, Gmail, letter, seed_letter, wire
 from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid import mark_read as caller
+from vera_shared.inbox.runtime_rapid import rapid
+from vera_shared.inbox.runtime_rapid.mark_read_ci import admitted
+from vera_shared.inbox.runtime_rapid.mark_read_gate import may_mark_read
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

@@ -9,10 +9,11 @@ import httpx
 import pytest
 from console_kit import BASE, client, console_app
 from dashboard.console import whatsapp
-from dashboard.console.inbox import catchup, feed, repo, sources
+from dashboard.console.inbox import catchup, feed, sources
 from fastapi import HTTPException
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure
+from vera_shared.inbox import event_repo as repo
 from vera_shared.ingest.authorship import OWNER, resolve_author
 from vera_shared.timeutil import utc_naive_now
 

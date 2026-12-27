@@ -9,8 +9,6 @@ from datetime import timedelta
 
 import pytest
 from dashboard.absent_responsible import replace_absent
-from dashboard.console.inbox import selection
-from dashboard.pm_recovery import recover
 from office_pm_helpers import listening, quota
 from test_inbox_dispatch import add
 from test_inbox_routing import here
@@ -24,6 +22,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Rep
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox.delivery import selection
 from vera_shared.office import (
     batch_quota,
     pm_access,
@@ -32,6 +31,7 @@ from vera_shared.office import (
     pm_model_fit,
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.pm_recovery import recover
 from vera_shared.room import task_queue
 from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.lease_instances import register_instance

@@ -22,6 +22,7 @@ from vera_shared.office.pm_presence import (
     detached,
     sync_due,
 )
+from vera_shared.office.pm_recovery import recover
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import PERMANENT_NAMES
@@ -33,7 +34,6 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.writer_kind import is_executor
-from dashboard.pm_recovery import recover
 
 log = logging.getLogger(__name__)
 SILENT = timedelta(minutes=15)

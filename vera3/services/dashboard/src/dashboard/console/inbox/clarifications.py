@@ -6,23 +6,24 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.tx_retry import TransactionCancelled, run_transaction
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import (
     KIND,
     answer_clarification,
     answer_fields,
 )
 from vera_shared.inbox.new_answer import told
-from vera_shared.office.intake_common import office_room
-from vera_shared.redact_view import redact_view
-
-from dashboard.console.inbox import repo, revisit_match, revisits
-from dashboard.console.inbox.policy import (
+from vera_shared.inbox.read_policy import (
     CHANNELS,
     SYSTEM,
     classify,
     veranda_mail,
     visible,
 )
+from vera_shared.inbox.runtime_rapid import revisit_match, revisits
+from vera_shared.office.intake_common import office_room
+from vera_shared.redact_view import redact_view
+
 from dashboard.console.inbox.question_groups import _signal_group
 from dashboard.console.project_filter import DisplayScope
 

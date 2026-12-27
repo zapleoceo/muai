@@ -5,10 +5,10 @@ import asyncio
 import logging
 from datetime import timedelta
 
+from vera_shared.inbox.read_policy import Row
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import mirror
-from dashboard.console.inbox.policy import Row
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
 

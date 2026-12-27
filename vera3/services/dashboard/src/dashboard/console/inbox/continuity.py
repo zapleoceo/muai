@@ -9,6 +9,8 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
 from vera_shared.inbox.answer_intent import is_no_task_answer, no_task_reason
 from vera_shared.inbox.clarification import (
     KIND,
@@ -16,11 +18,13 @@ from vera_shared.inbox.clarification import (
     is_answered,
     learn_answer,
 )
+from vera_shared.inbox.read_policy import CHANNELS
+from vera_shared.inbox.runtime_rapid import unapplied
+from vera_shared.inbox.runtime_rapid.recovery_links import _linked, protected
 from vera_shared.office.intake_common import office_room
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import jobs, recovery, recovery_query, repo, unapplied
-from dashboard.console.inbox.policy import CHANNELS
+from dashboard.console.inbox import recovery, recovery_query
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -57,8 +61,8 @@ async def _restore(ident, now):
         if (receipt.get("task_id") or receipt.get("pm_preparing")
                 or receipt.get("tx_id") is not None or receipt.get("owner_action_id")
                 or receipt.get("dispatcher_reaction") == "to_finance" or receipt.get("reaction") == "finance"
-                or await db.scalar(select(recovery_query.protected(key)))
-                or await recovery._linked(db, ident)):
+                or await db.scalar(select(protected(key)))
+                or await _linked(db, ident)):
             return False
         if not answered:
             since = max(datetime.fromisoformat(cutoff),

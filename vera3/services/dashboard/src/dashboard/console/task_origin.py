@@ -8,10 +8,10 @@ from fastapi import HTTPException, Query, Request
 from pydantic import BaseModel
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.read_policy import NAMES, channel
 from vera_shared.room import privacy
 
-from dashboard.console.inbox import repo
-from dashboard.console.inbox.policy import NAMES, channel
 from dashboard.console.task_source import source_events
 
 

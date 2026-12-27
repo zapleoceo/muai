@@ -1,42 +1,22 @@
 """Server side of the permission to mark a letter read: everything is read again from the database."""
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-from datetime import timedelta
 
 from fastapi import APIRouter, HTTPException, Request
 from vera_shared.auth import internal_secret_ok
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid.mark_read_ci import admitted
+from vera_shared.inbox.runtime_rapid.mark_read_timing import WINDOW, fresh, stamp
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import message_id
-from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console.inbox import marks, repo
-from dashboard.console.inbox.mark_read_ci import admitted
-from dashboard.console.inbox.policy import Row
+from dashboard.console.inbox import marks
 from dashboard.console.studio_team import state as st
 
-NEW = timedelta(hours=1)
-# The decision is usually saved before triage ends; the letter is looked at again after these pauses.
-TRIAGE_WAITS = (0, 20, 60, 180, 600)
-# A failed run waits for somebody to take or close its card, which often takes hours.
-WINDOW = timedelta(hours=24)
 # Reactions of an inbox_items row that leave the letter nobody's business.
 _QUIET = (None, "no_action", "spam")
 router = APIRouter()
-
-
-def stamp(receipt: Row) -> str:
-    """Version of the whole saved decision: any later change gives another one."""
-    text = json.dumps(receipt, sort_keys=True, ensure_ascii=False, default=str)
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def fresh(row: Row, window: timedelta = NEW) -> bool:
-    """History is never marked: both the letter and its arrival are recent."""
-    since = utc_naive_now() - window
-    return all(row.get(key) is not None and row[key] >= since for key in ("at", "received_at"))
 
 
 async def refusal(asked: gmail_mark_read.MarkRead) -> str | None:

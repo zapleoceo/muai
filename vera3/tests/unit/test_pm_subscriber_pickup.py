@@ -1,8 +1,8 @@
 """Live subscribers can take one PM task, under their own principal."""
 import pytest
-from dashboard.console.inbox import selection
 from test_inbox_dispatch import add
 from test_pm_model_routing import ASTRA, COMPLEX, OPUS, _card, _grant, _live, _taken
+from vera_shared.inbox.delivery import selection
 from vera_shared.timeutil import utc_naive_now
 
 

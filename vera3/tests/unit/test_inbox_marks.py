@@ -18,8 +18,8 @@ def test_reactions_match_contract():
 
 @pytest.mark.asyncio
 async def test_summary_uses_dispatcher_deadline(sqlite_db):
-    from server_dispatcher.trace import sla_state
     from vera_shared.db.models_inbox import InboxItemRow
+    from vera_shared.inbox.dispatch_core.trace import sla_state
     from vera_shared.timeutil import utc_naive_now
 
     now = utc_naive_now()

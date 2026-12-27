@@ -14,17 +14,18 @@ from bot_telegram.office_closures import pass_once
 from bot_telegram.office_notice_worker import send_next_notice
 from bot_telegram.office_questions import send_next
 from bot_telegram.owner_mail_worker import deliver_due
-from dashboard.console.inbox import jobs
 from server_dispatcher import live
-from server_dispatcher.context_client import ContextResult
-from server_dispatcher.decide import Ports
-from server_dispatcher.owner_rules import OwnerRules
 from server_dispatcher.queue_client import QueueResult
 from sqlalchemy import func, select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import jobs
+from vera_shared.inbox.dispatch_core.context_client import ContextResult
+from vera_shared.inbox.dispatch_core.decide import Ports
+from vera_shared.inbox.dispatch_core.owner_rules import OwnerRules
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.ingest import insert_events
 from vera_shared.room import qa_submit, qa_take, qa_verdict
 from vera_shared.room.lease_instances import register_instance
@@ -106,7 +107,7 @@ async def triage(answer: QueueResult = ASSIGN) -> bool:
     if ticket is None:
         return False
     model = Model(answer)
-    _, _, fault = await live._handle(Ports(Context(), model, _rules), ticket)
+    _, _, fault = await live._handle(Ports(Context(), model, _rules), ticket, process_event=rapid.process_event)
     assert (fault, model.asked) == (None, 1)
     return True
 

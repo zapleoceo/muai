@@ -1,7 +1,7 @@
 """Explicit owner-only no-reply action: no dispatch, no outgoing reply and no change to the source."""
 import pytest
 from console_kit import client, console_app
-from dashboard.console.inbox import jobs, reply_resolution, repo
+from dashboard.console.inbox import reply_resolution
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from test_inbox_dispatch import add
@@ -9,6 +9,8 @@ from test_inbox_undecided import card, message
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
 from vera_shared.inbox.clarification import request_clarification
 from vera_shared.pult_bridge import VIA_MCP
 

@@ -8,10 +8,10 @@ from typing import Any
 import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
+from vera_shared.ingest.event_text import describe, parse_content, snippet_of
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.vera.gate import WRITE, section_router
-from dashboard.event_text import describe, parse_content, snippet_of
 from dashboard.search_view import SOURCES_SHOWN, headline
 from dashboard.source_registry import resolve_source
 

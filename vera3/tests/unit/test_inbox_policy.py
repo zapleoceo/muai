@@ -5,10 +5,10 @@ from datetime import timedelta
 import pytest
 from console_kit import client, console_app
 from dashboard.console.studio_team import state
-from server_dispatcher.decide import decide
-from server_dispatcher.live import _route
 from test_server_dispatcher_core import T0, Clock, FakeQueue, item, ok_result, ports
 from vera_shared.db.models import EventRow, ProjectMembershipRow
+from vera_shared.inbox.dispatch_core.decide import decide
+from vera_shared.inbox.dispatch_core.decide_row import _route
 from vera_shared.inbox.policy import (
     AGENT_RULES_KIND,
     QUESTION,

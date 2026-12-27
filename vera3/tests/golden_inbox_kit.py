@@ -9,19 +9,17 @@ from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
-from dashboard.console.inbox import jobs, policy, rapid, worker
-from dashboard.console.inbox import repo as inbox
+from dashboard.console.inbox import worker
 from dashboard.console.studio_team import state as st
 from golden_inbox_cases import Case
-from server_dispatcher.context_client import ContextResult
-from server_dispatcher.decide import Ports, QueuePort
-from server_dispatcher.live import TARGET_S, decide_row
-from server_dispatcher.owner_rules import load_owner_rules
+from server_dispatcher.live import TARGET_S
 from server_dispatcher.queue_client import QueueResult
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.inbox import alarm, repo
+from vera_shared.inbox import alarm, jobs, repo
+from vera_shared.inbox import event_repo as inbox
+from vera_shared.inbox import read_policy as policy
 from vera_shared.inbox.clarification import (
     KIND as QUESTION,
 )
@@ -30,8 +28,13 @@ from vera_shared.inbox.clarification import (
     request_clarification,
 )
 from vera_shared.inbox.contracts import InboxCandidate
+from vera_shared.inbox.dispatch_core.context_client import ContextResult
+from vera_shared.inbox.dispatch_core.decide import Ports, QueuePort
+from vera_shared.inbox.dispatch_core.decide_row import decide_row
+from vera_shared.inbox.dispatch_core.owner_rules import load_owner_rules
 from vera_shared.inbox.policy import QUESTION as QUESTION_TEXT
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, load_project_rules
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.inbox.wake import MEDIA, TRIAGE, wake
 from vera_shared.office.intake_common import office_room
 from vera_shared.pult_bridge import ACTOR, VIA_MCP

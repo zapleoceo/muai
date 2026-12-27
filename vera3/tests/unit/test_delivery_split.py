@@ -4,7 +4,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from dashboard.console.inbox import (
+from vera_shared.inbox.delivery import (
     delivery,
     delivery_accept,
     delivery_hold,

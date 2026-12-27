@@ -3,19 +3,21 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import continuity, jobs, rapid, recovery, repo
+from dashboard.console.inbox import continuity, recovery
 from dashboard.console.studio_team import state as st
 from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import configure, lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox import policy
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs, policy
 from vera_shared.inbox.clarification import (
     KIND,
     answer_clarification,
     request_clarification,
 )
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

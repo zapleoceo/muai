@@ -6,68 +6,35 @@ limit reservations, schedule triggers and run transitions never interleave, per 
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from contextvars import ContextVar
-from datetime import UTC, datetime, timedelta, timezone
-from typing import Any
-from weakref import WeakKeyDictionary
+from contextlib import AbstractAsyncContextManager
+from datetime import UTC, datetime
 
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db import studio_state
 from vera_shared.db.engine import get_session
+from vera_shared.db.studio_state import TZ as TZ
+from vera_shared.db.studio_state import Row as Row
+from vera_shared.db.studio_state import _local_lock as _local_lock
+from vera_shared.db.studio_state import _tx as _tx
+from vera_shared.db.studio_state import clock as clock
 
 from dashboard.console.studio_team import repo
 
-TZ = timezone(timedelta(hours=7))
-Row = dict[str, Any]
 ACTIVE = ("queued", "running", "sending")
 RECENT_RUNS = 80
-_tx: ContextVar[AsyncSession | None] = ContextVar("studio_tx", default=None)
-_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
 
 
-def clock() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+def atomic() -> AbstractAsyncContextManager[None]:
+    return studio_state.atomic(session_factory=get_session, local_lock=_local_lock)
 
 
-def _local_lock() -> asyncio.Lock:
-    loop = asyncio.get_running_loop()
-    if (lock := _locks.get(loop)) is None:
-        lock = _locks[loop] = asyncio.Lock()
-    return lock
-
-
-@asynccontextmanager
-async def atomic() -> AsyncIterator[None]:
-    """One transaction under the Studio lock; nested calls join the outer one."""
-    if _tx.get() is not None:
-        yield
-        return
-    async with _local_lock(), get_session() as session:
-        await repo.lock_all(session)
-        token = _tx.set(session)
-        try:
-            yield
-        finally:
-            _tx.reset(token)
-
-
-@asynccontextmanager
-async def _use() -> AsyncIterator[AsyncSession]:
-    current = _tx.get()
-    if current is not None:
-        yield current
-        return
-    async with get_session() as session:
-        yield session
+def _use() -> AbstractAsyncContextManager[AsyncSession]:
+    return studio_state._use(session_factory=get_session)
 
 
 async def find(kind: str, key: str) -> Row | None:
-    async with _use() as s:
-        body = await repo.get_body(s, kind, key, lock=_tx.get() is not None)
-    return dict(body) if body else None
+    return await studio_state.find(kind, key, session_factory=get_session)
 
 
 async def require(kind: str, key: str) -> Row:
@@ -100,10 +67,7 @@ async def scheduled_duty_runs(duties: list[str]) -> dict[str, Row]:
 
 
 async def put(kind: str, key: str, body: Row) -> Row:
-    data = {**body, "id": key}
-    async with _use() as s:
-        await repo.upsert(s, kind, key, data)
-    return data
+    return await studio_state.put(kind, key, body, session_factory=get_session)
 
 
 async def drop_older(kind: str, before: str) -> None:

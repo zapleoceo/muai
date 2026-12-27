@@ -14,11 +14,12 @@ import asyncio
 import json
 import time
 from contextlib import suppress
-from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
 import httpx
+from vera_shared.inbox.dispatch_core.queue_types import MAX_TOKENS, QueueResult
+from vera_shared.inbox.dispatch_core.verdict import RESPONSE_FORMAT
 from vera_shared.llm.agent_registry import prepare_payload
 from vera_shared.llm.broker_errors import (
     BrokerCallFailed,
@@ -30,38 +31,13 @@ from vera_shared.llm.broker_jobs import poll_job
 from vera_shared.llm.queue_route import is_queue_absent
 from vera_shared.llm.usage_receipts import cache_fields, usage_fields
 
-from server_dispatcher.verdict import RESPONSE_FORMAT
-
 DEFAULT_QUEUE = "agent.office"
-# A ceiling, not an expectation. A verdict with a ready result of 600 characters does not fit into 400 tokens,
-# and a cut JSON is worthless.
-MAX_TOKENS = 1000
 CANCEL_TIMEOUT_S = 0.75
 OUTCOMES = ("ok", "timeout", "refused_policy", "refused_budget", "queue_absent", "error")
 # Точные коды и тексты Брокера: 429 {"error": "request_cap_exhausted"} и cap_message()
 # в aibroker/services/llm_service.py. Подстрока «budget» ловила бы чужие ошибки.
 BUDGET_ERROR_CODES = ("request_cap_exhausted",)
 BUDGET_PHRASES = ("daily budget cap reached", "monthly budget cap reached")
-
-
-@dataclass(frozen=True)
-class QueueResult:
-    outcome: str
-    ms: int
-    text: str = ""
-    error_kind: str | None = None
-    route: dict[str, Any] = field(default_factory=dict)
-    usage: dict[str, Any] = field(default_factory=dict)
-    served_model: str | None = None
-
-    @property
-    def chosen(self) -> dict[str, Any]:
-        value = self.route.get("chosen")
-        return value if isinstance(value, dict) else {}
-
-    @property
-    def refused(self) -> bool:
-        return self.outcome in ("refused_policy", "refused_budget")
 
 
 def _error_code(message: str) -> str | None:

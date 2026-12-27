@@ -7,10 +7,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from bot_telegram import help_worker, result_sender, voice_failures, voice_step
-from dashboard.console.inbox import markers
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.inbox.runtime_rapid import markers
 from vera_shared.room import tasks
 from vera_shared.voice_help import delivery_claim, result_state
 from vera_shared.voice_help.preliminary import handoff_text

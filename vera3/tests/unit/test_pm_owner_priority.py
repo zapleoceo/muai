@@ -1,8 +1,8 @@
 """Priority is independent from technical complexity and untrusted message contents."""
 import pytest
 from dashboard.console import office_pm, studio_tasks
-from dashboard.console.inbox.routing_gate import pm_task
 from dashboard.console.studio_team import state as st
+from vera_shared.inbox.routing_gate import pm_task
 
 
 @pytest.mark.asyncio

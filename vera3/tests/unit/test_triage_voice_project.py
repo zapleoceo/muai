@@ -19,9 +19,9 @@ from brain_triage.prompts import (
     TRIAGE_PROMPT_TEMPLATE,
     build_single_prompt,
 )
-from dashboard.console.inbox.policy import work
 from vera_shared.db.models import EventRow
 from vera_shared.inbox.policy import QUESTION, resolve_project
+from vera_shared.inbox.read_policy import work
 
 WORK_WINDOW = "Оргструктура · Sintegrum OS - Google Chrome"
 PLAIN_WINDOW = "Форма отчёта - Google Chrome"

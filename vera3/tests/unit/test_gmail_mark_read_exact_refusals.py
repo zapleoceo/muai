@@ -7,7 +7,6 @@ import gmail_letter
 import httpx
 import pytest
 from ci_mail_kit import KEY, PAYLOAD, RUN, arrive, ci_env, ci_letter
-from dashboard.console.inbox import repo
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import WORK, Gmail, post, seed_decision, seed_letter, wire
 from ingestor_gmail import mark_read
@@ -17,6 +16,7 @@ from vera_shared.crypto import encrypt
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_mail import OfficeMailItemRow
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.inbox import event_repo as repo
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.office.mail_intake import ci_mark_proof
 from vera_shared.office.mail_intake.ci_rules import SUPERSEDED

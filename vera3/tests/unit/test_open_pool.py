@@ -2,7 +2,6 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import delivery, jobs, selection
 from office_pm_helpers import listening
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
@@ -14,6 +13,8 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import delivery, selection
 from vera_shared.office import pm_presence
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import office_rules, task_queue

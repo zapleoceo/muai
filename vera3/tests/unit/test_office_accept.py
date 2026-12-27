@@ -112,11 +112,12 @@ async def test_unsuitable_session_gets_no_offer_and_accepts_none(sqlite_db, cana
 async def test_stalled_delivery_reissues_on_assignment_and_reaches_real_acceptance(
     sqlite_db, canary, monkeypatch,
 ) -> None:
-    from dashboard.console.inbox import delivery, jobs
     from dashboard.console.studio_team import state as studio
     from vera_shared.db.models_console import ConsoleStudioItemRow
     from vera_shared.db.models_office_offers import OfficeOfferRow
     from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+    from vera_shared.inbox import jobs
+    from vera_shared.inbox.delivery import delivery
     from vera_shared.office.dispatch.accept import office_accept
     from vera_shared.office.registry import probing
     from vera_shared.office.registry.access_probes import PgAccessProbes

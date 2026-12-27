@@ -3,8 +3,7 @@ import json
 from hashlib import sha256
 
 from vera_shared.inbox.policy import QUESTION, source_identity
-
-from dashboard.console.inbox.policy import signals
+from vera_shared.inbox.read_policy import signals
 
 
 def _signal_group(body: dict, event: dict) -> str | None:

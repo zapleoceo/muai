@@ -13,6 +13,9 @@ from sqlalchemy import exists, or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import routing_gate
+from vera_shared.inbox.delivery import selection
 from vera_shared.office import fitness, pm_engine
 from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.agent_names import shown_model
@@ -25,7 +28,6 @@ from vera_shared.room.task_fields import PROJECT_RE
 
 from dashboard.console import actions, office_pm, routes, session
 from dashboard.console.contracts import TaskCard
-from dashboard.console.inbox import repo, routing_gate, selection
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/studio", dependencies=[Depends(session.require_console)])

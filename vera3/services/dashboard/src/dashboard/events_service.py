@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from vera_shared.graph.repo import find_entity_by_alias
+from vera_shared.ingest.event_text import clean_name, parse_content
 
-from dashboard.event_text import clean_name, parse_content
 from dashboard.event_view import mail_addresses
 from dashboard.events_repo import fetch_event_page, get_event_card_row
 from dashboard.events_view import parse_cursor

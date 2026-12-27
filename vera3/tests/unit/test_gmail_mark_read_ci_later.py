@@ -7,8 +7,7 @@ from datetime import timedelta
 import pytest
 from ci_mail_kit import HELD, KEY, RUN, arrive, ci_env
 from ci_path_kit import change, pr_card, settle, world
-from dashboard.console.inbox import mark_read as caller
-from dashboard.console.inbox import mark_read_later, repo
+from dashboard.console.inbox import mark_read_later
 from dashboard.console.studio_team import state as st
 from dashboard.pm_supervision import reconcile_office
 from fastapi import HTTPException
@@ -20,6 +19,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_office_mail import OfficeMailItemRow
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.runtime_rapid import mark_read as caller
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio

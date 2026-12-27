@@ -6,6 +6,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
+Row = dict[str, Any]
+RECEIPT = "inbox_receipt"
+
 SOURCE_KINDS = ("event", "transaction", "system")
 STATUSES = ("new", "deciding", "decided", "closed")
 REACTIONS = (
@@ -63,6 +66,13 @@ class InboxItem:
     steps: list[dict[str, Any]] = field(default_factory=list)
     tx_id: int | None = None
     model_served: str | None = None
+
+
+@dataclass(frozen=True)
+class DispatcherReceipt:
+    item_id: int
+    room_status: str | None
+    task_id: str | None = None
 
 
 class InboxSource(Protocol):

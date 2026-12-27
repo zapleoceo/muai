@@ -4,15 +4,7 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import (
-    dispatch,
-    handover,
-    jobs,
-    rapid,
-    recovery,
-    repo,
-    worker,
-)
+from dashboard.console.inbox import dispatch, recovery, worker
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from server_dispatcher import live
@@ -20,7 +12,10 @@ from sqlalchemy import literal, select
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import job_lease, jobs
 from vera_shared.inbox.clarification import answer_clarification, request_clarification
+from vera_shared.inbox.runtime_rapid import handover, rapid
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -328,7 +323,7 @@ async def test_a_long_outage_never_pauses_an_input_for_more_than_a_quarter_of_an
 
 async def test_a_process_that_dies_in_every_attempt_spends_the_attempts(sqlite_db, monkeypatch):
     await configure()
-    monkeypatch.setattr(jobs, "DUE_NOW", literal("9999"))
+    monkeypatch.setattr(job_lease, "DUE_NOW", literal("9999"))
     await st.put(jobs.INPUT, "1", {"id": "1", "state": "queued", "due": jobs.stamp(utc_naive_now())})
     # Nobody finishes the ticket: each reserve finds the expired lease of a dead process.
     assert "failures" not in await jobs.reserve(jobs.INPUT)
@@ -353,8 +348,8 @@ async def _due(ident, minutes_ago, **fields):
 
 async def test_new_inputs_go_before_repeats_and_repeats_still_advance(sqlite_db, monkeypatch):
     await configure()
-    monkeypatch.setattr(jobs, "DUE_NOW", literal("9999"))
-    monkeypatch.setattr(jobs, "_by_rank", 0, raising=False)
+    monkeypatch.setattr(job_lease, "DUE_NOW", literal("9999"))
+    monkeypatch.setattr(job_lease, "_by_rank", 0, raising=False)
     for ident in range(1, 6):
         await _due(ident, 60 - ident, state="fallback", rechecks=4, manual_review=True)
     await _due(20, 10, state="specialist", rechecks=1)
@@ -369,7 +364,7 @@ async def test_new_inputs_go_before_repeats_and_repeats_still_advance(sqlite_db,
 
 async def test_a_planned_stop_spends_no_attempt(sqlite_db, monkeypatch):
     await configure()
-    monkeypatch.setattr(jobs, "DUE_NOW", literal("9999"))
+    monkeypatch.setattr(job_lease, "DUE_NOW", literal("9999"))
     await add(sqlite_db, event(1))
     await _due(1, 0, at=jobs.stamp(utc_naive_now()))
 
@@ -381,7 +376,7 @@ async def test_a_planned_stop_spends_no_attempt(sqlite_db, monkeypatch):
     for _ in range(jobs.QUICK_FAILURES + 1):
         started = asyncio.Event()
         ticket = await jobs.reserve(jobs.INPUT)
-        attempt = asyncio.create_task(live._handle(None, ticket))
+        attempt = asyncio.create_task(live._handle(None, ticket, process_event=rapid.process_event))
         async with asyncio.timeout(5):
             await started.wait()
         attempt.cancel()

@@ -4,12 +4,12 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from dashboard import pm_recovery
 from dashboard.console import queue_view
 from sqlalchemy import select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.office import pm_recovery
 from vera_shared.office.janitor.repository import return_to_pool
 from vera_shared.office.janitor.rules import Verdict
 from vera_shared.room import (

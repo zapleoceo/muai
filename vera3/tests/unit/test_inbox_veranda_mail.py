@@ -1,16 +1,20 @@
 """Входящее Veranda остаётся в памяти, пока владелец сам не дал поручение."""
 import pytest
-from dashboard.console.inbox import feed, jobs, rapid, repo, worker
-from dashboard.console.inbox.project_sources import known_inbox_project
+from dashboard.console.inbox import feed, worker
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
 from test_inbox_dispatch import add, event
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
 from vera_shared.inbox.alarm import KIND
 from vera_shared.inbox.clarification import KIND as QUESTION
+from vera_shared.inbox.dispatch_core import decide_row
 from vera_shared.inbox.policy import EVENT_KIND, SOURCE_KIND, source_identity
+from vera_shared.inbox.runtime_rapid import rapid
+from vera_shared.inbox.runtime_rapid.project_sources import known_inbox_project
 
 ADDRESS = "payments+1@example.invalid"
 
@@ -37,7 +41,7 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
     def mark_read(*args, **kw):
         pytest.fail("Veranda input must not modify Gmail")
 
-    monkeypatch.setattr(live, "decide", unexpected)
+    monkeypatch.setattr(decide_row, "decide", unexpected)
     monkeypatch.setattr(rapid.mark_read, "after_decision", mark_read)
     security = kind in {"signed_security", "unsigned_security"}
     meta = {"to": f"Project <{ADDRESS}>", "from": "noreply@bybit.com",
@@ -59,7 +63,7 @@ async def test_veranda_before_model_and_security_kept(sqlite_db, monkeypatch, mo
     await add(sqlite_db, row)
     ticket = await start_ticket(17)
     if mode == "live":
-        await live._process(ticket, unexpected)
+        await live._process(ticket, unexpected, process_event=rapid.process_event)
     else:
         await rapid.process_event(ticket, agent=unexpected)
     result = await st.find(repo.RECEIPT, "17")

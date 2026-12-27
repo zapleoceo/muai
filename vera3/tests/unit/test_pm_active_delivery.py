@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 
 import pytest
 from dashboard import pm_supervision
-from dashboard.console.inbox import delivery_recovery, jobs, pickup_backoff
+from dashboard.console.inbox import delivery_recovery
 from office_pm_helpers import listen
 from sqlalchemy import select
 from test_inbox_delivery_recovery import event, task
@@ -14,6 +14,8 @@ from test_pm_complexity import SONNET
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.inbox import jobs
+from vera_shared.inbox.delivery import pickup_backoff
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now

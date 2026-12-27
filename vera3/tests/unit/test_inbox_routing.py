@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 from dashboard.console import studio_tasks
-from dashboard.console.inbox import feed, repo, selection
+from dashboard.console.inbox import feed
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from office_pm_helpers import pm_turn, subscription
@@ -14,6 +14,8 @@ from sqlalchemy import select
 from test_inbox_dispatch import add
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.delivery import selection
 from vera_shared.office import fitness
 from vera_shared.timeutil import utc_naive_now
 

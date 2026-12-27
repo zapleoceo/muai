@@ -2,7 +2,7 @@
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.inbox import continuity, jobs, rapid, recovery, repo
+from dashboard.console.inbox import continuity, recovery
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from test_inbox_continuity import setup_inbox
@@ -10,12 +10,15 @@ from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add, event
 from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import jobs
 from vera_shared.inbox.answer_intent import NO_TASK_REASON, is_no_task_answer
 from vera_shared.inbox.clarification import (
     KIND,
     answer_clarification,
     request_clarification,
 )
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.office.intake_common import office_room
 
 CLEAR = "информация Veranda без задачи"

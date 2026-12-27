@@ -8,6 +8,7 @@ from sqlalchemy import or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_recovery import recover, worth_locking
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room.answer_requeue import requeue_answered
 from vera_shared.room.attention import ANSWERED
@@ -16,7 +17,6 @@ from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_status import FINAL_STATUSES, LIVE_STATUSES
 
 from dashboard.ci_waits import next_verdict
-from dashboard.pm_recovery import recover, worth_locking
 from dashboard.pm_release_wait import refresh_release_waits
 
 log = logging.getLogger(__name__)

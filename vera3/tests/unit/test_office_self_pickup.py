@@ -6,7 +6,6 @@ from datetime import timedelta
 import pytest
 from dashboard import pm_presence, pm_supervision
 from dashboard.console import office_pm
-from dashboard.console.inbox import delivery, jobs, routing_gate
 from dashboard.console.studio_team import state as st
 from dashboard.pm_self_pickup import free_ready_cards
 from sqlalchemy import select
@@ -17,6 +16,8 @@ from vera_shared.db.models_room import (
     RoomTaskEventRow,
     RoomTaskRow,
 )
+from vera_shared.inbox import jobs, routing_gate
+from vera_shared.inbox.delivery import delivery
 from vera_shared.office import self_pickup
 from vera_shared.office.dispatch import canary
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER

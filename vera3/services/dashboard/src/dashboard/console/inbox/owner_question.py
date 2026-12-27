@@ -7,11 +7,10 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import KIND, UNASKED
+from vera_shared.inbox.read_policy import Row
 from vera_shared.voice_help.send_policy import stamp
-
-from dashboard.console.inbox import repo
-from dashboard.console.inbox.policy import Row
 
 STAGE = "question_unasked"
 # Telegram did not confirm the message, and the bot has already checked the chat and repeated it.

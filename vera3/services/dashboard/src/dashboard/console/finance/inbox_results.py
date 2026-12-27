@@ -9,8 +9,7 @@ from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.finance import explain_view
 from vera_shared.inbox.contracts import InboxItem
-
-from dashboard.event_text import one_line
+from vera_shared.ingest.event_text import one_line
 
 
 async def _reviews(items: dict[str, InboxItem]) -> dict[int, str]:

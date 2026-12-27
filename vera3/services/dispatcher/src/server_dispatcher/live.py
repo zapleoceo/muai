@@ -8,21 +8,19 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import addressing, dispatch, doubts, jobs, rapid
-from dashboard.console.inbox.handover import JIRA_ONLY, PRIVATE
-from dashboard.console.inbox.policy import Row
-from dashboard.console.studio_team import state as studio
-from vera_shared.inbox import live_dispatcher, repo
-from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
-from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.office import decision_kind, question_handoff
+from vera_shared.db import studio_items as studio
+from vera_shared.inbox import job_lease as jobs
+from vera_shared.inbox import live_dispatcher
+from vera_shared.inbox.contracts import DispatcherReceipt, Row
+from vera_shared.inbox.dispatch_core.decide import Ports
+from vera_shared.inbox.dispatch_core.decide_row import decide_row
+from vera_shared.inbox.dispatch_core.trace import SLA_MS
+from vera_shared.office import question_handoff
 from vera_shared.timeutil import utc_naive_now
 
-from server_dispatcher import jira
 from server_dispatcher.accounting import outcome_of, record_usage
-from server_dispatcher.decide import Decision, Ports, decide
 from server_dispatcher.delivery_loop import start_deliveries
-from server_dispatcher.trace import SLA_MS
+from server_dispatcher.runtime import DecisionAgent, InboxRuntime, ProcessEvent
 
 log = logging.getLogger(__name__)
 POLL_S = 1
@@ -44,8 +42,8 @@ async def _keep_lease(ticket: Row) -> None:
             raise LiveLeaseLost
 
 
-async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherReceipt | None:
-    work = asyncio.create_task(rapid.process_event(ticket, agent=agent, target_s=TARGET_S))
+async def _process(ticket: Row, agent: DecisionAgent, *, process_event: ProcessEvent) -> DispatcherReceipt | None:
+    work = asyncio.create_task(process_event(ticket, agent=agent, target_s=TARGET_S))
     keep = asyncio.create_task(_keep_lease(ticket))
     try:
         done, _ = await asyncio.wait((work, keep), return_when=asyncio.FIRST_COMPLETED)
@@ -58,92 +56,6 @@ async def _process(ticket: Row, agent: rapid.DecisionAgent) -> rapid.DispatcherR
             if not task.done():
                 task.cancel()
         await asyncio.gather(work, keep, return_exceptions=True)
-
-
-def _own_result(decision: Decision) -> str:
-    """The outcome of an input that the dispatcher finishes itself. Empty means that an Office task is needed."""
-    verdict = decision.verdict
-    if verdict is None or verdict.needs_executor is True:
-        return ""
-    if decision.reaction == "reply_needed":
-        return dispatch.context.outcome(verdict.result or verdict.summary or verdict.reason)
-    if (decision.reaction != "assign" or verdict.needs_executor is not False
-            or (verdict.task or {}).get("type") in dispatch.HANDOVER):
-        return ""
-    return dispatch.context.outcome(verdict.result)
-
-
-def _route(decision: Decision) -> Row:
-    reaction, verdict = decision.reaction, decision.verdict
-    linked, outcome, own = None, "", False
-    if reaction == "needs_owner":
-        route = "memory"
-    elif (decision.project == "itstep" and decision.project_confirmed
-          or decision.project in JIRA_ONLY and reaction == "security_alert"):
-        # A threat stays a threat when the project is only a guess: the owner gets the alarm, not a question.
-        route = "work"
-    elif decision.project == "itstep" and reaction in ("assign", "reply_needed", "to_finance"):
-        route, reaction = "memory", "needs_owner"
-    elif reaction == "assign":
-        if decision.linked_task:
-            route, linked = "linked", decision.linked_task
-        elif verdict and verdict.same_task_id:
-            route, reaction = "memory", "needs_owner"
-        elif outcome := _own_result(decision):
-            # No second reader is needed: the receipt keeps the result, nothing goes to the Office.
-            # An answer that the owner still has to send keeps the input waiting.
-            route, own = "memory", True
-            reaction = "reply_needed" if verdict and verdict.needs_reply else "no_action"
-        else:
-            proposed = (verdict.task or {}).get("type") if verdict else None
-            route = proposed if proposed in dispatch.ROLES else "ops"
-    elif reaction == "reply_needed" and (outcome := _own_result(decision)):
-        route = "memory"
-    else:
-        route = {"reply_needed": "reply", "spam": "noise", "security_alert": "ops",
-                 "to_finance": "finance"}.get(reaction, "memory")
-        if route in dispatch.SKIP and verdict:
-            outcome = dispatch.context.outcome(verdict.reason)
-    question = None
-    if reaction == "needs_owner":
-        question = (QUESTION if decision.decided_by in {"rule:unknown_project", "rule:project_conflict"}
-                    else dispatch.context.brief(verdict.question if verdict else None)
-                    or "Как поступить с этим сообщением?")
-    brief = dispatch.context.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
-    # Only a sure verdict that asks names the kind. A question of the code or of an unsure model has none.
-    matter = (verdict.matter if verdict and question and verdict.reaction == "needs_owner"
-              and decision.decided_by.startswith("queue:") else None)
-    return {"question": question, "matter": matter, "owner_decision": decision_kind.for_owner([matter]),
-            "brief": brief, "outcome": outcome, "policy": decision.policy.receipt if decision.policy else None,
-            "route": route, "own": own, "linked": linked, "review": reaction == "needs_owner", "save": reaction != "spam",
-            "project": decision.project, "owner_context": verdict.summary if verdict and question else None,
-            "_dispatcher": {"item_id": decision.item_id, "by": decision.decided_by,
-                            "confidence": verdict.confidence if verdict else None,
-                            "reaction": reaction, "attempts": decision.attempts,
-                            "served_model": decision.served_model,
-                            # An unsure model does not wake the owner, DOT and Duet look first.
-                            # What needs no action is not urgent, whatever the text shouts.
-                            "urgent": bool(verdict and verdict.urgent and decision.decided_by not in jira.UNSURE
-                                           and verdict.reaction not in ("spam", "no_action", "expected")),
-                            "agent_instruction": bool(verdict and verdict.agent_instruction)}}
-
-
-def _route_unplaced(decision: Decision) -> Row:
-    """No project is known. What needs nobody is closed, a payment goes to finance, the rest needs a department."""
-    result = _route(decision)
-    # The rules were borrowed, so the receipt must not name their project.
-    for key in ("project", "policy"):
-        result.pop(key)
-    result["own"] = False
-    if result["route"] in ("memory", "noise") and not result["review"] or decision.reaction == "to_finance":
-        return result
-    result.update(route="memory", linked=None, review=True)
-    named = inbox_project_key(decision.verdict.project) if decision.verdict else None
-    if named in JIRA_ONLY:
-        result["project"] = named
-        if decision.reaction == "security_alert":
-            result.update(route="work", review=False)
-    return result
 
 
 async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int | None,
@@ -160,43 +72,8 @@ async def _pulse(ports: Ports, last_result: datetime | None, last_item_id: int |
     })
 
 
-async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tuple[Row, Decision | None]:
-    """The only triage of an input. This service and the fallback in the Pult call the same function."""
-    if waiting := doubts.still_waiting(ticket, row):
-        return waiting, None
-    async with asyncio.timeout(budget):
-        item = await repo.get("event", str(row["id"]))
-        if item is None:
-            raise LookupError("inbox_item_missing")
-        choice = row.get("_project_choice") or await resolve_project(row)
-        unplaced = bool(choice.question and row.get("_unplaced"))
-        if choice.question and not unplaced:
-            return {"route": "memory", "review": True, "save": True, "question": choice.question,
-                    "project": choice.project, "evidence": choice.evidence}, None
-        guessed = jira.guessed(choice)
-        if guessed:
-            row["_unplaced"] = True
-        project = PRIVATE if unplaced else choice.project
-        policy = (None if unplaced else row.get("_policy")) or await load_policy(project, "dispatcher")
-        answer = row.get("owner_answer")
-        # A new lease is a new attempt. With the key of an earlier one the Broker returns its old answer, or 409.
-        prefix = f"d1-live-{ticket['fence']}"
-        extra = {}
-        if example := row.get("_related_example"):
-            extra["related_example"] = example
-        if agent := row.get("answer_agent"):
-            extra["answer_agent"] = agent
-        decision = await decide(item, ports, idem_prefix=prefix, live=True, project=project, unplaced=unplaced or guessed,
-                                policy=policy, owner_answer=answer, renew_budget=bool(row.get("_renew_budget")), **extra)
-    result = {**(_route_unplaced if unplaced or guessed else _route)(decision), "evidence": choice.evidence}
-    result = jira.apply(result, row, choice, decision)
-    result = doubts.settle(
-        result, row, decision.verdict, decision.second,
-        confirmed=choice.reason == "verified", waits=ticket.get("triage_waits", 0))
-    return await addressing.apply(result, row, waits=ticket.get("triage_waits", 0)), decision
-
-
-async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | None, datetime, str | None]:
+async def _handle(ports: Ports, ticket: Row, *,
+                  process_event: ProcessEvent) -> tuple[DispatcherReceipt | None, datetime, str | None]:
     fault: str | None = None
     usage: list[Row] = []
 
@@ -218,7 +95,7 @@ async def _handle(ports: Ports, ticket: Row) -> tuple[rapid.DispatcherReceipt | 
 
     try:
         async with asyncio.timeout(TARGET_S + 1):
-            receipt = await _process(ticket, agent)
+            receipt = await _process(ticket, agent, process_event=process_event)
     except asyncio.CancelledError:
         with suppress(Exception):
             await jobs.give_back(ticket)
@@ -247,7 +124,7 @@ def _last_done(pulse: object) -> tuple[datetime | None, int | None]:
         return None, None
 
 
-async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
+async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path, *, runtime: InboxRuntime) -> None:
     last_pulse: datetime | None = None
     last_result: datetime | None = None
     last_item_id: int | None = None
@@ -259,7 +136,8 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     waiting_stop = asyncio.create_task(stop.wait())
     processing: set[asyncio.Task] = set()
     delivering = asyncio.Event()
-    deliveries = [*start_deliveries(delivering), asyncio.create_task(question_handoff.run_dispatcher_questions(delivering))]
+    deliveries = [*start_deliveries(delivering, runtime.deliver_one),
+                  asyncio.create_task(question_handoff.run_dispatcher_questions(delivering))]
     try:
         with suppress(Exception):
             last_result, last_item_id = _last_done(await studio.find(live_dispatcher.KIND, live_dispatcher.KEY))
@@ -308,7 +186,7 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
                         ticket = await jobs.reserve(jobs.INPUT)
                         if not ticket:
                             break
-                        processing.add(asyncio.create_task(_handle(ports, ticket)))
+                        processing.add(asyncio.create_task(_handle(ports, ticket, process_event=runtime.process_event)))
 
                 now = utc_naive_now()
                 if fault != previous_fault or last_pulse is None or now - last_pulse >= PULSE_INTERVAL:

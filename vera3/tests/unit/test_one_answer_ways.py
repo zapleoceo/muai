@@ -11,16 +11,8 @@ from bot_telegram import office_questions as office
 from console_kit import client, console_app
 from dashboard.console import prompt_feedback_inbox
 from dashboard.console.financier import event_review
-from dashboard.console.inbox import (
-    continuity,
-    handover,
-    rapid,
-    repo,
-    revisits,
-    routing_gate,
-)
+from dashboard.console.inbox import continuity
 from dashboard.console.studio_team import state as st
-from server_dispatcher.prompt import build_prompt
 from sqlalchemy import select
 from test_bot_office_questions import BOT, ask, reply
 from test_bot_office_questions import OWNER as OWNER_ID
@@ -32,13 +24,16 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskAnswerRow, RoomTaskRow
-from vera_shared.inbox import policy
+from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import policy, routing_gate
 from vera_shared.inbox.clarification import (
     KIND,
     answer_fields,
     read_answer,
     request_clarification,
 )
+from vera_shared.inbox.dispatch_core.prompt import build_prompt
+from vera_shared.inbox.runtime_rapid import handover, rapid, revisits
 from vera_shared.office import agent_answer, answer_rule
 from vera_shared.pult_bridge import ACTOR, SEAT
 from vera_shared.room import questions

@@ -1,4 +1,5 @@
 """Deterministic inbox routes and their shared decision deadline."""
+from __future__ import annotations
 
 from dataclasses import dataclass
 
@@ -21,8 +22,13 @@ LOW_CONFIDENCE = "rule:low_confidence"
 SECOND_OUTAGE = "rule:second_unavailable"
 # Work that lives in Jira: no cards of the Office and no Telegram questions to the owner.
 JIRA_ONLY = frozenset({"itstep", "sinos"})
+PRIVATE_PROJECT = "personal"
 NO_TEXT = "rule:no_text"
 TRANSACTION_RULE = RuleHit("to_finance", "transaction")
+SKIP = {"work": "Рабочий контекст IT STEP · Jira", "memory": "Информация без открытого поручения",
+        "noise": "Нет полезного действия · реклама, массовое уведомление или шум"}
+# Эти профили всегда ведёт исполнитель: код и деньги диспетчер сам не закрывает.
+HANDOVER = ("tech", "finance")
 
 
 def sla_state(decision_ms: int, breach: str | None) -> str:

@@ -15,8 +15,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.inbox import owner_actions
-
-from dashboard.console.inbox import own_login
+from vera_shared.inbox.runtime_rapid import own_login
 
 # The owner named two laptops and a smartphone.
 DEVICES = ("windows-", "mac-", "android-")

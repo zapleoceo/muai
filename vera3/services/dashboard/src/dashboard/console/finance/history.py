@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
+from vera_shared.inbox import event_repo as repo
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.finance import (
@@ -24,7 +25,6 @@ from dashboard.console.finance import (
     letter_read,
     mono_api,
 )
-from dashboard.console.inbox import repo
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 

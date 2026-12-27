@@ -7,17 +7,12 @@ from datetime import timedelta
 import pytest
 from dashboard.console.inbox import (
     delivery_recovery,
-    doubts,
     failed,
-    jobs,
-    limits,
     owner_question,
-    store,
     stuck_signal,
 )
 from dashboard.console.studio_team import state as st
 from server_dispatcher import live
-from server_dispatcher.decide import Ports
 from server_dispatcher.queue_client import QueueResult
 from sqlalchemy import select
 from test_inbox_live_path_pg import (  # noqa: F401
@@ -30,9 +25,13 @@ from test_inbox_live_path_pg import (  # noqa: F401
 )
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.inbox import doubts, jobs, limits
+from vera_shared.inbox import receipt_store as store
 from vera_shared.inbox import repo as items
 from vera_shared.inbox.clarification import KIND, request_clarification
+from vera_shared.inbox.dispatch_core.decide import Ports
 from vera_shared.inbox.parity import mismatches
+from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.inbox.wake import TRIAGE, wake
 from vera_shared.room import task_open
 from vera_shared.timeutil import utc_naive_now
@@ -55,7 +54,7 @@ class Unsure(Queue):
 async def _pass(queue, second=None):
     ticket = await jobs.reserve(jobs.INPUT)
     assert ticket is not None
-    await live._handle(Ports(Context(), queue, rules, second=second), ticket)
+    await live._handle(Ports(Context(), queue, rules, second=second), ticket, process_event=rapid.process_event)
 
 
 async def test_a_long_outage_ends_with_one_card_and_no_question(conn):  # noqa: F811

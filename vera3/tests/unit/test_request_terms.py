@@ -8,8 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import bot, brain
 from dashboard.console import office_pm, pm_brief
-from dashboard.console.inbox import context, dispatch, handover, rapid
-from dashboard.console.inbox.context import work_step
+from dashboard.console.inbox import dispatch
 from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import _format_event
 from mcp.server.mcpserver.exceptions import ToolError
@@ -25,6 +24,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
+from vera_shared.inbox.runtime_rapid import context, handover, rapid
+from vera_shared.inbox.runtime_rapid.context import work_step
 from vera_shared.office import (
     agent_answer,
     intake_create,

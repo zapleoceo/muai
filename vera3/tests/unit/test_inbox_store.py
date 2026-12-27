@@ -2,12 +2,14 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import feed, repo, store
+from dashboard.console.inbox import feed
 from test_inbox_dispatch import add, event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox import attempts as inbox_attempts
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import parity as inbox_parity
+from vera_shared.inbox import receipt_store as store
 from vera_shared.inbox import repo as inbox_repo
 from vera_shared.inbox.contracts import InboxCandidate
 from vera_shared.inbox.sources import EventsSource

@@ -11,19 +11,11 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import attempts as inbox_attempts
+from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import finance_source
 from vera_shared.inbox import repo as inbox_repo
 from vera_shared.inbox.contracts import InboxItem
-from vera_shared.office.intake_common import office_room
-from vera_shared.timeutil import utc_naive_now
-
-from dashboard.console.areas import area_of, load_rules
-from dashboard.console.finance import inbox_results, scope
-from dashboard.console.financier.event_queue import event_results
-from dashboard.console.inbox import repo
-from dashboard.console.inbox.live_outcome import outcome, task_view
-from dashboard.console.inbox.media_source import display
-from dashboard.console.inbox.policy import (
+from vera_shared.inbox.read_policy import (
     CHANNELS,
     NAMES,
     SYSTEM,
@@ -35,8 +27,16 @@ from dashboard.console.inbox.policy import (
     visible,
     work,
 )
+from vera_shared.ingest.event_text import one_line
+from vera_shared.office.intake_common import office_room
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard.console.areas import area_of, load_rules
+from dashboard.console.finance import inbox_results, scope
+from dashboard.console.financier.event_queue import event_results
+from dashboard.console.inbox.live_outcome import outcome, task_view
+from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.served_model import confirmed_model, same_model
-from dashboard.event_text import one_line
 
 LIMIT = 30
 LABELS = {"received": "Получено", "triage": "Разбор", "dispatch": "Диспетчер", "decided": "Решение"}

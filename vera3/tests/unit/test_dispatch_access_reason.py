@@ -2,7 +2,6 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.console.inbox import jobs
 from sqlalchemy import select
 from test_dispatch_fit import _asked, _member, _reason
 from test_inbox_delivery_recovery import task
@@ -12,6 +11,7 @@ from test_pool_rules import _step
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.inbox import jobs
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.timeutil import utc_naive_now
 
