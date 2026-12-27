@@ -24,7 +24,7 @@ from vera_shared.knowledge.queue import (
     priority,
     state_after,
 )
-from vera_shared.knowledge.sift import Route, SeenMutations, sift
+from vera_shared.knowledge.sift import Route, SeenMutations, Verdict, sift
 
 Pair = tuple[str, str]
 
@@ -37,6 +37,8 @@ class Tracked:
     event_id: str
     row_id: int | None
     state: EventState
+    # Initial revision was never queued or its old skipped audit row has expired.
+    unqueued_initial: bool = False
 
     @property
     def key(self) -> str:
@@ -84,7 +86,7 @@ class _Planner:
             if tracked.row_id != row_id:
                 self._save(replace(tracked, row_id=row_id))
             return
-        self._save(replace(tracked, row_id=row_id, state=state_after(mutation)))
+        self._save(replace(tracked, row_id=row_id, state=state_after(mutation), unqueued_initial=False))
         score = priority(Change.RETRACTED, importance=None, decision=False, occurred_at=self.now, now=self.now)
         self.plan.items.append(QueueItem(tracked.key, mutation, Route.RULES, "retracted", score,
                                          QueueStatus.PENDING))
@@ -118,22 +120,56 @@ class _Planner:
             # Изменилось, пока читали: запись об этом уже в журнале, событие придёт следующим проходом.
             self.plan.counts["deferred"] += 1
 
+    def _unchanged(self, view: EventView, tracked: Tracked | None) -> None:
+        if tracked is not None and tracked.row_id != view.row_id:
+            self._save(replace(tracked, row_id=view.row_id))
+        self.plan.counts["unchanged"] += 1
+
     def _queue(self, view: EventView, ref: SourceRef, tracked: Tracked | None) -> None:
         mutation = next_mutation(tracked.state if tracked else None, ref, retracted=False)
+        replay = mutation is None
         if mutation is None:
-            if tracked is not None and tracked.row_id != view.row_id:
-                self._save(replace(tracked, row_id=view.row_id))
-            self.plan.counts["unchanged"] += 1
-            return
+            if tracked is None or not tracked.unqueued_initial:
+                self._unchanged(view, tracked)
+                return
+            # The initial event may acquire a decision signal on a legitimate journal/archive replay.
+            # No previous lease or queue row exists: materialize that same mutation, not a new revision.
+            mutation = Mutation(ref, Change.NEW, tracked.state.seq)
         verdict = sift(sift_input(view, mutation, view.row_id in self.answers), SeenMutations())
+        fresh = Tracked(ref.source, ref.account, ref.event_id, view.row_id, state_after(mutation))
+        if tracked is None or replay:
+            if no_fact_candidate(view, verdict):
+                # Keep the source index for replies, history passes, edits and retractions.
+                if replay:
+                    self._unchanged(view, tracked)
+                else:
+                    self._save(replace(fresh, unqueued_initial=True))
+                    self.plan.counts["prefiltered"] += 1
+                return
+            if replay and not verdict.keep:
+                # Do not recreate a skipped audit row after its normal retention period.
+                self._unchanged(view, tracked)
+                return
         score = priority(mutation.change, importance=view.core_importance, decision=verdict.decision,
                          occurred_at=view.occurred_at, now=self.now)
-        fresh = Tracked(ref.source, ref.account, ref.event_id, view.row_id, state_after(mutation))
         self._save(fresh)
         self.plan.items.append(QueueItem(
             fresh.key, mutation, verdict.route, verdict.reason, score,
             QueueStatus.PENDING if verdict.keep else QueueStatus.SKIPPED))
         self.plan.counts["queued" if verdict.keep else "sifted"] += 1
+
+
+def no_fact_candidate(view: EventView, verdict: Verdict) -> bool:
+    """Only plain new rule-only traffic without any fact signal is provably empty today.
+
+    Keep decision/answer/money/importance/model/review routes, all transcript or reply context,
+    and explicit drop audit. Rule extraction only produces decisions or answers; manual history
+    still sees the indexed source. Never apply this shortcut to an edit or retraction.
+    """
+    return (verdict.route is Route.RULES and verdict.reason in {"kept", "short", "service"}
+            and not view.transcript
+            and not any(view.metadata.get(mark) for mark in
+                        ("reply_to_msg_id", "external_reply", "in_thread", "in_reply_to")))
 
 
 def plan_batch(row_ids: Iterable[int], views: Iterable[EventHead], known: Iterable[Tracked],
