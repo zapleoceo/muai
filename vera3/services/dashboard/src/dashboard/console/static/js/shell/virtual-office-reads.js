@@ -46,7 +46,7 @@ export function officeReads(s,{shown,draw,settle,talked}) {
     try {
       const d=await withDeadline(api.inbox({decision:"undecided",cards:"0"},{signal:AbortSignal.any([own.signal,AbortSignal.timeout(INBOX_WAIT)])}),INBOX_WAIT);
       if(s.inboxRequest!==own)return;
-      data.inbox={data:{undecided:d.counts?.undecided,counts:d.counts,entries:inboxEntries(d.items)},readAt:Date.now()};
+      data.inbox={data:{undecided:d.counts?.undecided,sla:d.sla,counts:d.counts,entries:inboxEntries(d.items)},readAt:Date.now()};
     }catch(error){
       if(s.inboxRequest!==own)return;
       if(error?.session){/* сессия закончилась: сцена прежняя, говорит плашка */}
