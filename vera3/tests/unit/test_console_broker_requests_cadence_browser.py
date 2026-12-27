@@ -67,10 +67,15 @@ async def test_other_page_and_other_sort_are_read_every_20_seconds(served, chrom
         assert len(lists) == before + 2
 
         await read_after(page.get_by_role("button", name="Следующая страница").click, ("1", "time", "desc"))
-        await read_after(table.get_by_role("button", name="Проект", exact=True).click, ("0", "project", "desc"))
+        async def sort_by(name: str, direction: str) -> None:
+            await table.get_by_role("button", name=name, exact=True).click()
+            menu = page.get_by_role("dialog", name=name, exact=True)
+            await menu.get_by_role("button", name=direction).click()
+
+        await read_after(lambda: sort_by("Проект", "По убыванию ↓"), ("0", "project", "desc"))
         async with shared.answers(page, ["studio/broker/requests"]):
-            await table.get_by_role("button", name="Время", exact=True).click()  # снова по времени, по убыванию
-        await read_after(table.get_by_role("button", name="Время", exact=True).click, ("0", "time", "asc"))
+            await sort_by("Время", "По убыванию ↓")
+        await read_after(lambda: sort_by("Время", "По возрастанию ↑"), ("0", "time", "asc"))
         assert not errors
     finally:
         await page.context.close()
