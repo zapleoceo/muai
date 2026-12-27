@@ -640,7 +640,7 @@ async def test_server_queue(pg_schema_reset, monkeypatch):
         await _processes(conn)
         await _server_checks(conn)
         report = await audit.report()
-        assert report["gmail"]["late"] >= 1 and report["telegram"]["within_30s"] >= 1
+        assert report["gmail"]["late"] >= 1 and report["telegram"]["in_time"] >= 1
         assert (
             report["telegram"].get("in_budget", 0) + report["telegram"].get("triage_incomplete", 0)
             == 1
