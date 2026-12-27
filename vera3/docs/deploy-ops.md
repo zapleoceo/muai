@@ -78,9 +78,10 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Chromium shards run only when that pre-merge diff includes interface changes.
    The browser scope includes Dashboard files, shared modules that Dashboard
    imports, Chromium tests and their CI configuration. The import check excludes
-   the reviewed worker-only `prompt_review.py` consumer. A direct change to that
-   file or an import from any other Dashboard module still counts. Selector-only
-   changes use the scope unit tests. If browser scope cannot be determined, the
+   the worker-only prompt_review.py consumer while it is reached only through the
+   scheduled prompt_nightly callback in dashboard.background. An additional
+   consumer of either module or a direct change to a Dashboard file still counts.
+   Selector-only changes use the scope unit tests. If browser scope cannot be determined, the
    full Chromium suite runs. The full backend suite still
    requires a scheduled pre-merge check. If the ordinary PR cannot select
    affected tests, it reports a failure even if Chromium passed.

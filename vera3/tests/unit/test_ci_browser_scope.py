@@ -62,10 +62,22 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
     assert needs_browser(ui, browser)
     assert needs_browser(browser, git("rev-parse", "HEAD"))
 
-    worker = commit("vera3/services/dashboard/src/dashboard/console/prompt_review.py",
-                    "from vera_shared.llm.nightly_analyst import ask")
+    commit("vera3/services/dashboard/src/dashboard/console/prompt_review.py",
+           "from vera_shared.llm.nightly_analyst import ask")
+    commit("vera3/services/dashboard/src/dashboard/console/prompt_nightly.py",
+           "from .prompt_review import ask")
+    schedule = commit("vera3/services/dashboard/src/dashboard/background.py",
+                      "from dashboard.console import prompt_nightly")
     nightly = commit("vera3/shared/vera_shared/llm/nightly_analyst.py", "async def ask(): pass")
-    assert not needs_browser(worker, nightly)
+    assert not needs_browser(schedule, nightly)
+    for worker_module in ("prompt_review", "prompt_nightly"):
+        ui_consumer = commit("vera3/services/dashboard/src/dashboard/console/routes.py",
+                             f"from . import {worker_module}")
+        shared_change = commit("vera3/shared/vera_shared/llm/nightly_analyst.py",
+                               f"async def ask(): return {worker_module!r}")
+        assert needs_browser(ui_consumer, shared_change)
+    git("rm", "-q", "vera3/services/dashboard/src/dashboard/console/routes.py")
+    git("commit", "-qm", "remove indirect UI consumer")
     ui_import = commit("vera3/services/dashboard/src/dashboard/console/pages.py",
                        "from vera_shared.llm.nightly_analyst import ask")
     changed_nightly = commit("vera3/shared/vera_shared/llm/nightly_analyst.py", "async def ask(): return None")

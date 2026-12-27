@@ -8,8 +8,12 @@ import sys
 from pathlib import Path, PurePosixPath
 
 DASHBOARD = "vera3/services/dashboard/"
-# prompt_review is called only by the scheduled prompt_nightly worker.
-WORKER_IMPORTERS = {"dashboard/console/prompt_review.py"}
+# The background module registers scheduled callbacks even when imported by the web app.
+WORKER_CALLERS = {
+    "dashboard.console.prompt_review": "dashboard/console/prompt_nightly.py",
+    "dashboard.console.prompt_nightly": "dashboard/background.py",
+}
+WORKER_IMPORTER = "dashboard/console/prompt_review.py"
 BROWSER_CONFIG = {
     ".github/workflows/deploy.yml",
     "vera3/scripts/ci_install.sh",
@@ -33,11 +37,25 @@ def changes_dashboard_import(paths: list[str]) -> bool:
 
     modules = {module_name(path) for path in paths if path.startswith("vera3/shared/vera_shared/")} - {""}
     source = Path(DASHBOARD, "src")
-    return bool(modules) and any(
-        references(file.read_text(encoding="utf-8")) & modules
+    if not modules:
+        return False
+    imports = {
+        file.relative_to(source).as_posix(): references(file.read_text(encoding="utf-8"))
         for file in source.rglob("*.py")
-        if file.relative_to(source).as_posix() not in WORKER_IMPORTERS
-    )
+    }
+    if any(refs & modules for path, refs in imports.items() if path != WORKER_IMPORTER):
+        return True
+    if not imports.get(WORKER_IMPORTER, set()) & modules:
+        return False
+    # A new consumer outside the scheduled chain makes the worker exemption unsafe.
+    for module, worker_caller in WORKER_CALLERS.items():
+        relative_name = module.rsplit(".", 1)[-1]
+        for path, refs in imports.items():
+            if path != worker_caller and (
+                module in refs or any(ref.startswith(".") and ref.endswith("." + relative_name) for ref in refs)
+            ):
+                return True
+    return False
 
 
 def uses_chromium(source: bytes) -> bool:
