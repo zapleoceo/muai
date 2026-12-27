@@ -90,8 +90,18 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
                  "waiting": "PM", "stuck": "PM", "paused": "владелец"}
         for column, role in roles.items():
             await expect(root.locator(f"[data-column={column}] .kcol-role")).to_have_text("Роль: " + role)
+        hints = {
+            "work": "Профильный исполнитель ведёт работу при поддержке PM.",
+            "release": ("PM координирует выпуск. ОТК или уполномоченный выпускающий "
+                        "сливает изменения и проверяет выкладку."),
+            "paused": "Решение принимает владелец, PM сопровождает.",
+        }
+        for column, hint in hints.items():
+            region = root.locator(f"[data-column={column}]")
+            await expect(region).to_have_accessible_description(hint)
+            await expect(region.locator(".kcol-role")).to_have_attribute("title", hint)
         await expect(root.locator("[data-column=done] .kcol-role")).to_have_count(0)
-        wait =root.locator("[data-column=waiting]")
+        wait = root.locator("[data-column=waiting]")
         await expect(wait.locator("[data-task=t-1] [data-wait-what]")).to_contain_text("Проверки GitHub")
         await expect(wait.locator("[data-task=t-1] [data-wait-next]")).to_contain_text("Срок")
         await expect(wait.locator("[data-task=t-owner] [data-wait-what]")).to_contain_text("ответа Дмитрия")

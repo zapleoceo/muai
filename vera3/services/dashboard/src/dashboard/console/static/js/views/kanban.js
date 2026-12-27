@@ -107,15 +107,23 @@ export const COLUMN_ROLES = {
   waiting: "PM", stuck: "PM", paused: "владелец",
 };
 
+const COLUMN_ROLE_HINTS = {
+  work: "Профильный исполнитель ведёт работу при поддержке PM.",
+  release: "PM координирует выпуск. ОТК или уполномоченный выпускающий сливает изменения и проверяет выкладку.",
+  paused: "Решение принимает владелец, PM сопровождает.",
+};
+
 function column([id, title]) {
   const role = COLUMN_ROLES[id];
-  return h("section", { class: "kcol", "data-column": id, "aria-label": role ? `${title} · ${role}` : title },
+  const hint = COLUMN_ROLE_HINTS[id];
+  return h("section", { class: "kcol", "data-column": id, "aria-label": role ? `${title} · ${role}` : title,
+    "aria-description": hint },
     h("h2", { class: "kcol-head" },
       h("span", {}, h("span", { class: "kcol-title" }, title), " ", RANGES[id] ? h("span", {
         class: "kcol-range", title: id === "work" ? "Прогноз готовности" : "Сроки проверки ожиданий",
       }) : null),
       h("span", { class: "count" }, "0"),
-      role ? h("span", { class: "kcol-role", "data-role": role }, "Роль: " + role) : null),
+      role ? h("span", { class: "kcol-role", "data-role": role, title: hint }, "Роль: " + role) : null),
     h("ul", { class: "kcards" }));
 }
 
