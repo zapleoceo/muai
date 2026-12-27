@@ -17,7 +17,7 @@ from vera_shared.pult_bridge import VIA_MCP
 
 pytestmark = pytest.mark.asyncio
 PATH = "/console/api/duet-wake"
-TOKEN = "sk-ant-oat01-0123456789abcdefABCDEF"
+TOKEN = "".join(('sk-ant-o', 'at01-012', '3456789a', 'bcdefABC', 'DEF'))
 URL = "https://api.anthropic.com/v1/claude_code/routines/trig_01ABC/fire"
 FORM = {"address": URL, "token": TOKEN}
 

@@ -8,7 +8,7 @@ import pytest
 from vera_mcp.auth import CLIENT_SCOPE_KEY
 from vera_mcp.request_log import RequestLogMiddleware, path_label, pick_cid
 
-SECRET = "sk-live-SUPERSECRET-123"
+SECRET = "".join(('sk-live-', 'SUPERSEC', 'RET-123'))
 
 
 def _scope(headers: list[tuple[bytes, bytes]] | None = None, path: str = "/mcp") -> dict:

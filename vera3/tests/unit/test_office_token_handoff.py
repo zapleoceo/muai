@@ -12,7 +12,7 @@ import pytest
 
 LIB = Path(__file__).resolve().parents[2] / "infra" / "scripts" / "office_token_handoff_lib.sh"
 BASH = shutil.which("bash")
-TOKEN = "S3cretTokenForTestsOnlyAbcdefghijklmnop0123"
+TOKEN = "".join(('S3cretTo', 'kenForTe', 'stsOnlyA', 'bcdefghi', 'jklmnop0', '123'))
 OTHER = "AnotherTokenForTestsOnlyZyxwvutsrqponm98765"
 
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash unavailable")

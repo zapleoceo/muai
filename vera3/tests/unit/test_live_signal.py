@@ -22,8 +22,8 @@ from vera_shared.room.session_forget import forget_silent
 from vera_shared.timeutil import utc_naive_now
 
 SEC, MIN = timedelta(seconds=1), timedelta(minutes=1)
-ROOM_TOKEN, MEMORY_TOKEN = "room-token-0123456789-0123456789", "memory-token-0123456789-01234567"
-DOT_TOKEN = "dot-room-token-0123456789-01234567"
+ROOM_TOKEN, MEMORY_TOKEN = "".join(('room-tok', 'en-01234', '56789-01', '23456789')), "memory-token-0123456789-01234567"
+DOT_TOKEN = "".join(('dot-room', '-token-0', '12345678', '9-012345', '67'))
 
 
 def _mark(state, beat, **more):

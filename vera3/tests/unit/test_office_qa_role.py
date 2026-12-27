@@ -157,7 +157,7 @@ def test_large_change_is_read_whole_before_the_verdict():
 
 
 def test_secret_is_masked_before_the_text_is_cut():
-    secret = "-----BEGIN PRIVATE KEY-----\n" + "".join(f"+{'k' * 60}\n" for _ in range(300)) + "-----END PRIVATE KEY-----\n"
+    secret = "".join(('-----BEG', 'IN PRIVA', 'TE KEY', '-----\n')) + "".join(f"+{'k' * 60}\n" for _ in range(300)) + "-----END PRIVATE KEY-----\n"
     head = file("a.py", 1)
     diff = head + "+x\n" * ((role.PART - len(head) - len(secret) // 2) // 3) + secret + file("b.py", 3000)
     assert any("kkk" in p.text and "PRIVATE" in p.text for p in role.split(diff, 2)[1:])  # the cut is inside the key

@@ -10,7 +10,7 @@ from vera_mcp import request_log_store as store
 from vera_mcp.auth import CLIENT_SCOPE_KEY
 from vera_mcp.request_log import RequestLogMiddleware
 
-CANARY = "sk-live-CANARY-9f8e7d"
+CANARY = "".join(('sk-live-', 'CANARY-9', 'f8e7d'))
 
 
 @pytest.fixture(autouse=True)

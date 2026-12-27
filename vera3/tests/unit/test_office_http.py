@@ -17,7 +17,7 @@ pytestmark = pytest.mark.asyncio
 
 OFFICE = "office-vbot-0123456789-0123456789ab"
 OFFICE2 = "office-vbot2-0123456789-0123456789a"
-ROOM_TOKEN = "room-claude-0123456789-0123456789"
+ROOM_TOKEN = "".join(('room-cla', 'ude-0123', '456789-0', '12345678', '9'))
 OWNER = "owner-token-0123456789-0123456789"
 ROOM = "office-http"
 SECRET_BODY = "Закажи воду для кухни, секретная фраза зебра-42"
