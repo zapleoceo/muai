@@ -9,14 +9,13 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.room.privacy import visible
-from vera_shared.room.qa import KINDS, SHA, _paused, no_code
+from vera_shared.room.qa import KINDS, SHA, _paused, _session, no_code
 from vera_shared.room.qa_independence import (
     RESERVE,
     authors_of,
     back_to_server,
     checkout_fallback,
     free_for_person,
-    is_author,
     may_review,
     reserve_over,
     reserved_by,
@@ -84,15 +83,16 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
     return items
 
 
-async def prior_verdict(room, task_id, repo, sha, developer, *, pr, base, tree, ci, ci_attempt):
+async def prior_verdict(room, task_id, repo, sha, developer, *, pr, base, tree, ci, ci_attempt, session=None):
     """The review this card already has for the SHA, unless its reviewer now holds the card.
 
     Require the same pull, base, tested tree and exact CI attempt. Incomplete evidence cannot authorize reuse.
+    The caller carrying a verdict passes the transaction holding the card lock.
     """
     if (not pr or not base or not tree or type(ci) is not int or ci < 1
             or type(ci_attempt) is not int or ci_attempt < 1):
         return None
-    async with get_session() as db:
+    async with _session(session) as db:
         row = await db.get(Task, (room, task_id))
         if not row:
             return None
@@ -104,23 +104,26 @@ async def prior_verdict(room, task_id, repo, sha, developer, *, pr, base, tree, 
             data = event.data or {}
             reviewer = data.get("reviewed_by") or data.get("reviewer")
             if (data.get("repo") == repo and data.get("sha") == sha and reviewer
-                    and not is_author((reviewer, data.get("reviewer_instance")), authors)
                     and (reviewer != developer or row.lease_holder == developer)
                     and data.get("pr") == pr and data.get("base") == base and data.get("tree") == tree
                     and data.get("ci") == ci and type(data.get("ci_attempt")) is int
                     and data["ci_attempt"] == ci_attempt and data.get("ci_status") == "success" and data.get("review")):
+                reviewers = verdict_by(data)
+                if not reviewers or any([await may_review(db, row, who, authors) for who in reviewers]):
+                    continue
                 return {"approved": event.kind == "qa_passed", "reason": data["review"], "reviewed_by": reviewer,
                         "carried_from": event.id, "reviewer_instance": data.get("reviewer_instance")}
     return None
 
 
-async def prior_landed_pass(room, task_id, repo, pr, sha):
+async def prior_landed_pass(room, task_id, repo, pr, sha, *, session=None):
     """Most recent actual verdict must approve this exact revision, independently.
 
-    The caller must still validate the landed PR, historical CI and checkout proof.
+    The caller must still validate the landed PR, historical CI and checkout proof;
+    repeat this read in the same transaction holding the card lock before carrying.
     A technical rejection/fallback has no review and cannot replace a real verdict.
     """
-    async with get_session() as db:
+    async with _session(session) as db:
         row = await db.get(Task, (room, task_id))
         if not row:
             return None

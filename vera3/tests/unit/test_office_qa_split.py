@@ -46,8 +46,8 @@ FUNCTIONS = {
     "qa_queue": {
         "pending": "async room, after=0, *, review_only=False, urgent_only=False, reviewer=None, instance=None, "
                    "cutoff=None, reservations=None, recover_checkout=False",
-        "prior_verdict": "async room, task_id, repo, sha, developer, *, pr, base, tree, ci, ci_attempt",
-        "prior_landed_pass": "async room, task_id, repo, pr, sha",
+        "prior_verdict": "async room, task_id, repo, sha, developer, *, pr, base, tree, ci, ci_attempt, session=None",
+        "prior_landed_pass": "async room, task_id, repo, pr, sha, *, session=None",
         "instructions": "async room, tasks",
     },
     "qa_release": {

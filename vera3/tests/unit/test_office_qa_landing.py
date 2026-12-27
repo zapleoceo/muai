@@ -1,6 +1,7 @@
 """A merged pull request is reviewed like an open one, but only while its change is really in master."""
 import httpx
 import pytest
+from dashboard.console import office_qa_github
 from sqlalchemy import select
 from test_office_qa_engine import (  # noqa: F401
     answer,
@@ -170,7 +171,7 @@ async def test_the_engine_reviews_a_merged_revision_once(engine, github, served)
     assert (await events(engine, "qa_passed"))[-1].data["carried_from"] == passed.id
 
 
-@pytest.mark.parametrize("linkless", [False, True])
+@pytest.mark.parametrize("linkless", [False, True, "stale_link"])
 async def test_landed_repeat_preserves_historical_checkout(engine, github, served, linkless):  # noqa: F811
     served(commit(MERGE))
     await card(engine)
@@ -178,7 +179,9 @@ async def test_landed_repeat_preserves_historical_checkout(engine, github, serve
     await poll()
     await drive([answer()])
     [passed] = await events(engine, "qa_passed")
-    if linkless:
+    if linkless == "stale_link":
+        github.runs[0]["pull_requests"][0]["base"] = {"ref": "master", "sha": OTHER}
+    elif linkless:
         github.runs[0]["pull_requests"] = []
     github.pull = merged(base={**merged()["base"], "sha": OTHER})
     await submit()
@@ -191,7 +194,7 @@ async def test_landed_repeat_preserves_historical_checkout(engine, github, serve
 
 
 @pytest.mark.parametrize("obstacle", ["different_checkout", "missing_attempt", "rerun", "wrong_run", "red",
-                                      "missing_receipt", "other_pr", "reverted"])
+                                      "missing_receipt", "other_pr", "other_branch", "reverted"])
 async def test_landed_repeat_does_not_carry_unproven_version(engine, github, served, obstacle):  # noqa: F811
     served(commit(MERGE))
     await card(engine)
@@ -220,6 +223,8 @@ async def test_landed_repeat_does_not_carry_unproven_version(engine, github, ser
         github.no_receipt = True
     elif obstacle == "other_pr":
         github.runs[0]["pull_requests"][0]["number"] = 8
+    elif obstacle == "other_branch":
+        github.runs[0]["pull_requests"][0]["base"]["ref"] = "not-master"
     elif obstacle == "reverted":
         served(commit(MERGE), undo(MERGE))
     github.pull = merged(base={**merged()["base"], "sha": OTHER})
@@ -227,6 +232,42 @@ async def test_landed_repeat_does_not_carry_unproven_version(engine, github, ser
     await poll()
     assert len(await events(engine, "qa_passed")) == 1
     assert await state() in {"qa_fallback", "qa_rejected", "qa_submitted"}
+
+
+async def test_landed_pass_rechecks_independence_after_network_read(engine, github, served, monkeypatch):  # noqa: F811
+    served(commit(MERGE))
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer()])
+    [passed] = await events(engine, "qa_passed")
+    async with engine() as db:
+        old = await db.get(RoomTaskEventRow, passed.id)
+        old.data = {**old.data, "reviewed_by": "claude-duet"}
+        await db.commit()
+    github.runs[0]["pull_requests"] = []  # _restore_landed performs the first network checkout read
+    github.pull = merged(base={**merged()["base"], "sha": OTHER})
+    await submit()
+    original = office_qa_github.checkout_proof
+    changed = False
+
+    async def checkout(item, current):
+        nonlocal changed
+        proof = await original(item, current)
+        if not changed:
+            changed = True
+            async with engine() as db:
+                db.add(RoomTaskEventRow(room="main", task_id="code", kind="claimed", agent="claude-duet",
+                                        fencing_token=2, data={}))
+                db.add(RoomTaskEventRow(room="main", task_id="code", kind="progress", agent="claude-duet",
+                                        fencing_token=2, data={}, text="Работал после проверки"))
+                await db.commit()
+        return proof
+
+    monkeypatch.setattr(office_qa_github, "checkout_proof", checkout)
+    await poll()
+    assert changed and len(await events(engine, "qa_passed")) == 1
+    assert await state() == "qa_fallback"
 
 
 async def test_the_engine_waits_for_green_ci_of_a_merged_revision(engine, github, served):  # noqa: F811

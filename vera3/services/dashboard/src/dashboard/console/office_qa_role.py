@@ -74,11 +74,13 @@ async def _begin(item: Row, pull: Row, run: Row) -> None:
     """Put the event and mark the card in one transaction, so nobody else starts the same submission."""
     key, payload = review.event(item)
     proof = (run["id"], pull["base"]["sha"], run["tested_tree"])
-    prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"],
-                                         pr=item["pr"], base=proof[1], tree=proof[2], ci=proof[0],
-                                         ci_attempt=run["run_attempt"])
     ci_span = _ci_span(run)
+    recovery = (proof[0], run["run_attempt"], proof[1], proof[2]) if item.get("checkout_recovery") else None
     async with st.atomic(), st._use() as db:
+        await qa._server(db, item["room"], item["task_id"], item["revision"], recovered=recovery)
+        prior = await qa_queue.prior_verdict(item["room"], item["task_id"], item["repo"], item["sha"], item["developer"],
+                                             pr=item["pr"], base=proof[1], tree=proof[2], ci=proof[0],
+                                             ci_attempt=run["run_attempt"], session=db)
         if prior:
             revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"], *proof, run=key,
                                               session=db, ci_span=ci_span, ci_attempt=run["run_attempt"],
@@ -132,15 +134,29 @@ async def _restore_landed(item: Row, pull: Row, runs: list[Row]) -> bool:
         return False
     base, tree = proof
     links = run.get("pull_requests") or []
-    if links and not any(p.get("number") == item["pr"] and (p.get("head") or {}).get("sha") == item["sha"]
-                         and (p.get("base") or {}).get("sha") == base for p in links):
-        return False
+    if links:
+        matching = [p for p in links if p.get("number") == item["pr"]
+                    and (p.get("head") or {}).get("sha") == item["sha"]
+                    and qa.SHA.fullmatch(str((p.get("base") or {}).get("sha") or ""))
+                    and (p.get("base") or {}).get("ref", pull["base"]["ref"]) == pull["base"]["ref"]]
+        if len(matching) != 1:
+            return False
+    # The link base SHA is mutable/stale. The prior proof must match the immutable
+    # checkout parents and tree, not the link's old value.
     if (prior["base"], prior["tree"]) != proof:
         return False
     key, _ = review.event(item)
-    evidence = {k: prior[k] for k in ("reviewed_by", "carried_from", "reviewer_instance", "coverage", "policy")
-                if prior[k] is not None} | {"ci_status": "success"}
+    recovery = (run["id"], run["run_attempt"], base, tree) if item.get("checkout_recovery") else None
     async with st.atomic(), st._use() as db:
+        await qa._server(db, item["room"], item["task_id"], item["revision"], recovered=recovery)
+        # GitHub reads were outside the transaction; a reviewer could have worked
+        # on the card meanwhile. Re-read the exact verdict and authors under lock.
+        confirmed = await qa_queue.prior_landed_pass(item["room"], item["task_id"], item["repo"], item["pr"],
+                                                     item["sha"], session=db)
+        if confirmed != prior:
+            return False
+        evidence = {k: confirmed[k] for k in ("reviewed_by", "carried_from", "reviewer_instance", "coverage", "policy")
+                    if confirmed[k] is not None} | {"ci_status": "success"}
         revision, _, _ = await qa_take.start(item["room"], item["task_id"], item["revision"],
                                             run["id"], base, tree, run=key, session=db, ci_span=_ci_span(run),
                                             ci_attempt=run["run_attempt"], recover_checkout=bool(item.get("checkout_recovery")))
