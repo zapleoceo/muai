@@ -5,10 +5,10 @@ from datetime import UTC, datetime
 
 import pytest
 from vera_shared.agent_runtime.prompt import (
-    AgentBrief,
     DISPATCHER,
     FINANCE,
     SOURCES_HINT,
+    AgentBrief,
     build_prompt,
     prompt_messages,
 )
