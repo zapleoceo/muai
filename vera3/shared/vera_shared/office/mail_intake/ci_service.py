@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import flags
 from vera_shared.db.engine import get_session
-from vera_shared.office.mail_intake import ci_github, ci_mark_proof, ci_rules, trust
+from vera_shared.office.mail_intake import ci_github, ci_mark_proof, ci_resolve, ci_rules, trust
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable, RunFacts
 from vera_shared.office.mail_intake.ci_mail import CiMail, failure_repo, run_from_text
@@ -35,6 +35,7 @@ BATCH = 20
 MAX_CARDS = 5
 MAX_ATTEMPTS = 3
 JIRA_ONLY_REASON = "jira_only"
+RESOLVED = "already_resolved"
 _attempts: dict[int, int] = {}  # письмо → неудачные сверки; сбрасывается рестартом, не копится
 
 
@@ -62,9 +63,10 @@ async def _verify(http: httpx.AsyncClient, ci: CiMail) -> Verified:
     if skip:
         return Verified(run, run.pr_numbers, skip,
                         mark_proof=ci_mark_proof.for_run(run, newest, skip))
-    prs = run.pr_numbers
-    if not prs and run.event == "push":
-        prs = await ci_github.prs_of_commit(http, run.repo, run.head_sha)
+    # У прогона слитого PR и у ручного запуска GitHub номер не отдаёт: без него завелась бы вторая карточка.
+    prs = run.pr_numbers or await ci_github.prs_of_run(http, run)
+    if await ci_resolve.already_shipped(http, run, prs):
+        return Verified(run, prs, RESOLVED)
     return Verified(run, prs, None, await ci_github.failed_jobs(http, run))
 
 
@@ -72,7 +74,7 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
                  ) -> tuple[str, list[str], str | None]:
     text = ci_rules.summary(v.run, v.prs, v.jobs)
     data = {"repo": v.run.repo, "run_id": v.run.run_id, "run_attempt": v.run.run_attempt,
-            "head_sha": v.run.head_sha, "prs": list(v.prs), "jobs": list(v.jobs)}
+            "head_sha": v.run.head_sha, "workflow": v.run.workflow_id, "prs": list(v.prs), "jobs": list(v.jobs)}
     wanted = ci_rules.targets(v.run, v.prs)
     hits = [c.task_id for c in await repo.live_cards(s) if ci_rules.concerns(c.refs, v.run, wanted)]
     if dry:
