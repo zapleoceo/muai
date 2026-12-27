@@ -162,12 +162,11 @@ export function flowView(ctx,k,data){
       ...groups,plans.length>0&&h("section",{class:"stack","aria-label":"Процессы Studio"},h("h2",{},"Процессы Studio"),
         ...plans.slice().sort((a,b)=>(a.next||"z").localeCompare(b.next||"z")).map(p=>{
           const ran=last.get(p.id);
-          const skip=ran&&Date.parse(ran.started_at)>Date.parse(p.last_skip)?"Последний пропуск":"Последний запуск пропущен: предыдущий ещё выполнялся";
           return box("tile row wrap",icon("clock"),box("copy",h("b",{},p.title),sub(schedule(p)),
             sub(p.steps.map(step=>name(ctx,step.agent)).join(" → ")),
             sub(p.trigger==="manual"?"Ручной запуск":!p.enabled?"На паузе":planned(ctx)?"Следующий запуск · "+next(p):"Планировщик выключен"),
-            sub(ran?"Последний запуск · "+scheduledTime(ran.started_at)+" · "+(scheduleStates[ran.state]||"Статус неизвестен"):"Запусков ещё не было"),
-            p.last_skip&&sub(skip+" · "+scheduledTime(p.last_skip))),
+            sub(ran?"Последний запуск · "+scheduledTime(ran.started_at)+" · "+(scheduleStates[ran.state]||"Статус неизвестен"):"Нет данных о запуске"),
+            p.last_skip&&sub("Последний пропуск · "+scheduledTime(p.last_skip))),
           p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),
           button("Настроить",()=>editFlow(ctx,p),"plain","edit"));
         })),

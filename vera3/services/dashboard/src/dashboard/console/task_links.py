@@ -47,7 +47,8 @@ def links(row: Task, event: LastEvent | None) -> list[Link]:
     bound = {}
     bare = []
     allowed = {full.lower(): full for full in REPOS.values()}
-    for match in EXACT.finditer("\n".join(texts)):
+    # A reference and its exact SHA must come from the same persisted field.
+    for match in (match for text in texts for match in EXACT.finditer(text)):
         number, sha = int(match["number"]), (match["sha"] or "").lower()
         if qualifier := match["url_repo"] or match["short_repo"]:
             name = qualifier.lower()

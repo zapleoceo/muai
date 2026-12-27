@@ -10,6 +10,7 @@ import pytest
 import yaml
 from dashboard.console.inbox import mark_read as caller
 from dashboard.console.inbox import rapid, repo
+from dashboard.console.inbox.mark_read_ci import admitted
 from dashboard.console.inbox.mark_read_gate import may_mark_read
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import SECRET, WORK, Gmail, letter, seed_letter, wire
@@ -33,6 +34,19 @@ async def test_quiet_newsletter_is_admitted():
     assert may_mark_read(*letter())
     assert may_mark_read(*letter(receipt__decision="memory", receipt__reaction="ask",
                                  receipt__dispatcher_reaction="no_action"))
+
+
+async def test_owner_reply_dismissal_is_not_a_general_mark_read_admission():
+    row, receipt = letter(receipt__dispatcher_reaction="reply_needed")
+    marker = {"by": "owner", "previous_dispatcher_reaction": "reply_needed", "previous_reason": "fixture"}
+    resolved = {**receipt, "decision": "memory", "reaction": "memory", "dispatcher_reaction": "no_action",
+                "owner_resolved": True, "reply_dismissal": marker}
+    assert not await admitted(row, receipt, exact=False)
+    assert not await admitted(row, resolved, exact=False)
+    assert resolved["reply_dismissal"] == marker
+    assert receipt["dispatcher_reaction"] == "reply_needed"
+    # A genuine, separate ordinary quiet-news decision is still admitted.
+    assert await admitted(*letter(), exact=False)
 
 
 @pytest.mark.parametrize("changes", [

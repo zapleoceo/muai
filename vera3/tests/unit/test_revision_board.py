@@ -64,6 +64,17 @@ def test_exact_ambiguous_and_project_fallback():
     assert links(task, None) == [Link("muai", 355, SHA)]
 
 
+@pytest.mark.parametrize("reference,fragment", [("AIbroker #355", f"exact {SHA}"),
+                                              (f"exact {SHA}", "AIbroker #355")])
+def test_exact_does_not_cross_record_boundaries(reference, fragment):
+    task = Task(project="muai", last_progress_text=reference, waiting_reason=fragment)
+    assert links(task, None) == [Link("AIbroker", 355)]
+    # Ambiguity still applies across records even when the bare reference is complete.
+    task.last_progress_text = "AIbroker #355"
+    task.waiting_reason = f"#355 exact {SHA}"
+    assert links(task, None) == [Link("AIbroker", 355)]
+
+
 @pytest.mark.asyncio
 async def test_sync_and_read(sqlite_db, monkeypatch):
     task = Task(room="main", task_id="dev", project="muai", created_by="agent", status="open",
