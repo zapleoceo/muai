@@ -18,7 +18,11 @@ from financier_support import NOW, sql
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
 from vera_shared.llm import agent_registry, broker_client, broker_job_calls
-from vera_shared.llm.broker_errors import BrokerJobGone, BrokerJobPending
+from vera_shared.llm.broker_errors import (
+    BrokerCallFailed,
+    BrokerJobGone,
+    BrokerJobPending,
+)
 
 pytestmark = pytest.mark.asyncio
 DONE = ('{"done":{"summary":"finished"}}', {})
@@ -68,6 +72,38 @@ async def test_pending_does_not_consume_attempts_and_polls_previous_job(sqlite_d
     assert not await _state(sqlite_db)
     submit.assert_awaited_once()
     assert [c.args[1] for c in poll.await_args_list] == [51] * 5
+
+
+@pytest.mark.parametrize("reply", [DONE, BrokerJobGone(51)])
+async def test_previous_queue_job_is_polled_without_a_replacement(sqlite_db, monkeypatch, broker, reply):
+    await _ledger(sqlite_db, monkeypatch)
+    submit, poll = broker
+    poll.side_effect = [BrokerJobPending(51, 1), reply]
+    label, workflow, _ = agent_registry.CATALOG["finance"]
+    with monkeypatch.context() as previous:
+        previous.setitem(agent_registry.CATALOG, "finance", (label, workflow, "agent.office"))
+        assert (await passes.daily_pass(CTX, _ask()))["pending"] == 1
+    assert submit.await_args.args[2] == {"queue": "agent.office"}
+
+    summary = await passes.daily_pass(CTX, _ask())
+    assert summary["failed"] == int(isinstance(reply, BrokerJobGone))
+    assert summary["inbox"] == int(reply == DONE)
+    assert not await _state(sqlite_db)
+    submit.assert_awaited_once()
+    assert [call.args[1] for call in poll.await_args_list] == [51, 51]
+
+
+async def test_finance_queue_refusal_does_not_submit_to_another_route(sqlite_db, monkeypatch, broker):
+    submit, poll = broker
+    monkeypatch.setenv("AGENT_QUEUES", "agent.office.finance")
+    submit.side_effect = BrokerCallFailed("unknown route queue", status=404,
+                                         refusal={"type": "queue_absent", "stage": "before_job"})
+    with pytest.raises(BrokerCallFailed, match="unknown route queue"):
+        await agent.broker_ask("chat:fast", resume.BACKLOG)(agent.build_messages({"tx_id": 1}))
+    submit.assert_awaited_once()
+    assert submit.await_args.args[2] == {"queue": "agent.office.finance"}
+    assert submit.await_args.args[3]["key_tier"] == "free"
+    poll.assert_not_awaited()
 
 
 async def test_worker_cancelled_after_submission_replays_tool_without_new_mutation(sqlite_db, monkeypatch, broker):
