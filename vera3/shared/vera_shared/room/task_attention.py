@@ -49,6 +49,9 @@ from vera_shared.room.attention import (
 )
 from vera_shared.room.owner_block import (
     BY_OWNER,
+    HOLDER_PAUSE,
+    KEYS_PER_QUERY,
+    OWNER_PAUSE,
     Key,
     LastEvent,
     folded_pauses,
@@ -377,6 +380,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         slots[_LATEST_QA] = RoomTaskEventRow.kind.in_(("qa_required", *SUBMISSIONS))
     last = await last_events(s, cards, slots)
     found: dict[Key, Attention] = {}
+    pause_text: dict[int, Key] = {}
     for r in rows:
         key = (r.room, r.task_id)
         marks = last.get(key, {})
@@ -393,8 +397,31 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             claimed_at=claim[2] if claim else None,
             answered_at=answered.get(key),
             in_review=r.status == "blocked" and handed_in(marks.get(HAND_IN)))
+        att = found[key]
+        if for_display and (att.owner_paused or att.state == PAUSED):
+            # The reason belongs to the current pause, never a resumed or superseded one.
+            mark = None
+            if att.owner_paused:
+                mark = marks.get(SNOOZE if att.snoozed_until else OWNER_PAUSE)
+            elif not (r.waiting_reason or "").strip():
+                mark = marks.get(HOLDER_PAUSE)
+            if mark:
+                reason = (mark[3] or {}).get("reason")
+                if isinstance(reason, str) and reason.strip():
+                    found[key] = replace(att, pause_reason=redact_view(reason))
+                else:
+                    pause_text[mark[0]] = key
         if claim and (claim[3] or {}).get(BATCH):
             found[key] = replace(found[key], batched=True)
+    # Older and holder pause events have their reason in text rather than data.reason.
+    ids = list(pause_text)
+    for start in range(0, len(ids), KEYS_PER_QUERY):
+        records = await s.execute(select(RoomTaskEventRow.id, RoomTaskEventRow.text)
+                                  .where(RoomTaskEventRow.id.in_(ids[start:start + KEYS_PER_QUERY])))
+        for event_id, text in records:
+            if text:
+                key = pause_text[event_id]
+                found[key] = replace(found[key], pause_reason=redact_view(text))
     # Supervision must still reconcile deadlines even when a dependency is missing.
     if for_display:
         batched = {key for key, details in found.items() if details.batched}
