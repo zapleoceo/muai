@@ -63,13 +63,15 @@ async def _request(db: AsyncSession, question: Question, *, repeat: bool = False
                   "уйдёт ему вместе с ней. Без такого ответа вопрос остаётся у вас."))
 
 
-async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: bool = False) -> None:
+async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: bool = False,
+                  offer_dispatcher: bool = True) -> None:
     """Join the transaction that holds the lock of the question. Does nothing if somebody after PM has it already
     or if the card belongs to the work contour.
 
     to: what `first_responder` said. All that is not for the owner at once is for Duet and DOT.
 
     owner_only: the model left it to the owner. An agent cannot answer it in his place, but the need is not proven.
+    offer_dispatcher: false after a valid PM hint, when the next step is the existing curator route.
     """
     task = await db.get(Task, (question.room, question.task_id))
     if task is None or jira_only(task):
@@ -78,9 +80,10 @@ async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: 
     if mark and mark.body["state"] != pm_engine.WITH_PM:
         return
     now = utc_naive_now()
-    if (mark and mark.body.get("task_id", question.task_id) == question.task_id
+    if (offer_dispatcher and mark and mark.body.get("task_id", question.task_id) == question.task_id
             and to != pm_engine.WITH_OWNER and not owner_only and await _dispatcher_ready(db, now)
             and await _dispatcher_eligible(db, task, question)
+            and await first_responder(db, task, question) == pm_engine.WITH_PM
             and await db.scalar(_open_questions(aliased(Item), aliased(Item))
                                 .where(Question.qid == question.qid).with_only_columns(Question.qid))):
         mark.body = {"id": str(question.qid), "state": pm_engine.WITH_DISPATCHER, "task_id": task.task_id,
@@ -120,8 +123,7 @@ async def _current_candidate(db: AsyncSession, query: Select[tuple[Question, Tas
 async def _dispatcher_eligible(db: AsyncSession, task: Task, question: Question) -> bool:
     return (task.project == "muai" and not is_personal(task) and not jira_only(task)
             and plain_agent(question.asked_by).casefold() not in _SKIP_ASKERS
-            and not any((await pause_state(db, task.room, task.task_id)).values())
-            and await first_responder(db, task, question) == pm_engine.WITH_PM)
+            and not any((await pause_state(db, task.room, task.task_id)).values()))
 
 
 async def _dispatcher_control(db: AsyncSession, *, lock: bool = False) -> dict:
@@ -158,7 +160,16 @@ def _dispatcher_scope() -> ColumnElement[bool]:
     return and_(Task.project.is_not_distinct_from("muai"), Task.personal.is_not(True))
 
 
-async def _dispatcher_pass(db: AsyncSession, question: Question, mark: Item, now: datetime, *, acknowledged: bool) -> None:
+async def _dispatcher_pass(db: AsyncSession, task: Task, question: Question, mark: Item,
+                           now: datetime, *, acknowledged: bool) -> None:
+    to = await first_responder(db, task, question)
+    if to == pm_engine.WITH_JIRA:
+        return
+    if to == pm_engine.WITH_OWNER:
+        mark.body = {"id": str(question.qid), "state": to, "task_id": task.task_id,
+                     "at": now.isoformat(), "owner_only": False}
+        return
+    acknowledged = acknowledged and to == pm_engine.WITH_PM
     mark.body = {**mark.body, "state": pm_engine.WITH_PRIVATE, "at": now.isoformat(),
                  "until": pm_engine.private_until(now),
                  "dispatcher_pass": "no_confirmed_answer" if acknowledged else "unavailable_or_expired"}
@@ -178,7 +189,7 @@ async def poll_dispatcher(now: datetime) -> None:
         if qid is not None and (found := await _current_candidate(db, query, qid)):
             question, task, held = found
             valid = held.body["until"] > now.isoformat(timespec="seconds")
-            await _dispatcher_pass(db, question, held, now,
+            await _dispatcher_pass(db, task, question, held, now,
                                    acknowledged=valid and await _dispatcher_eligible(db, task, question))
         runtime = await db.get(Item, (_RUNTIME, live_dispatcher.KEY), with_for_update=True)
         if not runtime:
@@ -229,7 +240,7 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
                     held.body = {**held.body, pm_engine.REPEATED: now.isoformat(timespec="seconds")}
                     await _request(db, question, repeat=True)
                 elif held and held.body["state"] == pm_engine.WITH_DISPATCHER:
-                    await _dispatcher_pass(db, question, held, now, acknowledged=False)
+                    await _dispatcher_pass(db, task, question, held, now, acknowledged=False)
                 else:
                     await pass_on(db, question, await first_responder(db, task, question))
         except Exception as exc:

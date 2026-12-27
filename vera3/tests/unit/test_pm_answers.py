@@ -5,8 +5,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import office_questions as bot
-from dashboard.console import activity, stuck, writer_kind
+from dashboard.console import activity, pm_questions, stuck, writer_kind
+from dashboard.console.department import roles
 from dashboard.console.queue_view import board_view
+from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -18,13 +20,19 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.inbox import live_dispatcher
-from vera_shared.office import agent_answer, pm_engine, question_handoff
+from vera_shared.office import (
+    agent_answer,
+    pm_engine,
+    question_handoff,
+    question_matter,
+)
 from vera_shared.pult_bridge import SEAT
 from vera_shared.room import messages, owner_block, question_view, questions, tasks
 from vera_shared.room.answer_requeue import ANSWERED_PRIORITY, requeue_after_answer
 from vera_shared.room.attention import attention_dict
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_errors import TaskBusy
+from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help import hold
@@ -358,6 +366,56 @@ async def test_dispatcher_stage_falls_back_when_the_card_changes_project(sqlite_
         assert (mark["state"], mark["room"], mark["task_id"], mark["qid"]) == (pm_engine.WITH_PRIVATE, R, T, qid)
         assert not mark.get("dispatcher_ack_at")
     assert await _asked() == [("claude-duet", False), ("dot", False)]
+
+
+async def test_valid_pm_hint_passes_directly_to_curators_even_with_a_ready_dispatcher(sqlite_db, monkeypatch):
+    qid = await _ask(project="muai", expired=False)
+    await _mark(qid, pm_engine.WITH_PM, task_id=T)
+    await question_handoff.poll_dispatcher(utc_naive_now())
+    policy = NS(allowed=True, receipt={"version": 1}, project_rules="")
+    monkeypatch.setattr(pm_questions.office_pm, "_policy", AsyncMock(return_value=policy))
+    monkeypatch.setattr(pm_questions.pm_role, "question_verdict", lambda *_: NS(text="ДД.ММ"))
+    event = {"data": {"payload": {"qid": qid}}, "memo": {"basis": policy.receipt}}
+    done = await pm_questions.apply(event, roles.Answer("mock", {}))
+    assert isinstance(done, roles.Done) and done.effect is not None
+    async with st.atomic():
+        await done.effect()
+
+    assert (await _attention()).question_with == "Duet и Dot"
+    sent = [msg for msg in await _all(RoomMessageRow) if msg.from_agent == pm_engine.PM]
+    assert [(msg.to_agent, msg.status) for msg in sent] == [("claude-duet", "question"), ("dot", "question"),
+                                                            ("claude", "info")]
+    assert "ДД.ММ" in sent[-1].body
+    assert [q.status for q in await _all(Question)] == ["open"]
+    assert not await _sent()
+
+
+@pytest.mark.parametrize("worker", ["dispatcher", "fallback"])
+async def test_dispatcher_stage_keeps_a_new_direct_owner_route(sqlite_db, monkeypatch, worker):
+    qid = await _ask(project="muai", expired=False)
+    await _old(qid, 4)
+    await _mark(qid, pm_engine.WITH_PM, task_id=T)
+    now = utc_naive_now()
+    await question_handoff.poll_dispatcher(now)
+    assert await question_handoff.route_next(now, set())
+    assert (await _attention()).question_with == "Server_Dispatcher"
+
+    monkeypatch.setattr(question_matter, "from_outsider", AsyncMock(return_value=True))
+    async with get_session() as db:
+        await record_event(db, room=R, task_id=T, kind="metadata_updated", agent="claude",
+                           data={"qid": qid, "matter": "payment"})
+    if worker == "dispatcher":
+        await question_handoff.poll_dispatcher(now)
+    else:
+        assert await question_handoff.route_next(now + timedelta(minutes=1), set())
+
+    async with get_session() as db:
+        mark = (await db.get(Item, (pm_engine.MARK, str(qid)))).body
+        assert mark["state"] == pm_engine.WITH_OWNER and not mark.get("dispatcher_ack_at")
+        assert await db.get(Item, (pm_engine.DELIVERY, str(qid))) is None
+    assert await _asked() == []
+    assert (await _attention()).state == "needs_owner"
+    assert await _sent() and not await _sent()
 
 
 async def test_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypatch):
