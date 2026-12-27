@@ -45,7 +45,10 @@ async def _open(chromium, served, width, fixtures, clock=None):
         else:
             await route.fulfill(json={"generated_at": datetime.now(UTC).isoformat(), "etag": "virtual-office-test",
                                       "items": fixtures.get("inbox_items", []), "next": None, "clarifications": [],
-                                      "counts": {"undecided": fixtures.get("undecided", 0)},
+                                      "counts": {"undecided": fixtures.get("undecided", 0),
+                                                 "pending_undecided": fixtures.get("pending_undecided", fixtures.get("undecided", 0)),
+                                                 "waiting_decision": fixtures.get("waiting_decision", 0)},
+                                      "undecided_more": fixtures.get("undecided_more", False),
                                       "owners": {}, "sources": [], "projects": [], "sla": {}})
 
     async def board(route):
@@ -306,7 +309,7 @@ async def test_a_slow_inbox_holds_nobody_else(served, chromium):
     async def inbox(route):
         reads["inbox"] += 1
         await gate.wait()
-        await route.fulfill(json={"etag": "e", "items": [], "next": None, "clarifications": [], "counts": {"undecided": 4},
+        await route.fulfill(json={"etag": "e", "items": [], "next": None, "clarifications": [], "counts": {"undecided": 4, "pending_undecided": 4, "waiting_decision": 0},
                                   "owners": {}, "sources": [], "projects": [], "sla": {}})
 
     async def agents(route):
@@ -452,7 +455,8 @@ async def test_virtual_office_lists_unclaimed_and_closed_cards(served, chromium,
 async def test_virtual_office_inbox_number_opens_the_same_messages(served, chromium, width):
     def message(number):
         return {"id": f"{number:019}", "event_number": str(number), "title": f"Синтетическое письмо {number}",
-                "text": "BODY_SENTINEL", "source": "gmail", "at": "2026-12-23T10:00:00Z"}
+                "text": "BODY_SENTINEL", "source": "gmail", "at": "2026-12-23T10:00:00Z",
+                "undecided_kind": "pending"}
 
     fixtures = {"inbox_error": False, "undecided": 5, "inbox_items": [message(n) for n in range(905, 900, -1)]}
     page, errors = await _open(chromium, served, width, fixtures)
@@ -520,6 +524,28 @@ async def test_virtual_office_shows_card_path_from_its_journal(served, chromium,
         await card.click()
         await panel.get_by_role("button", name="Открыть карточку").click()
         await page.wait_for_url("**/#task**FIXTURE-DUET**")
+        assert not errors
+    finally:
+        await page.context.close()
+
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_classified_waits_do_not_look_like_an_incoming_queue(served, chromium, width):
+    fixtures = {"inbox_error": False, "undecided": 11, "pending_undecided": 0, "waiting_decision": 11,
+                "inbox_items": [{"event_number": str(n), "title": f"Решение {n}", "source": "gmail",
+                                 "undecided_kind": "waiting"} for n in range(1, 12)]}
+    page, errors = await _open(chromium, served, width, fixtures)
+    try:
+        office = page.locator("#launcher .vo-office")
+        station = _station(office, "in")
+        await expect(station.locator("strong").first).to_have_text("0")
+        await expect(station).to_contain_text("Ждут решения: 11")
+        await station.click()
+        panel = office.locator("[data-vo-department-detail=in]")
+        await expect(panel.locator(".vo-card")).to_have_count(8)
+        await panel.get_by_role("button", name="Показать ещё 3 из 3").click()
+        await expect(panel.locator(".vo-card")).to_have_count(11)
+        await expect(panel.locator(".vo-card").first).to_contain_text("Ждёт решения")
+        await expect(panel.locator(".vo-card").last).to_contain_text("Ждёт решения")
         assert not errors
     finally:
         await page.context.close()

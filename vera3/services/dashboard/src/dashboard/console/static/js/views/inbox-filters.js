@@ -70,7 +70,10 @@ export function filterControls(s, n) {
     const total = data.counts[UNDECIDED] ?? 0;
     const narrowed = s.source || s.reaction || n.search.value.trim() || (s.mineOnly && !undecided(s));
     const waits = (narrowed ? "всего " : "") + total + (data.undecided_more ? "+" : "");
-    n.slaNote.textContent = slaText(data.sla) + (total ? ". Ждут решения: " + waits : "");
+    const split = Number.isInteger(data.counts.pending_undecided) && Number.isInteger(data.counts.waiting_decision);
+    const suffix = data.undecided_more ? "+" : "";
+    n.slaNote.textContent = slaText(data.sla) + (split ? ". К разбору: " + data.counts.pending_undecided + suffix +
+      " · Ждут решения: " + data.counts.waiting_decision + suffix : total ? ". Ждут решения: " + waits : "");
     const mode = [UNDECIDED,"history"].includes(s.decision) ? s.decision : "";
     patchChildren(n.modes, [[UNDECIDED,"Ждут решения · " + waits], ["","Лента"], ["history","История"]].map(([id,label]) =>
       button(label, () => {
