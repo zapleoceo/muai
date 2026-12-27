@@ -1459,7 +1459,7 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     people = detail.locator(".task-now")
     await playwright.expect(people).to_have_count(1)
     await playwright.expect(people).to_contain_text("ИсполнительCodex")
-    await playwright.expect(detail.locator("[data-key=service]")).to_contain_text("ОтвечаетCodex")
+    await playwright.expect(detail.locator("[data-key=service]")).not_to_contain_text("Отвечает")
     assert problems == []
 
 

@@ -26,18 +26,14 @@ const heldBy = ({holder}) => holder && (holder.agent !== "vera" || holder.sessio
 export function executorOf(item) {
   const id = heldBy(item), closed = FINAL.includes(item.state);
   if (id) return who(id, notStarted(item) ? "Назначен" : "Исполнитель", item.holder, item.holder.passport, ownFace(item.holder.agent));
+  // Никто не держит, а карточка на проверке: прежний исполнитель сейчас не работает, проверяющего называет этап.
+  if (item.board_stage === "check") return null;
   if (!low(item.responsible)) return null;
   if ([DISPATCHER,LEGACY].includes(low(item.responsible))) {
     if (closed || item.board_stage === "waiting" || item.board_stage === "paused") return null;
     return {id:"pm", role:"Требуется назначение", name:"PM", agent:null, face:"pm", model:null};
   }
   return byName(item, closed ? "Исполнитель" : "Назначен");
-}
-
-/** Ответственный, если это не сам исполнитель. Место ему в подробностях, а не рядом с исполнителем. */
-export function otherResponsible(item) {
-  const id = heldBy(item), owner = low(item.responsible);
-  return id && owner && owner !== low(id) && ![DISPATCHER,LEGACY].includes(owner) ? byName(item, "Отвечает") : null;
 }
 
 /** Плашка: имя и модель. `face` это портрет, если для него есть место. */

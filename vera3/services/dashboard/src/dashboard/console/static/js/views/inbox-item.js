@@ -1,6 +1,6 @@
 /** Одна запись входящих. Текст письма, контекст и объяснение открываются по запросу. */
 import { h } from "../dom.js";
-import { executorOf, otherResponsible } from "../executor.js";
+import { executorOf } from "../executor.js";
 import { bindMessage } from "./inbox-message.js";
 import { when } from "../format.js";
 import { agentName, checkpointText, statusText } from "../ui.js";
@@ -94,7 +94,7 @@ function taskFacts(task) {
       annotation("Когда возникла", view.problem.at ? when(view.problem.at) : "Время неизвестно"),
       ...(task.problem.event_id ? [annotation("Запись истории", "№" + task.problem.event_id)] : []),
     ] : []),
-    ...[executor(task), otherResponsible(known(task))].filter(Boolean).map(({role, name}) => annotation(role, name)),
+    ...[executor(task)].filter(Boolean).map(({role, name}) => annotation(role, name)),
     ...(task.progress ? [annotation("Сделано", note(task.progress))] : []),
     ...(task.progress_at ? [annotation("Обновлено", when(task.progress_at))] : []),
     ...(view.problem ? [annotation("Следующий шаг", note(view.problem.next))] :

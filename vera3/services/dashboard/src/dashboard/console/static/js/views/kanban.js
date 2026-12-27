@@ -3,7 +3,7 @@
  * (docs/console-live-store.md). */
 import { batchText } from "../batch-stage.js";
 import { h } from "../dom.js";
-import { executorLine, executorOf, otherResponsible } from "../executor.js";
+import { executorLine, executorOf } from "../executor.js";
 import { revisions } from "./revision.js";
 import { duration, hoursLabel, parseUtc, when } from "../format.js";
 import { busy, reconcile } from "../keyed.js";
@@ -33,7 +33,7 @@ function janitorLine(item) {
 // Блок ожидания входит целиком: событие, сменившее вид или срок ожидания, перерисует карточку.
 const cardSig = item => JSON.stringify([item.title, statusText(item), item.state_label, item.project, item.area,
   executorOf(item), item.attention_reason, checkpointText(item), item.age_s == null ? null : duration(item.age_s), item.janitor,
-  item.remaining_hours, item.forecast_at, batchText(item), waitFacts(item), item.revisions, otherResponsible(item),
+  item.remaining_hours, item.forecast_at, batchText(item), waitFacts(item), item.revisions,
   item.assignment_reason, item.estimate_pending, item.pm_work_estimate, item.board_action]);
 
 function nextActor(item) {
@@ -81,9 +81,8 @@ function card(item, open) {
     item.pm_work_estimate ? h("span", {title: item.pm_work_estimate.reason},
       "Предварительная оценка PM ≈ " + hoursLabel(item.pm_work_estimate.hours)) : null,
     executorOf(item) && executorLine(executorOf(item)),
-    otherResponsible(item) && h("span", {}, "Отвечает " + otherResponsible(item).name),
     // У выданной пачкой карточки об этом уже говорит её этап.
-    !item.batch && !executorOf(item) && !["done","cancelled"].includes(item.state) ? h("span", {}, "Исполнитель не назначен") : null,
+    !item.batch && !executorOf(item) && item.board_stage !== "check" && !["done","cancelled"].includes(item.state) ? h("span", {}, "Исполнитель не назначен") : null,
     // У ждущей карточки следующая проверка стоит в блоке ожидания.
     checkpointText(item) && !wait ? h("span", {}, checkpointText(item)) : null,
     remainingText(item) && h("span", {}, remainingText(item)),
