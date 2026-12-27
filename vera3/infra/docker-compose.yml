@@ -344,6 +344,8 @@ services:
       KNOWLEDGE_FACTS: ${KNOWLEDGE_FACTS:-off}
       KNOWLEDGE_FACTS_SINCE: ${KNOWLEDGE_FACTS_SINCE:-}
       KNOWLEDGE_FACTS_BATCH: ${KNOWLEDGE_FACTS_BATCH:-20}
+      # по комнате разбор фактов находит личные карточки
+      OFFICE_ROOM: ${OFFICE_ROOM:-main}
       # по номеру узнаётся основной аккаунт телеграма: без него источник для очереди закрыт
       TELEGRAM_PHONE: ${TELEGRAM_PHONE:-}
       VERA_DAILY_GLOBAL_CAP_USD: ${VERA_DAILY_GLOBAL_CAP_USD:-2.0}

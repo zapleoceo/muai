@@ -11,7 +11,7 @@ from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, scope_account
-from vera_shared.knowledge.extraction import RULE
+from vera_shared.knowledge.extraction import RULE, UNMARKED_RULE
 from vera_shared.knowledge.facts_pass_repo import Run, last_run
 
 # Не взятое в `knowledge_events` (архив не дочитан, источник был закрыт) проход не видит: это тоже граница охвата.
@@ -24,9 +24,9 @@ FROM events e LEFT JOIN knowledge_events k ON k.event_row_id = e.id AND NOT k.re
 WHERE e.triage_status <> ALL(CAST(:withdrawn AS varchar[])) GROUP BY 1, 2, 3"""
 # Каждый факт считается один раз: последнее состояние и последнее решение человека.
 _FACTS = """
-WITH mine AS (SELECT DISTINCT fact_id FROM knowledge_facts WHERE rule = :rule),
+WITH mine AS (SELECT DISTINCT fact_id FROM knowledge_facts WHERE rule IN (:rule, :unmarked)),
 seen AS (SELECT DISTINCT ON (f.fact_id) f.fact_id, f.verdict FROM knowledge_facts f JOIN mine USING (fact_id)
-         WHERE f.verdict IS NOT NULL AND f.rule = :rule ORDER BY f.fact_id, f.version DESC)
+         WHERE f.verdict IS NOT NULL AND f.rule IN (:rule, :unmarked) ORDER BY f.fact_id, f.version DESC)
 SELECT f.status, seen.verdict, count(*) FROM knowledge_facts f JOIN mine USING (fact_id)
 LEFT JOIN seen USING (fact_id) WHERE f.current GROUP BY 1, 2"""
 _RUNS = ("SELECT count(*) FILTER (WHERE undone_at IS NULL), count(*) FILTER (WHERE undone_at IS NOT NULL)"
@@ -69,7 +69,7 @@ class PilotReport:
 
 
 async def read_report() -> PilotReport:
-    params = {"rule": RULE}
+    params = {"rule": RULE, "unmarked": UNMARKED_RULE}
     async with get_session() as s:
         await s.execute(text("SET TRANSACTION READ ONLY"))
         is_open = (await load_accounts(s)).is_open

@@ -11,7 +11,7 @@ _BOT = ("bot-telegram",)
 _PULT = ("dashboard",)
 
 FLAGS = (
-    Flag("OFFICE_ROOM", "text", "main", "Комната карточек Офиса", (*OFFICE, "ingestor-telegram")),
+    Flag("OFFICE_ROOM", "text", "main", "Комната карточек Офиса", (*OFFICE, "ingestor-telegram", "brain-triage")),
     Flag("OFFICE_AUTO_PICKUP", "toggle", "on", "Новые карточки можно брать из общей очереди", OFFICE),
     Flag("OFFICE_SELF_PICKUP", "text", "muai",
          "Проекты через запятую, где исполнители берут карточки сами; пусто возвращает прежнюю раздачу", OFFICE),

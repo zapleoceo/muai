@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from dataclasses import replace
 from datetime import timedelta
 
 from vera_shared.db.engine import get_session
@@ -14,7 +15,7 @@ from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.answers import load_questions
 from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.events_view import EventView
-from vera_shared.knowledge.extraction import EventContext, Question, rule_facts
+from vera_shared.knowledge.extraction import UNMARKED_RULE, EventContext, Question, rule_facts
 from vera_shared.knowledge.facts import Fact
 from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.mode import FactsMode, facts_mode, facts_since
@@ -44,7 +45,7 @@ NO_MODEL_RETRY = timedelta(hours=1)
 Read = tuple[EventView, EventContext, dict[int, Question | None]]
 
 
-async def _read(item: Claimed) -> Read | None:
+async def _read(item: Claimed, unmarked_is_work: bool) -> Read | None:
     """None — события в той же ревизии уже нет или его источник закрыт."""
     if item.row_id is None:
         return None
@@ -54,7 +55,7 @@ async def _read(item: Claimed) -> Read | None:
         view = next((v for v in views if isinstance(v, EventView) and v.ref == item.mutation.ref), None)
         if view is None:
             return None
-        contexts = await load_contexts(s, [item.row_id])
+        contexts = await load_contexts(s, [item.row_id], unmarked_is_work=unmarked_is_work)
         return view, contexts.get(item.row_id, EventContext()), await load_questions(s, [view], is_open)
 
 
@@ -69,23 +70,25 @@ async def _extract(found: Read, item: Claimed, ask: Ask | None) -> list[Fact]:
     return rule_facts(view, context, item.mutation, question)
 
 
-async def _process(item: Claimed, ask: Ask | None) -> str:
+async def _process(item: Claimed, ask: Ask | None, unmarked_is_work: bool) -> str:
     if item.mutation.change is Change.RETRACTED:
         return "retracted" if await finish_item(item) else "outdated"
-    found = await _read(item)
+    found = await _read(item, unmarked_is_work)
     if found is None:
         await postpone_item(item, "revision_changed", CHANGED_RETRY)
         return "changed"
     facts = await _extract(found, item, ask)
+    if unmarked_is_work:
+        facts = [replace(fact, rule=UNMARKED_RULE) for fact in facts]
     if not await finish_item(item, facts):
         return "outdated"
     return "facts" if facts else "empty"
 
 
-async def _attempt(item: Claimed, ask: Ask | None) -> str:
+async def _attempt(item: Claimed, ask: Ask | None, unmarked_is_work: bool = False) -> str:
     """Отказ Брокера до ответа попытку не тратит, а сбой или непонятный ответ — тратит."""
     try:
-        return await _process(item, ask)
+        return await _process(item, ask, unmarked_is_work)
     except LLMJobPending:
         await postpone_item(item, "model_pending", PENDING_RETRY)
         return "pending"
@@ -111,7 +114,8 @@ async def run_facts(limit: int, ask: Ask = ask_broker) -> Counter[str]:
     if stale := await drop_stale_facts(since, limit):
         done["stale"] = stale
     for item in await claim_items(limit, scope=ClaimScope(since)):
-        done[await _attempt(item, None)] += 1
+        # Записи без отметки берёт только режим правил: с моделью они по-прежнему закрыты.
+        done[await _attempt(item, None, unmarked_is_work=mode is FactsMode.RULES)] += 1
     if mode is FactsMode.MODEL and queue_usable(KNOWLEDGE_FACTS_QUEUE):
         for item in await claim_items(MODEL_BATCH, scope=ClaimScope(since, needs_model=True)):
             done[await _attempt(item, ask)] += 1

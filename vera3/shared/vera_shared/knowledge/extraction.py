@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from vera_shared.ingest.envelope import message_body
 from vera_shared.knowledge.entity_keys import entity_key, project_topic
 from vera_shared.knowledge.events_view import EventView
-from vera_shared.knowledge.facts import Fact, require_fact
+from vera_shared.knowledge.facts import UNMARKED_SUFFIX, Fact, require_fact
 from vera_shared.knowledge.queue import Mutation, SourceRef
 from vera_shared.knowledge.sift import is_yes_no, mentions_decision
 from vera_shared.login_codes import may_hold_code
@@ -20,6 +20,8 @@ from vera_shared.projects.rules import VALID_PROJECTS
 from vera_shared.room.personal import private_project
 
 RULE = "rules-3"
+#: Факт цикла `rules`: при нём запись без отметки читается как рабочая, и по метке это помнят показ и подтверждение.
+UNMARKED_RULE = RULE + UNMARKED_SUFFIX
 DECISION, ANSWER = "решение", "ответ"
 MAX_VALUE = 500
 MAX_QUESTION = 300
@@ -44,7 +46,7 @@ class EventContext:
     """О ком событие: проект и карточка единственного автора. Двух авторов у сообщения не бывает — это ошибка связи."""
     project: str | None = None
     author: int | None = None
-    #: Отметка «личное» во Входящих, в том числе ещё не решённая.
+    #: Отметка «личное» во Входящих; читается ли пустая как личная, решает `load_contexts`.
     personal: bool = False
 
     @property
