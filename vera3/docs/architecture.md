@@ -62,7 +62,7 @@
 | `vera3-dashboard` | Пульт on 127.0.0.1:8003 |
 | `vera3-dispatcher` | Сервер-диспетчер (`server-dispatcher.md`). Профиль `dispatcher`, без него не стартует; `DISPATCHER_MODE=off` по умолчанию |
 | `vera3-finance` | Синхронизация Mono и Bybit вне пульта (`finance-store.md`). Профиль `finance`, без него не стартует |
-| `vera3-prune` | hourly `image prune -f` (dangling only) and `prune/old_copies.sh` (listed academy/aibroker repos keep 2 rollback copies, `prune/retention.sh`), every 24th pass `builder prune --filter until=72h`. Never `system prune -a` — the daemon is shared with aibroker/stepan2 and `-a` would delete their tagged images |
+| `vera3-prune` | hourly `image prune -f` (dangling only) and `prune/old_copies.sh` (foreign repos only from its manifest, empty now; 2 copies, `prune/retention.sh`), every 24th pass `builder prune --filter until=72h`. Never `system prune -a` — the daemon is shared with aibroker/stepan2 and `-a` would delete their tagged images |
 
 ## Dashboard modules
 
