@@ -10,6 +10,8 @@
 Типы строки и квитанции (`Row`, `DispatcherReceipt`) находятся в `vera_shared.inbox.contracts`.
 Диспетчер и экран инструкций берут один и тот же текст повторной проверки из
 `vera_shared.inbox.revisit_prompt`.
+Маршрут Jira и экран Входящих определяют признаки рабочих сообщений через
+`vera_shared.inbox.work_hints`.
 
 ## Статус и режимы
 

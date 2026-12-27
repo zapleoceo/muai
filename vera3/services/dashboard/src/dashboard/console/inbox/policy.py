@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import os
-import re
 
 from vera_shared.inbox.contracts import Row as Row
+from vera_shared.inbox.work_hints import STEP as STEP
+from vera_shared.inbox.work_hints import names_work as names_work
+from vera_shared.inbox.work_hints import signals as signals
 from vera_shared.ingest_policy import (
     is_ignored_chat,
     is_ignored_sender,
@@ -27,8 +29,6 @@ VERA = ("manual", "vera_memory", "vera_chat", "vera")
 # Технические события доступны в потоке, но не попадают в выборку автопостановки.
 SYSTEM = ("deploy", "health", "monitor")
 CHANNELS = (*VERA, *(k for k in NAMES if k not in ("office", "vera", "system")))
-STEP = re.compile(r"(?<!\w)(?:it[ ._-]?step|sintegrum|sinhrm|sintos|sinos|sin-\d+|step-\d+"
-                  r"|ит[ ._-]?степ|айтистеп\w{0,2}|синос\w{0,2})(?!\w)", re.I)
 MESSENGERS = ("telegram", "whatsapp", "zalo", "instagram", "slack", "gmail")
 # Приёмники, которые при подключении отдают прежнюю переписку с пометкой history.
 LINKED = ("whatsapp", "zalo")
@@ -67,15 +67,6 @@ def work(row: Row, chats: set[str], rules: AreaRules | None = None) -> bool:
         not row.get("receipt") and names_work(row, rules))
 
 
-def names_work(row: Row, rules: AreaRules | None = None) -> bool:
-    """The text or the first triage points to IT STEP. It is a guess, the dispatcher checks it."""
-    if (rules or load_rules()).is_work_project(row.get("project")):
-        return True
-    meta = row.get("meta") or {}
-    hints = [meta.get(k) for k in ("subject", "from", "to", "chat_title", "window_title", "project_dir")]
-    return any(STEP.search(str(v)) for v in (*hints, row.get("content") or "", *signals(row)) if v)
-
-
 def work_source(row: Row, chats: set[str]) -> bool:
     """Slack, the mailbox or a known chat of IT STEP."""
     if row["source"] == "slack":
@@ -90,10 +81,6 @@ def work_source(row: Row, chats: set[str]) -> bool:
         except (ValueError, TypeError):
             return False
     return False
-
-
-def signals(row: Row) -> list[Row]:
-    return [s for s in (row.get("triage") or {}).get("signals") or [] if isinstance(s, dict)]
 
 
 def linked_history(row: Row) -> bool:
