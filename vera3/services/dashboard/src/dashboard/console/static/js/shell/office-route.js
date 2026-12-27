@@ -24,7 +24,12 @@ const names={send:"Исходящие",development:"Разработка",financ
 function load(items) {
   if (!items) return small("—");
   const parts=Object.entries(labels).map(([id,label])=>({id,label,n:items.filter(i=>routeState(i)===id).length}));
-  return span("load",span("meter",...parts.filter(p=>p.n).map(p=>h("i",{"data-tone":p.id,style:"flex:"+p.n}))),
+  return span("load",span("meter",...parts.filter(p=>p.n).map(p=>{
+    const segment=h("i",{"data-tone":p.id});
+    segment.style.flex=String(p.n);
+    segment.renderKey=p.id+":"+p.n;
+    return segment;
+  })),
     span("counts",...parts.map(p=>h("span",{"data-tone":p.id,title:p.label,"aria-label":p.label+" "+p.n},h("i",{}),String(p.n)))));
 }
 

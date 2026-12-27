@@ -154,7 +154,6 @@ export function agentsView(root, ctx) {
     });
     return [h("div", { class: "page ag-screen" },
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
-      h("div",{class:"ag-routes","data-draft":"","data-key":"routes"}),
       counters(present),
       extras.notes(() => view.refresh({keepInput:true})),
       agentMap(directory, people, selection, choose, open,
@@ -190,7 +189,8 @@ export function agentsView(root, ctx) {
           const hubs = data.hubs?.filter(hub=>!directory.managed.some(s=>s.hub_name===hub.name && !managed.includes(s)));
           return settingsPanel(actor,flow,connectedAgents({...data,managed,roles:directory.roles,hubs},
             ctx,refreshAgents,saved,mounted,finance,registry),access.forActor(actor));
-        }, finder))];
+        }, finder),
+      h("div",{class:"ag-routes","data-draft":"","data-key":"routes"}))];
   }
   const presenceChanged = () => {
     if (!root.isConnected) removeEventListener(PRESENCE_EVENT, presenceChanged);
