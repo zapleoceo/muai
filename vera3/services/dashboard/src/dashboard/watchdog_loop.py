@@ -8,6 +8,7 @@
 Сторож карточек (`office.janitor`) — раз в JANITOR_EVERY проходов: он спрашивает
 публичный GitHub, а у того без токена 60 запросов в час.
 Приём входящих (`office.mail_intake`, за `OFFICE_MAIL_INTAKE=on`) — каждый проход: писем мало.
+Закрытие решённых инцидентов CI — с той же частотой, что сторож карточек: тот же лимит GitHub.
 Срок хранения клипов голосовых просьб — раз в CLIP_RETENTION_EVERY (час): дашборд и так
 держит этот цикл на проде, а клипы — его же страница."""
 from __future__ import annotations
@@ -20,6 +21,7 @@ from dataclasses import dataclass
 
 from vera_shared.inbox.runtime_rapid.mark_read import after_ci
 from vera_shared.office.janitor.service import run_once as janitor_once
+from vera_shared.office.mail_intake.ci_close import run_once as ci_close_once
 from vera_shared.office.mail_intake.ci_service import run_once as mail_intake_once
 from vera_shared.room.session_forget import forget_step
 from vera_shared.room.watchdog import run_once
@@ -65,6 +67,7 @@ def steps(janitor_every: int = JANITOR_EVERY,
         WatchdogStep("office_reconcile", lambda: reconcile_office(), 60),
         WatchdogStep("janitor", lambda: janitor_once(), 120, janitor_every),
         WatchdogStep("mail_intake", lambda: _mail_intake(), 90),
+        WatchdogStep("ci_incidents", lambda: ci_close_once(), 90, janitor_every),
         WatchdogStep("forget_sessions", lambda: forget_step(), 30),
         WatchdogStep("clip_retention", lambda: purge_expired_clips(), 60, clip_retention_every),
         WatchdogStep("github_revisions", lambda: sync_revisions(), 38),
