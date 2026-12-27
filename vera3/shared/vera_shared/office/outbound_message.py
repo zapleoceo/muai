@@ -18,6 +18,7 @@ PREPARED, CHECKED, REFUSED, STARTED = "prepared", "checked", "refused", "started
 SENT, FAILED, UNKNOWN = "sent", "failed", "unknown"
 OUTCOMES = (SENT, FAILED, UNKNOWN)
 MAX_LABEL, MAX_NOTE = 60, 300
+ZALO = "zalo"
 CHANNELS = {"telegram": "Telegram", "zalo": "Zalo", "email": "почта", "calendar": "календарь", "other": "другой канал"}
 
 
@@ -51,6 +52,7 @@ class Message:
     channel: str
     to: str
     owner_only: bool = False  # проверки агента мало: бот, обход хаба, деньги или доступы
+    request_id: str | None = None  # только Zalo: ключ повтора одной заявки, не полномочие
 
 
 @dataclass(frozen=True)

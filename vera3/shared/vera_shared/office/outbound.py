@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.outbound_journal import _last
+from vera_shared.office.outbound_journal import _by_request, _last
 from vera_shared.office.outbound_message import (
     CHANNELS,
     CHECK_LIFE,
@@ -34,11 +34,17 @@ from vera_shared.office.outbound_message import (
     SENT,
     STARTED,
     UNKNOWN,
+    ZALO,
     Actor,
     Message,
     SendRefused,
 )
-from vera_shared.office.outbound_owner import _agent_may, _one_at_a_time, _owner_said_yes
+from vera_shared.office.outbound_owner import (
+    _agent_may,
+    _one_at_a_time,
+    _open_words,
+    _owner_said_yes,
+)
 from vera_shared.room.source_kind import AGENT
 from vera_shared.room.task_errors import TaskNotFound
 from vera_shared.room.task_events import record_event
@@ -85,42 +91,85 @@ async def _write(db: AsyncSession, row: RoomTaskRow, actor: Actor, send: dict[st
 def _new(message: Message, author: Actor) -> dict[str, Any]:
     return {"key": message.key, "digest": message.digest, "channel": message.channel,
             "to": " ".join(message.to.split())[:MAX_LABEL] or "получатель", "author": author.name,
-            "owner_only": message.owner_only or None}
+            "owner_only": message.owner_only or None, "request_id": message.request_id}
 
 
 def _fresh(send: dict[str, Any]) -> bool:
     return send["at"] >= (utc_naive_now() - CHECK_LIFE).isoformat()
 
 
-async def prepare(room: str, task_id: str, message: Message, author: Actor) -> bool:
-    """Записать сообщение в карточку. True — хватит проверки, False — нужно «да» владельца."""
+async def _confirmed(db: AsyncSession, row: RoomTaskRow, request_id: str | None, key: str,
+                     digest: str | None, author: Actor) -> dict[str, Any] | None:
+    """Итог заявки Zalo с этим request_id, если она уже отправлена. Под блокировкой карточки.
+
+    Чужому актору и изменённому тексту отказ, квитанция не читается. Доступ как у карточки
+    владельца: закрытая или чужая карточка итога не отдаёт. Записи и отправки нет.
+    """
+    found = await _by_request(db, row.room, row.task_id, request_id) if request_id else None
+    if found is None:
+        return None
+    if found["author"] != author.name:
+        raise SendRefused("only_author_sends")
+    if found["key"] != key or (digest is not None and found["digest"] != digest):
+        raise SendRefused("request_id_reused_with_other_message")
+    if found["step"] != SENT:
+        return None
+    if await _open_words(db, row) is None:
+        raise SendRefused("owner_confirmation_required")
+    return {**found, "duplicate": True}
+
+
+def _sent_without_id(last: dict[str, Any] | None, request_id: str | None) -> None:
+    """Старый клиент без ID не начинает вторую заявку с тем же текстом после отправки."""
+    if last and last["step"] == SENT and last.get("channel") == ZALO and request_id is None:
+        raise SendRefused("zalo_same_text_already_sent_pass_new_request_id")
+
+
+async def prepare_request(room: str, task_id: str, message: Message,
+                          author: Actor) -> tuple[bool, dict[str, Any] | None]:
+    """`prepare` для Zalo: вторым значением итог уже отправленной заявки с тем же request_id.
+
+    Если он есть, ничего не записано и подготовки нет. Новый request_id с тем же текстом
+    начинает новый цикл со свежей проверкой, неясный исход прежней попытки его не пропускает.
+    """
     async with get_session() as db:
         row = await _row(db, room, task_id)
+        done = await _confirmed(db, row, message.request_id, message.key, message.digest, author)
+        if done:
+            return False, done
         last = await _last(db, room, task_id, message.key)
         if last and last["step"] in (STARTED, UNKNOWN):
             raise SendRefused("send_outcome_unknown_check_history")
+        _sent_without_id(last, message.request_id)
         try:
             await _agent_may(db, row, _new(message, author))
             checkable = True
         except SendRefused:
             checkable = False
-        waiting = last and last["step"] in (PREPARED, CHECKED) and _fresh(last)
+        waiting = (last and last["step"] in (PREPARED, CHECKED) and _fresh(last)
+                   and last.get("request_id") == message.request_id)
         if not waiting or last["author"] != author.name:
             await _write(db, row, author, {
                 **_new(message, author), "step": PREPARED, "code": secrets.token_hex(4),
                 "note": None if checkable else "Нужно подтверждение владельца"})
-        return checkable
+        return checkable, None
+
+
+async def prepare(room: str, task_id: str, message: Message, author: Actor) -> bool:
+    """Записать сообщение в карточку. True — хватит проверки, False — нужно «да» владельца."""
+    return (await prepare_request(room, task_id, message, author))[0]
 
 
 async def check(room: str, task_id: str, key: str, digest: str, checker: Actor, *, ok: bool,
-                note: str | None = None) -> dict[str, Any]:
+                note: str | None = None, request_id: str | None = None) -> dict[str, Any]:
     """Одна проверка точного сообщения вторым координатором."""
     if checker.name not in CHECKERS:
         raise SendRefused("only_dot_or_claude_duet_checks")
     async with get_session() as db:
         row = await _row(db, room, task_id)
         last = await _last(db, room, task_id, key)
-        if last is None or last["step"] != PREPARED or last["digest"] != digest:
+        if last is None or last["step"] != PREPARED or last["digest"] != digest \
+                or last.get("request_id") != request_id:
             raise SendRefused("not_waiting_for_check")
         if _account(last["author"]) == _account(checker.name):
             raise SendRefused("author_cannot_check")
@@ -132,16 +181,23 @@ async def check(room: str, task_id: str, key: str, digest: str, checker: Actor, 
 
 
 async def start(room: str, task_id: str, key: str, author: Actor, *,
-                owner_approved: bool = False, by_answer: bool = False) -> dict[str, Any]:
+                owner_approved: bool = False, by_answer: bool = False,
+                request_id: str | None = None) -> dict[str, Any]:
     """Израсходовать проверку прямо перед отправкой.
 
     `owner_approved` — владелец нажал кнопку в боте, это знает сервер. `by_answer` — его «да»
-    ищется среди ответов в карточке, словам автора веры нет.
+    ищется среди ответов в карточке, словам автора веры нет. `request_id` (только Zalo) —
+    повтор отправленной заявки вернёт её итог с `duplicate`, не начиная отправку.
     """
     async with get_session() as db:
         row = await _row(db, room, task_id)
+        done = await _confirmed(db, row, request_id, key, None, author)
+        if done:
+            return done
         last = await _last(db, room, task_id, key)
-        if last is None or last["step"] != (PREPARED if owner_approved or by_answer else CHECKED):
+        _sent_without_id(last, request_id)
+        if last is None or last["step"] != (PREPARED if owner_approved or by_answer else CHECKED) \
+                or last.get("request_id") != request_id:
             raise SendRefused("check_required")
         if last["author"] != author.name:
             raise SendRefused("only_author_sends")
@@ -166,7 +222,7 @@ def _unclear(last: dict[str, Any], outcome: str) -> dict[str, Any]:
 
 
 async def finish(room: str, task_id: str, key: str, author: Actor, outcome: str,
-                 link: str | None = None) -> dict[str, Any]:
+                 link: str | None = None, request_id: str | None = None) -> dict[str, Any]:
     """Итог начатой отправки; `unknown` можно позже уточнить до `sent` или `failed`."""
     if outcome not in OUTCOMES:
         raise ValueError(f"unknown send outcome {outcome!r}")
@@ -174,7 +230,8 @@ async def finish(room: str, task_id: str, key: str, author: Actor, outcome: str,
         row = await _row(db, room, task_id)
         last = await _last(db, room, task_id, key)
         ready = (STARTED, UNKNOWN, CHECKED) if outcome == FAILED else (STARTED, UNKNOWN)
-        if last is None or last["step"] not in ready or last["step"] == outcome:
+        if (last is None or last["step"] not in ready or last["step"] == outcome
+                or last.get("request_id") != request_id):
             raise SendRefused("send_not_started")
         if last["author"] != author.name:
             raise SendRefused("only_author_sends")

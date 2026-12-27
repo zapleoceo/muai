@@ -13,7 +13,7 @@
 | `outbound_message.py` | Данные сообщения и отпечаток: шаги журнала, участники, сообщение | `KIND`, `DUET`, `DOT`, `CHECKERS`, `CHECK_LIFE`, `PREPARED`, `CHECKED`, `REFUSED`, `STARTED`, `SENT`, `FAILED`, `UNKNOWN`, `OUTCOMES`, `MAX_LABEL`, `MAX_NOTE`, `CHANNELS`, `SendRefused`, `Actor`, `Message`, `Card`, `coordinator`, `message_digest`, `telegram_link` |
 | `outbound_journal.py` | Чтение журнала: последний шаг, прежние попытки по хэшу, карточка сообщения | `confirm_code`, `find`, `earlier_uncertain`, `earlier_sent`, `exists` |
 | `outbound_owner.py` | Допуск и слова владельца: чья карточка, его «да», одно сообщение за раз | `words_of` |
-| `outbound.py` | Шаги отправки, каждый в своей транзакции под блокировкой карточки | `prepare`, `check`, `start`, `finish`, `record_direct` |
+| `outbound.py` | Шаги отправки, каждый в своей транзакции под блокировкой карточки | `prepare`, `prepare_request`, `check`, `start`, `finish`, `record_direct` |
 
 Импорты идут в одну сторону: `outbound_message` ← `outbound_journal` ← `outbound_owner` ← `outbound`.
 Переходников нет: каждое имя берут из модуля, где оно объявлено, например
