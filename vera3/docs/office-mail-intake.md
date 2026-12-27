@@ -119,7 +119,41 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 случае тоже пишет `ignored`/`jira_only`, а не `would_open_card`. Существующие карточки
 будятся как раньше. Тесты: `tests/unit/test_office_mail_ci_jira_only.py`.
 
+Номер PR прогона берётся из прогона, а когда GitHub его не отдаёт (слитый PR, ручной запуск) —
+`prs_of_run` (коммит, а для закрытого PR — ветка, только если в PR есть упавший коммит): иначе то же падение завело бы вторую карточку на тот же PR. Падение по уже
+выложенному или закрытому PR (`already_shipped`) пропускается: `ignored`/`already_resolved`
+(`ci_service.RESOLVED`), ни карточки, ни события.
+
 Исходящих писем и автоответов нет. Карточки не захватываются, поля чужих карточек не меняются.
+
+## Автозакрытие инцидентов
+
+`ci_close.run_once` — шаг сторожа `ci_incidents`, раз в `JANITOR_EVERY` проходов. Берёт только живые
+карточки, заведённые приёмом (`created_by = intake`, не личные), с событиями `ci_failed`; до
+`PER_PASS` за проход, по кругу. Личная определяется `is_personal` (и старые карточки без метки).
+`ci_resolve.resolve` считает падение решённым, когда по каждому PR карточки верно одно:
+
+- PR закрыт без слияния;
+- PR слит в основную ветку, и новейший зелёный прогон выкладки (`DEPLOY_RECEIPTS`: для muai это
+  `deploy.yml`, задание `deploy`, шаг `Trigger restricted deploy`, который проходит только при
+  подтверждённом сервером `deployed-sha`) новее всех падений (или это успешный перезапуск того же
+  прогона), содержит коммит слияния, и все изменённые PR файлы, кроме `vera3/docs/` и
+  `vera3/tests/`, в нём те же, что в коммите слияния. Откат любым способом и последующая правка этих
+  файлов оставляют карточку человеку. Репозиторий без записи в `DEPLOY_RECEIPTS` и падение другого
+  workflow так не закрываются.
+
+PR доказывают только события приёма (их связь с упавшим коммитом проверена). PR из `refs` может лишь
+добавить условие; без PR в событиях карточка не закрывается.
+
+Карточка остаётся живой (`held_back`), если она на паузе или под блоком владельца, передаётся,
+отложена владельцем, по ней идёт серверный прогон или аттестация, на ОТК сдан другой PR, либо
+сданный код без принятого заключения (`qa_release.require_review`). Заключение действует, только если его SHA — последний коммит PR:
+разработку это не закрывает в обход проверки. Обычные карточки и
+правило `task_finish` не меняются. Живая аренда закрытию не мешает: держатель получает сообщение.
+
+Доказательство (ссылки на PR и зелёный прогон) пишется в `note` и в событие `done` агента `intake`
+(`data.incident`); переход — `By.INCIDENT`. Отчёт владельцу идёт обычной утренней сводкой. При
+`OFFICE_MAIL_INTAKE=dry` только запись в журнал процесса `would close`, при `off` шаг не работает.
 
 ## Таблицы и видимость (миграция 086)
 
@@ -141,12 +175,14 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 - `trust.py` — `personal_accounts`, `office_repos`, `trusted_mailbox`.
 - `ci_mail.py` — `CiMail`, `failure_repo`, `run_from_text`, `parse_ci_mail`.
 - `ci_github.py` — `RunFacts`, `GithubUnavailable`, `GithubRateLimited`, `client`, `fetch_run`,
-  `latest_on_branch`, `prs_of_commit`, `failed_jobs`.
+  `get`, `latest_on_branch`, `prs_of_commit`, `prs_of_run`, `failed_jobs`.
 - `ci_rules.py` — `skip_reason`, `ci_key`, `targets`, `refers_to`, `start_ref`, `concerns`, `live_holder`,
   `project_of`, `task_id_for`, `next_action`, `summary`, `card_title`, `card_refs`.
 - `repository.py` — `cursor`, `lock_cursor`, `set_cursor`, `newest_event_id`, `Mail`, `events_after`, `mail_text`, `seen`,
-  `add_item`, `live_cards`, `lock_card`, `mark_failure`, `open_card`.
-- `ci_service.py` — `Verified`, `mode`, `run_once`, `JIRA_ONLY_REASON`.
+  `add_item`, `live_cards`, `lock_card`, `failures`, `close_card`, `mark_failure`, `open_card`.
+- `ci_service.py` — `Verified`, `mode`, `run_once`, `JIRA_ONLY_REASON`, `RESOLVED`.
+- `ci_resolve.py` — `Resolution`, `resolve`, `already_shipped`, `DEPLOY_RECEIPTS`.
+- `ci_close.py` — `Incident`, `held_back`, `run_once`, `PER_PASS`.
 - `dashboard/watchdog_loop.py` — `mail_intake_pass`: сбой приёма логируется и не трогает
   сторожа.
 
@@ -158,6 +194,7 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
   Через `before_cursor_execute` тест проверяет выборку текста только для разрешённого
   CI. Другие сценарии покрывают смену заголовков между запросами, повтор события,
   две копии одного прогона, новую попытку, лимиты, ошибки и режимы `off` и `dry`.
+- `tests/unit/test_office_ci_incident_close.py` — одна карточка на PR, автозакрытие, паузы и ОТК.
 - `tests/integration/test_office_mail_intake_pg.py` проверяет миграцию 086 и три
   параллельных прохода над синтетическими письмами в PostgreSQL.
 

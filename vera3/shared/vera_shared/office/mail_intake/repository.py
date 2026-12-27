@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_mail import OfficeMailCursorRow, OfficeMailItemRow
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.messages import add_message
 from vera_shared.room.privacy import initial_mark
@@ -123,6 +123,27 @@ async def lock_card(s: AsyncSession, task_id: str) -> RoomTaskRow | None:
     row = await s.get(RoomTaskRow, (ROOM, task_id), with_for_update=True,
                       populate_existing=True)
     return row if row is not None and row.status in LIVE_STATUSES else None
+
+
+async def failures(s: AsyncSession, task_id: str) -> list[RoomTaskEventRow]:
+    """События падений на карточке по порядку."""
+    return list((await s.execute(select(RoomTaskEventRow).where(
+        RoomTaskEventRow.room == ROOM, RoomTaskEventRow.task_id == task_id,
+        RoomTaskEventRow.kind == "ci_failed", RoomTaskEventRow.agent == AGENT,
+    ).order_by(RoomTaskEventRow.id))).scalars())
+
+
+async def close_card(s: AsyncSession, row: RoomTaskRow, *, fencing: int, data: dict[str, Any],
+                     to_agent: str | None) -> None:
+    """Запись о закрытии с доказательством и весть бывшему держателю."""
+    await record_event(s, room=row.room, task_id=row.task_id, kind="done", agent=AGENT,
+                       fencing_token=fencing, text=row.note,
+                       data={"status": "done", "incident": data}, source_kind=SERVICE)
+    if to_agent:
+        await add_message(s, room=row.room,
+                          message_id=_message_id("closed", row.task_id, to_agent),
+                          from_agent=AGENT, to_agent=to_agent, task_id=row.task_id,
+                          body=row.note, status="info")
 
 
 def _message_id(key: str, task_id: str, to_agent: str) -> str:
