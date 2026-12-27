@@ -34,8 +34,21 @@ SKIP_NO_PARTICIPATION = "no_participation"
 SKIP_MACHINE_SENDER = "machine_sender"
 SKIP_SHORT = "short"
 SKIP_NO_MARKER = "no_marker"
+SKIP_OPEN_CHAT = "open_chat"
 
 MIN_BODY_CHARS = 30
+
+# Название открытого новостного, городского или объявочного чата: в нём люди
+# посторонние друг другу, даже если владелец что-то написал.
+_OPEN_CHAT_RE = re.compile(
+    r"\b(?:новости|новины|новини|news|афиша|барахолка|объявлени\w*|оголошенн\w*|"
+    r"classifieds|городской|міський|city\s+chat|чат\s+города|"
+    r"жители|мешканці)\b", re.IGNORECASE)
+
+
+def is_open_chat_title(title: str | None) -> bool:
+    """Название чата говорит, что это открытый новостной или городской чат."""
+    return bool(title) and _OPEN_CHAT_RE.search(title) is not None
 
 # Транскрипты разговоров владельца с ассистентами — про код и инфраструктуру.
 # 3776 кандидатов за 30 дней дали 10 событий со связями, все выдуманные.
@@ -122,6 +135,14 @@ def rel_extract_skip_reason(source: str | None, metadata: dict | None,
         return SKIP_CHANNEL
     if meta.get("owner_participates") is False:
         return SKIP_NO_PARTICIPATION
+    if meta.get("chat_kind") == "group":
+        # Легаси-событие группы без поля участия — чаще всего чужая публичная
+        # болтовня (аудит 2026-12-26: 320 связей между посторонними из открытых
+        # новостных и городских чатов). Пропускаем, если владелец сам писал.
+        if meta.get("owner_participates") is not True and meta.get("direction") != "sent":
+            return SKIP_NO_PARTICIPATION
+        if is_open_chat_title(meta.get("chat_title")):
+            return SKIP_OPEN_CHAT
     if is_machine_sender(meta):
         return SKIP_MACHINE_SENDER
     # Шапка ингестора («Chat: Веранда сотрудники») — не текст сообщения.
