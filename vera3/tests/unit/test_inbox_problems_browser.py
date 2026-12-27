@@ -61,8 +61,15 @@ async def test_problem_cause_and_roles_are_distinct_in_summary_and_details(serve
         await expect(view.locator('[data-id="recovery_hold"] summary')).to_contain_text("Автор отметки · Оператор")
         await summary.click()
         facts = first.locator(".inbox-path")
-        for phrase in ("Проверяющий", "Первый", "Текущий", "Нет доступа к <архиву>", "Запросить выгрузку", "№72"):
+        for phrase in ("Проверяющий", "Первый", "Дежурный", "Нет доступа к <архиву>", "Запросить выгрузку", "№72"):
             await expect(facts).to_contain_text(phrase)
+        # Incident roles stay separate; the only current executor is the actual lease holder.
+        executor = facts.locator(".inbox-step").filter(has=page.get_by_text("Исполнитель", exact=True))
+        await expect(executor).to_have_count(1)
+        await expect(executor.locator("dd")).to_be_visible()
+        await expect(executor.locator("dd")).to_have_text("Дежурный")
+        await expect(facts.get_by_text("Отвечает", exact=True)).to_have_count(0)
+        await expect(facts.get_by_text("Текущий", exact=True)).to_have_count(0)
         assert "Кто поможет" not in await facts.inner_text()
         assert "Прежний шаг" not in await facts.inner_text()
         assert not errors
