@@ -78,11 +78,12 @@ function obstacle(text) {
 
 /** Есть ли у карточки ожидание, о котором говорит сервер. Ответ получен — ход за исполнителем, ожидания нет. */
 export function waiting(item) {
-  return Boolean(item.owner_signal || item.asks_owner || item.question_with || item.waits_for || item.waiting_until);
+  return Boolean(item.board_stage === "waiting" || item.owner_signal || item.asks_owner || item.question_with || item.waits_for || item.waiting_until);
 }
 
 function deadline(item) {
   if (!item.waiting_until) return null;
+  if (item.waits_for?.kind === "external") return (item.wait_elapsed ? "Контроль был " : "Контроль ") + when(item.waiting_until);
   return (item.wait_elapsed ? "Срок вышел " : "Срок ") + when(item.waiting_until);
 }
 
@@ -134,7 +135,9 @@ export function waitFacts(item) {
   const unfold = (text) => [text, hidden && "Сейчас: " + hidden].filter(Boolean).join("\n\n") || null;
   const full = unfold(reason && clip(reason) !== short ? given.replace(LEADING_MARKS, "") : null);
   const marks = statedMarks(reason);
-  const next = [marks.next, checkpoint(item), deadline(item)].filter(Boolean).join(" · ") || null;
+  // A concise, explicitly recorded current condition beats an older technical explanation.
+  const current = item.board_stage === "waiting" ? statedMarks(item.next_step) : {};
+  const next = [current.next || marks.next, checkpoint(item), deadline(item)].filter(Boolean).join(" · ") || null;
   const facts = (kind, waits, unblocks, extra = {}) => ({kind, waits, unblocks, next, full, now, review: null, ...extra});
   const own = (what) => what + (short ? ": " + short : "");
 
@@ -153,6 +156,13 @@ export function waitFacts(item) {
       jira ? "Решение в Jira" : "Ответ " + item.question_with);
   }
   const wait = item.waits_for;
+  if (wait?.kind === "external") {
+    const condition = current.waits || marks.waits || short || waitLead(reason);
+    const actor = wait.agent && agentName(wait.agent);
+    const unblocks = current.unblocks || marks.unblocks || (actor ? "Условие подтверждает " + actor : "Подтверждение условия");
+    return condition ? facts("external",clip(condition),unblocks) :
+      facts("missing",MISSING,actor ? "Нужен разбор · "+actor : "Неизвестно",{review:REVIEW});
+  }
   // Известное серверу событие (агент, карточка, решение) сильнее пустого текста или одного лимита.
   const known = wait && wait.kind !== "time";
   if (item.wait_basis && !known) {
@@ -167,7 +177,7 @@ export function waitFacts(item) {
   // Длинная причина без строки «Ждёт:» не режется на полуслове: суть смотрят в полном тексте.
   // Текст без основания (`wait_basis`) событие не заменяет: в «Ждёт» тогда событие с сервера.
   const coded = reason && (MARKS.waits.test(reason) || reason.length <= LIMIT && !human(reason));
-  const waits = item.wait_basis ? what : short || (reason && !known ? coded ? IN_CODE : NOT_SHORT : what);
+  const waits = current.waits || (item.wait_basis ? what : short || (reason && !known ? coded ? IN_CODE : NOT_SHORT : what));
   if (waits === MISSING) return facts("missing", MISSING, "Неизвестно", {review: REVIEW});
-  return facts(kind, waits, unblocks, dependency ? {dependency} : {});
+  return facts(kind, waits, current.unblocks || unblocks, dependency ? {dependency} : {});
 }

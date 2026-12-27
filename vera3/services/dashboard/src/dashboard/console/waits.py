@@ -223,11 +223,13 @@ def _wait(item: TaskItem, now: datetime, rules: AreaRules, marks: Marks,
     if row.pending_handoff_to and _live(row, now):
         return WaitsFor(kind="agent", agent=_name(row.pending_handoff_to),
                         since=marks.get((*_key(row), _OFFER)))
-    if row.waiting_decision_owner:
-        return WaitsFor(kind="agent", agent=_name(row.waiting_decision_owner), since=declared)
     if _key(row) in questions:
         agent, since = questions[_key(row)]
         return WaitsFor(kind="agent", agent=_name(agent), since=since)
+    if row.waiting_decision_owner:
+        # A coordinator checks an external condition; naming one is not an unanswered Room question.
+        return (_dependency(row, sorted(awaited_cards(row)), found, rules, now, declared)
+                or WaitsFor(kind="external", agent=_name(row.waiting_decision_owner), since=declared))
     if row.waiting_until is not None and row.waiting_until > now:
         return (_dependency(row, sorted(awaited_cards(row)), found, rules, now, declared)
                 or WaitsFor(kind="time", since=declared))
