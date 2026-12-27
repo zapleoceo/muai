@@ -64,7 +64,7 @@ async def report() -> Row:
                 group["invalid_clock"] += 1
                 continue
             group["decided"] += 1
-            group["within_30s" if delay <= DECISION_SLA_MS else "late"] += 1
+            group["in_time" if delay <= DECISION_SLA_MS else "late"] += 1
             samples.setdefault(src, []).append(delay)
         if len(rows) < 500:
             break

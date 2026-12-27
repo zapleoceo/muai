@@ -52,7 +52,7 @@ async def test_development_from_readiness_until_confirmed_acceptance(sqlite_db):
 async def test_decision_window_counts_late_pending_and_respects_receipt(sqlite_db):
     now = utc_naive_now()
     async with sqlite_db() as db:
-        for i, age in enumerate([31, 30, 90_000, 31]):
+        for i, age in enumerate([61, 60, 90_000, 61]):
             db.add(InboxItemRow(source_kind="event", source_ref=str(i),
                                 received_at=now - timedelta(seconds=age),
                                 decided_at=now if i == 2 else None,
