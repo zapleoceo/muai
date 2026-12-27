@@ -53,6 +53,17 @@
 .kcol[data-column=work] .count { color:var(--accent); }
 .kcol[data-column=waiting] .count { color:var(--s4-text); }
 .kcol > .kcards { gap:8px; }
+@container (min-width:861px) {
+  .board > .kcol:not([data-column=done]) {
+    display:grid; grid-row:span 2; grid-template-rows:subgrid; align-self:stretch; row-gap:8px;
+  }
+  .kcol:not([data-column=done]) > .kcol-head {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; align-content:start;
+    align-items:start; gap:2px 5px; line-height:1.25;
+  }
+  .kcol-head > span:first-child { min-width:0; }
+  .kcol-head .kcol-role, .kcol-head .kcol-role-detail { grid-column:1 / -1; }
+}
 @container (max-width:860px) {
   .board { grid-template-columns:repeat(3,minmax(0,1fr)) }
 }

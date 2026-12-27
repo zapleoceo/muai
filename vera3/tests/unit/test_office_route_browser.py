@@ -100,7 +100,10 @@ async def test_route_counts_and_sla(served, chromium):
           const route=officeRoute({task:(room,id)=>{clicked=[room,id];}});
           document.body.append(route.root);
           route.update({board});
-          route.root.querySelector('.or-waiting').click();
+          const waitButton=route.root.querySelector('.or-waiting');
+          const waitLabel=waitButton.textContent, waitHint=waitButton.getAttribute('aria-description');
+          waitButton.click();
+          const waitHeading=route.root.querySelector('.or-list > div > b').textContent;
           const waits=[...route.root.querySelectorAll('.or-list .or-subject')].map(node=>node.textContent);
           route.root.querySelector('.or-list > button').click();
           route.root.querySelector('.or-check').click();
@@ -108,10 +111,12 @@ async def test_route_counts_and_sla(served, chromium):
           route.root.remove();
           return [g.dev.map(routeState),g.check.length,g.release.length,g.queue.map(routeState),
             routeSla({total:10,in_time_share:0.9,target_ms:60000}).target,routeSla({}).percent,
-            routeGroups(null),waits,checks,clicked];
+            routeGroups(null),waits,checks,clicked,waitLabel,waitHint,waitHeading];
         }""")
         assert result == [["work", "wait", "problem"], 2, 2, ["wait", "wait", "wait"], "за 60 с", "—", None,
-                          ["WAIT_PASSED"], ["CHECK_PASSED"], ["main", "waiting"]]
+                          ["WAIT_PASSED"], ["CHECK_PASSED"], ["main", "waiting"],
+                          "Ждут по доске · 3",
+                          "Только карточки в ожидании по доске; общая сводка учитывает и другие причины ожидания.", "Ждут по доске"]
         assert not errors
     finally:
         await page.context.close()

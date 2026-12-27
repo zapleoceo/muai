@@ -49,8 +49,9 @@ async def test_words_of_a_range(served, chromium) -> None:
         await page.context.close()
 
 
-@pytest.mark.parametrize("width", [375, 1280])
-async def test_titles_follow_the_board(served, chromium, width) -> None:
+@pytest.mark.parametrize("width", [375, 1280, 1363])
+async def test_titles_follow_the_board(served, chromium, width, monkeypatch) -> None:
+    monkeypatch.setitem(browser.WIDTHS, 1363, 800)
     page, errors = await browser.open_console(chromium, served, width)
     short = _item("w-1", remaining_hours=.25, forecast_at=(NOW + timedelta(minutes=15, seconds=30)).isoformat())
     long = _item("w-2", "Other", remaining_hours=2, forecast_at=(NOW + timedelta(hours=2)).isoformat())
@@ -123,9 +124,18 @@ async def test_titles_follow_the_board(served, chromium, width) -> None:
         assert len(live) == 7
         assert archive["top"] > max(col["top"] for col in live)
         assert archive["left"] == pytest.approx(live[0]["left"], abs=1)
-        if width == 1280:
+        if width >= 1280:
             assert all(col["top"] == live[0]["top"] for col in live)
             assert archive["right"] == pytest.approx(live[-1]["right"], abs=1)
+            positions = await root.locator(".board > .kcol:not([data-column=done])").evaluate_all("""nodes =>
+              nodes.map(node => {
+                const head = node.querySelector('.kcol-head'), title = head.firstElementChild,
+                      count = head.querySelector('.count');
+                return {top: node.querySelector('.kcards').getBoundingClientRect().top,
+                  title: title.getBoundingClientRect().top, count: count.getBoundingClientRect().top};
+              })""")
+            assert all(pos["top"] == pytest.approx(positions[0]["top"], abs=1) for pos in positions)
+            assert all(pos["title"] == pytest.approx(pos["count"], abs=1) for pos in positions)
         else:
             assert all(first["top"] < second["top"] for first, second in zip(live[:-1], live[1:], strict=True))
         for head in await root.locator(".kcol-head").all():
