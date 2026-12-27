@@ -258,7 +258,7 @@ async def _undecided(scope: DisplayScope, chats: set[str], asked: set[int],
                      rules: AreaRules) -> tuple[list[int], bool, set[int]]:
     """Единый отбор «Ждут решения»: по нему считается счётчик и выводятся строки. Флаг: предел отбора превышен."""
     unfinished, backlog_cut = await recovery.unfinished_ids(BACKLOG_LIMIT)
-    ids, marks_cut = await marks.undecided_ids(asked | unfinished)
+    ids, processing, marks_cut = await marks.undecided_ids(asked | unfinished)
     more = backlog_cut or marks_cut
     if not ids:
         return [], more, set()
@@ -273,7 +273,7 @@ async def _undecided(scope: DisplayScope, chats: set[str], asked: set[int],
             continue
         found.append(row["id"])
         if row["id"] not in asked and (classify(row, chats, rules)[0] == "pending"
-                                       or row["id"] in unfinished and not row["receipt"]):
+                                       or not row["receipt"] and (row["id"] in processing or row["id"] in unfinished)):
             pending.add(row["id"])
     linked = await repo.existing(found)
     _, _, cards = await repo.details([], [f"vera-inbox-{ident}" for ident in found])

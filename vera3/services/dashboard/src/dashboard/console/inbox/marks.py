@@ -9,6 +9,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.inbox.routing import sla_state
 from vera_shared.inbox.sla import DECISION_SLA_MS
+from vera_shared.inbox.wake import FAILED
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.inbox import repo
@@ -60,27 +61,33 @@ async def marks(event_ids: list[int]) -> dict[int, dict]:
     return found
 
 
-async def undecided_ids(asked: set[int]) -> tuple[set[int], bool]:
+async def undecided_ids(asked: set[int]) -> tuple[set[int], set[int], bool]:
     """Сообщения без окончательного решения: разбор не завершён либо решение за владельцем.
 
     `asked` — события с открытым вопросом или из остатка разбора: им достаточно не быть закрытыми.
-    Закрытое и связанное с карточкой сообщение решено всегда. Второе значение: есть записи за пределом отбора.
+    Закрытое и связанное с карточкой сообщение решено всегда. Отдельно возвращаются входящие
+    в очереди разбора без решения и признак, что есть записи за пределом отбора.
     """
     event = Item.source_kind == "event"
     outcome = Item.kv_receipt["decision"].as_string()
     linked = func.coalesce(Item.task_id, Item.kv_receipt["task_id"].as_string(), "") != ""
     settled = or_(Item.status == "closed", linked)
-    waiting = or_(outcome == "pending", outcome.is_(None) & Item.status.in_(("new", "deciding")),
-                  _EVENT_REACTION.in_(WAITING))
+    without_outcome = outcome.is_(None) & Item.status.in_(("new", "deciding"))
+    dispatching = without_outcome & func.coalesce(Item.job_state, "").not_in(
+        (FAILED, "manual", "excluded", "decided", "existing"))
+    waiting = or_(outcome == "pending", without_outcome, _EVENT_REACTION.in_(WAITING))
     async with get_session() as s:
-        refs = list(await s.scalars(select(Item.source_ref).where(event, ~settled, waiting)
-                                    .order_by(Item.id.desc()).limit(UNDECIDED_LIMIT + 1)))
-        found = {int(ref) for ref in refs[:UNDECIDED_LIMIT]}
+        rows = (await s.execute(select(Item.source_ref, dispatching, _EVENT_REACTION)
+                                .where(event, ~settled, waiting)
+                                .order_by(Item.id.desc()).limit(UNDECIDED_LIMIT + 1))).all()
+        selected = rows[:UNDECIDED_LIMIT]
+        found = {int(ref) for ref, _, _ in selected}
+        processing = {int(ref) for ref, active, reaction in selected if active and reaction not in WAITING}
         if asked:
             done = await s.scalars(select(Item.source_ref).where(
                 event, settled, Item.source_ref.in_([str(i) for i in asked])))
             found |= asked - {int(ref) for ref in done}
-    return found, len(refs) > UNDECIDED_LIMIT
+    return found, processing, len(rows) > UNDECIDED_LIMIT
 
 
 async def decision_samples(s, since, now):

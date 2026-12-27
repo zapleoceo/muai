@@ -13,6 +13,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Kv
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox.clarification import request_clarification
+from vera_shared.inbox.wake import FAILED
 from vera_shared.room import tasks
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.timeutil import utc_naive_now
@@ -143,6 +144,34 @@ async def test_unfinished_input_from_the_backlog_is_included(sqlite_db):
     await st.put(repo.RECEIPT, "1", {"decision": "pending", "reason": "Ожидает разбора"})
     ids, page = await undecided()
     assert ids == ["1"] and page["counts"]["undecided"] == 1
+
+
+async def test_live_dispatch_without_receipt_is_pending_even_after_source_triage(sqlite_db):
+    await configure()
+    now = utc_naive_now()
+    await st.put("inbox", "recovery", {"since": jobs.stamp(now - timedelta(hours=1))})
+    await add(sqlite_db, *(event(n, received_at=now - timedelta(minutes=3)) for n in (1, 2, 4)),
+              *(InboxItemRow(source_kind="event", source_ref=str(n), status="deciding", steps=[]) for n in (1, 2)),
+              *message(3, "reply_needed", at=now - timedelta(days=3)),
+              InboxItemRow(source_kind="event", source_ref="4", status="new", job_state=FAILED, steps=[]))
+    for n in (1, 2):
+        await st.put(jobs.INPUT, str(n), {"state": "queued", "fence": f"lease-{n}",
+                                          "due": jobs.stamp(now + timedelta(minutes=5))})
+    await st.put(jobs.INPUT, "4", {"state": FAILED, "manual_review": True})
+    unfinished, _ = await feed.recovery.unfinished_ids(feed.BACKLOG_LIMIT)
+    assert unfinished == {4}
+    found, processing, _ = await marks.undecided_ids(set())
+    assert found == {1, 2, 3, 4}
+    assert processing == {1, 2}
+    async with sqlite_db() as db:
+        assert await request_clarification(db, 2, "Какой срок согласовать?")
+
+    ids, page = await undecided()
+    assert set(ids) == {"1", "2", "3", "4"}
+    assert page["counts"]["pending_undecided"] == 2
+    assert page["counts"]["waiting_decision"] == 2
+    assert {row["id"]: row["undecided_kind"] for row in page["items"]} == {
+        "1": "pending", "2": "waiting", "3": "waiting", "4": "pending"}
 
 
 async def test_cards_do_not_raise_the_counter_and_stay_in_tasks(sqlite_db):
