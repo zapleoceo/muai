@@ -40,13 +40,24 @@ class Incident:
     task_id: str
     repo: str
     prs: tuple[int, ...]
-    runs: tuple[int, ...]
+    runs: tuple[ci_resolve.Failed, ...]
     workflows: tuple[int, ...]  # пусто, если хоть одно старое событие их не назвало
     last_event: int
 
 
+def _well_formed(data: Any) -> bool:
+    """Повреждённое событие оставляет свою карточку живой и не останавливает остальные."""
+    return (isinstance(data, dict) and isinstance(data.get("repo"), str)
+            and all(type(data.get(k)) is int for k in ("run_id", "run_attempt"))
+            and all(type(n) is int for n in data.get("prs") or ()))
+
+
+def _own(row: RoomTaskRow) -> bool:
+    return row.created_by == repo.AGENT and not row.personal
+
+
 def _incident(row: RoomTaskRow, events: list[Any]) -> Incident | None:
-    data = [e.data for e in events if e.data]
+    data = [e.data for e in events if _well_formed(e.data)]
     repos = {d["repo"] for d in data}
     if len(repos) != 1 or len(data) != len(events):
         return None
@@ -57,7 +68,7 @@ def _incident(row: RoomTaskRow, events: list[Any]) -> Incident | None:
     prs = linked.union(*(d.get("prs") or () for d in data))
     workflows = {d.get("workflow") for d in data}
     return Incident(row.task_id, name, tuple(sorted(prs)),
-                    tuple(sorted({d["run_id"] for d in data})),
+                    tuple(sorted({(d["run_id"], d["run_attempt"]) for d in data})),
                     () if None in workflows else tuple(sorted(workflows)), events[-1].id)
 
 
@@ -65,7 +76,7 @@ async def _candidates() -> list[Incident]:
     async with get_session() as s:
         found = []
         for row in await repo.live_cards(s):
-            if row.created_by == repo.AGENT and not row.personal:
+            if _own(row):
                 events = await repo.failures(s, row.task_id)
                 if events and (incident := _incident(row, events)):
                     found.append(incident)
@@ -82,7 +93,8 @@ async def _paused(s: AsyncSession, row: RoomTaskRow) -> bool:
             or any((await pause_state(s, row.room, row.task_id)).values()))
 
 
-async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident) -> str | None:
+async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
+                    found: ci_resolve.Resolution) -> str | None:
     """Почему карточку нельзя закрыть без человека; None — можно."""
     if await _paused(s, row):
         return "paused"
@@ -91,11 +103,11 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident) -> st
     # Сданный на ОТК код — это разработка: закрывает только принятое заключение.
     event = await latest(s, row)
     if event and not (event.kind == "qa_required" and (event.data or {}).get("qa_required") is False):
-        submitted = (event.data or {}).get("pr")
-        if submitted and (submitted not in incident.prs
-                          or (event.data or {}).get("repo", "").casefold()
-                          != incident.repo.split("/")[1].casefold()):
-            return "qa"  # на ОТК сдан другой PR: факты об исходном о нём ничего не говорят
+        data = event.data or {}
+        submitted = data.get("pr")
+        if submitted and (str(data.get("repo", "")).casefold() != incident.repo.split("/")[1].casefold()
+                          or dict(found.heads).get(submitted, "") != data.get("sha")):
+            return "qa"  # на ОТК сдан другой PR или другая версия: заключение не про выложенное
         try:
             await require_review(s, row)
         except TaskBusy:
@@ -106,12 +118,12 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident) -> st
 async def _close(incident: Incident, found: ci_resolve.Resolution) -> str:
     async with get_session() as s:
         row = await repo.lock_card(s, incident.task_id)
-        if row is None:
+        if row is None or not _own(row):
             return "gone"
         events = await repo.failures(s, row.task_id)
         if not events or events[-1].id != incident.last_event or _incident(row, events) != incident:
             return "changed"
-        if reason := await held_back(s, row, incident):
+        if reason := await held_back(s, row, incident, found):
             return reason
         holder, fencing = row.lease_holder, row.fencing_token
         move(row, DONE, by=By.INCIDENT)
@@ -143,6 +155,10 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
                 break  # очередь не сдвигается: с этой карточки начнёт следующий проход
             except GithubUnavailable as e:
                 log.warning("ci incidents: %s not checked: %s", incident.task_id, e)
+                _offset += 1
+                continue
+            except Exception:
+                log.exception("ci incidents: %s failed", incident.task_id)
                 _offset += 1
                 continue
             _offset += 1

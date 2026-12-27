@@ -11,7 +11,7 @@ from sqlalchemy import select
 from vera_shared.db import models_office_mail  # noqa: F401 — таблицы для create_all
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.office.mail_intake import ci_close, ci_service
+from vera_shared.office.mail_intake import ci_close, ci_github, ci_resolve, ci_service
 from vera_shared.room import tasks
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -19,7 +19,7 @@ from vera_shared.timeutil import utc_naive_now
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from office_mail_fake import MAILBOX, PR_URL, REPO, add_mail, run_body  # noqa: E402
+from office_mail_fake import MAILBOX, PR_URL, REPO, SHA, add_mail, run_body  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -32,11 +32,14 @@ class Github:
 
     def __init__(self) -> None:
         self.pull = {"state": "open", "merged_at": None, "merge_commit_sha": MERGE,
-                     "base": {"ref": "master", "repo": {"default_branch": "master"}}}
+                     "base": {"ref": "master", "repo": {"default_branch": "master"}},
+                     "head": {"sha": SHA}}
         self.runs: dict[int, dict] = {}
         self.green: list[dict] = []
         self.compare = "ahead"
         self.deploy: str | None = "success"
+        self.later: list[str] = []  # сообщения коммитов после слияния
+        self.branch_pr: list[dict] | None = None
 
     def merge(self, *, green_run: int = 100) -> None:
         self.pull.update(state="closed", merged_at="2026-12-27T10:00:00Z")
@@ -50,11 +53,17 @@ class Github:
         def handle(request: httpx.Request) -> httpx.Response:
             path = request.url.path
             if "/compare/" in path:
-                return httpx.Response(200, json={"status": self.compare})
+                return httpx.Response(200, json={"status": self.compare, "commits": [
+                    {"commit": {"message": m}} for m in self.later]})
+            if path.endswith("/commits") and "/pulls/" in path:
+                return httpx.Response(200, json=[{"sha": SHA}])
             if "/pulls/" in path:
                 return httpx.Response(200, json=self.pull)
+            if path.endswith(f"/commits/{SHA}/pulls") or "/commits/" in path:
+                commit = [] if self.branch_pr is not None else [{"number": 191}]
+                return httpx.Response(200, json=commit)
             if path.endswith("/pulls"):
-                return httpx.Response(200, json=[{"number": 191}])
+                return httpx.Response(200, json=self.branch_pr or [])
             if path.endswith("/runs"):
                 green = request.url.params.get("status") == "success"
                 return httpx.Response(200, json={"workflow_runs": self.green if green else []})
@@ -183,6 +192,72 @@ async def test_review_of_another_pr_is_not_covered_by_the_first(sqlite_db, githu
     github.close()
     assert (await ci_close.run_once(github.transport()))["qa"] == 1
     assert (await card(sqlite_db)).status == "open"
+
+
+@pytest.mark.parametrize("message", [f'Revert "x"\n\nThis reverts commit {MERGE}.',
+                                     f"This reverts commit {SHA}.", f"Reverts {REPO}#191",
+                                     "Merge pull request #200 from zapleoceo/revert-191-fix"])
+async def test_reverted_merge_is_not_shipped(sqlite_db, github, message):
+    await incident(sqlite_db, github)
+    github.merge()
+    github.later = ["feat: other", message]
+    assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
+
+
+async def test_successful_rerun_of_the_failed_run_counts(sqlite_db, github):
+    await incident(sqlite_db, github)
+    github.merge(green_run=15)
+    assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
+    github.green[0]["run_attempt"] = 2
+    assert (await ci_close.run_once(github.transport()))["closed"] == 1
+
+
+@pytest.mark.parametrize("head,found", [(SHA, (191,)), ("99" * 20, (191,))])
+async def test_branch_lookup_needs_the_failed_commit(sqlite_db, github, head, found):
+    github.branch_pr = [{"number": 191, "head": {"sha": head}}]
+    await incident(sqlite_db, github)
+    assert PR_URL in [r["ref"] for r in (await card(sqlite_db)).refs]
+
+
+async def test_older_pr_of_a_reused_branch_is_not_picked(sqlite_db, github):
+    github.branch_pr = [{"number": 7, "head": {"sha": "99" * 20}}]
+    github.runs[15] = {**run_body(15), "pull_requests": [], "head_sha": "77" * 20}
+    async with ci_github.client(github.transport()) as http:
+        run = await ci_github.fetch_run(http, REPO, 15)
+        assert await ci_github.prs_of_run(http, run) == ()
+
+
+async def test_verdict_on_an_older_version_does_not_cover_the_merged_one(sqlite_db, github):
+    await incident(sqlite_db, github)
+    async with get_session() as s:
+        await record_event(s, room="main", task_id=CARD, kind="qa_passed", agent="office-qa",
+                           data={"repo": "muai", "pr": 191, "sha": "a" * 40, "project": "Vera"})
+    github.merge()
+    assert (await ci_close.run_once(github.transport()))["qa"] == 1
+
+
+async def test_card_made_personal_while_github_answered_is_left_alone(sqlite_db, github,
+                                                                      monkeypatch):
+    await incident(sqlite_db, github)
+    github.merge()
+    resolve = ci_resolve.resolve
+
+    async def turned_personal(*args):
+        await change(personal=True)
+        return await resolve(*args)
+
+    monkeypatch.setattr(ci_resolve, "resolve", turned_personal)
+    assert (await ci_close.run_once(github.transport()))["gone"] == 1
+    assert (await card(sqlite_db)).status == "open"
+
+
+async def test_broken_event_does_not_stop_the_pass(sqlite_db, github):
+    await incident(sqlite_db, github)
+    async with get_session() as s:
+        await record_event(s, room="main", task_id=CARD, kind="ci_failed", agent="intake",
+                           data={"run_id": "x"})
+    github.merge()
+    assert await ci_close.run_once(github.transport()) == {"mode": "on"}
 
 
 async def test_development_card_keeps_its_review_rule(sqlite_db, github):

@@ -1,11 +1,13 @@
 """Решено ли падение: PR слит и выкладка с ним прошла, либо PR закрыт без слияния. Только факты GitHub.
 
 Слит: PR влит в основную ветку, и у каждого workflow, чьи прогоны падали, на ней есть зелёный
-прогон (push или ручной), который новее всех этих падений, содержит коммит слияния и успешно
-выполнил задание выкладки. Всё, чего нельзя доказать, считается нерешённым.
+прогон (push или ручной), который новее всех этих падений (или их успешный перезапуск), содержит
+коммит слияния без отката и успешно выполнил задание выкладки. Всё, чего нельзя доказать,
+считается нерешённым.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -24,6 +26,9 @@ from vera_shared.office.mail_intake.ci_github import (
 DEPLOY_EVENTS = ("push", "workflow_dispatch")
 RECENT_GREEN = 5
 DEPLOY_JOB = "deploy"
+PAGE = 100
+MAX_PAGES = 5  # дальше откат не проверить: карточку закроет человек
+Failed = tuple[int, int]  # id прогона и попытка
 
 
 @dataclass(frozen=True)
@@ -32,6 +37,7 @@ class Resolution:
     merged: tuple[int, ...]
     closed: tuple[int, ...]
     deploys: tuple[int, ...] = ()
+    heads: tuple[tuple[int, str], ...] = ()  # PR и его последний коммит: с ним сверяют сданный на ОТК
 
     def proof(self) -> str:
         base = f"https://github.com/{self.repo}"
@@ -58,42 +64,59 @@ async def _deployed(http: httpx.AsyncClient, repo: str, run_id: int, attempt: in
     return bool(deploys) and all(c == "success" for c in deploys)
 
 
-async def _contains(http: httpx.AsyncClient, repo: str, merge: str, head: str) -> bool:
-    body = await ci_github.get(http, f"/repos/{repo}/compare/{merge}...{head}", {"per_page": 1})
-    return body["status"] in ("ahead", "identical")
+async def _carries(http: httpx.AsyncClient, repo: str, number: int, merge: str, head: str) -> bool:
+    """head содержит слияние PR, и после слияния этот PR не откатывали (git revert или кнопка GitHub)."""
+    commits = await ci_github.get(http, f"/repos/{repo}/pulls/{number}/commits", {"per_page": PAGE})
+    if len(commits) >= PAGE:
+        return False
+    shas = {merge, *(str(c["sha"]).lower() for c in commits)}
+    revert = re.compile(rf"This reverts commit ({'|'.join(sorted(shas))})"
+                        rf"|Reverts {re.escape(repo)}#{number}\b|/revert-{number}-", re.I)
+    for page in range(1, MAX_PAGES + 1):
+        body = await ci_github.get(http, f"/repos/{repo}/compare/{merge}...{head}",
+                                   {"per_page": PAGE, "page": page})
+        if body["status"] not in ("ahead", "identical"):
+            return False
+        if any(revert.search(str(c["commit"]["message"])) for c in body["commits"]):
+            return False
+        if len(body["commits"]) < PAGE:
+            return True
+    return False
 
 
 async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
-                 after_run: int, merges: list[str]) -> int | None:
+                 last: Failed, merges: list[tuple[int, str]]) -> int | None:
     """id зелёного прогона, который новее падений и несёт все слияния, иначе None."""
     body = await ci_github.get(
         http, f"/repos/{repo}/actions/workflows/{workflow}/runs",
         {"branch": base, "status": "success", "per_page": RECENT_GREEN})
     for run in body["workflow_runs"]:
-        if run["event"] not in DEPLOY_EVENTS or run["id"] <= after_run:
+        if run["event"] not in DEPLOY_EVENTS or (run["id"], run["run_attempt"]) <= last:
             continue
         head = str(run["head_sha"])
-        for merge in merges:
-            if not await _contains(http, repo, merge, head):
-                return None  # новейший зелёный ещё без этого слияния, старшие тем более
+        for number, merge in merges:
+            if not await _carries(http, repo, number, merge, head):
+                return None  # новейший зелёный без этого слияния, старшие тем более
         return run["id"] if await _deployed(http, repo, run["id"], run["run_attempt"]) else None
     return None
 
 
 async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
-                  failed_runs: Iterable[int], workflows: Iterable[int] = ()) -> Resolution | None:
+                  failed: Iterable[Failed], workflows: Iterable[int] = ()) -> Resolution | None:
     """workflows — уже известные из событий; пусто — берутся из самих прогонов."""
-    numbers, runs = sorted(set(prs)), sorted(set(failed_runs))
+    numbers, runs = sorted(set(prs)), sorted(set(failed))
     if not numbers or not runs:
         return None
     merged: list[int] = []
     closed: list[int] = []
-    bases: dict[str, list[str]] = {}
+    heads: list[tuple[int, str]] = []
+    bases: dict[str, list[tuple[int, str]]] = {}
     try:
         for number in numbers:
             pull = await ci_github.get(http, f"/repos/{repo}/pulls/{number}")
             if pull["state"] != "closed":
                 return None
+            heads.append((number, str(pull["head"]["sha"]).lower()))
             if not pull["merged_at"]:
                 closed.append(number)
                 continue
@@ -101,11 +124,11 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
             if not SHA.fullmatch(merge) or pull["base"]["ref"] != pull["base"]["repo"]["default_branch"]:
                 return None
             merged.append(number)
-            bases.setdefault(str(pull["base"]["ref"]), []).append(merge)
+            bases.setdefault(str(pull["base"]["ref"]), []).append((number, merge))
         if not merged:
-            return Resolution(repo, (), tuple(closed))
-        known = set(workflows) or {(await ci_github.fetch_run(http, repo, n)).workflow_id
-                                   for n in runs}
+            return Resolution(repo, (), tuple(closed), heads=tuple(heads))
+        known = set(workflows) or {(await ci_github.fetch_run(http, repo, run_id)).workflow_id
+                                   for run_id, _ in runs}
         deploys: list[int] = []
         for base, merges in bases.items():
             for workflow in sorted(known):
@@ -115,13 +138,14 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
                 deploys.append(green)
     except (KeyError, TypeError, ValueError) as e:
         raise GithubUnavailable(f"{repo}: unexpected body") from e
-    return Resolution(repo, tuple(merged), tuple(closed), tuple(deploys))
+    return Resolution(repo, tuple(merged), tuple(closed), tuple(deploys), tuple(heads))
 
 
 async def already_shipped(http: httpx.AsyncClient, run: RunFacts, prs: tuple[int, ...]) -> bool:
     """Письмо опоздало: PR уже выложен или закрыт. Не проверилось — считаем падение живым."""
     try:
-        return bool(await resolve(http, run.repo, prs, (run.run_id,), (run.workflow_id,)))
+        return bool(await resolve(http, run.repo, prs, ((run.run_id, run.run_attempt),),
+                                  (run.workflow_id,)))
     except GithubRateLimited:
         raise
     except GithubUnavailable:
