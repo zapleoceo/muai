@@ -13,10 +13,12 @@ from vera_shared.graph.rel_policy import (
     SKIP_MACHINE_SENDER,
     SKIP_NO_MARKER,
     SKIP_NO_PARTICIPATION,
+    SKIP_OPEN_CHAT,
     SKIP_SHORT,
     SKIP_SOURCE,
     has_relation_marker,
     is_machine_sender,
+    is_open_chat_title,
     rel_extract_skip_reason,
     should_extract_relations,
 )
@@ -43,13 +45,47 @@ class TestChats:
 
     @pytest.mark.parametrize("meta", [
         {"chat_kind": "group", "owner_participates": True},
+        {"chat_kind": "group", "owner_participates": True, "chat_title": "Веранда команда"},
+        {"chat_kind": "group", "direction": "sent"},   # легаси, но писал сам владелец
         {"chat_kind": "private"},
-        {"chat_kind": "group"},      # легаси-событие без поля участия
         {},
         None,
     ])
     def test_real_correspondence_passes(self, meta):
         assert should_extract_relations("telegram", meta, REL_TEXT) is True
+
+    def test_legacy_group_without_participation_field_is_skipped(self):
+        """Легаси-событие группы без поля участия и не от владельца — чужая
+        публичная болтовня: из таких чатов набралось 320 связей между посторонними."""
+        for meta in ({"chat_kind": "group"},
+                     {"chat_kind": "group", "direction": "received"}):
+            assert rel_extract_skip_reason("telegram", meta, REL_TEXT) == SKIP_NO_PARTICIPATION
+
+    @pytest.mark.parametrize("title", [
+        "Новости Нячанга", "Kyiv News Chat", "Барахолка Бали", "Объявления города",
+        "Чат города Харьков", "Жители дома 5",
+    ])
+    def test_confirmed_public_news_and_city_chat_is_skipped(self, title):
+        meta = {"chat_kind": "group", "owner_participates": True, "chat_title": title,
+                "chat_username": "public_handle"}
+        assert is_open_chat_title(title) is True
+        assert rel_extract_skip_reason("telegram", meta, REL_TEXT) == SKIP_OPEN_CHAT
+
+    @pytest.mark.parametrize("access", [{"chat_access": "public"}, {"is_public": True}])
+    def test_access_flag_confirms_public_chat(self, access):
+        meta = {"chat_kind": "group", "owner_participates": True,
+                "chat_title": "Новости Нячанга", **access}
+        assert rel_extract_skip_reason("telegram", meta, REL_TEXT) == SKIP_OPEN_CHAT
+
+    @pytest.mark.parametrize("title", ["Новости команды", "Team news", "Жители дома 5"])
+    def test_title_alone_does_not_prove_open_chat(self, title):
+        """Внутренняя группа «Новости команды» с владельцем проходит: проверит rel_cues."""
+        meta = {"chat_kind": "group", "owner_participates": True, "chat_title": title}
+        assert rel_extract_skip_reason("telegram", meta, REL_TEXT) is None
+
+    @pytest.mark.parametrize("title", ["Веранда сотрудники", "Семья", "Residence team", None, ""])
+    def test_working_and_family_chat_titles_are_not_open(self, title):
+        assert is_open_chat_title(title) is False
 
 
 class TestSources:
