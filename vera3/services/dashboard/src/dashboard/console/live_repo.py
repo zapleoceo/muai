@@ -8,7 +8,8 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, cast, func, literal, null, or_, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from vera_shared.db.models import EventRow
@@ -71,26 +72,30 @@ async def changed_tasks(s: AsyncSession, after: int, limit: int,
     """Курсор и задачи с видимыми событиями после `after`; None — событий больше `limit`.
 
     Событие карточки, выданной вместе с другими, меняет этап и у остальных: они тоже в списке."""
-    q = (select(RoomTaskEventRow.id, RoomTaskEventRow.room, RoomTaskEventRow.task_id,
-                RoomTaskEventRow.kind, RoomTaskEventRow.data, batch_at(RoomTaskEventRow, RoomTaskRow))
-         .join(RoomTaskRow, _VISIBLE)
-         .where(RoomTaskEventRow.id > after).order_by(RoomTaskEventRow.id).limit(limit + 1))
-    rows = (await s.execute(q)).all()
+    events = (select(RoomTaskEventRow.id, RoomTaskEventRow.room, RoomTaskEventRow.task_id,
+                     RoomTaskEventRow.kind, RoomTaskEventRow.data, batch_at(RoomTaskEventRow, RoomTaskRow).label("batch"))
+              .join(RoomTaskRow, _VISIBLE).where(RoomTaskEventRow.id > after)
+              .order_by(RoomTaskEventRow.id).limit(limit + 1).cte("changed_events"))
+    t = RoomTaskRow
+    if s.get_bind().dialect.name == "sqlite":
+        deps = func.json_each(t.depends_on).table_valued("value")
+        linked = select(1).select_from(deps).where(deps.c.value == events.c.task_id).correlate(t, events).exists()
+    else:
+        linked = cast(t.depends_on, JSONB).contains(func.jsonb_build_array(events.c.task_id))
+    changed_dependency = (select(1).select_from(events).where(
+        events.c.room == t.room, linked,
+        or_(events.c.kind != "heartbeat", events.c.data["metadata_changed"].as_boolean().is_(True)))
+        .correlate(t).exists())
+    parents = (select(literal(0), t.room, t.task_id, literal("dependency_changed"), null(), null())
+               .where(t.status.not_in(("done", "cancelled")), changed_dependency).limit(limit + 1).subquery())
+    rows = (await s.execute(select(events).union_all(select(parents)))).all()
     top = max((int(r[0]) for r in rows), default=after)
-    if len(rows) > limit:
+    if sum(row[0] != 0 for row in rows) > limit:
         return top, None
     seen = [row for row in rows if row[3] != "heartbeat" or (row[4] or {}).get("metadata_changed")]
     keys = {(row[1], row[2]) for row in seen}
     if batches := {row[5] for row in seen if row[5]}:
         keys |= await batch_mates(s, batches, now)
-    if keys:
-        t = RoomTaskRow
-        dependencies = await s.execute(select(t.room, t.task_id, t.depends_on).where(
-            t.room.in_({room for room, _ in keys}), t.status.not_in(("done", "cancelled")),
-            t.depends_on.is_not(None)))
-        parents = {(room, task_id) for room, task_id, depends_on in dependencies
-                   if any((room, dep) in keys for dep in depends_on or ())}
-        keys |= parents
     if len(keys) > limit:
         return top, None
     return top, sorted(keys)

@@ -67,6 +67,14 @@ def _wait(item) -> dict | None:
     return item.waits_for.model_dump(exclude_none=True) if item.waits_for else None
 
 
+async def test_delta_refreshes_a_card_when_only_its_dependency_finishes(sqlite_db):
+    now = utc_naive_now()
+    await _seed(sqlite_db, _card("dep", now, status="done"), _card("parent", now, depends_on=["dep"]),
+                _card("unrelated", now, depends_on=["dep-other"]), _event("dep", "released", now))
+    delta = await queue_changes(0, now, active_only=True)
+    assert [(item.task_id, item.waits_for) for item in delta.items] == [("parent", None)]
+
+
 async def test_working_card_waits_for_nobody_and_tells_since_when(sqlite_db):
     now = utc_naive_now()
     taken = now - timedelta(minutes=40)
