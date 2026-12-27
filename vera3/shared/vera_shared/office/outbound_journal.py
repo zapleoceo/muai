@@ -28,6 +28,14 @@ async def _last(db: AsyncSession, room: str, task_id: str, key: str) -> dict[str
     return data["send"] if data else None
 
 
+async def _by_request(db: AsyncSession, room: str, task_id: str, request_id: str) -> dict[str, Any] | None:
+    """Последний шаг заявки с этим request_id в этой карточке."""
+    data = await db.scalar(select(Event.data).where(
+        Event.room == room, Event.task_id == task_id, Event.kind == KIND,
+        Event.data["send"]["request_id"].as_string() == request_id).order_by(Event.id.desc()).limit(1))
+    return data["send"] if data else None
+
+
 async def _uncertain(db: AsyncSession, room: str, task_id: str, key: str,
                      digest: str) -> list[dict[str, Any]]:
     """Другие попытки того же сообщения во всех карточках, чей последний шаг не выяснен."""
