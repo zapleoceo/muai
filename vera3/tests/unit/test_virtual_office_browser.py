@@ -32,6 +32,8 @@ async def _open(chromium, served, width, fixtures, clock=None):
         items = [prior]
         if event := fixtures.get("new_event"):
             items.insert(0, {**prior, **event})
+        for item in items:
+            item.setdefault("public_route", {key: item[key] for key in ("room", "task_id", "title")})
         await route.fulfill(json={"generated_at": at, "broker": [], "items": items, "handoffs": items,
                                   "transfers": [item for item in items if item["kind"] == "handoff_accept"]})
 
@@ -50,18 +52,19 @@ async def _open(chromium, served, width, fixtures, clock=None):
         now = datetime.now(UTC)
         future = (now + timedelta(minutes=10)).isoformat()
 
-        def card(room, key, area, title, holder, session_name, deadline, state="in_progress"):
+        def card(room, key, area, title, holder, session_name, deadline, state="in_progress", *, shared=True):
             return {"room": room, "task_id": key, "area": area, "title": title, "state": state,
+                    "public_route": {"room": room, "task_id": key, "title": title} if shared else None,
                     "created_at": now.isoformat(), "priority": 2, "asks_owner": False,
                     "holder": {"agent": holder, "session": session_name, "lease_until": deadline}}
 
         items = [
             card("main", "FIXTURE-SAME", "work", "WORK_ROW_SENTINEL", "office_executor", "fixture-codex", future),
-            card("other-fixture", "FIXTURE-SAME", "personal", "PERSONAL_ROW_SENTINEL", "finance", "fixture-fin", future),
+            card("other-fixture", "FIXTURE-SAME", "personal", "PERSONAL_ROW_SENTINEL", "finance", "fixture-fin", future, shared=False),
             card("main", "FIXTURE-DELIVERY", "work", "VERA_DELIVERY_SENTINEL", "vera", None, future),
             # Держателя истёкшей аренды сервер не называет.
             {**card("main", "FIXTURE-EXPIRED", "work", "EXPIRED_ROLE_SENTINEL", None, None, None, "lease_expired"), "holder": None},
-            card("main", "FIXTURE-DUET", "personal", "DUET_ROW_SENTINEL", "claude-duet", "fixture-duet", future),
+            card("main", "FIXTURE-DUET", "personal", "DUET_ROW_SENTINEL", "claude-duet", "fixture-duet", future, shared=False),
         ]
         items = [item for item in items if item["task_id"] != fixtures.get("closed_task")]
         await route.fulfill(json={"generated_at": now.isoformat(), "items": items, "cursor": 0,

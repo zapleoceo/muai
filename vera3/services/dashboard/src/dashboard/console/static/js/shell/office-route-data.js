@@ -4,6 +4,7 @@ import { openCards, stationOf, zoneOf } from "./virtual-office-model.js";
 import { utcMs } from "../format.js";
 
 export function routeState(card) {
+  if (card.route_state) return card.route_state; // anonymous aggregate, no personal details
   const stage=card.board_stage, group=statusOf(card).group;
   if (stage==="paused" || card.owner_signal==="deferred") return "wait";
   if (stage==="stuck" || !stage && group==="stuck") return "problem";
@@ -23,7 +24,7 @@ function place(item) {
   if (role && role!=="watch") return role;
   if (["finance","financier","финансист"].includes(item.responsible?.toLowerCase())) return "finance";
   if (item.board_action?.role==="Подготовка" || item.estimate_pending) return "pm";
-  if (item.area==="personal" || !item.holder) return "queue";
+  if (!item.holder) return "queue";
   if (item.holder.agent==="vera" && !item.holder.session) return "queue";
   return ["dev","dot","duet"].includes(zoneOf(item.holder)) ? "dev" : "queue";
 }
@@ -38,9 +39,12 @@ export function routeGroups(board) {
   if (!board) return null;
   for (const item of openCards(board)) {
     const role=place(item);
-    groups[role].push(item);
-    if (["waiting","me"].includes(item.board_stage)) groups.waiting.push(item);
-    if (item.area==="work" && (item.question_with || item.asks_owner)) groups.questions.push(item);
+    // The owner board may contain private details. Only the server's public projection
+    // permits names or links here; otherwise keep just the anonymous count and tone.
+    const entry=item.public_route ? item : {route_state:routeState(item)};
+    groups[role].push(entry);
+    if (["waiting","me"].includes(item.board_stage)) groups.waiting.push(entry);
+    if (item.public_route && (item.question_with || item.asks_owner)) groups.questions.push(item);
   }
   groups.development=[...groups.pm,...groups.dev];
   return groups;

@@ -20,6 +20,7 @@ from vera_shared.redact_view import redact_view
 from vera_shared.room.task_status import FINAL_STATUSES
 
 from dashboard.console.activity import LABELS
+from dashboard.console.contracts import PublicRouteCard
 from dashboard.console.employee_tasks import recent_choices
 from dashboard.console.station_signals import StationSignal, station_signals
 
@@ -54,6 +55,7 @@ class AgentActivityItem(BaseModel):
     target: AgentActivityActor | None = None
     #: номер предложения, общий у предложения и его принятия
     offer_id: str | None = None
+    public_route: PublicRouteCard | None = None
 
 
 class BrokerActivity(BaseModel):
@@ -149,7 +151,7 @@ def _rows(journal, room: str):
         select(journal, Task, Instance.principal, prior_session_at)
         .join(Task, and_(Task.room == room, Task.task_id == journal.c.task_id))
         .outerjoin(Instance, Instance.instance_id == journal.c.instance_id)
-        .options(load_only(Task.title, Task.status))
+        .options(load_only(Task.title, Task.status, Task.project, Task.personal))
         .order_by(journal.c.at.desc(), journal.c.stream, journal.c.id.desc())
     )
 
@@ -169,7 +171,7 @@ def _item(row, room: str) -> AgentActivityItem | None:
         id=f"{data.stream}:{data.id}", at=data.at.replace(tzinfo=UTC), kind=data.kind,
         label=DIRECT[data.kind] if data.stream == "message" else LABELS[data.kind],
         room=room, task_id=task.task_id, title=title or task.task_id, source=source, target=target,
-        offer_id=data.offer_id,
+        offer_id=data.offer_id, public_route=PublicRouteCard.from_task(task, title),
     )
 
 

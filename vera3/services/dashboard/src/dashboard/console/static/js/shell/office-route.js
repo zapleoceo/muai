@@ -32,7 +32,7 @@ const actorKey=a=>a.reference||JSON.stringify([a.agent,a.session]);
 function team(items) {
   const people=new Map();
   for (const item of items??[]) {
-    if (item.area!=="work") continue;
+    if (!item.public_route) continue;
     const a=item.holder;
     if (!a) continue;
     const name=responsible(item), key=actorKey(a);
@@ -68,8 +68,8 @@ function travel(root,event) {
 
 function currentEvent(activity,board) {
   const list=activity?.transfers??[];
-  return list.find(e=>["handoff_accept","offer_accepted"].includes(e.kind)&&e.source&&e.target&&e.room&&e.task_id&&utcMs(e.at)!==null&&
-    board?.items?.some(i=>i.area==="work"&&i.room===e.room&&i.task_id===e.task_id));
+  return list.find(e=>e.public_route&&["handoff_accept","offer_accepted"].includes(e.kind)&&e.source&&e.target&&utcMs(e.at)!==null&&
+    board?.items?.some(i=>i.public_route?.room===e.public_route.room&&i.public_route.task_id===e.public_route.task_id));
 }
 
 export function officeRoute({jump,task}) {
@@ -109,9 +109,10 @@ export function officeRoute({jump,task}) {
       place("vera",face("vera","В"),h("b",{},"Агент памяти"),span("book",icon("vera",22),"Вера")),
       place("release",span("icon",icon("check",28)),h("b",{},"Готово"),h("strong",{},number(board?.done_day?.all)),small("за сутки")),
       span("branches",span("discard","↳ Мусор"),span("record","↳ Только запись → Вера")));
-    const latest=e&&h("button",{type:"button",class:"or-last","data-key":"event-"+e.id,onclick:()=>task(e.room,e.task_id)},
-      small(when(e.at)),h("b",{},sayEvent(e,nameOf)),span("subject",brief(e.title,8)));
-    const rows=groups?.[selected]?.filter(i=>i.area==="work");
+    const latest=e&&h("button",{type:"button",class:"or-last","data-key":"event-"+e.id,
+      onclick:()=>task(e.public_route.room,e.public_route.task_id)},
+      small(when(e.at)),h("b",{},sayEvent(e,nameOf)),span("subject",brief(e.public_route.title,8)));
+    const rows=groups?.[selected]?.filter(i=>i.public_route);
     const detail=selected&&list(person?rows?.filter(i=>i.holder && actorKey(i.holder)===person.key):rows);
     patchChildren(root,[header,h("div",{class:"or-scroll"},scene),latest,detail].filter(Boolean),true);
     if (e && last!==undefined && last!==e.id && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -125,10 +126,10 @@ export function officeRoute({jump,task}) {
     return h("section",{class:"or-list","data-key":"items-"+selected},
       h("div",{},h("b",{},person?.name||names[selected]),!["questions","send","waiting"].includes(selected)&&h("button",{type:"button",onclick:open},"Открыть раздел ↗"),
         h("button",{type:"button",onclick:()=>toggle(null)},"Закрыть")),
-      !items?.length&&small(items?selected==="send"?"На доске нет назначенных исходящих":"Нет рабочих карточек":"Доска недоступна"),
-      ...(items??[]).slice(0,limit).map(i=>h("button",{type:"button","data-key":JSON.stringify([i.room,i.task_id]),
-        onclick:()=>task(i.room,i.task_id)},dot(routeState(i),labels[routeState(i)]),
-        h("b",{},responsible(i)),span("subject",i.title||i.task_id),
+      !items?.length&&small(items?selected==="send"?"На доске нет назначенных исходящих":"Нет открытых карточек для общей карты":"Доска недоступна"),
+      ...(items??[]).slice(0,limit).map(i=>h("button",{type:"button","data-key":JSON.stringify([i.public_route.room,i.public_route.task_id]),
+        onclick:()=>task(i.public_route.room,i.public_route.task_id)},dot(routeState(i),labels[routeState(i)]),
+        h("b",{},responsible(i)),span("subject",i.public_route.title),
         small(i.question_with||i.board_action?.condition||i.state_label))),
       items?.length>limit&&h("button",{type:"button",onclick:()=>{limit+=12;draw();}},"Показать ещё"));
   }
