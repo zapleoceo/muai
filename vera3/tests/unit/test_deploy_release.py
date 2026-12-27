@@ -210,6 +210,43 @@ def test_a_bad_number_removes_no_rollback_copy(stack, keep):
     assert "старые копии не сняты" in done.stdout
 
 
+def _two_releases(stack: Stack) -> list[str]:
+    shas = [stack.first]
+    for version in ("v2", "v3"):
+        shas.append(stack.commit(version))
+        assert stack.deploy(shas[-1]).returncode == 0
+    return shas
+
+
+def _manifests(stack: Stack) -> set[str]:
+    return {path.name for path in (stack.checkout / ".git/vera3-images").iterdir()}
+
+
+def test_a_failed_inventory_removes_nothing(stack):
+    shas = _two_releases(stack)
+    stack.set("fail_images", "")
+    done = stack.deploy(stack.commit("v4"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "список откатных копий не получен" in done.stdout
+    assert stack.rollback_tags() == set(shas)
+    assert _manifests(stack) == set(shas)
+
+
+def test_a_failed_removal_keeps_the_manifest_for_the_next_pass(stack):
+    shas = _two_releases(stack)
+    stack.set("fail_rmi", "")
+    shas.append(stack.commit("v4"))
+    done = stack.deploy(shas[-1])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "не снят" in done.stdout
+    assert stack.rollback_tags() == _manifests(stack) == set(shas[:3])
+
+    (stack.state / "fail_rmi").unlink()
+    shas.append(stack.commit("v5"))
+    assert stack.deploy(shas[-1]).returncode == 0
+    assert stack.rollback_tags() == _manifests(stack) == set(shas[2:4])
+
+
 def test_interrupted_rollback_can_be_repeated(stack):
     second = stack.commit("v2")
     assert stack.deploy(second).returncode == 0

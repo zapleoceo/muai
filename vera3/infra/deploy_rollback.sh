@@ -126,12 +126,33 @@ restore_release() {
 }
 
 
-# Версии с полным снимком, новейшая по времени замены первой. Время — mtime списка образов.
+# Все откатные теги одним запросом. Сбой запроса — не то же, что отсутствие тега: после сбоя
+# уборка не снимает ничего.
+rollback_inventory() {
+    docker images --filter 'reference=vera3-*:rollback-*' --format '{{.Repository}}:{{.Tag}}' </dev/null
+}
+
+
+# Полна ли версия $1 по уже полученному списку тегов $2.
+listed_snapshot() {
+    local file image
+    file=$(snapshot_file "$1")
+    [ -s "$file" ] || return 1
+    while read -r image; do
+        grep -qxF -- "$image:rollback-$1" <<< "$2" || return 1
+    done < "$file"
+}
+
+
+# Версии с полным снимком по списку тегов $1, новейшая по времени замены первой (mtime манифеста).
 saved_releases() {
-    local dir release
+    local dir names release
     dir=$(dirname "$(snapshot_file x)")
-    for release in $(ls -t "$dir" 2>/dev/null | grep -E '^[0-9a-f]{40}$' || true); do
-        if has_snapshot "$release"; then
+    [ -d "$dir" ] || return 0
+    names=$(ls -t "$dir") || return 1
+    for release in $names; do
+        [[ "$release" =~ ^[0-9a-f]{40}$ ]] || continue
+        if listed_snapshot "$release" "$1"; then
             echo "$release"
         fi
     done
@@ -140,9 +161,10 @@ saved_releases() {
 
 # После успеха прошлая здоровая версия — цель следующего отката. Остаются она и версии перед ней,
 # всего IMAGE_ROLLBACK_KEEP, теги остальных снимаются.
-# Сбой здесь не повод проваливать принятую выкладку: лишний тег только занимает место.
+# Сбой здесь не повод проваливать принятую выкладку: лишний тег только занимает место. Если список
+# тегов или версий получить не удалось, не снимается ничего.
 remember_previous_release() {
-    local healthy="$1" current previous keep release tagged
+    local healthy="$1" current previous tags saved keep release tagged failed=""
     current=$(release_commit HEAD)
     if [ -n "$healthy" ] && [ "$healthy" != "$current" ]; then
         if ! git_checkout update-ref "$PREVIOUS_REF" "$healthy"; then
@@ -157,12 +179,27 @@ remember_previous_release() {
         echo "ВНИМАНИЕ: IMAGE_ROLLBACK_KEEP='$IMAGE_ROLLBACK_KEEP' не число от 1, старые копии не сняты"
         return 0
     fi
-    keep=$({ if has_snapshot "$previous"; then echo "$previous"; fi; saved_releases | grep -vxF -e "$previous" -e "$current"; } |
-        head -n "$IMAGE_ROLLBACK_KEEP" || true)
-    for tagged in $(docker images --filter 'reference=vera3-*:rollback-*' --format '{{.Repository}}:{{.Tag}}' || true); do
+    if ! tags=$(rollback_inventory) || ! saved=$(saved_releases "$tags"); then
+        echo "ВНИМАНИЕ: список откатных копий не получен, старые копии не сняты"
+        return 0
+    fi
+    keep=$({ grep -xF -- "$previous" <<< "$saved" || true; grep -vxF -e "$previous" -e "$current" <<< "$saved" || true; } |
+        head -n "$IMAGE_ROLLBACK_KEEP")
+    if [ -z "$keep" ]; then
+        echo "ВНИМАНИЕ: ни одной полной откатной копии, теги не снимаются"
+        return 0
+    fi
+    for tagged in $tags; do
         release=${tagged##*:rollback-}
-        if ! grep -qxF -- "$release" <<< "$keep"; then
-            docker rmi "$tagged" >/dev/null 2>&1 || true
+        if ! grep -qxF -- "$release" <<< "$keep" && ! docker rmi "$tagged" >/dev/null 2>&1; then
+            echo "ВНИМАНИЕ: тег $tagged не снят, список образов этой версии сохранён"
+            failed+="$release"$'\n'
+        fi
+    done
+    # Манифест убираем, только когда сняты все теги версии: по нему следующий проход повторит.
+    for tagged in $tags; do
+        release=${tagged##*:rollback-}
+        if ! grep -qxF -- "$release" <<< "$keep" && ! grep -qxF -- "$release" <<< "$failed"; then
             rm -f -- "$(snapshot_file "$release")"
         fi
     done

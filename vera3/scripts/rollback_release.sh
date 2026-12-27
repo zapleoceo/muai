@@ -37,7 +37,7 @@ rollback() {
     fi
     if ! has_snapshot "$target"; then
         echo "Откатываться не на что: нет сохранённых образов версии '${target:-неизвестна}'"
-        echo "Сохранены: $(saved_releases | tr '\n' ' ')"
+        echo "Сохранены: $(saved_releases "$(rollback_inventory)" | tr '\n' ' ')"
         exit 19
     fi
     if [ "$target" = "$deployed" ] && runs_release "$target" && verify_stack restored; then
@@ -62,7 +62,8 @@ rollback() {
 }
 
 if [ "$WANT" = --list ]; then
-    saved_releases
+    tags=$(rollback_inventory)
+    saved_releases "$tags"
     exit 0
 fi
 if [ -n "$WANT" ] && [ "$WANT" != --previous ] && ! [[ "$WANT" =~ ^[0-9a-f]{7,40}$ ]]; then

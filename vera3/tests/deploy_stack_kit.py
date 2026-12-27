@@ -61,8 +61,8 @@ case "$*" in
   "inspect "*) ;;
   "image inspect "*) image_id "${@: -1}" ;;
   "tag "*) id=$(image_id "$2") || id=$2; echo "$id" > "$S/tags/${3/:/@}" ;;
-  "images "*) ls "$S/tags" | grep '@rollback-' | tr '@' ':' ;;
-  "rmi "*) unlink "$S/tags/${2/:/@}" ;;
+  "images "*) fail images && exit 1; ls "$S/tags" | grep '@rollback-' | tr '@' ':'; : ;;
+  "rmi "*) fail rmi && exit 1; unlink "$S/tags/${2/:/@}" ;;
   "exec vera3-gateway "*) ! grep -qxF "$(cat "$S/containers/gateway")" "$S/broken" ;;
   *to_regclass*) fail db && exit 2; echo t ;;
   *"SELECT version FROM schema_migrations") fail db && exit 2; cat "$S/ledger" ;;
