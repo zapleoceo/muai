@@ -31,12 +31,6 @@ export function executorOf(item) {
   return byName(item, closed ? "Исполнитель" : "Назначен");
 }
 
-/** Ответственный, если это не сам исполнитель. Место ему в подробностях, а не рядом с исполнителем. */
-export function otherResponsible(item) {
-  const id = heldBy(item), owner = low(item.responsible);
-  return id && owner && owner !== low(id) && owner !== DISPATCHER ? byName(item, "Отвечает") : null;
-}
-
 /** Плашка: имя и модель. `face` это портрет, если для него есть место. */
 export const executorPill = ({name, model}, face = null) =>
   h("span", {class: "executor-pill"}, face, h("span", {}, h("b", {}, name), model ? " " + model : null));

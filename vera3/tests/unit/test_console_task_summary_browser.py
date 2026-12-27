@@ -230,7 +230,7 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
             await tasks.update(room="main", task_id="T-held", agent="claude", fencing_token=1, next_action="Новый шаг")
         await expect(card.locator(".task-state .status")).to_have_text("Ждёт")
         await expect(card.locator(".task-bar i")).to_have_count(2)
-        await expect(inner).to_contain_text("ОтвечаетДот · модель неизвестна")
+        await expect(inner).not_to_contain_text("Отвечает")
         for key in ("step-done", "performers", "service"):
             assert await card.locator(f"[data-key={key}]").evaluate("e => e.open"), key
         assert errors == []
@@ -321,8 +321,7 @@ async def test_board_names_the_executor_once(served, chromium, width):
         }.items():
             await expect(board.locator(f"[data-task={ident}] .executor-line")).to_have_text(lines)
         await expect(board).not_to_contain_text("Acer_Project_Cleanup")
-        await expect(board.locator("[data-task=two]")).to_contain_text("Отвечает Дот")
-        await expect(board.locator("[data-task=same]")).not_to_contain_text("Отвечает")
+        await expect(board).not_to_contain_text("Отвечает")
         for theme in ("dark", "light"):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", theme == "dark")
             colours = await board.locator(".status").evaluate_all("nodes => nodes.map(n => [n.closest('[data-task]').dataset.task, getComputedStyle(n).color])")
