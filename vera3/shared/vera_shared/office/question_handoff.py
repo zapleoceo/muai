@@ -4,27 +4,39 @@ Every step runs under the lock of the question, so the mark and the messages are
 """
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import ColumnElement, Select, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.orm.util import AliasedClass
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import live_dispatcher
 from vera_shared.office import pm_engine
+from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.question_route import first_responder, in_jira, jira_only
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import pause_state
+from vera_shared.room.personal import is_personal, plain_agent
 from vera_shared.room.questions import question_message_id
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
+_RUNTIME = "dispatcher_question_runtime"
+_VERSION = 1
+_POLL_S = 5
+_FRESH = timedelta(seconds=20)
+_DISPATCH_WINDOW = timedelta(seconds=30)
+_SKIP_ASKERS = {pm_engine.PM, *(name.casefold() for name in DISPATCHERS)}
 
 
 async def _request(db: AsyncSession, question: Question, *, repeat: bool = False) -> None:
@@ -63,6 +75,16 @@ async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: 
     mark = await db.get(Item, (pm_engine.MARK, str(question.qid)), populate_existing=True)
     if mark and mark.body["state"] != pm_engine.WITH_PM:
         return
+    now = utc_naive_now()
+    if (mark and mark.body.get("task_id", question.task_id) == question.task_id
+            and to != pm_engine.WITH_OWNER and not owner_only and await _dispatcher_ready(db, now)
+            and await _dispatcher_eligible(db, task, question)
+            and await db.scalar(_open_questions(aliased(Item), aliased(Item))
+                                .where(Question.qid == question.qid).with_only_columns(Question.qid))):
+        mark.body = {"id": str(question.qid), "state": pm_engine.WITH_DISPATCHER, "task_id": task.task_id,
+                     "room": task.room, "qid": question.qid, "version": _VERSION, "at": now.isoformat(),
+                     "until": (now + _DISPATCH_WINDOW).isoformat(timespec="seconds")}
+        return
     to = to if to == pm_engine.WITH_OWNER else pm_engine.WITH_PRIVATE
     if not mark:
         mark = Item(kind=pm_engine.MARK, id=str(question.qid))
@@ -72,6 +94,89 @@ async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: 
     if to == pm_engine.WITH_PRIVATE:
         mark.body = {**mark.body, "until": pm_engine.private_until(utc_naive_now())}
         await _request(db, question)
+
+
+def _open_questions(mark: AliasedClass[Item], delivery: AliasedClass[Item]) -> Select[tuple[Question, Task, Item]]:
+    return (select(Question, Task, mark).join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
+            .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
+            .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(FINAL_STATUSES),
+                   delivery.id.is_(None), ~pm_engine.owner_turn(mark)))
+
+
+async def _dispatcher_eligible(db: AsyncSession, task: Task, question: Question) -> bool:
+    return (task.project == "muai" and not is_personal(task) and not jira_only(task)
+            and plain_agent(question.asked_by).casefold() not in _SKIP_ASKERS
+            and not any((await pause_state(db, task.room, task.task_id)).values())
+            and await first_responder(db, task, question) == pm_engine.WITH_PM)
+
+
+async def _dispatcher_control(db: AsyncSession, *, lock: bool = False) -> dict:
+    item = await db.get(Item, (live_dispatcher.CONTROL_KIND, live_dispatcher.KEY),
+                        populate_existing=True, with_for_update=lock)
+    return item.body if item else {}
+
+
+async def _dispatcher_ready(db: AsyncSession, now: datetime) -> bool:
+    control = await _dispatcher_control(db)
+    runtime = await db.get(Item, (_RUNTIME, live_dispatcher.KEY), populate_existing=True)
+    if not runtime or type(runtime.body.get("version")) is not int or runtime.body["version"] != _VERSION:
+        return False
+    if control.get("mode") == "paused":
+        return False
+    try:
+        checked = datetime.fromisoformat(runtime.body["checked_at"])
+        return (timedelta() <= now - checked <= _FRESH
+                and (not control.get("changed_at") or checked >= datetime.fromisoformat(control["changed_at"])))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _dispatcher_mark(mark: AliasedClass[Item]) -> ColumnElement[bool]:
+    body = mark.body
+    return and_(body["state"].as_string() == pm_engine.WITH_DISPATCHER, body["version"].as_integer() == _VERSION,
+                body["room"].as_string() == Question.room, body["task_id"].as_string() == Question.task_id,
+                body["qid"].as_integer() == Question.qid)
+
+
+async def _dispatcher_pass(db: AsyncSession, question: Question, mark: Item, now: datetime, *, acknowledged: bool) -> None:
+    mark.body = {**mark.body, "state": pm_engine.WITH_PRIVATE, "at": now.isoformat(),
+                 "until": pm_engine.private_until(now),
+                 "dispatcher_pass": "no_confirmed_answer" if acknowledged else "unavailable_or_expired"}
+    if acknowledged:
+        mark.body = {**mark.body, "dispatcher_ack_at": now.isoformat()}
+    await _request(db, question)
+
+
+async def poll_dispatcher(now: datetime) -> None:
+    """One successful poll by the live service proves readiness, even when no questions are waiting."""
+    mark = aliased(Item)
+    async with get_session() as db:
+        if (await _dispatcher_control(db, lock=True)).get("mode") == "paused":
+            return
+        query = (_open_questions(mark, aliased(Item)).where(
+            _dispatcher_mark(mark), Task.project == "muai", Task.personal.is_not(True),
+            Question.qid.not_in(await in_jira(db)))
+            .order_by(Question.qid).limit(1).with_for_update(of=(Task, Question), skip_locked=True))
+        if found := (await db.execute(query)).first():
+            question, task, held = found
+            valid = held.body["until"] > now.isoformat(timespec="seconds")
+            await _dispatcher_pass(db, question, held, now,
+                                   acknowledged=valid and await _dispatcher_eligible(db, task, question))
+        runtime = await db.get(Item, (_RUNTIME, live_dispatcher.KEY), with_for_update=True)
+        if not runtime:
+            runtime = Item(kind=_RUNTIME, id=live_dispatcher.KEY)
+            db.add(runtime)
+        runtime.body = {"version": _VERSION, "checked_at": now.isoformat()}
+
+
+async def run_dispatcher_questions(allowed: asyncio.Event) -> None:
+    while True:
+        await allowed.wait()
+        try:
+            await poll_dispatcher(utc_naive_now())
+        except Exception as exc:
+            log.warning("Dispatcher question poll failed: %s", type(exc).__name__)
+        await asyncio.sleep(_POLL_S)
 
 
 async def route_next(now: datetime, failed: set[int]) -> bool:
@@ -88,15 +193,13 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
     left = and_(or_(mark.id.is_(None), state == pm_engine.WITH_PM), late)
     if not pm_engine.enabled():
         left = or_(left, mark.id.is_(None))
-    query = (select(Question, Task, mark).join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
-             .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
-             .where(Question.room == office_room(), Question.status == "open",
-                    Task.status.not_in(FINAL_STATUSES), delivery.id.is_(None), ~pm_engine.owner_turn(mark),
-                    or_(left, and_(state == pm_engine.WITH_PRIVATE, mark.body[pm_engine.REPEATED].as_string().is_(None),
-                                   mark.body["until"].as_string() <= now.isoformat(timespec="seconds"))))
-             .order_by(Question.qid).limit(1).with_for_update(of=(Task, Question), skip_locked=True))
     async with get_session() as db:
-        query = query.where(Question.qid.not_in([*await in_jira(db), *failed]))
+        due = mark.body["until"].as_string() <= now.isoformat(timespec="seconds")
+        offered = and_(_dispatcher_mark(mark), due if await _dispatcher_ready(db, now) else True)
+        repeat = and_(state == pm_engine.WITH_PRIVATE, mark.body[pm_engine.REPEATED].as_string().is_(None), due)
+        query = (_open_questions(mark, delivery).where(or_(left, offered, repeat),
+                 Question.qid.not_in([*await in_jira(db), *failed]))
+                 .order_by(Question.qid).limit(1).with_for_update(of=(Task, Question), skip_locked=True))
         if not (found := (await db.execute(query)).first()):
             return False
         question, task, held = found
@@ -106,6 +209,8 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
                 if held and held.body["state"] == pm_engine.WITH_PRIVATE:
                     held.body = {**held.body, pm_engine.REPEATED: now.isoformat(timespec="seconds")}
                     await _request(db, question, repeat=True)
+                elif held and held.body["state"] == pm_engine.WITH_DISPATCHER:
+                    await _dispatcher_pass(db, question, held, now, acknowledged=False)
                 else:
                     await pass_on(db, question, await first_responder(db, task, question))
         except Exception as exc:

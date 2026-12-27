@@ -17,6 +17,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
+from vera_shared.inbox import live_dispatcher
 from vera_shared.office import agent_answer, pm_engine, question_handoff
 from vera_shared.pult_bridge import SEAT
 from vera_shared.room import messages, owner_block, question_view, questions, tasks
@@ -249,6 +250,48 @@ async def test_the_bot_hands_over_what_pm_did_not_finish(sqlite_db, monkeypatch,
         assert not await _sent()
     assert await _asked() == [("claude-duet", False), ("dot", False)]
     assert (await _attention()).question_with == "Duet и Dot"
+
+
+@pytest.mark.parametrize("worker", ["ready", "absent", "stale", "stopped_after_offer", "paused_after_offer"])
+async def test_dispatcher_acknowledges_one_pm_question_or_leaves_it_to_curators(sqlite_db, worker):
+    qid = await _ask(project="muai", expired=False)
+    await _old(qid, 4)
+    await _mark(qid, pm_engine.WITH_PM, task_id=T)
+    now = utc_naive_now()
+    if worker != "absent":
+        await question_handoff.poll_dispatcher(now - timedelta(minutes=1) if worker == "stale" else now)
+    else:
+        async with get_session() as db:
+            db.add(Item(kind=live_dispatcher.KIND, id=live_dispatcher.KEY,
+                        body={"mode": "live", "status": "ok", "checked_at": now.isoformat()}))
+
+    assert await question_handoff.route_next(now, set())
+    if worker in {"ready", "stopped_after_offer", "paused_after_offer"}:
+        assert (await _attention()).question_with == "Server_Dispatcher" and await _asked() == []
+        if worker == "ready":
+            await question_handoff.poll_dispatcher(now)
+            await question_handoff.poll_dispatcher(now)
+        elif worker == "stopped_after_offer":
+            assert await question_handoff.route_next(now + timedelta(seconds=25), set())
+        else:
+            async with get_session() as db:
+                db.add(Item(kind=live_dispatcher.CONTROL_KIND, id=live_dispatcher.KEY, body={"mode": "paused"}))
+            await question_handoff.poll_dispatcher(now)
+            assert await question_handoff.route_next(now, set())
+
+    assert await _asked() == [("claude-duet", False), ("dot", False)]
+    async with get_session() as db:
+        mark = (await db.get(Item, (pm_engine.MARK, str(qid)))).body
+        card = await db.get(RoomTaskRow, (R, T))
+        assert card.lease_holder == "claude" and card.fencing_token == 1
+    assert mark["state"] == pm_engine.WITH_PRIVATE
+    assert bool(mark.get("dispatcher_ack_at")) == (worker == "ready")
+    if worker == "ready":
+        assert mark["dispatcher_pass"] == "no_confirmed_answer"
+    assert [q.qid for q in await _all(Question)] == [qid]
+    assert not await _sent()
+    await _reply(qid)
+    assert await _sent() and not await _sent()
 
 
 async def test_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypatch):

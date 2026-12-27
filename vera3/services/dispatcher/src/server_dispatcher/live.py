@@ -15,7 +15,7 @@ from dashboard.console.studio_team import state as studio
 from vera_shared.inbox import live_dispatcher, repo
 from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.office import decision_kind
+from vera_shared.office import decision_kind, question_handoff
 from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher import jira
@@ -259,7 +259,7 @@ async def run_live(ports: Ports, stop: asyncio.Event, heartbeat: Path) -> None:
     waiting_stop = asyncio.create_task(stop.wait())
     processing: set[asyncio.Task] = set()
     delivering = asyncio.Event()
-    deliveries = start_deliveries(delivering)
+    deliveries = [*start_deliveries(delivering), asyncio.create_task(question_handoff.run_dispatcher_questions(delivering))]
     try:
         with suppress(Exception):
             last_result, last_item_id = _last_done(await studio.find(live_dispatcher.KIND, live_dispatcher.KEY))
