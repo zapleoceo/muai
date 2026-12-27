@@ -12,6 +12,8 @@
 `vera_shared.inbox.revisit_prompt`.
 Маршрут Jira и экран Входящих определяют признаки рабочих сообщений через
 `vera_shared.inbox.work_hints`.
+Пульт и диспетчер используют общие правила пропуска и передачи задачи из `vera_shared.inbox.routing`
+и общие фильтры текста карточки и квитанции из `vera_shared.inbox.receipt_text`.
 
 ## Статус и режимы
 

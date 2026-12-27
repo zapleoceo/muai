@@ -14,6 +14,7 @@ from vera_shared.inbox.alarm import already_raised, raise_alarm
 from vera_shared.inbox.answer_intent import is_no_task_answer
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
+from vera_shared.inbox.routing import PRIVATE_PROJECT as PRIVATE
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.owner_task import keep_request
@@ -31,7 +32,6 @@ from dashboard.event_text import parse_content
 OWNER, ALARM, ALARM_REVIEW, NO_DEPARTMENT = "owner", "alarm", "alarm_review", "no_department"
 NOTE = "отдел не нашёлся"
 # Only DOT and Duet may take a card of this project (room.personal.private_recipient).
-PRIVATE = "personal"
 ALARM_WINDOW = timedelta(days=1)
 _TITLES = {OWNER: "Нужно решение", ALARM: "Тревога", ALARM_REVIEW: "Проверка сигнала",
            NO_DEPARTMENT: "Отдел не нашёлся"}

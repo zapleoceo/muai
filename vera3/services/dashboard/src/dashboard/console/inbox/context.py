@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from vera_shared.inbox.receipt_text import brief as brief
+from vera_shared.inbox.receipt_text import outcome as outcome
 from vera_shared.office.intake_input import MAX_TITLE
 from vera_shared.office.request_terms import from_owner, terms
 from vera_shared.redact_view import MASK, redact_view
@@ -44,16 +46,6 @@ _CUT = "|".join((
 #: Имя в начале адреса или ссылки остаётся частью адреса.
 _ADDRESS = r"\S*@|(?i:(?:[\w-]+\.)+[a-z]{2,10}/)"
 _PIECES = re.compile(rf"(?<![\w+])(?!{_ADDRESS})(?P<kept>{_KEPT})|{_CUT}")
-
-
-def brief(value: object) -> str:
-    """В общей карточке оставляем описание действия без контактов и реквизитов."""
-    if not isinstance(value, str):
-        return ""
-    value = " ".join(redact_view(value).split())[:180]
-    if re.search(r"@|https?[:/]|www\.|\d(?:[ .-]?\d){5}|[A-Za-z0-9_-]{26}|[«»<>]", value, re.I):
-        return ""
-    return value
 
 
 def goal(value: object) -> str:
@@ -98,8 +90,3 @@ def work_step(ident: int, role: str, about: str, *, owner: bool) -> str:
     return (f"Сделать, о чём просят в https://my.zapleo.com/#event:{ident} (входящие Офиса). {gist}"
             f"Полный текст даёт event_get, пока держишь карточку. Профиль «{role}». {terms(owner=owner)} "
             "Результат запиши в карточке.")
-
-
-def outcome(value: object) -> str:
-    """Итог диспетчера для квитанции владельца. В общую карточку этот текст не попадает."""
-    return " ".join(redact_view(value).split())[:600] if isinstance(value, str) else ""

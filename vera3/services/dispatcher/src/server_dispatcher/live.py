@@ -8,14 +8,15 @@ from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dashboard.console.inbox import addressing, dispatch, doubts, jobs, rapid
-from dashboard.console.inbox.handover import JIRA_ONLY, PRIVATE
-from dashboard.console.inbox.policy import Row
+from dashboard.console.inbox import addressing, doubts, jobs, rapid
 from dashboard.console.studio_team import state as studio
-from vera_shared.inbox import live_dispatcher, repo
+from vera_shared.inbox import live_dispatcher, receipt_text, repo
+from vera_shared.inbox.contracts import Row
 from vera_shared.inbox.policy import QUESTION, load_policy, resolve_project
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.inbox.routing import HANDOVER, JIRA_ONLY, PRIVATE_PROJECT, SKIP
 from vera_shared.office import decision_kind, question_handoff
+from vera_shared.office.fitness import ROLE_LABELS
 from vera_shared.timeutil import utc_naive_now
 
 from server_dispatcher import jira
@@ -66,11 +67,11 @@ def _own_result(decision: Decision) -> str:
     if verdict is None or verdict.needs_executor is True:
         return ""
     if decision.reaction == "reply_needed":
-        return dispatch.context.outcome(verdict.result or verdict.summary or verdict.reason)
+        return receipt_text.outcome(verdict.result or verdict.summary or verdict.reason)
     if (decision.reaction != "assign" or verdict.needs_executor is not False
-            or (verdict.task or {}).get("type") in dispatch.HANDOVER):
+            or (verdict.task or {}).get("type") in HANDOVER):
         return ""
-    return dispatch.context.outcome(verdict.result)
+    return receipt_text.outcome(verdict.result)
 
 
 def _route(decision: Decision) -> Row:
@@ -96,20 +97,20 @@ def _route(decision: Decision) -> Row:
             reaction = "reply_needed" if verdict and verdict.needs_reply else "no_action"
         else:
             proposed = (verdict.task or {}).get("type") if verdict else None
-            route = proposed if proposed in dispatch.ROLES else "ops"
+            route = proposed if proposed in ROLE_LABELS else "ops"
     elif reaction == "reply_needed" and (outcome := _own_result(decision)):
         route = "memory"
     else:
         route = {"reply_needed": "reply", "spam": "noise", "security_alert": "ops",
                  "to_finance": "finance"}.get(reaction, "memory")
-        if route in dispatch.SKIP and verdict:
-            outcome = dispatch.context.outcome(verdict.reason)
+        if route in SKIP and verdict:
+            outcome = receipt_text.outcome(verdict.reason)
     question = None
     if reaction == "needs_owner":
         question = (QUESTION if decision.decided_by in {"rule:unknown_project", "rule:project_conflict"}
-                    else dispatch.context.brief(verdict.question if verdict else None)
+                    else receipt_text.brief(verdict.question if verdict else None)
                     or "Как поступить с этим сообщением?")
-    brief = dispatch.context.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
+    brief = receipt_text.brief((verdict.task or {}).get("title")) if verdict and reaction == "assign" else ""
     # Only a sure verdict that asks names the kind. A question of the code or of an unsure model has none.
     matter = (verdict.matter if verdict and question and verdict.reaction == "needs_owner"
               and decision.decided_by.startswith("queue:") else None)
@@ -176,7 +177,7 @@ async def decide_row(ports: Ports, ticket: Row, row: Row, budget: float) -> tupl
         guessed = jira.guessed(choice)
         if guessed:
             row["_unplaced"] = True
-        project = PRIVATE if unplaced else choice.project
+        project = PRIVATE_PROJECT if unplaced else choice.project
         policy = (None if unplaced else row.get("_policy")) or await load_policy(project, "dispatcher")
         answer = row.get("owner_answer")
         # A new lease is a new attempt. With the key of an earlier one the Broker returns its old answer, or 409.
