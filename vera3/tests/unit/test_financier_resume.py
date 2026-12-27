@@ -18,7 +18,11 @@ from financier_support import NOW, sql
 from test_financier_events import _body, _seed
 from test_financier_passes import CTX, _sim
 from vera_shared.llm import agent_registry, broker_client, broker_job_calls
-from vera_shared.llm.broker_errors import BrokerCallFailed, BrokerJobGone, BrokerJobPending
+from vera_shared.llm.broker_errors import (
+    BrokerCallFailed,
+    BrokerJobGone,
+    BrokerJobPending,
+)
 
 pytestmark = pytest.mark.asyncio
 DONE = ('{"done":{"summary":"finished"}}', {})
