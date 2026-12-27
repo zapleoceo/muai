@@ -147,13 +147,17 @@ async def _restore_landed(item: Row, pull: Row, runs: list[Row]) -> bool:
         await _finish(item, revision, True, prior["reason"], evidence)
     return True
 
-async def _review_pull(item: Row) -> Row:
-    pull = await github.pull(item["repo"], item["pr"])
+async def _review_pull(item: Row, pull: Row | None = None) -> Row:
+    if pull is None:
+        pull = await github.pull(item["repo"], item["pr"])
     if pull.get("state") != "open" or qa_source.pull_problem(item, pull):
         return pull
     # GitHub PR.base.sha can be the stale base at PR creation; verify the live target.
     branch = pull["base"]["ref"]
-    body = (await github._get(f"/repos/zapleoceo/{item['repo']}/git/ref/heads/{branch}")).json()
+    try:
+        body = (await github._get(f"/repos/zapleoceo/{item['repo']}/git/ref/heads/{branch}")).json()
+    except github.Missing as exc:
+        raise github.Later("Не подтверждена текущая база PR") from exc
     base = body["object"]["sha"]
     if body.get("ref") != f"refs/heads/{branch}" or body["object"].get("type") != "commit" or not qa.SHA.fullmatch(base):
         raise github.Later("Не подтверждена текущая база PR")
@@ -171,7 +175,7 @@ def _verified_run(item: Row, pull: Row, run: Row, tree: str) -> Row:
 
 async def _take(item: Row, runs: list[Row]) -> None:
     try:
-        pull = await _review_pull(item)
+        pull = await github.pull(item["repo"], item["pr"])
     except github.Missing:
         if item.get("checkout_recovery"):
             return
@@ -201,6 +205,7 @@ async def _take(item: Row, runs: list[Row]) -> None:
         await qa_verdict.note_ci(item["room"], item["task_id"], item["revision"], run["id"], f"Сейчас {run['conclusion']}")
     if run["conclusion"] != "success":
         return
+    pull = await _review_pull(item, pull)
     tree = await github.checkout_tree(item, pull, run)
     if not tree:
         if await github.preview_checkout(item["repo"], run):
