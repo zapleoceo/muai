@@ -121,17 +121,18 @@ async def add_item(s: AsyncSession, *, key: str, kind: str,
 
 
 async def live_cards(s: AsyncSession) -> list[RoomTaskRow]:
-    """Живые карточки комнаты без блокировки; ссылки сверяет вызывающий."""
-    return list((await s.execute(select(RoomTaskRow).where(
+    """Живые проектные карточки без блокировки; ссылки сверяет вызывающий."""
+    rows = await s.scalars(select(RoomTaskRow).where(
         RoomTaskRow.room == ROOM, RoomTaskRow.status.in_(LIVE_STATUSES),
-    ).order_by(RoomTaskRow.task_id))).scalars())
+    ).order_by(RoomTaskRow.task_id))
+    return [row for row in rows if not is_personal(row)]
 
 
 async def lock_card(s: AsyncSession, task_id: str) -> RoomTaskRow | None:
-    """Под блокировкой строки: держатель и аренда читаются заново, а не из списка."""
+    """Под блокировкой заново сверяем, что карточка живая и проектная."""
     row = await s.get(RoomTaskRow, (ROOM, task_id), with_for_update=True,
                       populate_existing=True)
-    return row if row is not None and row.status in LIVE_STATUSES else None
+    return row if row is not None and row.status in LIVE_STATUSES and not is_personal(row) else None
 
 
 async def failures(s: AsyncSession, task_id: str) -> list[RoomTaskEventRow]:

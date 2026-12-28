@@ -6,7 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 from vera_shared.db import models_office_mail  # noqa: F401 — таблицы для create_all
 from vera_shared.db.engine import get_engine
 from vera_shared.db.models_console import ConsoleStudioItemRow
@@ -456,6 +456,42 @@ async def test_ci_current_qa_without_url_never_uses_stale_revision(sqlite_db, gi
     assert len(pms) == (0 if latest == "exact" else 1)
     [failure] = await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed")
     assert failure.task_id == ("dev" if latest == "exact" else "ci-muai-pr191-61")
+
+
+@pytest.mark.parametrize("marked_at", ["scan", "lock"])
+async def test_personal_qa_card_does_not_consume_a_project_ci_failure(sqlite_db, github, monkeypatch, marked_at):
+    from vera_shared.office.mail_intake import repository
+    from vera_shared.room.task_events import record_event
+
+    await start(sqlite_db, github)
+    await tasks.open_task(room="main", task_id="dev", agent="claude", title="fix", paths=None, project="Vera")
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="dev", kind="qa_submitted", agent="claude",
+                           data={"repo": "muai", "pr": 191, "sha": SHA, "project": "Vera"}, source_kind="agent")
+        if marked_at == "scan":
+            card = await db.get(RoomTaskRow, ("main", "dev"))
+            card.personal = True
+
+    if marked_at == "lock":
+        lock_card = repository.lock_card
+
+        async def lock_after_mark(db, task_id):
+            await db.execute(
+                update(RoomTaskRow).where(RoomTaskRow.room == "main", RoomTaskRow.task_id == "dev")
+                .values(personal=True),
+                execution_options={"synchronize_session": False},
+            )
+            return await lock_card(db, task_id)
+
+        monkeypatch.setattr(repository, "lock_card", lock_after_mark)
+
+    github.runs[61] = run_body(61)
+    await add_mail(sqlite_db, 61, "new")
+    assert (await ci_service.run_once(github.transport()))["card_opened"] == 1
+    [failure] = await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed")
+    assert failure.task_id == "ci-muai-pr191-61"
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "dev"))).personal is True
 
 
 async def test_pm_intake_failure_rolls_back_card_and_cursor(sqlite_db, github, monkeypatch):
