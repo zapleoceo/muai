@@ -16,17 +16,17 @@ import { createWindow } from "./desk-window.js";
  */
 export function desktop({ render, mount, onChange, layout }) {
   const wins = new Map();
-  const counters = new Map();
+  const attention = new Map();
   const dock = document.getElementById("dock");
   const stage = document.getElementById("stage");
   const compact = matchMedia("(max-width: 850px)");
   // Один источник изменяемого состояния для всех модулей стола.
-  const desk = { wins, counters, dock, stage, compact, render, mount, onChange, layout,
+  const desk = { wins, attention, dock, stage, compact, render, mount, onChange, layout,
     active: null, order: [], studioEnabled: false, open };
   Object.assign(desk, deskBounds(desk), deskStack(desk), deskMenu(desk), deskContent(desk));
-  const {refresh, reset, reveal, badge, views, refreshVisible, studioMenu, applyLayout} = desk;
+  const {refresh, reset, reveal, setAttention, views, refreshVisible, studioMenu, applyLayout} = desk;
   const state = {
-    windows: wins, open, refresh, reset, reveal, badge, views, refreshVisible, studioMenu, applyLayout,
+    windows: wins, open, refresh, reset, reveal, setAttention, views, refreshVisible, studioMenu, applyLayout,
     focus: () => desk.active, section: () => wins.get(desk.active)?.section,
   };
   desk.state = state;

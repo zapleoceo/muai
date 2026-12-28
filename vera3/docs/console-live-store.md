@@ -54,7 +54,8 @@ store.topic(topic, cursor);         // зовёт live.js; "*" — все рес
 - Подписчик вызывается только при настоящей правке: одинаковый ответ — ноль мутаций DOM.
 
 Объявленные ресурсы: `tasks` (очередь Офиса, `store.js`; `snapshot()` и `groupTasks()` для
-доски и сводки), `inbox` (страница входящих, `views/inbox.js`), `finance-menu` (числа в меню Финансов, `views/finance-menu.js`).
+доски и сводки), `attention` (сводка «зависло» для меню: `GET /console/api/desktop/attention`, темы `tasks`, `inbox`,
+`inbox_feed`, см. [pult-attention-counter.md](pult-attention-counter.md)), `inbox` (страница входящих, `views/inbox.js`), `finance-menu` (числа в меню Финансов, `views/finance-menu.js`).
 
 ## Клиент: `keyed.js`
 
