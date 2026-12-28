@@ -72,9 +72,13 @@ async def test_touch_targets_keep_the_full_height(served, chromium):  # noqa: F8
         ("sniffer", ".sn-tabs a"),
     ]:
         await page.evaluate("key => {location.hash = key}", section)
-        targets = page.locator(selector)
-        await targets.first.wait_for()
-        sizes = await targets.evaluate_all("els => els.map(el => el.offsetHeight).filter(Boolean)")
+        measured = await page.wait_for_function("""selector => {
+            const els = Array.from(document.querySelectorAll(selector));
+            const first = els[0];
+            if (!first?.offsetWidth || !first.offsetHeight || getComputedStyle(first).visibility !== "visible") return false;
+            return els.map(el => el.offsetHeight).filter(Boolean);
+        }""", arg=selector)
+        sizes = await measured.json_value()
         assert sizes and min(sizes) >= 44, (section, sizes)
     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 

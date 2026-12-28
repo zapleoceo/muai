@@ -6,6 +6,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from sqlalchemy import Row
+
 from vera_shared import flags
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.jira_only import JIRA_ONLY_PROJECTS
@@ -109,7 +111,7 @@ def names_work(text: str, rules: AreaRules) -> bool:
             or re.search(rf"(?<!\w)(?:{prefixes})\d", low) is not None)
 
 
-def area_of(row: RoomTaskRow, rules: AreaRules) -> Area:
+def area_of(row: RoomTaskRow | Row, rules: AreaRules) -> Area:
     if row.task_id.upper().startswith(WORK_TASK_PREFIXES) or rules.is_work_project(row.project):
         return WORK
     refs, paths = _texts(row.refs), _texts(row.paths)

@@ -36,6 +36,8 @@ def model(monkeypatch):
 async def _settle():
     while assignments._tasks:
         await asyncio.gather(*assignments._tasks)
+        # Already-finished tasks can make gather return before the discard callbacks run.
+        await asyncio.sleep(0)
 
 
 async def test_number_comes_before_the_result(sqlite_db, model):

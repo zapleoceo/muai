@@ -4,9 +4,11 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
+from sqlalchemy import Row
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.full_brief import whole_step
@@ -253,12 +255,14 @@ def done_day(projects: dict[str, dict[str, int]]) -> dict[str, int]:
 
 def done_projects(done: list[TaskItem], now: datetime, rules: AreaRules) -> dict[str, dict[str, int]]:
     """Полное окно, включая проекты за пределами списка DONE_LIMIT и архива."""
+    return project_counts((item.row for item in done if is_closed_24h(item, now)), rules)
+
+
+def project_counts(rows: Iterable[RoomTaskRow | Row], rules: AreaRules) -> dict[str, dict[str, int]]:
     out: dict[str, dict[str, int]] = {"all": {}, "work": {}, "personal": {}}
-    for item in done:
-        if not is_closed_24h(item, now):
-            continue
-        project = item.row.project or ""
-        for key in ("all", area_of(item.row, rules)):
+    for row in rows:
+        project = row.project or ""
+        for key in ("all", area_of(row, rules)):
             out[key][project] = out[key].get(project, 0) + 1
     return out
 
