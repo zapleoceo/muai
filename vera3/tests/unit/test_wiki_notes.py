@@ -25,7 +25,7 @@ from vera_shared.knowledge.notes import (
     dedupe_key,
 )
 from vera_shared.knowledge.scope import Reader
-from wiki_kit import add_entity, add_event, knowledge_tables
+from wiki_kit import add_entity, add_event, add_owner_person, knowledge_tables
 
 pytestmark = pytest.mark.asyncio
 URL = "/console/api/vera/wiki"
@@ -37,9 +37,9 @@ BODY = "Синтетическая запись для проверки"
 
 
 @pytest_asyncio.fixture
-async def base(sqlite_db) -> SimpleNamespace:
+async def base(sqlite_db, monkeypatch) -> SimpleNamespace:
     await knowledge_tables()
-    return SimpleNamespace(person=await add_entity("Анна Примерова"),
+    return SimpleNamespace(person=await add_owner_person(monkeypatch),
                            org=await add_entity("Кафе «Волна»", "organization"))
 
 
@@ -82,6 +82,27 @@ async def test_a_section_is_created_once_and_its_mark_does_not_change(base):
         shared, made = await repo.create_section(s, DOT, project_topic("veranda"), "Договорённости",
                                                  personal=False, confirmed=True)
     assert made and not shared.personal and first.personal
+
+
+async def test_personal_section_requires_the_owner_person_and_closes_when_the_alias_moves(base):
+    other = await add_entity("Другой человек")
+    async with get_session() as s:
+        with pytest.raises(NoteError, match="verified owner's person card"):
+            await repo.create_section(s, DOT, entity_key(other), TITLE, personal=True, confirmed=True)
+        public, _ = await repo.create_section(s, DOT, entity_key(other), TITLE, personal=False, confirmed=True)
+    private = await section(base)
+    written = await note(private)
+    async with get_session() as s:
+        await s.execute(text("UPDATE entity_aliases SET entity_id = :new WHERE entity_id = :old"),
+                        {"new": other, "old": base.person})
+    assert await read(OWNER, entity_key(base.person)) == []
+    async with get_session() as s:
+        assert await repo.section_topics(s, DOT) == {public.topic_key: 1}
+        assert await repo.search_notes(s, DOT, "синтетическая запись") == []
+        with pytest.raises(NotFound):
+            await repo.history(s, DOT, written.note_id)
+        with pytest.raises(NotFound):
+            await repo.add_note(s, DOT, private.id, "note", "Ещё", SAID, confirmed=True)
 
 
 async def test_note_round_trip_keeps_kind_source_and_a_journal_without_text(base):

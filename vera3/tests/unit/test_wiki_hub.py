@@ -13,7 +13,7 @@ from vera_shared.db.models_hub import HubAgentRow, HubUpstreamRow
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.hub import wiki as hub
 from vera_shared.knowledge.entity_keys import entity_key
-from wiki_kit import add_entity, add_event, knowledge_tables
+from wiki_kit import add_event, add_owner_person, knowledge_tables
 
 pytestmark = pytest.mark.asyncio
 HUB_TOKEN = "h" * 40
@@ -91,7 +91,7 @@ async def test_the_connector_lists_exactly_its_tools_and_marks_writes(monkeypatc
 
 async def test_synthetic_personal_example_end_to_end(monkeypatch, sqlite_db):
     async with wiki_app(monkeypatch) as app:
-        person = await add_entity("Анна Примерова")
+        person = await add_owner_person(monkeypatch)
         await seed("dot", "claude-duet")
         section = await open_section(app, person)
         assert section["created"] and section["personal"] is True and section["title"] == TITLE
@@ -134,7 +134,7 @@ async def test_synthetic_personal_example_end_to_end(monkeypatch, sqlite_db):
 
 async def test_other_roles_get_neither_reading_search_nor_writing(monkeypatch, sqlite_db):
     async with wiki_app(monkeypatch) as app:
-        person = await add_entity("Анна Примерова")
+        person = await add_owner_person(monkeypatch)
         await seed("dot", "other")
         section = await open_section(app, person)
         note = payload(await call(app, "wiki_note_add", section_id=section["section_id"], kind="fact",
@@ -164,7 +164,7 @@ async def test_other_roles_get_neither_reading_search_nor_writing(monkeypatch, s
 
 async def test_the_switch_and_the_rights_are_read_on_every_call(monkeypatch, sqlite_db):
     async with wiki_app(monkeypatch) as app:
-        person = await add_entity("Анна Примерова")
+        person = await add_owner_person(monkeypatch)
         await seed("dot")
         await open_section(app, person)
         async with get_session() as db:
@@ -181,7 +181,7 @@ async def test_the_switch_and_the_rights_are_read_on_every_call(monkeypatch, sql
 
 async def test_a_note_source_is_an_event_the_reader_may_see(monkeypatch, sqlite_db):
     async with wiki_app(monkeypatch) as app:
-        person = await add_entity("Анна Примерова")
+        person = await add_owner_person(monkeypatch)
         event = await add_event("synthetic-source")
         await seed("dot")
         section = await open_section(app, person)
@@ -208,7 +208,7 @@ async def test_a_note_source_is_an_event_the_reader_may_see(monkeypatch, sqlite_
 
 async def test_the_audit_names_the_agent_and_the_tool_never_the_text(monkeypatch, sqlite_db):
     async with wiki_app(monkeypatch) as app:
-        person = await add_entity("Анна Примерова")
+        person = await add_owner_person(monkeypatch)
         await seed("dot")
         section = await open_section(app, person)
         await call(app, "wiki_note_add", section_id=section["section_id"], kind="note", text=SECRET_TEXT,

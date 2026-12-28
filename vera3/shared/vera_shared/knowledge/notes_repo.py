@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.knowledge.accounts import load_accounts
-from vera_shared.knowledge.entity_keys import entity_of, is_topic_key
+from vera_shared.knowledge.entity_keys import entity_key, entity_of, is_topic_key
 from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.notes import (
@@ -47,6 +47,7 @@ from vera_shared.knowledge.origins import readable_rows
 from vera_shared.knowledge.queue import digest
 from vera_shared.knowledge.scope import Reader
 from vera_shared.knowledge.wiki import topic_names
+from vera_shared.links.context_data import owner_entity_id
 from vera_shared.timeutil import utc_naive_now
 
 _SECTION = "SELECT id, topic_key, title, personal, entity_id, created_at FROM wiki_sections"
@@ -65,12 +66,16 @@ async def _journal(s: AsyncSession, actor: Actor, action: str, section: int, not
          "version": version})
 
 
-async def _person_exists(s: AsyncSession, entity: int | None) -> bool:
-    """Личный раздел стоит на карточке человека; пропала карточка или сменился её вид — раздел закрыт."""
+async def _owner_person(s: AsyncSession) -> int | None:
+    entity = await owner_entity_id(s)
     if entity is None:
-        return False
+        return None
     row = (await s.execute(text("SELECT type FROM entities WHERE id = :id"), {"id": entity})).first()
-    return row is not None and row[0] == "person"
+    return entity if row is not None and row[0] == "person" else None
+
+
+def _belongs_to_owner(row: Any, owner: int | None) -> bool:
+    return owner is not None and row[4] == owner and row[1] == entity_key(owner)
 
 
 async def _section_row(s: AsyncSession, section_id: int) -> Any:
@@ -81,7 +86,7 @@ async def _open_section(s: AsyncSession, actor: Actor, section_id: int) -> Any:
     """Раздел, который этот читатель вправе видеть. Нет такого и закрыт — один и тот же ответ."""
     require(actor)
     row = await _section_row(s, section_id)
-    if row is None or (row[3] and not await _person_exists(s, row[4])):
+    if row is None or (row[3] and not _belongs_to_owner(row, await _owner_person(s))):
         raise NotFound("no such section")
     return row
 
@@ -146,12 +151,11 @@ async def _views(s: AsyncSession, actor: Actor, sections: Sequence[Any], *, live
 
 
 async def _readable(s: AsyncSession, actor: Actor, where: str = "", params: dict[str, Any] | None = None) -> list[Any]:
-    """Разделы, которые читатель вправе видеть; личные без живой карточки человека не в счёт."""
+    """Личные разделы читаются только на действующей карточке владельца."""
     require(actor)
     rows = (await s.execute(text(_SECTION + where + " ORDER BY created_at, id"), params or {})).all()
-    persons = {row[4] for row in rows if row[3]}
-    ok = {entity for entity in persons if await _person_exists(s, entity)}
-    return [row for row in rows if not row[3] or row[4] in ok]
+    owner = await _owner_person(s) if any(row[3] for row in rows) else None
+    return [row for row in rows if not row[3] or _belongs_to_owner(row, owner)]
 
 
 async def sections_of(s: AsyncSession, actor: Actor, topic_key: str) -> list[SectionView]:
@@ -179,12 +183,15 @@ async def create_section(s: AsyncSession, actor: Actor, topic_key: str, title: s
     if not is_topic_key(topic_key) or topic_key not in await topic_names(s, [topic_key]):
         raise NotFound("no such topic")
     entity = entity_of(topic_key)
-    if personal and not await _person_exists(s, entity):
-        raise NoteError("a personal section belongs to a person's card")
+    owner = await _owner_person(s) if personal else None
+    if personal and (owner is None or entity != owner):
+        raise NoteError("a personal section requires the verified owner's person card")
     shown, norm = clean_title(title), norm_title(title)
     existing = (await s.execute(text(_SECTION + " WHERE topic_key = :key AND title_norm = :norm"),
                                 {"key": topic_key, "norm": norm})).first()
     if existing is not None:
+        if existing[3] and not _belongs_to_owner(existing, owner if personal else await _owner_person(s)):
+            raise NotFound("no such section")
         if bool(existing[3]) != personal:
             raise Conflict("a section with this name exists with a different personal mark")
         return (await _views(s, actor, [existing]))[0], False

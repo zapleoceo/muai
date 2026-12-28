@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
-from vera_shared.db.models_graph import EntityRow, RelationshipRow
+from vera_shared.db.models_graph import EntityAliasRow, EntityRow, RelationshipRow
 from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.events_view import event_key
 from vera_shared.knowledge.queue import digest
@@ -57,6 +57,15 @@ async def add_entity(name: str, kind: str = "person") -> int:
         s.add(row)
         await s.flush()
         return row.id
+
+
+async def add_owner_person(monkeypatch) -> int:
+    telegram_id = "123456789"
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", telegram_id)
+    entity = await add_entity("Анна Примерова")
+    async with get_session() as s:
+        s.add(EntityAliasRow(entity_id=entity, source="telegram", identifier=f"user:{telegram_id}"))
+    return entity
 
 
 async def add_event(key: str, body: str = "Текст события", *, source: str = "vera_chat", status: str = "done",

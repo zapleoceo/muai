@@ -173,8 +173,8 @@ async def wiki_section_create(ctx: Context, topic_key: TopicKey, title: Title, p
                               confirmed: bool) -> dict[str, Any]:
     """Create a named section in a topic, for example "Личный разговор / заметки". `personal` must be stated
     explicitly (true or false) BEFORE anything is written and cannot be changed later; a personal section is
-    bound to a person's card and is readable only by Duet and DOT. Set `confirmed=true` for a personal section
-    only after verifying that `topic_key` identifies the person who explicitly agreed to that section.
+    bound to the server-verified owner's person card and is readable only by Duet and DOT.
+    Set `confirmed=true` for a personal section only after the owner explicitly agreed to that section.
     The same name in the same topic returns the existing section."""
     actor = await _actor(ctx, "wiki_section_create")
     try:
