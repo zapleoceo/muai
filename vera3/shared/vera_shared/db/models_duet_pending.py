@@ -21,6 +21,8 @@ class DuetPendingSend(Base):
     reply_to: Mapped[int | None] = mapped_column(Integer)
     # Ciphertext (DUET_APPROVAL_SECRET), only until the decision or TTL; final states clear it.
     text: Mapped[str | None] = mapped_column(Text)
+    attachment_id: Mapped[str | None] = mapped_column(Text)
+    original_message_id: Mapped[int | None] = mapped_column(BigInteger)
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
@@ -30,3 +32,16 @@ class DuetPendingSend(Base):
     message_id: Mapped[int | None] = mapped_column(BigInteger)
 
     __table_args__ = (Index("ix_telegram_duet_pending_status", "status", "expires_at"),)
+
+
+class DuetUploadPart(Base):
+    __tablename__ = "telegram_duet_upload_parts"
+
+    upload_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    part: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sealed: Mapped[str] = mapped_column(Text, nullable=False)
+    stored_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    pending_id: Mapped[str | None] = mapped_column(String(32))
+
+    __table_args__ = (Index("ix_duet_parts_expiry", "expires_at"), Index("ix_duet_parts_pending", "pending_id"))

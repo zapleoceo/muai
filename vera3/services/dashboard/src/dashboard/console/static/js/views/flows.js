@@ -137,7 +137,7 @@ export function flowView(ctx,k,data){
   if(k==="schedule"){
     const daily=data.schedules||[], rules=data.duty_rules||[];
     const dutyLine=d=>box("tile row between wrap",
-      box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · ежедневно "+d.time+" UTC+7"),
+      box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · "+({hourly:"каждый час в :"+d.time.slice(-2),workdays:"по будням "+d.time,weekly:"раз в неделю "+d.time}[d.kind]||"ежедневно "+d.time)+" UTC+7"),
         sub(!d.enabled?"На паузе":!person(ctx,d.agent)?.active?"Агент выключен":planned(ctx)?"Следующий запуск · "+next(d):"Планировщик выключен"),
         sub(d.last_run?"Последний запуск · "+scheduledTime(d.last_run.started_at)+" · "+(scheduleStates[d.last_run.state]||"Статус неизвестен"):"Запусков ещё не было")));
     const groups=audiences.map(([key,title])=>{
@@ -156,7 +156,8 @@ export function flowView(ctx,k,data){
     }
     return box("pad stack",box("row between wrap",h("h1",{},"Расписания и правила"),add),
       sub("Время запусков · Хошимин, UTC+7"),!planned(ctx)&&box("note",PLANNER_OFF),
-      box("row wrap",button("Настроить расписания и правила",()=>ctx.open("duties"),"plain","links")),
+      box("row wrap",button("Центр автоматизации",()=>ctx.open("team","automation"),"primary","settings"),
+        button("Роли и дежурства",()=>ctx.open("duties"),"plain","links")),
       data.office_rules&&h("details",{class:"tile"},h("summary",{},"Общая памятка Офиса · версия "+data.office_rules.version),
         ...data.office_rules.text.split("\n").filter(Boolean).map(line=>h("p",{},line))),
       ...groups,plans.length>0&&h("section",{class:"stack","aria-label":"Процессы Studio"},h("h2",{},"Процессы Studio"),

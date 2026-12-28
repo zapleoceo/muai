@@ -30,6 +30,7 @@ from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_instructions import PROPOSED
 from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_headers
 from vera_shared.office.executors.broker_release import MAX_NOTE, release_target, request_release
+from vera_shared.office.executors.broker_release_queue import RemarkWatch, enter
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.room import ci_hand_in
@@ -89,16 +90,18 @@ async def _still(card: _Card) -> AsyncIterator[tuple[AsyncSession, RoomTaskRow] 
         yield (s, row) if row is not None and same else None
 
 
-async def _finish(card: _Card, line: str) -> None:
+async def _finish(card: _Card, line: str) -> bool:
+    """False — карточка уже другая и ничего не записано."""
     async with _still(card) as held:
         if held is None:
-            return
+            return False
         s, row = held
         clear_holder_wait(row)
         row.note = f"{line}. {row.note or ''}"[:MAX_NOTE]
         await record_event(s, room=card.room, task_id=card.task_id, kind="metadata_updated",
                            source_kind=SERVICE, text=line, data={"action": "ci_checked"})
         await s.commit()
+        return True
 
 
 async def _watch(card: _Card, check: CiCheck, hand_in: HandIn, action: str | None = None) -> None:
@@ -107,15 +110,18 @@ async def _watch(card: _Card, check: CiCheck, hand_in: HandIn, action: str | Non
             await held[0].commit()
 
 
-async def _request(card: _Card, line: str, notice: str | None) -> None:
+async def _request(card: _Card, line: str, notice: str | None, *, verified_green: bool = False) -> None:
     """Сначала сообщение: его номер постоянный, поэтому повтор после сбоя второго не пишет."""
     owner, said = await release_target(card.hand_in.project)
+    reached = None
     if owner is not None:
         sent = await request_release(owner=owner, sender=card.agent, room=card.room, task_id=card.task_id,
                                      run_id=card.hand_in.run_id, pr_url=card.url, sha=card.check.head_sha,
                                      notice=". ".join(filter(None, (notice, card.hand_in.notice))) or None)
         said = f"Запрос на выпуск {'отправлен' if sent else 'не подтверждён:'} {owner}"
-    await _finish(card, f"{line}. {said}")
+        reached = owner if sent else None
+    if await _finish(card, f"{line}. {said}") and verified_green:
+        await enter(room=card.room, task_id=card.task_id, owner=reached, pr_url=card.url, why=said)
 
 
 async def _give_back(card: _Card, remarks: str, *, from_base: bool = False) -> None:
@@ -180,7 +186,8 @@ async def _look(client: httpx.AsyncClient, card: _Card) -> None:
     if state.outcome == "red":
         await _request(card, "CI красный до применения патча", None)
     elif state.outcome == "green":
-        await _request(card, "CI исходного PR зелёный", RELEASE_CI if card.check.repo == "muai" else None)
+        await _request(card, "CI исходного PR зелёный", RELEASE_CI if card.check.repo == "muai" else None,
+                       verified_green=True)
     elif state.outcome == "moved":
         await _watch(card, replace(card.check, head_sha=state.head_sha),
                      replace(done, merging=False, merged=done.merging),
@@ -197,12 +204,16 @@ class CiWatch:
     """Один проход в минуту по всем сданным карточкам. Сбой одной не мешает остальным."""
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
-        self._transport, self._at = transport, 0.0
+        self._transport, self._at, self._remarks = transport, 0.0, RemarkWatch()
 
     async def poke(self) -> None:
         if time.monotonic() < self._at:
             return
         self._at = time.monotonic() + EVERY_S
+        try:  # замечания сообщением не зависят от GitHub
+            await self._remarks.poke()
+        except Exception as exc:
+            log.warning("remarks of released cards: %s", type(exc).__name__)
         token = _token()
         async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=self._transport,
                                      headers=github_headers(token) if token else None) as client:

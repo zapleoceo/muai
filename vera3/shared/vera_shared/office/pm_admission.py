@@ -6,6 +6,7 @@ from datetime import datetime
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -24,6 +25,9 @@ from vera_shared.room.task_lease import _unconfirmed_voice
 from vera_shared.room.task_refs import MAX_REFS
 
 
+INBOX_PREFIX = "vera-inbox-"
+
+
 def new_order(card: Task) -> bool:
     return bool(card.status == "open" and not card.fencing_token and not card.owner and not card.lease_holder
                 and not card.holder_session and not card.pending_handoff_to and not card.recovery_hold
@@ -34,6 +38,19 @@ def new_order(card: Task) -> bool:
                 and not is_jira_only(card.project, card.task_id) and not jira_tracked(card.task_id, card.refs)
                 and not card.task_id.startswith("help-") and not _unconfirmed_voice(card.refs)
                 and not any(r.get("kind") in ("voice_event", "voice_command") for r in card.refs or ()))
+
+
+async def _inbox_recording(db: AsyncSession, card: Task) -> bool:
+    """Dispatcher cards from a talk recording already have their own workflow."""
+    if card.created_by != "office_dashboard" or not card.task_id.startswith(INBOX_PREFIX):
+        return False
+    event_id = card.task_id.removeprefix(INBOX_PREFIX)
+    if not event_id.isascii() or not event_id.isdecimal() or len(event_id) > 19:
+        return False
+    if not any(ref.get("kind") == "event" and ref.get("ref") == event_id for ref in card.refs or ()):
+        return False
+    ident = int(event_id)
+    return 0 < ident < 2**63 and await db.scalar(select(EventRow.source).where(EventRow.id == ident)) == "voice"
 
 
 async def available(db: AsyncSession, card: Task, now: datetime, *, pending: bool) -> bool:
@@ -55,6 +72,7 @@ async def available(db: AsyncSession, card: Task, now: datetime, *, pending: boo
                     and card.waiting_reason == MISSING_ESTIMATE)
     return bool(not refusal and card.auto_pickup and not card.waiting_reason
                 and card.responsible in pm_owner_choice.PENDING_ASSIGNEES
+                and not await _inbox_recording(db, card)
                 and len(card.refs or ()) < MAX_REFS and not has_pm_ref(card.task_id, card.refs or ()))
 
 

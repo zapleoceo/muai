@@ -30,7 +30,7 @@ from vera_shared.office.executors.broker_pr import OwnPull, PullRequest
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST, SUBMITTED
 from vera_shared.office.mail_intake.ci_rules import refers_to, verified_targets
-from vera_shared.room import ci_hand_in
+from vera_shared.room import ci_hand_in, release_queue
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -162,7 +162,8 @@ async def test_release_is_asked_only_after_a_green_ci(sqlite_db, pickup, github)
     assert PR in request.body and SHA in request.body and NO_CI not in request.body
     assert "Полный CI проверяется на дереве выпуска" in request.body
     card = await _card(sqlite_db)
-    assert card.waiting_until is None and card.note.startswith("CI исходного PR зелёный")
+    assert card.note.startswith("CI исходного PR зелёный")
+    assert release_queue.queued(card) and release_queue.who(card) == OWNER  # CI-ожидание сменила очередь выпуска
     assert sum(link.get("ref") == PR for link in card.refs) == 1
     assert card.responsible != OWNER  # просьба о выпуске не меняет поле, дающее права
 
@@ -277,6 +278,7 @@ async def test_no_finished_run_is_not_red_and_not_forever(sqlite_db, pickup, git
     await _look(github)
     (request,) = await _messages(sqlite_db)
     assert request.message_id == "office-release:101" and NO_CI in request.body
+    assert not release_queue.queued(await _card(sqlite_db))
 
 
 async def test_a_cancelled_run_does_not_hide_the_finished_one(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -342,12 +344,14 @@ async def test_the_wait_is_the_one_room_task_wait_writes(sqlite_db, pickup, gith
     assert past.refusal(PRINCIPAL, utc_naive_now()) == SUBMITTED
 
 
-async def test_a_project_without_a_known_ci_asks_at_once(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+async def test_a_project_without_a_known_ci_keeps_manual_review(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
     monkeypatch.setenv(broker_pr.REPOS_ENV, "office=elsewhere/thing")
     assert full_ci("office", "https://github.com/elsewhere/thing/pull/1", SHA) is None
     await _handed_in(sqlite_db)
     (request,) = await _messages(sqlite_db)
-    assert request.message_id == "office-release:101" and (await _card(sqlite_db)).waiting_until is None
+    assert request.message_id == "office-release:101"
+    card = await _card(sqlite_db)
+    assert card.status == "blocked" and card.waiting_until is None and not release_queue.queued(card)
 
 
 async def test_the_office_loop_looks_at_the_ci(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811

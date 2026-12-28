@@ -24,7 +24,7 @@ from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow
-from vera_shared.office.dispatch.retry_repo import CI_RED, HUMAN_REOPEN
+from vera_shared.office.dispatch.retry_repo import CI_RED, HUMAN_REOPEN, REVIEW_REMARK
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, CHECKED, mark_state
 from vera_shared.office.executors.broker_return_kinds import (
     Handed,
@@ -64,7 +64,7 @@ async def _journal(s: AsyncSession, room: str, task_id: str) -> Result[Any]:
         ev.room == room, ev.task_id == task_id,
         or_(ev.kind.in_(("claimed", "rebind", "released", "qa_rejected", *_HANDED_IN)), _reopened_by_person(),
             and_(ev.kind.in_(("watchdog_action", "unblocked", "waiting")),
-                 ev.data["action"].as_string().in_((RETURNED, CI_RED, CI_MERGED))),
+                 ev.data["action"].as_string().in_((RETURNED, CI_RED, REVIEW_REMARK, CI_MERGED))),
             and_(ev.kind == "progress", mark_state(ev) == "settled")),
     ).order_by(ev.id))
 
@@ -83,7 +83,7 @@ class _Reading:
     def hand_in(self, version: Handed | None, *, qa: bool) -> None:
         past = self.past
         past.submitted, past.rework, past.remarks, self.in_qa = True, False, (), qa
-        past.base_moved, past.author, past.author_until = False, None, None
+        past.base_moved, past.author, past.author_until, past.why = False, None, None, None
         past.handed = version or past.handed
 
     def give_back(self, remarks: tuple[str, ...], *, again: bool) -> None:
@@ -143,6 +143,7 @@ class _Reading:
             self.give_back((data["remarks"],), again=True)
             past.base_moved = bool(data.get("from_base"))
             past.author, past.author_until = agent, at + AUTHOR_HOLD
+            past.why = data.get("why")
         elif kind == "watchdog_action":
             past.codes[fence] = data["code"]
         elif kind == "progress":

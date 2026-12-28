@@ -14,11 +14,13 @@ def test_steps_are_one_list_with_name_timeout_and_period():
     assert [s.name for s in plan] == [
         "pm_presence", "room_watchdog", "absent_responsible", "blocked_dispatch",
         "office_reconcile", "janitor", "mail_intake", "ci_incidents",
-        "forget_sessions", "clip_retention", "github_revisions"]
+        "forget_sessions", "clip_retention", "github_revisions", "dot_subscription"]
     assert all(s.timeout_s > 0 for s in plan)
     every = {s.name: s.every for s in plan}
     assert every["janitor"] == 7 and every["ci_incidents"] == 7 and every["clip_retention"] == 11
-    assert {n for n, e in every.items() if e != 1} == {"janitor", "ci_incidents", "clip_retention"}
+    assert every["dot_subscription"] == 10
+    assert {n for n, e in every.items() if e != 1} == {
+        "janitor", "ci_incidents", "clip_retention", "dot_subscription"}
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,7 @@ from typing import Any
 
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_direct as direct
+from vera_shared.db import duet_media
 from vera_shared.db import duet_own as own
 from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
@@ -47,20 +48,26 @@ def _next(item: pending.Pending) -> str:
 async def queued(args: Prepare, preview: dict[str, Any], family: str) -> dict[str, Any]:
     to_bot = preview.pop("to_bot")
     status = "pending"
+    if args.attachment_id:
+        if duet_own.is_owner(args.chat_id) and args.reply_to:
+            raise usage.Denied(422, "invalid_arguments")
+        preview["attachment"] = await duet_media.inspect(family, args.chat_id, args.attachment_id)
     try:
         if duet_own.is_owner(args.chat_id):
             status = own.QUEUED
             if args.task_id:
                 await duet_own.require_card(args.task_id)
                 await duet_own.journal(args.task_id, pending.prepare_key(family, args.request_id),
-                                       args.chat_id, args.text, family_agent(family) or duet.ACTOR)
+                                       args.chat_id, args.text, family_agent(family) or duet.ACTOR,
+                                       attachment_id=args.attachment_id)
         elif args.task_id and await duet_check.tie_to_card(
                 args.task_id, pending.prepare_key(family, args.request_id),
-                args.chat_id, args.text, preview["chat_title"], family_agent(family), to_bot):
+                args.chat_id, args.text, preview["chat_title"], family_agent(family), to_bot,
+                attachment_id=args.attachment_id, filename=preview.get("attachment", {}).get("filename", "")):
             status = pending.CHECKING
         item = await pending.create(duet.pinned_client(), family, args.chat_id,
                                     preview["chat_title"], args.reply_to, args.text,
-                                    args.request_id, status=status)
+                                    args.request_id, status=status, attachment_id=args.attachment_id)
     except pending.SecretMissing:
         raise usage.Denied(503, "owner_approval_unconfigured") from None
     except pending.RequestIdReused:
@@ -77,11 +84,13 @@ async def replayed(args: Prepare, family: str) -> dict[str, Any] | None:
         item = await pending.get(pending.prepare_key(family, args.request_id))
         if item is None:
             return None
-        pending.same_request(item, args.chat_id, args.reply_to, args.text)
+        pending.same_request(item, args.chat_id, args.reply_to, args.text, args.attachment_id)
     except pending.SecretMissing:
         raise usage.Denied(503, "owner_approval_unconfigured") from None
     except pending.RequestIdReused:
         raise usage.Denied(409, "request_id_reused") from None
     preview = {"chat_id": item.chat_id, "chat_title": item.chat_title, "reply_to": item.reply_to,
                "text": args.text}
+    if item.attachment_id and item.status not in pending.FINAL:
+        preview["attachment"] = await duet_media.inspect(family, item.chat_id, item.attachment_id, item.id)
     return {**_view(item), "preview": preview, "next": _next(item)}

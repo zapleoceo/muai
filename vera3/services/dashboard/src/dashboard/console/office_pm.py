@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import event_repo as repo
@@ -37,10 +39,12 @@ from vera_shared.office.pm_owner_choice import UNPREPARED as UNPREPARED
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
-from vera_shared.room.personal import private_project
+from vera_shared.room.personal import is_personal, private_project, private_recipient
+from vera_shared.room.privacy import initial_mark
 from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_fields import ASSIGNED
 from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
@@ -50,6 +54,13 @@ from dashboard.console.studio_team import state as st
 
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
 EXISTS = "Карточка уже есть"
+CLOSED = "closed"  # stopped on purpose: not a failure, not shown among the preparations
+STOPPED = "Обработка остановлена"  # the reason of a record whose event ended without an error text
+STOPPED_REASON = "Остановлено владельцем: подготовка ТЗ не нужна, закрыто с этой причиной"
+HELP = "help-"
+PREPARATION_FAILED = ("Подготовка ТЗ остановлена. Проверь причину в записи PM и возобнови подготовку "
+                      "этой карточки либо зафиксируй решение в ней. Без оценки карточку не передавать.")
+log = logging.getLogger(__name__)
 
 
 async def preparing(task_id: str) -> bool:
@@ -297,33 +308,161 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
                                  reason=waiting or stage + (" · " + why if why else "")))
 
 
-async def give_up(key: str, reason: str) -> None:
-    """No brief: the preparation stops, shows why and tells Duet and DOT once. Joins the caller's `st.atomic()`.
-
-    There is no Room card yet, so without the message the lost assignment is seen only in the console."""
+async def give_up(key: str, reason: str, *, notification_only: bool = False) -> None:
+    """Stop preparation, retain its receipt and bring it to the coordinators' attention atomically."""
     live = await st.require(KIND, key)
     if live["state"] not in ACTIVE:
         return
-    await st.put(KIND, key, dict(live, state=FAILED, reason=reason))
+    async with st._use() as db:
+        card = None
+        if "room_event_id" in live:
+            card = await db.get(Task, (office_room(), key), with_for_update={"skip_locked": True},
+                                populate_existing=True)
+            if (card is None or await under_review(db, card)
+                    or not await pm_first_pass.current(db, card, live, refresh_locked=True)):
+                return  # a changed goal starts its own attempt, while a busy or paused card is revisited
+        live = await st.put(KIND, key, dict(live, state=FAILED, reason=reason, notification_only=notification_only))
+        for source in live["sources"]:
+            receipt = await st.find(repo.RECEIPT, source)
+            if receipt and receipt.get("task_id") == key:
+                await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готово. {reason}"))
+        if card is not None:
+            await record_event(db, room=card.room, task_id=key, kind="metadata_updated", agent=WRITER,
+                               source_kind="service", text=PREPARATION_FAILED, data={"action": "pm_preparation_failed"})
+            await _failure_notice(db, key, f"Карточка {key} сохранена. {PREPARATION_FAILED}", task_id=key)
+            extra = {"help_card": None}
+        else:
+            extra = await _escalate(db, live, reason, notify=True)
+    if extra:
+        await st.put(KIND, key, dict(live, **extra))
+
+
+def help_id(key: str) -> str:
+    return HELP + key
+
+
+async def _failure_notice(db: AsyncSession, key: str, body: str, *, task_id: str | None = None,
+                          existing: bool = False) -> None:
+    prefix = "pm-preparation-card" if existing else "pm-brief-failed"
+    for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
+        await add_message(db, room=office_room(), task_id=task_id, from_agent=pm_engine.PM,
+                          to_agent=principal, status="blocked", message_id=f"{prefix}-{key}-{principal}",
+                          body=f"{name}, {body}")
+
+
+async def _unassigned_failure_notice(db: AsyncSession, live: dict, reason: str) -> None:
+    key = live["id"]
+    then = ("Поручение нужно повторить." if live["trusted"] else
+            "Источник не доверенный, поэтому без ТЗ оно в общий пул не передаётся. "
+            f"Если работа нужна, откройте карточку {key} сами.")
+    await _failure_notice(db, key, f"подготовка ТЗ {key} остановлена. Проект: {live['project']}. "
+                                  f"Причина: {reason}. {then}")
+
+
+async def _keep_preparation(db: AsyncSession, live: dict, card: Task) -> None:
+    if (not live.get("estimate_pending") or card.project != live["project"] or card.status != "open"
+            or card.lease_holder or card.pending_handoff_to or card.recovery_hold
+            or card.waiting_reason != MISSING_ESTIMATE or (await owner_block(db, card)).active
+            or await under_review(db, card)):
+        return
+    now = utc_naive_now()
+    until = await snooze_until(db, card.room, card.task_id)
+    if until and until > now:
+        return
+    card.next_action, card.updated_at = PREPARATION_FAILED, now
+    await record_event(db, room=card.room, task_id=card.task_id, kind="metadata_updated", agent=WRITER,
+                       source_kind="service", text=PREPARATION_FAILED, data={"action": "pm_preparation_failed"})
+    if not private_project(live["project"]) or is_personal(card):
+        await _failure_notice(db, card.task_id, PREPARATION_FAILED, task_id=card.task_id, existing=True)
+
+
+async def _escalate(db: AsyncSession, live: dict, reason: str, *, notify: bool = False) -> dict | None:
+    """Keep the original card or create a scoped help card when none exists.
+
+    It never carries the text of the assignment: an outside text must not reach the executors without a brief.
+    A card that cannot be opened leaves the record without `help_card`, so `escalate_failed` tries again."""
+    key, card = live["id"], help_id(live["id"])
+    if original := await db.get(Task, (office_room(), key), with_for_update=True, populate_existing=True):
+        if live.get("ci_event_id"):
+            if notify and (not private_project(live["project"]) or is_personal(original)):
+                await _failure_notice(db, key, f"Карточка {key} сохранена. {PREPARATION_FAILED}", task_id=key)
+        else:
+            await _keep_preparation(db, live, original)
+        return {"help_card": None}
+    if live.get("ci_event_id"):
+        return {"help_card": None}
+    source = f"входящее №{live['event_id']}" if live.get("event_id") is not None else f"запись office_pm {key}"
+    step = (f"ТЗ по поручению {key} не подготовлено: {reason}. Проект: {live['project']}. Исходный текст: {source}. "
+            f"Решить и записать итог: открыть карточку исполнителю с номером {key} либо отменить эту карточку "
+            "с причиной в note, если работа не нужна. Не закрывайте её молча.")
+    refs = [{"kind": "source", "ref": "office_pm:" + key}]
+    if live.get("event_id") is not None:
+        refs.append({"kind": "event", "ref": str(live["event_id"])})
+    personal = await initial_mark(db, live["project"], card, refs)
+    if live.get("notification_only"):
+        if notify and not personal and not private_project(live["project"]):
+            await _unassigned_failure_notice(db, live, reason)
+        return {"help_card": None}
+    if private_project(live["project"]) and not personal:
+        return None  # a protected project must not create an escalation in the shared scope
+    owner = (next((p for p in pm_engine.PRIVATE_RECIPIENTS if private_recipient(p, None)), None)
+             if personal else selection.PM)
+    if owner is None:
+        return None
+    try:
+        async with db.begin_nested():
+            item, created = await open_in_session(db, room=office_room(), task_id=card, agent="office_dashboard",
+                title=f"Нужна помощь: ТЗ не готово · {key}", project=live["project"],
+                priority=live.get("priority", 2), auto_pickup=not personal, responsible=owner,
+                waiting_reason=ASSIGNED if personal else None, next_action=step, refs=refs)
+            if item.get("personal") is not personal or (not created and refs[0] not in (item.get("refs") or [])):
+                raise ValueError("preparation help scope or source changed")
+    except Exception as exc:  # the stop itself is already saved
+        log.warning("Help card for %s was not opened: %s", key, type(exc).__name__)
+        item, created = None, False
+    if personal and created:
+        await _failure_notice(db, key, "Подготовка ТЗ остановлена. Следующий шаг указан в карточке.", task_id=card)
+    elif notify and not personal:
+        await _unassigned_failure_notice(db, live, reason)
+    return {"help_card": card, "owner": owner, "next_step": step} if item is not None else None
+
+
+async def close(key: str, reason: str) -> None:
+    """The owner stopped the preparation on purpose: a decision, not a failure. Nobody has to be told or to act.
+
+    The record leaves the list of preparations with its reason. The assignment stays in the document."""
+    live = await st.require(KIND, key)
+    if live["state"] not in (*ACTIVE, FAILED):
+        return
+    await st.put(KIND, key, dict(live, state=CLOSED, reason=reason))
     for source in live["sources"]:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
-            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готово. {reason}"))
-    existing = live.get("ci_event_id") or live.get("room_event_id")
-    if existing:
-        then = f"Карточка {key} сохранена; передавать её без оценки нельзя. PM должен возобновить подготовку."
-    else:
-        then = ("Поручение нужно повторить." if live["trusted"] else
-                "Источник не доверенный, поэтому без ТЗ оно в общий пул не передаётся. "
-                f"Если работа нужна, откройте карточку {key} сами.")
-    async with st._use() as db:
-        for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
-            await add_message(
-                db, room=office_room(), from_agent=pm_engine.PM, to_agent=principal, status="blocked",
-                message_id=f"pm-brief-failed-{key}-{principal}",
-                body=(f"{name}, подготовка ТЗ {key} остановлена"
-                      f"{'' if existing else ', карточки в Room нет'}. "
-                      f"Проект: {live['project']}. Причина: {reason}. {then}"))
+            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готовилось. {reason}"))
+
+
+async def escalate_failed() -> None:
+    """Every stopped record gets its owner once: those stopped before the rule, and those whose card did not open."""
+    from dashboard.console.pm_brief_role import stopped_after_empty_briefs
+
+    for row in await st.rows(KIND, states=(FAILED,)):
+        if "help_card" in row:
+            continue
+        if row.get("reason") == STOPPED:  # only the engine stop has no error text of its own
+            await close(row["id"], STOPPED_REASON)
+            continue
+        async with st.atomic(), st._use() as db:
+            live = await st.require(KIND, row["id"])
+            if live["state"] != FAILED or "help_card" in live:
+                continue
+            if "room_event_id" in live:
+                await st.put(KIND, live["id"], dict(live, help_card=None))
+                continue  # the original Room card and its prior notices already own the failure
+            if "notification_only" not in live and await stopped_after_empty_briefs(live):
+                await st.put(KIND, live["id"], dict(live, notification_only=True, help_card=None))
+                continue
+            if extra := await _escalate(db, live, live["reason"]):
+                await st.put(KIND, live["id"], dict(live, **extra))
 
 
 async def show_reason(live: dict) -> None:

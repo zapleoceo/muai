@@ -18,6 +18,7 @@ from test_inbox_recovery import configure
 from test_pm_engine import BRIEF, drive
 from test_pm_engine import broker as broker_fixture
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -77,6 +78,28 @@ async def test_room_card_admitted_by_supervisor_on_first_pass(broker):
     await pm_supervision.reconcile_office(now)
     assert (await st.require(office_pm.KIND, "first"))["room_event_id"] == row["room_event_id"]
     assert not broker.bodies
+
+
+async def test_first_pass_keeps_talk_recordings_in_their_existing_workflow(broker):
+    now = utc_naive_now()
+    async with get_session() as db:
+        recording = EventRow(source="voice", source_event_id="example-recording", occurred_at=now)
+        command = EventRow(source="voice_command", source_event_id="example-command", occurred_at=now)
+        db.add_all([recording, command])
+        await db.flush()
+        recording_key, command_key = f"vera-inbox-{recording.id}", f"vera-inbox-{command.id}"
+        raw = card(recording_key, created_by="office_dashboard", responsible=selection.SERVER_DISPATCHER,
+                   refs=[{"kind": "event", "ref": str(recording.id)}])
+        directed = card(command_key, created_by="office_dashboard", responsible=selection.SERVER_DISPATCHER,
+                        refs=[{"kind": "event", "ref": str(command.id)}])
+        db.add_all([raw, directed, card("room-order")])
+    async with get_session() as db:
+        assert not await pm_first_pass.pending_admission(db, raw, now)
+    assert set(await pm_first_pass.start(now)) == {command_key, "room-order"}
+    assert await st.find(office_pm.KIND, recording_key) is None
+    async with get_session() as db:
+        saved = await db.get(Task, ("main", recording_key))
+        assert saved.auto_pickup and saved.responsible == selection.SERVER_DISPATCHER
 
 
 async def test_skipped_lock_preserves_next_admission_attempt(broker, monkeypatch):
@@ -207,12 +230,19 @@ async def test_failure_retains_room_card_and_names_it_in_notice(broker):
     async with get_session() as db:
         db.add(card("a"))
     assert await pm_first_pass.start(utc_naive_now()) == ["a"]
+    original = await st.require(office_pm.KIND, "a")
     assert (await drive())["state"] == "failed"
+    stopped = await st.require(office_pm.KIND, "a")
+    assert stopped["help_card"] is None and stopped["room_event_id"] == original["room_event_id"]
+    await st.put(office_pm.KIND, "a", {k: v for k, v in stopped.items() if k != "help_card"})
+    await office_pm.escalate_failed()
     async with get_session() as db:
-        task = await db.get(Task, ("main", "a"))
+        task, = await db.scalars(select(Task))
         assert task.responsible == "PM" and not task.auto_pickup
+        assert task.next_action == original["goal"]
         notices = list(await db.scalars(select(Message)))
         assert sorted(m.to_agent for m in notices) == ["claude-duet", "dot"]
+        assert all(m.task_id == "a" and m.message_id == f"pm-brief-failed-a-{m.to_agent}" for m in notices)
         assert all("Карточка a сохранена" in m.body and "карточки в Room нет" not in m.body for m in notices)
 
 
@@ -223,6 +253,25 @@ async def _correct(key, **fields):
         updated = (await db.get(Task, ("main", key))).updated_at.isoformat()
     await correct_metadata(room="main", task_id=key, agent="dot", expected_updated_at=updated,
                            reason="Уточнение поручения", **fields)
+
+
+async def test_stale_room_failure_restarts_preparation_for_the_corrected_goal(broker):
+    async with get_session() as db:
+        db.add(card("corrected"))
+    assert await pm_first_pass.start(utc_naive_now()) == ["corrected"]
+    await pm_brief_role.intake()
+    old = await st.require(office_pm.KIND, "corrected")
+    assert old["engine"]
+    goal = "Добавить выгрузку"
+    await _correct("corrected", next_action=goal)
+    async with st.atomic():
+        await office_pm.give_up("corrected", "Исходная подготовка завершилась ошибкой")
+    fresh = await st.require(office_pm.KIND, "corrected")
+    assert fresh["state"] == "queued" and fresh["goal"] == goal
+    assert fresh["room_event_id"] == old["room_event_id"] and fresh["attempts"] == old["attempts"] + 1
+    assert not fresh.get("engine") and "help_card" not in fresh
+    async with get_session() as db:
+        assert not list(await db.scalars(select(Message)))
 
 
 @pytest.mark.parametrize("phase", ["before", "running", "finish"])

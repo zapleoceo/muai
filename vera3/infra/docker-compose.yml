@@ -399,6 +399,8 @@ services:
       context: ..
       dockerfile: services/bot-telegram/Dockerfile
     container_name: vera3-bot-telegram
+    tmpfs:
+      - /run/vera-uploads:rw,noexec,nosuid,nodev,size=128m,uid=10001,mode=0700
     depends_on:
       brain-search:
         condition: service_started
@@ -499,6 +501,8 @@ services:
       context: ..
       dockerfile: services/ingestor-telegram/Dockerfile
     container_name: vera3-ingestor-telegram
+    tmpfs:
+      - /run/vera-uploads:rw,noexec,nosuid,nodev,size=128m,uid=10001,mode=0700
     depends_on:
       postgres:
         condition: service_healthy
@@ -520,6 +524,7 @@ services:
       TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
       # Прямая отправка Claude Duet (telegram:send.direct): лимит на коннектор.
+      TELEGRAM_UPLOAD_STORAGE_MIB: ${TELEGRAM_UPLOAD_STORAGE_MIB:-256}
       TELEGRAM_DUET_DIRECT_PER_MINUTE: ${TELEGRAM_DUET_DIRECT_PER_MINUTE:-10}
       TELEGRAM_DUET_DIRECT_PER_DAY: ${TELEGRAM_DUET_DIRECT_PER_DAY:-100}
       ROOM_OAUTH_ENABLED: ${ROOM_OAUTH_ENABLED:-0}

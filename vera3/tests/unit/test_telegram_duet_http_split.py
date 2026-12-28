@@ -94,7 +94,8 @@ def test_each_operation_keeps_its_request_model_and_limits():
     assert duet_requests.MODELS == {
         "chats": duet_requests.Chats, "history": duet_requests.History,
         "search": duet_requests.Search, "prepare": duet_requests.Prepare,
-        "status": duet_requests.Status, "check": duet_check.CheckSend, "file": duet_file.ReadFile}
+        "status": duet_requests.Status, "check": duet_check.CheckSend, "file": duet_file.ReadFile,
+        "upload_part": duet_requests.Upload}
     assert duet_requests.PREPARE_UNITS == 3500
     for model in (duet_requests.Chats, duet_requests.History, duet_requests.Search,
                   duet_requests.Prepare, duet_requests.Status):

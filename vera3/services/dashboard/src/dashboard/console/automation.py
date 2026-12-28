@@ -1,0 +1,313 @@
+"""Единый центр автоматизации: один перечень правил «по времени» и «по событию» и одно управление ими.
+
+Нового диспетчера здесь нет. Правила остаются там, где их исполняет штатное ядро:
+обязанности отдела (`dep_duty`, запуск `routing.due` и слушатель событий) и процессы Студии (`plan`, запуск
+`scheduler.due`). Модуль собирает их в общий вид, включает/ставит на паузу/правит через те же функции и записи
+(та же ревизия `rev`, те же проверки), запускает пробу и показывает общий журнал. Циклы Пульта, службы,
+внешние правила DOT/Duet и подписки MCP показаны только для чтения: переключателей, которых нет, не рисуется.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from fastapi import APIRouter, Depends, HTTPException, Path
+from pydantic import Field
+from sqlalchemy import select
+from vera_shared import flags
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room_events import RoomEventSubscriptionRow
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard import watchdog_loop
+from dashboard.console import session
+from dashboard.console.actions import require_same_origin
+from dashboard.console.department import api as department
+from dashboard.console.department import listener, routing, store
+from dashboard.console.finance import bybit_worker, mono_sync
+from dashboard.console.studio_team import api as studio
+from dashboard.console.studio_team import engine, plans, scheduler
+from dashboard.console.studio_team import state as st
+
+router = APIRouter(prefix="/console/api/automation", dependencies=[Depends(session.require_console)])
+WRITE = [Depends(require_same_origin)]
+Key = Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,128}$")]
+Row = dict[str, Any]
+#: Виды расписания обязанности. Cron и интервал в минутах ядро не умеет: их нет и в форме.
+TIME_KINDS = ("hourly", "daily", "workdays", "weekly")
+LOOPS = {  # имя цикла в `background.specs` → (название, где взять частоту)
+    "room-watchdog": ("Сторож задач Room", watchdog_loop.INTERVAL_S),
+    "prompt-nightly": ("Ночной разбор правил агентов", None),
+    "office-telemetry": ("Телеметрия Офиса", None),
+    "inbox-worker": ("Разбор входящих", None),
+    "finance-inbox": ("Финансовые входящие", None),
+    "studio-worker": ("Исполнитель Студии: расписания, обязанности, события", scheduler.INTERVAL_S),
+    "finance-bybit": ("Финансы: Bybit", None),
+    "finance-bybit-ledger": ("Финансы: книга Bybit", bybit_worker.LEDGER_EVERY),
+    "finance-mono": ("Финансы: Monobank", mono_sync.INTERVAL),
+    "finance-fx": ("Финансы: курсы", None),
+    "finance-poster": ("Финансы: Poster", None),
+    "financier": ("Финансист", None),
+}
+#: Циклы других служб и внешние правила. Значения взяты из кода и docs, живой проверки у Пульта нет.
+SERVICES = [
+    ("service:mcp-events", "Доставка событий MCP подписчикам", 5, "vera3/services/mcp/src/vera_mcp/events_loop.py", "docs/mcp-events.md"),
+    ("service:gmail-poll", "Опрос почтовых ящиков Gmail", 10, "vera3/services/ingestor-gmail/src/ingestor_gmail/mailbox_poll.py", "GMAIL_POLL_S"),
+    ("service:slack-poll", "Опрос Slack", 300, "vera3/services/ingestor-slack/src/ingestor_slack/poller.py", "SLACK_POLL_S"),
+    ("service:telegram-react", "Реакции Telegram-бота", 5, "vera3/services/bot-telegram/src/bot_telegram/react_loop.py", ""),
+    ("service:office-waiting", "Напоминания об ожидающих карточках Офиса", 7200, "vera3/services/bot-telegram/src/bot_telegram/office_waiting.py", ""),
+]
+EXTERNAL = [
+    {"id": "external:dot-room", "title": "DOT проверяет комнату Офиса", "agent": "dot", "kind": "time",
+     "trigger": "каждые 10 минут", "enabled": None, "source": "docs/duet-wake.md",
+     "note": "Внешнее правило DOT. Управление и фактический запуск из Пульта недоступны."},
+    {"id": "external:duet-hourly", "title": "Облачная задача Duet: обход комнаты", "agent": "claude-duet", "kind": "time",
+     "trigger": "раз в час", "enabled": None, "source": "docs/duet-wake.md",
+     "note": "Расписание задано в claude.ai/code/routines. Управление и фактический запуск из Пульта недоступны."},
+    {"id": "external:duet-wake", "title": "Немедленная побудка Duet из Офиса", "agent": "claude-duet", "kind": "event",
+     "trigger": "сообщение DOT (request, question, blocked) и срочный голосовой вопрос", "enabled": False,
+     "source": "docs/duet-wake.md",
+     "note": "С 24.12.2026 расписание вызова выключено владельцем, включать нельзя. Состояние по документации, не по живой проверке."},
+]
+
+
+class Switch(plans.Form):
+    enabled: bool
+    rev: int = Field(ge=0)
+
+
+class Probe(plans.Form):
+    request_id: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.replace(tzinfo=UTC).isoformat() if value else None
+
+
+def _last(row: Row | None) -> Row | None:
+    return {"at": row["at"], "state": row["state"], "trigger": row.get("trigger")} if row else None
+
+
+def _schedule(data: Row) -> Row:
+    return {"kind": data["kind"], "time": data.get("time"), "weekday": data.get("weekday"), "tz": "UTC+7"}
+
+
+def _duty_rule(duty: Row, names: dict[str, str], last: dict[str, Row], enabled_scheduler: bool) -> Row:
+    timed = duty["source"] == "schedule"
+    source = "Время · Хошимин, UTC+7" if timed else f"{duty['source']} · {duty['kind']}"
+    return {
+        "id": f"duty:{duty['id']}", "origin": "duty", "key": duty["id"], "rev": duty["rev"],
+        "title": duty["title"], "agent": duty["agent"], "agent_name": names.get(duty["agent"], duty["agent"]),
+        "kind": "time" if timed else "event", "enabled": duty["enabled"],
+        "state": "on" if duty["enabled"] else "paused",
+        "schedule": _schedule(duty) if timed else None,
+        "event": None if timed else {"source": duty["source"], "kind": duty["kind"], "match": duty.get("match", {})},
+        "source": source, "instruction": duty["prompt"], "priority": duty["priority"],
+        "audience": duty.get("audience", "shared"),
+        "last": _last(last.get(f"duty:{duty['id']}")),
+        "next": duty.get("next") if duty["enabled"] and timed and enabled_scheduler else None,
+        "note": "Планировщик выключен: запуск по времени не идёт" if timed and duty["enabled"] and not enabled_scheduler
+        else "",
+        "editable": True, "can_toggle": True, "can_test": True,
+    }
+
+
+def _plan_rule(plan: Row, names: dict[str, str], last: dict[str, Row], enabled_scheduler: bool) -> Row:
+    steps = plan["steps"]
+    return {
+        "id": f"plan:{plan['id']}", "origin": "plan", "key": plan["id"], "rev": plan["rev"],
+        "title": plan["title"], "agent": steps[0]["agent"],
+        "agent_name": " → ".join(names.get(s["agent"], s["agent"]) for s in steps),
+        "kind": "time", "enabled": plan["enabled"], "state": "on" if plan["enabled"] else "paused",
+        "schedule": {"kind": plan["trigger"], "time": plan["time"], "weekday": plan["weekday"], "tz": "UTC+7"},
+        "event": None, "source": "Процесс Студии · время, UTC+7",
+        "instruction": "\n\n".join(s["prompt"] for s in steps), "priority": plan["priority"], "audience": "shared",
+        "last": _last(last.get(f"plan:{plan['id']}")),
+        "next": plan.get("next") if plan["enabled"] and enabled_scheduler else None,
+        "note": "Планировщик выключен: запуск по времени не идёт" if plan["enabled"] and not enabled_scheduler
+        else "Процесс из нескольких этапов правится в разделе «Процессы»" if len(steps) > 1 else
+        "Процесс Студии правится в разделе «Процессы»",
+        "editable": False, "can_toggle": True, "can_test": True,
+    }
+
+
+def _loops() -> list[Row]:
+    from dashboard import background  # поздний импорт: модуль тянет весь Пульт
+
+    where = "службе vera3-pult-worker" if not background.runs_in_console() else "процессе Пульта"
+    rules = []
+    for spec in background.specs(asyncio.Event()):
+        title, every = LOOPS.get(spec.name, (spec.name, None))
+        rules.append({
+            "id": f"loop:{spec.name}", "origin": "loop", "key": spec.name, "title": title, "agent": "system",
+            "agent_name": "Пульт", "kind": "time", "enabled": None, "state": "system",
+            "schedule": {"kind": "interval", "seconds": every, "tz": "UTC+7"} if every else None,
+            "event": None, "source": f"Цикл в {where}", "instruction": "", "priority": None, "audience": "shared",
+            "last": None, "next": None, "editable": False, "can_toggle": False, "can_test": False,
+            "note": "Цикл задан кодом и не управляется из Пульта. Частота " + (f"{every} с." if every else
+                                                                          "задана в самом цикле."),
+        })
+    return rules
+
+
+def _services() -> list[Row]:
+    return [{"id": rid, "origin": "service", "key": rid, "title": title, "agent": "system", "agent_name": "Служба",
+             "kind": "time", "enabled": None, "state": "system",
+             "schedule": {"kind": "interval", "seconds": every, "tz": "UTC+7"}, "event": None,
+             "source": "Цикл службы · " + path, "instruction": "", "priority": None, "audience": "shared",
+             "last": None, "next": None, "editable": False, "can_toggle": False, "can_test": False,
+             "note": "Значение взято из кода" + (f" ({hint})" if hint else "")
+             + ". Живого состояния и управления из Пульта нет."}
+            for rid, title, every, path, hint in SERVICES]
+
+
+def _external() -> list[Row]:
+    return [{"origin": "external", "key": item["id"], "agent_name": item["agent"], "state": "external",
+             "schedule": None, "event": None, "instruction": "", "priority": None, "audience": "shared",
+             "last": None, "next": None, "editable": False, "can_toggle": False, "can_test": False,
+             "origin_note": item["source"], **item} for item in EXTERNAL]
+
+
+async def _subscriptions() -> list[Row]:
+    async with get_session() as s:
+        found = (await s.execute(select(RoomEventSubscriptionRow).order_by(RoomEventSubscriptionRow.created_at))).scalars().all()
+    now = utc_naive_now()
+    rules = []
+    for r in found:
+        expired = r.expires_at is not None and r.expires_at <= now
+        state = "paused" if r.status != "active" else ("expired" if expired else "on")
+        rules.append({
+            "id": f"subscription:{r.id}", "origin": "subscription", "key": r.id,
+            "title": f"Подписка MCP · {r.event_name}", "agent": r.principal, "agent_name": r.principal,
+            "kind": "event", "enabled": state == "on", "state": state,
+            "schedule": None, "event": {"source": "room:" + r.room, "kind": r.event_name,
+                                        "match": {"kinds": r.kinds, **({"task_id": r.task_id} if r.task_id else {})}},
+            "source": f"Комната {r.room} · {r.event_name}", "instruction": "", "priority": None,
+            "audience": "shared", "last": None, "next": None, "editable": False, "can_toggle": False,
+            "can_test": False, "expires_at": _iso(r.expires_at),
+            "note": "Подписка внешнего принципала: адрес и секрет не показываются. Её продлевает и снимает владелец подписки.",
+        })
+    return rules
+
+
+def _duty_of(event: Row) -> str | None:
+    """Обязанность события: привязанная движком или названная в данных пробы."""
+    if event.get("duty"):
+        return str(event["duty"])
+    payload = event.get("data", {}).get("payload", {})
+    return str(payload["duty"]) if event["source"] == "owner" and event["kind"] == "test" and payload.get("duty") else None
+
+
+async def _last_runs() -> dict[str, Row]:
+    """Последний запуск каждого правила: события отдела по обязанности и запуски Студии по процессу."""
+    found: dict[str, Row] = {}
+    for event in await store.rows(500):
+        duty = _duty_of(event)
+        if duty and f"duty:{duty}" not in found:
+            found[f"duty:{duty}"] = {"at": event.get("started_at") or event["created"],
+                                              "state": event["state"], "trigger": event["source"]}
+    for run in await st.recent_runs():
+        if f"plan:{run['plan']}" not in found:
+            found[f"plan:{run['plan']}"] = {"at": run["at"], "state": run["state"], "trigger": run["trigger"]}
+    return found
+
+
+async def registry() -> list[Row]:
+    team = await studio.directory()
+    names = {a["agent_def_id"]: a["name"] for a in team["agents"]}
+    hidden = team["templates"]
+    last = await _last_runs()
+    on = scheduler.schedule_enabled()
+    rules = [_duty_rule(d, names, last, on) for d in team["duties"]]
+    rules += [_plan_rule(p, names, last, on) for p in team["plans"]
+              if p["trigger"] != "manual" and p["id"] not in hidden["plans"]]
+    return [*rules, *_loops(), *_services(), *_external(), *await _subscriptions()]
+
+
+def _counts(rules: list[Row]) -> Row:
+    return {"all": len(rules), "time": sum(r["kind"] == "time" for r in rules),
+            "event": sum(r["kind"] == "event" for r in rules),
+            "on": sum(r["enabled"] is True for r in rules),
+            "paused": sum(r["enabled"] is False and r["state"] != "expired" for r in rules)}
+
+
+@router.get("")
+async def overview() -> Row:
+    rules = await registry()
+    team = await studio.directory()
+    members = [{"id": a["agent_def_id"], "name": a["name"], "active": a["active"]} for a in team["agents"]
+               if a["agent_def_id"] not in team["templates"]["agents"]]
+    return {"rules": rules, "counts": _counts(rules), "agents": members, "events": listener.events(),
+            "time_kinds": list(TIME_KINDS), "scheduler_enabled": scheduler.schedule_enabled(),
+            "loops_mode": flags.mode("PULT_LOOPS"), "now": st.clock()}
+
+
+@router.post("/rules/duty/{key}", dependencies=WRITE)
+async def save_duty(key: Key, body: department.Duty) -> Row:
+    """Создание и правка правила: те же проверки и та же ревизия, что у обязанности отдела."""
+    return await department.save_duty(key, body)
+
+
+@router.post("/rules/{origin}/{key}/enabled", dependencies=WRITE)
+async def switch(origin: Literal["duty", "plan"], key: Key, body: Switch) -> Row:
+    if origin == "duty":
+        duty = await st.require(routing.DUTY, key)
+        if duty["rev"] != body.rev:
+            raise HTTPException(409, "Запись изменилась. Обновите страницу")
+        fields = {k: duty[k] for k in ("title", "agent", "source", "kind", "priority", "prompt")}
+        fields["match"] = duty.get("match", {})
+        extra = {k: duty[k] for k in ("audience", "time", "weekday") if duty.get(k) is not None}
+        return await department.save_duty(key, department.Duty(rev=body.rev, enabled=body.enabled, **fields, **extra))
+    async with st.atomic():
+        plan = await st.require("plan", key)
+        if plan["rev"] != body.rev or plan.get("archived") or plan["trigger"] == "manual":
+            raise HTTPException(409, "Процесс изменился. Обновите страницу")
+        plan = {**plan, "enabled": body.enabled}
+        if body.enabled:
+            await plans.validate(plan, await plans.roster())
+        return await st.edit("plan", key, body.rev, {**plan, "next": plans.next_time(plan)})
+
+
+@router.post("/rules/{origin}/{key}/test", dependencies=WRITE)
+async def test_run(origin: Literal["duty", "plan"], key: Key, body: Probe) -> Row:
+    """Один пробный запуск по просьбе владельца. Повтор того же `request_id` возвращает ту же квитанцию."""
+    if origin == "plan":
+        async with st.atomic():
+            plan = await st.require("plan", key)
+            if plan.get("archived") or plan["trigger"] == "manual":
+                raise HTTPException(409, "Процесс не относится к автоматизации")
+            await plans.validate(plan, await plans.roster())
+            run = await engine.enqueue(plan, str(uuid5(NAMESPACE_URL, f"automation-test:{key}:{UUID(body.request_id)}")), "test")
+        return {"id": run["id"], "state": run["state"], "journal": "run"}
+    duty = await st.require(routing.DUTY, key)
+    agent = await plans.current(duty["agent"])
+    if not agent["active"]:
+        raise HTTPException(409, f"Включите агента «{agent.get('name', duty['agent'])}»")
+    # id=None: проба не зависит от паузы и ревизии правила (движок сверяет их только у привязанных обязанностей).
+    # Связь с правилом лежит в данных события, по ней журнал и «последний запуск» находят правило.
+    fixed = {"agent": duty["agent"], "id": None, "rev": 0, "title": "Проба · " + duty["title"],
+             "prompt": duty["prompt"]}
+    event = await routing.accept("owner", "test", f"{key}:{body.request_id}", {"duty": key, "test": True},
+                                 fixed=fixed, priority="interactive")
+    return {"id": event["id"], "state": event["state"], "journal": "event"}
+
+
+@router.get("/journal")
+async def journal() -> Row:
+    """Единый журнал: события отдела (по событию, проба, поручения) и запуски процессов Студии."""
+    lines = []
+    for event in await store.rows(100):
+        if event["source"] == "schedule" and event["kind"] == "plan":
+            continue  # этот запуск виден строкой своего процесса
+        lines.append({"id": event["id"], "journal": "event", "at": event["at"], "rule": _duty_of(event) and f"duty:{_duty_of(event)}",
+                      "agent": event.get("agent"), "source": event["source"], "kind": event["kind"], "state": event["state"],
+                      "message": event["trace"][-1]["message"] if event["trace"] else ""})
+    for run in await st.recent_runs():
+        lines.append({"id": run["id"], "journal": "run", "at": run["at"], "rule": f"plan:{run['plan']}",
+                      "agent": run["steps"][run["index"]]["agent"] if run.get("steps") else None, "source": run["trigger"],
+                      "kind": "plan", "state": run["state"],
+                      "message": run["events"][-1]["message"] if run.get("events") else run["title"]})
+    lines.sort(key=lambda line: (line["at"] or "", line["id"]), reverse=True)
+    return {"lines": lines[:120]}
