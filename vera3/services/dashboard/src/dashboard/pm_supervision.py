@@ -17,7 +17,7 @@ from vera_shared.inbox.delivery import coordinator, delivery_hold, selection
 from vera_shared.office import device_route, fitness, pm_owner_choice
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.pm_estimates import pm_rows
+from vera_shared.office.pm_estimates import has_pm_ref, pm_rows
 from vera_shared.office.pm_recovery import recover
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room import block_review_reply
@@ -40,7 +40,14 @@ from vera_shared.room.task_lease import _unconfirmed_voice
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
-from dashboard import pm_completion, pm_review_wait, pm_waiting
+from dashboard import (
+    pm_completion,
+    pm_ready_retries,
+    pm_review_wait,
+    pm_sweep,
+    pm_waiting,
+)
+from dashboard.console import pm_first_pass
 from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
 from dashboard.console.inbox import delivery_recovery
 from dashboard.pm_self_pickup import free_ready_cards
@@ -247,7 +254,10 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
     elif label.state in ("lease_expired", "stale_progress"):
         due = label.since or row.lease_until or row.updated_at
     elif label.state == "handoff_pending":
-        due = (row.last_progress_at or prior.get("at") or row.created_at) + _GRACE
+        # The offer may be newer than the last progress report.
+        due = max(prior.get("at") or row.updated_at, row.last_progress_at or row.created_at) + _GRACE
+        if row.next_checkpoint_at:
+            due = max(due, row.next_checkpoint_at)
     else:
         due = (label.since or row.updated_at) + _GRACE
     if prior.get("notified"):
@@ -357,14 +367,18 @@ def _external(row: Task, rules: AreaRules) -> bool:
         isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
 
 
-async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = None) -> bool:
+async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = None) -> bool | None:
     async with get_session() as db:
-        row = await db.get(Task, (room, key), with_for_update=True)
-        if not row or row.status in _TERMINAL:
+        row = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
+        if row is None:
+            return None  # busy or gone: no backoff, notice or delivery attempt
+        if row.status in _TERMINAL:
             return False
         label = (await attention_map(db, [row], now))[room, key]
+        if not _owner_review(row, label) and await pm_first_pass.pending_admission(row):
+            return False
         # The durable PM preparation owns this incident; a second coordinator cannot issue it.
-        if (row.created_by == "intake" and not _owner_review(row, label)
+        if ((row.created_by == "intake" or has_pm_ref(row.task_id, row.refs or ())) and not _owner_review(row, label)
                 and (await pm_rows(db, [row])).get((room, key), {}).get("estimate_pending")):
             return False
         prior = (await _signals(db, room, [key])).get(key, {})
@@ -392,7 +406,8 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             if not external and await block_review_reply.acknowledged(db, row, prior):
                 row.next_checkpoint_at = due
                 return True
-        stage = label.state if label.state == "answered" else prior.get("stage", label.state)
+        handoff = self_queue and label.state == "handoff_pending"
+        stage = label.state if label.state == "answered" or handoff else prior.get("stage", label.state)
         pickup = bool(not external and not self_queue and row.auto_pickup and label.state == "unassigned" and attempt > 1
                       and not row.waiting_until and not row.waiting_decision_owner and not row.waiting_reason
                       and not row.pending_handoff_to and not prior.get("stage_at") and await _deps_done(db, row)
@@ -415,7 +430,9 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                   "Сверь прогресс, доступы и зависимость. Подтверди приём или организуй передачу "
                   "без прерывания действующей аренды. Укажи результат и срок следующей проверки.")
         if not external:
-            if recovered:
+            if handoff:
+                action = "Проверь приём передачи. Сохрани аренду и назначение, не запускай повторную выдачу."
+            elif recovered:
                 action = f"{recovered}. Карточка открыта. Проверь подбор или согласуй передачу."
             elif stage in _STEPS:
                 action = (pm_review_wait.step(prior) or _STEPS[stage]) + " Сохрани исходную карточку и действующую аренду."
@@ -451,13 +468,14 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         if (not recovered and prior.get("noticed_stage") in (None, stage)
                 and pm_waiting.unchanged(prior, parked, label.state)):
             return False
-        if not row.responsible and pick.owner and not external and not recovered and label.state != "answered":
+        if (not handoff and not row.responsible and pick.owner and not external
+                and not recovered and label.state != "answered"):
             row.responsible = pick.owner
         # A silent recheck must not move the deadline without a new recorded decision.
         if (not row.lease_holder or not row.lease_until or row.lease_until <= now) and (
                 review or not row.next_checkpoint_at or row.next_checkpoint_at <= now):
             row.next_checkpoint_at = None if parked == pm_waiting.PRIVATE else due
-        if not external and not is_personal(row) and not (row.next_action or "").strip() and (
+        if not handoff and not external and not is_personal(row) and not (row.next_action or "").strip() and (
                 acceptance or self_queue or stage == "in_progress"):
             row.next_action = action
         body = f"{target}, до {due:%d.%m %H:%M} UTC проверь карточку. {action}"
@@ -491,18 +509,25 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
 async def reconcile_office(now: datetime | None = None) -> list[str]:
     now = now or utc_naive_now()
     room = office_room()
-    await free_ready_cards(now)
+    await pm_sweep.optional("first_pass", lambda: pm_first_pass.start(now))
+    await pm_sweep.optional("free_ready_cards", lambda: free_ready_cards(now))
     async with get_session() as db:
         rows = list(await db.scalars(select(Task).where(
             Task.room == room, Task.status.not_in(_TERMINAL))))
+        sweep = pm_sweep.Sweep(total=len(rows))
         if not rows:
             _rounds.pop(room, None)
+            sweep.report(0)
             return []
         labels = await attention_map(db, rows, now)
         rows = [row for row in rows if not _too_early(row, labels[room, row.task_id], now)]
+        rows = [row for row in rows if _owner_review(row, labels[room, row.task_id])
+                or not await pm_first_pass.pending_admission(row)]
+        sweep.early = sweep.total - len(rows)
         signals = await _signals(db, room, [row.task_id for row in rows]) if rows else {}
         rows = [row for row in rows if pm_completion.supervise(
             row, labels[room, row.task_id], signals.setdefault(row.task_id, {}))]
+        sweep.excluded = sweep.total - sweep.early - len(rows)
         self_queue = {row.task_id for row in rows if is_self_pickup(row.project)}
         # On the first round explicit deadlines precede missing checkpoints. _round
         # retains the unfinished tail ahead of new arrivals on subsequent passes.
@@ -511,10 +536,26 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
         pending = sorted(((due, row.task_id) for row in rows
                           if (due := _due(row, labels[room, row.task_id], signals[row.task_id], now))),
                          key=lambda item: (item[1] in implicit, item))
+        sweep.due = len(pending)
+        sweep.scheduled = len(rows) - sweep.due
         automatic = {row.task_id for row in rows if row.task_id not in self_queue and row.auto_pickup and row.status == "open"
                      and labels[room, row.task_id].state == "unassigned"
                      and not signals.get(row.task_id, {}).get("stage_at")}
-    sent, rules = [], load_rules()
+        candidates = {row.task_id for row in rows if row.task_id in automatic
+                      and row.responsible in pm_owner_choice.PENDING_ASSIGNEES and not is_personal(row)}
+    retries, sent, attempted = {}, [], set()
+
+    async def retry_ready() -> None:
+        async with get_session() as db:
+            retries.update(await pm_ready_retries.waiting(db, room, candidates))
+        await pm_ready_retries.run(room, retries, sent, attempted)
+
+    if candidates and not await pm_sweep.optional("retry_ready", retry_ready, timeout_s=12):
+        sweep.errors += 1
+    # A failed search and the reminder schedule have different clocks. Never run both on one snapshot.
+    sweep.attempted += sum(key in attempted for _, key in pending)
+    pending = [(at, key) for at, key in pending if key not in retries]
+    rules = load_rules()
     notices = checks = 0
     queue = _round(room, pending)
     due = {key: at for at, key in pending}
@@ -525,6 +566,7 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
                 if checks >= _AUTO_LIMIT or pm_waiting.paused(room, key, due[key], now):
                     continue
                 checks += 1
+                sweep.attempted += 1
                 queue[key] = queue.pop(key)
                 if await delivery_recovery.recheck_delivery(room, key, dispatch=True):
                     # An unchanged result leaves no event, so the due time stays the same as well.
@@ -535,7 +577,15 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
             if notices >= _LIMIT or len(notified) >= _CHECK_LIMIT or pm_waiting.resting(room, key, prior, now):
                 continue
             notified.append(key)
-            if noticed := await _signal(room, key, now, rules):
+            if key not in automatic:
+                sweep.attempted += 1
+            # Rotate before waiting: cancellation must not pin the head of the next pass.
+            queue[key] = queue.pop(key)
+            noticed = await _signal(room, key, now, rules)
+            if noticed is None:
+                sweep.busy += 1
+                continue
+            if noticed:
                 notices += 1
                 sent.append(key)
             else:
@@ -543,11 +593,13 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
             if (key not in self_queue and not prior.get("stage_at") and (noticed or prior.get("parked"))
                     and labels[room, key].state in {"unassigned", "lease_expired", "blocked"}):
                 await delivery_recovery.recheck_delivery(room, key)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate this card and log only the error class
+            sweep.errors += 1
             log.warning("Cannot schedule Office PM check: %s", type(exc).__name__)
         if notices >= _LIMIT and checks >= _AUTO_LIMIT:
             break
     # Rotate attempted notices behind tasks that only got a dispatch attempt.
     for key in notified:
         queue[key] = queue.pop(key)
+    sweep.report(len(sent))
     return sent

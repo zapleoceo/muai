@@ -19,6 +19,10 @@ from dashboard.console import pm_brief
 from dashboard.console.department.roles import Request
 
 TEMPERATURE = 0.1
+GUIDE = ("Сопоставь цель с правилами проекта, аналогами и зависимостями из related. "
+         "В полях «Контекст» и «Зависимости и доступы» укажи, что проверено и что ещё предстоит проверить. "
+         "Совпадение заголовков не подтверждает готовое решение.")
+
 
 _QUESTION = (
     "Исполнитель карточки задал вопрос. Верни объект JSON с полями kind, fact, basis.\n"
@@ -41,11 +45,13 @@ class Verdict(NamedTuple):
 
 
 def brief_request(row: dict, prompt: str, basis: dict, correction: str | None = None,
-                  previous: str | None = None) -> Request:
+                  previous: str | None = None, *, related: list[dict] | None = None) -> Request:
     """`basis` holds the versions of the rules. Apply compares it and asks again if they changed.
 
-    Unlike the old queue it sends nothing about other cards."""
-    return Request(pm_brief.messages(row, prompt, [], correction=correction, previous=previous),
+    Only aggregate facts about related cards may enter the prompt."""
+    if related:
+        prompt += "\n" + GUIDE
+    return Request(pm_brief.messages(row, prompt, related or [], correction=correction, previous=previous),
                    {"temperature": TEMPERATURE}, {"basis": basis})
 
 

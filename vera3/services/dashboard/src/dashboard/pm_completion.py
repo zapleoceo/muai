@@ -29,9 +29,13 @@ async def current_delivery(db: AsyncSession, row: RoomTaskRow) -> bool:
 def supervise(row: RoomTaskRow, label: Attention, prior: dict[str, Any]) -> bool:
     """Use only current release evidence. A request for acceptance never authorizes completion."""
     own_queue = is_self_pickup(row.project)
-    if label.state == "paused" or own_queue and (is_personal(row) or row.pending_handoff_to
+    if label.state == "paused" or own_queue and (is_personal(row)
                                                 or row.waiting_decision_owner or label.state == "answered"):
         return False
+    if own_queue and row.pending_handoff_to:
+        # Only a live offer can be followed up. Never wake paused work or disturb a QA stage.
+        return bool(label.state == "handoff_pending" and not row.waiting_reason and not row.waiting_until
+                    and not prior.get("stage_at") and not prior.get("release"))
     if is_personal(row) and label.state == "in_progress" and not row.next_checkpoint_at:
         return False
     if not prior.get("stage_at") and prior.get("stage") == "release_check":
