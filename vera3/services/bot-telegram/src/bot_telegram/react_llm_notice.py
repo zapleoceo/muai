@@ -13,13 +13,15 @@ from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.message_style import card
 
+_KINDS = {"private": "личные", "group": "группы", "channel": "каналы"}
+
 
 def scope_text(rule: Rule) -> str:
     parts = []
     if rule.chat_ids:
         parts.append("чаты " + ", ".join(str(c) for c in rule.chat_ids))
     if rule.chat_kinds:
-        parts.append("типы " + ", ".join(rule.chat_kinds))
+        parts.append("виды чатов: " + ", ".join(_KINDS.get(kind, kind) for kind in rule.chat_kinds))
     if rule.sender_ids:
         parts.append("отправители " + ", ".join(str(s) for s in rule.sender_ids))
     if rule.keywords:
