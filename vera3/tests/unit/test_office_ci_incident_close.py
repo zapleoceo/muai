@@ -177,6 +177,20 @@ async def test_unproven_stays_open(sqlite_db, github, spoil):
     assert (await card(sqlite_db)).status == "open"
 
 
+@pytest.mark.parametrize("env,outcome", [
+    (None, "unresolved"), ("{bad", "unresolved"), ('{"%s": ["x"]}' % REPO, "unresolved"),
+    ('{"%s": [".github/workflows/deploy.yml", "deploy", "Trigger restricted deploy"]}' % REPO, "closed"),
+])
+async def test_receipt_of_another_repo_comes_from_the_environment(sqlite_db, github, monkeypatch, env, outcome):
+    monkeypatch.setattr(ci_resolve, "DEPLOY_RECEIPTS", {})
+    if env:
+        monkeypatch.setenv(ci_resolve.RECEIPTS_ENV, env)
+    await incident(sqlite_db, github)
+    github.merge()
+    assert (await ci_close.run_once(github.transport()))[outcome] == 1
+    assert (await card(sqlite_db)).status == ("done" if outcome == "closed" else "open")
+
+
 @pytest.mark.parametrize("fields", [{"recovery_hold": True}, {"waiting_decision_owner": "owner",
                                                              "waiting_reason": "ждём"},
                                     {"pending_handoff_to": "dot"}])

@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -28,6 +30,9 @@ RECENT_GREEN = 5
 #: `deployed-sha` этого прогона. Нет репозитория в списке — выкладку доказать нечем.
 DEPLOY_RECEIPTS = {"zapleoceo/muai": (".github/workflows/deploy.yml", "deploy",
                                       "Trigger restricted deploy")}
+#: Квитанции других репозиториев задаёт окружение, а не код: имена workflow, задания и шага берут из
+#: самого репозитория. JSON `{"zapleoceo/aibroker": [".github/workflows/cd.yml", "deploy", "Verify"]}`.
+RECEIPTS_ENV = "OFFICE_CI_DEPLOY_RECEIPTS"
 NOT_DEPLOYED = ("vera3/docs/", "vera3/tests/")
 PAGE = 100
 MAX_PAGES = 5  # дальше файлы PR не сверить
@@ -59,8 +64,22 @@ class Resolution:
                 "deploys": list(self.deploys)}
 
 
+def receipts() -> dict[str, tuple[str, str, str]]:
+    """Встроенные квитанции и записи окружения; испорченная запись не доказывает ничего."""
+    found = dict(DEPLOY_RECEIPTS)
+    try:
+        extra = json.loads(os.environ.get(RECEIPTS_ENV) or "{}")
+    except ValueError:
+        return found
+    for name, spec in (extra.items() if isinstance(extra, dict) else ()):
+        if (isinstance(name, str) and isinstance(spec, list) and len(spec) == 3
+                and all(isinstance(part, str) and part for part in spec)):
+            found[name.lower()] = (spec[0], spec[1], spec[2])
+    return found
+
+
 async def _deployed(http: httpx.AsyncClient, repo: str, run: dict[str, Any]) -> bool:
-    path, job_name, step_name = DEPLOY_RECEIPTS[repo]
+    path, job_name, step_name = receipts()[repo]
     if str(run["path"]).partition("@")[0] != path:
         return False
     body = await ci_github.get(
@@ -152,7 +171,7 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
             bases.setdefault(str(pull["base"]["ref"]), []).append((number, merge))
         if not merged:
             return Resolution(repo, (), tuple(closed), heads=tuple(heads))
-        if repo not in DEPLOY_RECEIPTS:
+        if repo not in receipts():
             return None
         known = set(workflows) or {(await ci_github.fetch_run(http, repo, run_id)).workflow_id
                                    for run_id, _ in runs}

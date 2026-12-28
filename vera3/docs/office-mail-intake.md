@@ -154,8 +154,15 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
   подтверждённом сервером `deployed-sha`) новее всех падений (или это успешный перезапуск того же
   прогона), содержит коммит слияния, и все изменённые PR файлы, кроме `vera3/docs/` и
   `vera3/tests/`, в нём те же, что в коммите слияния. Откат любым способом и последующая правка этих
-  файлов оставляют карточку человеку. Репозиторий без записи в `DEPLOY_RECEIPTS` и падение другого
+  файлов оставляют карточку человеку. Репозиторий без квитанции и падение другого
   workflow так не закрываются.
+
+Квитанции других репозиториев (`zapleoceo/sim`, `zapleoceo/aibroker`) задаёт окружение
+`OFFICE_CI_DEPLOY_RECEIPTS`: JSON `{"zapleoceo/aibroker": [файл workflow, задание, шаг]}`; шаг должен
+проходить только когда сервер подтвердил выложенный SHA. Испорченная запись игнорируется. Пока шаг,
+который сверяет выложенный SHA с `GITHUB_SHA`, в репозитории не появился (у SIM выкладка лишь печатает
+`REVISION`), квитанцию для него не включают: иначе закрытие ничего не доказывает. Закрытие не ждёт оценки PM:
+`held_back` не смотрит на `estimate_pending`, а `pm_estimate_pending` останавливает только `claim`.
 
 PR доказывают только события приёма (их связь с упавшим коммитом проверена). PR из `refs` может лишь
 добавить условие; без PR в событиях карточка не закрывается.
@@ -196,7 +203,7 @@ PR доказывают только события приёма (их связ�
 - `repository.py` — `cursor`, `lock_cursor`, `set_cursor`, `newest_event_id`, `Mail`, `events_after`, `mail_text`, `seen`,
   `add_item`, `live_cards`, `lock_card`, `failures`, `close_card`, `mark_failure`, `open_card`.
 - `ci_service.py` — `Verified`, `mode`, `run_once`, `JIRA_ONLY_REASON`, `RESOLVED`.
-- `ci_resolve.py` — `Resolution`, `resolve`, `already_shipped`, `DEPLOY_RECEIPTS`.
+- `ci_resolve.py` — `Resolution`, `resolve`, `already_shipped`, `DEPLOY_RECEIPTS`, `receipts`.
 - `ci_close.py` — `Incident`, `held_back`, `run_once`, `PER_PASS`.
 - `dashboard/watchdog_loop.py` — `mail_intake_pass`: сбой приёма логируется и не трогает
   сторожа.
