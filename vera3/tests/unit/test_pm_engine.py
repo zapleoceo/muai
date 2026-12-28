@@ -548,7 +548,7 @@ async def test_an_exhausted_preparation_gets_an_owner_and_a_next_step(broker):
     assert (card.status, card.responsible, card.project, card.auto_pickup) == ("open", selection.PM, "muai", True)
     assert "поручению c" in card.next_action and "ТЗ не принято" in card.next_action and "note" in card.next_action
     assert "Добавить поле" not in card.next_action and "Пульт" not in card.next_action  # no text of an outsider
-    assert {"kind": "source", "ref": "office_pm:c"} in card.refs
+    assert [(r["kind"], r["ref"]) for r in card.refs] == [("source", "office_pm:c")]  # the card adds an `excerpt`
     (item,) = (await studio_tasks.preparations())["items"]
     assert (item["help_card"], item["owner"]) == ("help-c", selection.PM) and item["next_step"] == card.next_action
 
