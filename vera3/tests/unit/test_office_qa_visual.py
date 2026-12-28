@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import pytest
+from dashboard.console import office_qa_github
 from dashboard.console import office_qa_visual as visual
 from test_office_qa_engine import (
+    answer,
     card,
     drive,
     engine,  # noqa: F401 - fixture
@@ -13,6 +15,7 @@ from test_office_qa_engine import (
     state,
     submit,
 )
+from test_office_qa_landing import MERGE, commit, served  # noqa: F401 - served fixture
 
 CSS = "vera3/services/dashboard/src/dashboard/console/static/css/workspace.css"
 
@@ -100,15 +103,41 @@ def test_a_cut_list_of_files_is_not_a_whole_change():
 
 
 @pytest.mark.asyncio
-async def test_the_engine_accepts_a_style_change_without_a_model(engine, github):  # noqa: F811
+@pytest.mark.parametrize("case", ["open", "merged_exact_tree", "merged_during_rule_with_other_tree"])
+async def test_the_engine_accepts_a_style_change_without_a_model_only_for_open_prs(
+    engine, github, served, monkeypatch, case,  # noqa: F811
+):
     github.diff = change()
     await card(engine)
     await submit()
     await poll()
 
-    asked, _ = await drive([])
+    if case == "merged_exact_tree":
+        served(commit(MERGE))
+    elif case == "merged_during_rule_with_other_tree":
+        original = office_qa_github.pull
+        github.landed_tree = "1" * 40
 
-    assert asked == [] and await state() == "qa_passed"
+        async def pull(repo, number):
+            snapshot = await original(repo, number)
+            if snapshot["state"] == "open":
+                served(commit(MERGE))
+            return snapshot
+
+        monkeypatch.setattr(office_qa_github, "pull", pull)
+
+    asked, _ = await drive([answer()] if case == "merged_exact_tree" else [])
+    if case == "merged_during_rule_with_other_tree":
+        assert asked == [] and await state() == "qa_fallback"
+        assert not await events(engine, "qa_passed")
+        return
+
+    assert await state() == "qa_passed"
     passed = (await events(engine, "qa_passed"))[-1].data
+    if case == "merged_exact_tree":
+        assert len(asked) == 1 and "rule" not in passed
+        return
+
+    assert asked == []
     assert passed["rule"] == "visual-only" and passed["reviewer"] and passed["ci_status"] == "success"
     assert passed["coverage"]["files"] == 1 and "без модельного ревью" in passed["review"]

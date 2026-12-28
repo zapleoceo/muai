@@ -349,14 +349,16 @@ async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
         if pull["base"]["sha"] != data["base"]:
             return _manual(item, revision, "База PR изменилась после проверки CI, ждём новую квитанцию", checkout=True)
         run = {"id": data["ci"], "head_commit": {"tree_id": data["tree"]}}
-        diff = await github.diff(item["repo"], pull["base"]["sha"], item["sha"])
-        memo = review.begin(item, pull, run, diff)
+        text = await github.diff(item["repo"], pull["base"]["sha"], item["sha"])
+        memo = review.begin(item, pull, run, text)
         memo["policy"] = policy.receipt
         if problem := await github.dropped_proposal(item["repo"], item["pr"], pull):
             return _refuse(item, revision, problem)
-        if rule := visual.reason(diff, pull["changed_files"]):
-            return await _by_rule(item, revision, data, memo, rule)
-    text = await github.diff(item["repo"], memo["base"], item["sha"])
+        if pull["state"] == "open" and (rule := visual.reason(text, pull["changed_files"])):
+            if (verdict := await _by_rule(item, revision, data, memo, rule)) is not None:
+                return verdict
+    else:
+        text = await github.diff(item["repo"], memo["base"], item["sha"])
     if problem := qa_source.unapplied_in_diff(text):
         return _refuse(item, revision, problem)
     return review.request(memo, text, goal, policy.prompt)
@@ -377,6 +379,8 @@ async def _build(item: Row, revision: int, data: Row, memo: Row) -> tuple[Any, R
     if (not tree or current["id"] != memo["ci"] or current.get("run_attempt") != data.get("ci_attempt")
             or memo["base"] != pull["base"]["sha"] or memo["tree"] != tree):
         return _manual(item, revision, "Сборка изменилась или отсутствует квитанция checkout", checkout=True), pull, []
+    if pull.get("merged") and tree != await github.landed_tree(item["repo"], pull):
+        return _manual(item, revision, "Дерево слитого PR не подтверждено квитанцией checkout", checkout=True), pull, []
     return None, pull, [_verified_run(item, pull, current, tree)]
 
 
@@ -387,10 +391,12 @@ def _passed(item: Row, revision: int, reason: str, evidence: Row, approved: bool
 
 
 async def _by_rule(item: Row, revision: int, data: Row, memo: Row, reason: str) -> Any:
-    """A visual-only change: no model turn, the same build checks as before a model verdict."""
-    stop, _, _ = await _build(item, revision, data, memo)
+    """Return None to ask the independent reviewer if the PR was merged during this check."""
+    stop, pull, _ = await _build(item, revision, data, memo)
     if stop:
         return stop
+    if pull["state"] != "open":
+        return None
     evidence = {"ci": memo["ci"], "ci_status": "success", "base": memo["base"], "policy": memo.get("policy"),
                 "rule": "visual-only", "reviews": [],
                 "coverage": {key: memo[key] for key in ("digest", "parts", "files", "unseen")}}
