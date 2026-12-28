@@ -1,6 +1,7 @@
 """Разделы Wiki и записи в них: подтверждение, источник, версии, дубли, личное и роли. Только выдуманные данные."""
 from __future__ import annotations
 
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -120,7 +121,7 @@ async def test_the_same_text_is_not_written_twice_but_a_hypothesis_is_not_a_fact
     assert caught.value.note_id == first.note_id
     other = await note(sec, "hypothesis", "Любит кофе")
     assert other.note_id != first.note_id
-    assert dedupe_key(Kind.FACT, "a") != dedupe_key(Kind.NOTE, "a")
+    assert dedupe_key(Kind.FACT, "a", SAID) != dedupe_key(Kind.NOTE, "a", SAID)
 
 
 async def test_an_edit_is_a_new_version_and_a_stale_one_is_refused(base):
@@ -238,6 +239,46 @@ async def test_legacy_event_link_stays_closed_after_explicitly_sourcing_new_vers
                                    source=SourceIn(Source.EVENT, event))
         versions = (await repo.history(s, OWNER, added.note_id))["versions"]
         assert [v["text"] for v in versions] == [None, new.text]
+
+
+async def test_add_with_edited_source_creates_independent_note_and_exact_repeat_is_idempotent(base):
+    sec = await section(base)
+    event = await add_event("source")
+    source = SourceIn(Source.EVENT, event)
+    old = await note(sec, source=source)
+    async with get_session() as s:
+        await s.execute(text("UPDATE events SET content_text = 'Другая ревизия' WHERE id = :id"), {"id": event})
+
+    current = await note(sec, source=source)
+    assert current.note_id != old.note_id
+    async with get_session() as s:
+        with pytest.raises(Duplicate) as caught:
+            await repo.add_note(s, DOT, sec.id, "fact", BODY, source, confirmed=True)
+    assert caught.value.note_id == current.note_id
+    [view] = await read(DOT, entity_key(base.person))
+    assert view.notes == (current,) and view.closed == 1
+
+
+async def test_edit_with_legacy_closed_collision_only_dedupes_against_current_source(base):
+    sec = await section(base)
+    event = await add_event("source")
+    source = SourceIn(Source.EVENT, event)
+    legacy = await note(sec, source=source)
+    current = await note(sec, body="Другая формулировка", source=source)
+    legacy_key = sha256(f"fact\n{BODY.casefold()}".encode()).hexdigest()[:40]
+    async with get_session() as s:
+        await s.execute(text("UPDATE wiki_note_versions SET source_event_fingerprint = NULL WHERE note_id = :id"),
+                        {"id": legacy.note_id})
+        await s.execute(text("UPDATE wiki_notes SET dedupe = :key WHERE note_id = :id"),
+                        {"key": legacy_key, "id": legacy.note_id})
+        edited = await repo.edit_note(s, DOT, current.note_id, 1, BODY, confirmed=True, reason=None)
+    assert edited.note_id == current.note_id and edited.version == 2
+    async with get_session() as s:
+        with pytest.raises(Duplicate) as caught:
+            await repo.add_note(s, DOT, sec.id, "fact", BODY, source, confirmed=True)
+    assert caught.value.note_id == edited.note_id
+    [view] = await read(DOT, entity_key(base.person))
+    assert view.notes == (edited,) and view.closed == 1
 
 
 async def test_a_personal_section_closes_when_its_person_card_is_not_a_person(base):

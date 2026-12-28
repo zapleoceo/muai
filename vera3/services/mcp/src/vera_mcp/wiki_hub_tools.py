@@ -192,8 +192,8 @@ async def wiki_note_add(ctx: Context, section_id: Annotated[int, Field(ge=1)],
     """Write a note the person has confirmed. `kind`: fact (stated as true), note (a remark), hypothesis (a guess to
     check): do not mix them. `confirmed` must be true only after the person approved this exact text. The source
     is required: either `source_event_id` (an event you may read) or `source_label` (when and where the person
-    said it, without retelling it). The same text of the same kind in the section is not written twice: the
-    answer says `duplicate_of`."""
+    said it, without retelling it). A repeat with the same text, kind and currently available source in the
+    section returns `duplicate_of`."""
     actor = await _actor(ctx, "wiki_note_add")
     try:
         async with get_session() as db:

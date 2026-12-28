@@ -7,12 +7,12 @@
 """
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
+from vera_shared.knowledge.queue import digest
 from vera_shared.knowledge.scope import Reader
 
 MAX_TITLE = 120
@@ -175,6 +175,6 @@ def require_confirmed(confirmed: bool) -> None:
         raise NoteError("the person must confirm this before it is written")
 
 
-def dedupe_key(kind: Kind, body: str) -> str:
-    """Вид и текст без регистра и пробелов. Тот же текст другим видом — другая запись."""
-    return hashlib.sha256(f"{kind}\n{squash(body).casefold()}".encode()).hexdigest()[:40]
+def dedupe_key(kind: Kind, body: str, source: SourceIn) -> str:
+    """Ключ по виду, нормализованному тексту и проверенному источнику."""
+    return digest(kind, squash(body).casefold(), source.kind, source.event_id, source.event_fingerprint, source.label)

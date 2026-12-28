@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS wiki_notes (
     kind        VARCHAR(12)  NOT NULL CHECK (kind IN ('fact', 'note', 'hypothesis')),
     version     INTEGER      NOT NULL CHECK (version >= 1),
     status      VARCHAR(10)  NOT NULL CHECK (status IN ('active', 'retracted')),
-    dedupe      VARCHAR(64)  NOT NULL,                  -- хэш вида и текста: тот же текст в разделе второй раз не пишется
+    dedupe      VARCHAR(64)  NOT NULL,                  -- хэш вида, текста и точного источника записи
     created_at  TIMESTAMP    NOT NULL,
     updated_at  TIMESTAMP    NOT NULL
 );

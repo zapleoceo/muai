@@ -103,7 +103,7 @@ async def test_synthetic_personal_example_end_to_end(monkeypatch, sqlite_db):
         assert added["created"] and added["kind"] == "note" and added["version"] == 1
         assert added["source"] == {"kind": "owner_statement", "label": "разговор с DOT, синтетика"}
         twice = payload(await call(app, "wiki_note_add", section_id=section["section_id"], kind="note",
-                                   text=SECRET_TEXT.upper(), confirmed=True, source_label="другая метка"))
+                                    text=SECRET_TEXT.upper(), confirmed=True, source_label="разговор с DOT, синтетика"))
         assert twice == {"created": False, "duplicate_of": added["note_id"]}
 
         page = payload(await call(app, "wiki_topic", key=entity_key(person)))
