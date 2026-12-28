@@ -350,21 +350,23 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
             assert row.status == "open" and row.lease_holder is None and row.auto_pickup is False
 
     refreshed = now + timedelta(seconds=30)
+    targets = dict(await revision_repo.pending(refreshed))
     await revision_repo.save(("muai", 1), refreshed, {"sha": reviewed, "state": "merged", "release": "running",
-                                                   "tip": "d" * 40, "deploy_run": 778})
+                                                   "tip": "d" * 40, "deploy_run": 778}, targets["muai", 1])
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "published"))
         card, = await tasks_with_attention(db, [row], refreshed)
         assert card["attention"]["board_stage"] == "waiting"
 
     unknown = {"sha": reviewed, "state": "merged", "release": "unverified"}
-    await revision_repo.save(("AIbroker", 2), refreshed, unknown)
+    await revision_repo.save(("AIbroker", 2), refreshed, unknown, targets["AIbroker", 2])
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "receipt_only"))
         card, = await tasks_with_attention(db, [row], refreshed)
         assert card["attention"]["board_stage"] == "waiting"
     reverted = refreshed + timedelta(seconds=30)
-    await revision_repo.save(("AIbroker", 2), reverted, {**unknown, "revert_sha": "e" * 40})
+    await revision_repo.save(("AIbroker", 2), reverted, {**unknown, "revert_sha": "e" * 40},
+                             targets["AIbroker", 2])
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "receipt_only"))
         for observed_at in (reverted, reverted + timedelta(minutes=20)):
