@@ -25,6 +25,7 @@ from vera_shared.office.executors import (
 )
 from vera_shared.office.executors.broker_ci import CONFLICT, NO_CI, CiWatch
 from vera_shared.office.executors.broker_ci_github import full_ci
+from vera_shared.office.executors.broker_instructions import apply_first
 from vera_shared.office.executors.broker_pr import OwnPull, PullRequest
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST, SUBMITTED
@@ -181,6 +182,20 @@ async def test_a_red_ci_returns_the_card_to_the_same_session_and_branch(sqlite_d
     assert TEST in again.prompt and "test-shard (1)" in again.prompt and "1 failed" in again.prompt
     assert SECRET not in again.prompt and "Cleaning up" not in again.prompt
     assert "доработка №1, CI исходного PR красный" in again.prompt
+
+
+async def test_a_red_ci_with_an_unapplied_patch_goes_to_the_reviewer(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    async def opened(*_) -> PullRequest:
+        return PullRequest(PR, notice=apply_first(["office-proposed/run-101.patch"]))
+
+    monkeypatch.setattr(broker_runs, "open_pull_request", opened)
+    _, broker = await _handed_in(sqlite_db)
+    github.ci("failure")
+    await _look(github)
+    (request,) = await _messages(sqlite_db)
+    assert request.to_agent == OWNER and "git apply --index" in request.body
+    assert (await _past(sqlite_db)).reworks == 0 and len(broker.submitted) == 1
+    assert (await _card(sqlite_db)).note.startswith("CI красный до применения патча")
 
 
 async def test_a_refused_session_starts_a_clean_one(sqlite_db, pickup, github) -> None:  # noqa: F811
