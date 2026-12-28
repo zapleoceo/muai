@@ -15,6 +15,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.shared.exceptions import MCPError
+from pydantic import ValidationError
 from vera_shared.redact_view import redact_view
 
 from vera_mcp.tool_errors import known_refusal
@@ -59,7 +60,7 @@ def answer_for(exc: Exception, tool: str, *, undone: bool = False) -> str:
             "Если повторится, передай номер разработчику.")
 
 
-def guarded(tool: Callable[..., Any]) -> Callable[..., Any]:
+def guarded(tool: Callable[..., Any], *, private: bool = False) -> Callable[..., Any]:
     name = getattr(tool, "__name__", "tool")
 
     @functools.wraps(tool)
@@ -70,6 +71,11 @@ def guarded(tool: Callable[..., Any]) -> Callable[..., Any]:
         except (ToolError, ResourceError, MCPError):
             raise
         except Exception as exc:
+            if private:
+                # A decoder or transport exception can contain the attachment.
+                # Do not pass its message or traceback to the SDK or to the log.
+                log.error("tool %s failed (%s)", name, type(exc).__name__)
+                raise ToolError("Telegram operation failed. Check status and history before retrying.") from None
             raise ToolError(answer_for(exc, name)) from exc
     return checked
 
@@ -77,5 +83,21 @@ def guarded(tool: Callable[..., Any]) -> Callable[..., Any]:
 class GuardedServer(MCPServer):
     """Every registration ends here, so a new tool cannot miss the conversion."""
 
+    private_arguments = False
+
     def add_tool(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
-        super().add_tool(guarded(fn), *args, **kwargs)
+        super().add_tool(guarded(fn, private=self.private_arguments), *args, **kwargs)
+
+
+class TelegramHubServer(GuardedServer):
+    """The SDK validates before calling guarded() and otherwise echoes rejected input."""
+
+    private_arguments = True
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as exc:
+            if isinstance(exc.__cause__, ValidationError):
+                raise ToolError("invalid_arguments: check the Telegram tool schema") from None
+            raise

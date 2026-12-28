@@ -47,8 +47,11 @@ async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str,
 
     try:
         await telegram.check_account(client)
-        message_id = await telegram.send_approved(client, item.chat_id, item.text or "",
-                                                  item.reply_to, last_check)
+        if item.attachment_id:
+            message_id = await telegram.send_attachment(client, item, last_check)
+        else:
+            message_id = await telegram.send_approved(client, item.chat_id, item.text or "",
+                                                      item.reply_to, last_check)
     except usage.Denied as exc:
         status = exc.status_name if isinstance(exc, _Voided) else "failed"
         await pending.settle(item.id, status)
