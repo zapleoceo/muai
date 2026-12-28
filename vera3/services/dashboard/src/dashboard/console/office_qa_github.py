@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 from vera_shared.office.mail_intake import ci_github
-from vera_shared.room import qa_landing, qa_source
+from vera_shared.room import qa_landing, qa_proposal, qa_source
 
 Row = dict[str, Any]
 DIFFS = 4
@@ -84,6 +84,15 @@ async def pull(repo: str, number: int) -> Row:
     async def read(path: str, params: Row) -> Any:
         return (await _get(path, params)).json()
     return await qa_landing.with_landing(read, repo, (await _get(f"/repos/zapleoceo/{repo}/pulls/{number}")).json())
+
+
+async def dropped_proposal(repo: str, number: int, pull: Row) -> str | None:
+    async def read(path: str, params: Row) -> Any:
+        try:
+            return (await _get(path, params)).json()
+        except Missing:
+            return None
+    return await qa_proposal.dropped_unapplied(read, f"/repos/zapleoceo/{repo}", number, pull)
 
 
 async def preview_checkout(repo: str, run: Row) -> bool:

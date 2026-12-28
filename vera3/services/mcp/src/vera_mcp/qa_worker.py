@@ -15,6 +15,7 @@ from vera_shared.room import (
     qa_broker,
     qa_coverage,
     qa_landing,
+    qa_proposal,
     qa_queue,
     qa_source,
     qa_switch,
@@ -61,6 +62,13 @@ async def current_pull(http: httpx.AsyncClient, item: dict) -> dict:
     return pull
 
 
+async def _dropped_proposal(http: httpx.AsyncClient, item: dict, pull: dict) -> str | None:
+    async def read(path: str, params: dict) -> Any:
+        found = await http.get(path, params=params)
+        return None if found.status_code == 404 else found.raise_for_status().json()
+    return await qa_proposal.dropped_unapplied(read, f"/repos/zapleoceo/{item['repo']}", item["pr"], pull)
+
+
 async def manual_proof(item, ci, approved):
     repo = item["repo"]
     if repo not in qa_source.WORKFLOWS or type(ci) is not int or ci < 1:
@@ -70,10 +78,13 @@ async def manual_proof(item, ci, approved):
             response = await http.get(f"/repos/zapleoceo/{repo}/actions/runs/{ci}")
             run = response.raise_for_status().json()
             pull = await current_pull(http, item)
-            names = await _listed(http, f"/repos/zapleoceo/{repo}", {**pull, "number": item["pr"]}) if approved and pull.get("changed_files") else []
+            names, dropped = [], None
+            if approved and pull.get("changed_files"):       # GitHub always sends the number
+                names = await _listed(http, f"/repos/zapleoceo/{repo}", {**pull, "number": item["pr"]})
+                dropped = await _dropped_proposal(http, item, pull)
         except (httpx.HTTPError, KeyError, TypeError, qa_coverage.Incomplete) as exc:
             raise ReviewSourceMismatch("Не удалось подтвердить версию и CI на GitHub") from exc
-    if problem := qa_source.unapplied(names):
+    if problem := qa_source.unapplied(names) or dropped:
         raise ReviewSourceMismatch(problem, "unapplied_patch")
     if (run.get("id") != ci or not qa_source.own_run(item, run) or run.get("status") != "completed"
             or run.get("conclusion") not in ("success", "failure")
@@ -117,6 +128,8 @@ async def review_diff(http: httpx.AsyncClient, item: dict, receipt: dict | None 
     pull = await current_pull(http, item)
     source, sha = f"/repos/zapleoceo/{item['repo']}", item["sha"]
     base_sha = pull["base"]["sha"]
+    if problem := await _dropped_proposal(http, item, pull):
+        raise ReviewSourceMismatch(problem, "unapplied_patch")
     try:
         names = await _listed(http, source, {**pull, "number": item["pr"]})
         content = bytearray()
