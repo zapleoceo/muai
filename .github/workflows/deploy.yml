@@ -214,6 +214,9 @@ jobs:
     needs: docs
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -287,6 +290,27 @@ jobs:
         working-directory: vera3
         # Эти тесты проверяют shell-скрипт с заглушками, им не нужны общие фикстуры БД.
         run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
+
+      # Freeze one plan per run. A partial rerun must never repartition just one shard.
+      - name: Read successful release timings
+        id: timings
+        if: needs.docs.outputs.full == 'true' || needs.docs.outputs.full_browser == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=ci-shard-plan" --jq .total_count)"
+            if [ "$count" != 0 ]; then exit 0; fi
+          fi
+          plan="$RUNNER_TEMP/plan.json"
+          timeout 25 python3 vera3/scripts/ci_timing_history.py "$plan" || echo '{}' > "$plan"
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.timings.outputs.publish == 'true'
+        with:
+          name: ci-shard-plan
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
 
   # Сборка тестов без запуска, на тех же пакетах, что у групп ниже. Ошибка импорта видна за пару минут
   # и не занимает шесть машин.
@@ -402,8 +426,15 @@ jobs:
         # Обычно минута. Зависла (пакет #689 потерял 20 минут) — прерываем и ставим ещё раз.
         run: timeout -k 10 240 bash vera3/scripts/ci_install.sh test || timeout -k 10 480 bash vera3/scripts/ci_install.sh test
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: ci-shard-plan
+          path: ${{ runner.temp }}/ci-plan
       - name: Pytest (shard ${{ matrix.shard }}/3)
         working-directory: vera3
+        env:
+          CI_TIMING_PLAN: ${{ runner.temp }}/ci-plan/plan.json
+          CI_TIMING_REPORT: ${{ runner.temp }}/timings.json
         run: |
           # PYTHONPATH здесь НЕ задаётся: tests/unit/conftest.py сам кладёт в
           # sys.path shared и все services/*/src.
@@ -422,6 +453,13 @@ jobs:
             --cov=ingestor_telegram --cov=bot_telegram --cov=vera_mcp --cov=vera_hub --cov=server_dispatcher \
             --cov-report= \
             --durations=15
+
+      - uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: timings-server-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timings.json
+          retention-days: 7
 
       - uses: actions/upload-artifact@v7
         with:
@@ -578,14 +616,28 @@ jobs:
           sudo pkill -9 -x 'apt-get|apt|dpkg' || true
           sudo timeout -k 10 60 dpkg --configure -a || true
           timeout -k 10 480 bash vera3/scripts/ci_install.sh e2e
+      - uses: actions/download-artifact@v8
+        if: needs.docs.outputs.full_browser == 'true'
+        with:
+          name: ci-shard-plan
+          path: ${{ runner.temp }}/ci-plan
       - name: Console in Chromium (375/768/1280)
         if: needs.docs.outputs.full_browser == 'true'
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
           PYTEST_SHARD: ${{ matrix.shard }}/5
+          CI_TIMING_PLAN: ${{ runner.temp }}/ci-plan/plan.json
+          CI_TIMING_REPORT: ${{ runner.temp }}/timings.json
         # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
         run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
+      - uses: actions/upload-artifact@v7
+        if: needs.docs.outputs.full_browser == 'true'
+        continue-on-error: true
+        with:
+          name: timings-browser-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timings.json
+          retention-days: 7
       - name: Run affected Chromium tests
         if: needs.docs.outputs.full_browser != 'true'
         working-directory: vera3

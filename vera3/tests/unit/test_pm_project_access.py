@@ -1,7 +1,9 @@
 """A project grant ranks people's sessions. Only a server executor is refused without its own grant."""
 import sys
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -13,6 +15,7 @@ from vera_shared.office.registry.access_probes import PgAccessProbes
 from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import handoff, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.timeutil import utc_naive_now
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -127,3 +130,33 @@ async def test_workspace_proof_marks_the_projects_own_executor(sqlite_db):
         ws.revoked_at = utc_naive_now()
     async with sqlite_db() as db:
         assert not await pm_access.can_execute(db, "Vera", ident, now)
+
+
+@pytest.mark.parametrize("change", ["revoke", "pause"])
+async def test_next_rechecks_changes_between_selection_and_lock(
+    sqlite_db: Any, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    client = await _client(SERVER)
+    await _allow("Vera", SERVER)
+    await _task(sqlite_db)
+    request = {"room": "main", "agent": SERVER, "session": SERVER, "project": None, "account": None,
+               "lease_seconds": 300, "instance": client["instance"]}
+    assert await task_queue.next_task(**request, probe_only=True)
+    candidates = task_queue._candidate_ids
+    seen = []
+
+    async def change_before_lock(*args: Any, **kwargs: Any) -> AsyncIterator[str]:
+        async for key in candidates(*args, **kwargs):
+            seen.append(key)
+            if change == "pause":
+                await pause_by_owner(room="main", task_id=key, reason="owner pause")
+            else:
+                await _allow("Vera", "dot")
+            yield key
+
+    monkeypatch.setattr(task_queue, "_candidate_ids", change_before_lock)
+    assert await task_queue.next_task(**request) is None
+    assert seen == ["work"]
+    async with sqlite_db() as db:
+        row = await db.get(Task, ("main", "work"))
+        assert row.lease_holder is None
