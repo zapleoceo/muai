@@ -1,13 +1,11 @@
 /** Агенты: процессы из этапов, расписание, согласования передач и журнал запусков. */
 import {h,box,sub,span,button,tool,icon,modal,form,api,label,input,select,stamp,empty,toast,face,errorPanel} from "../kit.js";
-import {scheduleFields,scheduleText,TIMED_KINDS} from "../controls/schedule.js";
+import {nextScheduleTime,scheduleFields,scheduleText,scheduleTime,TIMED_KINDS} from "../controls/schedule.js";
 const states={queued:"В очереди",sending:"Отправка",running:"В работе",review:"На согласовании",cancelled:"Остановлен",failed:"Ошибка",done:"Готово"};
 const person=(ctx,k)=>ctx.agents.find(a=>a.agent_def_id===k);
 const name=(ctx,k)=>person(ctx,k)?.name||k;
 const live=r=>["running","queued","sending"].includes(r.state);
 const state=r=>span(states[r.state],"tag "+(r.state==="done"?"ok":r.state==="failed"||r.state==="review"?"warn":""));
-const scheduledTime=value=>!value?"—":new Date(value).toLocaleString("ru",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Ho_Chi_Minh"});
-const next=p=>scheduledTime(p.next);
 const audiences=[["shared","Общие"],["dot","DOT"],["claude-duet","Дуэт"]];
 const scheduleStates={...states,unmatched:"Без исполнителя",executing:"Выполняется"};
 // общий планировщик сервера может быть выключен: тогда расписание хранится, но само не запускается
@@ -137,8 +135,8 @@ export function flowView(ctx,k,data){
     const daily=data.schedules||[], rules=data.duty_rules||[];
     const dutyLine=d=>box("tile row between wrap",
       box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · "+scheduleText(d)),
-        sub(!d.enabled?"На паузе":!person(ctx,d.agent)?.active?"Агент выключен":planned(ctx)?"Следующий запуск · "+next(d):"Планировщик выключен"),
-        sub(d.last_run?"Последний запуск · "+scheduledTime(d.last_run.started_at)+" · "+(scheduleStates[d.last_run.state]||"Статус неизвестен"):"Запусков ещё не было")));
+        sub(!d.enabled?"На паузе":!person(ctx,d.agent)?.active?"Агент выключен":planned(ctx)?"Следующий запуск · "+nextScheduleTime(d):"Планировщик выключен"),
+        sub(d.last_run?"Последний запуск · "+scheduleTime(d.last_run.started_at)+" · "+(scheduleStates[d.last_run.state]||"Статус неизвестен"):"Запусков ещё не было")));
     const groups=audiences.map(([key,title])=>{
       const duties=daily.filter(d=>(d.audience||"shared")===key);
       const eventRules=rules.filter(d=>(d.audience||"shared")===key);
@@ -154,7 +152,7 @@ export function flowView(ctx,k,data){
       if(run.trigger==="schedule"&&first&&!last.has(run.plan))last.set(run.plan,{started_at:first.at,state:run.state});
     }
     return box("pad stack",box("row between wrap",h("h1",{},"Расписания и правила"),add),
-      sub("Время запусков · Хошимин, UTC+7"),!planned(ctx)&&box("note",PLANNER_OFF),
+      sub("Следующие запуски показаны в поясах правил"),!planned(ctx)&&box("note",PLANNER_OFF),
       box("row wrap",button("Центр автоматизации",()=>ctx.open("team","automation"),"primary","settings"),
         button("Роли и дежурства",()=>ctx.open("duties"),"plain","links")),
       data.office_rules&&h("details",{class:"tile"},h("summary",{},"Общая памятка Офиса · версия "+data.office_rules.version),
@@ -162,11 +160,11 @@ export function flowView(ctx,k,data){
       ...groups,plans.length>0&&h("section",{class:"stack","aria-label":"Процессы Studio"},h("h2",{},"Процессы Studio"),
         ...plans.slice().sort((a,b)=>(a.next||"z").localeCompare(b.next||"z")).map(p=>{
           const ran=last.get(p.id);
-          return box("tile row wrap",icon("clock"),box("copy",h("b",{},p.title),sub(schedule(p)),
+          return box("tile row wrap",icon("clock"),box("copy",h("b",{},p.title),sub(scheduleText(p)),
             sub(p.steps.map(step=>name(ctx,step.agent)).join(" → ")),
-            sub(p.trigger==="manual"?"Ручной запуск":!p.enabled?"На паузе":planned(ctx)?"Следующий запуск · "+next(p):"Планировщик выключен"),
-            sub(ran?"Последний запуск · "+scheduledTime(ran.started_at)+" · "+(scheduleStates[ran.state]||"Статус неизвестен"):"Нет данных о запуске"),
-            p.last_skip&&sub("Последний пропуск · "+scheduledTime(p.last_skip))),
+            sub(p.trigger==="manual"?"Ручной запуск":!p.enabled?"На паузе":planned(ctx)?"Следующий запуск · "+nextScheduleTime(p):"Планировщик выключен"),
+            sub(ran?"Последний запуск · "+scheduleTime(ran.started_at)+" · "+(scheduleStates[ran.state]||"Статус неизвестен"):"Нет данных о запуске"),
+            p.last_skip&&sub("Последний пропуск · "+scheduleTime(p.last_skip))),
           p.enabled&&button("Пауза",()=>changePlan(ctx,p,"pause"),"plain","pause"),
           button("Настроить",()=>editFlow(ctx,p),"plain","edit"));
         })),

@@ -4,6 +4,7 @@ export const TIMED_KINDS = [["hourly", "Каждый час"], ["daily", "Еже
   ["weekly", "Еженедельно"], ["interval", "Через заданный интервал"], ["cron", "Cron"]];
 const DAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
 const names = Object.fromEntries(TIMED_KINDS);
+const TIME_FORMAT = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
 
 export function scheduleText(rule) {
   const kind = rule.trigger || rule.kind;
@@ -13,6 +14,23 @@ export function scheduleText(rule) {
   if (kind === "cron") return `Cron ${rule.cron} · ${tz}`;
   if (kind === "hourly") return `Каждый час в :${rule.time.slice(-2)} · ${tz}`;
   return `${kind === "weekly" ? DAYS[rule.weekday ?? 0] : names[kind]} · ${rule.time} · ${tz}`;
+}
+
+export function scheduleTime(value, zone = "UTC+7") {
+  if (!value) return "—";
+  const date = new Date(value);
+  const timeZone = zone === "UTC+7" ? "Asia/Ho_Chi_Minh" : zone;
+  try {
+    return date.toLocaleString("ru", { ...TIME_FORMAT, timeZone }) + " · " + zone;
+  } catch (err) {
+    if (!(err instanceof RangeError)) throw err;
+    // A browser with older timezone data may not know a zone accepted by the server.
+    return date.toLocaleString("ru", { ...TIME_FORMAT, timeZone: "UTC" }) + " · UTC";
+  }
+}
+
+export function nextScheduleTime(rule) {
+  return scheduleTime(rule.next, (rule.trigger || rule.kind) === "interval" ? "UTC" : rule.tz || "UTC+7");
 }
 
 export function scheduleFields(rule = {}) {
