@@ -364,7 +364,7 @@ async def _first_question_marks(s: AsyncSession, part: list[Key],
 async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: dict[Key, Attention],
                         pipeline_cards: set[Key]) -> set[Key]:
     """Queue eligibility requires done in the same room, even outside this page."""
-    timed = {key for key, r in cards.items() if released_wait(r) and key not in pipeline_cards
+    timed = {key for key, r in cards.items() if released_wait(r)
              and found[key].state in (UNASSIGNED, WAITING) and found[key].since == r.waiting_until
              and not found[key].question_with}
     pending = {key: {(r.room, dep) for dep in r.depends_on} for key, r in cards.items()
@@ -383,9 +383,9 @@ async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: d
         if not left:
             continue
         unresolved.add(key)
-        if found[key].state != UNASSIGNED and key not in timed:
-            continue
         broken = None in left or "cancelled" in left or key in deps
+        if found[key].state != UNASSIGNED and (key not in timed or key in pipeline_cards and not broken):
+            continue
         label = ("Проверьте зависимость задачи" if broken else found[key].label_ru if key in timed
                  else f"Ждёт завершения других задач · {len(left)}")
         found[key] = replace(found[key], state=BLOCKED if broken else WAITING, label_ru=label,

@@ -23,6 +23,7 @@ from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.full_brief import ACTION, WRITER, card_step
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.owner_task import keep_request
+from vera_shared.office.pm_ci_provenance import ci_provenance
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION
 from vera_shared.office.pm_intake import ACTIVE as ACTIVE
 from vera_shared.office.pm_intake import FAILED as FAILED
@@ -93,7 +94,7 @@ async def executor(db, live: dict, lacking: Counter | None = None) -> tuple[str,
 
 async def _ci_preparation_allowed(db, card: Task, live: dict) -> bool:
     """Don't replace an owner's decision or an already started/reviewed incident with a PM brief."""
-    return (await pm_owner_choice.ci_provenance(db, card, live)
+    return (await ci_provenance(db, card, live)
             and card.status == "open" and not card.lease_holder
             and not card.recovery_hold and not card.pending_handoff_to
             and not card.waiting_decision_owner and not card.waiting_until

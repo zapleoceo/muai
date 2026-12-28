@@ -385,6 +385,7 @@ async def test_new_incident_gets_one_prepared_pm_handoff(sqlite_db, github, monk
     from test_pm_access_delivery import _grant
     from test_pm_complexity import SONNET, _profile
     from vera_shared.office import pm_executor_selection, pm_owner_choice
+    from vera_shared.office.pm_ci_provenance import ci_provenance
     from vera_shared.office.pm_estimates import MISSING_ESTIMATE
     from vera_shared.room.claim_gate import check_new_lease
 
@@ -419,8 +420,8 @@ async def test_new_incident_gets_one_prepared_pm_handoff(sqlite_db, github, monk
         assert pm_owner_choice.selected_target(task, policy) == ("claude", "Live")
         assert policy["executor_instance"] == "Live" and policy["executor_epoch"] == 1
         assert await pm_executor_selection.eligible(db, task, utc_naive_now(), ("Live",)) == ("Live",)
-        assert await pm_owner_choice.ci_provenance(db, task, policy)
-        assert not await pm_owner_choice.ci_provenance(db, task, dict(policy, ci_event_id=0))
+        assert await ci_provenance(db, task, policy)
+        assert not await ci_provenance(db, task, dict(policy, ci_event_id=0))
     cards = await rows(sqlite_db, RoomTaskRow)
     assert len(cards) == 1
     requests = await rows(sqlite_db, RoomMessageRow, RoomMessageRow.status == "request")

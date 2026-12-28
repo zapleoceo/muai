@@ -37,7 +37,7 @@ async def pm_rows(db: AsyncSession, rows: Iterable[RoomTaskRow]) -> dict[tuple[s
     pm = ConsoleStudioItemRow
     found = dict((await db.execute(select(pm.id, pm.body).where(pm.kind == "office_pm",
                                                                pm.id.in_(tasks)))).all())
-    from vera_shared.office.pm_owner_choice import ci_event_valid
+    from vera_shared.office.pm_ci_provenance import ci_event_valid
 
     ids = {body["ci_event_id"] for key, body in found.items()
            if tasks[key].created_by == "intake" and type(body.get("ci_event_id")) is int}

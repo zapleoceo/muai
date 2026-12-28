@@ -8,10 +8,10 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_ci_provenance import ci_provenance
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import verification_current
-from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_fields import ASSIGNED
 
 CHOOSING = "ТЗ готово, ждёт исполнителя"
@@ -49,20 +49,6 @@ async def executor_binding(db, instance_id: str | None, epoch: int | None, princ
     if not inst or inst.epoch != epoch or inst.principal != principal:
         return None
     return {"executor_instance": instance_id, "executor_epoch": epoch}
-
-
-def ci_event_valid(task, policy: dict, event: Event | None) -> bool:
-    """Only the server's own persisted PM link to a verified CI incident gives this origin a PM policy."""
-    return bool(task.created_by == "intake" and task.room == office_room()
-                and policy.get("project") == task.project and type(policy.get("ci_event_id")) is int
-                and event and event.id == policy["ci_event_id"]
-                and (event.room, event.task_id, event.kind, event.agent, event.source_kind)
-                == (task.room, task.task_id, "ci_failed", "intake", SERVICE))
-
-
-async def ci_provenance(db, task, policy: dict) -> bool:
-    ident = policy.get("ci_event_id")
-    return type(ident) is int and ci_event_valid(task, policy, await db.get(Event, ident))
 
 
 async def policy_for(db, task) -> dict | None:

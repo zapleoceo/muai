@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from html import unescape
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from bot_telegram import (
     duet_approval,
@@ -132,6 +133,38 @@ def test_llm_rule_notice_separates_own_change_from_a_foreign_one():
     text = _visible(react_llm_notice.llm_notice_html(RULE))
     assert "отдаёт тексты чатов модели" in text and "Если это ваше изменение, действий не требуется" in text
     assert "отключите доступ модели к текстам" in text and "allow_llm" not in text
+
+
+def test_llm_rule_notice_names_chat_kinds_in_plain_words():
+    rule = SimpleNamespace(**{**vars(RULE), "chat_kinds": ("private", "group", "channel")})
+    text = _visible(react_llm_notice.llm_notice_html(rule))
+    assert "виды чатов: личные, группы, каналы" in text
+    assert not any(raw in text for raw in ("private", "group", "channel"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, expected", [(409, "проверь чат"), (None, "отправь сообщение сам")])
+async def test_refused_send_after_the_button_says_what_to_do(monkeypatch, status, expected):
+    monkeypatch.setenv("DUET_APPROVAL_SECRET", "synthetic" if status else "")
+    transport = httpx.MockTransport(lambda request: httpx.Response(status or 200))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(duet_approval.httpx, "AsyncClient",
+                        lambda **kwargs: client(transport=transport, **kwargs))
+    text = await duet_approval.call_userbot("synthetic-id")
+    assert text.startswith("Не отправлено") and expected in text and WHAT_TO_DO.search(text)
+    assert "DUET_" not in text and "HTTP" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 502, 504])
+async def test_server_error_after_the_button_never_claims_nothing_was_sent(monkeypatch, status):
+    monkeypatch.setenv("DUET_APPROVAL_SECRET", "synthetic")
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(duet_approval.httpx, "AsyncClient",
+                        lambda **kwargs: client(transport=transport, **kwargs))
+    text = await duet_approval.call_userbot("synthetic-id")
+    assert text.startswith("Результат неизвестен") and "проверь чат" in text
 
 
 @pytest.mark.parametrize("headline, action, expected", [
