@@ -81,14 +81,17 @@ async def test_what_cannot_be_read_in_full_is_refused(override) -> None:
     assert "office-proposed/" in await dropped_unapplied(_github(**override), "/r", 1, PULL)
 
 
+@pytest.mark.parametrize("mode_only", [False, True])
 @pytest.mark.parametrize("continues", [True, False])
-async def test_a_second_proposal_of_a_file_must_continue_the_first(continues: bool) -> None:
-    last, start = "d" * 40, NEW if continues else OLD
-    second = f"diff --git a/{FLOW} b/{FLOW}\nindex {start}..{last} 100644\n"
+async def test_a_second_proposal_of_a_file_must_continue_the_first(continues: bool, mode_only: bool) -> None:
+    start = NEW if continues else OLD
+    last, mode = (start, "100755") if mode_only else ("d" * 40, "100644")
+    change = "old mode 100644\nnew mode 100755" if mode_only else f"index {start}..{last} 100644"
+    second = f"diff --git a/{FLOW} b/{FLOW}\n{change}\n"
     tree = [{"path": FLOW, "sha": start, "mode": "100644"}, {"path": "office-proposed/run-8.patch",
                                                             "sha": "second", "mode": "100644"}]
     read = _github(
-        after={FLOW: (last, "100644")},
+        after={FLOW: (last, mode)},
         _r_commits=[{"sha": "pub"}, {"sha": "again"}],
         _r_pulls_1_commits=[{"sha": "pub"}, {"sha": "again"}],
         _r_commits_again={"files": [{"filename": "office-proposed/run-8.patch", "status": "added"}]},

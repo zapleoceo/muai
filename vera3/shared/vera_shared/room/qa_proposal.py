@@ -65,12 +65,6 @@ async def _tree(read: Read, source: str, ref: str) -> dict[str, tuple[str, str]]
     return {item["path"]: (item["sha"], item["mode"]) for item in tree["tree"]}
 
 
-def _starts_from(state: Entry, before: Entry) -> bool:
-    if state and before and before[0] is None:      # only the mode changes: any blob, that mode
-        return state[1] == before[1]
-    return state == before
-
-
 async def _own_commits(read: Read, source: str, number: int, expected: int) -> list[str]:
     own: list[str] = []
     for page in range(1, _PAGES + 1):
@@ -117,10 +111,12 @@ async def _check(read: Read, source: str, number: int, pull: dict) -> None:
             raise _Refused(f"{patch} не удалось прочитать")
         for path, (before, after) in changes.items():
             was = tree.get(path)
-            if not _starts_from(was, before):
+            mode_only = bool(was and before and before[0] is None and was[1] == before[1])
+            if was != before and not mode_only:
                 raise _Refused(f"{patch} не соответствует исходному {path}")
             # a later proposal for the same file must continue the earlier one, or one of the two is lost
-            if path in wanted and not _starts_from(wanted[path], before):
+            # whole state, blob included: a patch of the mode alone names no blob to compare
+            if path in wanted and wanted[path] != was:
                 raise _Refused(f"{patch} не продолжает прежнее предложение для {path}")
             if after and after[0] is None:          # only the mode changes
                 after = (was[0], after[1]) if was else after
