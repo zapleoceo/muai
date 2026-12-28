@@ -43,6 +43,16 @@ def test_links_are_public_fixed_and_have_real_sections(name, anchor):
     assert set(guide) == {"url", "request"}
 
 
+@pytest.mark.parametrize(("project", "docs"), [
+    ("AIbroker", "docs/conventions.md"), (" vera ", "vera3/docs"), ("SIM", None),
+])
+def test_broker_uses_only_the_current_repository_rules(project, docs):
+    prompt = task_prompt(OfferedTask("offer", 1, "main", "test", project, "title", "note"))
+    assert ("обнови vera3/docs" in prompt) == (docs == "vera3/docs")
+    assert ("docs/conventions.md" in prompt) == (docs == "docs/conventions.md")
+    assert "Не обходи ограничения" in prompt and "Отчёт передаст исполнитель Офиса" in prompt
+
+
 def test_broker_keeps_link_before_long_note_and_excludes_private_contacts():
     task = OfferedTask("offer", 1, "main", "test", "SIM", "title", "x" * 30_000)
     prompt = task_prompt(task)

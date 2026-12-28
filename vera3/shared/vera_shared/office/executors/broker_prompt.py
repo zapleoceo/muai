@@ -7,6 +7,7 @@ from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.redact_view import redact_view
+from vera_shared.room.qa import system_repo
 
 #: в каталоге прогона нет .git, ветку и коммит делает брокер из итоговых файлов
 WORKSPACE_RULES = (
@@ -27,11 +28,15 @@ WORKSPACE_RULES = (
 
 #: проверяем поведенческие документы и порядок импортов
 CI_RULES = (
-    "Обнови документацию vera3/docs при изменении поведения, контракта или эксплуатации; "
-    "внутренние имена функций перечислять не нужно. Импорты в изменённых файлах .py стоят в порядке ruff I001, как в соседних файлах: "
-    "__future__, стандартная библиотека, остальные; в каждой группе сначала import, потом from, "
-    "по алфавиту; после импортов пустая строка. Строку from … import длиннее 88 знаков (в vera3/shared "
-    "длиннее 100) разбей в скобках: по одному имени на строке, после каждого запятая.")
+    "Соблюдай правила проекта для тестов, документации и импортов. "
+    "Отчёт передаст исполнитель Офиса. Если инструменты Офиса недоступны, используй данные "
+    "из задания для разрешённой работы в проекте. При нехватке обязательных сведений или прав "
+    "укажи препятствие в результате. Не обходи ограничения.")
+_PROJECT_RULES = {
+    "muai": "При изменении поведения обнови vera3/docs. Соблюдай ruff I001. "
+            "Длинные импорты разбей по одному имени на строке (88 знаков, в vera3/shared 100).",
+    "AIbroker": "При изменении поведения обнови тесты и docs/ в этом же проекте. См. docs/conventions.md.",
+}
 
 #: меняет и текст задания: прежний прогон с тем же ключом брокер так не вернёт, а откажет 409
 RETAKEN = ("После прежней постановки карточку брал другой исполнитель. Сначала сверь, что уже "
@@ -59,7 +64,7 @@ def task_prompt(task: OfferedTask) -> str:
     guide = access_guide(task.project)
     parts = [f"Office task {task.task_id} (project {task.project})",
              f"Справочник доступов — {guide['url']}\n{guide['request']}", WORKSPACE_RULES, CI_RULES,
-             task.title or ""]
+             _PROJECT_RULES.get(system_repo(task.project) or "", ""), task.title or ""]
     remarks = task.rework.remarks if task.rework else ()
     if task.rework:
         parts += [task.rework.brief, REWORK_RULE if remarks else ""]

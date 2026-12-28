@@ -30,7 +30,12 @@ from vera_shared.office.executors.broker_faults import (
 from vera_shared.office.executors.broker_guard import registered_repo
 from vera_shared.office.executors.broker_journal import journal, read_rest
 from vera_shared.office.executors.broker_lease import lease_held, release_run
-from vera_shared.office.executors.broker_model import NOT_ALLOWED, pick_model
+from vera_shared.office.executors.broker_model import (
+    NOT_ALLOWED,
+    AstraUnavailable,
+    pick_codex,
+    pick_model,
+)
 from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused, BrokerRunRequest
 from vera_shared.office.executors.broker_progress import RunOutcome, outcome_of
 from vera_shared.office.executors.broker_prompt import RETAKEN, task_prompt
@@ -47,6 +52,7 @@ from vera_shared.office.executors.broker_run_state import (
     LeaseHolder,
     ModelPick,
 )
+from vera_shared.office.pm_model_fit import is_architecture
 from vera_shared.office.ports.executor import DeclineReason
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.task_errors import StaleLease, TaskNotFound
@@ -129,6 +135,9 @@ async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: 
         return f"refused:{exc.code}", run
     await _journal_quietly(who, run, "refused")
     note = f"checkpoint: broker refused the run ({exc.code})"
+    # release replaces the note. Keep an architecture requirement recorded only there.
+    if not again and who.capability == "agent:codex" and run.card and is_architecture(None, run.card.get("note")):
+        note += " (архитектурная задача)"
     if exc.code == "not_allowed":
         await _denied(who, run, note)
     else:
@@ -173,15 +182,15 @@ async def _place_again(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun, pri
 
 
 async def _place(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, run: ActiveRun,
-                 req: BrokerRunRequest, again: bool) -> int:
-    """403 на выбор PM — не отказ карточке: прогона нет, ставим с моделью исполнителя."""
+                 req: BrokerRunRequest, allow_fallback: bool) -> int:
+    """Резерв после 403 допустим только для новой постановки без обязательной модели."""
     try:
         return await broker.submit(req)
     except BrokerRefused as exc:
         if exc.no_run and run.resumed and exc.code != "busy":
             await without_session(who, run)
-            return await _place(who, w, broker, run, replace(req, session_id=None), again)
-        if again or exc.code != "not_allowed" or run.pick is None or req.model == w.model:
+            return await _place(who, w, broker, run, replace(req, session_id=None), allow_fallback)
+        if not allow_fallback or exc.code != "not_allowed" or run.pick is None or req.model == w.model:
             raise
     run.pick = replace(run.pick, launched=w.model, why=NOT_ALLOWED)
     run.request = replace(req, model=w.model)
@@ -225,8 +234,19 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
         # свой повтор идёт с прежней моделью: другой запрос с тем же ключом брокер отвергнет.
         # Модель другого исполнителя может быть чужой подписки, поэтому после него выбор новый
         own = prior is not None and prior.principal == w.principal
-        run.pick = (prior.pick or ModelPick(w.model) if own
-                    else await pick_model(w, broker, task.room, task.task_id))
+        strict = False
+        if prior is None and w.capability == "agent:codex":
+            architecture = is_architecture(task.title, task.note) or is_architecture(None, task.next_action)
+            try:
+                run.pick, strict = await pick_codex(w, broker, task.room, task.task_id, architecture)
+            except AstraUnavailable as exc:
+                scope = "архитектуры" if architecture else "сложной задачи"
+                note = f"checkpoint: для {scope} нужна Astra, {exc}"
+                await release_run(who, run, "open", note, "disabled")
+                return "no_room", None
+        else:
+            run.pick = (prior.pick or ModelPick(w.model) if own
+                        else await pick_model(w, broker, task.room, task.task_id))
         if recheck is not None and (
                 why := await recheck(task, project, prior is not None)) is not None:
             return await _no_room(who, run, prior, why)
@@ -251,7 +271,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             run.request = (prior and prior.request) or req
             await journal(who, run, "submitting")
             placed = True
-            run.run_id = await _place(who, w, broker, run, run.request, again=own)
+            run.run_id = await _place(who, w, broker, run, run.request, allow_fallback=not (own or strict))
     except (StaleLease, TaskNotFound) as exc:
         await _lost(who, run, exc, placed)
         return "lost", None

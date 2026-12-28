@@ -61,13 +61,13 @@ def messages(row: dict, prompt: str, related: list[dict], *, rules_first: bool =
 # The risk itself, not the words every brief has: "доступы к проекту", "сложность", "возврат на доработку",
 # "таблица на экране", "схема JSON", "токены модели", "в пределах полномочий".
 _RISK = re.compile(
-    r"\b(архитектур\w*|неоднозначн\w*|высок\w* риск\w*|безопасност\w*|секрет\w*|парол\w*|"
+    r"\b(неоднозначн\w*|высок\w* риск\w*|безопасност\w*|секрет\w*|парол\w*|"
     r"прав\b|права\b|правами\b|правах\b|авторизац\w*|аутентификац\w*|"
     r"плат[её]ж\w*|оплат\w*|деньг\w*|денежн\w*|биллинг\w*|финанс\w*|транзакц\w*|перевод\w* денег|реквизит\w*|"
     r"кошел[её]к\w*|списани\w* средств|возврат\w* (?:денег|средств|платеж\w*|платёж\w*)|"
     r"бд\b|баз\w* данн\w*|миграц\w*|схем\w* (?:бд|базы|данных)|удалени\w* данн\w*|потер\w* данн\w*|инфраструктур\w*|"
     r"security|authori[sz]\w*|authentic\w*|permissions?\b|secrets?\b|passwords?\b|payments?\b|billing|"
-    r"transactions?\b|financ\w*|databases?\b|db\b|sql\b|postgres\w*|migrations?\b|architect\w*|ambiguous|"
+    r"transactions?\b|financ\w*|databases?\b|db\b|sql\b|postgres\w*|migrations?\b|ambiguous|"
     r"high.risk|data loss)", re.IGNORECASE)
 _COSMETIC = re.compile(r"\b(икон|цвет|отступ|опечат|шрифт|размер кноп|подпис[ьи]|надпис|текст|"
                        r"стил|выравн|оформлен|css|icon|typo|colou?r|label|font|padding)", re.IGNORECASE)
@@ -85,7 +85,9 @@ def decision(row, data):
     scope = re.sub(
         r"\b(?:доступы? не (?:нуж\w*|треб\w*)|без (?:изменени[яй] )?(?:логики|поведения|доступов))\b",
         "", goal + " " + text, flags=re.IGNORECASE)
-    if (_RISK.search(scope) or not isinstance(level, str) or model not in pm_model_fit.CLASSES.get(level, ())
+    if row.get("needs_architecture") is True or pm_model_fit.is_architecture(goal, text):
+        level, reason = "complex", "Архитектурная задача. Нужна модель уровня Astra или Opus и независимый ОТК."
+    elif (_RISK.search(scope) or not isinstance(level, str) or model not in pm_model_fit.CLASSES.get(level, ())
             or not isinstance(reason, str) or len(reason.strip()) < 5
             or type(data.get("qa_required")) is not bool):
         level, reason = "complex", "Есть риск или недостаточно сведений для безопасного назначения."
