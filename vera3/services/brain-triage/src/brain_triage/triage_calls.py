@@ -16,8 +16,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.models import EventRow
 from vera_shared.knowledge.work_scope import WORK_MEMORY
 from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
+from vera_shared.llm.broker_errors import (
+    BrokerJobCancelled,
+    BrokerJobErrored,
+    BrokerJobGone,
+)
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
-from vera_shared.llm.client import LLMJobPending, chat_async, embed
+from vera_shared.llm.client import LLMCallFailed, LLMJobPending, chat_async, embed
 from vera_shared.llm.queue_route import TRIAGE_QUEUE
 from vera_shared.timeutil import utc_naive_now
 
@@ -87,18 +92,26 @@ async def _request(rows: list[EventRow], messages: list[dict[str, str]],
             messages[0]["content"] += work_memory.instruction(guidance, scoped)
     else:
         params["resume_job_id"] = job
+        if scoped:
+            params["resume_only"] = True
     try:
         response, meta = await chat_async(messages=messages, **params)
     except LLMJobPending as error:
         if scoped:
             raise work_memory.retain_scope(error, scoped) from None
         raise
+    except LLMCallFailed as error:
+        if job is not None and scoped:
+            if isinstance(error.__cause__, (BrokerJobGone, BrokerJobErrored, BrokerJobCancelled)):
+                raise work_memory.ScopedJobStopped("Задание триажа IT STEP потеряно или остановлено Брокером") from None
+            raise LLMJobPending(job, rows[0].triage_error) from None  # keep the same receipt through an outage
+        raise
     return response, meta, scoped
 
 
 def _scope(result: dict[str, Any], event_id: int, scoped: set[int]) -> None:
     result.pop(WORK_MEMORY, None)
-    if event_id in scoped:
+    if event_id in scoped and result.get("project") == "itstep":
         result[WORK_MEMORY] = True
 
 

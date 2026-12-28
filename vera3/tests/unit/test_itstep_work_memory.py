@@ -1,19 +1,25 @@
 """IT STEP guidance stays within the existing triage request and work scope."""
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
-from brain_triage import triage_calls, work_memory
+from brain_triage import concurrency, result_write, triage_calls, work_memory
 from vera_shared.db.models import EventRow, ProjectMembershipRow
-from vera_shared.knowledge import facts_worker, processing
+from vera_shared.knowledge import facts_pass, facts_worker, processing
 from vera_shared.knowledge.accounts import Link, SourceAccounts
 from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.extraction import EventContext
+from vera_shared.knowledge.facts_pass_repo import Target
 from vera_shared.knowledge.processing import Claimed
-from vera_shared.knowledge.queue import Change, Mutation
+from vera_shared.knowledge.queue import Change, Mutation, QueueStatus
 from vera_shared.knowledge.work_scope import WORK_MEMORY, known_work_rows
+from vera_shared.llm import broker_client, broker_conn, client
 from vera_shared.llm.client import LLMJobPending
 
 NOW = datetime(2026, 12, 29)
@@ -81,8 +87,21 @@ async def test_pending_work_request_keeps_its_job_id_and_scope(monkeypatch):
     _, _, scope = await triage_calls._request([row], [{"role": "system", "content": "Триаж"}])
     assert scope == {1}
     assert ask.await_count == 2 and ask.await_args.kwargs["resume_job_id"] == 77
+    assert ask.await_args.kwargs["resume_only"] is True
     guidance.assert_awaited_once()
     assert "Сохраняй решения." in ask.await_args_list[0].kwargs["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_unscoped_retry_retains_existing_broker_resume(monkeypatch):
+    row = _row(1, "slack", "work/reader")
+    row.triage_error = "broker async call failed: job 77 still pending after 120s"
+    ask = AsyncMock(return_value=("{}", {}))
+    monkeypatch.setattr(triage_calls, "chat_async", ask)
+    _, _, scope = await triage_calls._request([row], [{"role": "system", "content": "Триаж"}])
+    assert not scope
+    assert ask.await_args.kwargs["resume_job_id"] == 77
+    assert "resume_only" not in ask.await_args.kwargs
 
 
 @pytest.mark.asyncio
@@ -120,3 +139,75 @@ async def test_work_guidance_produces_only_a_guarded_rule_fact(monkeypatch):
     [fact] = finish.await_args.args[1]
     assert fact.entity_id == "project:itstep"
     assert finish.await_args.kwargs == {"work_memory": True, "unmarked_is_work": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "body"), [
+    (404, {"detail": "not found"}), (200, {"status": "error", "error": "synthetic failure"}),
+])
+async def test_scoped_terminal_broker_response_never_posts_a_replacement(monkeypatch, status, body):
+    row = _row(1, "slack", "work/reader")
+    row.triage_error = "broker async call failed: job 77 still pending after 120s; itstep=1"
+    calls = []
+
+    def answer(request):
+        calls.append((request.method, request.url.path))
+        assert request.method == "GET"
+        return httpx.Response(status, json=body)
+
+    for name, value in (("BROKER_URL", "https://broker.test"), ("BROKER_PROJECT_KEY", "synthetic")):
+        monkeypatch.setattr(broker_conn, name, value)
+    for name in ("_circuit_precheck", "_circuit_note"):
+        monkeypatch.setattr(client, name, AsyncMock())
+    monkeypatch.setattr(triage_calls, "load_owner_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(triage_calls, "resolve_triage_capability", AsyncMock(return_value="chat:fast"))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+        monkeypatch.setattr(broker_client, "_client", AsyncMock(return_value=http))
+        [(key, outcome, metadata, note)] = await concurrency._process_one_with_sem(asyncio.Semaphore(1), row)
+    assert calls == [("GET", "/v1/jobs/77")]
+    assert (key, outcome, metadata) == (1, concurrency.SCOPED_JOB_STOPPED, None)
+    stored = result_write._values(row, outcome, metadata, note)
+    assert stored["triage_status"] == "dead" and stored["triage_next_retry_at"] is None
+    assert stored["triage_metadata"] is None
+
+
+def test_only_canonical_final_project_is_marked_and_archive_pass_skips_scoped_signals():
+    other, work = {"project": "other", WORK_MEMORY: True}, {"project": "itstep"}
+    for result in (other, work):
+        triage_calls._scope(result, 1, {1})
+    assert WORK_MEMORY not in other and work[WORK_MEMORY] is True
+    event = EventView(1, "slack", "work/reader", "1", "done", occurred_at=NOW, triage=work)
+    target = Target("key", Mutation(event.ref, Change.NEW, 1), 1)
+    outcome = facts_pass._judge(event, target, {}, {1: EventContext("itstep")})
+    assert outcome == "work_memory_online" and outcome not in facts_pass.EXAMINED
+
+
+@pytest.mark.asyncio
+async def test_changed_work_scope_closes_only_the_current_revision(monkeypatch):
+    event = EventView(1, "slack", "work/reader", "1", "done", occurred_at=NOW)
+    item = Claimed(Mutation(event.ref, Change.NEW, 2), 0, 1, "lease")
+    session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(first=lambda: ("key", 1, False, 1, 2))))
+
+    @asynccontextmanager
+    async def db():
+        yield session
+
+    monkeypatch.setattr(processing, "get_session", db)
+    fakes = {
+        "lock_fact_writes": AsyncMock(), "load_accounts": AsyncMock(return_value=ACCOUNTS),
+        "readable_rows": AsyncMock(return_value={1}), "_same_revision": AsyncMock(return_value=True),
+        "_work_scope_current": AsyncMock(return_value=False), "_close": AsyncMock(),
+        "_postpone": AsyncMock(), "store_facts": AsyncMock(),
+    }
+    for name, fake in fakes.items():
+        monkeypatch.setattr(processing, name, fake)
+    assert not await processing.finish_item(item, work_memory=True)
+    fakes["_close"].assert_awaited_once()
+    assert fakes["_close"].await_args.args[2:4] == (QueueStatus.SKIPPED, "work_scope_changed")
+    assert session.execute.await_args.args[1]["seq"] == 2
+    fakes["store_facts"].assert_not_awaited()
+    fakes["_postpone"].assert_not_awaited()
+
+    fakes["_same_revision"].return_value = False
+    assert not await processing.finish_item(item, work_memory=True)
+    assert fakes["_postpone"].await_args.args[2] == "revision_changed"

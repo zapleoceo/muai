@@ -138,6 +138,7 @@ async def chat_async(
     event_id: int | None = None,
     poll_deadline_s: float | None = None,
     resume_job_id: int | str | None = None,
+    resume_only: bool = False,
     free_only: bool = False,
     interactive: bool = False,
     long_poll: bool = False,
@@ -155,6 +156,7 @@ async def chat_async(
     ярлыки кластеров, могут ждать занятый free-пул дольше дефолтных 120с).
     `resume_job_id` — вернуться за результатом джобы из прошлого
     LLMJobPending вместо повторной отправки.
+    `resume_only` — не создавать замену, если исходная джоба потеряна или завершилась ошибкой.
     `long_poll` — забрать ответ сразу, как он готов: Брокер держит запрос открытым, приоритет задания прежний.
     `on_submitted` — сохранить id джобы сразу после отправки, до первого опроса.
     `idempotency_key` — повтор отправки с тем же ключом вернёт прежнюю джобу, а не создаст вторую.
@@ -178,6 +180,7 @@ async def chat_async(
             interactive=interactive,
             queue=queue,
             **({"long_poll": True} if long_poll else {}),
+            **({"resume_only": True} if resume_only else {}),
             **({"no_shell": True} if no_shell else {}),
             **({"on_submitted": on_submitted} if on_submitted else {}),
             **({"idempotency_key": idempotency_key} if idempotency_key else {}),

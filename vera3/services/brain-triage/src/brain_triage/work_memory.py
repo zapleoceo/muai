@@ -23,16 +23,19 @@ _PENDING = re.compile(r"broker async call failed: job ([1-9][0-9]*) still pendin
 _IDS_CHARS = 100  # The retry note is stored in an existing 200-character field.
 
 
+class ScopedJobStopped(RuntimeError):
+    """The existing job cannot supply a scoped result and must not be replaced."""
+
+
 def _decision(row: EventRow) -> bool:
     text = mask_then_cut(message_body(row.content_text or ""), llm_excerpt).strip()
     return len(text) < COMPLEX_CHARS and mentions_decision(text)
 
 
 def pending_job(rows: Sequence[EventRow]) -> tuple[int | None, set[int]]:
-    if not any(row.source in WORK_SOURCES for row in rows):
-        return None, set()
     errors = {getattr(row, "triage_error", None) for row in rows}
-    if len(errors) == 1 and (found := _PENDING.fullmatch(next(iter(errors)) or "")):
+    if (len(errors) == 1 and (found := _PENDING.fullmatch(next(iter(errors)) or ""))
+            and (found[2] or any(row.source in WORK_SOURCES for row in rows))):
         return int(found[1]), {int(key) for key in (found[2] or "").split(",") if key}
     return None, set()
 

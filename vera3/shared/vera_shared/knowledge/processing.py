@@ -176,6 +176,12 @@ async def _work_scope_current(s: AsyncSession, row_id: int, accounts: SourceAcco
     return bool(context and context.topic == topic and all(fact.entity_id == topic for fact in facts))
 
 
+async def _processed(s: AsyncSession, key: str, seq: int, now: datetime) -> None:
+    await s.execute(text(
+        "UPDATE knowledge_events SET processed_seq = :seq, updated_at = :now WHERE event_key = :key"),
+        {"seq": seq, "now": now, "key": key})
+
+
 async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader = Reader.OWNER, *,
                       work_memory: bool = False, unmarked_is_work: bool = False) -> bool:
     """Факты, обработанный seq и статус строки — одна транзакция. False — ничего не записано.
@@ -205,17 +211,16 @@ async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader 
         elif not await _same_revision(s, row[3], mutation, accounts):
             await _postpone(s, [item.key], "revision_changed", now, CHANGED_RETRY)
             return False
+        elif work_memory and not await _work_scope_current(s, row[3], accounts, facts, unmarked_is_work):
+            await _processed(s, row[0], mutation.seq, now)
+            await _close(s, item.key, QueueStatus.SKIPPED, "work_scope_changed", now)
+            return False
         elif not await same_author(s, row[3], facts):
             await _postpone(s, [item.key], "author_changed", now, CHANGED_RETRY)
             return False
-        elif work_memory and not await _work_scope_current(s, row[3], accounts, facts, unmarked_is_work):
-            await _postpone(s, [item.key], "work_scope_changed", now, CHANGED_RETRY)
-            return False
         else:
             await store_facts(s, mutation, facts)
-        await s.execute(text(
-            "UPDATE knowledge_events SET processed_seq = :seq, updated_at = :now WHERE event_key = :key"),
-            {"seq": mutation.seq, "now": now, "key": row[0]})
+        await _processed(s, row[0], mutation.seq, now)
         await _close(s, item.key, QueueStatus.DONE, "applied", now)
     return True
 
