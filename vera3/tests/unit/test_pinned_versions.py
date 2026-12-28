@@ -74,6 +74,7 @@ def test_own_package_seen_twice_is_not_a_library(tmp_path: Path) -> None:
 @pytest.mark.skipif(BASH is None, reason="нужен bash")
 @pytest.mark.parametrize(("mode", "pins"), [
     ("test", "shared/constraints/default.txt scripts/ci_constraints.txt"),
+    ("e2e-packages", "shared/constraints/default.txt scripts/ci_constraints.txt"),
     ("typecheck", "shared/constraints/default.txt scripts/ci_constraints.txt"),
     ("report", "shared/constraints/default.txt scripts/ci_constraints.txt"),
 ])
@@ -88,5 +89,5 @@ def test_ci_installs_with_pins_and_fails_on_unpinned_package(tmp_path: Path, mod
     )
     lines = result.stdout.splitlines()
     assert f"python scripts/ci_check_pins.py {pins}" == lines[-1], result.stdout + result.stderr
-    assert set(lines[:-1]) == {f"pip {pins}"}
+    assert lines[:-1] == [f"pip {pins}"]
     assert result.returncode != 0
