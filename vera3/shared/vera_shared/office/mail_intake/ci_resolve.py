@@ -44,6 +44,15 @@ Failed = tuple[int, int]  # id прогона и попытка
 
 
 @dataclass(frozen=True)
+class DeployDrift:
+    merge: str
+    deployed: str
+    run_id: int
+    attempt: int
+    changed_paths: int
+
+
+@dataclass(frozen=True)
 class Resolution:
     repo: str
     merged: tuple[int, ...]
@@ -176,7 +185,7 @@ async def _tree(http: httpx.AsyncClient, repo: str, sha: str) -> Tree | None:
 
 
 async def _carries(http: httpx.AsyncClient, repo: str, number: int, merge: str,
-                   count: int, head: str, deployed: Tree) -> bool:
+                   count: int, head: str, deployed: Tree, differences: list[str] | None = None) -> bool:
     """Check ancestry and identity, including executable bits, symlinks and gitlinks."""
     compared = await ci_github.get(http, f"/repos/{repo}/compare/{merge}...{head}", {"per_page": 1})
     if compared["status"] not in ("ahead", "identical"):
@@ -185,11 +194,17 @@ async def _carries(http: httpx.AsyncClient, repo: str, number: int, merge: str,
     if paths is None:
         return False
     merged = await _tree(http, repo, merge)
-    return merged is not None and all(merged.get(p) == deployed.get(p) for p in paths)
+    if merged is None:
+        return False
+    changed = [p for p in paths if merged.get(p) != deployed.get(p)]
+    if differences is not None and merge != head and compared["status"] == "ahead":
+        differences.extend(changed)
+    return not changed
 
 
 async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
-                 failures: list[Failed], merges: list[tuple[int, str, int]]) -> int | None:
+                 failures: list[Failed], merges: list[tuple[int, str, int]],
+                 review: bool = False) -> int | DeployDrift | None:
     """id прогона выкладки, который новее падений и несёт все слияния, иначе None."""
     if repo in (AIBROKER_REPO, SIM):
         run = await ci_attempts.latest_deploy(http, repo, workflow, base, failures)
@@ -207,13 +222,17 @@ async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
     if deployed is None:
         return None
     for number, merge, count in merges:
-        if not await _carries(http, repo, number, merge, count, head, deployed):
+        differences: list[str] = []
+        if not await _carries(http, repo, number, merge, count, head, deployed, differences):
+            if review and differences and repo in (AIBROKER_REPO, SIM):
+                return DeployDrift(merge, head, run["id"], run["run_attempt"], len(differences))
             return None
     return run["id"]
 
 
 async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
-                  failed: Iterable[Failed], workflows: Iterable[int] = ()) -> Resolution | None:
+                  failed: Iterable[Failed], workflows: Iterable[int] = (),
+                  review: bool = False) -> Resolution | DeployDrift | None:
     """workflows — уже известные из событий; пусто — берутся из самих прогонов."""
     numbers, runs = sorted(set(prs)), sorted(set(failed))
     if not numbers or not runs:
@@ -245,9 +264,10 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
         deploys: list[int] = []
         for base, merges in bases.items():
             for workflow in sorted(known):
-                green = await _green(http, repo, workflow, quote(base, safe="/"), runs, merges)
-                if green is None:
-                    return None
+                green = await _green(http, repo, workflow, quote(base, safe="/"), runs, merges,
+                                     review and len(numbers) == len(known) == 1)
+                if not isinstance(green, int):
+                    return green
                 deploys.append(green)
     except (KeyError, TypeError, ValueError) as e:
         raise GithubUnavailable(f"{repo}: unexpected body") from e

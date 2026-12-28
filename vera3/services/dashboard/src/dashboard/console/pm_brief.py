@@ -36,6 +36,8 @@ def messages(row: dict, prompt: str, related: list[dict], *, rules_first: bool =
     previous: that answer. Without it the model writes a new brief and makes a new mistake.
     """
     scope = f"Подготовь ТЗ разработчику. {order_terms(row)}".strip()
+    if row.get("ci_event_id") and row.get("ci_deploy_review"):
+        scope = f"Оцени только сверку выпуска по фактам, без разработки и повторного CI/CD. {order_terms(row)}"
     protocol = (f"Верни объект JSON. Итоговое ТЗ с заголовком и названиями полей должно поместиться в {NEXT_ACTION_MAX} "
                         "символов. Строковые поля: "
                         + ", ".join(FIELDS),
@@ -147,4 +149,7 @@ def brief(row: dict, answer: str) -> dict:
     families = " / ".join(name.title() for name in chosen["models"])
     qa = "ОТК обязателен" if chosen["qa_required"] else "без отдельного ОТК"
     text = f"PM · Рекомендация по модели: {families} · {qa} · штатный CI/CD и проверка в проде.\n" + text
+    if row.get("ci_event_id") and row.get("ci_deploy_review"):
+        # Retain the PM decision and estimate, but never issue implementation instructions for a review.
+        text = f"PM · {families} · {qa}\n{header}\n{row['goal']}"
     return {"brief": text, **chosen, "work_estimate": _work_estimate(data.get("work_estimate"))}
