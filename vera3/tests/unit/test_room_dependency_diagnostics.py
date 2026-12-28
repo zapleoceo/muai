@@ -90,10 +90,27 @@ async def test_no_cross_room_pairs_or_edges_beyond_terminal_tasks(sqlite_db: Any
         assert cycles == {("other", "b"), ("other", "second")}
 
 
+async def test_public_legacy_node_can_return_to_a_visible_card_outside_the_roots(sqlite_db: Any) -> None:
+    root = card("root", "legacy")
+    legacy = card("legacy", "middle")
+    middle = card("middle", "root", state="in_progress")
+    page = {("main", row.task_id): row for row in [root, middle]}
+    async with get_session() as db:
+        db.add_all([root, legacy, middle])
+        await db.flush()
+        legacy.project = "work"
+        legacy.personal = None
+        await db.flush()
+        with reading_as(False):
+            statuses, cycles = await dependency_facts(db, page, [("main", "root")])
+            assert set(statuses) == cycles == {("main", "root"), ("main", "legacy"), ("main", "middle")}
+
+
 @pytest.mark.parametrize("on_page", [False, True])
 @pytest.mark.parametrize("cycle", [False, True])
+@pytest.mark.parametrize("project", ["personal", "ЛИЧНОЕ", "\tpersonal\t", " СеМьЯ\u00a0"])
 async def test_personal_dependency_is_indistinguishable_from_missing(
-    sqlite_db: Any, on_page: bool, cycle: bool
+    sqlite_db: Any, on_page: bool, cycle: bool, project: str
 ) -> None:
     root = card("root", "bridge" if cycle else "private")
     bridge = card("bridge", "private")
@@ -118,11 +135,19 @@ async def test_personal_dependency_is_indistinguishable_from_missing(
             assert allowed.label_ru == ("Циклическая зависимость задач" if cycle else
                                         "Необходимая задача отменена")
         # Legacy cards use the project until an explicit mark is recorded.
-        private.project = "personal"
+        private.project = project
         private.personal = None
         await db.flush()
         with reading_as(False):
             assert await dependency_facts(db, cards, [key]) == (statuses, cycles)
+        with reading_as(True):
+            assert (await attention_map(db, page, utc_naive_now(), for_display=True))[key].label_ru == allowed.label_ru
+        with reading_as(False):
+            private.project = "work"
+            private.personal = None
+            await db.flush()
+            assert (await attention_map(db, page, utc_naive_now(), for_display=True))[key].label_ru == allowed.label_ru
+            private.project = project
             private.personal = False
             await db.flush()
             public = (await attention_map(db, page, utc_naive_now(), for_display=True))[key]

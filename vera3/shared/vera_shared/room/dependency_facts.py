@@ -18,7 +18,8 @@ def _reachable(part: list[Key], *, sqlite: bool) -> Select:
     """UNION deduplicates vertices, even across cycles and converging branches."""
     t = RoomTaskRow
     edges = case((t.status.not_in(_TERMINAL), t.depends_on)).label("edges")
-    fields = (t.room, t.task_id, t.status, edges)
+    legacy_project = case((t.personal.is_(None), t.project)).label("project")
+    fields = (t.room, t.task_id, t.status, edges, t.personal, legacy_project)
     allowed = visible(t.room, t.task_id)
     if sqlite:
         initial = select(*fields).where(tuple_(t.room, t.task_id).in_(part), allowed)
@@ -35,7 +36,9 @@ def _reachable(part: list[Key], *, sqlite: bool) -> Select:
         child = func.json_each(nodes.c.edges).table_valued("value")
     else:
         child = func.jsonb_array_elements_text(nodes.c.edges).table_valued("value").render_derived()
-    source = nodes.join(child, true())
+    # SQL lower/trim cannot reproduce Python casefold/strip on every database.
+    # Stop at legacy cards until may_name has checked the original project.
+    source = nodes.join(child, nodes.c.personal.is_not(None))
     match = and_(t.room == nodes.c.room, t.task_id == child.c.value, allowed)
     if sqlite:
         # Keep json_each before the key lookup. An inner join can scan the room per node.
@@ -107,12 +110,20 @@ async def dependency_facts(
             graph[key] = {(row.room, dep) for dep in row.depends_on or []}
             todo.extend(graph[key])
 
-    for part in key_parts(outside):
-        query = _reachable(part, sqlite=db.get_bind().dialect.name == "sqlite")
-        for room, task, status, edges in await db.execute(query):
-            key = (room, task)
-            if key not in statuses:
-                statuses[key] = status
-                if edges:
-                    graph[key] = {(room, dep) for dep in edges}
+    requested: set[Key] = set()
+    while outside:
+        requested.update(outside)
+        resume: set[Key] = set()
+        for part in key_parts(outside):
+            query = _reachable(part, sqlite=db.get_bind().dialect.name == "sqlite")
+            for item in await db.execute(query):
+                key = (item.room, item.task_id)
+                if key in statuses or not may_name(item):
+                    continue
+                statuses[key] = item.status
+                if item.edges:
+                    graph[key] = {(item.room, dep) for dep in item.edges}
+                    if item.personal is None:
+                        resume.update(graph[key])
+        outside = resume.difference(statuses, requested)
     return statuses, _cycles(graph)

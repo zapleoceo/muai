@@ -314,3 +314,13 @@ async def test_off_page_cycle_on_postgres(pg_db) -> None:
             assert cycles == {("main", "a"), ("main", "b"), ("main", "c")}
             assert statuses.pop(("main", "hidden")) == "cancelled"
             assert set(statuses) == cycles
+        legacy = await db.get(RoomTaskRow, ("main", "c"))
+        legacy.project = "\tpersonal\t"
+        legacy.personal = None
+        await db.flush()
+        with reading_as(False):
+            limited, blocked = await dependency_facts(db, page, page)
+            assert set(limited) == {("main", "a"), ("main", "b")}
+            assert not blocked
+        with reading_as(True):
+            assert (await dependency_facts(db, page, page))[1] == cycles
