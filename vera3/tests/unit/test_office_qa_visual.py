@@ -67,6 +67,10 @@ def test_anything_else_goes_to_the_model(diff):
     (".menu { color: #000; }", ".other { color: #000; }"),
     ("  content: 'a;color: #000;';", "  content: 'a;color: #111;';"),
     ("  padding: 4px", "  padding: 8px"),
+    ("  padding: 4px;", "  padding: var(--gap-huge);"),
+    ("  gap: var(--gap-small);", "  gap: 8px;"),
+    ("  color: #000;", "  color: var(--ink);"),
+    ("  margin: var(--a) 4px;", "  margin: var(--a) 8px;"),
 ])
 def test_anything_but_a_cosmetic_value_goes_to_the_model(before, after):
     assert visual.reason(change(body=f"-{before}\n+{after}\n"), 1) is None
@@ -79,7 +83,7 @@ def test_an_added_or_removed_line_goes_to_the_model(body):
 
 @pytest.mark.parametrize(("before", "after"), [
     ("#dock button { width:50px; color:#000; }", "#dock button { width:50px; color:#111; }"),
-    ("a:hover{gap:4px;border-radius:6px}", "a:hover{gap:8px;border-radius:var(--radius-control)}"),
+    ("a:hover{color:var(--ink);border-radius:6px}", "a:hover{color:var(--ink);border-radius:8px}"),
     ("  line-height: 1.2;", "  line-height: 1.4;"),
     ("  font-weight: 500;", "  font-weight: 600;"),
     ("  font-size: 13px !important;", "  font-size: 14px !important;"),

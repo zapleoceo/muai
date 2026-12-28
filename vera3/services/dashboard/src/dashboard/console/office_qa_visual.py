@@ -17,10 +17,10 @@ _DOCS = re.compile(r"^vera3/docs/(?:[\w.-]+/)*[\w.-]+\.md$")
 _SHAPE = ("new file mode", "deleted file mode", "old mode", "new mode", "rename ", "copy ",
           "Binary files ", "GIT binary patch")
 _NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
-_TOKEN = r"var\(--[\w-]+\)"
-_COLOR = re.compile(rf"#(?:[0-9a-fA-F]{{3}}|[0-9a-fA-F]{{6}})|{_TOKEN}")
+_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
 _LENGTH = re.compile(rf"(?P<number>{_NUMBER})(?P<unit>px|rem|em)")
-# The only properties the rule reads, with the values that cannot hide, move away or cover anything.
+# The only properties the rule reads, with literal values that cannot hide, move away or cover anything.
+# A `var()` is not one of them: the diff does not say what it stands for.
 _COLORS = ("color", "background-color", "border-color", "outline-color", "text-decoration-color")
 _SPACES = ("padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "margin",
            "margin-top", "margin-right", "margin-bottom", "margin-left", "gap", "row-gap", "column-gap",
@@ -50,7 +50,7 @@ def _cosmetic(name: str, value: str) -> bool:
     if name in _SPACES:
         parts = value.split()
         return len(parts) <= 4 and all(
-            part == "0" or re.fullmatch(_TOKEN, part) or _within(part, {"px": (0, 64), "rem": (0, 4), "em": (0, 4)})
+            part == "0" or _within(part, {"px": (0, 64), "rem": (0, 4), "em": (0, 4)})
             for part in parts)
     if name == "font-size":
         return _within(value, {"px": (10, 32), "rem": (0.65, 2), "em": (0.65, 2)})
@@ -61,13 +61,20 @@ def _cosmetic(name: str, value: str) -> bool:
     return value == "0" or _within(value, {"px": (0, 2), "em": (0, 0.2)})
 
 
-def _skeleton(line: str) -> str | None:
-    """The line with cosmetic values taken out, or None when one of them is not harmless."""
-    if any(mark in line for mark in _DISGUISE):
-        return None
-    if not all(_cosmetic(found["name"], found["value"]) for found in _DECLARATION.finditer(line)):
-        return None
-    return _DECLARATION.sub(lambda found: found["lead"] + found["name"] + found["colon"] + "?", line)
+def _same_but_values(before: str, after: str) -> bool:
+    """Whether only cosmetic values differ, and each differing pair is harmless on both sides."""
+    if any(mark in before + after for mark in _DISGUISE):
+        return False
+
+    def shape(line: str) -> str:
+        return _DECLARATION.sub(lambda found: found["lead"] + found["name"] + found["colon"] + "?", line)
+
+    if shape(before) != shape(after):
+        return False
+    pairs = zip(_DECLARATION.finditer(before), _DECLARATION.finditer(after), strict=True)
+    return all(old["value"] == new["value"] or
+               (_cosmetic(old["name"], old["value"]) and _cosmetic(new["name"], new["value"]))
+               for old, new in pairs)
 
 
 def _only_values(body: str) -> int | None:
@@ -84,8 +91,7 @@ def _only_values(body: str) -> int | None:
             if len(old) != len(new):
                 return None
             for before, after in zip(old, new, strict=True):
-                shape = _skeleton(before)
-                if shape is None or shape != _skeleton(after):
+                if not _same_but_values(before, after):
                     return None
             count += len(old) + len(new)
             old, new = [], []
