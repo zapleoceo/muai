@@ -289,7 +289,7 @@ async def test_owner_hears_when_a_rule_starts_feeding_chats_to_the_model(monkeyp
         await deliver(s.bot, OWNER)
         [(chat, html, _)] = s.bot.sent
         assert chat == OWNER and f"Правило {s.rule.id}" in html and "модели" in html
-        assert "типы group" in html and "отключите доступ модели" in html and "allow_llm" not in html
+        assert "виды чатов: группы" in html and "отключите доступ модели" in html and "allow_llm" not in html
         await react_llm_notice.announce()
         await deliver(s.bot, OWNER)
         assert len(s.bot.sent) == 1
