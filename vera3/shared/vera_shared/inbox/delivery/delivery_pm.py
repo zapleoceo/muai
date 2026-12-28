@@ -17,7 +17,7 @@ from vera_shared.inbox.delivery import (
     selection,
 )
 from vera_shared.office import common_pool, fitness, pm_lease_refusal, pm_owner_choice
-from vera_shared.office.dispatch import offers_repo
+from vera_shared.office.dispatch import offers_repo, retry_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
 from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED, PM_WAITING_ASSIGNEE, UNPREPARED
@@ -151,8 +151,11 @@ async def _deliver_pm(db, item, task, now, policy):
                 db, task, {**pending, "target": waiting_assignee}, exhausted)
         jobs.finish(item, "waiting_model", reason=reason, **retry_context,
                     due=now + timedelta(seconds=15))
-        return (automatic and task.responsible != PM_WAITING_ASSIGNEE
-                and is_canary(task.project))
+        if not automatic or not is_canary(task.project):
+            return False
+        return task.responsible != PM_WAITING_ASSIGNEE or (
+            not routes and not exhausted and pm_owner_choice.awaits_pick(task, policy)
+            and await retry_repo.has_free_broker(db, task.project, now))
     route = routes[replacement]
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
     attempt = details.get("attempt", 0) + 3
