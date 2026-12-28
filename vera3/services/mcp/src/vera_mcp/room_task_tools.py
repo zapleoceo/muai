@@ -121,14 +121,15 @@ async def room_task_metadata_correct(
     ctx: Context, room: Room = "main",
     responsible: Annotated[str | None, Field(max_length=128)] = None,
     next_action: Annotated[str | None, Field(max_length=2000)] = None,
+    verification_from_revision: Annotated[int | None, Field(ge=1)] = None,
 ) -> dict[str, Any]:
-    """Correct responsible/next_action without claiming or reporting progress; dot only, no active hold."""
+    """Correct responsible/next_action without claiming or reporting progress; dot only, no active hold. For a new read-only post-release verification, supply exact accepted verification_from_revision, responsible=PM, and next_action; fresh deployed evidence required."""
     if not flags.on("ROOM_METADATA_ENABLED"):
         raise ValueError("metadata correction is disabled")
     result = await task_metadata.correct_metadata(
         room=_room(room), task_id=task_id, agent=client_of(ctx),
         expected_updated_at=expected_updated_at, reason=reason,
-        responsible=responsible, next_action=next_action)
+        responsible=responsible, next_action=next_action, verification_from_revision=verification_from_revision)
     return {"ok": True, **result, "task": task_view(result["task"])}
 
 

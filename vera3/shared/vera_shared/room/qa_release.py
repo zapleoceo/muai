@@ -11,6 +11,7 @@ from vera_shared.room.owner_block import owner_continue_event
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import SHA, _current, _write, latest, no_code, system_repo
 from vera_shared.room.qa_independence import authors_of, is_author, same_worker, verdict_by
+from vera_shared.room.review_guard import verification_event
 from vera_shared.room.task_errors import TaskBusy
 
 
@@ -77,7 +78,7 @@ async def _back_for_rework(db, row, event):
     A lease that only ran out is not a return."""
     returned = or_(and_(Event.kind == "released", Event.data["status"].as_string() == "open"),
                    and_(Event.kind == "watchdog_action", Event.data["action"].as_string() == "pm_requeue"),
-                   Event.kind == "recovered", owner_continue_event())
+                   Event.kind == "recovered", owner_continue_event(), verification_event())
     return await db.scalar(select(Event.id).where(
         Event.room == row.room, Event.task_id == row.task_id, Event.id > event.id, returned).limit(1)) is not None
 

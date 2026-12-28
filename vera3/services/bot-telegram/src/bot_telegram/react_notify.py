@@ -15,7 +15,7 @@ from vera_shared.telegram_react import settings, urgent
 from vera_shared.telegram_react.match import Incoming, incoming_from_event
 from vera_shared.timeutil import utc_naive_now
 
-from bot_telegram.message_style import Field, Quote, card
+from bot_telegram.message_style import Field, Quote, card, link
 
 log = logging.getLogger(__name__)
 EXCERPT_CHARS = 200
@@ -24,7 +24,9 @@ DIGEST_CHATS = 20
 NOTIFIED = react_feed.NOTIFIED
 RATE_LIMITED = react_feed.RATE_LIMITED
 LIMIT_NOTE = ("Лимит уведомлений о новых сообщениях на этот час исчерпан — остальные "
-              "пропускаю молча. Сами сообщения сохранены.")
+              "пропускаю молча. Сами сообщения сохранены. Действий не требуется; "
+              "прочитать их можно во «Входящих»: https://my.zapleo.com/#inbox")
+NO_ACTION = "Что сделать: если нужен ответ, откройте сообщение."
 
 
 def excerpt(text: str, chars: int = EXCERPT_CHARS) -> str:
@@ -36,19 +38,25 @@ def incoming_fields(item: Incoming) -> list[Field]:
     return [("От кого", item.sender_name), ("Чат", item.chat_title or item.chat_id)]
 
 
-def notice_html(item: Incoming, rule: Rule) -> str:
+def event_link(event_id: int | None) -> str:
+    """Link to the message in the Pult; empty when the event is unknown."""
+    return f"\n\n{link('Сообщение в Пульте', f'https://my.zapleo.com/#event:{event_id}')}" if event_id else ""
+
+
+def notice_html(item: Incoming, rule: Rule, action: str = NO_ACTION) -> str:
     return card(f"Новое сообщение по правилу «{rule.name}»", incoming_fields(item),
-                [Quote(excerpt(item.text))])
+                [Quote(excerpt(item.text))], note=action) + event_link(item.event_id)
 
 
 def urgent_html(item: Incoming, answer: str | None) -> str:
     """The lines are recognised by the inbox (`own_service_notice`): keep them in step."""
-    return card(settings.QUESTION_ANSWER_TITLE if answer else settings.URGENT_TITLE,
+    html = card(settings.QUESTION_ANSWER_TITLE if answer else settings.URGENT_TITLE,
                 [("От кого", " ".join(item.sender_name.split())[:80] or "Собеседник")],
-                [*([answer] if answer else []), Quote(
-                    "Спасибо, время увидел." if answer else urgent.suggestion(item.text),
-                    "Вариант ответа")],
-                note="Собеседнику ничего не отправлено.")
+                [*([answer] if answer else ["Срочная просьба в личном чате."]),
+                 Quote("Спасибо, время увидел." if answer else urgent.suggestion(item.text), "Вариант ответа"),
+                 "Что сделать: откройте сообщение и ответьте, если нужно."])
+    # The final line is a stable service-notice marker.
+    return html + event_link(item.event_id) + "\nСобеседнику ничего не отправлено."
 
 
 async def notify(item: Incoming, rule: Rule, *, answer: str | None = None) -> tuple[str, list[Letter]]:
@@ -82,7 +90,9 @@ def digest_html(rule: Rule, items: list[Incoming]) -> str:
     rest = [f"И ещё чатов: {len(chats) - DIGEST_CHATS}"] if len(chats) > DIGEST_CHATS else []
     return card(f"Сводка по правилу «{rule.name}»",
                 [("Сообщений", len(items)), ("Чатов", len(chats))],
-                [Quote("\n".join(lines)), *rest])
+                [Quote("\n".join(lines)), *rest],
+                note="Действий не требуется: это сводка, сами сообщения сохранены во «Входящих».") + (
+        f"\n\n{link('Входящие в Пульте', 'https://my.zapleo.com/#inbox')}")
 
 
 async def post_due_digests(rules: list[Rule]) -> int:

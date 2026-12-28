@@ -29,5 +29,5 @@ async def letters_mark(left: datetime, right: datetime) -> tuple[str, ...]:
         postgres = s.bind.dialect.name == "postgresql"
         edits = cast(cast(literal_column("events.xmin"), String), BigInteger) if postgres else func.length(E.content_text)
         stmt = select(func.count(), func.max(E.id), func.sum(edits)).select_from(E).where(
-            E.triage_status == "done", *letter_query.permitted(), E.occurred_at >= left, E.occurred_at < right, letter_query.with_money())
+            E.triage_status == "done", *letter_query._candidate_permitted(), E.occurred_at >= left, E.occurred_at < right, letter_query.with_money())
         return tuple(str(value) for value in (await s.execute(stmt)).one())

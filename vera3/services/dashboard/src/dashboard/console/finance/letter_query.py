@@ -25,13 +25,29 @@ def enabled() -> bool:
     return bool(_scope())
 
 
-def permitted():
+def _bank_receipt():
+    """Официальное банковское уведомление BIDV по отправителю и теме. Чей счёт, решает разбор письма, не запрос."""
+    return ((E.source == "gmail") & func.lower(E.metadata_["from"].as_string()).regexp_match(bidv.SENDER)
+            & E.metadata_["subject"].as_string().regexp_match(bidv.SUBJECT))
+
+
+def _source_scope():
+    """Shared owner-allowed sources and Veranda exclusion."""
     headers = [E.metadata_[key].as_string() for key in VERANDA_MAIL_FIELDS]
     pattern = veranda_mail_pattern()
     excluded = or_(*(func.lower(func.coalesce(value, "")).regexp_match(pattern)
                      for value in headers))
-    return (E.project == "personal", tuple_(E.source, E.account).in_(sorted(_scope())),
-            or_(E.source != "gmail", ~excluded))
+    return (tuple_(E.source, E.account).in_(sorted(_scope())), or_(E.source != "gmail", ~excluded))
+
+
+def permitted():
+    """Personal project only: gap statistics cannot verify ownership without parsing."""
+    return (E.project == "personal", *_source_scope())
+
+
+def _candidate_permitted():
+    """Cross-project bank candidates are admitted only for exact own-account extraction."""
+    return (or_(E.project == "personal", _bank_receipt()), *_source_scope())
 
 
 def _signals():
@@ -50,12 +66,12 @@ def with_money():
 
 
 def query():
-    # Do not load other accounts, unclassified projects, or unrelated message bodies.
+    # Load only allowed accounts: cross-project mail must have exact bank headers.
     text, financial, attachment = _signals()
     return select(E.id, E.source, E.account, E.project, E.occurred_at.label("at"),
                   E.metadata_.label("meta"), E.triage_metadata.label("triage"),
                   E.content_extra.label("extra"), E.content_text.label("content")).where(
-        E.triage_status == "done", *permitted(),
+        E.triage_status == "done", *_candidate_permitted(),
         or_(text & E.content_text.regexp_match(financial), text & E.metadata_["subject"].as_string().regexp_match(financial),
             attachment))
 
@@ -64,7 +80,7 @@ def received(left: datetime, right: datetime):
     """Период писем. Кто называет день оплаты в тексте или вложении, берётся с запасом: месяц строки определяет этот день."""
     named = or_(*(text.regexp_match(receipt.DAYS) for text in (
         E.content_text, E.metadata_["subject"].as_string(), cast(E.content_extra["attachments"], String))),
-                (E.source == "gmail") & E.metadata_["from"].as_string().regexp_match(bidv.SENDER))
+                (E.source == "gmail") & func.lower(E.metadata_["from"].as_string()).regexp_match(bidv.SENDER))
     return or_((E.occurred_at >= left) & (E.occurred_at < right),
                named & (E.occurred_at >= left - receipt.EARLY) & (E.occurred_at < right + receipt.LATE))
 

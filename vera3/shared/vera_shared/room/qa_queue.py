@@ -23,6 +23,7 @@ from vera_shared.room.qa_independence import (
     reviewer_of,
     verdict_by,
 )
+from vera_shared.room.review_guard import verification_after
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.timeutil import utc_naive_now
@@ -44,6 +45,7 @@ async def pending(room: str, after: int = 0, *, review_only: bool = False, urgen
         ids = select(func.max(Event.id)).where(Event.room == room, Event.kind.in_(KINDS)).group_by(Event.task_id)
         q = select(Event, Task).join(Task, (Task.room == Event.room) & (Task.task_id == Event.task_id)).where(
             Event.id.in_(ids), Event.kind.in_(states), visible(Event.room, Event.task_id),
+            ~verification_after(Event.id, Event.room, Event.task_id),
             Task.lease_until > now,
             Task.status.in_(HELD_STATUSES)).order_by(Event.id).limit(30)
         if urgent_only:
@@ -157,7 +159,8 @@ async def instructions(room, tasks):
         ids = select(func.max(Event.id)).where(
             Event.room == room, Event.task_id.in_([t["task_id"] for t in tasks]),
             Event.kind.in_(KINDS)).group_by(Event.task_id)
-        events = await db.scalars(select(Event).where(Event.id.in_(ids)))
+        events = await db.scalars(select(Event).where(Event.id.in_(ids),
+                                                      ~verification_after(Event.id, Event.room, Event.task_id)))
         return {e.task_id: {"state": e.kind, "revision": e.id, "sha": (e.data or {}).get("sha"),
                             **({"no_code": True} if no_code(e) else {})}
                 for e in events}

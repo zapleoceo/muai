@@ -68,7 +68,13 @@ from vera_shared.room.personal import is_personal
 from vera_shared.room.qa_independence import LEASE as QA_LEASE
 from vera_shared.room.qa_independence import RESERVE as QA_RESERVE
 from vera_shared.room.release_wait import exact_release_report, release_ref
-from vera_shared.room.review_guard import SUBMISSIONS, hand_in_news, handed_in
+from vera_shared.room.review_guard import (
+    SUBMISSIONS,
+    VERIFICATION_SLOT,
+    hand_in_news,
+    handed_in,
+    verification_event,
+)
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH
 from vera_shared.timeutil import parse_iso_naive
@@ -391,6 +397,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
     if for_display or latest_qa is not None:
         slots[_LATEST_QA] = RoomTaskEventRow.kind.in_(("qa_required", *SUBMISSIONS))
     if for_display:
+        slots[VERIFICATION_SLOT] = verification_event()
         slots[_LATEST_WAIT] = RoomTaskEventRow.kind == "waiting"
     last = await last_events(s, cards, slots)
     found: dict[Key, Attention] = {}
@@ -400,6 +407,12 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         marks = last.get(key, {})
         if latest_qa is not None:
             latest_qa[key] = marks.get(_LATEST_QA)
+        if for_display and (marker := marks.get(VERIFICATION_SLOT)):
+            qa = marks.get(_LATEST_QA)
+            if qa and marker[0] > qa[0] and (marker[3] or {}).get(VERIFICATION_SLOT, {}).get("qa_revision") == str(qa[0]):
+                marks.pop(_LATEST_QA)
+            else:
+                marks.pop(VERIFICATION_SLOT)
         folded = folded_pauses(marks)
         claim = marks.get(CLAIMED)
         found[key] = attention(
@@ -441,10 +454,11 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         batched = {key for key, details in found.items() if details.batched}
         stages = await batch_stages(s, batched, now) if batched else {}
         reviewed = {key: pr for key, row in cards.items() if (pr := _qa_pr(row, last.get(key, {}).get(_LATEST_QA)))}
-        release = {key: (pr.repo.split("/", 1)[1], pr.number) for key, row in cards.items() if (pr := release_ref(row))}
+        release = {key: (pr.repo.split("/", 1)[1], pr.number) for key, row in cards.items() if (pr := release_ref(row)) and not last.get(key, {}).get(VERIFICATION_SLOT)}
         reported: dict[Key, tuple[Pair, str]] = {}
         for key, row in cards.items():
-            if key not in release and key not in reviewed and (binding := exact_release_report(row)):
+            if (key not in release and key not in reviewed and not last.get(key, {}).get(VERIFICATION_SLOT)
+                    and (binding := exact_release_report(row))):
                 ref, sha = binding
                 reported[key] = ((ref.repo.split("/", 1)[1], ref.number), sha)
         unresolved = await _dependencies(s, cards, found, set(release) | set(reviewed) | set(reported))
@@ -471,6 +485,8 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             if wait:
                 stage = "waiting"
             action = _board_action(row, att, stage, now, qa, snapshot, pending)
+            if last.get(key, {}).get(VERIFICATION_SLOT) and stage in ("new", "work") and action:
+                action = {**action, "condition": "Фактическая проверка уже выпущенного результата; без нового выпуска"}
             reported_work = report and stage in ("new", "work", "stuck")
             pipeline = None
             if current and clear and (stage in ("check", "release") or reported_work):

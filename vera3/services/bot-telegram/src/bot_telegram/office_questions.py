@@ -74,12 +74,15 @@ def _body(question: Question, title: str | None, *, reminder: bool = False, reas
         subject = subject[:83].rstrip() + "…"
     heading = f"{HEADER}{question.qid} · {subject or 'Нужен ваш ответ'}"
     prompt = " ".join(redact_view(question.question).split())
-    if len(prompt) > 320:
-        prompt = prompt[:176].rstrip() + " … " + prompt[-140:].lstrip()
+    if len(prompt) > 270:
+        # Keep the actual opening and final question; details stay at the linked source.
+        first = prompt[:115].rsplit(" ", 1)[0] or prompt[:115]
+        last = prompt[-115:].split(" ", 1)[-1] or prompt[-115:]
+        prompt = f"{first} … (подробности в карточке) … {last}"
     note = "Напоминание: вопрос ждёт ответа больше суток.\n\n" if reminder else ""
     if reason:
         note += reason + "\n\n"
-    return f"{heading}\n\n{REPEAT_NOTE if repeat else ''}{note}{prompt}"
+    return f"{heading}\n\n{REPEAT_NOTE if repeat else ''}{note}{prompt}\n\nОтветьте на это сообщение."
 
 
 async def _new_receipt(db: AsyncSession, qid: int) -> Item | None:

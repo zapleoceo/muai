@@ -8,6 +8,7 @@ import re
 from aiogram.types import Message
 from vera_shared.inbox import owner_actions
 from vera_shared.inbox.alarm import Alarm, alarm_event, mail_alarm
+from vera_shared.room.office_report import task_link
 from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.message_style import card
@@ -21,16 +22,29 @@ _MINE = re.compile(
     r"|я (?:вошел|входил|зашел|заходил|авторизовался))(?: с (?:ноутбука|ноута|телефона|смартфона|компьютера))?[.!]*")
 
 
+URGENT_ACTION = "Что сделать: проверьте исходное сообщение в Пульте."
+SECURITY_ACTION = "Что сделать: проверьте, ожидаемо ли это событие; если нет, проверьте доступ в соответствующем сервисе."
+
+
 def _message(alarm: Alarm) -> tuple[str, str]:
     link = f"https://my.zapleo.com/#event:{alarm.event_id}"
     title = "Срочное сообщение" if alarm.urgent else "Тревога безопасности"
-    tail = "\n\nDOT и Claude Duet получили карточку." if alarm.task_id else ""
+    # Old queued alarms may not contain a description with an action.
+    action = URGENT_ACTION if alarm.urgent else SECURITY_ACTION
+    blocks = [alarm.description] if alarm.description else []
+    if not alarm.urgent or "Что сделать:" not in alarm.description:
+        blocks.append(action)
     if alarm.login:
-        tail = f"\n\n{ASK}{tail}"
-    blocks = [alarm.title, *([alarm.description] if alarm.description else [])]
-    plain = "\n".join(blocks)
-    return (f"{card(title, blocks=blocks)}\n\n{styled_link('Сообщение в Пульте', link)}{tail}",
-            f"{title}\n\n{plain}\n\nСообщение в Пульте {link}{tail}")
+        blocks.append(ASK)
+    html = card(title, [("Источник" if alarm.urgent else "Что произошло", alarm.title)], blocks)
+    plain = f"{title}\n{'Источник' if alarm.urgent else 'Что произошло'} — {alarm.title}\n\n" + "\n\n".join(blocks)
+    tail_html, tail_plain = "", ""
+    if alarm.task_id:
+        task = task_link(alarm.task_id)
+        tail_html = "\n" + styled_link("Карточка Офиса", task)
+        tail_plain = "\nКарточка Офиса " + task
+    return (f"{html}\n\n{styled_link('Сообщение в Пульте', link)}{tail_html}",
+            f"{plain}\n\nСообщение в Пульте {link}{tail_plain}")
 
 
 async def post_alarm() -> bool:

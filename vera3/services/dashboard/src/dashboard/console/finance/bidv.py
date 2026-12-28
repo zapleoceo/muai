@@ -32,6 +32,9 @@ SHOP = re.compile(r"\btại/\s*at\s*:\s*(.{2,80}?)\s+(?:mã|trạng\s+thái)\s+g
 ZONE = timezone(timedelta(hours=7))
 EARLY, LATE = timedelta(days=1), timedelta(days=31)
 SENDER = r"@bidv\.com\.vn>?\s*$"
+#: Те же две темы, что TRANSFER и CARD, но в синтаксисе, который понимает и база: для отбора писем в запросе.
+SUBJECT = (r"(?i)^\s*(?:(?:interbank|win?thin bidv) transfer receipt"
+           r"|bidv - thông báo (?:hoàn trả |hủy )?giao dịch thẻ (?:không )?thành công)\s*$")
 
 
 @dataclass(frozen=True)

@@ -297,7 +297,9 @@ async def test_failure_of_an_order_of_the_owner_is_told_at_night_once(sqlite_db,
 
     async with get_session() as db:
         db.add_all([RoomTaskRow(room="main", task_id=key, title=f"Заказ {key}", created_by="office_dashboard",
-                                project="Vera", created_at=at, updated_at=at)
+                                project="Vera", created_at=at, updated_at=at,
+                                status="cancelled" if key in ("own-2", "own-3") else "blocked",
+                                note="Не получен документ" if key == "own-1" else None)
                     for key in ("own-old", "own-1", "own-2", "own-3", "own-asked", "agent-1", "help-vc")])
         db.add(RoomTaskQuestionRow(room="main", task_id="own-asked", asked_by="claude", question="?", status="open"))
         db.add(failed("own-old"))
@@ -311,6 +313,7 @@ async def test_failure_of_an_order_of_the_owner_is_told_at_night_once(sqlite_db,
     assert await deliver_due(send, NIGHT) == 2
     first, second = (call.args[0] for call in send.await_args_list)
     assert "остановилось" in first and "Заказ own-1" in first and "#task:main:own-1" in first
+    assert "Не получен документ" in first
     assert "отменено" in second and "Заказ own-2" in second
 
 
@@ -337,7 +340,7 @@ async def test_the_bot_sends_mail_without_link_previews(monkeypatch):
 async def test_failure_committed_after_its_younger_neighbour_is_not_lost(sqlite_db, monkeypatch):
     monkeypatch.setattr(office_closures, "owner_words", AsyncMock(return_value="просьба"))
     async with get_session() as db:
-        db.add_all([RoomTaskRow(room="main", task_id=key, title=key, created_by="office_dashboard", project="Vera")
+        db.add_all([RoomTaskRow(room="main", task_id=key, title=key, created_by="office_dashboard", project="Vera", status="blocked")
                     for key in ("slow", "quick")])
     assert await office_closures.post_failures(DAY, view.failed_html) == 0
     # The slow transaction took number 1 half an hour before the quick one took number 2 and was committed.
@@ -353,11 +356,22 @@ async def test_failure_committed_after_its_younger_neighbour_is_not_lost(sqlite_
 
 
 @pytest.mark.asyncio
+async def test_recovered_task_does_not_send_old_failure(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office_closures, "owner_words", AsyncMock(return_value="просьба"))
+    assert await office_closures.post_failures(DAY, view.failed_html) == 0
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="t", title="t", created_by="office_dashboard",
+                           project="Vera", status="open"))
+        db.add(RoomTaskEventRow(room="main", task_id="t", kind="blocked", agent="claude", at=DAY, data={}))
+    assert await office_closures.post_failures(DAY + timedelta(seconds=10), view.failed_html) == 0
+
+
+@pytest.mark.asyncio
 async def test_question_right_after_the_stop_comes_alone(sqlite_db, monkeypatch):
     monkeypatch.setattr(office_closures, "owner_words", AsyncMock(return_value="просьба"))
     assert await office_closures.post_failures(DAY, view.failed_html) == 0
     async with get_session() as db:
-        db.add(RoomTaskRow(room="main", task_id="t", title="t", created_by="office_dashboard", project="Vera"))
+        db.add(RoomTaskRow(room="main", task_id="t", title="t", created_by="office_dashboard", project="Vera", status="blocked"))
         db.add(RoomTaskEventRow(room="main", task_id="t", kind="blocked", agent="claude", at=DAY, data={}))
     assert await office_closures.post_failures(DAY + timedelta(seconds=2), view.failed_html) == 0
     async with get_session() as db:
