@@ -147,3 +147,24 @@ async def test_urgent_wake_preserves_batch_retry_and_next_hour(monkeypatch):
         now += timedelta(hours=1)
         qa_worker.wake_review()
         assert await asyncio.wait_for(calls.get(), 1) == now.replace(minute=0)
+
+
+async def test_manual_approval_is_refused_while_a_proposal_patch_is_unapplied(monkeypatch):
+    repo = {"full_name": "zapleoceo/muai"}
+
+    def github(request):
+        path = request.url.path
+        if path.endswith("/actions/runs/29"):
+            return httpx.Response(200, json={
+                "id": 29, "head_sha": HEAD, "head_repository": repo, "event": "pull_request",
+                "path": ".github/workflows/deploy.yml", "status": "completed", "conclusion": "success"})
+        if path.endswith("/pulls/7/files"):
+            return httpx.Response(200, json=[{"filename": "office-proposed/run-7.patch", "status": "added"}])
+        return httpx.Response(200, json={
+            "number": 7, "state": "open", "draft": False, "changed_files": 1,
+            "head": {"sha": HEAD, "repo": repo}, "base": {"ref": "master", "sha": BASE, "repo": repo}})
+
+    client = qa_worker.ci_github.client
+    monkeypatch.setattr(qa_worker.ci_github, "client", lambda: client(httpx.MockTransport(github)))
+    with pytest.raises(qa_worker.ReviewSourceMismatch, match="неприменённый патч"):
+        await qa_worker.manual_proof(ITEM, 29, True)

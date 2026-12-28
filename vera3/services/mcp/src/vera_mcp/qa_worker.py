@@ -70,8 +70,11 @@ async def manual_proof(item, ci, approved):
             response = await http.get(f"/repos/zapleoceo/{repo}/actions/runs/{ci}")
             run = response.raise_for_status().json()
             pull = await current_pull(http, item)
-        except (httpx.HTTPError, KeyError, TypeError) as exc:
+            names = await _listed(http, f"/repos/zapleoceo/{repo}", {**pull, "number": item["pr"]}) if approved and pull.get("changed_files") else []
+        except (httpx.HTTPError, KeyError, TypeError, qa_coverage.Incomplete) as exc:
             raise ReviewSourceMismatch("Не удалось подтвердить версию и CI на GitHub") from exc
+    if problem := qa_source.unapplied(names):
+        raise ReviewSourceMismatch(problem, "unapplied_patch")
     if (run.get("id") != ci or not qa_source.own_run(item, run) or run.get("status") != "completed"
             or run.get("conclusion") not in ("success", "failure")
             or approved and run["conclusion"] != "success"):
@@ -127,6 +130,8 @@ async def review_diff(http: httpx.AsyncClient, item: dict, receipt: dict | None 
                         "too_long", qa_coverage.too_long(f"больше {4 * _MAX_DIFF} символов", _MAX_DIFF))
                 content.extend(chunk)
         patch = content.decode("utf-8", errors="replace")
+        if problem := qa_source.unapplied_in_diff(patch):
+            raise ReviewSourceMismatch(problem, "unapplied_patch")
         covered = qa_coverage.coverage(patch, names, pull["changed_files"], limit=_MAX_DIFF)
     except qa_coverage.Incomplete as exc:
         raise ReviewSourceMismatch(f"{exc}.", exc.cause) from exc

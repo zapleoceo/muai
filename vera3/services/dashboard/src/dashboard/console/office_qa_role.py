@@ -335,6 +335,8 @@ async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
         memo = review.begin(item, pull, run, await github.diff(item["repo"], pull["base"]["sha"], item["sha"]))
         memo["policy"] = policy.receipt
     text = await github.diff(item["repo"], memo["base"], item["sha"])
+    if problem := qa_source.unapplied_in_diff(text):
+        return _refuse(item, revision, problem)
     return review.request(memo, text, goal, policy.prompt)
 
 

@@ -46,6 +46,7 @@ from vera_shared.office.registry.access_workspaces_service import (  # noqa: E40
     register_workspace,
 )
 from vera_shared.office.routing.grants_service import set_project_grants  # noqa: E402
+from vera_shared.room.qa_source import unapplied, unapplied_in_diff  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 SHA = "b" * 40
@@ -281,7 +282,7 @@ async def test_run_on_an_attested_card_ends_visibly_without_retry(
      "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (publish_failed)"),
     ({"branch": None, "head_sha": None, "error_class": "workspace_path_refused"},
      "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (workspace_path_refused): ветки и PR нет. "
-     "Брокер отказал: вложенный git-репозиторий, ссылка за пределы проекта"),
+     "Брокер отказал: правки затронули настройки инструментов (.claude/"),
     ({"branch": None, "head_sha": None, "error_class": "publish_failed",
       "message": "refused path:\n .claude/settings.json " + "x" * 400},
      "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (publish_failed): ветки и PR нет. "
@@ -657,3 +658,12 @@ async def test_a_patch_of_protected_files_is_named_for_the_reviewer() -> None:
         f"{read_first(['VERA.md'])}. {apply_first([patch])}")
     assert await notice([{"filename": patch, "status": "removed"}]) is None
     assert await notice([{"filename": "office-proposed/notes.patch"}]) is None
+
+
+def test_an_unapplied_patch_is_not_accepted() -> None:
+    patch = "office-proposed/run-7.patch"
+    added = f"diff --git a/{patch} b/{patch}\nnew file mode 100644\n+diff --git a/x b/x\n"
+    assert patch in unapplied_in_diff(added)
+    assert unapplied_in_diff(f"diff --git a/{patch} b/{patch}\ndeleted file mode 100644\n") is None
+    assert unapplied_in_diff(f"+diff --git a/{patch} b/{patch}\n") is None
+    assert unapplied(["vera3/x.py"]) is None and patch in unapplied([patch])

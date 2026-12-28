@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from vera_shared.room.qa_source import PROPOSED_PATCH
+
 log = logging.getLogger(__name__)
 
 #: by file name in any directory: a moved document stays an instruction
@@ -24,14 +26,12 @@ MAX_COMPARED = 300
 UNCHECKED = ("Список изменённых файлов проверить не удалось: до слияния человек должен посмотреть, "
              "не меняются ли инструкции для агентов")
 _SHA = re.compile(r"[0-9a-f]{40}")
-#: the broker's patch of the files it did not commit in place (AIbroker, executor_publish.py)
-_PATCH = re.compile(r"office-proposed/run-[0-9]+\.patch")
 PROPOSED = "Служебные файлы предложены патчем"
 
 
 def apply_first(patches: list[str]) -> str:
     return (f"{PROPOSED} ({', '.join(patches)}): до слияния прочитать, выполнить "
-            "`git apply --index <патч>` и `git rm -f <патч>`, закоммитить и дождаться CI")
+            "`git apply --index <патч>` и `git rm -f <патч>`, закоммитить, дождаться CI и сдать новый SHA на ОТК")
 
 
 def _patches(files: Any) -> list[str]:
@@ -40,7 +40,7 @@ def _patches(files: Any) -> list[str]:
         return []
     return sorted(item["filename"] for item in files
                   if isinstance(item, dict) and isinstance(item.get("filename"), str)
-                  and item.get("status") != "removed" and _PATCH.fullmatch(item["filename"]))
+                  and item.get("status") != "removed" and PROPOSED_PATCH.fullmatch(item["filename"]))
 
 
 def read_first(names: list[str]) -> str:
