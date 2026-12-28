@@ -43,6 +43,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 from dashboard import (
     pm_completion,
     pm_ready_retries,
+    pm_release_review,
     pm_review_wait,
     pm_sweep,
     pm_waiting,
@@ -115,10 +116,15 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     resumed: set[str] = set()
     red: set[tuple[str, str]] = set()
     submitted: dict[str, dict[str, Any]] = {}
+    replies: dict[str, tuple[int, int, int]] = {}
     marked = await _verification_keys(db, keys)
     verification = dict((await db.execute(_verification_history(room, marked))).all()) if marked else {}
     releases, fences = {}, {}
     for key, ident, kind, data, at, agent, fence in await db.execute(_history(room, keys)):
+        if kind == "watchdog_action" and agent == "watchdog" and (data or {}).get("action") == block_review_reply.RELEASE_REPLY:
+            replies[key] = (data.get("qa_revision"), fence, data.get("reply_id"))
+            result.setdefault(key, {"at": at, "id": ident, "release_review": True})
+            continue
         if (kind == "watchdog_action" and agent == "watchdog" and (data or {}).get("action") == "pr_release_wait"
                 and key not in resumed and ident > verification.get(key, 0)):
             releases.setdefault(key, (data, at, fence))
@@ -141,6 +147,8 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
             if key not in stages:
                 submitted[key] = data or {}
                 fences[key] = fence
+                if kind == "qa_passed" and key in replies and replies[key][0] == ident:
+                    result[key].update(reply_fence=replies[key][1], release_reply=replies[key][2])
             stages.setdefault(key, (kind, at))
         if key in result:
             continue
@@ -262,6 +270,11 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
         due = (label.since or row.updated_at) + _GRACE
     if prior.get("notified"):
         due = max(due, prior["at"] + timedelta(minutes=15))
+    if (prior.get("stage") == "qa_passed" and prior.get("noticed_stage") == "qa_passed"
+            and prior.get("parked") in (pm_waiting.COORDINATOR, pm_waiting.NOBODY)
+            and label.state == "unassigned"):
+        # Backoff belongs to reminders, not to finding a listener for a stranded release.
+        return due if due <= now else None
     if prior.get("action") in _ACTIONS:
         if (row.auto_pickup and label.state == "unassigned" and not prior.get("stage_at")
                 and prior.get("state") == "unassigned" and not row.waiting_reason
@@ -399,7 +412,8 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             # A stale delivery can require a check but never an acceptance request.
             prior["stage"] = "review"
         acceptance = prior.get("stage") in ("qa_deployed", "release_check")
-        recovered = None if external or self_queue or acceptance else await recover(db, row, label, now)
+        release = prior.get("stage") == "qa_passed"
+        recovered = None if external or self_queue or acceptance or release else await recover(db, row, label, now)
         review = not self_queue and not acceptance and _expired_block(row, label, prior, now)
         if review:
             due = now + timedelta(minutes=15)
@@ -462,13 +476,27 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             else:
                 action = (f"Ответ {instead or 'владельца'} получен. Пока нет доступного исполнителя, который может "
                           "подтвердить его. Подбери замену по правилам проекта.")
+        backup = None
+        if (release and stage == "qa_passed" and not external and prior.get("release_reply")
+                and prior.get("reply_fence") == row.fencing_token):
+            action = (f"Получен отчёт о проверке №{prior['release_reply']}. Сверь факты и назначь следующий шаг. "
+                      "Отчёт не подтверждает приёмку или выпуск.")
+        elif release and stage == "qa_passed" and not live and not external and label.state == "unassigned":
+            backup = await pm_release_review.backup(db, row, now, prior)
+            if backup:
+                target, recipient, message_status = backup.name, backup.principal, "request"
+                action, due = backup.instruction, now + timedelta(minutes=15)
+            elif prior.get("release_review"):
+                # Leave the overdue check visible. Do not alternate between the same
+                # unanswered request and the unavailable coordinator.
+                return False
         silent = parked is not None
-        if not (silent or reviewer or addressed or live):
+        if not (silent or reviewer or addressed or live or backup):
             parked = pm_waiting.COORDINATOR if recipient else pm_waiting.NOBODY
         if (not recovered and prior.get("noticed_stage") in (None, stage)
                 and pm_waiting.unchanged(prior, parked, label.state)):
             return False
-        if (not handoff and not row.responsible and pick.owner and not external
+        if (not backup and not handoff and not row.responsible and pick.owner and not external
                 and not recovered and label.state != "answered"):
             row.responsible = pick.owner
         # A silent recheck must not move the deadline without a new recorded decision.
@@ -482,6 +510,10 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         data = {"action": "pm_followup", "due": due.isoformat(), "state": label.state,
                 "responsible": row.responsible, "attempt": attempt, "dispatcher": target,
                 "stage": stage, "recovered": bool(recovered)}
+        if backup:
+            data.update(release_review=True, reviewer=backup.name, reviewer_instance=backup.instance,
+                        reviewer_epoch=backup.epoch,
+                        reviewer_principal=backup.principal, qa_revision=backup.revision)
         if pickup:
             data["pickup"] = True
         if parked:

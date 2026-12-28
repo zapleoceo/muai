@@ -35,8 +35,8 @@ async def _verification(db, row, revision, now, next_action):
             or row.waiting_until or row.waiting_reason or row.waiting_decision_owner
             or is_personal(row) or _unconfirmed_voice(row.refs) or await owner_assigned(db, row)):
         raise TaskBusy("verification requires an unheld, eligible PM card")
-    marks = (await last_events(db, [(row.room, row.task_id)],
-                               {**pause_slots(), "snooze": snooze_event()})).get((row.room, row.task_id), {})
+    key = (row.room, row.task_id)
+    marks = (await last_events(db, [key], {**pause_slots(), "snooze": snooze_event()})).get(key, {})
     if any(folded_pauses(marks).values()) or snooze_of(marks.get("snooze")):
         raise TaskBusy("verification cannot override pause")
     if await db.scalar(select(RoomTaskQuestionRow.qid).where(
@@ -58,13 +58,15 @@ async def _verification(db, row, revision, now, next_action):
         raise TaskBusy("verification already requested")
     data = event.data or {}
     repo, pr, sha = data.get("repo"), data.get("pr"), data.get("sha")
+    legacy = event.kind == "qa_passed" and "ci_attempt" not in data
     if (data.get("project") != row.project or repo not in REPOS
             or (system_repo(row.project) and repo != system_repo(row.project))
             or event.source_kind not in ("agent", "service")
             or type(pr) is not int or pr <= 0 or not SHA.fullmatch(str(sha or ""))
             or not data.get("review") or not (data.get("reviewer") or data.get("reviewed_by"))
             or data.get("ci_status") != "success"
-            or not all(type(data.get(k)) is int and data[k] > 0 for k in ("ci", "ci_attempt"))
+            or type(data.get("ci")) is not int or data["ci"] <= 0
+            or (not legacy and (type(data.get("ci_attempt")) is not int or data["ci_attempt"] <= 0))
             or not all(SHA.fullmatch(str(data.get(k) or "")) for k in ("base", "tree"))):
         raise TaskBusy("verification requires canonical QA proof")
     snapshot = await db.get(Snapshot, (repo, pr))
@@ -77,6 +79,15 @@ async def _verification(db, row, revision, now, next_action):
             or facts.get("release") != "deployed" or type(deploy) is not int or deploy <= 0
             or not SHA.fullmatch(str(tip or ""))):
         raise TaskBusy("verification requires fresh exact deployed GitHub proof")
+    recovered = {}
+    if legacy:
+        # A later run attempt or a package with another tree cannot attest to the original check.
+        if (facts.get("landed_tree") != data["tree"] or facts.get("ci") != "success"
+                or type(facts.get("ci_run")) is not int or facts["ci_run"] != data["ci"]
+                or type(facts.get("ci_attempt")) is not int or facts["ci_attempt"] != 1):
+            raise TaskBusy("verification requires an exact first CI attempt for legacy QA")
+        recovered = {"ci_attempt": 1, "ci_attempt_source": "deployed_snapshot",
+                     "ci_run": facts["ci_run"], "landed_tree": facts["landed_tree"]}
     policy = await policy_for(db, row)
     if (not policy or "access_required" not in policy or policy.get("manual")
             or policy.get("stage") not in (CHOOSING, ISSUED)
@@ -87,7 +98,8 @@ async def _verification(db, row, revision, now, next_action):
                  "executor_principal": None, "executor_instance": None,
                  "executor_epoch": None, "executor_model": None, "executor_reason": None,
                  "post_release_verification_goal": next_action}
-    return {"qa_revision": str(revision), "repo": repo, "pr": pr, "sha": sha, "deploy_run": deploy}
+    return {"qa_revision": str(revision), "repo": repo, "pr": pr, "sha": sha,
+            "deploy_run": deploy, **recovered}
 
 
 async def correct_metadata(*, room: str, task_id: str, agent: str,
@@ -100,7 +112,8 @@ async def correct_metadata(*, room: str, task_id: str, agent: str,
     if verification_from_revision is not None:
         if responsible != "PM" or not next_action:
             raise ValueError("verification requires responsible PM and read-only next_action")
-        next_action = "Только фактическая проверка уже выпущенного результата; код, новый PR и повторный выпуск не выполнять. " + next_action
+        next_action = ("Только фактическая проверка уже выпущенного результата; "
+                       "код, новый PR и повторный выпуск не выполнять. " + next_action)
     if responsible is None and next_action is None:
         raise ValueError("pass responsible or next_action")
     if next_action is not None and len(next_action) > 2000:

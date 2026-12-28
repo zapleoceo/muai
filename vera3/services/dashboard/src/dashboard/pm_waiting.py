@@ -44,7 +44,7 @@ def paused(room: str, key: str, mark: datetime | None, now: datetime) -> bool:
 
 
 def rest(room: str, key: str, prior: dict[str, Any], now: datetime) -> None:
-    if prior.get("parked") or prior.get("checked"):
+    if prior.get("parked") or prior.get("checked") or prior.get("release_review"):
         pause(room, key, _seen(prior), now)
 
 
