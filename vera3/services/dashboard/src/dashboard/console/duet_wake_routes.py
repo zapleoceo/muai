@@ -1,6 +1,7 @@
 """Будильник Duet: только вход владельца и страница пульта, через pult_call недоступен."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -10,6 +11,7 @@ from dashboard.console import duet_wake_setup, session
 from dashboard.console.actions import require_same_origin
 from dashboard.console.cf_routes import require_console_origin
 from dashboard.console.duet_wake_setup import WakeStatus
+from dashboard.dot_subscription import current_deadline
 
 PATH = "/duet-wake"
 
@@ -30,6 +32,11 @@ async def _fields(request: Request) -> dict[str, Any]:
     except ValueError:
         return {}
     return body if isinstance(body, dict) else {}
+
+
+@router.get("/dot-subscription")
+async def dot_subscription() -> dict[str, datetime | None]:
+    return {"expires_at": await current_deadline()}
 
 
 @router.get(PATH, response_model=WakeStatus)

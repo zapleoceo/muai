@@ -46,16 +46,20 @@ class Github:
         self.green: list[dict] = []
         self.newest: list[dict] = []
         self.compare = "ahead"
+        self.receipt_revision = "ahead"
         self.deploy: str | None = "success"
         self.at_head = "1" * 40  # содержимое файла PR в выложенной версии; в слиянии "1…1"
         self.step = "success"
         self.path = ".github/workflows/deploy.yml"
         self.branch_pr: list[dict] | None = None
+        self.sim_log: str | None = None
+        self.sim_attempt = 1
 
     def merge(self, *, green_run: int = 100) -> None:
         self.pull.update(state="closed", merged_at="2026-12-27T10:00:00Z")
         self.green = [{**run_body(green_run, "success"), "event": "push",
-                       "head_branch": "master", "head_sha": "ef" * 20, "path": self.path}]
+                       "head_branch": "master", "head_sha": "ef" * 20, "path": self.path,
+                       "run_started_at": "2026-12-28T16:03:35Z", "updated_at": "2026-12-28T16:07:39Z"}]
 
     def close(self) -> None:
         self.pull.update(state="closed", merged_at=None)
@@ -63,33 +67,53 @@ class Github:
     def transport(self) -> httpx.MockTransport:
         def handle(request: httpx.Request) -> httpx.Response:
             path = request.url.path
+            if path == "/repos/zapleoceo/sim/actions/jobs/931/logs":
+                return httpx.Response(200, text=self.sim_log) if self.sim_log else httpx.Response(403)
             if "/compare/" in path:
-                return httpx.Response(200, json={"status": self.compare})
+                status = self.compare if f"/compare/{MERGE}..." in path else self.receipt_revision
+                return httpx.Response(200, json={"status": status})
             if path.endswith("/files"):
+                if not path.startswith(f"/repos/{REPO}/"):
+                    return httpx.Response(200, json=[{"filename": "backend/service.py"}])
                 return httpx.Response(200, json=[{"filename": "vera3/shared/a.py"},
                                                  {"filename": "vera3/docs/a.md"}])
             if "/git/trees/" in path:
                 blob = "1" * 40 if path.endswith(MERGE) else self.at_head
+                if not path.startswith(f"/repos/{REPO}/"):
+                    return httpx.Response(200, json={"truncated": False, "tree": [
+                        {"type": "blob", "mode": "100644", "path": "backend/service.py", "sha": blob}]})
                 return httpx.Response(200, json={"truncated": False, "tree": [
-                    {"type": "blob", "path": "vera3/shared/a.py", "sha": blob},
-                    {"type": "blob", "path": "vera3/docs/a.md", "sha": path[-40:]}]})
+                    {"type": "blob", "mode": "100644", "path": "vera3/shared/a.py", "sha": blob},
+                    {"type": "blob", "mode": "100644", "path": "vera3/docs/a.md", "sha": path[-40:]}]})
             if path.endswith("/commits") and "/pulls/" in path:
                 return httpx.Response(200, json=[{"sha": SHA}])
             if "/pulls/" in path:
-                return httpx.Response(200, json=self.pull)
+                return httpx.Response(200, json={"changed_files": 2 if path.startswith(f"/repos/{REPO}/") else 1, **self.pull})
             if path.endswith(f"/commits/{SHA}/pulls") or "/commits/" in path:
                 commit = [] if self.branch_pr is not None else [{"number": 191}]
                 return httpx.Response(200, json=commit)
             if path.endswith("/pulls"):
                 return httpx.Response(200, json=self.branch_pr or [])
+            if path.endswith("/runs/15/attempts/1"):
+                return httpx.Response(200, json={**run_body(15), "run_started_at": "2026-12-28T15:58:41Z"})
             if path.endswith("/runs"):
                 green = request.url.params.get("status") == "success"
-                return httpx.Response(200, json={"workflow_runs": self.green if green else self.newest})
+                runs = self.green if green else self.newest
+                return httpx.Response(200, json={"workflow_runs": runs, "total_count": len(runs)})
             if path.endswith("/jobs"):
+                if path == "/repos/zapleoceo/sim/actions/runs/100/attempts/1/jobs":
+                    return httpx.Response(200, json={"total_count": 1, "jobs": [{
+                        "name": "Deploy production", "id": 931, "head_sha": "ef" * 20,
+                        "run_id": 100, "run_attempt": self.sim_attempt, "conclusion": self.deploy,
+                        "steps": [{"name": "Readiness smoke", "conclusion": self.step,
+                                   "started_at": "2026-12-28T16:07:14Z", "completed_at": "2026-12-28T16:07:30Z"}],
+                    }]})
                 steps = [{"name": "Trigger restricted deploy", "conclusion": self.step}]
                 deploy = [{"name": "deploy", "conclusion": self.deploy,
+                           "run_id": int(path.split("/")[-4]), "run_attempt": int(path.split("/")[-2]),
+                           "head_sha": "ef" * 20,
                            "steps": steps}] if self.deploy else []
-                return httpx.Response(200, json={"jobs": [
+                return httpx.Response(200, json={"total_count": 1 + len(deploy), "jobs": [
                     {"name": "test", "conclusion": "failure"}, *deploy]})
             return httpx.Response(200, json=self.runs[int(re.search(r"/runs/(\d+)", path)[1])])
         return httpx.MockTransport(handle)
@@ -154,6 +178,115 @@ async def test_closed_without_merge_closes(sqlite_db, github):
     github.close()
     assert (await ci_close.run_once(github.transport()))["closed"] == 1
     assert "без слияния" in (await card(sqlite_db)).note
+
+
+@pytest.mark.parametrize("repo,case,expected", [
+    ("aibroker", "ok", "closed"), ("aibroker", "skip", "unresolved"),
+    ("aibroker", "revert", "unresolved"), ("unknown", "ok", "unresolved"),
+    ("sim", "ok", "closed"), ("sim", "skip", "unresolved"), ("sim", "wrong", "unresolved"),
+    ("sim", "truncated", "unresolved"), ("sim", "ambiguous", "unresolved"),
+    ("sim", "outside", "unresolved"),
+    ("sim", "no-log", "unresolved"), ("sim", "attempt", "unresolved"), ("sim", "revert", "unresolved"),
+])
+async def test_unclaimed_incident_requires_server_revision(sqlite_db, github, repo, case, expected):
+    await incident(sqlite_db, github)
+    async with sqlite_db() as db:
+        failure = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "ci_failed"))
+        failure.data = {**failure.data, "repo": f"zapleoceo/{repo}"}
+    if repo == "sim":
+        github.path = ".github/workflows/ci.yml"
+        github.pull["base"] = {"ref": "main", "repo": {"default_branch": "main"}}
+        github.sim_attempt = 2 if case == "attempt" else 1
+        head = "ef" * 20
+        output = "00" * 20 if case == "wrong" else head
+        if case == "ambiguous":
+            output = "11" * 20 + "\n2026-12-28T16:07:30.6890710Z " + head
+        if case != "no-log":
+            github.sim_log = (f"##[group]Run checkout\n##[endgroup]\n{head}\n2026-12-28T16:07:14Z ##[group]Run SSH\n"
+                              "cat /var/www/sim/REVISION\n##[endgroup]\n"
+                              f"2026-12-28T16:07:30.6890710Z {output}\n")
+            if case == "outside":
+                github.sim_log = github.sim_log.replace("16:07:30", "16:07:40")
+            if case != "truncated":
+                github.sim_log += f"2026-12-28T16:07:30.6941666Z ##[group]Run cleanup\n{head}\n"
+    if case == "skip":
+        github.step = "skipped"
+    if case == "revert":
+        github.at_head = "22" * 20
+    github.merge()
+    github.green[0]["head_branch"] = github.pull["base"]["ref"]
+    github.newest = list(github.green)
+    assert (await ci_close.run_once(github.transport()))[expected] == 1
+    row = await card(sqlite_db)
+    assert row.status == ("done" if expected == "closed" else "open")
+    assert row.fencing_token == 0 and not row.lease_holder
+
+
+@pytest.mark.parametrize("head,start", [(None, "2026-12-28T16:07:14Z"), ("broken", "2026-12-28T16:07:14Z"),
+                                        (SHA, None), (SHA, "2026-12-28T16:07:14Z")])
+async def test_sim_receipt_needs_valid_head_and_timestamps(github, head, start):
+    github.sim_log = ("2026-12-28T16:07:14Z ##[group]Run SSH\ncat /var/www/sim/REVISION\n"
+                      f"##[endgroup]\n{SHA}\n2026-12-28T16:07:30Z ##[group]Run cleanup\n")
+    async with ci_github.client(github.transport()) as http:
+        job = {"id": 931, "head_sha": head}
+        step = {"started_at": start, "completed_at": "2026-12-28T16:07:30Z"}
+        assert not await ci_resolve._sim_revision(http, job, step, head)
+        assert not await ci_resolve._sim_revision(http, {}, {}, head)
+
+
+@pytest.mark.parametrize("env,outcome", [
+    (None, "unresolved"), ("{bad", "unresolved"), (f'{{"{REPO}": ["x"]}}', "unresolved"),
+    (f'{{"{REPO}": [".github/workflows/deploy.yml", "deploy", "Trigger restricted deploy"]}}', "closed"),
+])
+async def test_receipt_of_another_repo_comes_from_the_environment(sqlite_db, github, monkeypatch, env, outcome):
+    monkeypatch.setattr(ci_resolve, "DEPLOY_RECEIPTS", {})
+    if env:
+        monkeypatch.setenv(ci_resolve.RECEIPTS_ENV, env)
+    await incident(sqlite_db, github)
+    github.merge()
+    assert (await ci_close.run_once(github.transport()))[outcome] == 1
+    assert (await card(sqlite_db)).status == ("done" if outcome == "closed" else "open")
+
+
+@pytest.mark.parametrize(("repo", "receipt_revision", "rolled_back", "newer", "resolved"), [
+    ("zapleoceo/aibroker", "ahead", False, None, True),
+    ("zapleoceo/aibroker", "behind", False, None, False),
+    ("zapleoceo/aibroker", "ahead", True, None, False),
+    ("zapleoceo/sim", "ahead", False, None, False),
+    ("zapleoceo/aibroker", "ahead", False, "failure", False),
+    ("zapleoceo/aibroker", "ahead", False, "cancelled", False),
+    ("zapleoceo/aibroker", "ahead", False, "pending", False),
+    ("zapleoceo/muai", "ahead", False, "failure", True),
+])
+async def test_deploy_receipt_requires_a_supported_current_workflow(github, repo, receipt_revision, rolled_back,
+                                                                   newer, resolved):
+    github.merge()
+    github.receipt_revision = receipt_revision
+    github.newest = list(github.green)
+    if newer:
+        pending = newer == "pending"
+        github.newest.insert(0, {**github.green[0], "id": 101, "event": "workflow_dispatch",
+                                 "run_started_at": "2026-12-28T16:10:00Z",
+                                 "status": "in_progress" if pending else "completed",
+                                 "conclusion": None if pending else newer})
+    if rolled_back:
+        github.at_head = "2" * 40
+    async with ci_github.client(github.transport()) as http:
+        result = await ci_resolve.resolve(http, repo, (191,), ((15, 1),), (1,))
+    if resolved:
+        assert result and result.deploys == (100,)
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize("result", ["cancelled", "failure", None])
+async def test_older_id_retried_after_green_must_not_close(github, result):
+    github.merge()
+    github.newest = [*github.green, {**github.green[0], "id": 12, "run_attempt": 2,
+                                     "run_started_at": "2026-12-28T16:15:00Z",
+                                     "status": "completed" if result else "in_progress", "conclusion": result}]
+    async with ci_github.client(github.transport()) as http:
+        assert await ci_resolve.resolve(http, "zapleoceo/aibroker", (370,), ((15, 1),), (7,)) is None
 
 
 @pytest.mark.parametrize("spoil", [

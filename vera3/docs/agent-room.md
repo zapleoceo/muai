@@ -1182,8 +1182,9 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 в порядке списка `steps()`. Внешний запрос не задерживает старт следующего обхода PM.
 
 - Надзор БД выполняет `pm_presence` (20 с), `room_watchdog` (60 с), `absent_responsible`
-  (20 с), `blocked_dispatch` (30 с), `office_reconcile` (60 с), `forget_sessions` (30 с)
-  и `clip_retention` (60 с, раз в 60 периодов).
+  (20 с), `blocked_dispatch` (30 с), `office_reconcile` (60 с), `forget_sessions` (30 с),
+  `clip_retention` (60 с, раз в 60 периодов) и [проверку подписки DOT](./duet-wake.md)
+  `dot_subscription` (20 с, раз в 10 периодов).
 - Внешние операции включают [сторож брошенных карточек](./office-janitor.md) `janitor`
   (120 с), `mail_intake` (90 с), `ci_incidents` (90 с) и `github_revisions` (38 с).
   Для `janitor` и `ci_incidents` период равен `JANITOR_EVERY` (15 базовых периодов).

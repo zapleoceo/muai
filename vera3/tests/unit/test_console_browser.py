@@ -75,7 +75,8 @@ STUDIO_SECTIONS = {
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "agent-access", "office-journal"]
 SEARCH_READS = ["overview", "queue"]
-CONNECTOR_READS = ["connectors", "sites", "sites/cloudflare", "duet-wake", "hub/status", "vera/hub/admin"]
+CONNECTOR_READS = ["connectors", "sites", "sites/cloudflare", "duet-wake", "dot-subscription",
+                   "hub/status", "vera/hub/admin"]
 
 
 class LateConnectors:
