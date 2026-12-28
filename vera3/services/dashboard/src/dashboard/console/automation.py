@@ -19,6 +19,7 @@ from sqlalchemy import select
 from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_events import RoomEventSubscriptionRow
+from vera_shared.timeutil import utc_naive_now
 
 from dashboard import watchdog_loop
 from dashboard.console import session
@@ -172,16 +173,23 @@ def _external() -> list[Row]:
 async def _subscriptions() -> list[Row]:
     async with get_session() as s:
         found = (await s.execute(select(RoomEventSubscriptionRow).order_by(RoomEventSubscriptionRow.created_at))).scalars().all()
-    return [{"id": f"subscription:{r.id}", "origin": "subscription", "key": r.id,
-             "title": f"Подписка MCP · {r.event_name}", "agent": r.principal, "agent_name": r.principal,
-             "kind": "event", "enabled": r.status == "active", "state": "on" if r.status == "active" else "paused",
-             "schedule": None, "event": {"source": "room:" + r.room, "kind": r.event_name,
-                                         "match": {"kinds": r.kinds, **({"task_id": r.task_id} if r.task_id else {})}},
-             "source": f"Комната {r.room} · {r.event_name}", "instruction": "", "priority": None,
-             "audience": "shared", "last": None, "next": None, "editable": False, "can_toggle": False,
-             "can_test": False, "expires_at": _iso(r.expires_at),
-             "note": "Подписка внешнего принципала: адрес и секрет не показываются. Её продлевает и снимает владелец подписки."}
-            for r in found]
+    now = utc_naive_now()
+    rules = []
+    for r in found:
+        expired = r.expires_at is not None and r.expires_at <= now
+        state = "paused" if r.status != "active" else ("expired" if expired else "on")
+        rules.append({
+            "id": f"subscription:{r.id}", "origin": "subscription", "key": r.id,
+            "title": f"Подписка MCP · {r.event_name}", "agent": r.principal, "agent_name": r.principal,
+            "kind": "event", "enabled": state == "on", "state": state,
+            "schedule": None, "event": {"source": "room:" + r.room, "kind": r.event_name,
+                                        "match": {"kinds": r.kinds, **({"task_id": r.task_id} if r.task_id else {})}},
+            "source": f"Комната {r.room} · {r.event_name}", "instruction": "", "priority": None,
+            "audience": "shared", "last": None, "next": None, "editable": False, "can_toggle": False,
+            "can_test": False, "expires_at": _iso(r.expires_at),
+            "note": "Подписка внешнего принципала: адрес и секрет не показываются. Её продлевает и снимает владелец подписки.",
+        })
+    return rules
 
 
 def _duty_of(event: Row) -> str | None:
@@ -221,7 +229,8 @@ async def registry() -> list[Row]:
 def _counts(rules: list[Row]) -> Row:
     return {"all": len(rules), "time": sum(r["kind"] == "time" for r in rules),
             "event": sum(r["kind"] == "event" for r in rules),
-            "on": sum(r["enabled"] is True for r in rules), "paused": sum(r["enabled"] is False for r in rules)}
+            "on": sum(r["enabled"] is True for r in rules),
+            "paused": sum(r["enabled"] is False and r["state"] != "expired" for r in rules)}
 
 
 @router.get("")
@@ -251,15 +260,14 @@ async def switch(origin: Literal["duty", "plan"], key: Key, body: Switch) -> Row
         fields["match"] = duty.get("match", {})
         extra = {k: duty[k] for k in ("audience", "time", "weekday") if duty.get(k) is not None}
         return await department.save_duty(key, department.Duty(rev=body.rev, enabled=body.enabled, **fields, **extra))
-    plan = await st.require("plan", key)
-    if plan["rev"] != body.rev or plan.get("archived") or plan["trigger"] == "manual":
-        raise HTTPException(409, "Процесс изменился. Обновите страницу")
-    if not body.enabled:
-        async with st.atomic():
-            return await st.edit("plan", key, body.rev, {**plan, "enabled": False, "next": None})
-    form = plans.Plan(rev=body.rev, enabled=True, **{k: plan[k] for k in ("title", "trigger", "weekday", "time", "priority")},
-                      steps=[plans.Step(**{k: s[k] for k in ("agent", "prompt", "review")}) for s in plan["steps"]])
-    return await plans.save(key, form, await plans.roster())
+    async with st.atomic():
+        plan = await st.require("plan", key)
+        if plan["rev"] != body.rev or plan.get("archived") or plan["trigger"] == "manual":
+            raise HTTPException(409, "Процесс изменился. Обновите страницу")
+        plan = {**plan, "enabled": body.enabled}
+        if body.enabled:
+            await plans.validate(plan, await plans.roster())
+        return await st.edit("plan", key, body.rev, {**plan, "next": plans.next_time(plan)})
 
 
 @router.post("/rules/{origin}/{key}/test", dependencies=WRITE)

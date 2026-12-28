@@ -30,6 +30,7 @@ function condition(rule) {
 }
 
 function nextText(rule) {
+  if (rule.state === "expired") return "Срок истёк";
   if (rule.kind === "event") return rule.enabled === false ? "На паузе" : "по событию";
   if (rule.enabled === false) return "На паузе";
   if (rule.next) return when(rule.next);
@@ -42,6 +43,7 @@ function lastText(rule) {
 
 export function automationView(root, ctx) {
   let data, tab = "all", agent = "", origin = "", query = "", selected = null, journal = null;
+  const pendingProbes = new Set();
   const status = h("small", { role: "status" });
   const counters = box("au-tiles");
   const controls = box("auto-controls");
@@ -122,7 +124,8 @@ export function automationView(root, ctx) {
       "aria-checked": String(rule.enabled), "aria-label": (rule.enabled ? "Поставить на паузу: " : "Включить: ") + rule.title,
       onclick: () => toggle(rule) }, rule.enabled ? "Вкл." : "Выкл."),
     rule.can_test && h("button", { type: "button", class: "tool", "aria-label": "Пробный запуск: " + rule.title,
-      title: "Пробный запуск", onclick: () => probe(rule) }, icon("play", 16)));
+      title: "Пробный запуск", disabled: pendingProbes.has(rule.id),
+      onclick: e => probe(rule, e.currentTarget) }, icon("play", 16)));
   }
 
   async function toggle(rule) {
@@ -133,12 +136,19 @@ export function automationView(root, ctx) {
     await load();
   }
 
-  async function probe(rule) {
+  async function probe(rule, control) {
+    if (pendingProbes.has(rule.id)) return;
+    pendingProbes.add(rule.id);
+    control.disabled = true;
     try {
       const done = await api(`automation/rules/${rule.origin}/${rule.key}/test`, { request_id: crypto.randomUUID() });
       toast("Проба принята · " + (STATES[done.state] || done.state) + ". Квитанция в журнале.", "success");
       journal = true;
-    } catch (err) { toast(err.message, "error"); }
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      pendingProbes.delete(rule.id);
+    }
     await load();
     await loadJournal();
   }
@@ -172,7 +182,9 @@ export function automationView(root, ctx) {
   }
 
   function readonly(rule) {
-    const facts = [["Агент", rule.agent_name], ["Триггер", trigger(rule)], ["Источник", rule.source], ["Статус", rule.state === "external" ? "Внешнее правило" : rule.state === "system" ? "Работает в системе" : rule.enabled ? "Включено" : "На паузе"],
+    const status = { external: "Внешнее правило", system: "Работает в системе", expired: "Срок истёк" };
+    const facts = [["Агент", rule.agent_name], ["Триггер", trigger(rule)], ["Источник", rule.source],
+      ["Статус", status[rule.state] || (rule.enabled ? "Включено" : "На паузе")],
       ["Последний запуск", lastText(rule)], ["Следующий", nextText(rule)]];
     return box("tile stack", h("h2", {}, rule.title), ...facts.map(([k, v]) => box("row between wrap", sub(k), span(v))),
       rule.instruction && h("pre", {}, rule.instruction), box("note", rule.note || "Правило не редактируется в этом разделе."),

@@ -10,9 +10,12 @@ import pytest_asyncio
 from console_kit import client, console_app
 from dashboard.console import studio_broker
 from dashboard.console.department import routing, store, worker
-from dashboard.console.studio_team import scheduler
+from dashboard.console.studio_team import plans, scheduler
 from dashboard.console.studio_team import state as st
-from studio_kit import FakeBroker, install_staff, patch_broker
+from studio_kit import FakeBroker, install_staff, patch_broker, policy
+from vera_shared.office.agents import builder
+from vera_shared.office.agents.draft import AgentDraft
+from vera_shared.office.ports.model_gateway import ModelInfo
 
 pytestmark = pytest.mark.asyncio
 BASE = "/console/api/automation"
@@ -154,6 +157,7 @@ async def test_plan_pause_resume_and_probe(broker):
         assert paused["enabled"] is False and paused["next"] is None
         resumed = (await c.post(f"{BASE}/rules/plan/daily/enabled", json={"enabled": True, "rev": paused["rev"]})).json()
         assert resumed["enabled"] and resumed["time"] == "10:00" and resumed["next"]
+        assert resumed["steps"] == paused["steps"] == saved["steps"]
         probe = (await c.post(f"{BASE}/rules/plan/daily/test", json={"request_id": str(uuid.uuid4())})).json()
         assert probe["journal"] == "run" and probe["state"] == "queued"
         lines = (await c.get(BASE + "/journal")).json()["lines"]
@@ -161,3 +165,30 @@ async def test_plan_pause_resume_and_probe(broker):
         manual = {**PLAN, "trigger": "manual", "enabled": False}
         await c.post("/console/api/studio/plans/hand", json=manual)
         assert "plan:hand" not in {r["id"] for r in (await c.get(BASE)).json()["rules"]}
+
+
+@pytest.mark.parametrize("change", ["model", "policy"])
+async def test_plan_resume_requires_resave_after_agent_or_policy_change(broker, change):
+    agent_id = PLAN["steps"][0]["agent"]
+    path = "/console/api/studio/plans/daily"
+    async with client(console_app()) as c:
+        paused = (await c.post(path, json={**PLAN, "enabled": False})).json()
+        if change == "model":
+            agent = await plans.current(agent_id)
+            model = "codex-sub/updated"
+            draft = AgentDraft(agent_id, agent["name"], model, "vera", persona=agent["persona"], active=True)
+            await builder.save_agent_def(draft, expected_version=agent["version"], changed_by="test",
+                                         catalog=(ModelInfo(model, True, ("interactive", "batch")),))
+        else:
+            await plans.save_policy(agent_id, await policy(agent_id, rules="Новая редакция"), await plans.roster())
+
+        response = await c.post(f"{BASE}/rules/plan/daily/enabled", json={"enabled": True, "rev": paused["rev"]})
+        assert response.status_code == 409
+        assert "пересохраните процесс" in response.json()["detail"]
+        assert await st.require("plan", "daily") == paused
+
+        resaved = (await c.post(path, json={**PLAN, "enabled": False, "rev": paused["rev"]})).json()
+        assert resaved["steps"] != paused["steps"]
+        response = await c.post(f"{BASE}/rules/plan/daily/enabled", json={"enabled": True, "rev": resaved["rev"]})
+        assert response.is_success and response.json()["steps"] == resaved["steps"]
+        assert broker.calls == []

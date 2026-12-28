@@ -22,7 +22,9 @@ from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
 from dashboard.console import session
 from financier_support import create_tables
 from question_kit import for_the_owner
+from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room_events import RoomEventSubscriptionRow
 from vera_shared.room import questions, tasks
 from vera_shared.timeutil import utc_naive_now
 
@@ -2295,6 +2297,55 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     await page.wait_for_url("**#sources")
     assert not problems
     await page.context.close()
+
+
+async def test_automation_expired_subscription_and_pending_probe(served, chromium):
+    from dashboard.console.studio_team import plans
+    from studio_kit import install_staff
+
+    await install_staff()
+    await plans.save("trial", plans.Plan(
+        rev=0, title="Пробное правило", steps=[plans.Step(agent="staff-iris", prompt="Тест")],
+        trigger="daily", weekday=0, time="10:00", enabled=False), await plans.roster())
+    async with get_session() as db:
+        db.add(RoomEventSubscriptionRow(
+            id="expired-test", principal="test-subscriber", room="main", event_name="task",
+            status="active", expires_at=utc_naive_now() - timedelta(minutes=1),
+            callback_url="https://example.test/hooks", encrypted_secret="synthetic"))
+
+    page, problems = await open_console(chromium, served, 1280)
+    requests = []
+    release = asyncio.Event()
+
+    async def probe(route):
+        requests.append(route.request.post_data_json)
+        await release.wait()
+        await route.fulfill(json={"state": "queued"})
+
+    await page.route("**/api/automation/rules/plan/trial/test", probe)
+    try:
+        await page.goto(f"{served}/console/?agents=1#automation")
+        view = window(page, "team")
+        expired = view.get_by_role("row").filter(has_text="test-subscriber")
+        await playwright.expect(expired).to_contain_text("Срок истёк")
+        await playwright.expect(expired.get_by_role("switch")).to_have_count(0)
+        await expired.click()
+        detail = view.locator(".auto-editor")
+        await playwright.expect(detail).to_contain_text("СтатусСрок истёк")
+        await detail.get_by_role("button", name="Закрыть", exact=True).click()
+
+        trial = view.get_by_role("button", name="Пробный запуск: Пробное правило")
+        await trial.click()
+        await view.get_by_role("button", name="По времени", exact=True).click()
+        await playwright.expect(trial).to_be_disabled()
+        await trial.dispatch_event("click")
+        release.set()
+        await playwright.expect(trial).to_be_enabled()
+        assert len(requests) == 1 and requests[0]["request_id"]
+        assert not problems
+    finally:
+        release.set()
+        await page.context.close()
 
 
 @pytest.mark.parametrize("width", [375, 1280])
