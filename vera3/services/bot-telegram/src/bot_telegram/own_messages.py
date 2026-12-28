@@ -13,9 +13,12 @@ from aiogram.exceptions import (
     TelegramNetworkError,
     TelegramServerError,
 )
+from aiogram.types import FSInputFile
 from vera_shared import telegram_duet as duet
+from vera_shared.db import duet_media
 from vera_shared.db import duet_own as own
 from vera_shared.db import duet_pending as pending
+from vera_shared.db.duet_usage import Denied
 from vera_shared.hub.telegram import family_agent
 from vera_shared.office import outbound, outbound_journal, outbound_message
 from vera_shared.telegram_text import MAX_UNITS, utf16_len
@@ -51,7 +54,21 @@ def _text(item: pending.Pending) -> str:
 
 async def _deliver(bot: Bot, owner_id: int, item: pending.Pending) -> None:
     try:
-        sent = await bot.send_message(owner_id, _text(item), parse_mode=None)
+        if item.attachment_id:
+            async with duet_media.materialize(item) as (path, meta):
+                if not await pending.bot_file_ready(item):
+                    await _journal(item, "failed")
+                    return
+                file = FSInputFile(path, filename=meta["filename"])
+                if meta["mode"] == "photo":
+                    sent = await bot.send_photo(owner_id, file, caption=item.text, parse_mode=None)
+                else:
+                    sent = await bot.send_document(owner_id, file, caption=item.text, parse_mode=None,
+                                                   disable_content_type_detection=True)
+        else:
+            sent = await bot.send_message(owner_id, _text(item), parse_mode=None)
+    except Denied:
+        await _close(item, "rejected")
     except (TelegramNetworkError, TelegramServerError):
         # No answer, or a 5xx: Telegram may have shown it, so a resend could double it.
         log.warning("message to the owner %s: outcome unknown, not resent", item.id)
@@ -63,7 +80,7 @@ async def _deliver(bot: Bot, owner_id: int, item: pending.Pending) -> None:
         log.warning("message to the owner %s waits: %s", item.id, type(exc).__name__)
         await own.untake(item.id)
     except Exception:
-        log.exception("message to the owner %s: outcome unknown", item.id)
+        log.warning("message to the owner %s: outcome unknown", item.id)
         await _close(item, "unknown")
     else:
         await _close(item, "sent", sent.message_id)
@@ -72,6 +89,10 @@ async def _deliver(bot: Bot, owner_id: int, item: pending.Pending) -> None:
 async def _recover(now: datetime) -> None:
     """The bot stopped between taking a message and its receipt: look into the chat, then repeat once."""
     for item in await pending.stuck(own.SENDING, now):
+        if item.attachment_id:
+            # A matching caption is not a receipt for the file. Never repeat an uncertain upload.
+            await _close(item, "unknown")
+            continue
         taken = item.decided_at or now
         if number := await shown_since(taken, item.text or ""):
             await _close(item, "sent", number)

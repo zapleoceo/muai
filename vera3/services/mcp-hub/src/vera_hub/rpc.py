@@ -178,6 +178,10 @@ class HubRpc:
             record_call(agent.name, "tools/call", "denied", _ms(started), tool=logged)
             return error(rid, INVALID_PARAMS, f"unknown tool: {name[:160]}")
         project, slug, tool = parts
+        # hub_call has a separate free-text source hint. It can contain a file
+        # name or caption even though the call log never receives arguments.
+        if (project, slug) == ("personal", "telegram") and tool.startswith(("telegram_upload_", "telegram_send_")):
+            purpose = ""
         log = {"tool": logged, "project": project, "upstream": slug}
 
         async def still_granted() -> bool:
