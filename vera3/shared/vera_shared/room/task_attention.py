@@ -48,6 +48,7 @@ from vera_shared.room.attention import (
     attention_dict,
     released_wait,
 )
+from vera_shared.room.dependency_facts import dependency_facts
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.owner_block import (
     BY_OWNER,
@@ -371,24 +372,21 @@ async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: d
     pending = {key: {(r.room, dep) for dep in r.depends_on} for key, r in cards.items()
                if r.depends_on and (found[key].state == UNASSIGNED or r.waiting_decision_owner
                                     or key in pipeline_cards or key in timed)}
-    statuses = {key: row.status for key, row in cards.items()}
-    missing = {key for deps in pending.values() for key in deps if key not in statuses}
-    for part in key_parts(missing):
-        t = RoomTaskRow
-        for room, tid, status in await s.execute(
-                select(t.room, t.task_id, t.status).where(of_keys(t.room, t.task_id, part))):
-            statuses[room, tid] = status
+    statuses, cycles = await dependency_facts(s, cards, pending)
     unresolved: set[Key] = set()
     for key, deps in pending.items():
         left = [statuses.get(dep) for dep in deps if statuses.get(dep) != "done"]
         if not left:
             continue
         unresolved.add(key)
-        broken = None in left or "cancelled" in left or key in deps
+        reason = ("Циклическая зависимость задач" if key in cycles else
+                  "Не найдена необходимая задача" if None in left else
+                  "Необходимая задача отменена" if "cancelled" in left else None)
+        broken = reason is not None
         if found[key].state != UNASSIGNED and (key not in timed or key in pipeline_cards and not broken):
             continue
-        label = ("Проверьте зависимость задачи" if broken else found[key].label_ru if key in timed
-                 else f"Ждёт завершения других задач · {len(left)}")
+        label = reason or (found[key].label_ru if key in timed
+                           else f"Ждёт завершения других задач · {len(left)}")
         found[key] = replace(found[key], state=BLOCKED if broken else WAITING, label_ru=label,
                              dependency_blocked=broken)
     return unresolved

@@ -29,6 +29,7 @@ from vera_shared.office.executors.broker_instructions import apply_first
 from vera_shared.office.executors.broker_pr import OwnPull, PullRequest
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST, SUBMITTED
+from vera_shared.office.mail_intake.ci_rules import refers_to, verified_targets
 from vera_shared.room import ci_hand_in
 from vera_shared.timeutil import utc_naive_now
 
@@ -150,6 +151,7 @@ async def test_release_is_asked_only_after_a_green_ci(sqlite_db, pickup, github)
     await _look(github)
     card = await _card(sqlite_db)
     assert card.status == "blocked" and card.waiting_until and SHA[:7] in card.waiting_reason
+    assert refers_to(card.refs, verified_targets("zapleoceo/muai", 1, 1, SHA, [833]))
     assert await _messages(sqlite_db) == []
     github.runs.clear()
     github.ci("success")
@@ -161,6 +163,7 @@ async def test_release_is_asked_only_after_a_green_ci(sqlite_db, pickup, github)
     assert "Полный CI проверяется на дереве выпуска" in request.body
     card = await _card(sqlite_db)
     assert card.waiting_until is None and card.note.startswith("CI исходного PR зелёный")
+    assert sum(link.get("ref") == PR for link in card.refs) == 1
     assert card.responsible != OWNER  # просьба о выпуске не меняет поле, дающее права
 
 
