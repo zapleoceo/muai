@@ -10,14 +10,14 @@ from __future__ import annotations
 
 DEFAULT_PROJECT = "Не переноси сведения или поручения в другие проекты без решения владельца."
 
-IT_STEP = (
-    "Полезное по IT STEP сохраняй в память: факты, договорённости, сроки, контакты.\n"
+JIRA_PROJECT = (
+    "Полезное по этому проекту сохраняй в память: факты, договорённости, сроки, контакты.\n"
     "Задачи в Офисе не заводи: рабочие задачи ведутся только в Jira.\n"
     "Рабочее сообщение разбери без создания поручений в Офисе и без вопросов владельцу в Telegram.\n"
     + DEFAULT_PROJECT)
 
 #: Стандартные промты по каноническому ключу проекта (`inbox_project_key`).
-DEFAULT_PROMPTS: dict[str, str] = {"itstep": IT_STEP, "sinos": IT_STEP}
+DEFAULT_PROMPTS: dict[str, str] = {"itstep": JIRA_PROJECT, "sinos": JIRA_PROJECT}
 
 
 def default_project_prompt(key: str | None) -> str:

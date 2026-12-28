@@ -13,10 +13,12 @@ from vera_shared.room.jira_only import JiraOnly, require_not_jira_only
 pytestmark = pytest.mark.asyncio
 
 
-def test_itstep_default_says_memory_and_jira():
-    text = default_project_prompt("itstep")
+@pytest.mark.parametrize("project", ["itstep", "sinos"])
+def test_jira_project_default_keeps_memory_in_its_own_project(project):
+    text = default_project_prompt(project)
     assert "в память" in text and "Jira" in text and "не заводи" in text
-    assert default_project_prompt("sinos") == text
+    assert "по этому проекту" in text
+    assert "IT STEP" not in text and "SinOS" not in text
     assert text.endswith(DEFAULT_PROJECT)
 
 
