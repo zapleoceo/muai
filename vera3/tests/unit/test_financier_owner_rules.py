@@ -462,7 +462,7 @@ async def _offered(rules_db, clock):  # noqa: F811
 
 async def _marks(refs=None):
     """Строка предложения и то, что владелец видит рядом с ней: `seen` и отпечаток операции."""
-    (offer,) = [r for r in await suggestions.open_list() if r["kind"] == "explanation"]
+    (offer,) = (r for r in await suggestions.open_list() if r["kind"] == "explanation")
     applied = await hidden_offers.applied_marks([offer], refs or CTX.refs)
     return offer, suggestions.content_mark(offer), applied.get(offer["id"])
 
