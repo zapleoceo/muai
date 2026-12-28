@@ -21,7 +21,7 @@
 `room_task_metadata_correct` is a proposed, default-off coordination tool.
 Its repository operation is `correct_metadata`.
 The MCP server does not register the tool while the flag is off.
-It accepts only `responsible` and `next_action`, a reason, and the exact
+It accepts `responsible` and `next_action`, a reason, and the exact
 `updated_at` observed by the caller. The actor comes from the existing Room
 OAuth principal and must be `dot`. It takes a row lock and rejects done tasks,
 live leases, pending handoffs, owner questions or holds, paused/review tasks,
@@ -30,6 +30,18 @@ and delegated-attestation tasks. It leaves status, lease, fencing token,
 one `metadata_updated` event with before/after fields in the same transaction;
 an identical retry is a no-op. No existing principal gains a new identity or
 scope; this path is narrower than dot's existing claim-and-update capability.
+
+For a distinct factual check after an accepted release, DOT can additionally send
+`verification_from_revision` (the current exact accepted QA event),
+`responsible="PM"`, and the read-only verification goal as `next_action`.
+This explicit CAS return requires a fresh matching deployed GitHub snapshot and
+an eligible, unheld PM card without a pause, pin, wait, unanswered/unacknowledged
+question, or unresolved dependency. It clears obsolete PM executor bindings and
+records a structured event; the original brief and exact code QA evidence stay
+intact. PM selection resumes and prior QA release work no longer appears in the
+active queue. The previous exact release revision cannot be acted on again by
+the QA worker. Closing still requires the existing exact-SHA verdict reuse
+procedure; pending, rejected or unknown QA never authorizes this operation.
 
 Deployment is a separate decision: migration 057 widens only the event-kind
 CHECK, and `ROOM_METADATA_ENABLED=1` activates the tool through the MCP Compose

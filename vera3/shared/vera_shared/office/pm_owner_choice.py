@@ -10,6 +10,7 @@ from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.personal import is_personal
+from vera_shared.room.review_guard import verification_current
 from vera_shared.room.task_fields import ASSIGNED
 
 CHOOSING = "ТЗ готово, ждёт исполнителя"
@@ -62,6 +63,9 @@ async def policy_for(db, task) -> dict | None:
         return None
     if await owner_assigned(db, task):
         return {**item.body, "manual": task.responsible}
+    goal = item.body.get("post_release_verification_goal")
+    if goal and await db.scalar(select(verification_current(task.room, task.task_id))):
+        return {**item.body, "goal": goal}
     return item.body
 
 

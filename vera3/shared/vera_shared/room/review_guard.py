@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -13,17 +14,44 @@ SUBMISSIONS = ("qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rej
 REJECTED = "qa_rejected"
 REVIEW_END = ("resumed", "unblocked", "claimed", "handoff_accept", "progress")
 
+VERIFICATION_SLOT = "post_release_verification"
+
+
+def verification_event(event: Any = Event) -> Any:
+    return and_(event.kind == "metadata_updated", event.agent == "dot",
+                event.source_kind == "agent", event.data[VERIFICATION_SLOT]["qa_revision"].as_string().is_not(None))
+
+
+def verification_after(revision: Any, room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
+    """Only an authenticated, validated explicit return supersedes this exact QA revision."""
+    marker = aliased(Event)
+    mark = select(marker.id).where(marker.room == room, marker.task_id == task_id,
+                                     verification_event(marker), marker.id > revision,
+                                     marker.data[VERIFICATION_SLOT]["qa_revision"].as_string() == cast(revision, String))
+    return mark.exists()
+
+
+def verification_current(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
+    qa = aliased(Event)
+    latest = select(func.max(qa.id)).where(qa.room == room, qa.task_id == task_id,
+                                           qa.kind.in_(SUBMISSIONS)).correlate(Task).scalar_subquery()
+    return verification_after(latest, room, task_id)
+
 
 def review_condition(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
     # A QA submission stays in review even on lease expiry, until QA sends it back.
     # A manual review ends when its executor explicitly resumes activity or QA sends the work back.
     same = (Event.room == room, Event.task_id == task_id)
 
-    def last(*kinds: str) -> Any:
-        return func.coalesce(select(Event.kind).where(*same, Event.kind.in_(kinds)).order_by(
+    def last(*kinds: str, explicit_return: bool = False) -> Any:
+        wanted = Event.kind.in_(kinds)
+        if explicit_return:
+            wanted = or_(wanted, verification_event())
+        return func.coalesce(select(Event.kind).where(*same, wanted).order_by(
             Event.id.desc()).limit(1).scalar_subquery(), REJECTED)
 
-    return or_(last(*SUBMISSIONS) != REJECTED, last("review", REJECTED, *REVIEW_END) == "review")
+    return or_(and_(last(*SUBMISSIONS) != REJECTED, ~verification_current(room, task_id)),
+               last("review", REJECTED, *REVIEW_END, explicit_return=True) == "review")
 
 
 #: A hand-in and everything that is newer news than it: a later block, release, QA verdict or activity.

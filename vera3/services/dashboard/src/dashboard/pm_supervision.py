@@ -25,7 +25,12 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import answered_instead
 from vera_shared.room.queue_checks import _deps_done
-from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS, under_review
+from vera_shared.room.review_guard import (
+    REVIEW_END,
+    SUBMISSIONS,
+    under_review,
+    verification_event,
+)
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
@@ -63,7 +68,7 @@ def _history(room: str, keys: list[str]) -> Select[Any]:
     kinds = (*SUBMISSIONS, *REVIEW_END, "watchdog_action", "blocked", "released", "answered",
              "review", "waiting", "question", "ack_answer", "handoff_offer", "rebind", "lease_expired")
     detailed = ["watchdog_action", "qa_fallback"]
-    wanted, part = Event.kind.in_(kinds), (Event.kind == "watchdog_action", Event.data["action"].as_string())
+    wanted, part = or_(Event.kind.in_(kinds), verification_event()), (Event.kind == "watchdog_action", Event.data["action"].as_string())
     parts = [part]
     if pm_review_wait.engine_on():
         detailed += ["qa_submitted", "qa_running", pm_review_wait.RED]
@@ -87,7 +92,11 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     resumed: set[str] = set()
     red: set[tuple[str, str]] = set()
     submitted: dict[str, dict[str, Any]] = {}
+    verification: set[str] = set()
     for key, ident, kind, data, at, agent in await db.execute(_history(room, keys)):
+        if kind == "metadata_updated":
+            verification.add(key)
+            continue
         if kind == pm_review_wait.RED:
             if sha := pm_review_wait.red_sha(kind, agent, data):
                 red.add((key, sha))
@@ -101,7 +110,7 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
                 continue
         if kind in REVIEW_END:
             resumed.add(key)
-        if kind in SUBMISSIONS or (kind == "review" and key not in resumed):
+        if (kind in SUBMISSIONS and key not in verification) or (kind == "review" and key not in resumed and key not in verification):
             if key not in stages and kind == "qa_fallback" and (data or {}).get("manual"):
                 manual.add(key)
             if key not in stages:
