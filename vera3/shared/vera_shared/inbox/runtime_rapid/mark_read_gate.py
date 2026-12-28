@@ -31,6 +31,13 @@ _DONE = re.compile(
     r"\b(?:перевод|оплата|плат[её]ж)\s+(?:выполнен\w*|успешн\w*|прошл\w*|получен\w*|заверш[её]н\w*)\b|"
     r"\b(?:получил\w*|начислен\w*)\s+к[еэ]ш.?бэк\w*\b|"
     r"\bк[еэ]ш.?бэк\w*\s+(?:получен\w*|начислен\w*)\b", re.I)
+# Known completed-receipt subject formats, matched in full: no arbitrary merchant words or suffixes.
+_PROVIDER_DONE = re.compile(
+    r"(?:interbank|wi(?:n)?thin BIDV) transfer receipt|"
+    r"your Meta ads receipt(?: \(Account ID: [A-Za-z0-9_-]+\))?|"
+    r"your (?P<opencode>OpenCode) receipt(?: #\d+)?|"
+    r"\[Bybit\]\s*your auto cashback have been successfully redeemed!?|"
+    r"\[Bybit\]\s*внутренний перевод отправлен", re.I)
 # Extra request, failure, negation and unresolved-operation words not covered by the common guard.
 _UNSAFE = re.compile(
     r"[?？]|fail|declin|reject|refus|denied|unsuccess|unable|error|problem|cancel|reverse|refund|dispute|chargeback|"
@@ -75,7 +82,12 @@ def _low(value: object) -> bool:
 
 def _receipt(subject: str) -> bool:
     """The subject names a finished, successful operation and nothing that wants the owner."""
-    return (bool(_DONE.search(subject.strip())) and not _UNSAFE.search(subject)
+    subject = subject.strip()
+    known = _PROVIDER_DONE.fullmatch(subject)
+    if known and known.group("opencode"):
+        # The existing code-word guard means verification codes, not this exact receipt brand.
+        subject = subject[:known.start("opencode")] + subject[known.end("opencode"):]
+    return (bool(known or _DONE.search(subject)) and not _UNSAFE.search(subject)
             and not _SENSITIVE.search(_RECEIPT_WORDS.sub(" ", subject)))
 
 
