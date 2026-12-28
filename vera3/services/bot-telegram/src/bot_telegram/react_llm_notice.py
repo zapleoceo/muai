@@ -13,7 +13,6 @@ from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.message_style import card
 
-
 _KINDS = {"private": "личные", "group": "группы", "channel": "каналы"}
 
 
