@@ -14,8 +14,14 @@ runs:
       run: |
         [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
         if [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then exit 0; fi
-        read -r merge base head tree extra <<< "$(git show -s --format='%H %P %T' HEAD)"
-        [[ -z "$extra" && "$tree" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+        merge="$(git rev-parse HEAD)"
+        tree="$(git rev-parse 'HEAD^{tree}')"
+        # A depth-one checkout hides parents from git log, but the commit object retains them.
+        mapfile -t parents < <(git cat-file commit "$merge" | awk 'NF == 0 { exit } /^parent / { print $2 }')
+        [[ ${#parents[@]} -eq 2 && "$merge" =~ ^[0-9a-f]{40}$ && "$tree" =~ ^[0-9a-f]{40}$ ]]
+        base="${parents[0]}"
+        head="${parents[1]}"
+        [[ "$base" =~ ^[0-9a-f]{40}$ && "$head" =~ ^[0-9a-f]{40}$ ]]
         slot="$(printf '%s' "$QA_JOB_NAME" | sha256sum | cut -d ' ' -f 1)"
         printf '%s %s %s %s\n' "$merge" "$base" "$head" "$tree" > "$RUNNER_TEMP/qa-job-checkout"
         echo "name=qa-checkout-v2-$GITHUB_RUN_ATTEMPT-$merge-$base-$head-$tree-$slot" >> "$GITHUB_OUTPUT"
