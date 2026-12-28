@@ -51,9 +51,13 @@ GO_QUOTA = {
 async def test_provider_and_subscription_actions(served, chromium, sqlite_db, width):
     page, errors = await shared.open_console(chromium, served, width, "#pool")
     writes = []
+    broker_unreachable = False
 
     async def data(route):
         path = urlsplit(route.request.url).path.removeprefix("/console/api/studio/broker/")
+        if path == "providers" and broker_unreachable:
+            await route.fulfill(status=503, json={"detail": "Unavailable"})
+            return
         posting = route.request.method == "POST"
         if posting:
             writes.append((path, route.request.post_data_json))
@@ -85,6 +89,18 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     assert await quota.locator('[data-label="В кэш"]').text_content() == "3"
     await quota.get_by_label("Период журнала").select_option("168")
     await quota.get_by_text("За этот период в журнале нет завершённых запусков.").wait_for()
+    last_reading = await quota.get_by_text("Последнее успешное чтение", exact=False).text_content()
+    refresh = page.locator(".bp-pool").get_by_role("button", name="Обновить", exact=True)
+    broker_unreachable = True
+    await refresh.click()
+    await quota.get_by_role("status").filter(has_text="Не удалось обновить квоту.").wait_for()
+    await quota.get_by_text("Устарело", exact=True).first.wait_for()
+    assert await quota.get_by_text("Последнее успешное чтение", exact=False).text_content() == last_reading
+    errors.remove("Failed to load resource: the server responded with a status of 503 (Service Unavailable)")
+    broker_unreachable = False
+    await refresh.click()
+    await quota.get_by_text("Доступно", exact=True).wait_for()
+    assert await quota.get_by_label("Период журнала").input_value() == "168"
     await page.get_by_text("Архив провайдеров · 1").wait_for()
     assert not await page.get_by_text("cerebras", exact=True).is_visible()
     await page.get_by_text("Архив провайдеров · 1").click()

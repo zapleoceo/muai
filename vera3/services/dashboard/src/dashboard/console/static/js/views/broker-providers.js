@@ -199,6 +199,8 @@ function openCodePanel(data, selectedPeriod) {
   showUsage();
   return h("section", { class: "bp-detail stack", "aria-label": "Подписка OpenCode Go" },
     box("row between wrap", h("h2", {}, "OpenCode Go"), sub("Источник квоты · OpenCode Go")),
+    data.refresh_failed && h("p", { role: "status", class: "muted" },
+      "Не удалось обновить квоту. Показаны последние данные."),
     sub(data.last_success_at ? "Последнее успешное чтение · " + stamp(data.last_success_at) : "Данные квоты недоступны"),
     box("row wrap", ...(data.windows ?? []).map(window => box("bp-lines",
       h("strong", {}, goWindowNames[window.window] ?? window.window),
@@ -217,7 +219,7 @@ function openCodePanel(data, selectedPeriod) {
 
 export function brokerProviders(root, ctx) {
   let revision = 0;
-  let subscriptionSnapshot;
+  let subscriptionSnapshot, currentSubscription;
   let catalogue = null, archived = new Set();
   let requested = ctx?.params?.addKey ? ctx.params.provider : null;
   let listed = [], selected = null, selectedTab = null, archiveOpen = false;
@@ -323,8 +325,16 @@ export function brokerProviders(root, ctx) {
     const snapshot = JSON.stringify(data);
     if (snapshot === subscriptionSnapshot) return;
     subscriptionSnapshot = snapshot;
+    currentSubscription = data;
     const period = subscription.querySelector("select")?.value;
     subscription.replaceChildren(...(data ? [openCodePanel(data, period)] : []));
+  }
+
+  function markSubscriptionStale() {
+    if (!currentSubscription || currentSubscription.refresh_failed) return;
+    showSubscription({ ...currentSubscription, refresh_failed: true,
+      windows: (currentSubscription.windows ?? []).map(window => window.percent_used == null
+        ? window : { ...window, state: "stale" }) });
   }
 
   async function load() {
@@ -361,7 +371,9 @@ export function brokerProviders(root, ctx) {
       render();
       openRequested();
     } catch (err) {
-      if (current === revision) list.replaceChildren(errorPanel(err, load));
+      if (current !== revision) return;
+      markSubscriptionStale();
+      list.replaceChildren(errorPanel(err, load));
     }
   }
 
@@ -371,7 +383,7 @@ export function brokerProviders(root, ctx) {
       const { opencode_go } = await api(base + "providers");
       if (root.isConnected && current === revision) showSubscription(opencode_go);
     } catch {
-      // Retain the previous measurement and its timestamp while the broker is unreachable.
+      if (root.isConnected && current === revision) markSubscriptionStale();
     }
   }
 
