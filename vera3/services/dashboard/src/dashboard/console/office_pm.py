@@ -41,6 +41,7 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
 from vera_shared.room.personal import is_personal, private_project, private_recipient
 from vera_shared.room.privacy import initial_mark
+from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import ASSIGNED
@@ -48,6 +49,7 @@ from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console import pm_first_pass
 from dashboard.console.studio_team import state as st
 
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
@@ -140,9 +142,19 @@ async def already_issued(db, live: dict) -> bool:
     """The card exists, so the assignment is issued. The card itself is not touched."""
     key = live["id"]
     ci = bool(live.get("ci_event_id"))
-    if not (card := await db.get(Task, (office_room(), key), with_for_update=ci, populate_existing=ci)):
+    room_order = "room_event_id" in live
+    # Never wait for a Room writer while holding the shared Studio lock.
+    lock = {"skip_locked": True} if room_order else ci
+    if not (card := await db.get(Task, (office_room(), key), with_for_update=lock, populate_existing=bool(lock))):
+        if room_order:
+            return True
         return ci  # a removed incident must not be recreated by a late PM answer
     if live.get("estimate_pending") and card.status in LIVE_STATUSES:
+        if room_order:
+            if not await pm_first_pass.current(db, card, live, refresh_locked=True):
+                return True
+            # Research can run with open dependencies. Keep the accepted result until delivery is safe.
+            return bool(live.get("brief") and live.get("work_estimate") and not await _deps_done(db, card))
         if ci and not await _ci_preparation_allowed(db, card, live):
             return True
         now = utc_naive_now()
@@ -192,6 +204,13 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
 
     `unprepared`: preserve the incoming order while PM has no usable estimate."""
     if await already_issued(db, live):
+        if ("room_event_id" in live and live.get("brief") and live.get("work_estimate")
+                and (saved := await st.require(KIND, live["id"]))["state"] in ACTIVE
+                and saved["attempts"] == live["attempts"] and saved.get("engine") == live.get("engine")):
+            # A pause during HTTP must not discard an accepted draft or start another model turn.
+            reason = "ТЗ готово, ожидается закрытие зависимостей или снятие ограничения"
+            await st.put(KIND, live["id"], dict(live, engine=None, attempts=live["attempts"] + 1,
+                                               state="retry", reason=reason))
         return
     key, room = live["id"], office_room()
     refs = [{"kind": "source", "ref": "office_pm:" + key}]
@@ -207,7 +226,13 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         await _prepare_estimate(db, live, refs, previous)
         return
     lacking: Counter = Counter()
-    found = None if unprepared else await executor(db, live, lacking)
+    # Room already has a delivery lifecycle. Its worker locks the ticket before the task,
+    # checks holds, and reserves the slot atomically with the first addressed request.
+    room_order = "room_event_id" in live
+    if room_order:
+        found = (SERVER_DISPATCHER, None, None) if is_self_pickup(live["project"]) else None
+    else:
+        found = None if unprepared else await executor(db, live, lacking)
     waiting_assignee = (SERVER_DISPATCHER if not live.get("ci_event_id")
                         and (unprepared or private_project(live["project"])) else PM_WAITING_ASSIGNEE)
     target, route, pool = found or (waiting_assignee, None, None)
@@ -216,13 +241,16 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         binding = await pm_owner_choice.executor_binding(db, route.instance_id, route.epoch, route.principal)
         if binding is None:
             found, target, route, pool, binding = None, waiting_assignee, None, None, {}
-    waiting = f"{CHOOSING}. {waiting_reason(live, lacking)}" if not found and not unprepared else None
+    waiting = None
+    if not found and not unprepared:
+        reason = "Подбор продолжит диспетчер." if room_order else waiting_reason(live, lacking)
+        waiting = f"{CHOOSING}. {reason}"
     stage = UNPREPARED if unprepared else CHOOSING if waiting else ISSUED
     why = selection.route_reason(route) if route and live.get("models") else None
     if route and live.get("models") and route.below and live["trusted"]:
         live = dict(live, qa_required=True)  # a model below the brief is checked by QA, as the reason says
     live = dict(live, executor_model=route.model if route else None,
-                executor_principal=route.principal if route else None, access_required=live["trusted"],
+                executor_principal=route.principal if route else None, access_required=live["trusted"] or room_order,
                 executor_reason=why, **binding)
     step = card_step(live["brief"])
     if previous is not None:
@@ -285,13 +313,26 @@ async def give_up(key: str, reason: str, *, notification_only: bool = False) -> 
     live = await st.require(KIND, key)
     if live["state"] not in ACTIVE:
         return
-    live = await st.put(KIND, key, dict(live, state=FAILED, reason=reason, notification_only=notification_only))
-    for source in live["sources"]:
-        receipt = await st.find(repo.RECEIPT, source)
-        if receipt and receipt.get("task_id") == key:
-            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готово. {reason}"))
     async with st._use() as db:
-        extra = await _escalate(db, live, reason, notify=True)
+        card = None
+        if "room_event_id" in live:
+            card = await db.get(Task, (office_room(), key), with_for_update={"skip_locked": True},
+                                populate_existing=True)
+            if (card is None or await under_review(db, card)
+                    or not await pm_first_pass.current(db, card, live, refresh_locked=True)):
+                return  # a changed goal starts its own attempt, while a busy or paused card is revisited
+        live = await st.put(KIND, key, dict(live, state=FAILED, reason=reason, notification_only=notification_only))
+        for source in live["sources"]:
+            receipt = await st.find(repo.RECEIPT, source)
+            if receipt and receipt.get("task_id") == key:
+                await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готово. {reason}"))
+        if card is not None:
+            await record_event(db, room=card.room, task_id=key, kind="metadata_updated", agent=WRITER,
+                               source_kind="service", text=PREPARATION_FAILED, data={"action": "pm_preparation_failed"})
+            await _failure_notice(db, key, f"Карточка {key} сохранена. {PREPARATION_FAILED}", task_id=key)
+            extra = {"help_card": None}
+        else:
+            extra = await _escalate(db, live, reason, notify=True)
     if extra:
         await st.put(KIND, key, dict(live, **extra))
 
@@ -414,6 +455,9 @@ async def escalate_failed() -> None:
             live = await st.require(KIND, row["id"])
             if live["state"] != FAILED or "help_card" in live:
                 continue
+            if "room_event_id" in live:
+                await st.put(KIND, live["id"], dict(live, help_card=None))
+                continue  # the original Room card and its prior notices already own the failure
             if "notification_only" not in live and await stopped_after_empty_briefs(live):
                 await st.put(KIND, live["id"], dict(live, notification_only=True, help_card=None))
                 continue
