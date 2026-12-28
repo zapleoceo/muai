@@ -11,8 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room.ci_wait import SHORT, CiCheck
+from vera_shared.office.mail_intake.ci_rules import refers_to
+from vera_shared.room.ci_wait import OWNER, SHORT, CiCheck
 from vera_shared.room.owner_block import owner_wait
+from vera_shared.room.personal import is_personal
 from vera_shared.room.task_events import record_event
 from vera_shared.room.wait_link import wait_events
 from vera_shared.timeutil import utc_naive_now
@@ -43,6 +45,9 @@ async def start(s: AsyncSession, row: RoomTaskRow, agent: str, check: CiCheck, h
     """Строка карточки заблокирована вызывающим. False — карточка ждёт владельца, это ожидание важнее."""
     if owner_wait(row):
         return False
+    pull = f"https://github.com/{OWNER}/{check.repo}/pull/{check.pr}"
+    if not is_personal(row) and not refers_to(row.refs, {pull.lower()}):
+        row.refs = [*(row.refs or []), {"kind": "url", "ref": pull}]
     now = utc_naive_now()
     row.waiting_until, row.waiting_reason = now + CI_WAIT, wait_reason(check)
     row.updated_at = now

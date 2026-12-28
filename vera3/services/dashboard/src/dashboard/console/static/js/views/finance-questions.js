@@ -93,6 +93,12 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
     st.said = "Закрыто без ответа";
   });
 
+  const confirmApplied = item => run(async () => {
+    await finance("/financier/suggestions/" + item.id + "/confirm-applied", {seen:item.seen, applied:item.applied});
+    st.said = "Применение подтверждено";
+    onAnswered();
+  });
+
   function operation(item, tx) {
     const chosen = picked(item);
     const line = [
@@ -130,8 +136,23 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
         h("button", {type:"button", class:"plain", disabled:off, onclick:() => answer(item, free.value)}, "Ответить · " + count)));
   }
 
+  function decision(item) {
+    if (item.hidden) return null;
+    if (item.applied) {
+      return h("button", {type:"button", class:"plain", "data-focus":"applied-" + item.id,
+        disabled:st.busy || !item.seen, onclick:() => confirmApplied(item)}, "Подтвердить применение");
+    }
+    if (st.refuse === item.id) {
+      return h("span", {class:"fin-question-refuse"}, "Финансист больше не вернётся к этому.",
+        h("button", {type:"button", class:"plain", disabled:st.busy, onclick:() => refuse(item)}, "Закрыть без ответа"),
+        h("button", {type:"button", class:"ghost", "data-focus":"refuse-" + item.id, onclick:() => {st.refuse = null; render();}}, "Оставить"));
+    }
+    return h("button", {type:"button", class:"ghost", "data-focus":"refuse-" + item.id,
+      disabled:st.busy, onclick:() => {st.refuse = item.id; render();}}, item.kind === "question" ? "Не отвечать" : "Не подходит");
+  }
+
   function card(item) {
-    const answerable = open(item);
+    const answerable = item.applied ? [] : open(item);
     const all = answerable.length > 1 && picked(item).size < answerable.length;
     return h("li", {class:"fin-question", "data-kind":item.kind, "data-question":String(item.id)},
       h("span", {class:"fin-badge"}, KIND[item.kind] || "Предложение"),
@@ -143,13 +164,7 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
         st.picked.set(item.id, new Set(answerable.map(tx => tx.id)));
         render();
       }}, "Выбрать все · " + answerable.length) : null,
-      answerable.length ? reply(item) : null,
-      item.hidden ? null : st.refuse === item.id
-        ? h("span", {class:"fin-question-refuse"}, "Финансист больше не вернётся к этому.",
-          h("button", {type:"button", class:"plain", disabled:st.busy, onclick:() => refuse(item)}, "Закрыть без ответа"),
-          h("button", {type:"button", class:"ghost", "data-focus":"refuse-" + item.id, onclick:() => {st.refuse = null; render();}}, "Оставить"))
-        : h("button", {type:"button", class:"ghost", "data-focus":"refuse-" + item.id, disabled:st.busy, onclick:() => {st.refuse = item.id; render();}},
-          item.kind === "question" ? "Не отвечать" : "Не подходит"));
+      answerable.length ? reply(item) : null, decision(item));
   }
 
   function render() {
