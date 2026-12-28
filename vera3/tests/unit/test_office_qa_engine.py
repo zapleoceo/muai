@@ -78,13 +78,13 @@ class GitHub:
         if path.startswith("/compare/"):
             assert request.headers["accept"] == "application/vnd.github.diff"
             return httpx.Response(200, text=self.diff)
-        if hasattr(self, "dropped"):       # an executor's patch that left the branch; its text is gone
+        if hasattr(self, "dropped"):       # an executor's patch that left the branch; its tree is gone
             if path == "/commits" or path == "/pulls/7/commits":
-                return httpx.Response(200, json=[{"sha": "drop"}])
-            if path == "/commits/drop":
-                return httpx.Response(200, json={"sha": "drop", "parents": [{"sha": "had"}],
-                                                 "files": [{"filename": self.dropped, "status": "removed"}]})
-            if path.startswith("/contents/"):
+                return httpx.Response(200, json=[{"sha": "pub"}, {"sha": "drop"}])
+            if path.startswith("/commits/"):
+                status = "added" if path.endswith("pub") else "removed"
+                return httpx.Response(200, json={"files": [{"filename": self.dropped, "status": status}]})
+            if path.startswith("/git/trees/"):
                 return httpx.Response(404, json={})
         if path.startswith("/pulls/") and path.endswith("/files"):
             names = [line.rpartition(" b/")[2] for line in self.diff.splitlines() if line.startswith("diff --git ")]
@@ -691,7 +691,7 @@ async def test_a_patch_removed_without_proof_is_refused_before_the_model(engine,
     asked, _ = await drive([answer()])
     assert not asked and await state() == "qa_rejected"
     [rejected] = await events(engine, "qa_rejected")
-    assert github.dropped in rejected.text
+    assert "office-proposed/" in rejected.text
 
 
 @pytest.mark.parametrize("changed", ["pr", "base", "tree", "ci", "ci_attempt"])
