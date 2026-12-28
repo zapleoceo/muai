@@ -9,6 +9,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.attention import Attention
 from vera_shared.room.dependency_facts import dependency_facts
+from vera_shared.room.privacy import reading_as
 from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.task_attention import _dependencies, attention_map
 from vera_shared.timeutil import utc_naive_now
@@ -87,3 +88,42 @@ async def test_no_cross_room_pairs_or_edges_beyond_terminal_tasks(sqlite_db: Any
             ("main", "cancelled"): "cancelled", ("other", "b"): "open", ("other", "second"): "open",
         }
         assert cycles == {("other", "b"), ("other", "second")}
+
+
+@pytest.mark.parametrize("on_page", [False, True])
+@pytest.mark.parametrize("cycle", [False, True])
+async def test_personal_dependency_is_indistinguishable_from_missing(
+    sqlite_db: Any, on_page: bool, cycle: bool
+) -> None:
+    root = card("root", "bridge" if cycle else "private")
+    bridge = card("bridge", "private")
+    private = card("private", "tail", state="open" if cycle else "cancelled")
+    private.personal = True
+    tail = card("tail", "root")
+    page = [root, bridge, private, tail] if on_page else [root]
+    cards = {(row.room, row.task_id): row for row in page}
+    key = ("main", "root")
+    async with get_session() as db:
+        db.add_all([root, bridge, private, tail])
+        await db.flush()
+        with reading_as(False):
+            restricted = (await attention_map(db, page, utc_naive_now(), for_display=True))[key]
+            assert restricted.label_ru == ("Ждёт завершения других задач · 1" if cycle else
+                                           "Не найдена необходимая задача")
+            statuses, cycles = await dependency_facts(db, cards, [key])
+            assert set(statuses) == ({key, ("main", "bridge")} if cycle else {key})
+            assert not cycles
+        with reading_as(True):
+            allowed = (await attention_map(db, page, utc_naive_now(), for_display=True))[key]
+            assert allowed.label_ru == ("Циклическая зависимость задач" if cycle else
+                                        "Необходимая задача отменена")
+        # Legacy cards use the project until an explicit mark is recorded.
+        private.project = "personal"
+        private.personal = None
+        await db.flush()
+        with reading_as(False):
+            assert await dependency_facts(db, cards, [key]) == (statuses, cycles)
+            private.personal = False
+            await db.flush()
+            public = (await attention_map(db, page, utc_naive_now(), for_display=True))[key]
+            assert public.label_ru == allowed.label_ru
