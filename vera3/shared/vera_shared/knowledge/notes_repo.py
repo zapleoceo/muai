@@ -228,23 +228,26 @@ async def _insert_version(s: AsyncSession, actor: Actor, note_id: str, version: 
          "actor": actor.name, "reason": reason, "at": utc_naive_now()})
 
 
-async def _same_note(s: AsyncSession, section_id: int, key: str, skip: str | None = None) -> str | None:
+async def _reject_duplicate(s: AsyncSession, actor: Actor, section_id: int, key: str, source: SourceIn,
+                            skip: str | None = None) -> None:
     row = (await s.execute(text(
         "SELECT note_id FROM wiki_notes WHERE section_id = :section AND dedupe = :key AND status = 'active'"
         " AND note_id <> :skip"), {"section": section_id, "key": key, "skip": skip or ""})).first()
-    return row[0] if row else None
+    if row is not None:
+        # До выдачи ID доступ к этой ревизии мог измениться после поиска или ожидания unique index.
+        await _checked_source(s, actor, source)
+        raise Duplicate(row[0])
 
 
 async def add_note(s: AsyncSession, actor: Actor, section_id: int, kind: str, body: str, source: SourceIn, *,
                    confirmed: bool) -> NoteView:
-    """Новая запись. Тот же текст того же вида в разделе второй раз — `Duplicate` с номером прежней."""
+    """Повтор текста, вида и точного источника в разделе возвращает номер доступной записи."""
     section = await _open_section(s, actor, section_id)
     require_confirmed(confirmed)
     parsed, text_ = clean_kind(kind), clean_body(body)
     origin = await _checked_source(s, actor, source)
-    key = dedupe_key(parsed, text_)
-    if (found := await _same_note(s, section[0], key)) is not None:
-        raise Duplicate(found)
+    key = dedupe_key(parsed, text_, origin)
+    await _reject_duplicate(s, actor, section[0], key, origin)
     note_id, now = secrets.token_hex(8), utc_naive_now()
     try:
         async with s.begin_nested():
@@ -255,8 +258,7 @@ async def add_note(s: AsyncSession, actor: Actor, section_id: int, kind: str, bo
             await _insert_version(s, actor, note_id, 1, parsed, "active", text_, origin, None)
     except IntegrityError:
         # Тот же текст записали одновременно: вторая запись не нужна.
-        if (found := await _same_note(s, section[0], key)) is not None:
-            raise Duplicate(found) from None
+        await _reject_duplicate(s, actor, section[0], key, origin)
         raise
     await _journal(s, actor, "note_add", section[0], note_id, 1)
     return await _one(s, actor, note_id)
@@ -277,7 +279,7 @@ async def _one(s: AsyncSession, actor: Actor, note_id: str) -> NoteView:
     sources = await _event_sources(s, actor.reader, ids)
     view = _note(row, sources)
     if view is None:
-        raise NotFound("the source of this note is not available")
+        raise NotFound("the source event is not available")
     return view
 
 
@@ -315,14 +317,14 @@ async def edit_note(s: AsyncSession, actor: Actor, note_id: str, expected_versio
     if source is None and previous.kind is Source.EVENT and previous.event_fingerprint is None:
         raise NotFound("the source event is not available")
     origin = await _checked_source(s, actor, source or previous)
-    key = dedupe_key(parsed, text_)
-    if (found := await _same_note(s, row[1], key, skip=note_id)) is not None:
-        raise Duplicate(found)
+    key = dedupe_key(parsed, text_, origin)
+    await _reject_duplicate(s, actor, row[1], key, origin, skip=note_id)
     try:
         async with s.begin_nested():
             await _advance(s, note_id, expected_version, parsed, "active", key)
             await _insert_version(s, actor, note_id, expected_version + 1, parsed, "active", text_, origin, why)
     except IntegrityError:
+        await _reject_duplicate(s, actor, row[1], key, origin, skip=note_id)
         raise Conflict("the same text was written at the same moment") from None
     await _journal(s, actor, "note_edit", row[1], note_id, expected_version + 1)
     return await _one(s, actor, note_id)
