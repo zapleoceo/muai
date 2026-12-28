@@ -137,9 +137,8 @@ def publication_line(published: dict[str, Any] | None, pr_url: str | None,
         return ("ПРАВКИ НЕ ОТПРАВЛЕНЫ: ветка прошлого PR изменилась, пока шёл прогон. Коммит остался в "
                 f"хранилище брокера.{_broker_said(published)}")
     if error := published.get("error_class"):
-        why = (" Брокер отказал: правки затронули служебные файлы (.github/, .claude/, .codex/, "
-               ".vscode/, git hooks и подобные), инструкции агентов (CLAUDE.md, AGENTS.md, "
-               "GEMINI.md) или создали вложенный git-репозиторий."
+        why = (" Брокер отказал: вложенный git-репозиторий, ссылка за пределы проекта, имя с «~» и "
+               "цифрой или слишком много служебных файлов для одного патча."
                if error == PATH_REFUSED else "")
         return (f"ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub ({str(error)[:100]}): ветки и PR нет.{why}"
                 f"{_broker_said(published)} "

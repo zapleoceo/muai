@@ -30,7 +30,10 @@ from vera_shared.office.executors import (  # noqa: E402
 )
 from vera_shared.office.executors.broker_instructions import (  # noqa: E402
     UNCHECKED,
+    PROPOSED,
+    apply_first,
     read_first,
+    review_notice,
 )
 from vera_shared.office.executors.broker_pr import PullRequest  # noqa: E402
 from vera_shared.office.executors.broker_public import (  # noqa: E402
@@ -278,7 +281,7 @@ async def test_run_on_an_attested_card_ends_visibly_without_retry(
      "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (publish_failed)"),
     ({"branch": None, "head_sha": None, "error_class": "workspace_path_refused"},
      "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (workspace_path_refused): ветки и PR нет. "
-     "Брокер отказал: правки затронули служебные файлы (.github/, .claude/"),
+     "Брокер отказал: вложенный git-репозиторий, ссылка за пределы проекта"),
     ({"branch": None, "head_sha": None, "error_class": "publish_failed",
       "message": "refused path:\n .claude/settings.json " + "x" * 400},
      "ПРАВКИ НЕ ОТПРАВЛЕНЫ в GitHub (publish_failed): ветки и PR нет. "
@@ -637,3 +640,20 @@ async def test_only_an_open_pull_request_of_an_executor_is_continued(github, mon
         assert broker_continue.CONTINUED in rework.brief and FROM_BASE not in rework.brief
     else:
         assert rework == first
+
+
+async def test_a_patch_of_protected_files_is_named_for_the_reviewer() -> None:
+    patch = "office-proposed/run-7.patch"
+
+    async def notice(files: list[dict]) -> str | None:
+        transport = httpx.MockTransport(lambda _r: httpx.Response(200, json={"files": files}))
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await review_notice(client, "https://api.github.com/repos/o/r",
+                                       {"base_sha": "c" * 40, "head_sha": "d" * 40})
+
+    said = await notice([{"filename": patch, "status": "added"}])
+    assert said == apply_first([patch]) and said.startswith(PROPOSED)
+    assert await notice([{"filename": patch, "status": "added"}, {"filename": "VERA.md"}]) == (
+        f"{read_first(['VERA.md'])}. {apply_first([patch])}")
+    assert await notice([{"filename": patch, "status": "removed"}]) is None
+    assert await notice([{"filename": "office-proposed/notes.patch"}]) is None

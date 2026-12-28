@@ -27,6 +27,7 @@ from vera_shared.office.executors.broker_ci_github import (
     merge_master,
 )
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
+from vera_shared.office.executors.broker_instructions import PROPOSED
 from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_headers
 from vera_shared.office.executors.broker_release import MAX_NOTE, release_target, request_release
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
@@ -170,12 +171,15 @@ async def _look(client: httpx.AsyncClient, card: _Card) -> None:
     done = card.hand_in
     try:
         state = await ci_state(client, card.check)
-        if state.outcome == "red":
+        # с неприменённым патчем красный CI ждёт проверяющего: прогон исполнителя его не применит
+        if state.outcome == "red" and PROPOSED not in (done.notice or ""):
             return await _red(client, card, state)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         log.warning("CI of %s#%s not read: %s", card.check.repo, card.check.pr, type(exc).__name__)
         state = CiState("pending", card.check.head_sha)
-    if state.outcome == "green":
+    if state.outcome == "red":
+        await _request(card, "CI красный до применения патча", None)
+    elif state.outcome == "green":
         await _request(card, "CI исходного PR зелёный", RELEASE_CI if card.check.repo == "muai" else None)
     elif state.outcome == "moved":
         await _watch(card, replace(card.check, head_sha=state.head_sha),
