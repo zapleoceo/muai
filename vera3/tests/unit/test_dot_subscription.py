@@ -71,7 +71,7 @@ async def test_expiry_boundary_and_new_term(sqlite_db: Any, monkeypatch: pytest.
     assert len(await notices()) == 6
 
 
-async def test_no_midnight_repeat(sqlite_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_no_repeat_after_midnight_or_short_recovery(sqlite_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     now = utc_naive_now().replace(hour=23, minute=58)
     monkeypatch.setattr(channel, "utc_naive_now", lambda: now)
     await channel.check_subscription()
@@ -79,6 +79,15 @@ async def test_no_midnight_repeat(sqlite_db: Any, monkeypatch: pytest.MonkeyPatc
         for msg in await db.scalars(select(Message)):
             msg.created_at = now
     now += timedelta(minutes=10)
+    await channel.check_subscription()
+    assert len(await notices()) == 2
+    await subscribe("restored", now + 2 * DAY, kinds=["request"])
+    assert await channel.current_deadline() == now + 2 * DAY
+    async with get_session() as db:
+        restored = await db.get(Subscription, "restored")
+        restored.status = "revoked"
+    now += timedelta(minutes=10)
+    assert await channel.current_deadline() is None
     await channel.check_subscription()
     assert len(await notices()) == 2
     now += DAY
