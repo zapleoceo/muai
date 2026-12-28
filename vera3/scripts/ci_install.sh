@@ -52,13 +52,13 @@ case "$MODE" in
     ;;
   test)
     use_pins shared/constraints/default.txt "$TEST_PINS"
-    pip install -e "$ROOT/shared[dev]" aiosqlite "$XDIST"
-    pip install -e "$ROOT/services/gateway[dev]"
+    # Resolve the same pinned environment once instead of starting pip for each service.
+    packages=(-e "$ROOT/shared[dev]" aiosqlite "$XDIST" -e "$ROOT/services/gateway[dev]")
     for svc in dashboard media-worker ingestor-telegram ingestor-gmail \
                ingestor-slack brain-search bot-telegram mcp mcp-hub dispatcher; do
-      pip install -e "$ROOT/services/$svc"
+      packages+=(-e "$ROOT/services/$svc")
     done
-    pip install "$RUFF" "$DIFF_COVER"
+    pip install "${packages[@]}" "$RUFF" "$DIFF_COVER"
     check_pins
     ;;
   report)
@@ -73,8 +73,7 @@ case "$MODE" in
     ;;
   e2e|e2e-packages)
     use_pins shared/constraints/default.txt "$TEST_PINS"
-    pip install -e "$ROOT/shared[dev]" aiosqlite
-    pip install -e "$ROOT/services/dashboard" playwright==1.66.0
+    pip install -e "$ROOT/shared[dev]" aiosqlite -e "$ROOT/services/dashboard" playwright==1.66.0
     check_pins
     [ "$MODE" = e2e ] || exit 0
     # Чужой apt на машине GitHub: ждём его замок до двух минут, а не падаем с кодом 100.

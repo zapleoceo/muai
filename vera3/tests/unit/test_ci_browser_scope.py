@@ -328,7 +328,7 @@ def test_quick_scope_keeps_explicit_files_and_caps_unmapped_fallback(tmp_path, m
     owned = ("test_multi_browser.py::test_own", "test_mapped_browser.py",
              "test_renamed_browser.py::test_old_name", "test_missing_browser.py")
     monkeypatch.setitem(select.__globals__, "_screen_tests", lambda path: owned if path == known else None)
-    changed = [known, unknown, str(unit / "test_multi_browser.py"), str(unit / "test_unit.py")]
+    changed = [known, unknown, (unit / "test_multi_browser.py").as_posix(), (unit / "test_unit.py").as_posix()]
     monkeypatch.setitem(select.__globals__, "_changed", lambda *_: changed)
     result = select("base", "head")
     assert set(result["browser"]) == {
