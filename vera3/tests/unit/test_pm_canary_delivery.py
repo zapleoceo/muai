@@ -33,12 +33,17 @@ async def _setup(sqlite_db, *, proof=True):
     _, _, checks, ex = await _world(sqlite_db)
     if proof:
         assert await checks.refresh(ex.holder) == {"office": "ok"}
+    await _brief(sqlite_db, KEY)
+    return ex.holder
+
+
+async def _brief(sqlite_db, key):
     now = utc_naive_now()
     async with sqlite_db() as db:
         db.add(
             Task(
                 room="main",
-                task_id=KEY,
+                task_id=key,
                 project="Office",
                 title="Usage",
                 created_by="office_dashboard",
@@ -50,7 +55,7 @@ async def _setup(sqlite_db, *, proof=True):
         db.add(
             Item(
                 kind="office_pm",
-                id=KEY,
+                id=key,
                 body={
                     "title": "Usage",
                     "goal": "Show metrics",
@@ -66,10 +71,10 @@ async def _setup(sqlite_db, *, proof=True):
         db.add(
             Item(
                 kind="inbox_delivery",
-                id=KEY,
+                id=key,
                 body={
                     "room": "main",
-                    "task": KEY,
+                    "task": key,
                     "target": "PM",
                     "state": "waiting_model",
                     "at": now.isoformat(),
@@ -77,19 +82,18 @@ async def _setup(sqlite_db, *, proof=True):
             )
         )
         await db.commit()
-    return ex.holder
 
 
-async def _step(sqlite_db):
+async def _step(sqlite_db, key=KEY):
     async with sqlite_db() as db:
-        item = await db.get(Item, ("inbox_delivery", KEY))
-        task = await db.get(Task, ("main", KEY), with_for_update=True)
+        item = await db.get(Item, ("inbox_delivery", key))
+        task = await db.get(Task, ("main", key), with_for_update=True)
         recover = await delivery._advance(
             db, item, task, utc_naive_now(), server_dispatcher=True
         )
         await db.commit()
     if recover:
-        await delivery.delivery_reoffer._recover_offer("main", KEY)
+        await delivery.delivery_reoffer._recover_offer("main", key)
 
 
 @pytest.mark.parametrize("short", [True, False])

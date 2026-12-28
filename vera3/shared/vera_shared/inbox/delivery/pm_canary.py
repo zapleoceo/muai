@@ -21,7 +21,7 @@ from vera_shared.office import (
     pm_reach,
 )
 from vera_shared.office.agent_names import model_title
-from vera_shared.office.dispatch import accept, live, retry_repo
+from vera_shared.office.dispatch import accept, live, offers_repo, retry_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.executors.broker_config import HOST_NAME
 from vera_shared.office.ports.executor import NotAllowed
@@ -76,22 +76,24 @@ async def offer_waiting(
         db, task.room, now, task.project, profiles, task_id=task.task_id, private=False, pool=False
     )
     ranked, _ = await retry_repo.split_busy(db, task.project, ranked)
-    reserved = await selection.reserved_slots(db, task.room, now, task.task_id)
     await hold_policy(db, exclusive=False)
     for ident in await pm_executor_selection.eligible(db, task, now, ranked):
         if ident not in profiles:
             continue
         principal, label, model = profiles[ident]
-        reg = reach.registrations.get(ident)
+        if not pm_access.is_server(principal) or ident not in reach.registrations:
+            continue
+        reg, free = await offers_repo.lock_pm_slot(db, ident)
+        if not reg or free <= 0:
+            continue
+        reserved = await selection.reserved_slots(db, task.room, utc_naive_now(), task.task_id)
         # The server supplies its display name at hello, before the first model report.
-        declared = (reg.model or {}).get("declared") if reg else None
+        declared = (reg.model or {}).get("declared")
         if (
-            not pm_access.is_server(principal)
-            or ident not in reach.bearers
+            ident not in reach.bearers
             or ident in reach.declined
-            or not reg
             or len(label) > 128
-            or reserved[label.casefold()]
+            or reserved[label.casefold()] >= free
             or not (re.fullmatch(r"[\w.-]+", label)
                     or (isinstance(declared, str)
                         and label == f"{model_title(declared)} · {HOST_NAME}"))
@@ -119,7 +121,7 @@ async def offer_waiting(
         if not verdict.ok:
             continue
         route = selection._Route(principal, model, quota=verdict.quota, fit=verdict.fit)
-        why = selection.route_reason(route)
+        why = selection.route_reason(route) if models else None
         before = task.responsible, task.updated_at, pm.body
         task.responsible, task.updated_at = label, now
         pm.body = {
