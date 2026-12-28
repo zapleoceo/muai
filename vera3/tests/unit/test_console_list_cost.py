@@ -12,6 +12,13 @@ from vera_shared.room import tasks
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
+DEPENDENCY_LABELS = {
+    "missing": "Не найдена необходимая задача",
+    "cancelled": "Необходимая задача отменена",
+    "self": "Циклическая зависимость задач",
+    "recorded": "Не найдена необходимая задача",
+    "expired": "Не найдена необходимая задача",
+}
 
 
 def _task(key, state="done"):
@@ -78,8 +85,8 @@ async def test_board_explains_broken_dependencies_and_keeps_recorded_wait(sqlite
     for key in ("missing", "cancelled", "self", "recorded", "expired"):
         card = shown[key]
         assert card.state == "blocked"
-        assert card.state_label == "Проверьте зависимость задачи"
-        assert card.attention_reason and card.attention_reason.startswith("Проверьте зависимость задачи")
+        assert card.state_label == DEPENDENCY_LABELS[key]
+        assert card.attention_reason and card.attention_reason.startswith(DEPENDENCY_LABELS[key])
         assert "При блокировке" not in card.attention_reason
     assert waiting.waiting_reason in shown["recorded"].attention_reason
     assert expired.waiting_reason in shown["expired"].attention_reason
@@ -121,7 +128,7 @@ async def test_inbox_explains_computed_dependency_without_block_events(sqlite_db
         task = shown[key]
         assert task["state"] == "blocked" and task["group"] == "stuck"
         assert task["problem"]["reason"] == task["attention_reason"]
-        assert task["problem"]["reason"].startswith("Проверьте зависимость задачи")
+        assert task["problem"]["reason"].startswith(DEPENDENCY_LABELS[key])
         assert task["problem"]["kind"] == "blocked" and not task["problem"]["unaccepted"]
         assert all(task["problem"][field] is None for field in ("actor", "at", "event_id", "executor"))
     assert waiting.waiting_reason in shown["recorded"]["problem"]["reason"]
