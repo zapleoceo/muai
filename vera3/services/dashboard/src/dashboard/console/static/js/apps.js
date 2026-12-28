@@ -87,6 +87,7 @@ const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
 const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposalsView", "prompt-proposals");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings", "agent-access"]);
+const automationView = lazy(() => import("./views/automation.js"), "automationView", "automation");
 const slaView = lazy(() => import("./views/sla.js"), "slaView");
 const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
@@ -133,7 +134,8 @@ export const APPS = {
     sections: [
       ["agents-live", "Агенты и доступы", "team", agentsScreenView],
       ["agent-usage", "Расходы агентов", "jobs", agentUsageView],
-      ["schedule", "Расписание", "clock"], ["approvals", "Согласования", "check"],
+      ["schedule", "Расписание", "clock"], ["automation", "Автоматизация", "settings", automationView],
+      ["approvals", "Согласования", "check"],
       ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
     ],
   },

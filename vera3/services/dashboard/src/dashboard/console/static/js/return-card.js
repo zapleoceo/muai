@@ -8,7 +8,7 @@ const sections = new Set(["#broker-admin", "#pool", "#models", "#usage", "#summa
   "#agents-live", "#people", "#executors",
   "#office", "#team", "#broker", "#finance", "#vera",
   "#projects", "#prompt-proposals", "#sla", "#office-journal",
-  "#agent-usage", "#schedule", "#access", "#policy", "#log",
+  "#agent-usage", "#schedule", "#automation", "#access", "#policy", "#log",
   "#broker-models", "#assignment", "#sources", "#vera-progress", "#vera-connect",
   "#vera-search", "#vera-wiki", "#vera-events", "#vera-people", "#vera-dupes", "#vera-approvals",
   "#department", "#disconnected", "#org", "#duties", "#dispatch", "#tools", "#knowledge", "#flows"]);
