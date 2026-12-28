@@ -51,8 +51,11 @@ _BANK_TOPIC_WORDS = re.compile(
     r"безопас|security|вход|login|log.?in|sign.?in|код(?:ы|ов)?\b|\bcode\b|\botp\b|парол|password|2fa|доступ|"
     r"документ|document|виза|visa|должник", re.I)
 _BANK_STATUS = re.compile(
-    r"\b(?:transaction\s+status|trạng\s+thái\s+giao\s+dịch)[ \t]*[:：][ \t]*([^\r\n]*)", re.I)
+    r"\b(?:transaction\s+status|trạng\s+thái\s+giao\s+dịch)\b(?:[ \t]*[:：][ \t]*([^\r\n]*))?", re.I)
 _BANK_COMPLETED = frozenset({"success", "successful", "completed", "thành công", "hoàn tất"})
+_BANK_SUCCESS_HEADING = re.compile(
+    r"^[ \t]*Thông báo giao dịch thành công![ \t]*(?:/|\r?\n)[ \t]*"
+    r"Notice of successful transaction[ \t]*\r?$", re.I | re.M)
 _BANK_VI_ACTION = re.compile(
     r"\bgiao\s+dịch\s+(?:(?:đã|bị)\s+)*(?:từ\s+chối|hủy|tranh\s+chấp|không\s+thành\s+công)\b|"
     r"\bvui\s+lòng\s+xác\s+nhận\s+giao\s+dịch\b", re.I)
@@ -160,14 +163,16 @@ def _high_bank_receipt(row: Row, subject: str) -> bool:
         return False
     names = {str(t).casefold() for t in topics}
     content = str(row.get("content") or "")
+    statuses = _BANK_STATUS.findall(content)
+    completed = (all(status.strip().casefold() in _BANK_COMPLETED for status in statuses)
+                 if statuses else bool(_BANK_SUCCESS_HEADING.search(content)))
     return (bool(_BANK_RECEIPT.fullmatch(subject.strip()))
             and str(row["meta"].get("sender_verified") or "").casefold() == _BANK_DOMAIN
             and all(_past_event(s) for s in signals)
             and not names & _BANK_TOPICS_HELD
             and not any(_BANK_TOPIC_WORDS.search(n) for n in names)
             and not any(pattern.search(subject) for pattern, _ in security.SUBJECTS)
-            and bool(statuses := _BANK_STATUS.findall(content))
-            and all(status.strip().casefold() in _BANK_COMPLETED for status in statuses)
+            and completed
             and not _UNSAFE.search(content)
             and not _BANK_VI_ACTION.search(content)
             and _equal_amounts(content))
