@@ -8,6 +8,7 @@ from vera_shared.inbox.runtime_rapid.mark_read_gate import may_mark_read
 STATUS = "Transaction status: Completed"
 BODY = ("Debit account: 000111 Transaction amount: 250,000 VND Transaction fee: 0 VND "
         f"Credit amount: 250,000 VND Reference number: ABC12345\n{STATUS}")
+SUCCESS_HEADING = "Thông báo giao dịch thành công! / Notice of successful transaction"
 RECEIPT = {
     "project": "veranda", "importance": 85, "content": BODY, "meta__bulk": None,
     "meta__subject": "Interbank transfer receipt", "meta__sender_verified": "bidv.com.vn",
@@ -37,6 +38,15 @@ def test_within_bidv_subject_and_fee_are_accepted():
 
 def test_explicit_completed_status_is_accepted():
     assert check(content=BODY.replace(STATUS, "Trạng thái giao dịch: Thành công"))
+
+
+def test_bilingual_bidv_receipt_with_success_heading_and_no_status_is_marked():
+    assert check(content=(f"{SUCCESS_HEADING}\n"
+                          "Tài khoản trích nợ / Debit account: TEST-DEBIT\n"
+                          "Số tiền giao dịch / Transaction amount: 250,000 VND\n"
+                          "Phí giao dịch / Transaction fee: 0 VND\n"
+                          "Số tiền ghi có / Credit amount: 250,000 VND\n"
+                          "Mã giao dịch / Reference number: TEST12345"))
 
 
 @pytest.mark.parametrize("topics", [
@@ -69,10 +79,13 @@ def test_held_topics_keep_the_receipt(topics):
     {"triage__signals": [{"type": "event", "date": "2020-01-01"}, {"type": "question"}]},
     {"content": BODY.replace("Credit amount: 250,000", "Credit amount: 249,000")},
     {"content": BODY.replace(STATUS, "")},
-    {"content": BODY.replace(STATUS, "Transaction status:")},
-    {"content": BODY.replace(STATUS, "Transaction status: Failed")},
-    {"content": BODY.replace(STATUS, "Transaction status: Pending")},
-    {"content": BODY + "\nTrạng thái giao dịch: Không thành công"},
+    {"content": BODY.replace(STATUS, f"Quoted heading: {SUCCESS_HEADING}")},
+    {"content": SUCCESS_HEADING + "\n" + BODY.replace(STATUS, "Transaction status:")},
+    {"content": SUCCESS_HEADING + "\n" + BODY.replace(STATUS, "Transaction status")},
+    {"content": f"{SUCCESS_HEADING}\n{BODY}\nTrạng thái giao dịch — Chưa rõ"},
+    {"content": SUCCESS_HEADING + "\n" + BODY.replace(STATUS, "Transaction status: Failed")},
+    {"content": SUCCESS_HEADING + "\n" + BODY.replace(STATUS, "Transaction status: Pending")},
+    {"content": f"{SUCCESS_HEADING}\n{BODY}\nTrạng thái giao dịch: Không thành công"},
     {"content": BODY + "\nThis transaction is disputed"},
     {"content": BODY + "\nPlease confirm this transfer"},
     {"content": BODY + "\nTransfer failed"},
