@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -48,6 +49,11 @@ from dashboard.console.studio_team import state as st
 
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
 EXISTS = "Карточка уже есть"
+CLOSED = "closed"  # stopped on purpose: not a failure, not shown among the preparations
+STOPPED = "Обработка остановлена"  # the reason of a record whose event ended without an error text
+STOPPED_REASON = "Остановлено владельцем: подготовка ТЗ не нужна, закрыто с этой причиной"
+HELP = "help-"
+log = logging.getLogger(__name__)
 
 
 async def preparing(task_id: str) -> bool:
@@ -276,7 +282,7 @@ async def give_up(key: str, reason: str) -> None:
     live = await st.require(KIND, key)
     if live["state"] not in ACTIVE:
         return
-    await st.put(KIND, key, dict(live, state=FAILED, reason=reason))
+    live = await st.put(KIND, key, dict(live, state=FAILED, reason=reason))
     for source in live["sources"]:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
@@ -295,6 +301,70 @@ async def give_up(key: str, reason: str) -> None:
                 body=(f"{name}, подготовка ТЗ {key} остановлена"
                       f"{'' if live.get('ci_event_id') else ', карточки в Room нет'}. "
                       f"Проект: {live['project']}. Причина: {reason}. {then}"))
+        extra = None if live.get("ci_event_id") else await _escalate(db, live, reason)
+    if extra:
+        await st.put(KIND, key, dict(live, **extra))
+
+
+def help_id(key: str) -> str:
+    return HELP + key
+
+
+async def _escalate(db, live: dict, reason: str) -> dict | None:
+    """A stopped record without a card has no owner. The card for the coordinator is its owner and next step.
+
+    It never carries the text of the assignment: an outside text must not reach the executors without a brief.
+    A card that cannot be opened leaves the record without `help_card`, so `escalate_failed` tries again."""
+    key, card = live["id"], help_id(live["id"])
+    source = f"входящее №{live['event_id']}" if live.get("event_id") is not None else f"запись office_pm {key}"
+    step = (f"ТЗ по поручению {key} не подготовлено: {reason}. Проект: {live['project']}. Исходный текст: {source}. "
+            f"Решить и записать итог: открыть карточку исполнителю с номером {key} либо отменить эту карточку "
+            "с причиной в note, если работа не нужна. Не закрывайте её молча.")
+    refs = [{"kind": "source", "ref": "office_pm:" + key}]
+    if live.get("event_id") is not None:
+        refs.append({"kind": "event", "ref": str(live["event_id"])})
+    try:
+        async with db.begin_nested():
+            await open_in_session(db, room=office_room(), task_id=card, agent="office_dashboard",
+                                  title=f"Нужна помощь: ТЗ не готово · {key}", project=live["project"],
+                                  priority=live.get("priority", 2), auto_pickup=True,
+                                  responsible=selection.PM, next_action=step, refs=refs)
+    except Exception as exc:  # the stop itself is already saved
+        log.warning("Help card for %s was not opened: %s", key, type(exc).__name__)
+        return None
+    return {"help_card": card, "owner": selection.PM, "next_step": step}
+
+
+async def close(key: str, reason: str) -> None:
+    """The owner stopped the preparation on purpose: a decision, not a failure. Nobody has to be told or to act.
+
+    The record leaves the list of preparations with its reason. The assignment stays in the document."""
+    live = await st.require(KIND, key)
+    if live["state"] not in (*ACTIVE, FAILED):
+        return
+    await st.put(KIND, key, dict(live, state=CLOSED, reason=reason))
+    for source in live["sources"]:
+        receipt = await st.find(repo.RECEIPT, source)
+        if receipt and receipt.get("task_id") == key:
+            await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готовилось. {reason}"))
+
+
+async def escalate_failed() -> None:
+    """Every stopped record gets its owner once: those stopped before the rule, and those whose card did not open."""
+    for row in await st.rows(KIND, states=(FAILED,)):
+        if "help_card" in row:
+            continue
+        if row.get("reason") == STOPPED:  # only the engine stop has no error text of its own
+            await close(row["id"], STOPPED_REASON)
+            continue
+        async with st.atomic(), st._use() as db:
+            live = await st.require(KIND, row["id"])
+            if live["state"] != FAILED or "help_card" in live:
+                continue
+            if await db.get(Task, (office_room(), live["id"])):  # somebody has opened the card: it is the owner
+                await st.put(KIND, live["id"], dict(live, help_card=None))
+            elif extra := await _escalate(db, live, live["reason"]):
+                await st.put(KIND, live["id"], dict(live, **extra))
 
 
 async def show_reason(live: dict) -> None:

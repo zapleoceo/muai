@@ -31,6 +31,10 @@ async def intake() -> None:
             await _take(found["id"])
         except Exception as exc:  # one brief must not hold the others
             log.warning("Brief %s was not taken: %s", found["id"], type(exc).__name__)
+    try:
+        await office_pm.escalate_failed()
+    except Exception as exc:  # the queue above must go on
+        log.warning("Stopped briefs were not handed on: %s", type(exc).__name__)
 
 
 async def _take(key: str) -> None:
@@ -65,7 +69,11 @@ async def _follow(row: Row) -> None:
         if event["state"] == "done" and row.get("estimate_pending"):
             await _give_back(row, MISSING_ESTIMATE)
             return
-        # The engine itself has given up, for example the Broker keeps failing. A stop by the owner is a decision.
+        # A stop by the owner is a decision: the record is closed with its reason and nobody is asked.
+        if event["state"] == "cancelled" and not event.get("error"):
+            await office_pm.close(row["id"], office_pm.STOPPED_REASON)
+            return
+        # The engine itself has given up, for example the Broker keeps failing.
         if event["state"] == "failed" and (ready := await _unprepared(row, FAILED)):
             try:
                 async with st._use() as db, db.begin_nested():
@@ -73,7 +81,7 @@ async def _follow(row: Row) -> None:
                 return
             except Exception as exc:  # the message to Duet and DOT is the last resort
                 log.warning("Brief %s was not opened: %s", row["id"], type(exc).__name__)
-        await office_pm.give_up(row["id"], event.get("error") or "Обработка остановлена")
+        await office_pm.give_up(row["id"], event.get("error") or office_pm.STOPPED)
         return
     if (not row.get("estimate_pending") and office_pm.waits_quota(event) and event["waits"].startswith("Ждёт лимита подписки")
             and await _quota_to_pool(row, event)):
