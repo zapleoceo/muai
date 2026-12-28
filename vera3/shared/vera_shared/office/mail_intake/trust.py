@@ -1,8 +1,8 @@
 """Границы доверия приёма почты: какие ящики и какие репозитории принадлежат личному Офису.
 
 Ящики — только из env `OFFICE_MAIL_ACCOUNTS` (адресов владельца в коде нет; пусто — приём
-ничего не берёт). Репозитории — env `OFFICE_MAIL_REPOS`, по умолчанию три репозитория
-личного Офиса). Ссылки в карточках не расширяют этот список.
+ничего не берёт). Репозитории — env `OFFICE_MAIL_REPOS`, по умолчанию четыре репозитория
+личного Офиса. Ссылки в карточках не расширяют этот список.
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from vera_shared import flags
 
 ACCOUNTS_ENV = "OFFICE_MAIL_ACCOUNTS"
 REPOS_ENV = "OFFICE_MAIL_REPOS"
-DEFAULT_REPOS = "zapleoceo/muai,zapleoceo/aibroker,zapleoceo/sim"
+DEFAULT_REPOS = "zapleoceo/muai,zapleoceo/aibroker,zapleoceo/sim,zapleoceo/sniffer"
 
 
 def _items(raw: str) -> frozenset[str]:

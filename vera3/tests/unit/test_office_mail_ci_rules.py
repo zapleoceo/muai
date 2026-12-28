@@ -117,7 +117,9 @@ def test_trust_lists_come_from_env_with_office_repos_by_default(monkeypatch):
     from vera_shared.office.mail_intake import trust
     monkeypatch.setenv("OFFICE_MAIL_REPOS", "")
     monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", " Me@Example.com ,")
-    assert trust.office_repos() == {"zapleoceo/muai", "zapleoceo/aibroker", "zapleoceo/sim"}
+    assert trust.office_repos() == {
+        "zapleoceo/muai", "zapleoceo/aibroker", "zapleoceo/sim", "zapleoceo/sniffer",
+    }
     assert trust.trusted_mailbox("me@example.com") and not trust.trusted_mailbox(None)
     monkeypatch.setenv("OFFICE_MAIL_REPOS", "a/b")
     monkeypatch.delenv("OFFICE_MAIL_ACCOUNTS")
