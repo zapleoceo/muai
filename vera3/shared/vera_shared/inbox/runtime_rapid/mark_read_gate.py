@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+from datetime import date, datetime
+from email.utils import getaddresses
 
 from vera_shared.inbox.read_policy import Row, visible, work
 from vera_shared.inbox.runtime_rapid import security
@@ -10,6 +12,11 @@ from vera_shared.inbox.triage_safety import SENSITIVE_TEXT as _SENSITIVE
 from vera_shared.inbox.triage_safety import SENSITIVE_TOPICS as _TOPICS
 from vera_shared.inbox.triage_safety import URL as _URL
 from vera_shared.inbox.triage_safety import sensitive as sensitive
+from vera_shared.ingest.envelope import parse_content
+from vera_shared.login_codes import holds_code
+from vera_shared.money.amounts import MONEY, parse_money
+from vera_shared.office.mail_intake import trust
+from vera_shared.timeutil import owner_local, utc_naive_now
 
 _LOW = 50
 # Below this the triage calls a letter trivial: a money or documents topic (a report, a cashback, a job
@@ -32,8 +39,9 @@ _DONE = re.compile(
     r"\b(?:получил\w*|начислен\w*)\s+к[еэ]ш.?бэк\w*\b|"
     r"\bк[еэ]ш.?бэк\w*\s+(?:получен\w*|начислен\w*)\b", re.I)
 # Known completed-receipt subject formats, matched in full: no arbitrary merchant words or suffixes.
+_BANK_TRANSFER = r"(?:interbank|wi(?:n)?thin BIDV) transfer receipt"
 _PROVIDER_DONE = re.compile(
-    r"(?:interbank|wi(?:n)?thin BIDV) transfer receipt|"
+    _BANK_TRANSFER + r"|"
     r"your Meta ads receipt(?: \(Account ID: [A-Za-z0-9_-]+\))?|"
     r"your (?P<opencode>OpenCode) receipt(?: #\d+)?|"
     r"\[Bybit\]\s*your auto cashback have been successfully redeemed!?|"
@@ -91,6 +99,81 @@ def _receipt(subject: str) -> bool:
             and not _SENSITIVE.search(_RECEIPT_WORDS.sub(" ", subject)))
 
 
+# The high-importance exception accepts only the official completed BIDV transfer format.
+_BANK_SENDER = "bidv.com.vn"
+_BANK_REFERENCE = re.compile(r"\breference\s+number\s*:?\s*(?=[a-z0-9_-]{0,63}\d)[a-z0-9_-]{5,64}\b", re.I)
+_BANK_ACCOUNT = re.compile(r"\bdebit\s+account\b|\btài\s+khoản\s+ghi\s+nợ\b", re.I)
+_BANK_PRINCIPAL = re.compile(r"\btransaction\s+amount\b|\bsố\s+tiền\s+giao\s+dịch\b", re.I)
+_BANK_CREDIT = re.compile(r"\bcredit\s+amount\b|\bsố\s+tiền\s+ghi\s+có\b", re.I)
+_BANK_RISK = re.compile(
+    r"không\s+thành\s+công|unsuccess|not\s+successful|payment failed|"
+    r"declin|not received|not completed|on hold|refund|reverse|pending review|action required|payment due|"
+    r"unauthori[sz]ed|fraud|suspicious|new device|new (?:login|sign.?in)|withdrawal request|"
+    r"password (?:changed|reset)|security alert|access granted|"
+    r"(?:please|must) (?:verify|confirm|pay|send)|"
+    r"подозрительн|мошенн|несанкционир|не удалось|не получен|не выполнен|отклон[её]н|"
+    r"требуется действие|подтвердите|ожидает проверк|новый вход|новое устройство|запрос на вывод|"
+    r"пароль измен|сброс парол|выдан доступ|"
+    r"lừa đảo|đáng ngờ|yêu cầu xác nhận|зарплат|заработн|оклад|salary|payroll|\bwages?\b|lương", re.I)
+
+
+def _bank_body(body: str) -> bool:
+    """The authenticated template must still look like a completed transfer, not an empty subject."""
+    principal, credit = _BANK_PRINCIPAL.search(body), _BANK_CREDIT.search(body)
+    if (not principal or not credit or principal.end() >= credit.start()
+            or not _BANK_REFERENCE.search(body, 0, principal.start())
+            or not _BANK_ACCOUNT.search(body, 0, principal.start())):
+        return False
+    amount = MONEY.search(body, principal.end(), min(credit.start(), principal.end() + 220))
+    credited = MONEY.search(body, credit.end(), min(len(body), credit.end() + 220))
+    return bool(amount and credited and parse_money(amount) is not None
+                and parse_money(amount) == parse_money(credited))
+
+
+def _historical_event_date(value: object) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        day = date.fromisoformat(value) if len(value) == 10 else datetime.fromisoformat(value).date()
+        return day <= owner_local(utc_naive_now()).date()
+    except ValueError:
+        return False
+
+
+def _high_bank_receipt(row: Row, receipt: Row) -> bool:
+    """A valuable memory is not necessarily an action. Never relax the general low-score gate."""
+    importance, meta, triage = row.get("importance"), row["meta"], row["triage"]
+    if (type(importance) is not int or not _LOW <= importance <= 100
+            or not trust.trusted_mailbox(row.get("account")) or row.get("nature") != "world_event"
+            or receipt.get("dispatcher_reaction") != "no_action" or receipt.get("urgent")
+            or receipt.get("agent_instruction") or row.get("owner_answer")
+            or triage.get("needs_action") is not False):
+        return False
+    subject = str(meta["subject"]).strip()
+    senders = getaddresses([str(meta.get("from") or "")])
+    if (not re.fullmatch(_BANK_TRANSFER, subject, re.I) or not _receipt(subject)
+            or meta.get("sender_verified") != _BANK_SENDER or len(senders) != 1
+            or senders[0][1].rpartition("@")[2].casefold() != _BANK_SENDER):
+        return False
+    topics, signals = triage.get("topics"), triage.get("signals")
+    if (not isinstance(topics, list) or not isinstance(signals, list) or not signals
+            or not all(isinstance(topic, str) for topic in topics)):
+        return False
+    # A spurious salary tag on a transfer is possible; the message and the model's summary
+    # must not actually mention salary or other action. Every other sensitive topic stays protected.
+    topics = {topic.casefold() for topic in topics}
+    if "финансы" not in topics or not topics <= {"финансы", "зарплата"}:
+        return False
+    if not all(isinstance(signal, dict) and signal.get("type") in ("news", "event")
+               and _historical_event_date(signal.get("date")) for signal in signals):
+        return False
+    body = parse_content(row.get("content")).body
+    words = "\n".join((subject, body, *(str(signal.get("summary") or "") for signal in signals)))
+    return _bank_body(body) and not _BANK_RISK.search(words) and not holds_code(words)
+
+
 def _unimportant(row: Row) -> bool:
     """Any letter the triage rated low, without a request, an anomaly, money or sign-in in it.
 
@@ -132,4 +215,4 @@ def may_mark_read(row: Row, receipt: Row | None) -> bool:
         return False
     # A failed run is nobody's letter. One the Office has checked is admitted by mark_read_ci.
     failed_run = ci_notice(row) and RUN_SUBJECT.fullmatch(str(meta["subject"]).strip())
-    return bool(failed_run) or _unimportant(row)
+    return bool(failed_run) or _unimportant(row) or _high_bank_receipt(row, receipt)

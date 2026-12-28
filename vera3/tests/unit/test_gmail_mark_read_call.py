@@ -196,6 +196,70 @@ async def test_receipt_does_not_override_other_sensitive_topics_at_low_importanc
                                      meta__subject="Your receipt from Example Ads"))
 
 
+BANK_BODY = ("Reference Number: TEST12345\nDebit account: 0000000000\n"
+             "Transaction amount: 100 VND\nCredit amount: 100 VND")
+BANK = {**MONEY, "importance": 90, "content": BANK_BODY,
+        "meta__subject": "Interbank transfer receipt", "meta__from": "Bank <notice@bidv.com.vn>",
+        "meta__sender_verified": "bidv.com.vn", "receipt__dispatcher_reaction": "no_action",
+        "receipt__decision": "memory", "receipt__reaction": "memory",
+        "triage__signals": [{"type": "event", "summary": "Перевод выполнен", "date": None}]}
+
+
+@pytest.mark.parametrize("subject", ["Interbank transfer receipt", "Winthin BIDV transfer receipt"])
+@pytest.mark.parametrize("topics", [["финансы"], ["финансы", "зарплата"]])
+async def test_high_importance_verified_completed_bank_receipt(subject, topics, monkeypatch):
+    from gmail_mark_read_kit import MAILBOX
+    monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", MAILBOX)
+    row, saved = letter(**{**BANK, "meta__subject": subject, "triage__topics": topics})
+    assert may_mark_read(row, saved) and row["importance"] == 90
+
+
+@pytest.mark.parametrize("change", [
+    {"meta__sender_verified": None},
+    {"meta__sender_verified": "attacker.example"},
+    {"meta__from": "Bank <notice@attacker.example>"},
+    {"meta__from": "Bank <notice@bidv.com.vn>, Other <other@attacker.example>"},
+    {"meta__subject": "Your Meta ads receipt"},
+    {"meta__subject": "Interbank transfer receipt requested"},
+    {"meta__subject": "Interbank transfer receipt: login code"},
+    {"receipt__urgent": True},
+    {"receipt__security": {"system": "bank"}},
+    {"receipt__agent_instruction": True},
+    {"receipt__dispatcher_reaction": None},
+    {"receipt__dispatcher_reaction": "to_finance"},
+    {"receipt__task_id": "card"},
+    {"receipt__review": True},
+    {"triage__needs_action": True},
+    {"triage__signals": [{"type": "anomaly"}]},
+    {"triage__signals": [{"type": "question"}]},
+    {"triage__signals": [{"type": "event", "date": "2099-01-01"}]},
+    {"triage__signals": [{"type": "event", "date": "2026-12-01invalid"}]},
+    {"triage__topics": ["финансы", "документы"]},
+    {"triage__topics": ["зарплата"]},
+    {"content": BANK_BODY + "\nSalary payment"},
+    {"content": BANK_BODY + "\nOTP 123456"},
+    {"content": BANK_BODY + "\nPayment failed"},
+    {"content": BANK_BODY + "\nkhông thành công"},
+    {"content": BANK_BODY.replace("Credit amount: 100", "Credit amount: 80")},
+    {"content": BANK_BODY.replace("Reference Number: TEST12345", "")},
+    {"content": "Payment completed"},
+    {"meta__attachment_names": ["receipt.pdf"]},
+    {"meta__direction": "sent"},
+    {"account": WORK},
+    {"nature": "my_intent"},
+    {"importance": 101},
+])
+async def test_high_bank_receipt_never_overrides_other_protection(change, monkeypatch):
+    from gmail_mark_read_kit import MAILBOX
+    monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", MAILBOX)
+    assert not may_mark_read(*letter(**{**BANK, **change}))
+
+
+async def test_high_bank_receipt_requires_explicitly_trusted_personal_mailbox(monkeypatch):
+    monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", "another@example.test")
+    assert not may_mark_read(*letter(**BANK))
+
+
 CI = {"meta__bulk": None, "meta__from": "Dev <notifications@github.com>",
       "meta__subject": "[zapleoceo/muai] PR run failed: CI - branch (abcdef1)", "importance": 70,
       "triage__needs_action": True, "triage__signals": [{"type": "anomaly"}],

@@ -1,6 +1,7 @@
 """The narrow Gmail action: permission from the database, then UNREAD only."""
 from __future__ import annotations
 
+import base64
 import json
 
 import httpx
@@ -22,8 +23,9 @@ from gmail_mark_read_kit import (
     wire,
 )
 from ingestor_gmail import hub_http, mark_read
-from ingestor_gmail.message_parse import bulk_markers
+from ingestor_gmail.message_parse import _format_event, bulk_markers
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox import event_repo as repo
 from vera_shared.ingest import gmail_mark_read
@@ -93,6 +95,44 @@ async def test_receipt_with_password_request_stays_unread_through_permit(sqlite_
                             meta={"subject": "Your OpenCode receipt #123: reset password"})
     response = await post(transport)
     assert response.status_code == 409 and not google.writes
+
+
+@pytest.mark.parametrize("case", ["verified", "unauthenticated", "important", "starred", "urgent", "attachment"])
+async def test_high_bank_receipt_uses_real_parser_and_permit(sqlite_db, monkeypatch, case):
+    monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", MAILBOX)
+    body = ("Reference Number: TEST12345\nDebit account: 0000000000\n"
+            "Transaction amount: 100 VND\nCredit amount: 100 VND")
+    auth = "mx.google.com; dmarc=pass header.from=bidv.com.vn"
+    if case != "unauthenticated":
+        auth += "; dkim=pass header.i=@bidv.com.vn"
+    payload = {"mimeType": "text/plain", "filename": "",
+               "headers": [{"name": name, "value": val} for name, val in (
+                   ("From", "Bank <notice@bidv.com.vn>"), ("To", MAILBOX),
+                   ("Subject", "Interbank transfer receipt"), ("Authentication-Results", auth))],
+               "body": {"data": base64.urlsafe_b64encode(body.encode()).decode()}}
+    letter = _format_event(MAILBOX, {"id": "abc123", "payload": payload})
+    assert (letter["metadata_"].get("sender_verified") == "bidv.com.vn") is (case != "unauthenticated")
+    labels = ["INBOX", "UNREAD"] + ([case.upper()] if case in ("important", "starred") else [])
+    if case == "attachment":
+        payload = {"mimeType": "multipart/mixed", "parts": [payload, {"filename": "receipt.pdf"}]}
+    google = Gmail(payload=payload, labels=labels)
+    transport = await ready(sqlite_db, monkeypatch, google, meta=letter["metadata_"])
+    async with get_session() as db:
+        row = await db.get(EventRow, 1)
+        row.importance, row.nature, row.content_text = 90, "world_event", letter["content_text"]
+        row.triage_metadata = {"needs_action": False, "topics": ["финансы"],
+                               "signals": [{"type": "event", "date": None}]}
+    await seed_decision(decision="memory", reaction="memory", dispatcher_reaction="no_action",
+                        importance=90, urgent=case == "urgent")
+    response = await post(transport)
+    if case == "verified":
+        assert response.json() == {"result": "marked"}
+        write, = google.writes
+        assert json.loads(write.content) == {"removeLabelIds": ["UNREAD"]}
+    else:
+        assert response.status_code == 409 and not google.writes
+    async with get_session() as db:
+        assert (await db.get(EventRow, 1)).importance == 90
 
 
 @pytest.mark.parametrize("mode,scope,status,result,unread", [
