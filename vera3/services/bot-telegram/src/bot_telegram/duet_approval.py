@@ -42,6 +42,8 @@ PREFIX = "td:"
 INTERVAL_S = 3.0
 USERBOT = "http://ingestor-telegram:8000"
 Execute = Callable[[str], Awaitable[str]]
+EXPIRED_TEXT = ("Время подтверждения вышло, сообщение от твоего имени не отправлено. "
+                "Действий не требуется; если оно нужно, попроси Claude Duet подготовить его снова.")
 # Refused previews: tries and the earliest next one. In memory: a preview lives ten minutes.
 _refused: dict[str, tuple[int, datetime]] = {}
 
@@ -154,8 +156,7 @@ async def _strike_expired(bot: Bot, owner_id: int) -> None:
         if not item.notice_message_id or item.notice_message_id < 0:
             continue
         async with get_session() as db:
-            await box.post(db, f"duet-expired:{item.id}", Topic.APPROVAL,
-                           "Время вышло, сообщение от твоего имени не отправлено.", utc_naive_now())
+            await box.post(db, f"duet-expired:{item.id}", Topic.APPROVAL, EXPIRED_TEXT, utc_naive_now())
         await _strike(bot, owner_id, item.notice_message_id)
 
 

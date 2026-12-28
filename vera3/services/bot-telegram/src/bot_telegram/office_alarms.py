@@ -21,16 +21,22 @@ _MINE = re.compile(
     r"|я (?:вошел|входил|зашел|заходил|авторизовался))(?: с (?:ноутбука|ноута|телефона|смартфона|компьютера))?[.!]*")
 
 
+URGENT_ACTION = "Что сделать: откройте сообщение в Пульте и ответьте собеседнику. Угрозы безопасности здесь нет."
+SECURITY_ACTION = ("Что сделать: откройте событие в Пульте. Если это были не вы, закройте доступ "
+                   "и смените пароль.")
+
+
 def _message(alarm: Alarm) -> tuple[str, str]:
     link = f"https://my.zapleo.com/#event:{alarm.event_id}"
     title = "Срочное сообщение" if alarm.urgent else "Тревога безопасности"
-    tail = "\n\nDOT и Claude Duet получили карточку." if alarm.task_id else ""
+    action = URGENT_ACTION if alarm.urgent else SECURITY_ACTION
     if alarm.login:
-        tail = f"\n\n{ASK}{tail}"
-    blocks = [alarm.title, *([alarm.description] if alarm.description else [])]
-    plain = "\n".join(blocks)
-    return (f"{card(title, blocks=blocks)}\n\n{styled_link('Сообщение в Пульте', link)}{tail}",
-            f"{title}\n\n{plain}\n\nСообщение в Пульте {link}{tail}")
+        action = f"{action}\n{ASK}"
+    tail = "\n\nКарточку по событию получили DOT и Claude Duet, они разбирают её сами." if alarm.task_id else ""
+    blocks = [*([alarm.description] if alarm.description else []), action]
+    html = card(title, [("Что произошло", alarm.title)], blocks)
+    return (f"{html}\n\n{styled_link('Сообщение в Пульте', link)}{tail}",
+            f"{title}\nЧто произошло — {alarm.title}\n\n" + "\n\n".join(blocks) + f"\n\nСообщение в Пульте {link}{tail}")
 
 
 async def post_alarm() -> bool:

@@ -1,0 +1,140 @@
+"""Every personal notice of the bot says what happened and what to do (or that nothing is needed).
+
+Synthetic data only: nothing is sent, the texts are built the way the senders build them.
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+from html import unescape
+from types import SimpleNamespace
+
+import pytest
+from bot_telegram import (
+    duet_approval,
+    office_alarms,
+    office_closures,
+    office_waiting,
+    react_draft,
+    react_llm_notice,
+    react_notify,
+)
+from vera_shared.inbox.alarm import Alarm
+from vera_shared.office.waiting_cards import WaitingCard
+from vera_shared.room.office_closures import Card
+from vera_shared.telegram_react.match import Incoming
+
+NOW = datetime(2026, 12, 28, 12, 0)
+#: The owner must find either a concrete step or the plain statement that no step is needed.
+WHAT_TO_DO = re.compile(r"Что сделать|Действий (?:от вас )?не требуется|Действий не нужно")
+RULE = SimpleNamespace(id=3, name="Семья", enabled=True, chat_ids=[], chat_kinds=[], sender_ids=[], keywords=[])
+
+
+def _visible(html: str) -> str:
+    return unescape(re.sub(r"<[^>]+>", "", html))
+
+
+def _incoming() -> Incoming:
+    return Incoming(**({name: None for name in Incoming.__dataclass_fields__}
+                       | {"event_id": 9, "chat_id": 1, "chat_title": "Анна", "sender_name": "Анна",
+                          "text": "Привет"}))
+
+
+@pytest.mark.parametrize("login", [True, False])
+def test_security_alarm_keeps_its_title_and_gives_event_step_and_link(login):
+    html, plain = office_alarms._message(Alarm(5, "Банк: вход с нового устройства", "card", login, "Москва"))
+    for text in (_visible(html), plain):
+        assert text.startswith("Тревога безопасности\nЧто произошло — Банк: вход с нового устройства")
+        assert "Москва" in text and "Что сделать" in text and "закройте доступ" in text
+        assert "DOT и Claude Duet" in text
+    assert "#event:5" in html and "#event:5" in plain
+    assert ("«это я»" in plain) is login
+
+
+def test_urgent_message_is_not_called_a_threat_and_says_what_to_do():
+    html, plain = office_alarms._message(Alarm(6, "Telegram", None, urgent=True))
+    for text in (_visible(html), plain):
+        assert text.startswith("Срочное сообщение\nЧто произошло — Telegram")
+        assert "Что сделать: откройте сообщение" in text and "Угрозы безопасности здесь нет" in text
+        assert "Тревога" not in text and "закройте доступ" not in text
+    assert "#event:6" in html
+
+
+def test_finished_order_is_calm_and_needs_nothing():
+    html = office_closures.done_html(Card("t1", "Счёт оплачен"))
+    text = _visible(html)
+    assert text.startswith("Ваше поручение выполнено\n") and "Счёт оплачен" in text
+    assert "Действий от вас не требуется" in text and "#task:main:t1" in html
+    assert "Срочно" not in text and "Тревога" not in text
+
+
+@pytest.mark.parametrize("kind, step", [("blocked", "дайте недостающее или отмените"),
+                                        ("cancelled", "поставьте его заново")])
+def test_stopped_order_names_reason_place_and_step(kind, step):
+    html = office_closures.failed_html(Card("t2", "Оплатить счёт"), kind)
+    text = _visible(html)
+    assert "Оплатить счёт" in text and "Причина записана в карточке" in text
+    assert "Что сделать" in text and step in text and "#task:main:t2" in html
+
+
+def test_closed_digest_says_nothing_is_needed():
+    html = office_closures.digest_html([Card("a", "Письма"), Card("b", "Отчёт")])
+    assert "Закрытые задачи: 2 — действий не требуется" in _visible(html).splitlines()[0]
+    assert html.count("https://my.zapleo.com/#task:main:") == 2
+
+
+def test_waiting_list_gives_a_step_and_a_link_per_card():
+    cards = [WaitingCard("a", 1, "Финансы: кошелёк", False, NOW - timedelta(hours=7), None)]
+    html, plain = office_waiting._message(cards, "main", NOW)
+    assert "Никто не берёт задачи Офиса: 1" in plain and "ждёт" in plain
+    assert "Что сделать: откройте Claude или Codex" in plain and "#task:main:a" in html
+
+
+def test_only_private_waiting_cards_need_no_action_from_the_owner():
+    cards = [WaitingCard("p", 1, "Подарок", True, NOW - timedelta(hours=3), None)]
+    _, plain = office_waiting._message(cards, "main", NOW)
+    assert "Личных и семейных: 1" in plain and "Действий от вас не требуется" in plain
+    assert "откройте Claude" not in plain
+
+
+def test_expired_approval_says_nothing_was_sent_and_nothing_is_needed():
+    assert "не отправлено" in duet_approval.EXPIRED_TEXT and "Действий не требуется" in duet_approval.EXPIRED_TEXT
+    assert "подготовить его снова" in duet_approval.EXPIRED_TEXT
+
+
+def test_rule_notice_for_new_messages_has_a_link_and_no_false_alarm():
+    html = react_notify.notice_html(_incoming(), RULE)
+    text = _visible(html)
+    assert text.startswith("Новое сообщение по правилу «Семья»") and "Привет" in text
+    assert WHAT_TO_DO.search(text) and "#event:9" in html
+    assert "Срочно" not in text and "Тревога" not in text
+
+
+def test_digest_of_new_messages_needs_nothing_and_links_the_inbox():
+    html = react_notify.digest_html(RULE, [_incoming()])
+    assert "Действий не требуется" in _visible(html) and "https://my.zapleo.com/#inbox" in html
+
+
+def test_limit_note_is_a_calm_statement_with_a_place_to_read():
+    assert WHAT_TO_DO.search(react_notify.LIMIT_NOTE) and "https://my.zapleo.com/#inbox" in react_notify.LIMIT_NOTE
+
+
+def test_urgent_private_notice_is_unchanged_and_still_recognised_by_the_inbox():
+    heading, _, rest = _visible(react_notify.urgent_html(_incoming(), None)).partition("\n")
+    assert heading == "Срочное личное сообщение" and rest.startswith("От кого — Анна\n")
+    assert "\nВариант ответа\n" in rest and rest.endswith("\nСобеседнику ничего не отправлено.")
+
+
+def test_llm_rule_notice_separates_own_change_from_a_foreign_one():
+    text = _visible(react_llm_notice.llm_notice_html(RULE))
+    assert "отдаёт тексты чатов модели" in text and "Если это ваше изменение, действий не требуется" in text
+    assert "выключить allow_llm у правила 3 или удалить его" in text
+
+
+@pytest.mark.parametrize("headline, action, expected", [
+    ("Черновик в чате Анна готов", None, "Что сделать: черновика нет"),
+    ("Черновик в чате Анна готов", "Что сделать: откройте чат, проверьте черновик", "проверьте черновик"),
+    ("В чате Анна уже есть твой черновик", "Действий не требуется: ваш черновик не тронут", "не тронут")])
+def test_draft_notices_always_have_a_step_and_a_link(headline, action, expected):
+    html = react_draft.notice_html(_incoming(), RULE, headline, **({"action": action} if action else {}))
+    assert expected in _visible(html) and WHAT_TO_DO.search(_visible(html)) and "#event:9" in html

@@ -20,6 +20,8 @@ PASS_S = 10
 LINE = 140
 STOPPED = {"blocked": "Поручение остановилось: исполнитель не может продолжить",
            "cancelled": "Поручение отменено, работа не сделана"}
+NEXT = {"blocked": "Что сделать: откройте карточку, прочитайте причину и дайте недостающее или отмените поручение.",
+        "cancelled": "Что сделать: если поручение ещё нужно, поставьте его заново."}
 
 
 def _open(card: Card) -> str:
@@ -27,16 +29,18 @@ def _open(card: Card) -> str:
 
 
 def done_html(card: Card) -> str:
-    return f"{styled('Ваше поручение выполнено', blocks=[card.words])}\n\n{_open(card)}"
+    return (f"{styled('Ваше поручение выполнено', blocks=[card.words, 'Действий от вас не требуется.'])}"
+            f"\n\n{link('Результат в Пульте', task_link(card.task_id))}")
 
 
 def failed_html(card: Card, kind: str) -> str:
-    return f"{styled(STOPPED[kind], blocks=[short(card.words, LINE)])}\n\nПричина записана в карточке. {_open(card)}"
+    return (f"{styled(STOPPED[kind], blocks=[short(card.words, LINE), NEXT[kind]])}"
+            f"\n\nПричина записана в карточке. {_open(card)}")
 
 
 def digest_html(cards: list[Card]) -> str:
     lines = [f"• {link(short(card.words, LINE), task_link(card.task_id))}" for card in cards]
-    return "\n".join([styled(f"Закрытые задачи: {len(cards)}"), "", *lines])
+    return "\n".join([styled(f"Закрытые задачи: {len(cards)} — действий не требуется"), "", *lines])
 
 
 async def pass_once(since: datetime | None, now: datetime) -> None:

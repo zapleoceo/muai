@@ -31,8 +31,8 @@ def llm_notice_html(rule: Rule) -> str:
     state = "включено" if rule.enabled else "выключено"
     return card(f"Правило {rule.id} «{rule.name}» теперь отдаёт тексты чатов модели",
                 [("Охват", scope_text(rule)), ("Правило", state), ("Модель", "через Брокер")],
-                [f"Отменить: попроси Claude Duet выключить allow_llm у правила {rule.id} "
-                 "или удалить его."])
+                ["Если это ваше изменение, действий не требуется. Если нет, попроси Claude Duet выключить "
+                 f"allow_llm у правила {rule.id} или удалить его."])
 
 
 async def announce() -> None:

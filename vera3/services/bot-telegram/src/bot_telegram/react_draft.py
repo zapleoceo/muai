@@ -23,7 +23,7 @@ from vera_shared.telegram_react.match import Incoming, match
 from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.message_style import Quote, card
-from bot_telegram.react_notify import excerpt, incoming_fields
+from bot_telegram.react_notify import event_link, excerpt, incoming_fields
 from bot_telegram.react_prompt import compose
 
 log = logging.getLogger(__name__)
@@ -34,11 +34,16 @@ MODEL_OUTCOMES = ("draft_saved", "owner_draft_kept", "draft_failed", "notified_l
 USERBOT = "http://ingestor-telegram:8000"
 
 
-def notice_html(incoming: Incoming, rule: Rule, headline: str, draft: str | None = None) -> str:
+REPLY_YOURSELF = "Что сделать: черновика нет, ответьте в чате сами."
+
+
+def notice_html(incoming: Incoming, rule: Rule, headline: str, draft: str | None = None,
+                action: str = REPLY_YOURSELF) -> str:
     quotes = [Quote(excerpt(incoming.text))]
     if draft:
         quotes.append(Quote(draft, "Черновик"))
-    return card(headline, [("Правило", rule.name), *incoming_fields(incoming)], quotes)
+    return card(headline, [("Правило", rule.name), *incoming_fields(incoming)], quotes,
+                note=action) + event_link(incoming.event_id)
 
 
 async def save_in_chat(rule_id: int, incoming: Incoming, reply_to: int | None, text: str) -> str:
@@ -82,11 +87,15 @@ async def handle(owner_id: int, incoming: Incoming, rule: Rule) -> tuple[str, li
         return "rule_inactive", []
     if not rule.allow_llm:
         return _say(incoming, notice_html(
-            incoming, rule, "Новое сообщение; черновик без модели выключен (нет allow_llm)"),
+            incoming, rule, "Новое сообщение; черновик без модели выключен (нет allow_llm)",
+            action="Что сделать: ответьте в чате сами. Нужны черновики — попросите Claude Duet включить "
+                   f"allow_llm у правила {rule.id}."),
             "notified_no_llm")
     if not os.environ.get("DUET_APPROVAL_SECRET", ""):
         return _say(incoming, notice_html(
-            incoming, rule, "Новое сообщение; черновик не записать: нет DUET_APPROVAL_SECRET"),
+            incoming, rule, "Новое сообщение; черновик не записать: нет DUET_APPROVAL_SECRET",
+            action="Что сделать: ответьте в чате сами. Чтобы черновики заработали, настройте "
+                   "DUET_APPROVAL_SECRET в боте."),
             "notified_no_secret")
     lines = await react_context.chat_lines(incoming.chat_id, incoming.event_id, HISTORY)
     # Re-read right before the model sees the chat: allow_llm may have been switched off.
@@ -112,11 +121,14 @@ async def handle(owner_id: int, incoming: Incoming, rule: Rule) -> tuple[str, li
     chat = incoming.chat_title or str(incoming.chat_id)
     if status == "draft_saved":
         return _say(incoming, notice_html(
-            incoming, rule, f"Черновик в чате {chat} готов"), "draft_saved")
+            incoming, rule, f"Черновик в чате {chat} готов",
+            action="Что сделать: откройте чат, проверьте черновик в поле ввода и отправьте сами."),
+            "draft_saved")
     if status == "owner_draft_kept":
         return _say(incoming, notice_html(
             incoming, rule, f"В чате {chat} уже есть твой черновик, не трогаю.",
-            text), "owner_draft_kept")
+            text, action="Действий не требуется: ваш черновик не тронут, новый вариант показан выше."),
+            "owner_draft_kept")
     if status == "rule_inactive":
         return "rule_inactive", []
     return _say(incoming, notice_html(
