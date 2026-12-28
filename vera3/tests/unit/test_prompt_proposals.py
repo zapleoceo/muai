@@ -60,6 +60,22 @@ async def test_changed_prompt_cannot_be_overwritten(sqlite_db, monkeypatch):
     assert save.await_count == 1
 
 
+async def test_outdated_proposal_is_marked_and_stays_in_the_queue(sqlite_db):
+    key = "tool:vera:translate"
+    source = await catalog.get_prompt(key)
+    fresh = await review.propose(key=key, rev=source["rev"], after=source["text"] + "\nКратко.",
+                                 reason="Уточнение", evidence=[])
+    async with client(console_app()) as owner:
+        assert [i["stale"] for i in (await owner.get(URL)).json()["items"]] == [False]
+        await catalog.save_prompt(key, source["rev"], source["text"] + "\nДругое.")
+        item, = (await owner.get(URL)).json()["items"]
+        assert (item["id"], item["status"], item["stale"]) == (fresh, "pending", True)
+        assert (await owner.post(f"{URL}/{fresh}", json={"action": "accept"})).status_code == 409
+        assert (await owner.get(URL)).json()["items"][0]["stale"] is True
+        assert (await owner.post(f"{URL}/{fresh}", json={"action": "reject"})).json() == {"status": "rejected"}
+        assert not (await owner.get(URL)).json()["items"]
+
+
 async def test_external_retry_checks_actual_result_before_resending(sqlite_db, monkeypatch):
     key = "tool:sniffer:collect"
     ident = await _proposal(key)
