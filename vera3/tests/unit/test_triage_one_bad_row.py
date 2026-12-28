@@ -121,7 +121,7 @@ async def test_one_failed_model_call_does_not_cancel_the_others(sqlite_db, monke
     _wire(monkeypatch, rows, None)
     monkeypatch.setattr(worker, "_process_one_with_sem", concurrency._process_one_with_sem)
 
-    async def triage_one(row):
+    async def triage_one(row, *, request_scope=None):
         if row.id == rows[2].id:
             raise RuntimeError("model broke")
         return {"importance": 10}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -171,6 +172,40 @@ async def test_scoped_terminal_broker_response_never_posts_a_replacement(monkeyp
     assert stored["triage_metadata"] is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("malformed", [False, True])
+async def test_first_scoped_batch_stops_unanswered_rows_without_legacy_retry(monkeypatch, malformed):
+    rows = [_row(key, "telegram", "userbot", "-1003889942420") for key in (1, 2)]
+    signal = {"type": "decision", "summary": "Решили открыть набор 15 января"}
+    result = {"event_id": 2, "importance": 50, "project": "veranda", "signals": [signal]}
+    body = "{unfinished" if malformed else json.dumps({"results": [result]})
+    guidance = AsyncMock(return_value=("Сохраняй решения.", {1}))
+    ask = AsyncMock(return_value=(body, {}))
+    monkeypatch.setattr(work_memory, "guidance", guidance)
+    monkeypatch.setattr(triage_calls, "chat_async", ask)
+    monkeypatch.setattr(triage_calls, "load_owner_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(triage_calls, "resolve_triage_capability", AsyncMock(return_value="chat:fast"))
+
+    out = await concurrency._process_group_chunk_with_sem(asyncio.Semaphore(1), rows)
+    assert ask.await_count == 1 and "resume_job_id" not in ask.await_args.kwargs
+    assert "Сохраняй решения." in ask.await_args.kwargs["messages"][0]["content"]
+    assert out[0][1] == concurrency.SCOPED_JOB_STOPPED
+    assert result_write._values(rows[0], *out[0][1:])["triage_status"] == "dead"
+    if malformed:
+        assert out[1][1] == concurrency.SCOPED_JOB_STOPPED
+    else:
+        assert out[1][1] == "done" and out[1][2]["project"] == "veranda"
+        assert out[1][2]["signals"] == [] and WORK_MEMORY not in out[1][2]
+
+    guidance.return_value = ("", set())
+    out = await concurrency._process_group_chunk_with_sem(asyncio.Semaphore(1), rows)
+    assert out[0][1:] == ("pending", None, concurrency.BATCH_MISS_ERROR)
+    if malformed:
+        assert out[1][1:] == out[0][1:]
+    else:
+        assert out[1][1] == "done" and out[1][2]["signals"] == [signal]
+
+
 def test_only_canonical_final_project_is_marked_and_archive_pass_skips_scoped_signals():
     other, work = {"project": "other", WORK_MEMORY: True}, {"project": "itstep"}
     for result in (other, work):
@@ -189,7 +224,7 @@ def test_moved_work_signals_cannot_be_extracted_in_another_project(project):
     scoped = {**classification, "signals": signals}
     legacy = {**classification, "signals": signals}
     triage_calls._scope(scoped, 1, {1})
-    triage_calls._scope(legacy, 2, {1})
+    triage_calls._scope(legacy, 2, set())
     assert scoped == {**classification, "signals": []}
     assert legacy == {**classification, "signals": signals}
 
