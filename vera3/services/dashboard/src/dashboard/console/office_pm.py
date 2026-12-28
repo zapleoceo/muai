@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.delivery import delivery_issue, selection
@@ -34,8 +35,9 @@ from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.office.pm_owner_choice import UNPREPARED as UNPREPARED
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
-from vera_shared.room.owner_block import owner_block, snooze_until
+from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
 from vera_shared.room.personal import private_project
+from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import LIVE_STATUSES
@@ -78,7 +80,7 @@ async def executor(db, live: dict, lacking: Counter | None = None) -> tuple[str,
     The brief's families and the needs of the request choose the session, the same as on every later hand-out.
     lacking collects what the live sessions miss, for the reason of the wait."""
     if is_self_pickup(live["project"]):
-        return SERVER_DISPATCHER, None, None
+        return (PM_WAITING_ASSIGNEE if live.get("ci_event_id") else SERVER_DISPATCHER), None, None
     project, goal = live["project"], live["title"] + " " + live["goal"]
     pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
             else common_pool.evidence(project, live["id"], private_project(project)))
@@ -89,22 +91,61 @@ async def executor(db, live: dict, lacking: Counter | None = None) -> tuple[str,
     return (target, routes[target], pool if routes[target].pooled else None) if target else None
 
 
+async def _ci_preparation_allowed(db, card: Task, live: dict) -> bool:
+    """Don't replace an owner's decision or an already started/reviewed incident with a PM brief."""
+    return (await pm_owner_choice.ci_provenance(db, card, live)
+            and card.status == "open" and not card.lease_holder
+            and not card.recovery_hold and not card.pending_handoff_to
+            and not card.waiting_decision_owner and not card.waiting_until
+            and card.responsible in (None, PM_WAITING_ASSIGNEE)
+            and card.waiting_reason in (None, MISSING_ESTIMATE)
+            and not any((await pause_state(db, card.room, card.task_id)).values())
+            and not await pm_owner_choice.owner_assigned(db, card)
+            and not await under_review(db, card))
+
+
+async def _hold_linked_ci(db, card: Task, live: dict) -> bool:
+    """If another real card now covers this verified failure, prepare no second job."""
+    from vera_shared.office.mail_intake.repository import linked_development
+
+    proof = await db.get(Event, live["ci_event_id"])
+    source = await linked_development(db, proof.data or {})
+    if not source:
+        return False
+    reason = f"Ждёт: результат карточки {source} и подтверждение GitHub. Отдельная работа не нужна."
+    card.responsible, card.auto_pickup = PM_WAITING_ASSIGNEE, False
+    card.waiting_reason, card.waiting_decision_owner = reason, PM_WAITING_ASSIGNEE
+    card.next_action, card.updated_at = reason, utc_naive_now()
+    await record_event(db, room=card.room, task_id=card.task_id, kind="metadata_updated", agent=WRITER,
+                       source_kind="service", text=reason, data={"ci_event_id": proof.id,
+                       "ci_source_task_id": source, "action": "ci_source_hold"})
+    await st.put(KIND, live["id"], dict(live, state="ready", reason=reason,
+                                       ci_source_task_id=source, responsible=PM_WAITING_ASSIGNEE))
+    return True
+
+
 async def already_issued(db, live: dict) -> bool:
     """The card exists, so the assignment is issued. The card itself is not touched."""
     key = live["id"]
-    if not (card := await db.get(Task, (office_room(), key))):
-        return False
+    ci = bool(live.get("ci_event_id"))
+    if not (card := await db.get(Task, (office_room(), key), with_for_update=ci, populate_existing=ci)):
+        return ci  # a removed incident must not be recreated by a late PM answer
     if live.get("estimate_pending") and card.status in LIVE_STATUSES:
+        if ci and not await _ci_preparation_allowed(db, card, live):
+            return True
         now = utc_naive_now()
         if card.status != "open" or card.lease_holder or (await owner_block(db, card)).active:
             return True
         until = await snooze_until(db, card.room, key)
-        return until is not None and until > now
+        if until is not None and until > now:
+            return True
+        return ci and await _hold_linked_ci(db, card, live)
     for source in live["sources"]:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=EXISTS))
-    await st.put(KIND, key, dict(live, state="ready", reason=EXISTS, responsible=card.responsible))
+    await st.put(KIND, key, dict(live, state="ready", reason=EXISTS, responsible=card.responsible,
+                                **({"estimate_pending": False} if ci else {})))
     return True
 
 
@@ -148,13 +189,15 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     previous = await db.get(Task, (room, key), with_for_update=True, populate_existing=True) if pending else None
     if previous and (previous.status != "open" or previous.lease_holder or previous.project != live["project"]):
         raise ValueError("preparation card changed before delivery")
+    if live.get("ci_event_id") and not previous:
+        return
     if not live.get("work_estimate"):
         await _prepare_estimate(db, live, refs, previous)
         return
     lacking: Counter = Counter()
     found = None if unprepared else await executor(db, live, lacking)
-    waiting_assignee = (SERVER_DISPATCHER if unprepared or private_project(live["project"])
-                        else PM_WAITING_ASSIGNEE)
+    waiting_assignee = (SERVER_DISPATCHER if not live.get("ci_event_id")
+                        and (unprepared or private_project(live["project"])) else PM_WAITING_ASSIGNEE)
     target, route, pool = found or (waiting_assignee, None, None)
     binding = {}
     if route and waiting_assignee == PM_WAITING_ASSIGNEE:
@@ -196,7 +239,8 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     if live["qa_required"]:
         await record_event(db, room=room, task_id=key, kind="qa_required", agent="office_dashboard",
                            source_kind="service", data={"role": "developer", **{k: live[k] for k in (
-                               "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
+                               "complexity", "models", "qa_required", "decision_reason", "executor_model")},
+                               **({"ci_event_id": live["ci_event_id"]} if live.get("ci_event_id") else {})})
     if waiting:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
                            source_kind="service", text=waiting,
@@ -236,16 +280,20 @@ async def give_up(key: str, reason: str) -> None:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готово. {reason}"))
-    then = ("Поручение нужно повторить." if live["trusted"] else
-            "Источник не доверенный, поэтому без ТЗ оно в общий пул не передаётся. "
-            f"Если работа нужна, откройте карточку {key} сами.")
+    if live.get("ci_event_id"):
+        then = f"Карточка {key} сохранена; передавать её без оценки нельзя. PM должен возобновить подготовку."
+    else:
+        then = ("Поручение нужно повторить." if live["trusted"] else
+                "Источник не доверенный, поэтому без ТЗ оно в общий пул не передаётся. "
+                f"Если работа нужна, откройте карточку {key} сами.")
     async with st._use() as db:
         for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
             await add_message(
                 db, room=office_room(), from_agent=pm_engine.PM, to_agent=principal, status="blocked",
                 message_id=f"pm-brief-failed-{key}-{principal}",
-                body=(f"{name}, подготовка ТЗ {key} остановлена, карточки в Room нет. Проект: {live['project']}. "
-                      f"Причина: {reason}. {then}"))
+                body=(f"{name}, подготовка ТЗ {key} остановлена"
+                      f"{'' if live.get('ci_event_id') else ', карточки в Room нет'}. "
+                      f"Проект: {live['project']}. Причина: {reason}. {then}"))
 
 
 async def show_reason(live: dict) -> None:

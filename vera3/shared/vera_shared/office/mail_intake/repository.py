@@ -11,13 +11,22 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.db import studio_state as st
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_mail import OfficeMailCursorRow, OfficeMailItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.office import pm_intake
+from vera_shared.office.mail_intake import ci_rules
+from vera_shared.office.mail_intake.ci_github import REPO_NAME, SHA
+from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.messages import add_message
+from vera_shared.room.personal import is_personal
 from vera_shared.room.privacy import initial_mark
+from vera_shared.room.qa import KINDS as QA_KINDS
+from vera_shared.room.qa import system_repo
+from vera_shared.room.source_kind import AGENT as EVENT_AGENT
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import LIVE_STATUSES
@@ -92,7 +101,7 @@ async def bind_attempt(s: AsyncSession, event_id: int, key: str, tasks: list[str
     """Фиксируем проверенную попытку и для копии письма. В общий журнал не попадают реквизиты письма."""
     body = {"decision": "action" if tasks else "memory", "id": str(event_id), "ci_key": key,
             "task_ids": tasks, "task_id": tasks[0] if tasks else None, "at": now.isoformat() + "Z",
-            "reason": ("CI · попытка проверена, исполнитель указан в карточке" if tasks else
+            "reason": ("CI · попытка проверена, следующий шаг указан в карточке" if tasks else
                        "CI · нет подтверждённого сбоя, требующего отдельного поручения")}
     insert = pg_insert if s.bind.dialect.name == "postgresql" else sqlite_insert
     stmt = insert(Item).values(kind="inbox_receipt", id=str(event_id), body=body)
@@ -152,15 +161,16 @@ def _message_id(key: str, task_id: str, to_agent: str) -> str:
 
 
 async def mark_failure(s: AsyncSession, row: RoomTaskRow, *, key: str, text: str,
-                       data: dict[str, Any], to_agent: str | None) -> None:
+                       data: dict[str, Any], to_agent: str | None) -> RoomTaskEventRow:
     """Событие на карточке и, если есть кому, сообщение-побудка — в одной транзакции."""
-    await record_event(s, room=row.room, task_id=row.task_id, kind="ci_failed", agent=AGENT,
+    event = await record_event(s, room=row.room, task_id=row.task_id, kind="ci_failed", agent=AGENT,
                        fencing_token=row.fencing_token, text=text, data=data,
                        source_kind=SERVICE)
     if to_agent:
         await add_message(s, room=row.room, message_id=_message_id(key, row.task_id, to_agent),
                           from_agent=AGENT, to_agent=to_agent, task_id=row.task_id,
                           body=text, status="request")
+    return event
 
 
 async def open_card(s: AsyncSession, *, task_id: str, title: str, project: str,
@@ -171,9 +181,77 @@ async def open_card(s: AsyncSession, *, task_id: str, title: str, project: str,
         return None
     row = RoomTaskRow(room=ROOM, task_id=task_id, title=title, created_by=AGENT,
                       status="open", fencing_token=0, paths=[], project=project,
-                      refs=refs, next_action=next_action, created_at=now, updated_at=now,
+                      refs=[*refs, {"kind": "source", "ref": "office_pm:" + task_id}],
+                      next_action=next_action, created_at=now, updated_at=now,
+                      auto_pickup=False, responsible="PM", waiting_reason=MISSING_ESTIMATE,
                       personal=await initial_mark(s, project, task_id, refs))
     s.add(row)
     await record_event(s, room=ROOM, task_id=task_id, kind="created", agent=AGENT, text=title,
                        source_kind=SERVICE)
     return row
+
+
+async def prepare_ci(row: RoomTaskRow, event: RoomTaskEventRow, goal: str) -> None:
+    """A verified incident already has one Room card; PM must finish its estimate before issuing."""
+    key = await pm_intake.enqueue(task_id=row.task_id, project=row.project, title=row.title,
+                                  goal=goal, trusted=False)
+    if key != row.task_id:
+        raise ValueError("CI incident already prepared under a different key")
+    doc = await st.find(pm_intake.KIND, key)
+    if doc is None:
+        raise ValueError("CI incident PM intake missing")
+    await st.put(pm_intake.KIND, key, dict(doc, ci_event_id=event.id, estimate_pending=True,
+                                          stage=PREPARATION, responsible="PM", reason=MISSING_ESTIMATE))
+
+
+async def current_qa(s: AsyncSession, ids: list[str]) -> dict[str, dict]:
+    """The latest *current* QA revision, not an old submission found in the journal."""
+    if not ids:
+        return {}
+    e = RoomTaskEventRow
+    last = select(func.max(e.id)).where(e.room == ROOM, e.task_id.in_(ids),
+                                        e.kind.in_(QA_KINDS)).group_by(e.task_id)
+    return {task_id: data for task_id, data in await s.execute(
+        select(e.task_id, e.data).where(e.id.in_(last), e.kind != "qa_required",
+                                       e.source_kind.in_((EVENT_AGENT, SERVICE)))) if isinstance(data, dict)}
+
+
+
+def qa_matches(card: RoomTaskRow, repo: str, sha: str, prs: list[int] | tuple[int, ...],
+               revision: dict | None) -> bool:
+    revision = revision or {}
+    short = str(revision.get("repo", "")).casefold()
+    return (revision.get("project") == card.project
+            and str(system_repo(card.project) or "").casefold() == short
+            and f"zapleoceo/{short}" == repo.casefold()
+            and type(revision.get("pr")) is int and revision["pr"] in prs
+            and revision.get("sha") == sha)
+
+
+async def linked_development(s: AsyncSession, data: dict) -> str | None:
+    """Before PM issues, recheck the verified failure against *current* live, non-incident work."""
+    name, sha, prs = data.get("repo"), data.get("head_sha"), data.get("prs")
+    if (not isinstance(name, str) or not REPO_NAME.fullmatch(name)
+            or not isinstance(sha, str) or not SHA.fullmatch(sha)
+            or not isinstance(prs, list) or not all(type(n) is int and n > 0 for n in prs)
+            or not all(type(data.get(k)) is int and data[k] > 0 for k in ("run_id", "run_attempt"))):
+        return None
+    wanted = ci_rules.verified_targets(name, data["run_id"], data["run_attempt"], sha, prs)
+
+    def candidate(row: RoomTaskRow) -> bool:
+        canonical = system_repo(row.project)
+        return (row.created_by != AGENT and not is_personal(row)
+                and ((row.project or "").casefold() == ci_rules.project_of(name).casefold()
+                     or bool(canonical and name.casefold() == f"zapleoceo/{canonical}".casefold())))
+
+    def matches(row: RoomTaskRow, revision: dict | None) -> bool:
+        return candidate(row) and (ci_rules.refers_to(row.refs, wanted) or qa_matches(row, name, sha, prs, revision))
+
+    cards = [row for row in await live_cards(s) if candidate(row)]
+    revisions = await current_qa(s, [row.task_id for row in cards])
+    for row in cards:
+        if matches(row, revisions.get(row.task_id)):
+            current = await lock_card(s, row.task_id)
+            if current and matches(current, (await current_qa(s, [row.task_id])).get(row.task_id)):
+                return row.task_id
+    return None

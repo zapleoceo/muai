@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_console import ConsoleStudioItemRow
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
 
@@ -30,9 +30,20 @@ def shown_estimate(pm: dict[str, Any]) -> dict[str, Any] | None:
 
 async def pm_rows(db: AsyncSession, rows: Iterable[RoomTaskRow]) -> dict[tuple[str, str], dict[str, Any]]:
     room = office_room()
-    tasks = {row.task_id: row for row in rows if row.room == room and has_pm_ref(row.task_id, row.refs or ())}
+    tasks = {row.task_id: row for row in rows if row.room == room and (
+        has_pm_ref(row.task_id, row.refs or ()) or row.created_by == "intake")}
     if not tasks:
         return {}
     pm = ConsoleStudioItemRow
-    found = await db.execute(select(pm.id, pm.body).where(pm.kind == "office_pm", pm.id.in_(tasks)))
-    return {(room, key): body for key, body in found if body.get("project") == tasks[key].project}
+    found = dict((await db.execute(select(pm.id, pm.body).where(pm.kind == "office_pm",
+                                                               pm.id.in_(tasks)))).all())
+    from vera_shared.office.pm_owner_choice import ci_event_valid
+
+    ids = {body["ci_event_id"] for key, body in found.items()
+           if tasks[key].created_by == "intake" and type(body.get("ci_event_id")) is int}
+    event = RoomTaskEventRow
+    proofs = {row.id: row for row in await db.scalars(select(event).where(event.id.in_(ids)))} if ids else {}
+    return {(room, key): body for key, body in found.items()
+            if body.get("project") == tasks[key].project
+            and (tasks[key].created_by != "intake" or type(body.get("ci_event_id")) is int
+                 and ci_event_valid(tasks[key], body, proofs.get(body["ci_event_id"])))}

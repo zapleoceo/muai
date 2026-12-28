@@ -20,10 +20,12 @@ from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.mail_intake import ci_github, ci_resolve, ci_service
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable
+from vera_shared.office.pm_estimates import pm_rows
 from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import _guard, latest
 from vera_shared.room.qa_release import require_review
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_lease import clear_holder_wait
 from vera_shared.room.task_status import DONE
@@ -115,6 +117,14 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
         return "running"
     # Сданный на ОТК код — это разработка: закрывает только принятое заключение.
     event = await latest(s, row)
+    # The PM's pre-claim requirement is not a developer's submission. A proven external
+    # resolution can still close this untouched incident, never an actual code review.
+    if (event and event.kind == "qa_required" and event.agent == "office_dashboard"
+            and event.source_kind == SERVICE and row.fencing_token == 0
+            and not row.lease_holder and type((event.data or {}).get("ci_event_id")) is int
+            and (await pm_rows(s, [row])).get((row.room, row.task_id), {}).get("ci_event_id")
+            == event.data["ci_event_id"]):
+        event = None
     if event and not (event.kind == "qa_required" and (event.data or {}).get("qa_required") is False):
         data = event.data or {}
         submitted = data.get("pr")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -340,3 +341,51 @@ async def test_dry_and_off_change_nothing(sqlite_db, github, monkeypatch, mode, 
     result = await ci_close.run_once(github.transport())
     assert outcome is None or result[outcome] == 1
     assert (await card(sqlite_db)).status == "open"
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+async def test_external_resolution_can_close_estimated_but_unclaimed_incident(sqlite_db, github, monkeypatch, claimed):
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+
+    # Self-pickup is still respected. No addressed offer goes to the Dispatcher.
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "vera")
+    await incident(sqlite_db, github)
+    async with st.atomic(), st._use() as db:
+        live = await st.require(office_pm.KIND, CARD)
+        await office_pm.issue(db, dict(live, brief="Fix the failed CI job",
+                                       work_estimate={"hours": 1, "reason": "Inspect one failed check"},
+                                       complexity="standard", models=["sonnet"], decision_reason="test", qa_required=True))
+    row = await card(sqlite_db)
+    assert row.auto_pickup and row.responsible == "PM" and row.fencing_token == 0
+    assert await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "qa_required")
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.status == "request") == []
+    if claimed:
+        await change(status="in_progress", lease_holder="codex", fencing_token=1,
+                     lease_until=utc_naive_now() + timedelta(minutes=10))
+    github.merge()
+    assert (await ci_close.run_once(github.transport()))["qa" if claimed else "closed"] == 1
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, await st.require(office_pm.KIND, CARD))
+    assert (await card(sqlite_db)).status == ("in_progress" if claimed else "done")
+
+
+
+async def test_linked_source_wait_closes_only_on_github_proof(sqlite_db, github):
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+
+    await incident(sqlite_db, github)
+    await tasks.open_task(room="main", task_id="source", agent="codex", title="fix", paths=None, project="Vera",
+                          refs=[{"kind": "url", "ref": PR_URL}])
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, await st.require(office_pm.KIND, CARD))
+    row = await card(sqlite_db)
+    assert row.waiting_decision_owner == "PM" and not row.auto_pickup
+    assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
+    assert (await card(sqlite_db)).status == "open"
+    github.merge()
+    assert (await ci_close.run_once(github.transport()))["closed"] == 1
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "source"))).status == "open"
+    assert (await card(sqlite_db)).status == "done"
