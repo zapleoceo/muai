@@ -15,6 +15,7 @@ from vera_shared.redact_view import redact_view
 from vera_shared.room import estimate
 from vera_shared.room.qa import system_repo
 
+EMPTY_BRIEF = f"не заполнены поля: {', '.join(FIELDS)} (нет содержимого ТЗ)"
 NOT_GIVEN = "PM не указал, уточни перед началом работы"
 # Words after the block are dropped. Greedy: with two blocks nothing parses, so a draft is never taken for the brief.
 _FENCED = re.compile(r"```(?:json)?(.*)```.*", re.S | re.I)
@@ -130,6 +131,8 @@ def brief(row: dict, answer: str) -> dict:
     data = _flat(data)
     data = {**data, **{k: _words(data.get(k)) for k in FIELDS}}
     if missing := [k for k in FIELDS if len(data[k]) < 5]:
+        if not any(data[k] for k in FIELDS):
+            raise ValueError(EMPTY_BRIEF)
         # An order of outsiders without a full brief is not work for the pool: Duet and DOT look at it by hand.
         if not row["trusted"] or ("Цель" in missing and "Нужно" in missing):
             raise ValueError(f"не заполнены поля: {', '.join(missing)}")
