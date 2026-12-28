@@ -205,6 +205,41 @@ async def test_the_source_is_checked_again_on_every_read(base):
     assert history["versions"][0]["text"] is None and history["versions"][0]["source"]["closed"] is True
 
 
+async def test_edited_event_closes_note_and_its_history_reason(base):
+    event = await add_event("source")
+    sec = await section(base)
+    added = await note(sec, source=SourceIn(Source.EVENT, event))
+    async with get_session() as s:
+        await repo.edit_note(s, DOT, added.note_id, 1, BODY, confirmed=True, reason=BODY)
+        await s.execute(text("UPDATE events SET content_text = 'Изменённый источник' WHERE id = :id"), {"id": event})
+
+    [view] = await read(DOT, entity_key(base.person))
+    assert view.notes == () and view.closed == 1
+    async with get_session() as s:
+        assert await repo.search_notes(s, DOT, "запись") == []
+        versions = (await repo.history(s, OWNER, added.note_id))["versions"]
+        assert len(versions) == 2
+        assert all(v["text"] is None and v["reason"] is None and v["source"]["closed"] for v in versions)
+        with pytest.raises(NotFound):
+            await repo.edit_note(s, DOT, added.note_id, 2, "Новый текст", confirmed=True, reason=None)
+
+
+async def test_legacy_event_link_stays_closed_after_explicitly_sourcing_new_version(base):
+    event = await add_event("source")
+    sec = await section(base)
+    added = await note(sec, source=SourceIn(Source.EVENT, event))
+    async with get_session() as s:
+        await s.execute(text("UPDATE wiki_note_versions SET source_event_fingerprint = NULL WHERE note_id = :id"),
+                        {"id": added.note_id})
+        assert (await repo.history(s, OWNER, added.note_id))["versions"][0]["text"] is None
+        with pytest.raises(NotFound):
+            await repo.edit_note(s, DOT, added.note_id, 1, "Новый текст", confirmed=True, reason=None)
+        new = await repo.edit_note(s, DOT, added.note_id, 1, "Новый текст", confirmed=True, reason=None,
+                                   source=SourceIn(Source.EVENT, event))
+        versions = (await repo.history(s, OWNER, added.note_id))["versions"]
+        assert [v["text"] for v in versions] == [None, new.text]
+
+
 async def test_a_personal_section_closes_when_its_person_card_is_not_a_person(base):
     sec = await section(base)
     await note(sec)

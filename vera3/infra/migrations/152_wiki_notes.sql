@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS wiki_note_versions (
     body            TEXT         NOT NULL,
     source_kind     VARCHAR(20)  NOT NULL CHECK (source_kind IN ('event', 'owner_statement')),
     source_event_id BIGINT,                             -- events.id; у слова владельца пусто
+    source_event_fingerprint VARCHAR(64),              -- точный источник и ревизия; NULL закрывает старую ссылку
     source_label    VARCHAR(160),                       -- когда и где сказано, без пересказа содержания
     confirmed       BOOLEAN      NOT NULL CHECK (confirmed),
     actor           VARCHAR(40)  NOT NULL,

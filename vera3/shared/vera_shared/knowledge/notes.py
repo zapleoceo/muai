@@ -73,6 +73,7 @@ class SourceIn:
     kind: Source
     event_id: int | None = None
     label: str | None = None
+    event_fingerprint: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,7 +162,7 @@ def clean_source(source: SourceIn) -> SourceIn:
     if source.kind is Source.EVENT:
         if source.event_id is None or source.event_id < 1:
             raise NoteError("an event source needs event_id")
-        return SourceIn(Source.EVENT, source.event_id, None)
+        return SourceIn(Source.EVENT, source.event_id, event_fingerprint=source.event_fingerprint)
     label = squash(source.label or "")
     if not label or len(label) > MAX_LABEL:
         raise NoteError(f"an owner statement needs a label of 1..{MAX_LABEL} characters")

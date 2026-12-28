@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -17,7 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.knowledge.accounts import load_accounts
 from vera_shared.knowledge.entity_keys import entity_of, is_topic_key
-from vera_shared.knowledge.events_view import WITHDRAWN_STATUSES, scope_account
+from vera_shared.knowledge.events_view import EventView
+from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.notes import (
     MAX_PAGE,
     Actor,
@@ -41,14 +43,16 @@ from vera_shared.knowledge.notes import (
     require,
     require_confirmed,
 )
-from vera_shared.knowledge.scope import Origin, Reader, origin_allowed
+from vera_shared.knowledge.origins import readable_rows
+from vera_shared.knowledge.queue import digest
+from vera_shared.knowledge.scope import Reader
 from vera_shared.knowledge.wiki import topic_names
 from vera_shared.timeutil import utc_naive_now
 
 _SECTION = "SELECT id, topic_key, title, personal, entity_id, created_at FROM wiki_sections"
 _LATEST = (
     "SELECT n.note_id, n.section_id, n.kind, n.version, n.status, n.updated_at, v.body, v.source_kind,"
-    " v.source_event_id, v.source_label FROM wiki_notes n JOIN wiki_note_versions v"
+    " v.source_event_id, v.source_label, v.source_event_fingerprint FROM wiki_notes n JOIN wiki_note_versions v"
     " ON v.note_id = n.note_id AND v.version = n.version")
 
 
@@ -82,25 +86,32 @@ async def _open_section(s: AsyncSession, actor: Actor, section_id: int) -> Any:
     return row
 
 
-async def _event_sources(s: AsyncSession, reader: Reader, ids: Iterable[int]) -> dict[int, dict[str, Any]]:
+async def _event_sources(s: AsyncSession, reader: Reader, ids: Iterable[int]) -> dict[int, EventView]:
     """События, которые читатель вправе видеть сейчас. Скрытого, изменённого источника и закрытого ящика в ответе нет."""
     wanted = sorted(set(ids))
     if not wanted:
         return {}
-    rows = (await s.execute(
-        text("SELECT id, source, account, metadata->>'board_id', occurred_at, triage_status FROM events"
-             " WHERE id IN :ids").bindparams(bindparam("ids", expanding=True)), {"ids": wanted})).all()
-    live = [r for r in rows if r[5] not in WITHDRAWN_STATUSES]
-    scope = [(r[1], scope_account(r[1], r[2], r[3])) for r in live]
-    registry = (await load_accounts()).registry(scope)
-    return {r[0]: {"kind": Source.EVENT.value, "event_id": r[0], "source": r[1], "occurred_at": r[4]}
-            for r, (source, account) in zip(live, scope, strict=True)
-            if origin_allowed(Origin(source, account, None), reader, registry)}
+    accounts = await load_accounts(s)
+    readable = await readable_rows(s, wanted, reader, accounts)
+    views = await load_views(s, readable, accounts.is_open) if readable else []
+    return {view.row_id: view for view in views if isinstance(view, EventView)}
 
 
-def _note(row: Any, sources: dict[int, dict[str, Any]]) -> NoteView | None:
+def _fingerprint(view: EventView) -> str:
+    ref = view.ref
+    return digest(*ref.event, ref.revision, view.scope)
+
+
+def _origin(view: EventView | None, fingerprint: str | None) -> dict[str, Any] | None:
+    if view is None or fingerprint is None or _fingerprint(view) != fingerprint:
+        return None
+    return {"kind": Source.EVENT.value, "event_id": view.row_id, "source": view.source,
+            "occurred_at": view.occurred_at}
+
+
+def _note(row: Any, sources: dict[int, EventView]) -> NoteView | None:
     if row[7] == Source.EVENT.value:
-        origin = sources.get(row[8])
+        origin = _origin(sources.get(row[8]), row[10])
         if origin is None:
             return None
     else:
@@ -120,16 +131,15 @@ async def _views(s: AsyncSession, actor: Actor, sections: Sequence[Any], *, live
     query = text(_LATEST + " WHERE n.section_id IN :ids" + (" AND n.status = 'active'" if live_only else "")
                  + " ORDER BY n.updated_at DESC, n.note_id").bindparams(bindparam("ids", expanding=True))
     rows = (await s.execute(query, {"ids": [row[0] for row in sections]})).all()
-    sources = await _event_sources(s, actor.reader, (r[8] for r in rows if r[7] == Source.EVENT.value))
+    sources = await _event_sources(
+        s, actor.reader, (r[8] for r in rows if r[7] == Source.EVENT.value and r[10] is not None))
     found: dict[int, list[NoteView]] = {}
     closed: dict[int, int] = {}
     for row in rows:
-        if words and not all(w in f"{row[6]} {row[9] or ''}".casefold() for w in words):
-            continue
         view = _note(row, sources)
         if view is None:
             closed[row[1]] = closed.get(row[1], 0) + 1
-        else:
+        elif not words or all(w in f"{view.text} {view.source.get('label') or ''}".casefold() for w in words):
             found.setdefault(row[1], []).append(view)
     return [SectionView(row[0], row[1], row[2], bool(row[3]), _when(row[5]), tuple(found.get(row[0], ())),
                         closed.get(row[0], 0)) for row in sections]
@@ -193,19 +203,28 @@ async def create_section(s: AsyncSession, actor: Actor, topic_key: str, title: s
 
 async def _checked_source(s: AsyncSession, actor: Actor, source: SourceIn) -> SourceIn:
     source = clean_source(source)
-    if source.kind is Source.EVENT and source.event_id not in await _event_sources(s, actor.reader, [source.event_id]):
+    if source.kind is not Source.EVENT:
+        return source
+    views = await _event_sources(s, actor.reader, [source.event_id])
+    view = views.get(source.event_id)
+    if view is None:
         raise NotFound("the source event is not available")
-    return source
+    fingerprint = _fingerprint(view)
+    if source.event_fingerprint is not None and source.event_fingerprint != fingerprint:
+        raise NotFound("the source event is not available")
+    return replace(source, event_fingerprint=fingerprint)
 
 
 async def _insert_version(s: AsyncSession, actor: Actor, note_id: str, version: int, kind: Kind, status: str,
                           body: str, source: SourceIn, reason: str | None) -> None:
     await s.execute(text(
         "INSERT INTO wiki_note_versions (note_id, version, kind, status, body, source_kind, source_event_id,"
-        " source_label, confirmed, actor, reason, at) VALUES (:note, :version, :kind, :status, :body, :skind,"
-        " :event, :label, :confirmed, :actor, :reason, :at)"),
+        " source_label, source_event_fingerprint, confirmed, actor, reason, at)"
+        " VALUES (:note, :version, :kind, :status, :body, :skind, :event, :label, :fingerprint,"
+        " :confirmed, :actor, :reason, :at)"),
         {"note": note_id, "version": version, "kind": kind.value, "status": status, "body": body,
-         "skind": source.kind.value, "event": source.event_id, "label": source.label, "confirmed": True,
+         "skind": source.kind.value, "event": source.event_id, "label": source.label,
+         "fingerprint": source.event_fingerprint, "confirmed": True,
          "actor": actor.name, "reason": reason, "at": utc_naive_now()})
 
 
@@ -254,7 +273,8 @@ async def _note_row(s: AsyncSession, actor: Actor, note_id: str) -> Any:
 
 async def _one(s: AsyncSession, actor: Actor, note_id: str) -> NoteView:
     row = await _note_row(s, actor, note_id)
-    sources = await _event_sources(s, actor.reader, [row[8]] if row[7] == Source.EVENT.value else [])
+    ids = [row[8]] if row[7] == Source.EVENT.value and row[10] is not None else []
+    sources = await _event_sources(s, actor.reader, ids)
     view = _note(row, sources)
     if view is None:
         raise NotFound("the source of this note is not available")
@@ -291,7 +311,9 @@ async def edit_note(s: AsyncSession, actor: Actor, note_id: str, expected_versio
     await _lock(s, note_id, expected_version)
     parsed = clean_kind(kind) if kind else Kind(row[2])
     text_, why = clean_body(body), clean_reason(reason)
-    previous = SourceIn(Source(row[7]), row[8], row[9])
+    previous = SourceIn(Source(row[7]), row[8], row[9], row[10])
+    if source is None and previous.kind is Source.EVENT and previous.event_fingerprint is None:
+        raise NotFound("the source event is not available")
     origin = await _checked_source(s, actor, source or previous)
     key = dedupe_key(parsed, text_)
     if (found := await _same_note(s, row[1], key, skip=note_id)) is not None:
@@ -316,20 +338,20 @@ async def retract_note(s: AsyncSession, actor: Actor, note_id: str, expected_ver
         raise Conflict("the note is already retracted")
     await _lock(s, note_id, expected_version)
     kind = Kind(row[2])
-    source = SourceIn(Source(row[7]), row[8], row[9])
+    source = SourceIn(Source(row[7]), row[8], row[9], row[10])
     await _advance(s, note_id, expected_version, kind, "retracted", f"retracted:{note_id}:{expected_version + 1}")
     await _insert_version(s, actor, note_id, expected_version + 1, kind, "retracted", row[6], source, why)
     await _journal(s, actor, "note_retract", row[1], note_id, expected_version + 1)
     return None
 
 
-def _version(row: Any, sources: dict[int, dict[str, Any]]) -> dict[str, Any]:
+def _version(row: Any, sources: dict[int, EventView]) -> dict[str, Any]:
     """Версия записи. Источник закрыт — текст версии не отдаётся, как и в чтении раздела."""
     if row[4] == Source.EVENT.value:
-        origin = sources.get(row[5])
+        origin = _origin(sources.get(row[5]), row[10])
         if origin is None:
             return {"version": row[0], "kind": row[1], "status": row[2], "text": None, "actor": row[7],
-                    "reason": row[8], "at": _when(row[9]), "source": {"kind": "event", "closed": True}}
+                    "reason": None, "at": _when(row[9]), "source": {"kind": "event", "closed": True}}
     else:
         origin = {"kind": Source.OWNER_STATEMENT.value, "label": row[6]}
     return {"version": row[0], "kind": row[1], "status": row[2], "text": row[3], "actor": row[7],
@@ -340,9 +362,11 @@ async def history(s: AsyncSession, actor: Actor, note_id: str) -> dict[str, Any]
     """Все версии записи с источниками и причинами правок и журнал действий над ней. Текст — только читателю раздела."""
     row = await _note_row(s, actor, note_id)
     versions = (await s.execute(text(
-        "SELECT version, kind, status, body, source_kind, source_event_id, source_label, actor, reason, at"
+        "SELECT version, kind, status, body, source_kind, source_event_id, source_label, actor, reason, at,"
+        " source_event_fingerprint"
         " FROM wiki_note_versions WHERE note_id = :id ORDER BY version"), {"id": note_id})).all()
-    sources = await _event_sources(s, actor.reader, (v[5] for v in versions if v[4] == Source.EVENT.value))
+    sources = await _event_sources(
+        s, actor.reader, (v[5] for v in versions if v[4] == Source.EVENT.value and v[10] is not None))
     journal = (await s.execute(text(
         "SELECT at, actor, action, version FROM wiki_journal WHERE note_id = :id ORDER BY id"),
         {"id": note_id})).all()

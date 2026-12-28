@@ -32,7 +32,8 @@ _TABLES = (
     "CREATE TABLE IF NOT EXISTS wiki_note_versions (note_id TEXT NOT NULL REFERENCES wiki_notes (note_id),"
     " version INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL,"
     " source_kind TEXT NOT NULL CHECK (source_kind IN ('event', 'owner_statement')), source_event_id INTEGER,"
-    " source_label TEXT, confirmed BOOLEAN NOT NULL CHECK (confirmed), actor TEXT NOT NULL, reason TEXT,"
+    " source_label TEXT, source_event_fingerprint TEXT, confirmed BOOLEAN NOT NULL CHECK (confirmed),"
+    " actor TEXT NOT NULL, reason TEXT,"
     " at TIMESTAMP NOT NULL, PRIMARY KEY (note_id, version), CHECK ((source_kind = 'event' AND source_event_id"
     " IS NOT NULL) OR (source_kind = 'owner_statement' AND source_label IS NOT NULL)))",
     "CREATE TABLE IF NOT EXISTS wiki_journal (id INTEGER PRIMARY KEY AUTOINCREMENT, at TIMESTAMP NOT NULL,"
