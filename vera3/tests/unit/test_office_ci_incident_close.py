@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -43,6 +44,7 @@ class Github:
                      "head": {"sha": SHA}}
         self.runs: dict[int, dict] = {}
         self.green: list[dict] = []
+        self.newest: list[dict] = []
         self.compare = "ahead"
         self.deploy: str | None = "success"
         self.at_head = "1" * 40  # содержимое файла PR в выложенной версии; в слиянии "1…1"
@@ -82,7 +84,7 @@ class Github:
                 return httpx.Response(200, json=self.branch_pr or [])
             if path.endswith("/runs"):
                 green = request.url.params.get("status") == "success"
-                return httpx.Response(200, json={"workflow_runs": self.green if green else []})
+                return httpx.Response(200, json={"workflow_runs": self.green if green else self.newest})
             if path.endswith("/jobs"):
                 steps = [{"name": "Trigger restricted deploy", "conclusion": self.step}]
                 deploy = [{"name": "deploy", "conclusion": self.deploy,
@@ -340,3 +342,120 @@ async def test_dry_and_off_change_nothing(sqlite_db, github, monkeypatch, mode, 
     result = await ci_close.run_once(github.transport())
     assert outcome is None or result[outcome] == 1
     assert (await card(sqlite_db)).status == "open"
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+async def test_external_resolution_can_close_estimated_but_unclaimed_incident(sqlite_db, github, monkeypatch, claimed):
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+
+    # Self-pickup is still respected. No addressed offer goes to the Dispatcher.
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "vera")
+    await incident(sqlite_db, github)
+    async with st.atomic(), st._use() as db:
+        live = await st.require(office_pm.KIND, CARD)
+        await office_pm.issue(db, dict(live, brief="Fix the failed CI job",
+                                       work_estimate={"hours": 1, "reason": "Inspect one failed check"},
+                                       complexity="standard", models=["sonnet"], decision_reason="test", qa_required=True))
+    row = await card(sqlite_db)
+    assert row.auto_pickup and row.responsible == "PM" and row.fencing_token == 0
+    assert await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "qa_required")
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.status == "request") == []
+    if claimed:
+        await change(status="in_progress", lease_holder="codex", fencing_token=1,
+                     lease_until=utc_naive_now() + timedelta(minutes=10))
+    github.merge()
+    assert (await ci_close.run_once(github.transport()))["qa" if claimed else "closed"] == 1
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, await st.require(office_pm.KIND, CARD))
+    assert (await card(sqlite_db)).status == ("in_progress" if claimed else "done")
+
+
+
+async def test_linked_source_wait_closes_only_on_github_proof(sqlite_db, github):
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+
+    await incident(sqlite_db, github)
+    await tasks.open_task(room="main", task_id="source", agent="codex", title="fix", paths=None, project="Vera",
+                          refs=[{"kind": "url", "ref": PR_URL}])
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, await st.require(office_pm.KIND, CARD))
+    row = await card(sqlite_db)
+    assert row.waiting_decision_owner == "PM" and not row.auto_pickup
+    assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
+    assert (await card(sqlite_db)).status == "open"
+    github.merge()
+    assert (await ci_close.run_once(github.transport()))["closed"] == 1
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "source"))).status == "open"
+    assert (await card(sqlite_db)).status == "done"
+
+
+@pytest.mark.parametrize("scenario, outcome", [
+    ("still_failed", "pm_requeued"), ("changed_head", "unresolved"), ("new_run", "unresolved"),
+    ("cancelled", "pm_review"), ("missing", "pm_review"), ("active", "unresolved"), ("owner_pause", "unresolved"),
+    ("deployed", "closed"), ("another_source", "unresolved"),
+])
+async def test_pm_source_hold_reconciles_only_exact_current_failure(sqlite_db, github, monkeypatch, scenario, outcome):
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+    from office_pm_helpers import pm_turn, subscription
+    from vera_shared.office.pm_estimates import MISSING_ESTIMATE
+    from vera_shared.room.owner_actions import pause_by_owner
+
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
+    broker = subscription(monkeypatch, registered=False)
+    await incident(sqlite_db, github)
+    github.runs[15].update(repository={"full_name": REPO}, head_repository={"full_name": REPO}, run_number=15)
+    github.newest = [github.runs[15]]
+    await tasks.open_task(room="main", task_id="source", agent="claude", title="fix", paths=None,
+                          project="Vera", refs=[{"kind": "url", "ref": PR_URL}])
+    async with st.atomic(), st._use() as db:
+        doc = await st.require(office_pm.KIND, CARD)
+        await office_pm.issue(db, dict(doc, brief="Fix", work_estimate={"hours": 1, "reason": "test"},
+                                       complexity="standard", models=["sonnet"], decision_reason="test", qa_required=True))
+    held = await st.require(office_pm.KIND, CARD)
+    assert held["ci_source_task_id"] == "source" and held["estimate_pending"]
+    async with sqlite_db() as db:
+        source = await db.get(RoomTaskRow, ("main", "source"))
+        if scenario == "missing":
+            await db.delete(source)
+        else:
+            source.status = "cancelled" if scenario == "cancelled" else "open" if scenario == "active" else "done"
+    if scenario == "changed_head":
+        github.pull["head"]["sha"] = "c" * 40
+    elif scenario == "new_run":
+        github.newest = [{**github.runs[15], "id": 16, "status": "in_progress"}]
+    elif scenario == "owner_pause":
+        await pause_by_owner(room="main", task_id=CARD, reason="Wait")
+    elif scenario == "deployed":
+        github.merge()
+    elif scenario == "another_source":
+        await tasks.open_task(room="main", task_id="other", agent="claude", title="fix", paths=None,
+                              project="Vera", refs=[{"kind": "url", "ref": PR_URL}])
+    assert (await ci_close.run_once(github.transport()))[outcome] == 1
+    result = await st.require(office_pm.KIND, CARD)
+    row = await card(sqlite_db)
+    assert not row.auto_pickup and not row.lease_holder
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.status == "request") == []
+    if outcome == "pm_requeued":
+        assert (result["state"], result["estimate_pending"], result["ci_source_task_id"]) == ("queued", True, None)
+        assert result["attempts"] == held["attempts"] + 1 and result["work_estimate"] is None
+        assert row.waiting_reason == MISSING_ESTIMATE and row.waiting_decision_owner is None
+        assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
+        await pm_turn()
+        assert broker.await_count == 1
+        assert (await st.require(office_pm.KIND, CARD))["work_estimate"]["hours"] == 2.5
+    elif outcome == "pm_review":
+        assert result["ci_review"] and result["estimate_pending"] and row.waiting_until is None
+        assert row.waiting_decision_owner == "PM" and "отменён" in row.waiting_reason
+        assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
+        broker.assert_not_awaited()
+    elif outcome == "closed":
+        assert row.status == "done"
+        assert (await ci_close.run_once(github.transport())) == {"mode": "on"}
+        broker.assert_not_awaited()
+    else:
+        assert result["ci_source_task_id"] == "source" and not result.get("ci_review")
+        broker.assert_not_awaited()

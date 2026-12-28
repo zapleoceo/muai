@@ -35,6 +35,7 @@ async def seed_waits(db):
                 s.add(card)
             card.waiting_until = until
             card.waiting_reason = "Тестовая причина"
+        s.add(RoomTaskRow(room="main", task_id="P-no-wait", title="Без срока", created_by="codex", status="open"))
     await pause_by_owner(room="main", task_id="P-paused", reason="Тестовая ручная пауза")
     return deadlines
 
@@ -44,7 +45,9 @@ async def test_wait_presentation_keeps_room_states(sqlite_db):
     queue = {row.task_id: row for row in (await queue_view("active")).items}
     rows = {m["task"]["task_id"]: m["task"] for m in (await feed.inbox("", "open", "P-", ""))["items"]}
     expected = {"P-paused": "paused", "P-wait": "waiting", "P-elapsed": "stale_progress",
-                "P-unclaimed": "unassigned"}
+                "P-unclaimed": "waiting"}
+    assert queue["P-no-wait"].state == (await task_card("main", "P-no-wait")).item.state == "unassigned"
+    assert queue["P-no-wait"].waiting_until is None
     for name, state in expected.items():
         item, card, inbox = queue[name], await task_card("main", name), rows[name]
         assert item.state == card.item.state == inbox["state"] == state

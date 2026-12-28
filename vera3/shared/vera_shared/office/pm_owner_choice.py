@@ -8,6 +8,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_ci_provenance import ci_provenance
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import verification_current
@@ -51,10 +52,13 @@ async def executor_binding(db, instance_id: str | None, epoch: int | None, princ
 
 
 async def policy_for(db, task) -> dict | None:
-    if getattr(task, "created_by", None) != "office_dashboard" or task.room != office_room():
+    origin = getattr(task, "created_by", None)
+    if origin not in ("office_dashboard", "intake") or task.room != office_room():
         return None
     item = await db.get(Item, ("office_pm", task.task_id))
     if not item or ("access_required" not in item.body and not item.body.get("models")):
+        return None
+    if origin == "intake" and not await ci_provenance(db, task, item.body):
         return None
     # New PM cards are linked by the server key. Editing task refs cannot drop access checks.
     if "access_required" not in item.body and not any(

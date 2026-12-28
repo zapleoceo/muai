@@ -370,7 +370,15 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
         _item("w-plain", attention_reason=PLAIN_WAIT, waits_for={"kind": "time"}),
         _item("w-holder-pause", state="paused", board_stage="paused", owner_signal=None, waiting_until=None,
               attention_reason="Не начинать до согласованной даты.", waits_for={"kind": "time"}),
-        _item("w-none", attention_reason="Причина ожидания не указана", wait_basis="missing"),
+        _item("w-none", board_stage="waiting", attention_reason="Причина ожидания не указана", wait_basis="missing"),
+        _item("w-real-released", board_stage="waiting", attention_reason="Ждём обычный кадр",
+              waits_for={"kind": "external", "agent": "dot"}),
+        _item("o-external", state="unassigned", board_stage="waiting", wait_elapsed=True,
+              waiting_until="2026-12-25T08:00:00", attention_reason="Ждём обычный кадр",
+              waits_for={"kind": "external", "agent": "dot"}),
+        _item("w-source-hold", state="unassigned", board_stage="waiting", waiting_until=None,
+              attention_reason="Ждёт: результат связанной карточки и подтверждение GitHub",
+              waits_for={"kind": "external", "agent": "pm"}),
         _item("w-quota", attention_reason="executor_quota", wait_basis="quota"),
         _item("w-task", attention_reason="depends_on=T-42", waits_for={"kind": "task", "task_id": "T-42"}),
         _item("w-owner", state="needs_owner", asks_owner=True, owner_signal="question",
@@ -402,6 +410,18 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
 
         def block(key: str):
             return root.locator(f"[data-task={key}] .kwait")
+
+        for key in ("w-real-released", "o-external"):
+            released = root.locator(f"[data-task={key}]")
+            await expect(released).not_to_contain_text("Исполнитель не назначен")
+            await expect(block(key).locator("[data-wait-what]")).to_contain_text("обычный кадр")
+            await expect(block(key).locator("[data-wait-by]")).to_contain_text("Условие подтверждает")
+        source_hold = root.locator("[data-task=w-source-hold]")
+        await expect(source_hold.locator(".status")).to_have_text("Ждёт внешнего условия")
+        await expect(source_hold).not_to_contain_text("Исполнитель не назначен")
+        await expect(root.locator("[data-task=w-none]")).to_contain_text("Исполнитель не назначен")
+        await expect(root.locator("[data-task=o-external]")).to_contain_text("Срок проверки вышел")
+        await expect(block("o-external").locator("[data-wait-next]")).to_contain_text("Контроль был")
 
         long = block("w-long")
         await expect(long.locator("[data-wait-what]")).to_have_text("Ждёт: замер Codex после сброса лимита 27.12")
