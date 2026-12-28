@@ -10,7 +10,13 @@ from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_research, pm_role
 from dashboard.console.department import roles, routing, store
-from dashboard.console.pm_brief import EMPTY_BRIEF, brief, order_terms
+from dashboard.console.pm_brief import (
+    EMPTY_BRIEF,
+    brief,
+    estimate_reply,
+    order_terms,
+    valid_estimate,
+)
 from dashboard.console.studio_team import state as st
 
 SOURCE = "office"
@@ -235,10 +241,15 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
     if not policy.allowed:
         return _wait(event, RULES, {})
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
-        return _issue(event, {"brief": row["brief"]})  # a compatible brief is already stored
+        draft = None if valid_estimate(row.get("work_estimate")) else row["brief"]
+        return _issue(event, {"brief": row["brief"], "estimate_draft": draft})
     related = await pm_research.research(row)
     if related is None:
         return _wait(event, "Подготовка приостановлена до повторной проверки карточки", {})
+    if (row.get("estimate_pending") and row.get("estimate_draft") and row.get("models")
+            and all(row.get(k) == v for k, v in basis.items())):
+        retry = bool((event.get("memo") or {}).get("estimate_only"))
+        return pm_role.estimate_request(row, policy.prompt, basis, retry=retry)
     correction = event.get("correction")
     memo = event.get("memo") or {}
     empty = 0
@@ -263,6 +274,13 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | r
         return _wait(event, RULES, {})
     if basis != event["memo"]["basis"]:
         return roles.Again("Изменились правила проекта или инструкция PM")
+    if event["memo"].get("estimate_only"):
+        if not row.get("estimate_pending") or not row.get("estimate_draft"):
+            return roles.Again("Подготовка изменилась")
+        if estimate := estimate_reply(answer.text):
+            return _issue(event, {"brief": row["estimate_draft"], "work_estimate": estimate, "estimate_draft": None})
+        reason = "PM не получил часы и обоснование после запроса оценки готового ТЗ"
+        return _failed(event, reason) if event["memo"].get("retry") else roles.Again(reason)
     try:
         ready = brief(row, answer.text)
     except (ValueError, TypeError) as exc:
@@ -271,4 +289,5 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | r
                 and not row.get("estimate_pending") and not row.get("ci_event_id")):
             return _failed(event, EMPTY_STOP, notification_only=True)
         return roles.Again(reason)
+    ready["estimate_draft"] = None if ready["work_estimate"] else ready["brief"]
     return _issue(event, {**basis, **ready})

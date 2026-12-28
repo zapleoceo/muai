@@ -62,6 +62,8 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         mark["work"] = work
     if state == "settled" and (handed := _handed(run)):
         mark["handed"] = handed
+        if run.pr and run.pr.reason == "needs_rework":
+            mark["needs_rework"] = run.pr.notice
         if run.session:
             mark["session"] = run.session
     if state == "settled" and run.base_moved:

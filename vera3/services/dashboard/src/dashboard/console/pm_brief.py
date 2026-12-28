@@ -36,6 +36,8 @@ def messages(row: dict, prompt: str, related: list[dict], *, rules_first: bool =
     previous: that answer. Without it the model writes a new brief and makes a new mistake.
     """
     scope = f"Подготовь ТЗ разработчику. {order_terms(row)}".strip()
+    if row.get("ci_event_id") and row.get("ci_deploy_review"):
+        scope = f"Оцени только сверку выпуска по фактам, без разработки и повторного CI/CD. {order_terms(row)}"
     protocol = (f"Верни объект JSON. Итоговое ТЗ с заголовком и названиями полей должно поместиться в {NEXT_ACTION_MAX} "
                         "символов. Строковые поля: "
                         + ", ".join(FIELDS),
@@ -114,7 +116,7 @@ def _words(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _work_estimate(value: object) -> dict | None:
+def valid_estimate(value: object) -> dict | None:
     if not isinstance(value, dict) or not isinstance(value.get("reason"), str):
         return None
     reason = redact_view(value["reason"].strip())[:300]
@@ -123,6 +125,15 @@ def _work_estimate(value: object) -> dict | None:
     except ValueError:
         return None
     return {"hours": hours, "reason": reason} if reason and hours <= estimate.MAX_HOURS else None
+
+
+def estimate_reply(answer: str) -> dict | None:
+    raw = answer.strip()
+    try:
+        data = json.loads(found[1] if (found := _FENCED.fullmatch(raw)) else raw)
+    except ValueError:
+        return None
+    return valid_estimate(data.get("work_estimate")) if isinstance(data, dict) else None
 
 
 def brief(row: dict, answer: str) -> dict:
@@ -149,4 +160,7 @@ def brief(row: dict, answer: str) -> dict:
     families = " / ".join(name.title() for name in chosen["models"])
     qa = "ОТК обязателен" if chosen["qa_required"] else "без отдельного ОТК"
     text = f"PM · Рекомендация по модели: {families} · {qa} · штатный CI/CD и проверка в проде.\n" + text
-    return {"brief": text, **chosen, "work_estimate": _work_estimate(data.get("work_estimate"))}
+    if row.get("ci_event_id") and row.get("ci_deploy_review"):
+        # Retain the PM decision and estimate, but never issue implementation instructions for a review.
+        text = f"PM · {families} · {qa}\n{header}\n{row['goal']}"
+    return {"brief": text, **chosen, "work_estimate": valid_estimate(data.get("work_estimate"))}

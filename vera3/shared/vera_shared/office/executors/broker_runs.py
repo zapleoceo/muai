@@ -94,14 +94,16 @@ async def _confirm_branch(run: ActiveRun) -> None:
         run.branch_state = "unknown"
 
 
-async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict) -> None:
+async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict, outcome: RunOutcome) -> None:
     """PR и получатель выпуска. Сделанное помнит прогон: повтор release их не повторяет."""
     if run.pr is None and (problem := await handover_problem(who, run)) is not None:
         run.pr = PullRequest(None, problem, UNCHECKED)
     if run.pr is None:
         try:
+            incomplete = outcome.incomplete
             run.pr = await open_pull_request(published, run.base_branch, run.task_id,
-                                             run.rework.replaces if run.rework else None)
+                                             run.rework.replaces if run.rework else None,
+                                             **({"incomplete": True} if incomplete else {}))
         except Exception as exc:  # отмена (CancelledError) проходит дальше
             log.warning("PR of broker run %s: %s", run.run_id, type(exc).__name__)
             run.pr = PullRequest(None, "internal_error", UNCHECKED)
@@ -176,7 +178,7 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                            success=outcome.kind == "completed" and not unpublished)
     # отправленная ветка идёт на ревью и после worker_lost или отмены: работа в ней сделана
     if outcome.kind != "mismatch" and not run.stale and not unpublished and pub and pub.get("branch"):
-        await _hand_over(who, run, pub)
+        await _hand_over(who, run, pub, outcome)
     if not await continue_lost(who, run, outcome):
         await release_settled(who, run, outcome)
     return True
