@@ -1,4 +1,5 @@
-"""Did the pushed branch change files that instruct agents? Then a person reads it before the merge.
+"""Did the pushed branch change files that instruct agents, or carry a patch of protected files?
+Then a person reads it before the merge.
 
 The broker refuses agent notes such as CLAUDE.md, but those only point to ordinary documents, which
 a run may change. The broker reports just the number of files, so the list is read from GitHub by
@@ -12,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from vera_shared.room.qa_source import PROPOSED_PATCH
+
 log = logging.getLogger(__name__)
 
 #: by file name in any directory: a moved document stays an instruction
@@ -23,6 +26,21 @@ MAX_COMPARED = 300
 UNCHECKED = ("Список изменённых файлов проверить не удалось: до слияния человек должен посмотреть, "
              "не меняются ли инструкции для агентов")
 _SHA = re.compile(r"[0-9a-f]{40}")
+PROPOSED = "Служебные файлы предложены патчем"
+
+
+def apply_first(patches: list[str]) -> str:
+    return (f"{PROPOSED} ({', '.join(patches)}): до слияния прочитать, выполнить "
+            "`git apply --index <патч>` и `git rm -f <патч>`, закоммитить, дождаться CI и сдать новый SHA на ОТК")
+
+
+def _patches(files: Any) -> list[str]:
+    """A path that matched the pattern is the broker's own text, so it may be repeated."""
+    if not isinstance(files, list):
+        return []
+    return sorted(item["filename"] for item in files
+                  if isinstance(item, dict) and isinstance(item.get("filename"), str)
+                  and item.get("status") != "removed" and PROPOSED_PATCH.fullmatch(item["filename"]))
 
 
 def read_first(names: list[str]) -> str:
@@ -59,8 +77,9 @@ async def review_notice(client: httpx.AsyncClient, repo_url: str,
         return UNCHECKED
     files = answer.get("files") if isinstance(answer, dict) else None
     found = _changed(files)
-    if found:
-        return read_first(sorted(found))
-    if found is None or len(files or ()) >= MAX_COMPARED:
-        return UNCHECKED
-    return None
+    lines = [read_first(sorted(found))] if found else []
+    if patches := _patches(files):
+        lines.append(apply_first(patches))
+    if not found and (found is None or len(files or ()) >= MAX_COMPARED):
+        lines.append(UNCHECKED)
+    return ". ".join(lines) or None
