@@ -12,13 +12,16 @@ import re
 from collections import Counter
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.models import EventRow
+from vera_shared.knowledge.work_scope import WORK_MEMORY
 from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
-from vera_shared.llm.client import chat_async, embed
+from vera_shared.llm.client import LLMJobPending, chat_async, embed
 from vera_shared.llm.queue_route import TRIAGE_QUEUE
 from vera_shared.timeutil import utc_naive_now
 
+from brain_triage import work_memory
 from brain_triage.claim import is_live
 from brain_triage.owner_context import load_owner_context
 from brain_triage.postprocess import postprocess_triage
@@ -72,10 +75,37 @@ def usable_importance(answer: dict[str, Any]) -> int | None:
     return value if type(value) is int and 0 <= value <= 100 else None
 
 
+async def _request(rows: list[EventRow], messages: list[dict[str, str]],
+                   **params: Any) -> tuple[str, dict[str, Any], set[int]]:
+    job, scoped = work_memory.pending_job(rows)
+    if job is None:
+        try:
+            guidance, scoped = await work_memory.guidance(rows)
+        except SQLAlchemyError as exc:
+            log.warning("Work memory guidance unavailable: %s", type(exc).__name__)
+        else:
+            messages[0]["content"] += work_memory.instruction(guidance, scoped)
+    else:
+        params["resume_job_id"] = job
+    try:
+        response, meta = await chat_async(messages=messages, **params)
+    except LLMJobPending as error:
+        if scoped:
+            raise work_memory.retain_scope(error, scoped) from None
+        raise
+    return response, meta, scoped
+
+
+def _scope(result: dict[str, Any], event_id: int, scoped: set[int]) -> None:
+    result.pop(WORK_MEMORY, None)
+    if event_id in scoped:
+        result[WORK_MEMORY] = True
+
+
 async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     """Триаж одного события. Возвращает metadata."""
-    response_text, meta = await chat_async(
-        messages=build_single_prompt(event_row, await load_owner_context()),
+    response_text, meta, scoped = await _request(
+        [event_row], build_single_prompt(event_row, await load_owner_context()),
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
@@ -98,6 +128,7 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     parsed["importance"] = importance
 
     parsed = postprocess_triage(parsed, event_row.source, event_row.metadata_)
+    _scope(parsed, event_row.id, scoped)
     parsed["triaged_by_provider"] = meta.get("provider")
     parsed["triaged_by_model"] = meta.get("model")
     parsed["triaged_at"] = utc_naive_now().isoformat()
@@ -116,8 +147,8 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
     """
     if not rows:
         return {}
-    response_text, meta = await chat_async(
-        messages=build_batch_prompt(rows, await load_owner_context()),
+    response_text, meta, scoped = await _request(
+        rows, build_batch_prompt(rows, await load_owner_context()),
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
@@ -151,6 +182,7 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
         item["importance"] = importance
         item.pop("event_id", None)
         item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
+        _scope(item, eid, scoped)
         item["triaged_by_provider"] = meta.get("provider")
         item["triaged_by_model"] = meta.get("model")
         item["triaged_at"] = utc_naive_now().isoformat()

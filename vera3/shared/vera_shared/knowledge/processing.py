@@ -12,10 +12,13 @@ from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.knowledge.accounts import SourceAccounts, load_accounts
-from vera_shared.knowledge.event_context import same_author
+from vera_shared.knowledge.entity_keys import project_topic
+from vera_shared.knowledge.event_context import load_contexts, same_author
 from vera_shared.knowledge.events_view import EventView
 from vera_shared.knowledge.facts import LIVE, Fact
 from vera_shared.knowledge.facts_lock import lock_fact_writes
@@ -36,6 +39,7 @@ from vera_shared.knowledge.queue import (
     queue_key,
 )
 from vera_shared.knowledge.scope import Reader
+from vera_shared.knowledge.work_scope import WORK_MEMORY, known_work_rows
 from vera_shared.timeutil import utc_naive_now
 
 STUCK_AFTER = timedelta(minutes=15)
@@ -160,7 +164,20 @@ async def _same_revision(s: AsyncSession, row_id: int, mutation: Mutation, accou
     return any(isinstance(view, EventView) and view.ref == mutation.ref for view in views)
 
 
-async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader = Reader.OWNER) -> bool:
+async def _work_scope_current(s: AsyncSession, row_id: int, accounts: SourceAccounts,
+                              facts: list[Fact], unmarked_is_work: bool) -> bool:
+    event = await s.get(EventRow, row_id, with_for_update=True, options=(
+        load_only(EventRow.source, EventRow.account, EventRow.metadata_, EventRow.triage_metadata),))
+    if (event is None or (event.triage_metadata or {}).get(WORK_MEMORY) is not True
+            or row_id not in await known_work_rows(s, [event], accounts)):
+        return False
+    context = (await load_contexts(s, [row_id], unmarked_is_work=unmarked_is_work)).get(row_id)
+    topic = project_topic("itstep")
+    return bool(context and context.topic == topic and all(fact.entity_id == topic for fact in facts))
+
+
+async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader = Reader.OWNER, *,
+                      work_memory: bool = False, unmarked_is_work: bool = False) -> bool:
     """Факты, обработанный seq и статус строки — одна транзакция. False — ничего не записано.
 
     Порядок обработки не равен порядку мутаций: есть мутация старше или событие отозвано — строка
@@ -190,6 +207,9 @@ async def finish_item(item: Claimed, facts: Iterable[Fact] = (), reader: Reader 
             return False
         elif not await same_author(s, row[3], facts):
             await _postpone(s, [item.key], "author_changed", now, CHANGED_RETRY)
+            return False
+        elif work_memory and not await _work_scope_current(s, row[3], accounts, facts, unmarked_is_work):
+            await _postpone(s, [item.key], "work_scope_changed", now, CHANGED_RETRY)
             return False
         else:
             await store_facts(s, mutation, facts)
