@@ -12,6 +12,7 @@ from vera_shared.knowledge.candidates import (
     load_candidates,
 )
 from vera_shared.knowledge.entity_keys import is_topic_key
+from vera_shared.knowledge.stats import read_queue_status
 from vera_shared.knowledge.wiki import Statement, Topic, Wiki, load_wiki, matching
 from vera_shared.redact_view import redact_tree
 
@@ -68,6 +69,11 @@ async def vera_wiki(q: Annotated[str, Query(max_length=200)] = "", kind: Annotat
     return redact_tree({"topics": page, "found": len(found), "total": len(wiki.topics),
                         "next_offset": after if after < len(found) else None, "kinds": _kinds(wiki),
                         "unsourced": wiki.unsourced, "closed": wiki.closed})
+
+
+@router.get("/wiki-queue-status")
+async def vera_wiki_queue_status() -> dict[str, int]:
+    return await read_queue_status()
 
 
 @router.get("/wiki-candidates")

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 from console_kit import client, console_app
+from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.knowledge.entity_keys import (
@@ -152,3 +153,26 @@ async def test_groups_and_supergroups_are_one_kind(base):
     async with client(console_app()) as owner:
         body = (await owner.get(URL, params={"kind": "group"})).json()
     assert body["found"] == 2 and body["kinds"] == [{"key": "group", "label": "Группы"}]
+
+
+async def test_queue_status_is_owner_only_and_numeric(sqlite_db):
+    path = URL + "-queue-status"
+    app = console_app()
+    # Таблицы ещё нет: запрос без входа должен остановиться до обращения к очереди.
+    async with client(app, signed_in=False) as stranger:
+        assert (await stranger.get(path)).status_code == 401
+    async with sqlite_db() as s:
+        await s.execute(text("CREATE TABLE knowledge_queue (status TEXT, reason TEXT)"))
+    zero = dict.fromkeys(("total", "pending", "processing", "done", "skipped", "failed"), 0)
+    async with client(app) as owner:
+        empty = await owner.get(path)
+        assert empty.status_code == 200 and empty.json() == zero
+        async with sqlite_db() as s:
+            await s.execute(text("INSERT INTO knowledge_queue VALUES ('pending', 'private'),"
+                                 " ('pending', 'private'), ('processing', 'private'),"
+                                 " ('done', 'private'), ('skipped', 'private'), ('failed', 'private')"))
+        response = await owner.get(path)
+        assert response.status_code == 200
+        assert response.json() == {"total": 6, "pending": 2, "processing": 1, "done": 1,
+                                   "skipped": 1, "failed": 1}
+        assert all(type(value) is int for value in response.json().values())
