@@ -141,8 +141,8 @@ async def test_reply_ends_only_the_matching_check(sqlite_db, monkeypatch):
     async with sqlite_db() as db:
         msg = (await db.scalars(select(Message).where(Message.task_id == "t1"))).one()
         assert msg.status == "request"
-    args = dict(room="main", task_id="t1", from_agent="dot", instance=who["instance"],
-                body="Checked the release", in_reply_to=msg.message_id, status="info")
+    args = {"room": "main", "task_id": "t1", "from_agent": "dot", "instance": who["instance"],
+            "body": "Checked the release", "in_reply_to": msg.message_id, "status": "info"}
     await messages.post_message(**args, message_id="wrong", from_session="other")
     answer, _ = await messages.post_message(**args, message_id="right", from_session="Verify")
     await messages.post_message(**args, message_id="repeat", from_session="Verify")
