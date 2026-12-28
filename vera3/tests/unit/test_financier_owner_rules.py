@@ -488,6 +488,8 @@ async def test_exact_confirmation_accepts_the_applied_offer_without_undo(rules_d
     shown = [r for r in await open_questions.scoped_suggestions() if r["kind"] == "explanation"]
     assert shown[0]["applied"] and shown[0]["seen"]
     assert [i["applied"] for i in (await open_questions.open_questions())["items"] if i["kind"] == "explanation"] == [shown[0]["applied"]]
+    with pytest.raises(suggestions.Changed):
+        await open_questions.refuse(shown[0]["id"], shown[0]["seen"])
     assert await open_questions.confirm_applied(shown[0]["id"], shown[0]["seen"], shown[0]["applied"])
     assert await _rule_offers(rules_db) == [(2, "accepted", hidden_offers.APPLIED_BY)]
     assert not [r for r in await open_questions.scoped_suggestions() if r["kind"] == "explanation"]

@@ -15,6 +15,7 @@ from dashboard.console.financier import (
     backlog_reads,
     deps,
     deps_plan,
+    hidden_offers,
     review_memory,
     suggestion_groups,
     suggestions,
@@ -170,3 +171,36 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
     assert await conn.fetchval("SELECT count(*) FROM fin_explain_rules WHERE NOT archived") == 0
     assert not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM information_schema.columns"
                                    " WHERE table_schema = $1 AND column_name = 'source_ref')", schema)
+
+
+@pytest.mark.asyncio
+async def test_confirm_applied_checks_postgres_snapshot_and_keeps_the_owner_answer(db, monkeypatch):  # noqa: F811
+    conn, schema = db
+    await _apply(conn, schema)
+    await conn.execute(TABLES)
+    for migration in ("106_fin_explanations.sql", "128_fin_explain_rule_source.sql", "133_fin_explain_rule_kind.sql"):
+        await _migrate(conn, schema, migration)
+    engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
+                                 connect_args={"server_settings": {"search_path": schema}})
+    factory = async_sessionmaker(engine)
+    for module in (explain_owner_rules, hidden_offers, st, suggestions):
+        monkeypatch.setattr(module, "get_session", factory.begin)
+    try:
+        rule_id = await conn.fetchval("INSERT INTO fin_explain_rules (pattern, explanation, exact, account_id, version,"
+                                      " source_ref) VALUES ('shop one', 'Продукты', true, 1, 1, 'tx:1@owner') RETURNING id")
+        await conn.execute(ANSWER, 2, "Продукты", NOW)
+        await suggestions.suggest("explanation", f"owner_rule:{rule_id}:2",
+                                  {"source": "owner_rule", "rule_id": rule_id, "version": 1,
+                                   "answer": "tx:1@owner", "explanation": "Продукты"}, tx_id=2)
+        offer, = await suggestions.open_list()
+        seen = suggestions.content_mark(offer)
+        operation = (await hidden_offers.applied_marks([offer], REFS))[offer["id"]]
+        await conn.execute("UPDATE fin_transactions SET amount = amount - 1 WHERE id = 2")
+        with pytest.raises(suggestions.Changed):
+            await hidden_offers.confirm_applied(offer["id"], REFS, seen=seen, operation=operation, now=NOW)
+        fresh = (await hidden_offers.applied_marks([offer], REFS))[offer["id"]]
+        assert await hidden_offers.confirm_applied(offer["id"], REFS, seen=seen, operation=fresh, now=NOW)
+        assert await conn.fetchval("SELECT decided_by FROM financier_suggestions") == hidden_offers.APPLIED_BY
+        assert await conn.fetchval("SELECT explanation FROM fin_transactions WHERE id = 2") == "Продукты"
+    finally:
+        await engine.dispose()

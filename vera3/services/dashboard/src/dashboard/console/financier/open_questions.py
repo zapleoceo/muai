@@ -98,14 +98,17 @@ class NamesHidden(LookupError):
     """Отказ закрыл бы и то, чего владелец не видел."""
 
 
-async def _all_shown(row: Row) -> None:
-    if (await _hidden([row], await scope.confirmed_refs()))[row["id"]]:
+async def _may_refuse(row: Row) -> None:
+    refs = await scope.confirmed_refs()
+    if (await _hidden([row], refs))[row["id"]]:
         raise NamesHidden(row["id"])
+    if await hidden_offers.applied_marks([row], refs):
+        raise suggestions.Changed(row["id"])
 
 
 async def refuse(suggestion_id: int, seen: str) -> bool:
     """Отказ владельца только от прочитанного: личные счета и содержание сверяются под блокировкой строки."""
-    return await suggestions.reject(suggestion_id, seen=seen, check=_all_shown)
+    return await suggestions.reject(suggestion_id, seen=seen, check=_may_refuse)
 
 
 async def confirm_applied(suggestion_id: int, seen: str, operation: str) -> bool:

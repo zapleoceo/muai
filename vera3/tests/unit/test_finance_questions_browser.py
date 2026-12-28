@@ -3,7 +3,7 @@ import pytest
 import test_console_browser as browser
 from dashboard.console.finance import scope
 from dashboard.console.financier import suggestions
-from financier_support import create_tables
+from financier_support import create_tables, sql
 from sqlalchemy import text
 from test_finance_feed import REFS, ROWS, seed
 from test_financier_owner_rules import F5
@@ -66,6 +66,39 @@ async def test_owner_reads_and_answers_only_what_he_picked(served, chromium, sql
         await panel.get_by_text("Закрыто без ответа").wait_for()
         assert await suggestions.count("event_link") == 0
         assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.close()
+
+
+@pytest.mark.asyncio
+async def test_applied_proposal_can_be_confirmed_in_the_panel(served, chromium, sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_FEED", "on")
+    monkeypatch.setenv("FINANCE_EXPLAIN", "off")
+    monkeypatch.setattr(scope, "confirmed_refs", refs)
+    await seed(sqlite_db, [(2, 1, "card", 2, "-6", "Shop One", "explained")])
+    await sql(sqlite_db, F5[0])
+    await sql(sqlite_db, "UPDATE fin_transactions SET explanation='Продукты', explained_by='owner',"
+                         " explained_at=CURRENT_TIMESTAMP WHERE id=2")
+    await sql(sqlite_db, "INSERT INTO fin_explain_rules (id, pattern, explanation, account_id, exact, source_ref)"
+                         " VALUES (1, 'shop one', 'Продукты', 1, true, 'tx:1@owner')")
+    await suggestions.suggest("explanation", "owner_rule:1:2", {"source": "owner_rule", "rule_id": 1, "version": 1,
+                                                                 "answer": "tx:1@owner", "explanation": "Продукты"}, tx_id=2)
+    page, errors = await browser.open_console(chromium, served, 375, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Предложения", exact=True).click()
+        panel = view.locator(".fin-questions")
+        item = panel.locator("[data-kind=explanation]")
+        confirm = item.get_by_role("button", name="Подтвердить применение")
+        await confirm.wait_for()
+        assert await item.get_by_role("button", name="Не подходит").count() == 0
+        async with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/confirm-applied")) as sent:
+            await confirm.click()
+        assert set((await sent.value).post_data_json) == {"seen", "applied"}
+        await panel.get_by_text("Применение подтверждено", exact=True).wait_for()
+        await item.wait_for(state="detached")
+        assert await sql(sqlite_db, "SELECT status, decided_by FROM financier_suggestions") == [("accepted", "owner:applied")]
         assert not errors
     finally:
         await page.close()
