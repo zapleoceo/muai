@@ -355,7 +355,8 @@ async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
         if problem := await github.dropped_proposal(item["repo"], item["pr"], pull):
             return _refuse(item, revision, problem)
         if pull["state"] == "open" and (rule := visual.reason(text, pull["changed_files"])):
-            if (verdict := await _by_rule(item, revision, data, memo, rule)) is not None:
+            verdict = await _by_rule(item, revision, data, memo, rule)
+            if verdict is not None:
                 return verdict
     else:
         text = await github.diff(item["repo"], memo["base"], item["sha"])
