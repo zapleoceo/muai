@@ -5,7 +5,15 @@ import re
 from datetime import datetime
 
 import pytest
-from dashboard.console.finance import bidv, letter_extract, letter_query
+from console_kit import client, console_app
+from dashboard.console.finance import (
+    bidv,
+    budget_agent,
+    ledger,
+    letter_extract,
+    letter_query,
+)
+from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
@@ -33,10 +41,10 @@ def row(project="itstep", account="fixture", sender=SENDER, subject=CARD, extra=
             "content": BODY, "meta": {"subject": subject, "from": sender, **(extra or {})}}
 
 
-async def _event(key, project="itstep", account="fixture", sender=SENDER, subject=CARD, extra=None):
+async def _event(key, project="itstep", account="fixture", sender=SENDER, subject=CARD, extra=None, body=BODY):
     async with get_session() as db:
         item = E(source="gmail", account=account, source_event_id=key, project=project, occurred_at=AT,
-                 triage_status="done", content_text=BODY,
+                 triage_status="done", content_text=body,
                  metadata_={"subject": subject, "from": sender, **(extra or {})})
         db.add(item)
         await db.flush()
@@ -45,7 +53,7 @@ async def _event(key, project="itstep", account="fixture", sender=SENDER, subjec
 
 async def _read():
     async with get_session() as db:
-        return {r.id for r in await db.execute(select(E.id).where(*letter_query.permitted()))}
+        return {r.id for r in await db.execute(select(E.id).where(*letter_query._candidate_permitted()))}
 
 
 def test_subject_pattern_agrees_with_the_parser():
@@ -85,7 +93,7 @@ def test_excluded_mail_and_other_accounts_are_not_read():
 @pytest.mark.asyncio
 async def test_query_takes_only_exact_bank_notices_of_allowed_accounts(sqlite_db):
     good = await _event("good")
-    await _event("again")
+    uppercase = await _event("again", sender="<care@BIDV.COM.VN>")
     ids = {
         "lookalike": await _event("lookalike", sender="BIDV <care@bidv.com.vn.example>"),
         "template": await _event("template", subject="Special offer"),
@@ -94,7 +102,7 @@ async def test_query_takes_only_exact_bank_notices_of_allowed_accounts(sqlite_db
         "plain": await _event("plain", sender="shop@example.test", subject="Receipt"),
     }
     found = await _read()
-    assert good in found and not found & set(ids.values())
+    assert {good, uppercase} <= found and not found & set(ids.values())
     assert len(found) == 2
 
 
@@ -107,3 +115,62 @@ async def test_personal_letters_keep_reading_and_rereading_changes_nothing(sqlit
     async with get_session() as db:  # reading never writes: no new rows, projects stay as triage left them
         projects = {r.id: r.project for r in await db.execute(select(E.id, E.project))}
     assert first == again == {mine, bank} and projects == {mine: "personal", bank: "itstep"}
+
+
+@pytest.mark.parametrize("project", ["itstep", "other"])
+def test_cross_project_bank_proof_cannot_authorize_other_amounts_or_attachment(project):
+    r = row(project)
+    r["content"] += "\nAmount paid: USD 99.00"
+    r["extra"] = {"attachments": [{"text": "Receipt number 12345\nYou paid 35 USD on January 3, 2026"}]}
+    got = letter_extract.extract(r, set(), OWN)
+    original = letter_extract.extract(row(project), set(), OWN)
+    assert len(got) == len(original) == 1
+    assert (got[0]["id"], got[0]["proof"], got[0]["account_key"]) == (
+        original[0]["id"], original[0]["proof"], original[0]["account_key"])
+    assert got[0]["amount"] == "250000"
+    assert "35 usd" not in got[0]["letter"]
+
+
+def test_actual_work_signal_outgoing_and_sensitive_text_still_excluded():
+    for extra in ({"direction": "sent"}, {"from_me": True}, {"to": "itstep@example.test"},
+                  {"account_owner": "other"}, {"payer": "other"}):
+        assert letter_extract.extract(row("itstep", extra=extra), set(), OWN) == []
+    r = row("itstep")
+    r["content"] += " IT STEP payment"
+    assert letter_extract.extract(r, set(), OWN) == []
+    r = row("itstep")
+    r["content"] += " OTP 123"
+    assert letter_extract.extract(r, set(), OWN) == []
+    r = row("itstep")
+    r["content"] += " Paid by someone else"
+    assert letter_extract.extract(r, set(), OWN) == []
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_cross_project_gap_does_not_change_personal_coverage(sqlite_db):
+    async with get_session() as db:
+        for project in ("itstep", "personal"):
+            db.add(E(source="gmail", account="fixture", source_event_id=project, project=project,
+                     occurred_at=AT, triage_status="pending", content_text="Receipt awaiting processing",
+                     metadata_={"subject": WITHIN, "from": SENDER}))
+    counts = await budget_agent.BudgetAgent._gaps(datetime(2026, 1, 1), datetime(2026, 2, 1))
+    assert counts == [("gmail", "pending", 1)]
+
+
+
+@pytest.mark.asyncio
+async def test_real_budget_read_proposes_only_owned_operation_without_posting(sqlite_db):
+    seed = await _event("owner-confirmation", project="personal",
+                        body=BODY.replace("250,000", "20,000").replace("A1B2C3", "D4E5F6"))
+    async with client(console_app()) as web:
+        response = await web.post(f"/console/api/finance/evt-{seed}-0", json={
+            "rev": 0, "kind": "expense", "currency": "VND", "day": "2026-01-03",
+            "title": "Synthetic receipt", "amount": "20000", "payer": "self", "account_owner": "self"})
+        assert response.status_code == 200, response.text
+    bank = await _event("misprojected")
+    await _event("unconfirmed", body=BODY.replace("1111xx2222", "9999xx8888"))
+    page = await budget_agent.BudgetAgent.review("2026-01")
+    assert [(item["id"], item["amount"], item["account_owner"]) for item in page["items"]] == [
+        (f"evt-{bank}-0", "250000", "self")]
+    assert len(await st.rows(ledger.STORE)) == 1
+    assert "account_key" not in str(page) and "1111xx2222" not in str(page)

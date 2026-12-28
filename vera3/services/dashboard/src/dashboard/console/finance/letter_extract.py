@@ -6,7 +6,6 @@ from datetime import UTC
 
 from vera_shared.inbox import read_policy as policy
 from vera_shared.money.amounts import MONEY, parse_money
-from vera_shared.projects.source_identity import is_veranda_mail
 
 from dashboard.console.finance import bidv, receipt
 from dashboard.console.finance import letter_parts as lp
@@ -15,35 +14,15 @@ from dashboard.console.finance import letter_words as lw
 from dashboard.console.studio_team import state as st
 
 
-def _own_bank_letter(row: dict, subject: str, own: frozenset[str]) -> bool:
-    """Official BIDV notice about an account the owner confirmed as theirs: the triage project does not matter."""
-    meta = row["meta"] or {}
-    if row["source"] != "gmail" or not own:
-        return False
-    for body, attachment in lp._parts(row):
-        letter = None if attachment else bidv.read(body, subject, str(meta.get("from") or ""), list(MONEY.finditer(body)))
-        if letter and letter.account and bidv.fingerprint(row["account"], letter.account) in own:
-            return True
-    return False
-
-
 def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> list[dict]:
     """Every amount of the letter, nothing is left out: `fold` decides what is a row and what lies inside one."""
-    if is_veranda_mail(row["source"], row["account"], row.get("meta")):
-        return []
-    if (row["source"], row["account"]) not in lq._scope():
+    if not lp._eligible(row, chats, own, lq._scope()):
         return []
     meta = row["meta"] or {}
     subject = str(meta.get("subject") or "")
-    misprojected = row["project"] != "personal"
-    if misprojected and not _own_bank_letter(row, subject, own):
-        return []
-    # The wrong project itself must not hide the letter again; work words, mailbox and chat still do.
-    hints = {**row, "project": "personal"} if misprojected else row
-    if not policy.visible(row) or policy.work_source(row, chats) or policy.names_work(hints):
-        return []
+    cross_project = row["project"] != "personal"
     combined = "\n".join([subject, row["content"] or "", str(meta.get("from", "")), str(meta.get("chat_title", ""))])
-    if lw.SENSITIVE.search(combined) or lw.OUTSIDE.search(combined):
+    if lw.SENSITIVE.search(combined) or lw.OUTSIDE.search(combined) or (cross_project and (lw.FOREIGN.search(combined) or lw.OTHER_PAYER.search(combined))):
         return []
     src = lp._name(row["source"])
     when = row["at"].replace(tzinfo=UTC).astimezone(st.TZ)
@@ -53,13 +32,16 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
     found = []
     pos = -1
     public, seller, bulk = lp._public_chat(row, meta), lp._issuer(row, meta, subject), lw.SKIP.search(combined)
-    letter_text = " ".join(" ".join([subject, *(body for body, _ in lp._parts(row))]).split()).casefold()
+    parts = (next(lp._parts(row)),) if cross_project else tuple(lp._parts(row))
+    letter_text = " ".join(" ".join([subject, *(body for body, _ in parts)]).split()).casefold()
     receipts = {}
-    for body, attachment in lp._parts(row):
+    for body, attachment in parts:
         unsafe = lw.SENSITIVE.search(body) or lw.OUTSIDE.search(body) or policy.STEP.search(body)
         matches = list(MONEY.finditer(body))
         letter = (bidv.read(body, subject, str(meta.get("from") or ""), matches)
                   if row["source"] == "gmail" and not attachment else None)
+        if cross_project and (not letter or not letter.account or bidv.fingerprint(row["account"], letter.account) not in own):
+            return []
         pair = letter is None and lp._transfer_pair(body, subject, matches)
         quoted, later = lp._quoted(body, matches) if row["source"] == "gmail" and not attachment and not letter else (set(), set())
         slip = None if letter or public else lp._document(body, subject, matches, quoted, later)
@@ -74,6 +56,8 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
         # Preserve original match positions: saved proposals use evt-<event>-<position>.
         for index, match in enumerate(matches):
             pos += 1
+            if cross_project and (not letter or index != letter.index):
+                continue
             money, cited = parse_money(match), index in quoted
             if unsafe or not money or (pair and index) or (letter and index in letter.skip):
                 continue
