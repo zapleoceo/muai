@@ -79,8 +79,9 @@ async def manual_proof(item, ci, approved):
             run = response.raise_for_status().json()
             pull = await current_pull(http, item)
             names, dropped = [], None
-            if approved and pull.get("changed_files"):       # GitHub always sends the number
-                names = await _listed(http, f"/repos/zapleoceo/{repo}", {**pull, "number": item["pr"]})
+            if approved:
+                if pull.get("changed_files"):       # GitHub always sends the number
+                    names = await _listed(http, f"/repos/zapleoceo/{repo}", {**pull, "number": item["pr"]})
                 dropped = await _dropped_proposal(http, item, pull)
         except (httpx.HTTPError, KeyError, TypeError, qa_coverage.Incomplete) as exc:
             raise ReviewSourceMismatch("Не удалось подтвердить версию и CI на GitHub") from exc

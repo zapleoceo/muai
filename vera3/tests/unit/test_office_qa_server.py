@@ -149,7 +149,8 @@ async def test_urgent_wake_preserves_batch_retry_and_next_hour(monkeypatch):
         assert await asyncio.wait_for(calls.get(), 1) == now.replace(minute=0)
 
 
-async def test_manual_approval_is_refused_while_a_proposal_patch_is_unapplied(monkeypatch):
+@pytest.mark.parametrize("changed_files", [1, 0], ids=["patch-in-diff", "patch-in-history"])
+async def test_manual_approval_is_refused_while_a_proposal_patch_is_unapplied(monkeypatch, changed_files):
     repo = {"full_name": "zapleoceo/muai"}
 
     def github(request):
@@ -159,12 +160,19 @@ async def test_manual_approval_is_refused_while_a_proposal_patch_is_unapplied(mo
                 "id": 29, "head_sha": HEAD, "head_repository": repo, "event": "pull_request",
                 "path": ".github/workflows/deploy.yml", "status": "completed", "conclusion": "success"})
         if path.endswith("/pulls/7/files"):
+            assert changed_files
             return httpx.Response(200, json=[{"filename": "office-proposed/run-7.patch", "status": "added"}])
         return httpx.Response(200, json={
-            "number": 7, "state": "open", "draft": False, "changed_files": 1,
-            "head": {"sha": HEAD, "repo": repo}, "base": {"ref": "master", "sha": BASE, "repo": repo}})
+            "number": 7, "state": "open", "draft": False, "changed_files": changed_files, "commits": 2,
+            "head": {"sha": HEAD, "ref": "office/muai/run-7", "repo": repo},
+            "base": {"ref": "master", "sha": BASE, "repo": repo}})
+
+    async def dropped(_http, _item, current):
+        assert current["commits"] == 2 and current["head"]["ref"] == "office/muai/run-7"
+        return None if current["changed_files"] else "неприменённый патч в истории PR"
 
     client = qa_worker.ci_github.client
     monkeypatch.setattr(qa_worker.ci_github, "client", lambda: client(httpx.MockTransport(github)))
+    monkeypatch.setattr(qa_worker, "_dropped_proposal", dropped)
     with pytest.raises(qa_worker.ReviewSourceMismatch, match="неприменённый патч"):
         await qa_worker.manual_proof(ITEM, 29, True)
