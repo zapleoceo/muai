@@ -5,6 +5,7 @@ from __future__ import annotations
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.delivery import delivery_safety
+from vera_shared.office import pm_owner_choice
 from vera_shared.office.dispatch import live, offers_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.shadow import decide_bounded
@@ -31,6 +32,12 @@ async def _recover_offer(room: str, task_id: str) -> None:
     async with get_session() as db:
         task = await db.get(Task, (room, task_id), with_for_update=True)
         if not task or task.updated_at != updated_at or not await delivery_safety._safe(db, task):
+            return
+        if task.responsible == pm_owner_choice.PM_WAITING_ASSIGNEE:
+            from vera_shared.inbox.delivery.pm_canary import offer_waiting
+
+            if not await offer_waiting(db, task, epoch, result.executor_ids):
+                await db.rollback()  # no PM binding unless the same transaction issued its offer
             return
         await live.reopen_offer(db, task, utc_naive_now(), previous_epoch=epoch,
                                 ranked=result.executor_ids)

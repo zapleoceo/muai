@@ -1,24 +1,48 @@
-import { button, h, span } from "../kit.js";
-import { menuSections, parentOf } from "../apps.js";
+import { APPS, appOf, menuSections, parentOf } from "../apps.js";
+import { attentionLabel, paintAttention, sumAttention } from "./attention-ring.js";
+import { button, h } from "../kit.js";
 
 export function deskMenu(desk) {
-  const {counters, wins, dock} = desk;
-  /** Счётчик на кнопке дока и на разделе; переживает пересоздание окна. */
-  function badge(id, section, n) {
-    counters.set(`${id}:${section}`, n);
-    paintBadges();
+  const {attention, wins, dock} = desk;
+
+  /** Принять сводку сервера `{sections, unavailable}`. Раздел, чей источник не ответил, держит прежнее число. */
+  function setAttention(summary) {
+    const lost = new Set(summary.unavailable ?? []);
+    for (const [key, counts] of Object.entries(summary.sections ?? {})) {
+      if (!lost.has(key)) attention.set(key, counts);
+    }
+    repaint();
   }
 
-  function paintBadges() {
-    for (const [key, n] of counters) {
-      const [id, section] = key.split(":");
-      const app = id === "office" && dock.querySelector(`[data-id="${id}"]`);
-      for (const slot of [app, wins.get(id)?.side.querySelector(`[data-section="${parentOf(section)}"]`)]) {
-        if (!slot) continue;
-        const counter = slot.querySelector(".counter");
-        if (!n) counter?.remove();
-        else if (!counter) slot.append(span(String(n), "counter"));
-        else if (counter.textContent !== String(n)) counter.textContent = String(n);
+  /** Числа окна: на своём пункте раздел показывает свои и вложенные, кнопка в доке и мобильное меню — тоже. */
+  function totals(id) {
+    const shown = new Set(menuSections(id, desk.studioEnabled).map(([key]) => key));
+    const own = new Map();
+    for (const [key, counts] of attention) {
+      const top = parentOf(key);
+      if (appOf(key) !== id || !shown.has(top)) continue;
+      own.set(top, [...(own.get(top) ?? []), counts]);
+    }
+    return own;
+  }
+
+  function repaint() {
+    for (const id of Object.keys(APPS)) {
+      const parts = totals(id);
+      const win = wins.get(id);
+      paintAttention(dock.querySelector(`[data-id="${id}"]`), sumAttention([...parts.values()].flat()));
+      if (!win) continue;
+      for (const item of win.side.querySelectorAll("[data-section]")) {
+        const key = item.dataset.section;
+        // Вложенный пункт показывает своё, родитель — своё и вложенных.
+        const nested = parentOf(key) !== key;
+        paintAttention(item, nested ? attention.get(key) : sumAttention(parts.get(key) ?? []));
+      }
+      for (const option of win.sections.options) {
+        const key = option.value;
+        const counts = parentOf(key) !== key ? attention.get(key) : sumAttention(parts.get(key) ?? []);
+        const label = counts && attentionLabel(counts);
+        option.textContent = label ? `${option.dataset.label} · ${label}` : option.dataset.label;
       }
     }
   }
@@ -32,10 +56,13 @@ export function deskMenu(desk) {
       item.dataset.section = key;
       if (parentOf(key) !== key) item.classList.add("nested");
       w.side.append(item);
-      w.sections.append(h("option", { value: key }, label));
+      const option = h("option", { value: key }, label);
+      option.dataset.label = label;
+      w.sections.append(option);
     }
     w.sections.value = w.section;
     highlight(w);
+    repaint();
   }
 
   function studioMenu(enabled) {
@@ -53,5 +80,5 @@ export function deskMenu(desk) {
     }
   }
 
-  return {badge, paintBadges, fillMenu, studioMenu, highlight};
+  return {setAttention, repaint, fillMenu, studioMenu, highlight};
 }

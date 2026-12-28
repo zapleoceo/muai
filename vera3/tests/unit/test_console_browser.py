@@ -695,7 +695,9 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await summary.get_by_text("Какой домен?").wait_for()
     assert await page.locator("#dock button").count() == 5
     assert await page.locator(".win:visible").count() == 0
-    assert await page.locator("#dock [data-id='office'] .counter").inner_text() == "1"
+    ring = page.locator("#dock [data-id='office'] .attn")
+    await ring.wait_for()
+    assert await ring.inner_text() == "1" and await ring.get_attribute("title") == "1 вопрос"
     assert await page.locator("#bar [data-live-status]").count() == 1
     assert await page.locator("b:text('задача')").count() == 0
     assert not await page.locator("#launcher .desk-metrics").get_by_text("Поток событий", exact=True).count()

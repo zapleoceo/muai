@@ -19,7 +19,7 @@ from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_estimates import pm_rows
 from vera_shared.office.pm_recovery import recover
-from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
+from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room import block_review_reply
 from vera_shared.room.attention import Attention
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
@@ -40,7 +40,7 @@ from vera_shared.room.task_lease import _unconfirmed_voice
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
-from dashboard import pm_review_wait, pm_waiting
+from dashboard import pm_completion, pm_review_wait, pm_waiting
 from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
 from dashboard.console.inbox import delivery_recovery
 from dashboard.pm_self_pickup import free_ready_cards
@@ -51,6 +51,7 @@ _TERMINAL = ("done", "cancelled")
 _ACTIONS = ("blocked_dispatch", "pm_followup")
 _GRACE = timedelta(minutes=2)
 _LIMIT = 4
+_CHECK_LIMIT = 12  # include locked rechecks that produce no notice
 _AUTO_LIMIT = 32
 _rounds: dict[str, dict[str, None]] = {}
 
@@ -80,7 +81,7 @@ def _history(room: str, keys: list[str]) -> Select[Any]:
     last = select(func.max(Event.id)).where(Event.room == room, Event.task_id.in_(keys), wanted).group_by(
         Event.task_id, Event.kind, case(*parts))
     detail = case((Event.kind.in_(detailed), Event.data))
-    return select(Event.task_id, Event.id, Event.kind, detail, Event.at, Event.agent).where(
+    return select(Event.task_id, Event.id, Event.kind, detail, Event.at, Event.agent, Event.fencing_token).where(
         Event.id.in_(last)).order_by(Event.id.desc())
 
 
@@ -109,7 +110,11 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     submitted: dict[str, dict[str, Any]] = {}
     marked = await _verification_keys(db, keys)
     verification = dict((await db.execute(_verification_history(room, marked))).all()) if marked else {}
-    for key, ident, kind, data, at, agent in await db.execute(_history(room, keys)):
+    releases, fences = {}, {}
+    for key, ident, kind, data, at, agent, fence in await db.execute(_history(room, keys)):
+        if (kind == "watchdog_action" and agent == "watchdog" and (data or {}).get("action") == "pr_release_wait"
+                and key not in resumed and ident > verification.get(key, 0)):
+            releases.setdefault(key, (data, at, fence))
         if kind == pm_review_wait.RED:
             if sha := pm_review_wait.red_sha(kind, agent, data):
                 red.add((key, sha))
@@ -128,6 +133,7 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
                 manual.add(key)
             if key not in stages:
                 submitted[key] = data or {}
+                fences[key] = fence
             stages.setdefault(key, (kind, at))
         if key in result:
             continue
@@ -136,11 +142,13 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
         elif kind != "watchdog_action":
             result[key] = {"at": at, "id": ident}
         elif (data or {}).get("action") in _ACTIONS:
-            result[key] = {**data, "at": at, "id": ident}
+            result[key] = {**data, "at": at, "id": ident, "noticed_stage": data.get("stage")}
         elif (data or {}).get("action") in ("checkpoint", "escalate"):
             result[key] = {"at": at, "id": ident, "notified": True}
+    for key, evidence in releases.items():
+        result.setdefault(key, {})["release"] = evidence
     for key, (stage, at) in stages.items():
-        result[key].update(stage=stage, stage_at=at, manual=key in manual)
+        result[key].update(stage=stage, stage_at=at, manual=key in manual, review_fence=fences[key])
         if pm_review_wait.engine_on():
             result[key].update({"run": submitted[key].get("run"),
                                 pm_review_wait.RED_CI: (key, submitted[key].get("sha")) in red})
@@ -231,7 +239,9 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
         if row.next_checkpoint_at and row.next_checkpoint_at >= prior["stage_at"]:
             due = max(due, row.next_checkpoint_at)
     elif label.state == "in_progress":
-        return None
+        if row.next_checkpoint_at or pm_review_wait.with_developer(prior):
+            return None
+        due = (label.since or prior.get("at") or row.created_at) + pm_review_wait.GRACE
     elif label.state in ("blocked", "paused", "unassigned") and row.next_checkpoint_at:
         due = row.next_checkpoint_at
     elif label.state in ("lease_expired", "stale_progress"):
@@ -267,7 +277,8 @@ _STEPS = {
     "qa_fallback": "Проверь, принял ли резервный проверяющий ОТК.",
     "qa_passed": "ОТК пройден. Проверь CI, выпуск и фактическую версию. Уже слитый PR повторно не выпускать.",
     "qa_rejected": "Проверь возврат разработчику замечаний ОТК и срок нового SHA.",
-    "qa_deployed": "Проверь отчёт о выпуске и попроси исполнителя завершить карточку.",
+    "qa_deployed": pm_completion.ACCEPT,
+    "release_check": pm_completion.ACCEPT,
     "handoff_pending": "Получи подтверждение приёма передачи или подбери замену.",
     "answered": "Проверь, что исполнитель подтвердил ответ владельца.",
 }
@@ -349,7 +360,7 @@ def _external(row: Task, rules: AreaRules) -> bool:
 async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = None) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, key), with_for_update=True)
-        if not row or row.status in _TERMINAL or is_self_pickup(row.project):
+        if not row or row.status in _TERMINAL:
             return False
         label = (await attention_map(db, [row], now))[room, key]
         # The durable PM preparation owns this incident; a second coordinator cannot issue it.
@@ -357,7 +368,7 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                 and (await pm_rows(db, [row])).get((room, key), {}).get("estimate_pending")):
             return False
         prior = (await _signals(db, room, [key])).get(key, {})
-        if _due(row, label, prior, now) is None:
+        if not pm_completion.supervise(row, label, prior) or _due(row, label, prior, now) is None:
             return False
         attempt = min(6, int(prior.get("attempt", 0)) + 1)
         due = now + timedelta(minutes=min(120, 15 * 2 ** (attempt - 1)))
@@ -367,22 +378,27 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         if _owner_review(row, label):
             return await _request_review(db, row, now, external, prior)
         checked_wait = row.waiting_until if row.waiting_until and row.waiting_until <= now else None
-        recovered = None if external else await recover(db, row, label, now)
-        review = _expired_block(row, label, prior, now)
+        self_queue = is_self_pickup(row.project)
+        if prior.get("stage") == "qa_deployed" and not await pm_completion.current_delivery(db, row):
+            if self_queue:
+                return False
+            # A stale delivery can require a check but never an acceptance request.
+            prior["stage"] = "review"
+        acceptance = prior.get("stage") in ("qa_deployed", "release_check")
+        recovered = None if external or self_queue or acceptance else await recover(db, row, label, now)
+        review = not self_queue and not acceptance and _expired_block(row, label, prior, now)
         if review:
             due = now + timedelta(minutes=15)
             if not external and await block_review_reply.acknowledged(db, row, prior):
                 row.next_checkpoint_at = due
                 return True
         stage = label.state if label.state == "answered" else prior.get("stage", label.state)
-        pickup = bool(not external and row.auto_pickup and label.state == "unassigned" and attempt > 1
+        pickup = bool(not external and not self_queue and row.auto_pickup and label.state == "unassigned" and attempt > 1
                       and not row.waiting_until and not row.waiting_decision_owner and not row.waiting_reason
                       and not row.pending_handoff_to and not prior.get("stage_at") and await _deps_done(db, row)
                       and not await pm_owner_choice.owner_assigned(db, row))
         pick = await coordinator.choose(db, now, _MANAGER if pickup or attempt == 1 else DISPATCHER)
         target, live = pick.name, pick.live
-        if not row.responsible and pick.owner and not external and not recovered and label.state != "answered":
-            row.responsible = pick.owner
         parked = reviewer = None
         private = (row.status == "blocked" and stage == "blocked" and not external
                    and is_personal(row))
@@ -394,10 +410,6 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             else:
                 reviewer = await _answer_recipient(db, row, now, review=True, previous=prior.get("reviewer"))
                 parked = None if reviewer else pm_waiting.REVIEWER
-        # Do not renew a live lease, erase overdue progress or change an owner's decision.
-        if (not row.lease_holder or not row.lease_until or row.lease_until <= now) and (
-                review or not row.next_checkpoint_at or row.next_checkpoint_at < now):
-            row.next_checkpoint_at = None if parked == pm_waiting.PRIVATE else due
         action = ("Проверь ответственного только в рабочем контуре. Данные в Офис не переноси."
                   if external else
                   "Сверь прогресс, доступы и зависимость. Подтверди приём или организуй передачу "
@@ -407,6 +419,8 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                 action = f"{recovered}. Карточка открыта. Проверь подбор или согласуй передачу."
             elif stage in _STEPS:
                 action = (pm_review_wait.step(prior) or _STEPS[stage]) + " Сохрани исходную карточку и действующую аренду."
+            elif self_queue or stage == "in_progress":
+                action = pm_completion.PROGRESS
         recipient, message_status = pick.recipient, "blocked"
         addressed = None
         if reviewer:
@@ -434,8 +448,18 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         silent = parked is not None
         if not (silent or reviewer or addressed or live):
             parked = pm_waiting.COORDINATOR if recipient else pm_waiting.NOBODY
-        if not recovered and pm_waiting.unchanged(prior, parked, label.state):
+        if (not recovered and prior.get("noticed_stage") in (None, stage)
+                and pm_waiting.unchanged(prior, parked, label.state)):
             return False
+        if not row.responsible and pick.owner and not external and not recovered and label.state != "answered":
+            row.responsible = pick.owner
+        # A silent recheck must not move the deadline without a new recorded decision.
+        if (not row.lease_holder or not row.lease_until or row.lease_until <= now) and (
+                review or not row.next_checkpoint_at or row.next_checkpoint_at <= now):
+            row.next_checkpoint_at = None if parked == pm_waiting.PRIVATE else due
+        if not external and not is_personal(row) and not (row.next_action or "").strip() and (
+                acceptance or self_queue or stage == "in_progress"):
+            row.next_action = action
         body = f"{target}, до {due:%d.%m %H:%M} UTC проверь карточку. {action}"
         data = {"action": "pm_followup", "due": due.isoformat(), "state": label.state,
                 "responsible": row.responsible, "attempt": attempt, "dispatcher": target,
@@ -470,16 +494,24 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
     await free_ready_cards(now)
     async with get_session() as db:
         rows = list(await db.scalars(select(Task).where(
-            Task.room == room, Task.status.not_in(_TERMINAL), ~in_self_pickup(Task.project))))
+            Task.room == room, Task.status.not_in(_TERMINAL))))
         if not rows:
             _rounds.pop(room, None)
             return []
         labels = await attention_map(db, rows, now)
         rows = [row for row in rows if not _too_early(row, labels[room, row.task_id], now)]
         signals = await _signals(db, room, [row.task_id for row in rows]) if rows else {}
-        pending = sorted((due, row.task_id) for row in rows
-                         if (due := _due(row, labels[room, row.task_id], signals.get(row.task_id, {}), now)))
-        automatic = {row.task_id for row in rows if row.auto_pickup and row.status == "open"
+        rows = [row for row in rows if pm_completion.supervise(
+            row, labels[room, row.task_id], signals.setdefault(row.task_id, {}))]
+        self_queue = {row.task_id for row in rows if is_self_pickup(row.project)}
+        # On the first round explicit deadlines precede missing checkpoints. _round
+        # retains the unfinished tail ahead of new arrivals on subsequent passes.
+        implicit = {row.task_id for row in rows if labels[room, row.task_id].state == "in_progress"
+                    and not row.next_checkpoint_at and not signals[row.task_id].get("stage_at")}
+        pending = sorted(((due, row.task_id) for row in rows
+                          if (due := _due(row, labels[room, row.task_id], signals[row.task_id], now))),
+                         key=lambda item: (item[1] in implicit, item))
+        automatic = {row.task_id for row in rows if row.task_id not in self_queue and row.auto_pickup and row.status == "open"
                      and labels[room, row.task_id].state == "unassigned"
                      and not signals.get(row.task_id, {}).get("stage_at")}
     sent, rules = [], load_rules()
@@ -500,7 +532,7 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
                     sent.append(key)
                     continue
             prior = signals.get(key, {})
-            if notices >= _LIMIT or pm_waiting.resting(room, key, prior, now):
+            if notices >= _LIMIT or len(notified) >= _CHECK_LIMIT or pm_waiting.resting(room, key, prior, now):
                 continue
             notified.append(key)
             if noticed := await _signal(room, key, now, rules):
@@ -508,7 +540,7 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
                 sent.append(key)
             else:
                 pm_waiting.rest(room, key, prior, now)
-            if ((noticed or prior.get("parked"))
+            if (key not in self_queue and not prior.get("stage_at") and (noticed or prior.get("parked"))
                     and labels[room, key].state in {"unassigned", "lease_expired", "blocked"}):
                 await delivery_recovery.recheck_delivery(room, key)
         except Exception as exc:

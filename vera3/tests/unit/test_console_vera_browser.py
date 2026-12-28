@@ -144,8 +144,14 @@ async def test_events_list_filter_and_window(served, chromium):
 async def test_approval_decision_reaches_the_service(served, chromium):
     row = SimpleNamespace(id=7, tool="hide_event", client="duet", created_at=NOW, target_id="41",
                           args={"reason": "дубль"}, after={"preview": {"source": "gmail", "excerpt": "Счёт"}})
-    pending = AsyncMock(side_effect=[[row], []])
-    approve = AsyncMock(return_value={"ok": True})
+    rows = {row.id: row}
+    pending = AsyncMock(side_effect=lambda _: list(rows.values()))
+
+    async def approve_row(ident: int) -> dict[str, bool]:
+        del rows[ident]
+        return {"ok": True}
+
+    approve = AsyncMock(side_effect=approve_row)
     with patch("dashboard.console.vera.approvals.proposals.pending", pending), \
             patch("dashboard.console.vera.approvals.proposals.approve", approve), \
             patch("dashboard.console.vera.approvals.agent_memory.pending_agent_memories", AsyncMock(return_value=[])):
