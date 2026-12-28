@@ -42,6 +42,24 @@ async def pick():
                            session=None, account=None)
 
 
+async def test_note_only_edit_promotes_an_unissued_order(broker):
+    broker.replies = [BRIEF]
+    async with get_session() as db:
+        db.add(card("edited"))
+    assert await pm_first_pass.start(utc_naive_now()) == ["edited"]
+    async with get_session() as db:
+        row = await db.get(Task, ("main", "edited"))
+        row.note = "Архитектура очереди"
+    await pm_brief_role.intake()
+    await pm_brief_role.intake()
+    assert (await drive())["state"] == "done"
+    async with get_session() as db:
+        policy = (await db.get(Item, ("office_pm", "edited"))).body
+        assert policy["needs_architecture"] and policy["complexity"] == "complex"
+        assert set(policy["models"]) == {"astra", "opus"}
+        assert len(broker.bodies) == 1
+
+
 @pytest.mark.parametrize(("source", "goal"), [
     ("title", "Брокер и Офис · единый пул подписок и ресурсов для всех агентов"),
     ("note", "Архитектура очереди"),

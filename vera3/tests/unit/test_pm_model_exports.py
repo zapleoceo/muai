@@ -14,7 +14,7 @@ from vera_shared.office import (
 
 def test_pm_model_entry_points_keep_their_owners() -> None:
     expected = {
-        pm_model_fit: {"Verdict", "family", "judge", "lacking", "model_fit", "shortfall"},
+        pm_model_fit: {"Verdict", "family", "is_architecture", "judge", "lacking", "model_fit", "shortfall"},
         pm_executor_profiles: {"profiles"},
         pm_executor_selection: {"admitted", "eligible"},
         pm_owner_choice: {"awaits_pick", "executor_binding", "owner_assigned", "owner_chose_other",

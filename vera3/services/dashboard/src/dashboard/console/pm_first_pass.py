@@ -53,7 +53,8 @@ async def current(db: AsyncSession, card: Task | None, live: dict, *, refresh_lo
     if (not card or live.get("manual") or not await pm_owner_choice.room_provenance(db, card, live)
             or not await available(db, card, utc_naive_now(), pending=True)):
         return False
-    if card.title == live["title"] and (card.next_action or card.title) == live["goal"]:
+    if (card.title == live["title"] and (card.next_action or card.title) == live["goal"]
+            and bool(live.get("needs_architecture")) == architecture_order(card)):
         return True
     if refresh_locked:
         # Studio and the Room row are locked. A new event key fences off the old Broker response.
