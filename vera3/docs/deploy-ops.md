@@ -133,6 +133,31 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
    `OWNER_TELEGRAM_ID`) with the names of the failed jobs.
 
+### Balancing the full test suite
+
+The three server jobs and five Chromium jobs keep separate file costs. The
+controller aggregates setup, call and teardown times from successful tests
+into `CI_TIMING_REPORT`. Reports contain relative test file names and seconds
+only. The workflow retains `timings-server-*` and `timings-browser-*` for seven
+days. A failed upload of these optional measurements does not fail tests.
+
+During collection, the parallel quality job uses `ci_timing_history.py` to
+calculate a median per file from up to three distinct successful PR heads in
+this repository. It checks the last 100 successful PR runs of this workflow,
+ignoring reruns, incomplete shard sets and duplicates within a profile. On a
+cold start or API timeout it falls back to committed timings and test counts.
+The fallback is decided once for the whole matrix. A partial rerun must read
+the same immutable `ci-shard-plan` via `CI_TIMING_PLAN`. If download fails,
+retry the failed job. If the plan has expired, start a fresh full run. Never
+repartition just one shard. Selection, coverage floors and checkout receipts
+are independent of file costs.
+
+The test environment installs its editable packages in one pip invocation.
+The browser environment also resolves packages in one pass. Both still use
+the pinned constraints, verify installed versions and use the shared pip cache.
+Compare the last finishing shard, overall elapsed time and runner minutes
+across comparable full runs after the first timing reports are available.
+
 ### Release batch
 
 Production releases run one at a time, so ready pull requests ship together.

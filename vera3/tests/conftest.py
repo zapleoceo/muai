@@ -6,9 +6,12 @@
 """
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC
+from pathlib import Path
 
+import ci_timing_report
 import pytest
 from ci_shard import assign, file_weights, load_timings, parse_shard
 from ci_worker_db import use_worker_database
@@ -20,6 +23,7 @@ os.environ.setdefault("INBOX_STORE", "kv")
 
 def pytest_configure(config: pytest.Config) -> None:
     use_worker_database(os.environ)
+    ci_timing_report.pytest_configure(config)
 
 
 @pytest.fixture(params=[2, 23])
@@ -42,7 +46,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if not spec:
         return
     index, total = parse_shard(spec)
-    placed = assign(file_weights((_file_of(i) for i in items), load_timings()), total)
+    timings = load_timings()
+    # Every shard receives the same snapshot from one upstream job. Only costs change.
+    if plan := os.environ.get("CI_TIMING_PLAN"):
+        profile = "browser" if os.environ.get("CONSOLE_E2E") == "1" else "server"
+        timings.update(json.loads(Path(plan).read_text(encoding="utf-8")).get(profile, {}))
+    placed = assign(file_weights((_file_of(i) for i in items), timings), total)
     keep = [item for item in items if placed[_file_of(item)] == index]
     config.hook.pytest_deselected(items=[item for item in items if placed[_file_of(item)] != index])
     items[:] = keep
