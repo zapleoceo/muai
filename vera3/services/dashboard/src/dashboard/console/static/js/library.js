@@ -10,7 +10,7 @@ export const ICONS = {
   "prompt-proposals": "planned-proposals", connectors: "integrations", "agent-access": "personal-tokens", sla: "planned-checkup",
   "office-journal": "planned-daily-reports", events: "audit",
   // Агенты
-  "agents-live": "org-chart", "agent-usage": "module-stats", schedule: "calendar", automation: "system-settings",
+  "agents-live": "org-chart", "agent-usage": "module-stats", schedule: "calendar", automation: "automation",
   approvals: "approvals",
   access: "access-roles", policy: "scripts", log: "time", department: "meetings", disconnected: "timeoff",
   org: "vacancies", duties: "time-team", dispatch: "report-catalog", tools: "module-ops",
