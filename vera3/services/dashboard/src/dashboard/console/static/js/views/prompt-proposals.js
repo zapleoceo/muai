@@ -112,14 +112,14 @@ export function proposalsView(root) {
       return;
     }
     if (!choices.some(p=>idOf(p)===selected)) selected=idOf(choices[0]);
-    const id=selected, draft=drafts.get(id), item=draft?.item || current();
+    const id=selected, draft=drafts.get(id), live=current(), item=draft?.item || live;
     const conflict=conflicts.has(id);
     const picker=h("select",{"aria-label":"Выбрать предложение",onchange:e=>{
       selected=e.target.value; notice.textContent=""; render();
     }},...choices.map((p,index)=>h("option",{value:idOf(p)},(index+1)+". "+p.label+" · "+when(p.created_at)+
       (conflicts.has(idOf(p)) ? " · конфликт" : p.stale===true ? " · устарело" : drafts.has(idOf(p)) ? " · черновик" : ""))));
     picker.value=id;
-    const outdated=item.stale===true;
+    const outdated=(conflict ? item : live)?.stale===true;
     const evidence=item.evidence || [];
     const info=h("section",{class:"pp-context"},
       choices.length===1 && h("h2",{},item.label),h("small",{},when(item.created_at)," · ",item.key),
@@ -151,7 +151,9 @@ export function proposalsView(root) {
       timer=setTimeout(()=>{preview.replaceChildren(promptComparison(item.before,draft.text));check();},120);
     };
     async function decide(action) {
-      if (sending || conflict || current()?.id!==item.id || (action==="accept" && accept.disabled)) return;
+      const latest=current();
+      if (sending || conflict || latest?.id!==item.id ||
+        (action==="accept" && (latest.stale===true || accept.disabled))) return;
       sending=true;
       stale=false;
       ++sequence;

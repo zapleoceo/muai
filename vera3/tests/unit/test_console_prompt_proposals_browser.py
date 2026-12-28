@@ -146,9 +146,10 @@ async def test_accepted_change_shows_before_and_after(served, chromium, width, d
 @pytest.mark.asyncio
 async def test_outdated_proposal_is_marked_and_cannot_be_accepted(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
-    pending = [{"id": "1", "key": "triage", "label": "Секретарь", "status": "pending", "stale": True,
+    proposal = {"id": "1", "key": "triage", "label": "Секретарь", "status": "pending", "stale": False,
                 "before": "Старое", "after": "Новое", "reason": "Причина",
-                "created_at": "2026-12-21T01:30:00Z", "evidence": []}]
+                "created_at": "2026-12-21T01:30:00Z", "evidence": []}
+    pending = [proposal, dict(proposal, id="2", label="Аналитик")]
     sent = []
 
     async def handle(route):
@@ -157,20 +158,34 @@ async def test_outdated_proposal_is_marked_and_cannot_be_accepted(served, chromi
         elif route.request.method == "GET":
             await route.fulfill(json={"items": pending})
         else:
-            sent.append(route.request.post_data_json)
-            pending.clear()
+            ident = route.request.url.split("/")[-1]
+            sent.append((ident, route.request.post_data_json))
+            pending[:] = [item for item in pending if item["id"] != ident]
             await route.fulfill(json={"status": "rejected"})
 
     try:
         await page.route("**/api/prompt-proposals**", handle)
         await page.evaluate("location.hash='prompt-proposals'")
         view = page.locator('[data-view="prompt-proposals"]')
+        picker = view.get_by_label("Выбрать предложение")
+        await expect(picker).to_have_value("1")
+        await view.get_by_role("button", name="Редактировать", exact=True).click()
+        field = view.get_by_label("Новый текст")
+        await field.fill("Мой черновик")
+        apply = view.get_by_role("button", name="Применить правку", exact=True)
+        await expect(apply).to_be_enabled()
+        proposal["stale"] = True
+        pending.reverse()
+        await view.get_by_role("button", name="Обновить", exact=True).click()
         await expect(view.locator(".pp-stale")).to_contain_text("Устарело")
-        await expect(view.get_by_role("button", name="Принять", exact=True)).to_be_disabled()
-        await expect(view.get_by_role("button", name="Редактировать", exact=True)).to_be_disabled()
+        await expect(picker).to_have_value("1")
+        await expect(picker.locator('option[value="1"]')).to_contain_text("устарело")
+        await expect(field).to_have_value("Мой черновик")
+        await expect(apply).to_be_disabled()
+        await apply.dispatch_event("click")
         await view.get_by_role("button", name="Отклонить", exact=True).click()
-        await expect(view.locator(".pp-count")).to_have_text("0")
-        assert sent == [{"action": "reject"}]
+        await expect(view.locator(".pp-count")).to_have_text("1")
+        assert sent == [("1", {"action": "reject"})]
         assert errors == []
     finally:
         await page.context.close()
