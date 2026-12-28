@@ -260,6 +260,7 @@ export const api = {
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),
   sites: (host, days) => request(`api/sites?host=${enc(host)}&days=${enc(days)}`),
+  dotSubscription: () => request("api/dot-subscription"),
   duetWake: () => request("api/duet-wake"),
   duetWakeSave: (address, token) => post("api/duet-wake", { address, token }),
   duetWakeCheck: () => post("api/duet-wake/check", {}),
