@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from vera_shared.office.batch_stages import Stage
     from vera_shared.office.wait_alert_routing import BoardWait
 
+from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.release_wait import release_ref
 
 DEFAULT_STALE_WINDOW = timedelta(hours=2)
@@ -84,6 +85,13 @@ def _stale_deadline(task: Any, claimed_at: datetime | None) -> datetime | None:
     return base + DEFAULT_STALE_WINDOW if base is not None else None
 
 
+def released_wait(task: Any) -> bool:
+    """An explicit task timer survives release; a bare timestamp or executor quota does not prove it."""
+    reason = getattr(task, "waiting_reason", None)
+    return bool(not task.lease_holder and not getattr(task, "pending_handoff_to", None)
+                and task.waiting_until and isinstance(reason, str) and reason.strip() and not quota_only(reason))
+
+
 def attention(task: Any, now: datetime, *, open_question_at: datetime | None = None,
               paused: bool = False, claimed_at: datetime | None = None,
               answered_at: datetime | None = None, owner_paused: bool = False,
@@ -131,6 +139,14 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
     if task.status == "blocked":
         return make(BLOCKED, "заблокирована", None)
     if not task.lease_holder:
+        if released_wait(task) and not in_review:
+            if waiting_until > now:
+                return make(WAITING, f"ждёт до {waiting_until:%Y-%m-%d %H:%M} UTC "
+                            f"(ещё {humanize(waiting_until - now)})", waiting_until)
+            # The deadline is overdue, not proof of a new lease. Keep the existing queue
+            # recovery state so the PM can return this card immediately without a new claim.
+            kind = "проверки" if getattr(task, "waiting_decision_owner", None) else "ожидания"
+            return make(UNASSIGNED, f"срок {kind} вышел {humanize(now - waiting_until)} назад", waiting_until)
         # у задачи без держателя нет heartbeat'ов: updated_at = момент, когда её отпустили
         return make(UNASSIGNED, f"никто не взял {humanize(now - task.updated_at)}",
                     task.updated_at)
