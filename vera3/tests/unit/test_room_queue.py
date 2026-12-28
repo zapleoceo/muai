@@ -576,3 +576,14 @@ async def test_next_ignores_live_lease_and_takes_expired_open_task(sqlite_db):
     assert (await r.room_task_next(CLAUDE))["task"] is None
     await set_row("held", status="open", lease_until=LONG_AGO)
     assert (await r.room_task_next(CLAUDE))["task"]["task_id"] == "held"
+
+
+async def test_cycle_stays_out_of_pickup_until_an_edge_is_removed(sqlite_db: object) -> None:
+    await queued("cycle-a", depends_on=["cycle-b"])
+    await queued("cycle-b", depends_on=["cycle-a"])
+    assert (await r.room_task_next(CLAUDE))["task"] is None
+    await set_row("cycle-b", depends_on=[])
+    assert (await r.room_task_next(CLAUDE))["task"]["task_id"] == "cycle-b"
+    assert (await r.room_task_next(CODEX))["task"] is None
+    await r.room_task_release("cycle-b", await token("cycle-b"), CLAUDE)
+    assert (await r.room_task_next(CODEX))["task"]["task_id"] == "cycle-a"
