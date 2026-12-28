@@ -42,6 +42,16 @@ async def test_distinct_labels_and_only_cycle_members_are_blocked(sqlite_db: Any
         assert display["main", "before"].label_ru == "Ждёт завершения других задач · 1"
 
 
+async def test_several_problems_have_a_stable_priority(sqlite_db: Any) -> None:
+    page = [card("loop", "absent", "stopped", "back"), card("plain", "stopped", "absent")]
+    async with get_session() as db:
+        db.add_all([*page, card("back", "loop"), card("stopped", state="cancelled")])
+        await db.flush()
+        display = await attention_map(db, page, utc_naive_now(), for_display=True)
+        assert display["main", "loop"].label_ru == "Циклическая зависимость задач"
+        assert display["main", "plain"].label_ru == "Не найдена необходимая задача"
+
+
 async def test_one_query_for_deep_off_page_chains_and_shared_branches(
     sqlite_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
