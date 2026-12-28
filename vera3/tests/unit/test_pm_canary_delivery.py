@@ -6,20 +6,23 @@ from datetime import timedelta
 
 import pytest
 from office_pm_helpers import listening
+from sqlalchemy import select
 from test_office_broker_access import _world
 from test_office_broker_executor import PRINCIPAL, env  # noqa: F401
 from test_pm_complexity import _profile
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.delivery import delivery, selection
-from vera_shared.office import pm_access, pm_owner_choice
+from vera_shared.office import batch_quota, pm_access, pm_owner_choice
 from vera_shared.office.dispatch import accept, live, offers_repo
 from vera_shared.office.ports.executor import NotAllowed
 from vera_shared.office.registry import probing
 from vera_shared.office.registry.access_workspaces_service import revoke_workspace
 from vera_shared.office.routing.grants_service import set_project_grants
+from vera_shared.room import tasks
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("env")]
@@ -122,6 +125,8 @@ async def test_ready_broker_waits_for_offers_instead_of_room(sqlite_db, short):
         assert task.lease_holder is None and task.fencing_token == 0
         assert pm.body["executor_instance"] == holder.instance_id
         assert pm.body["executor_epoch"] == holder.epoch
+        # A display label is not a PM model report.
+        assert pm.body["executor_model"] is None
         assert pm.body["stage"] == pm_owner_choice.ISSUED and pm.body["qa_required"]
     await _step(sqlite_db)
     assert (await probing.office_wait(PRINCIPAL, holder.instance))["offers"] == offers
@@ -130,6 +135,14 @@ async def test_ready_broker_waits_for_offers_instead_of_room(sqlite_db, short):
         PRINCIPAL, holder.instance, offer["offer_id"], offer["offer_epoch"]
     )
     assert accepted.task_id == KEY and accepted.fencing_token == 1
+    async with sqlite_db() as db:
+        event = (await db.scalars(select(Event).where(
+            Event.room == "main", Event.task_id == KEY, Event.kind == "qa_required"
+        ))).one()
+        assert event.data["qa_required"] is True and event.data["role"] == "developer"
+    with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
+        await tasks.release(room="main", task_id=KEY, agent=PRINCIPAL,
+                            instance=holder.instance, fencing_token=1, status="done")
 
 
 @pytest.mark.parametrize(
@@ -149,6 +162,8 @@ async def test_ready_broker_waits_for_offers_instead_of_room(sqlite_db, short):
         "withdrawn",
         "race",
         "reserved_name",
+        "wrong_signature",
+        "pm_quota",
         "grant",
         "competitor",
     ],
@@ -203,6 +218,14 @@ async def test_no_offer_leaves_no_binding(sqlite_db, monkeypatch, reason):
         if reason == "reserved_name":
             inst = await db.get(Instance, holder.instance_id)
             inst.client_info = {**inst.client_info, "session": "DOT"}
+        if reason == "wrong_signature":
+            inst = await db.get(Instance, holder.instance_id)
+            inst.label = "Claude Opus 5.6 · Hetzner"
+        if reason == "pm_quota":
+            async def insufficient(*args, **kwargs):
+                return 4.0
+
+            monkeypatch.setattr(batch_quota, "share_left", insufficient)
         if reason == "competitor":
             db.add(listening(_profile("Acer_Office", "claude-opus-5-6"), now))
         if reason == "race":

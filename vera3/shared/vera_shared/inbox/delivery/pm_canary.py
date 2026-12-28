@@ -83,6 +83,8 @@ async def offer_waiting(
             continue
         principal, label, model = profiles[ident]
         reg = reach.registrations.get(ident)
+        # The server supplies its display name at hello, before the first model report.
+        declared = (reg.model or {}).get("declared") if reg else None
         if (
             not pm_access.is_server(principal)
             or ident not in reach.bearers
@@ -91,7 +93,8 @@ async def offer_waiting(
             or len(label) > 128
             or reserved[label.casefold()]
             or not (re.fullmatch(r"[\w.-]+", label)
-                    or (model and label == f"{model_title(model)} · {HOST_NAME}"))
+                    or (isinstance(declared, str)
+                        and label == f"{model_title(declared)} · {HOST_NAME}"))
             or label in common_pool.DIRECTORY
             or label in pm_owner_choice.PENDING_ASSIGNEES
         ):
@@ -127,8 +130,6 @@ async def offer_waiting(
             "executor_model": model,
             "executor_reason": why,
         }
-        if route.below and pm.body.get("trusted", True):
-            pm.body = {**pm.body, "qa_required": True}
         await db.flush()
         if not await live.reopen_offer(db, task, now, previous_epoch=epoch, ranked=(ident,)):
             task.responsible, task.updated_at, pm.body = before
