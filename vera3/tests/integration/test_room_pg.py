@@ -289,3 +289,38 @@ async def test_native_answer_guard_serializes_concurrent_answers(pg_db):
         count = (await session.execute(text(
             "SELECT COUNT(*) FROM room_task_answers WHERE qid = :qid"), {"qid": qid})).scalar_one()
     assert count == 1
+
+
+async def test_off_page_cycle_on_postgres(pg_db) -> None:
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room.dependency_facts import dependency_facts
+    from vera_shared.room.privacy import reading_as
+
+    async with pg_db() as db:
+        first = RoomTaskRow(room="main", task_id="a", created_by="agent", depends_on=["b", "hidden"])
+        db.add_all([first,
+                    RoomTaskRow(room="main", task_id="b", created_by="agent", depends_on=["c", "gone"]),
+                    RoomTaskRow(room="main", task_id="c", created_by="agent", depends_on=["a"], personal=True),
+                    RoomTaskRow(room="main", task_id="hidden", created_by="agent", status="cancelled", personal=True),
+                    RoomTaskRow(room="other", task_id="gone", created_by="agent")])
+        await db.flush()
+        page = {("main", "a"): first}
+        with reading_as(False):
+            statuses, cycles = await dependency_facts(db, page, page)
+            assert set(statuses) == {("main", "a"), ("main", "b")}
+            assert not cycles
+        with reading_as(True):
+            statuses, cycles = await dependency_facts(db, page, page)
+            assert cycles == {("main", "a"), ("main", "b"), ("main", "c")}
+            assert statuses.pop(("main", "hidden")) == "cancelled"
+            assert set(statuses) == cycles
+        legacy = await db.get(RoomTaskRow, ("main", "c"))
+        legacy.project = "\tpersonal\t"
+        legacy.personal = None
+        await db.flush()
+        with reading_as(False):
+            limited, blocked = await dependency_facts(db, page, page)
+            assert set(limited) == {("main", "a"), ("main", "b")}
+            assert not blocked
+        with reading_as(True):
+            assert (await dependency_facts(db, page, page))[1] == cycles
