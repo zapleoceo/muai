@@ -75,6 +75,7 @@ class _Reading:
     past: PickupReturns = field(default_factory=PickupReturns)
     taken: dict[int, str] = field(default_factory=dict)
     settled: dict[int, Handed] = field(default_factory=dict)
+    incomplete: dict[int, str] = field(default_factory=dict)
     failed: set[str] = field(default_factory=set)
     streak: dict[str, int] = field(default_factory=dict)
     in_qa: bool = False  # версию судит ОТК: кнопка человека её проверку не отменяет
@@ -108,6 +109,8 @@ class _Reading:
         past.base_moved = past.base_moved or bool(data["broker_run"].get("base_moved"))
         if (last := handed_of(data, None)) is not None:
             self.settled[fence] = last
+            if reason := data["broker_run"].get("needs_rework"):
+                self.incomplete[fence] = reason
         elif past.handed is not None:  # прогон сорвался: следующий начнёт с чистой сессии
             past.handed = replace(past.handed, session=None)
 
@@ -115,6 +118,10 @@ class _Reading:
         """Серверный исполнитель отпустил карточку: сдал работу, вернул её на время или сорвался."""
         past = self.past
         if (last := self.settled.get(fence) or handed_of(None, text)) is not None:
+            if reason := self.incomplete.get(fence):
+                past.handed, past.by_broker = last, False
+                self.give_back((reason,), again=True)
+                return
             self.hand_in(last if last.branch else None, qa=False)
             past.by_broker = True
         elif self.taken.get(fence) == agent and fence in past.codes:
