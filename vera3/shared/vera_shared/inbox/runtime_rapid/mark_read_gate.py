@@ -46,10 +46,13 @@ _PROVIDER_DONE = re.compile(
 _BANK_RECEIPT = re.compile(r"(?:interbank|wi(?:n)?thin BIDV) transfer receipt", re.I)
 _BANK_DOMAIN = "bidv.com.vn"
 # A topic that keeps even a verified bank receipt: documents, debts, visas, sign-in, codes, security.
-_BANK_TOPICS_HELD = frozenset({"документы", "должники", "виза"})
+_BANK_TOPICS_HELD = _TOPICS - _MONEY_TOPIC
 _BANK_TOPIC_WORDS = re.compile(
     r"безопас|security|вход|login|log.?in|sign.?in|код(?:ы|ов)?\b|\bcode\b|\botp\b|парол|password|2fa|доступ|"
     r"документ|document|виза|visa|должник", re.I)
+_BANK_STATUS = re.compile(
+    r"\b(?:transaction\s+status|trạng\s+thái\s+giao\s+dịch)[ \t]*[:：][ \t]*([^\r\n]*)", re.I)
+_BANK_COMPLETED = frozenset({"success", "successful", "completed", "thành công", "hoàn tất"})
 _BANK_LABEL = re.compile(
     r"(?P<principal>\btransaction\s+amount\b|\bsố\s+tiền\s+giao\s+dịch\b)"
     r"|(?P<fee>\btransaction\s+fee\b|\bphí\s+giao\s+dịch\b)"
@@ -153,13 +156,15 @@ def _high_bank_receipt(row: Row, subject: str) -> bool:
     if not isinstance(signals, list) or not isinstance(topics, list) or not signals:
         return False
     names = {str(t).casefold() for t in topics}
+    content = str(row.get("content") or "")
     return (bool(_BANK_RECEIPT.fullmatch(subject.strip()))
             and str(row["meta"].get("sender_verified") or "").casefold() == _BANK_DOMAIN
             and all(_past_event(s) for s in signals)
             and not names & _BANK_TOPICS_HELD
             and not any(_BANK_TOPIC_WORDS.search(n) for n in names)
             and not any(pattern.search(subject) for pattern, _ in security.SUBJECTS)
-            and _equal_amounts(str(row.get("content") or "")))
+            and all(status.strip().casefold() in _BANK_COMPLETED for status in _BANK_STATUS.findall(content))
+            and _equal_amounts(content))
 
 
 def _unimportant(row: Row) -> bool:
@@ -172,11 +177,12 @@ def _unimportant(row: Row) -> bool:
     signals, topics = triage.get("signals"), triage.get("topics")
     if not isinstance(signals, list) or not isinstance(topics, list) or not row.get("content"):
         return False
-    # Footers of every mailing speak of passwords, prices and terms.
-    subject = _URL.sub(" ", str(meta["subject"]))
+    original_subject = str(meta["subject"])
     importance = row.get("importance")
-    if _high_bank_receipt(row, subject):
+    if _high_bank_receipt(row, original_subject):
         return True
+    # Footers of every mailing speak of passwords, prices and terms.
+    subject = _URL.sub(" ", original_subject)
     kept =_TOPICS & {str(t).casefold() for t in topics}
     receipt = _receipt(subject)
     if _RECEIPT_WORDS.search(subject) and not receipt:

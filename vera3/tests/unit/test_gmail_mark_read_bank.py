@@ -34,10 +34,14 @@ def test_within_bidv_subject_and_fee_are_accepted():
                  content=BODY.replace("Transaction fee: 0 VND", "Transaction fee: 1,000 VND"))
 
 
+def test_explicit_completed_status_is_accepted():
+    assert check(content=BODY + "\nTrạng thái giao dịch: Thành công")
+
+
 @pytest.mark.parametrize("topics", [
     ["финансы", "документы"], ["финансы", "безопасность"], ["финансы", "вход в аккаунт"],
     ["финансы", "коды"], ["финансы", "должники"], ["финансы", "виза"], ["финансы", "login"],
-    ["финансы", "коды подтверждения"], ["финансы", "проверка кодов"],
+    ["финансы", "коды подтверждения"], ["финансы", "проверка кодов"], ["финансы", "зарплата"],
 ])
 def test_held_topics_keep_the_receipt(topics):
     assert not check(triage__topics=topics)
@@ -51,6 +55,7 @@ def test_held_topics_keep_the_receipt(topics):
     {"meta__subject": "Your verification code"},
     {"meta__subject": "New login to your account"},
     {"meta__subject": "Interbank transfer receipt urgent"},
+    {"meta__subject": "Interbank transfer receipt https://example.test/details"},
     {"triage__needs_action": True},
     {"triage__needs_action": None},
     {"meta__sender_verified": "example.test"},
@@ -62,6 +67,9 @@ def test_held_topics_keep_the_receipt(topics):
     {"triage__signals": [{"type": "task", "date": "2020-01-01"}]},
     {"triage__signals": [{"type": "event", "date": "2020-01-01"}, {"type": "question"}]},
     {"content": BODY.replace("Credit amount: 250,000", "Credit amount: 249,000")},
+    {"content": BODY + "\nTransaction status: Failed"},
+    {"content": BODY + "\nTransaction status: Pending"},
+    {"content": BODY + "\nTransaction status: Completed\nTrạng thái giao dịch: Không thành công"},
     {"content": "Transfer done. Transaction amount: 250,000 VND"},
     {"content": "Debit account: 1 Transaction amount: 250,000 VND Credit amount: 250,000 VND 9,000 VND"},
     {"receipt__task_id": "card"},
