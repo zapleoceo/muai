@@ -22,6 +22,7 @@ from vera_shared.inbox.runtime_rapid.mark_read_timing import WINDOW
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import event_key
 from vera_shared.office.mail_intake.repository import ROOM
+from vera_shared.office.pm_ci_provenance import source_holds
 from vera_shared.timeutil import utc_naive_now
 
 LETTERS, ASKED, TRIES = 500, 50, 3
@@ -63,6 +64,7 @@ async def _ready(letters: dict[int, Signal]) -> list[int]:
         # a handled incident simply because its administrative card has no lease.
         dependencies = {card.task_id: dep for card in cards
                         if card.task_id not in held and (dep := incident_dependency(card))}
+        dependencies.update({key: source for key, (source, _) in (await source_holds(s, cards)).items()})
         if dependencies:
             source_cards = await s.scalars(select(Task).where(
                 Task.room == ROOM, Task.task_id.in_(set(dependencies.values()))))
