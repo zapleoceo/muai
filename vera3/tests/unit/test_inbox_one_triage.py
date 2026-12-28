@@ -314,6 +314,26 @@ def test_urgent_description_has_context_and_never_copies_credentials():
     assert "owner@example.test" not in description and "123456" not in description
 
 
+@pytest.mark.parametrize("body,expected", [
+    ("Насчёт завтра: сможешь к 9?", "Собеседник ждёт ответа."),
+    ("Срочно пришли расчёт смен", "Собеседник ждёт ответа."),
+    ("Я ей уже позвонила, приезжай срочно", "Собеседник ждёт ответа."),
+    ("Перезвоните срочно", "Собеседник просит связаться."),
+    ("Можешь мне позвонить?", "Собеседник просит связаться."),
+    ("Please call me", "Собеседник просит связаться."),
+    ("Нужно оплатить счёт", "Сообщение об оплате или счёте."),
+    ("Пришли счета", "Сообщение об оплате или счёте."),
+    ("Срочно внесите предоплату", "Сообщение об оплате или счёте."),
+    ("Please pay the invoice", "Сообщение об оплате или счёте."),
+])
+def test_urgent_telegram_describes_actual_request_not_a_substring(body, expected):
+    description = alarm_context.describe_urgent(
+        {"source": "telegram", "content": body}, said("reply_needed"),
+    ).description
+    assert description.startswith(expected) and "Что сделать:" in description
+    assert "Письмо" not in description and body not in description
+
+
 async def announce_urgent(ident, text, reaction="reply_needed", chat=5):
     result = said(reaction, route="reply")
     result["_dispatcher"]["urgent"] = True
