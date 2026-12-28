@@ -757,7 +757,9 @@ GitHub», хотя сам прогон `completed`. Карточка остаё�
 
 ## CI до запроса на выпуск
 
-У серверного исполнителя нет командной строки: тесты за него гоняет CI. Поэтому сданный PR сначала ждёт
+Claude-исполнитель не имеет командной строки, а Codex прогоняет в песочнице только то, что есть в образе
+([tests-in-a-codex-run](https://github.com/zapleoceo/AIbroker/blob/master/docs/agent-runs.md#tests-in-a-codex-run)).
+Полную проверку делает CI. Поэтому сданный PR сначала ждёт
 CI своего SHA. `qa_source.WORKFLOWS` определяет исходный workflow; `full_ci` (`broker_ci_github.py`)
 привязывает к карточке PR, SHA и проверку `test`. Ожидание то же, что у `room_task_wait` с `ci`: событие
 `waiting` с полем `ci`, его находит `wait_events`. Его с причиной `wait_reason` пишет `ci_hand_in.start` в той же транзакции, что освобождает карточку, рядом лежит
