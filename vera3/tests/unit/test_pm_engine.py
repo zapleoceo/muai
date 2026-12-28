@@ -53,6 +53,7 @@ from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, queue_list, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.privacy import reading_as
 from vera_shared.room.task_card import read_card
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -551,6 +552,42 @@ async def test_an_exhausted_preparation_gets_an_owner_and_a_next_step(broker):
     assert [(r["kind"], r["ref"]) for r in card.refs] == [("source", "office_pm:c")]  # the card adds an `excerpt`
     (item,) = (await studio_tasks.preparations())["items"]
     assert (item["help_card"], item["owner"]) == ("help-c", selection.PM) and item["next_step"] == card.next_action
+
+
+async def test_exhausted_estimate_preparation_notifies_on_the_original_card(broker):
+    await order(trusted=False)
+    async with st.atomic(), st._use() as db:
+        live = await brief_doc()
+        await office_pm.issue(db, {**live, **pm_brief.brief(live, BRIEF), "work_estimate": None})
+    live = await brief_doc()
+    assert live["estimate_pending"]
+    await st.put(office_pm.KIND, "c", {**live, "until": ""})
+    broker.replies = [FAULTS["answer"]]
+    assert (await drive())["state"] == "failed"
+    await office_pm.escalate_failed()
+    doc = await brief_doc()
+    assert doc["state"] == office_pm.FAILED and doc["help_card"] is None
+    async with get_session() as db:
+        card, = await db.scalars(select(RoomTaskRow))
+        assert (card.task_id, card.status, card.waiting_reason, card.auto_pickup) == (
+            "c", "open", MISSING_ESTIMATE, False)
+        assert card.next_action == office_pm.PREPARATION_FAILED
+        notices = list(await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.to_agent)))
+    assert [(m.task_id, m.to_agent) for m in notices] == [("c", "claude-duet"), ("c", "dot")]
+
+
+async def test_private_preparation_help_is_assigned_in_its_existing_scope(broker):
+    await order(project="personal", trusted=False)
+    async with st.atomic():
+        await office_pm.give_up("c", "Не вышло")
+    doc = await brief_doc()
+    card, = await _help_cards()
+    assert (card.task_id, card.personal, card.responsible, card.auto_pickup) == ("help-c", True, "claude-duet", False)
+    assert (doc["help_card"], doc["owner"]) == (card.task_id, card.responsible)
+    notices = await messages.history(room="main", limit=10)
+    assert len(notices) == 2 and all(m["task_id"] == card.task_id for m in notices)
+    with reading_as(False):
+        assert not await messages.history(room="main", limit=10)
 
 
 async def test_the_card_of_a_stop_is_counted_and_becomes_stuck(broker):
