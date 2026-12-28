@@ -1,4 +1,4 @@
-"""Открытые вопросы и предложения Финансиста вместе с операциями, о которых они. Только чтение."""
+"""Открытые вопросы и предложения Финансиста вместе с операциями, о которых они; решения владельца: отказ и подтверждение."""
 from __future__ import annotations
 
 import logging
@@ -8,9 +8,10 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.finance import feed
+from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.finance import scope
-from dashboard.console.financier import suggestions
+from dashboard.console.financier import hidden_offers, suggestions
 from dashboard.console.financier.journal import named_in
 from dashboard.console.financier.question_text import Operation, question
 from dashboard.console.financier.text_groups import PREFIX
@@ -63,9 +64,16 @@ async def open_questions() -> Row:
         log.exception("журнал предложений Финансиста не прочитан")
         return {"items": [], "has_more": False, "available": False}
     shown = rows[:LIMIT]
-    known = await feed.named(await scope.confirmed_refs(), {ident for row in shown for ident in named_in(row)})
-    return {"items": [item for row in shown if not _settled(item := _view(row, known))],
-            "has_more": len(rows) > LIMIT, "available": True}
+    refs = await scope.confirmed_refs()
+    known = await feed.named(refs, {ident for row in shown for ident in named_in(row)})
+    marks = await hidden_offers.applied_marks(shown, refs)
+    # Исполненное предложение по правилу остаётся на экране, пока владелец не подтвердит его (`applied`)
+    items = []
+    for row in shown:
+        item = _view(row, known)
+        if row["id"] in marks or not _settled(item):
+            items.append({**item, "applied": marks.get(row["id"])})
+    return {"items": items, "has_more": len(rows) > LIMIT, "available": True}
 
 
 async def _hidden(rows: list[Row]) -> dict[int, int]:
@@ -78,9 +86,11 @@ async def scoped_suggestions() -> list[Row]:
     """Сырые строки журнала. От строки, где названа операция вне личных счетов, остаются вид, время и их число."""
     rows = await suggestions.open_list()
     hidden = await _hidden(rows)
+    marks = await hidden_offers.applied_marks([row for row in rows if not hidden[row["id"]]],
+                                              await scope.confirmed_refs())
     return [{**{key: row[key] for key in ("id", "kind", "status", "created_at")},
              "payload": {"hidden": hidden[row["id"]], "text": PARTLY_HIDDEN}} if hidden[row["id"]]
-            else {**row, "seen": suggestions.content_mark(row)} for row in rows]
+            else {**row, "seen": suggestions.content_mark(row), "applied": marks.get(row["id"])} for row in rows]
 
 
 class NamesHidden(LookupError):
@@ -95,3 +105,9 @@ async def _all_shown(row: Row) -> None:
 async def refuse(suggestion_id: int, seen: str) -> bool:
     """Отказ владельца только от прочитанного: личные счета и содержание сверяются под блокировкой строки."""
     return await suggestions.reject(suggestion_id, seen=seen, check=_all_shown)
+
+
+async def confirm_applied(suggestion_id: int, seen: str, operation: str) -> bool:
+    """Подтверждение владельца: предложение по правилу уже исполнено этой операцией. Личный контур — только подтверждённые счета."""
+    return await hidden_offers.confirm_applied(suggestion_id, await scope.confirmed_refs(), seen=seen,
+                                               operation=operation, now=utc_naive_now())

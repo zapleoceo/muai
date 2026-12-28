@@ -9,8 +9,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import String, cast, select, update
-from vera_shared.finance import explain_view
+from sqlalchemy import String, cast, select, text, update
+from vera_shared.db.engine import get_session
 from vera_shared.finance.explain_rules import identifies
 
 from dashboard.console.financier import (
@@ -77,50 +77,91 @@ async def _by_rule() -> dict[int, set[int]]:
     return offered
 
 
-APPLIED_BY = "financier:applied"
+APPLIED_BY = "owner:applied"
+_SNAPSHOT = ("id", "account_id", "at", "amount", "currency", "counterparty_raw", "description", "op_type",
+             "explained_at", "explanation")
+_LIVE_RULE = text(
+    "EXISTS (SELECT 1 FROM fin_explain_rules r WHERE r.id = :rule AND r.version = :version AND r.source_ref = :answer"
+    " AND NOT r.archived AND r.revoked_at IS NULL)")
+_SAME_OPERATION = text(
+    "EXISTS (SELECT 1 FROM fin_transactions x WHERE x.id = :tx AND x.account_id = :account AND x.status = 'explained'"
+    " AND x.explained_by = 'owner' AND x.explanation = :words AND COALESCE(x.counterparty_raw, '') = :payee"
+    " AND COALESCE(x.description, '') = :text)")
 
 
-def _same_words(left: Any, right: Any) -> bool:
-    return isinstance(left, str) and isinstance(right, str) and " ".join(left.split()) == " ".join(right.split())
+def operation_mark(tx: Row) -> str:
+    """Отпечаток операции, как её видел владелец: счёт, сумма, содержание и ответ с моментом."""
+    return suggestions.fingerprint(*(tx[name] for name in _SNAPSHOT))
 
 
-async def settle_applied(refs: set[str], now: datetime) -> int:
-    """Закрыть как принятые открытые предложения по правилу владельца, которые уже исполнены.
+async def _applied(row: Row, refs: set[str]) -> tuple[Any, Row] | None:
+    """Правило и операция, если предложение уже исполнено именно им: иначе None.
 
-    Операцию объяснили штатно (лента, `finance/feed/{tx}/classify`) теми же словами, что и в предложении, правило
-    действует в той же версии и всё ещё подходит операции. Строка получает `accepted`, а не `rejected`: запись и правило
-    не отменяются (`reject` для таких ключей снял бы запись), повторный проход ничего не находит, а `suggest` с тем же
-    ключом нового предложения не создаёт. Другая операция, другие слова, другая версия, иной контур — предложение
-    остаётся открытым: решает владелец. Ответ: сколько предложений закрыто.
+    Нужны все связи сразу, нечёткого сравнения слов нет: ключ `owner_rule:<правило>:<операция>` и состав предложения
+    называют одно и то же правило и одну операцию; правило действует, его версия и ответ-источник те, что в
+    предложении; операция в личном контуре, её ответ записан владельцем (а не кодом) и совпадает с предложенным
+    слово в слово; правило всё ещё подходит операции.
+    """
+    parts = row["key"].split(":")
+    payload = row["payload"]
+    if (row["kind"] != "explanation" or row["tx_id"] is None or not refs or len(parts) != 3
+            or f"{parts[0]}:" != suggestions.RULE_PREFIX or not parts[1].isdigit() or parts[2] != str(row["tx_id"])
+            or payload.get("source") != "owner_rule" or payload.get("rule_id") != int(parts[1])):
+        return None
+    rule = next((one for one in await deps_plan.owner_rules() if one.id == int(parts[1])), None)
+    if (rule is None or not rule.source_ref or payload.get("version") != rule.version
+            or payload.get("answer") != rule.source_ref):
+        return None
+    tx = next(iter(await backlog_reads.operations(refs, named=True, only=[row["tx_id"]])), None)
+    if (tx is None or not isinstance(tx["explanation"], str) or tx["explanation"] != payload.get("explanation")
+            or deps_plan.by_rules(tx, [rule], await deps_plan.revoked_rules()) is None):
+        return None
+    return rule, tx
+
+
+async def applied_marks(rows: list[Row], refs: set[str]) -> dict[int, str]:
+    """Для открытых предложений по правилу, уже исполненных владельцем: номер строки и отпечаток операции."""
+    marks: dict[int, str] = {}
+    for row in rows:
+        if row["key"].startswith(suggestions.RULE_PREFIX) and (found := await _applied(row, refs)) is not None:
+            marks[row["id"]] = operation_mark(found[1])
+    return marks
+
+
+async def confirm_applied(suggestion_id: int, refs: set[str], *, seen: str, operation: str, now: datetime) -> bool:
+    """Явное подтверждение владельца: предложение уже применено, закрыть его как принятое.
+
+    Строка блокируется, и под блокировкой сверяются отпечаток предложения (`seen`), отпечаток операции (`operation`) и
+    все связи `_applied`. Сам UPDATE ещё раз проверяет статус строки, действующее правило той же версии и ту же
+    операцию с ответом владельца, поэтому гонка с отзывом правила или правкой операции ничего не закроет.
+    Запись и правило не отменяются, проводок и журнала это не касается. False — нет открытого предложения
+    (повтор или уже решено); `Changed` — строка или операция стали другими, ничего не изменено.
     """
     t = suggestions_table.c
-    async with st._use() as s:
-        found = await s.execute(select(t.id, t.key, t.tx_id, t.payload).where(
-            t.kind == "explanation", t.status == "open", t.tx_id.is_not(None),
-            t.key.startswith(suggestions.RULE_PREFIX, autoescape=True)).order_by(t.id))
-        rows = [dict(row) for row in found.mappings()]
-    if not rows or not refs:
-        return 0
-    ids = sorted({row["tx_id"] for row in rows})
-    actual = await explain_view.visible_explanations(ids, refs)
-    live = {rule.id: rule for rule in await deps_plan.owner_rules()}
-    revoked = await deps_plan.revoked_rules()
-    undone = {tx_id for tx_id, _ in await deps_plan.undone_rules(ids)}
-    operations = {tx["id"]: tx for tx in await backlog_reads.operations(refs, named=True, only=ids)}
-    closed = 0
-    for row in rows:
-        _, rule_id, tx_id = (row["key"].split(":") + ["", ""])[:3]
-        rule = live.get(int(rule_id)) if rule_id.isdigit() else None
-        done, tx = actual.get(row["tx_id"]), operations.get(row["tx_id"])
-        if (rule is None or tx is None or done is None or done["status"] != "explained" or tx_id != str(row["tx_id"])
-                or row["tx_id"] in undone or row["payload"].get("version") != rule.version
-                or not _same_words(done["explanation"], row["payload"].get("explanation"))
-                or deps_plan.by_rules(tx, [rule], revoked) is None):
-            continue
-        async with st.atomic(), st._use() as s:
-            closed += (await s.execute(update(suggestions_table).where(t.id == row["id"], t.status == "open").values(
-                status="accepted", decided_at=now, decided_by=APPLIED_BY))).rowcount
-    return closed
+    async with get_session() as s:
+        found = (await s.execute(select(suggestions_table).where(
+            t.id == suggestion_id, t.status == "open").with_for_update())).mappings().first()
+        if found is None:
+            return False
+        row = dict(found)
+        if suggestions.content_mark(row) != seen:
+            raise suggestions.Changed(suggestion_id)
+        applied = await _applied(row, refs)
+        if applied is None or operation_mark(applied[1]) != operation:
+            raise suggestions.Changed(suggestion_id)
+        rule, tx = applied
+        guard = {"rule": rule.id, "version": rule.version, "answer": rule.source_ref, "tx": tx["id"],
+                 "account": tx["account_id"], "words": tx["explanation"], "payee": tx["counterparty_raw"] or "",
+                 "text": tx["description"] or ""}
+        rule_guard = _LIVE_RULE.bindparams(**{k: guard[k] for k in ("rule", "version", "answer")})
+        same_operation = _SAME_OPERATION.bindparams(**{k: guard[k] for k in ("tx", "account", "words", "payee", "text")})
+        done = await s.execute(update(suggestions_table).where(
+            t.id == suggestion_id, t.status == "open", rule_guard, same_operation
+        ).values(status="accepted", decided_at=now, decided_by=APPLIED_BY))
+        if done.rowcount != 1:
+            raise suggestions.Changed(suggestion_id)
+        await s.commit()
+    return True
 
 
 async def recheck_rules(refs: set[str]) -> None:

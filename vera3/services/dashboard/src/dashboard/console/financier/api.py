@@ -48,6 +48,24 @@ async def reject_suggestion(body: Refusal, suggestion_id: int = Path(ge=1)) -> d
     return {"ok": True}
 
 
+class Confirmation(BaseModel):
+    """`seen` и `applied` из ответа со списком: подтверждается ровно прочитанное предложение и снятая с него операция."""
+    seen: str = Field(min_length=1, max_length=64)
+    applied: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/financier/suggestions/{suggestion_id}/confirm-applied", dependencies=[Depends(actions.require_same_origin)])
+async def confirm_applied_suggestion(body: Confirmation, suggestion_id: int = Path(ge=1)) -> dict:
+    """Владелец подтверждает, что предложение по правилу уже применено: строка принимается, запись не отменяется."""
+    try:
+        result = await open_questions.confirm_applied(suggestion_id, body.seen, body.applied)
+    except suggestions.Changed:
+        raise HTTPException(409, "Предложение или операция изменились, пока вы их читали. Обновите список") from None
+    if not result:
+        raise HTTPException(404, "нет открытого предложения")
+    return {"ok": True}
+
+
 @router.get("/financier/rules")
 async def get_rules() -> dict:
     """Правила из ответов владельца: действующие, заменённые более поздним ответом и отозванные."""

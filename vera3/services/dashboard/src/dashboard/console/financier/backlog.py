@@ -143,7 +143,6 @@ async def _batch(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
     now = utc_naive_now()
     version = rules_version(await load_policy("personal", "finance"))
     await hidden_offers.narrow(ctx.refs, now)
-    await hidden_offers.settle_applied(ctx.refs, now)
     await hidden_offers.recheck_rules(ctx.refs)
     cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS, await _share_answers(ctx.refs))
     await one_question.refresh(ctx.refs, version, now)
