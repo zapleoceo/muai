@@ -96,8 +96,12 @@ async def test_message_search_and_cursor(sqlite_db, monkeypatch):
     await _compare(monkeypatch, q="#12")
 
 
-@pytest.mark.parametrize("status", ["open", "cancelled"])
-async def test_delivery_changes_between_reads(sqlite_db, monkeypatch, status):
+@pytest.mark.parametrize("change_fields", [
+    {"status": "open"}, {"status": "cancelled"},
+    {"project": "new", "refs": [{"kind": "voice_command", "ref": "race"}, {"kind": "jira", "ref": "SYN-1"}]},
+    {"created_by": "another"}, {"refs": []},
+])
+async def test_delivery_changes_between_reads(sqlite_db, monkeypatch, change_fields):
     monkeypatch.setenv("VOICE_HELP_ROOM", "voice-test")
     monkeypatch.setattr(feed, "utc_naive_now", lambda: NOW)
     key = help_task_id("race")
@@ -108,7 +112,7 @@ async def test_delivery_changes_between_reads(sqlite_db, monkeypatch, status):
 
     async def change(db, keys):
         assert keys == [("voice-test", key)]
-        await db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == key).values(status=status))
+        await db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == key).values(**change_fields))
         return await hydrate(db, keys)
 
     with monkeypatch.context() as patch:
@@ -116,7 +120,7 @@ async def test_delivery_changes_between_reads(sqlite_db, monkeypatch, status):
         first = page_view(await feed.inbox("", "undecided", "", "", cards=True))
     second = page_view(await feed.inbox("", "undecided", "", "", cards=True))
     assert first == second
-    assert first["counts"]["open"] == int(status == "open")
+    assert first["counts"]["open"] == int(change_fields.get("status") == "open")
     assert first["counts"]["action"] == 1 and not first["counts"]["waiting"]
 
 

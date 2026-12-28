@@ -214,10 +214,13 @@ async def _undecided_tabs(now: datetime, scope: DisplayScope, rules: AreaRules, 
         active = [r[0] for r in rows if r[0] is not None]
         closed = [r for r in rows if r[0] is None]
         pending = await tasks_service.pending_deliveries(db, closed, now)
+        checked = {(r.room, r.task_id): r for r in closed if (r.room, r.task_id) in pending}
         deliveries = []
         for task in await tasks_repo.tasks_by_keys(db, list(pending)):
-            if task.status != DONE:
-                # Reopened or cancelled between the delivery check and hydration. Use the current state once.
+            prior = checked[task.room, task.task_id]
+            if (task.status != DONE or task.created_by != prior.created_by or task.project != prior.project
+                    or task.refs != prior.refs or task.paths != prior.paths):
+                # Recheck delivery on the current card. The previous phase may belong to a different route.
                 active.append(task)
             else:
                 phase = pending[task.room, task.task_id]
