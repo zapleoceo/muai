@@ -10,7 +10,13 @@ from vera_shared.redact_view import redact_view
 
 from dashboard.console import office_pm, pm_research, pm_role
 from dashboard.console.department import roles, routing, store
-from dashboard.console.pm_brief import EMPTY_BRIEF, brief, estimate_reply, order_terms
+from dashboard.console.pm_brief import (
+    EMPTY_BRIEF,
+    brief,
+    estimate_reply,
+    order_terms,
+    valid_estimate,
+)
 from dashboard.console.studio_team import state as st
 
 SOURCE = "office"
@@ -216,7 +222,8 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
     if not policy.allowed:
         return _wait(event, RULES, {})
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
-        return _issue(event, {"brief": row["brief"], "estimate_draft": row["brief"] if not row.get("work_estimate") else None})
+        draft = None if valid_estimate(row.get("work_estimate")) else row["brief"]
+        return _issue(event, {"brief": row["brief"], "estimate_draft": draft})
     related = await pm_research.research(row)
     if related is None:
         return _wait(event, "Подготовка приостановлена до повторной проверки карточки", {})

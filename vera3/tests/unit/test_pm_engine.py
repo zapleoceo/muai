@@ -960,11 +960,15 @@ async def test_bounded_estimate_repair_preserves_brief_and_gate(broker, missing,
         assert await st.find(office_pm.KIND, "c")
 
 
-async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker):
+@pytest.mark.parametrize("legacy", ["absent", None, {"hours": None, "reason": "нет данных"}])
+async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker, legacy):
     await order()
     queued = await brief_doc()
     saved = pm_brief.brief(queued, BRIEF)
-    del saved["work_estimate"]
+    if legacy == "absent":
+        del saved["work_estimate"]
+    else:
+        saved["work_estimate"] = legacy
     policy = await office_pm._policy(queued["project"])
     async with st.atomic():
         await st.put(office_pm.KIND, "c", {
@@ -976,6 +980,7 @@ async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker):
     assert not broker.bodies
     prepared = await brief_doc()
     assert prepared["stage"] == office_pm.PREPARATION and prepared["estimate_pending"]
+    assert prepared["estimate_draft"] == saved["brief"]
     assert prepared["broker_key"] is None  # the next attempt can request the estimate through v3
     who = await _worker("DOT")
     assert await _next(who) is None
