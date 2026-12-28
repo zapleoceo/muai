@@ -5,8 +5,9 @@ import pytest
 from gmail_letter import letter
 from vera_shared.inbox.runtime_rapid.mark_read_gate import may_mark_read
 
+STATUS = "Transaction status: Completed"
 BODY = ("Debit account: 000111 Transaction amount: 250,000 VND Transaction fee: 0 VND "
-        "Credit amount: 250,000 VND Reference number: ABC12345")
+        f"Credit amount: 250,000 VND Reference number: ABC12345\n{STATUS}")
 RECEIPT = {
     "project": "veranda", "importance": 85, "content": BODY, "meta__bulk": None,
     "meta__subject": "Interbank transfer receipt", "meta__sender_verified": "bidv.com.vn",
@@ -35,7 +36,7 @@ def test_within_bidv_subject_and_fee_are_accepted():
 
 
 def test_explicit_completed_status_is_accepted():
-    assert check(content=BODY + "\nTrạng thái giao dịch: Thành công")
+    assert check(content=BODY.replace(STATUS, "Trạng thái giao dịch: Thành công"))
 
 
 @pytest.mark.parametrize("topics", [
@@ -67,9 +68,11 @@ def test_held_topics_keep_the_receipt(topics):
     {"triage__signals": [{"type": "task", "date": "2020-01-01"}]},
     {"triage__signals": [{"type": "event", "date": "2020-01-01"}, {"type": "question"}]},
     {"content": BODY.replace("Credit amount: 250,000", "Credit amount: 249,000")},
-    {"content": BODY + "\nTransaction status: Failed"},
-    {"content": BODY + "\nTransaction status: Pending"},
-    {"content": BODY + "\nTransaction status: Completed\nTrạng thái giao dịch: Không thành công"},
+    {"content": BODY.replace(STATUS, "")},
+    {"content": BODY.replace(STATUS, "Transaction status:")},
+    {"content": BODY.replace(STATUS, "Transaction status: Failed")},
+    {"content": BODY.replace(STATUS, "Transaction status: Pending")},
+    {"content": BODY + "\nTrạng thái giao dịch: Không thành công"},
     {"content": "Transfer done. Transaction amount: 250,000 VND"},
     {"content": "Debit account: 1 Transaction amount: 250,000 VND Credit amount: 250,000 VND 9,000 VND"},
     {"receipt__task_id": "card"},

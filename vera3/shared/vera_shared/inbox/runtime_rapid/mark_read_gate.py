@@ -163,7 +163,8 @@ def _high_bank_receipt(row: Row, subject: str) -> bool:
             and not names & _BANK_TOPICS_HELD
             and not any(_BANK_TOPIC_WORDS.search(n) for n in names)
             and not any(pattern.search(subject) for pattern, _ in security.SUBJECTS)
-            and all(status.strip().casefold() in _BANK_COMPLETED for status in _BANK_STATUS.findall(content))
+            and bool(statuses := _BANK_STATUS.findall(content))
+            and all(status.strip().casefold() in _BANK_COMPLETED for status in statuses)
             and _equal_amounts(content))
 
 
