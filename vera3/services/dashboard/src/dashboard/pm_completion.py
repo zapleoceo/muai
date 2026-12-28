@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.self_pickup import is_self_pickup
+from vera_shared.room import qa, qa_release
 from vera_shared.room.attention import Attention
 from vera_shared.room.personal import is_personal
 from vera_shared.room.release_wait import release_reason, release_ref
@@ -17,24 +19,44 @@ PROGRESS = ("Проверь фактический результат и свя�
             "кто его выполняет и когда проверишь результат. Не запускай повторную выдачу.")
 
 
+async def current_delivery(db: AsyncSession, row: RoomTaskRow) -> bool:
+    """Under the card lock, apply the same return-to-work rule as final acceptance."""
+    event = await qa.latest(db, row)
+    return bool(event and event.kind == "qa_deployed" and (event.data or {}).get("project") == row.project
+                and not await qa_release._back_for_rework(db, row, event))
+
+
 def supervise(row: RoomTaskRow, label: Attention, prior: dict[str, Any]) -> bool:
     """Use only current release evidence. A request for acceptance never authorizes completion."""
     own_queue = is_self_pickup(row.project)
-    if own_queue and (is_personal(row) or row.pending_handoff_to or row.waiting_decision_owner
-                      or label.state == "answered"):
+    if label.state == "paused" or own_queue and (is_personal(row) or row.pending_handoff_to
+                                                or row.waiting_decision_owner or label.state == "answered"):
         return False
-    if evidence := prior.get("release"):
+    if is_personal(row) and label.state == "in_progress" and not row.next_checkpoint_at:
+        return False
+    if not prior.get("stage_at") and prior.get("stage") == "release_check":
+        # An earlier reminder on its own is never evidence of a deployment.
+        prior.pop("stage")
+    if not prior.get("stage_at") and (evidence := prior.get("release")):
         data, at, fence = evidence
         reason = row.waiting_reason or ""
         # Match the actual stage written by the GitHub reader, not a PR mentioned in prose.
         if (fence == row.fencing_token and data.get("merge_sha") and data.get("deploy_run")
                 and data.get("stage") == "выкладка подтверждена, ждёт приёмки"
                 and release_reason(reason, data["stage"]) == reason
-                and (ref := release_ref(row)) and ref.url == data.get("pr")
-                and (not prior.get("stage_at") or prior["stage_at"] < at)):
+                and (ref := release_ref(row)) and ref.url == data.get("pr")):
             prior.update(stage="release_check", stage_at=at)
     if not own_queue:
         return True
-    # Free work in these projects never goes through the old assignment or reminder paths.
-    return bool(prior.get("stage_at") or row.status == "in_progress" and row.lease_holder
+    if prior.get("stage") == "qa_rejected":
+        # The normal queue owns returned work. A later claim starts its own progress clock.
+        if row.status == "open" or not row.lease_holder:
+            return False
+        if row.fencing_token != prior.get("review_fence"):
+            prior.pop("stage_at", None)
+            prior.pop("stage", None)
+    # Expired explicit waits that recovery could not unblock need a decision, not a second offer.
+    # _due still honours a future deadline and the ordinary grace period for work in progress.
+    return bool(prior.get("stage_at") or row.waiting_until
+                or row.status == "in_progress" and row.lease_holder
                 and label.state in ("in_progress", "stale_progress") and not row.waiting_reason)

@@ -51,6 +51,7 @@ _TERMINAL = ("done", "cancelled")
 _ACTIONS = ("blocked_dispatch", "pm_followup")
 _GRACE = timedelta(minutes=2)
 _LIMIT = 4
+_CHECK_LIMIT = 12  # include locked rechecks that produce no notice
 _AUTO_LIMIT = 32
 _rounds: dict[str, dict[str, None]] = {}
 
@@ -109,7 +110,7 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     submitted: dict[str, dict[str, Any]] = {}
     marked = await _verification_keys(db, keys)
     verification = dict((await db.execute(_verification_history(room, marked))).all()) if marked else {}
-    releases = {}
+    releases, fences = {}, {}
     for key, ident, kind, data, at, agent, fence in await db.execute(_history(room, keys)):
         if (kind == "watchdog_action" and agent == "watchdog" and (data or {}).get("action") == "pr_release_wait"
                 and key not in resumed and ident > verification.get(key, 0)):
@@ -132,6 +133,7 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
                 manual.add(key)
             if key not in stages:
                 submitted[key] = data or {}
+                fences[key] = fence
             stages.setdefault(key, (kind, at))
         if key in result:
             continue
@@ -146,7 +148,7 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     for key, evidence in releases.items():
         result.setdefault(key, {})["release"] = evidence
     for key, (stage, at) in stages.items():
-        result[key].update(stage=stage, stage_at=at, manual=key in manual)
+        result[key].update(stage=stage, stage_at=at, manual=key in manual, review_fence=fences[key])
         if pm_review_wait.engine_on():
             result[key].update({"run": submitted[key].get("run"),
                                 pm_review_wait.RED_CI: (key, submitted[key].get("sha")) in red})
@@ -237,7 +239,7 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
         if row.next_checkpoint_at and row.next_checkpoint_at >= prior["stage_at"]:
             due = max(due, row.next_checkpoint_at)
     elif label.state == "in_progress":
-        if row.next_checkpoint_at:
+        if row.next_checkpoint_at or pm_review_wait.with_developer(prior):
             return None
         due = (label.since or prior.get("at") or row.created_at) + pm_review_wait.GRACE
     elif label.state in ("blocked", "paused", "unassigned") and row.next_checkpoint_at:
@@ -377,6 +379,11 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             return await _request_review(db, row, now, external, prior)
         checked_wait = row.waiting_until if row.waiting_until and row.waiting_until <= now else None
         self_queue = is_self_pickup(row.project)
+        if prior.get("stage") == "qa_deployed" and not await pm_completion.current_delivery(db, row):
+            if self_queue:
+                return False
+            # A stale delivery can require a check but never an acceptance request.
+            prior["stage"] = "review"
         acceptance = prior.get("stage") in ("qa_deployed", "release_check")
         recovered = None if external or self_queue or acceptance else await recover(db, row, label, now)
         review = not self_queue and not acceptance and _expired_block(row, label, prior, now)
@@ -392,8 +399,6 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                       and not await pm_owner_choice.owner_assigned(db, row))
         pick = await coordinator.choose(db, now, _MANAGER if pickup or attempt == 1 else DISPATCHER)
         target, live = pick.name, pick.live
-        if not row.responsible and pick.owner and not external and not recovered and label.state != "answered":
-            row.responsible = pick.owner
         parked = reviewer = None
         private = (row.status == "blocked" and stage == "blocked" and not external
                    and is_personal(row))
@@ -446,6 +451,8 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         if (not recovered and prior.get("noticed_stage") in (None, stage)
                 and pm_waiting.unchanged(prior, parked, label.state)):
             return False
+        if not row.responsible and pick.owner and not external and not recovered and label.state != "answered":
+            row.responsible = pick.owner
         # A silent recheck must not move the deadline without a new recorded decision.
         if (not row.lease_holder or not row.lease_until or row.lease_until <= now) and (
                 review or not row.next_checkpoint_at or row.next_checkpoint_at <= now):
@@ -525,7 +532,7 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
                     sent.append(key)
                     continue
             prior = signals.get(key, {})
-            if notices >= _LIMIT or pm_waiting.resting(room, key, prior, now):
+            if notices >= _LIMIT or len(notified) >= _CHECK_LIMIT or pm_waiting.resting(room, key, prior, now):
                 continue
             notified.append(key)
             if noticed := await _signal(room, key, now, rules):

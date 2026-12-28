@@ -37,7 +37,7 @@ async def _check(room: str, refs: list[PrRef]) -> dict[PrRef, PrStatus | None]:
     _turns[room] = queue
     try:
         statuses = await pr_statuses(ordered, calls=4)
-    except (KeyError, TypeError, ValueError) as exc:
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
         # The client caches complete results as it goes, before parsing the next response.
         log.warning("PR release response incomplete: %s", type(exc).__name__)
         stamp = time.monotonic()
@@ -73,7 +73,8 @@ async def _record(snapshot: Task, ref: PrRef, status: PrStatus, stage: str, now:
                 or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
                 or row.pending_handoff_to):
             return
-        if (await attention_map(db, [row], now))[key].owner_paused:
+        label = (await attention_map(db, [row], now))[key]
+        if label.owner_paused or label.state == "paused":
             return
         row.waiting_reason = reason
         row.updated_at = now

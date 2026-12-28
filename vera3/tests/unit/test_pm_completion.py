@@ -8,7 +8,8 @@ from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.janitor.prs import PrStatus
-from vera_shared.room import qa, qa_release, tasks
+from vera_shared.room import qa, qa_release, task_progress, tasks
+from vera_shared.room.attention import Attention
 from vera_shared.room.review_guard import under_review
 from vera_shared.timeutil import utc_naive_now
 
@@ -24,7 +25,8 @@ def pickup(monkeypatch):
     monkeypatch.setattr(pm.pm_waiting, "_quiet", {})
 
 
-async def test_delivered_needs_acceptance_without_reassignment(sqlite_db):
+@pytest.mark.parametrize("paused", [False, True])
+async def test_delivered_needs_acceptance_without_reassignment(sqlite_db, paused):
     await tasks.claim(room="main", task_id=KEY[1], agent="claude", lease_seconds=300)
     async with sqlite_db() as db:
         row = await db.get(Task, KEY)
@@ -36,6 +38,11 @@ async def test_delivered_needs_acceptance_without_reassignment(sqlite_db):
         revision = event.id
     await qa_release.delivery(*KEY, revision, "a"*40, "c"*40, "b"*40, 21, 22, 200)
     now = utc_naive_now() + 20*MIN
+    if paused:
+        await task_progress.set_state(room="main", task_id=KEY[1], agent="claude", fencing_token=1,
+                                      state="paused", reason="pending external action")
+        assert not await pm.reconcile_office(now)
+        return
     assert await pm.reconcile_office(now) == [KEY[1]]
     async with sqlite_db() as db:
         row = await db.get(Task, KEY)
@@ -73,14 +80,18 @@ async def test_passive_release_preserves_owner_goal(sqlite_db, monkeypatch, proj
         assert row.next_checkpoint_at and row.responsible
 
 
-async def test_no_live_checkpoint_gets_a_review_but_no_new_lease(sqlite_db):
+@pytest.mark.parametrize("project,personal", [("muai", False), ("family", True)])
+async def test_no_live_checkpoint_gets_a_review_but_no_new_lease(sqlite_db, project, personal):
     await tasks.claim(room="main", task_id=KEY[1], agent="claude", lease_seconds=3600)
     async with sqlite_db() as db:
         row = await db.get(Task, KEY)
-        row.project, row.next_checkpoint_at = "muai", None
+        row.project, row.personal, row.next_checkpoint_at = project, personal, None
         lease = row.lease_until
     now = utc_naive_now()
     assert not await pm.reconcile_office(now + MIN)
+    if personal:
+        assert not await pm.reconcile_office(now + 16*MIN)
+        return
     assert await pm.reconcile_office(now + 16*MIN) == [KEY[1]]
     async with sqlite_db() as db:
         row = await db.get(Task, KEY)
@@ -88,3 +99,51 @@ async def test_no_live_checkpoint_gets_a_review_but_no_new_lease(sqlite_db):
         assert row.next_checkpoint_at is None
         event = await db.scalar(select(Event).where(Event.kind == "watchdog_action"))
         assert event.data["due"] and event.data["dispatcher"]
+
+
+@pytest.mark.parametrize("kind", ["qa_rejected", "qa_deployed"])
+async def test_old_verdict_never_turns_reopened_card_into_acceptance(sqlite_db, kind):
+    await tasks.claim(room="main", task_id=KEY[1], agent="claude", lease_seconds=600)
+    async with sqlite_db() as db:
+        row = await db.get(Task, KEY)
+        row.project, row.auto_pickup = "muai", True
+        await qa._write(db, row, kind, {"project": "muai", "sha": "a"*40}, "old")
+        await qa._write(db, row, "released", {"status": "open"}, "rework")
+        row.status, row.lease_holder, row.lease_until = "open", None, None
+    assert not await pm.reconcile_office(utc_naive_now() + 40*MIN)
+    async with sqlite_db() as db:
+        row = await db.get(Task, KEY)
+        assert row.next_action is None and row.next_checkpoint_at is None
+
+
+async def test_silent_checks_rotate_with_a_fixed_budget(sqlite_db, monkeypatch):
+    now = utc_naive_now()
+    calls = []
+
+    async def silent(room, key, at, rules):
+        calls.append(key)
+        return False
+
+    monkeypatch.setattr(pm, "_signal", silent)
+    monkeypatch.setattr(pm, "_rounds", {})
+    monkeypatch.setattr(pm, "_CHECK_LIMIT", 2)
+    async with sqlite_db() as db:
+        db.add_all(Task(room="main", task_id=key, created_by="office_dashboard", project="vera",
+                        status="blocked", auto_pickup=False, updated_at=now-30*MIN) for key in ("a", "b", "c"))
+    await pm.reconcile_office(now)
+    assert calls == ["a", "b"]
+    await pm.reconcile_office(now + MIN)
+    assert calls[2:] == ["c", "a"]
+
+
+@pytest.mark.parametrize("stage", ["qa_submitted", "qa_running", "qa_rejected", "qa_passed", "qa_deployed"])
+async def test_github_never_overrides_the_current_review(stage):
+    now = utc_naive_now()
+    url = "https://github.com/zapleoceo/muai/pull/100"
+    result = "выкладка подтверждена, ждёт приёмки"
+    row = Task(room="main", task_id="other", project="muai", status="blocked", lease_holder="claude",
+               fencing_token=2, waiting_reason=f"Выпуск PR {url}\nСверка GitHub: {result}")
+    prior = {"stage": stage, "stage_at": now-MIN, "review_fence": 2,
+             "release": ({"pr": url, "merge_sha": "a"*40, "deploy_run": "22", "stage": result}, now, 2)}
+    pm_completion.supervise(row, Attention("waiting", "", now, None, None), prior)
+    assert prior["stage"] == stage

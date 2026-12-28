@@ -127,14 +127,19 @@ async def test_partial_mapping_and_changed_waiters_keep_the_next_unfinished_pr_f
     assert batches == [[a, b, c, d], [c, a, e, b]]
 
 
+@pytest.mark.parametrize("bad_run", [False, True])
 async def test_invalid_body_does_not_discard_a_previous_success(
-    sqlite_db: Any, monkeypatch: pytest.MonkeyPatch
+    sqlite_db: Any, monkeypatch: pytest.MonkeyPatch, bad_run: bool
 ) -> None:
     now = await seed(1, 2)
     paths = []
 
     def handle(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path.rsplit("/", 1)[1])
+        if bad_run and paths[-1] == "runs":
+            return httpx.Response(200, json={"workflow_runs": [None]})
+        if bad_run and paths[-1] == "1":
+            return httpx.Response(200, json={"merged": True, "merge_commit_sha": "c"*40})
         if paths[-1] == "1":
             return httpx.Response(200, content=b"broken")
         return httpx.Response(200, json={"merged": False, "state": "open"})
@@ -142,7 +147,7 @@ async def test_invalid_body_does_not_discard_a_previous_success(
     mock_http(monkeypatch, handle)
     await pm.refresh_release_waits("main", now)
     await pm.refresh_release_waits("main", now + pm.CHECK_EVERY)
-    assert paths == ["1", "2", "1"]
+    assert paths == (["1", "runs", "2", "1", "runs"] if bad_run else ["1", "2", "1"])
     async with get_session() as db:
         assert "открыт" in (await db.get(RoomTaskRow, ("main", "1"))).waiting_reason
         assert (await db.get(RoomTaskRow, ("main", "0"))).waiting_reason == f"Выпуск PR {ROOT}1"
