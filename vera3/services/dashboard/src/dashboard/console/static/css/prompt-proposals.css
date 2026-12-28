@@ -36,6 +36,7 @@
 .pp-changed .pp-cell {background:color-mix(in srgb,var(--tone) 11%,transparent)}
 .pp-changed mark {background:color-mix(in srgb,var(--tone) 23%,transparent); color:inherit; border-radius:2px}
 .pp-actions button:first-child {margin-right:auto}
+.pp-context .pp-stale {color:var(--serious); font-weight:var(--fw-semibold)}
 .pp-conflict button {margin:4px 6px 4px 0}
 .pp-accepted {margin-top:22px; border-top:1px solid var(--line); padding-top:12px}
 .pp-accepted h2 {margin:0 0 6px; font-size:var(--fs-l)}

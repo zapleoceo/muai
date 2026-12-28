@@ -144,6 +144,39 @@ async def test_accepted_change_shows_before_and_after(served, chromium, width, d
 
 
 @pytest.mark.asyncio
+async def test_outdated_proposal_is_marked_and_cannot_be_accepted(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 1280)
+    pending = [{"id": "1", "key": "triage", "label": "Секретарь", "status": "pending", "stale": True,
+                "before": "Старое", "after": "Новое", "reason": "Причина",
+                "created_at": "2026-12-21T01:30:00Z", "evidence": []}]
+    sent = []
+
+    async def handle(route):
+        if route.request.url.endswith("/accepted"):
+            await route.fulfill(json={"items": []})
+        elif route.request.method == "GET":
+            await route.fulfill(json={"items": pending})
+        else:
+            sent.append(route.request.post_data_json)
+            pending.clear()
+            await route.fulfill(json={"status": "rejected"})
+
+    try:
+        await page.route("**/api/prompt-proposals**", handle)
+        await page.evaluate("location.hash='prompt-proposals'")
+        view = page.locator('[data-view="prompt-proposals"]')
+        await expect(view.locator(".pp-stale")).to_contain_text("Устарело")
+        await expect(view.get_by_role("button", name="Принять", exact=True)).to_be_disabled()
+        await expect(view.get_by_role("button", name="Редактировать", exact=True)).to_be_disabled()
+        await view.get_by_role("button", name="Отклонить", exact=True).click()
+        await expect(view.locator(".pp-count")).to_have_text("0")
+        assert sent == [{"action": "reject"}]
+        assert errors == []
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("answer", ["error", "no-items", "no-effect", "silent"])
 async def test_screen_unchanged_without_effect(served, chromium, answer):
     page, errors = await browser.open_console(chromium, served, 1280)

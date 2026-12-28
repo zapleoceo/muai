@@ -117,11 +117,14 @@ export function proposalsView(root) {
     const picker=h("select",{"aria-label":"Выбрать предложение",onchange:e=>{
       selected=e.target.value; notice.textContent=""; render();
     }},...choices.map((p,index)=>h("option",{value:idOf(p)},(index+1)+". "+p.label+" · "+when(p.created_at)+
-      (conflicts.has(idOf(p)) ? " · конфликт" : drafts.has(idOf(p)) ? " · черновик" : ""))));
+      (conflicts.has(idOf(p)) ? " · конфликт" : p.stale===true ? " · устарело" : drafts.has(idOf(p)) ? " · черновик" : ""))));
     picker.value=id;
+    const outdated=item.stale===true;
     const evidence=item.evidence || [];
     const info=h("section",{class:"pp-context"},
       choices.length===1 && h("h2",{},item.label),h("small",{},when(item.created_at)," · ",item.key),
+      outdated && h("p",{class:"pp-stale",role:"status"},
+        "Устарело: инструкция изменилась после создания предложения. Принять его нельзя, можно только отклонить."),
       h("p",{},item.reason || "Причина не указана"),
       evidence.length ? h("details",{}, h("summary",{},"Источники · "+evidence.length),
         h("ul",{},...evidence.map(source=>h("li",{},sourceLink(source))))) : h("small",{},"Источники не указаны"));
@@ -137,7 +140,8 @@ export function proposalsView(root) {
       if (!draft) body.querySelector("textarea").focus();
     },"plain",draft ? "" : "edit");
     function check() {
-      accept.disabled=sending || conflict || !input.value.trim() || input.value===item.before;
+      accept.disabled=sending || conflict || outdated || !input.value.trim() || input.value===item.before;
+      edit.disabled=sending || outdated;
     }
     check();
     input.oninput=()=>{
