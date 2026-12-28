@@ -52,6 +52,27 @@ def test_merge_commit_with_the_same_tree_names_the_tested_commit(repo):
     assert head_of(git("rev-parse", "HEAD"), before) == topic
 
 
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+def test_rerun_checkout_receipt_reads_both_parents_from_a_shallow_clone(repo, tmp_path_factory):
+    git, _, base, topic = repo
+    git("merge", "-q", "--no-ff", "-m", "release", topic)
+    merge, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+    checkout = tmp_path_factory.mktemp("rerun") / "checkout"
+    git("clone", "-q", "--depth=1", Path.cwd().as_uri(), str(checkout))
+    assert git("-C", str(checkout), "rev-parse", "--is-shallow-repository") == "true"
+
+    action = VERA.parent / ".github/actions/qa-checkout-proof/action.yml"
+    script = yaml.safe_load(action.read_text(encoding="utf-8"))["runs"]["steps"][0]["run"]
+    subprocess.run(
+        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
+        cwd=checkout, check=True,
+        env=dict(os.environ, GITHUB_RUN_ATTEMPT="2", QA_JOB_NAME="test-shard (1)",
+                 RUNNER_TEMP=checkout.as_posix(), GITHUB_OUTPUT=(checkout / "output").as_posix()),
+    )
+    assert (checkout / "qa-job-checkout").read_text().split() == [merge, base, topic, tree]
+    assert (checkout / "output").read_text().startswith(f"name=qa-checkout-v2-2-{merge}-{base}-{topic}-{tree}-")
+
+
 def test_squash_moved_master_and_edited_merge_run_every_test(repo):
     git, commit, before, topic = repo
     git("merge", "-q", "--squash", topic)

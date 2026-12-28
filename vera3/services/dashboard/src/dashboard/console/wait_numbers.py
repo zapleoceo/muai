@@ -26,7 +26,9 @@ def _mapped(value: Any, change: Callable[[str], str], inside: bool = False) -> A
         return [_mapped(one, change, inside) for one in value]
     if isinstance(value, dict):
         event = "kind" in value
-        return {key: _mapped(one, change, inside or key in _REASONS or event and key in ("text", "data"))
+        return {key: ({field: _mapped(item, change, inside or field in ("actor", "condition"))
+                       for field, item in one.items()} if key == "board_action" and isinstance(one, dict)
+                      else _mapped(one, change, inside or key in _REASONS or event and key in ("text", "data")))
                 for key, one in value.items()}
     return value
 

@@ -113,3 +113,29 @@ async def test_two_parallel_passes_write_one_event_and_one_wake(pg_db):
     assert [m.to_agent for m in msgs] == ["claude"]
     assert [i.decision for i in items] == ["notified"]
     assert items[0].event_id is items[0].source_key is items[0].data is None
+
+
+
+async def test_parallel_new_failure_has_one_pm_preparation(pg_db):
+    from office_mail_fake import FakeGithub, add_mail, run_body
+    from vera_shared.db.models_office_mail import OfficeMailItemRow
+    from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+    from vera_shared.office.mail_intake import ci_service
+
+    github = FakeGithub()
+    await add_mail(pg_db, 1, "old", meta={"from": "x@y", "subject": "old"})
+    await ci_service.run_once(github.transport())
+    github.runs[23] = run_body(23)
+    await add_mail(pg_db, 23, "first")
+    await add_mail(pg_db, 23, "copy")
+    await asyncio.gather(*(ci_service.run_once(github.transport()) for _ in range(3)))
+    async with pg_db() as s:
+        [card] = list(await s.scalars(select(RoomTaskRow)))
+        [item] = list(await s.scalars(select(OfficeMailItemRow)))
+        [pm] = list(await s.scalars(select(Receipt).where(Receipt.kind == "office_pm")))
+        [failure] = list(await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "ci_failed")))
+        assert (card.created_by, card.responsible, card.auto_pickup, card.lease_holder) == ("intake", "PM", False, None)
+        assert pm.id == failure.task_id == card.task_id and item.task_ids == [card.task_id]
+        assert pm.body["ci_event_id"] == failure.id and pm.body["estimate_pending"]
+        assert item.decision == "card_opened"
+        assert not list(await s.scalars(select(RoomMessageRow)))

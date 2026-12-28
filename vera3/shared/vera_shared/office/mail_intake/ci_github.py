@@ -132,12 +132,14 @@ async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int) -> RunFacts
         raise GithubUnavailable(f"run {repo}#{run_id}: unexpected body") from e
 
 
-async def latest_on_branch(http: httpx.AsyncClient, run: RunFacts) -> RunFacts | None:
-    """Самый новый завершённый прогон того же workflow на той же ветке."""
+async def latest_on_branch(http: httpx.AsyncClient, run: RunFacts, *, completed: bool = True) -> RunFacts | None:
+    """Самый новый прогон того же workflow на той же ветке; обычно завершённый."""
     if not run.head_branch:
         return None
-    body = await get(http, f"/repos/{run.repo}/actions/workflows/{run.workflow_id}/runs",
-                      {"branch": run.head_branch, "status": "completed", "per_page": 1})
+    params = {"branch": run.head_branch, "per_page": 1}
+    if completed:
+        params["status"] = "completed"
+    body = await get(http, f"/repos/{run.repo}/actions/workflows/{run.workflow_id}/runs", params)
     runs = body.get("workflow_runs") if isinstance(body, dict) else None
     if not runs:
         return None
