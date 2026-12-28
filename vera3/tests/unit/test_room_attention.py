@@ -104,3 +104,27 @@ def test_recovery_hold_needs_the_owner_and_outranks_pause_and_answer():
     assert "recover" in a.label_ru
     open_q = attention(row, NOW, open_question_at=NOW - H)
     assert open_q.state == att.NEEDS_OWNER  # вопрос владельцу важнее
+
+
+
+def test_unleased_explicit_wait_is_real_and_does_not_override_priority_states():
+    t = task(status="open", lease_holder=None, lease_until=None, waiting_until=NOW + H,
+             waiting_reason="external result")
+    assert attention(t, NOW).state == att.WAITING
+    assert attention(t, NOW, open_question_at=NOW - H).state == att.NEEDS_OWNER
+    assert attention(t, NOW, paused=True, owner_paused=True).state == att.PAUSED
+    assert attention(t, NOW, in_review=True).state == att.UNASSIGNED
+    t.status = "blocked"
+    assert attention(t, NOW).state == att.BLOCKED
+    t.status = "open"
+    t.pending_handoff_to = "codex"
+    assert attention(t, NOW).state == att.UNASSIGNED
+    t.pending_handoff_to = None
+    t.waiting_reason = "executor_quota"
+    assert attention(t, NOW).state == att.UNASSIGNED
+    t.waiting_reason = None
+    assert attention(t, NOW).state == att.UNASSIGNED
+    t.waiting_reason = "external result"
+    late = attention(t, NOW + 2 * H)
+    assert late.state == att.UNASSIGNED  # existing automatic recovery still sees a free card
+    assert late.label_ru == "срок ожидания вышел 1 ч назад" and late.since == t.waiting_until

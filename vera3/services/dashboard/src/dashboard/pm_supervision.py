@@ -17,6 +17,7 @@ from vera_shared.inbox.delivery import coordinator, delivery_hold, selection
 from vera_shared.office import device_route, fitness, pm_owner_choice
 from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_estimates import pm_rows
 from vera_shared.office.pm_recovery import recover
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.room import block_review_reply
@@ -351,6 +352,10 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         if not row or row.status in _TERMINAL or is_self_pickup(row.project):
             return False
         label = (await attention_map(db, [row], now))[room, key]
+        # The durable PM preparation owns this incident; a second coordinator cannot issue it.
+        if (row.created_by == "intake" and not _owner_review(row, label)
+                and (await pm_rows(db, [row])).get((room, key), {}).get("estimate_pending")):
+            return False
         prior = (await _signals(db, room, [key])).get(key, {})
         if _due(row, label, prior, now) is None:
             return False

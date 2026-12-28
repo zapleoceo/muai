@@ -46,6 +46,7 @@ from vera_shared.room.attention import (
     BoardStage,
     attention,
     attention_dict,
+    released_wait,
 )
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.owner_block import (
@@ -239,11 +240,17 @@ def _fresh_wait_after_review(row: RoomTaskRow, now: datetime, marks: dict[str, L
                 and (not handed_in(handed) or wait[0] > handed[0]))
 
 
+def _condition(text: str) -> str:
+    clean = redact_view(text.strip())
+    # Do not cut a card identifier before the reader-specific visibility filter.
+    return clean if len(clean) <= 160 else "Подробная причина указана в карточке"
+
+
 def _wait_summary(row: RoomTaskRow) -> str | None:
     for text in (row.next_action, row.waiting_reason):
         match = re.search(r"^\s*жд[её]т\s*:\s*([^\n]+)", text or "", re.I | re.M)
         if match:
-            return redact_view(match.group(1).strip())[:160]
+            return _condition(match.group(1))
     return None
 
 
@@ -281,14 +288,17 @@ def _board_action(row: RoomTaskRow, att: Attention, stage: BoardStage, now: date
         if qa and qa[1] == "qa_deployed":
             condition = "Закрыть карточку и зафиксировать результат после выкладки"
         return {"role": "Координатор выпуска", "actor": None, "availability": "unknown", "condition": condition}
+    timed = released_wait(row) and att.since == row.waiting_until
+    reason = _condition(row.waiting_reason or "") if timed else None
     if stage == "waiting":
-        actor = row.waiting_decision_owner
+        actor = row.waiting_decision_owner or (row.responsible if timed else None)
         return {"role": "Ожидание", "actor": redact_view(actor) if actor else None,
-                "availability": "configured" if actor else "unknown", "condition": _wait_summary(row)}
+                "availability": "configured" if actor else "unknown", "condition": reason or _wait_summary(row)}
     if stage == "stuck":
-        actor = att.question_with or row.waiting_decision_owner or held
+        actor = att.question_with or row.waiting_decision_owner or held or (row.responsible if timed else None)
         return {"role": "Разбор блокера", "actor": redact_view(actor) if actor else None,
-                "availability": "leased" if actor and actor == held else "unknown", "condition": None}
+                "availability": "leased" if actor and actor == held else "configured" if actor and timed else "unknown",
+                "condition": reason}
     assigned = row.responsible
     if not held and (not assigned or assigned in DISPATCHERS):
         # A queued card has no executor. The PM role must coordinate assignment;
@@ -355,8 +365,12 @@ async def _first_question_marks(s: AsyncSession, part: list[Key],
 async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: dict[Key, Attention],
                         pipeline_cards: set[Key]) -> set[Key]:
     """Queue eligibility requires done in the same room, even outside this page."""
+    timed = {key for key, r in cards.items() if released_wait(r)
+             and found[key].state in (UNASSIGNED, WAITING) and found[key].since == r.waiting_until
+             and not found[key].question_with}
     pending = {key: {(r.room, dep) for dep in r.depends_on} for key, r in cards.items()
-               if r.depends_on and (found[key].state == UNASSIGNED or r.waiting_decision_owner or key in pipeline_cards)}
+               if r.depends_on and (found[key].state == UNASSIGNED or r.waiting_decision_owner
+                                    or key in pipeline_cards or key in timed)}
     statuses = {key: row.status for key, row in cards.items()}
     missing = {key for deps in pending.values() for key in deps if key not in statuses}
     for part in key_parts(missing):
@@ -370,10 +384,11 @@ async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: d
         if not left:
             continue
         unresolved.add(key)
-        if found[key].state != UNASSIGNED:
-            continue
         broken = None in left or "cancelled" in left or key in deps
-        label = "Проверьте зависимость задачи" if broken else f"Ждёт завершения других задач · {len(left)}"
+        if found[key].state != UNASSIGNED and (key not in timed or key in pipeline_cards and not broken):
+            continue
+        label = ("Проверьте зависимость задачи" if broken else found[key].label_ru if key in timed
+                 else f"Ждёт завершения других задач · {len(left)}")
         found[key] = replace(found[key], state=BLOCKED if broken else WAITING, label_ru=label,
                              dependency_blocked=broken)
     return unresolved
@@ -473,7 +488,8 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             snapshot = snapshots.get(reviewed.get(key) or current) if current else None
             att = found[key]
             brief = pm.get(key, {})
-            pending = brief.get("estimate_pending") is True
+            # A verified CI source hold keeps its claim gate, but no second brief is being prepared.
+            pending = brief.get("estimate_pending") is True and not brief.get("ci_source_task_id")
             stage = _board_stage(row, att, now, last.get(key, {}), batch, snapshot,
                                  awaits_release=key in release, estimate_pending=pending)
             qa = last.get(key, {}).get(_LATEST_QA)
