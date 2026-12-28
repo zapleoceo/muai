@@ -857,7 +857,7 @@ async def test_a_trusted_brief_without_estimate_cannot_be_taken(broker, project,
     assert (await brief_doc())["reason"] == await receipt_reason() == MISSING_ESTIMATE
     async with get_session() as db:
         card = await db.get(RoomTaskRow, ("main", "c"))
-        assert (card.responsible, card.auto_pickup, card.status) == (office_pm.selection.PM, False, "open")
+        assert (card.responsible, card.auto_pickup, card.status) == (office_pm.PM_WAITING_ASSIGNEE, False, "open")
         assert not list(await db.scalars(select(RoomMessageRow)))  # nobody is told to wait
     who = await _worker("Free")
     if project == "personal":
@@ -903,12 +903,21 @@ async def test_pm_estimate_releases_the_same_preparation_card_without_a_second_o
     assert [event.data["pm_work_estimate"]["hours"] for event in events if (event.data or {}).get("pm_work_estimate")] == [2.5]
 
 
-async def test_pm_retries_a_preparation_card_when_a_valid_estimate_arrives(broker):
+async def test_pm_retries_a_preparation_card_when_a_valid_estimate_arrives(broker, sqlite_db):
+    from dashboard.absent_responsible import replace_absent
+    from test_absent_responsible import _register
+
+    await _register(sqlite_db, office_pm.selection.PM)
     broker.replies = [json.dumps({**json.loads(BRIEF), "work_estimate": None}), BRIEF]
     await order()
     assert (await drive())["state"] == "done"
     preparing = await brief_doc()
     assert preparing["estimate_pending"] and preparing["broker_key"] is None
+    # A retired Acer session must not divert a pending estimate from the PM service.
+    assert await replace_absent() == []
+    async with get_session() as db:
+        card = await db.get(RoomTaskRow, ("main", "c"))
+        assert card.responsible == preparing["responsible"] == office_pm.PM_WAITING_ASSIGNEE
     await st.put(office_pm.KIND, "c", {**preparing, "until": ""})
     for _ in range(10):
         await worker.tick(schedule=False)

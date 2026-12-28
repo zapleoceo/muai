@@ -167,7 +167,7 @@ async def _prepare_estimate(db, live: dict, refs: list[dict], card: Task | None)
     if card is None:
         _, created = await open_in_session(db, room=room, task_id=key, agent="office_dashboard",
             title=live["title"], project=live["project"], priority=live["priority"], auto_pickup=False,
-            responsible=selection.PM, next_action=card_step(live["brief"]), refs=refs,
+            responsible=PM_WAITING_ASSIGNEE, next_action=card_step(live["brief"]), refs=refs,
             waiting_reason=MISSING_ESTIMATE)
         if not created:
             raise ValueError("room task id conflict")
@@ -183,7 +183,7 @@ async def _prepare_estimate(db, live: dict, refs: list[dict], card: Task | None)
         if receipt and receipt.get("task_id") == key:
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=True, reason=MISSING_ESTIMATE))
     await st.put(KIND, key, dict(live, state="retry", stage=PREPARATION, reason=MISSING_ESTIMATE,
-        estimate_pending=True, responsible=selection.PM, work_estimate=None, brief=None,
+        estimate_pending=True, responsible=PM_WAITING_ASSIGNEE, work_estimate=None, brief=None,
         broker_key=None, broker_job=None, broker_context=None, engine=None, until=_after(600),
         attempts=live.get("attempts", 0) + 1))
 
