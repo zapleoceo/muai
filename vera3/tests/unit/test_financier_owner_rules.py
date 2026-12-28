@@ -478,10 +478,15 @@ async def test_offer_explained_by_the_owner_in_the_feed_is_accepted_not_rejected
     assert not await suggestions.open_list() and len(await _rules(rules_db)) == 1
 
 
-async def test_offer_stays_open_when_the_operation_is_explained_otherwise_or_changed(rules_db, clock):  # noqa: F811
+async def test_offer_stays_open_when_the_operation_is_explained_in_other_words(rules_db, clock):  # noqa: F811
     await _offered(rules_db, clock)
     await _answer(rules_db, 2, "Подарки", clock.now, future=False)  # другие слова: конфликт, решает владелец
     assert await hidden_offers.settle_applied(CTX.refs, clock.now) == 0
+    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
+
+
+async def test_offer_stays_open_when_the_operation_content_changed(rules_db, clock):  # noqa: F811
+    await _offered(rules_db, clock)
     await _answer(rules_db, 2, "Продукты", clock.now, future=False)
     await sql(rules_db, "UPDATE fin_transactions SET counterparty_raw = 'Other Shop' WHERE id = 2")  # содержание изменилось
     assert await hidden_offers.settle_applied(CTX.refs, clock.now) == 0
