@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from datetime import datetime
 from types import SimpleNamespace
@@ -156,6 +157,91 @@ async def test_approval_decision_reaches_the_service(served, chromium):
         await view.get_by_role("button", name="Подтвердить").click()
         await view.get_by_text("Ждущих решения нет").wait_for()
         approve.assert_awaited_once_with(7)
+        assert problems == []
+
+
+def _queue():
+    """Очередь согласований в памяти: решённое из неё уходит, как из настоящей."""
+    rows = {n: SimpleNamespace(id=n, tool="relationship_retire", client="duet", created_at=NOW, target_id=100 + n,
+                               args={"reason": f"причина {n}"}, after={"preview": {
+                                   "subject_entity_id": 1, "object_entity_id": 2, "predicate": "coworker_of",
+                                   "fact": f"синтетический факт {n}"}})
+            for n in (7, 8, 9)}
+    memory = {41: SimpleNamespace(id=41, content_text="Кот Тест любит рыбу", occurred_at=NOW)}
+
+    def decide(table):
+        async def run(key, *_):
+            if table is rows and key == 8:
+                raise ValueError("relationship 108 not found")
+            del table[key]
+            return {"ok": True}
+        return AsyncMock(side_effect=run)
+
+    mocks = {"approve": decide(rows), "reject": decide(rows), "confirm": decide(memory)}
+    patches = [
+        patch("dashboard.console.vera.approvals.proposals.pending", AsyncMock(side_effect=lambda _: list(rows.values()))),
+        patch("dashboard.console.vera.approvals.proposals.approve", mocks["approve"]),
+        patch("dashboard.console.vera.approvals.proposals.reject", mocks["reject"]),
+        patch("dashboard.console.vera.approvals.agent_memory.confirm_agent_memory", mocks["confirm"]),
+        patch("dashboard.console.vera.approvals.agent_memory.pending_agent_memories",
+              AsyncMock(side_effect=lambda _: list(memory.values()))),
+    ]
+    return rows, mocks, patches
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_batch_approval_lists_the_choice_and_keeps_the_failed_one(served, chromium, width):
+    rows, mocks, patches = _queue()
+    with contextlib.ExitStack() as stack:
+        for item in patches:
+            stack.enter_context(item)
+        page, problems = await open_console(chromium, served, width)
+        await go(page, "vera", "vera-approvals")
+        view = pane(page, "vera-approvals")
+        await view.get_by_label("Выбрать все (4)").check()
+        await view.get_by_role("button", name="Подтвердить выбранные (4)").click()
+        dialog = page.get_by_role("dialog", name="Подтвердить выбранные: 4?")
+        for text in ("синтетический факт 7", "синтетический факт 8", "Причина: причина 9", "Кот Тест любит рыбу"):
+            await dialog.get_by_text(text).wait_for()
+        await shot(page, f"approvals-batch-{width}")
+        await dialog.get_by_role("button", name="Отмена").click()
+        await dialog.wait_for(state="detached")
+        mocks["approve"].assert_not_awaited()
+        mocks["confirm"].assert_not_awaited()
+
+        await view.get_by_role("button", name="Подтвердить выбранные (4)").click()
+        await dialog.get_by_role("button", name="Подтвердить 4").click()
+        await view.get_by_text("предложение №8: Это предложение уже решено или не найдено").wait_for()
+        await view.get_by_role("button", name="Подтвердить выбранные (1)").wait_for()
+        assert [c.args[0] for c in mocks["approve"].await_args_list] == [7, 8, 9]
+        assert [c.args[0] for c in mocks["confirm"].await_args_list] == [41]
+        mocks["reject"].assert_not_awaited()
+        assert list(rows) == [8]
+        assert await view.get_by_label("Выбрать предложение №8").is_checked()
+        await shot(page, f"approvals-batch-left-{width}")
+        assert await no_sideways_scroll(page) and await no_stray_words(page)
+        # Отказ сервиса — ожидаемый ответ 409, других сбоев на странице нет.
+        assert [p for p in problems if "409" not in p] == []
+
+
+async def test_batch_reject_touches_only_the_chosen(served, chromium):
+    rows, mocks, patches = _queue()
+    with contextlib.ExitStack() as stack:
+        for item in patches:
+            stack.enter_context(item)
+        page, problems = await open_console(chromium, served, 1280)
+        await go(page, "vera", "vera-approvals")
+        view = pane(page, "vera-approvals")
+        await view.get_by_label("Выбрать предложение №7").check()
+        await view.get_by_label("Выбрать предложение №9").check()
+        await view.get_by_role("button", name="Отклонить выбранные (2)").click()
+        dialog = page.get_by_role("dialog", name="Отклонить выбранные: 2?")
+        assert await dialog.get_by_text("синтетический факт 8").count() == 0
+        await dialog.get_by_role("button", name="Отклонить 2").click()
+        await view.get_by_label("Выбрать все (2)").wait_for()
+        assert [c.args[0] for c in mocks["reject"].await_args_list] == [7, 9]
+        mocks["approve"].assert_not_awaited()
+        assert list(rows) == [8]
         assert problems == []
 
 
