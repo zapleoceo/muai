@@ -15,6 +15,7 @@ from dashboard.console.studio_team import state as st
 DUTY = "dep_duty"
 GRANT = "dep_grant"
 FINAL = ("done", "failed", "cancelled")
+TIME_KINDS = ("daily", "workdays", "weekly", "hourly")  # виды расписания обязанности; `daily` был единственным
 STOPPABLE = ("queued", "sending", "running")  # a tool call in progress is not interrupted
 _TEXTS = ("memo", "correction")
 
@@ -115,6 +116,7 @@ async def due(now: str) -> None:
             d = await st.require(DUTY, item["id"])
             if not d["enabled"] or d["source"] != "schedule" or d["next"] != item["next"]:
                 continue
-            await accept("schedule", "daily", f"{d['id']}:{d['next']}", {"scheduled_at": d["next"]}, fixed=d)
-            following = plans.next_time({**d, "trigger": "daily"}, datetime.fromisoformat(now))
+            await accept("schedule", d["kind"], f"{d['id']}:{d['next']}", {"scheduled_at": d["next"]}, fixed=d)
+            following = plans.next_time({**d, "trigger": d["kind"], "weekday": d.get("weekday") or 0},
+                                        datetime.fromisoformat(now))
             await st.put(DUTY, d["id"], {**d, "next": following})

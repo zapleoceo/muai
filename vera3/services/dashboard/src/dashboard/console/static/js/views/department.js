@@ -78,8 +78,10 @@ function eventFields(data, row = {}, schedule = false) {
     node: box("stack", label("Источник", source), event, daily),
     values() {
       if (!source.value || (!kind.disabled && !kind.value.trim())) throw Error("Укажите источник и тип события.");
-      return {source:source.value, kind:kind.disabled ? "daily" : kind.value.trim(),
-        time:time.disabled ? null : time.value};
+      // Правило с другим видом расписания (центр «Автоматизация») сохраняет вид и день недели.
+      const scheduled = !kind.disabled ? null : row.source === "schedule" && row.kind ? row : {kind:"daily"};
+      return {source:source.value, kind:kind.disabled ? scheduled.kind : kind.value.trim(),
+        time:time.disabled ? null : time.value, weekday:kind.disabled ? scheduled.weekday ?? null : null};
     }
   };
 }

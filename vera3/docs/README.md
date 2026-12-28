@@ -122,6 +122,7 @@
 | [coordination-protocol.md](./coordination-protocol.md) | Общая работа dot, Vera и Claude: ответственный, ссылки, отчёт |
 | [delegated-attestation-operations.md](./delegated-attestation-operations.md) | Delegated attestation: operational review package |
 | [ai-department.md](./ai-department.md) | ИИ-департамент в пульте |
+| [office-automation.md](./office-automation.md) | Центр автоматизации: расписания и события агентов |
 | [nightly-analyst.md](./nightly-analyst.md) | Ночной анализ замечаний |
 | [prompt-feedback.md](./prompt-feedback.md) | Ответы владельца для ночного обзора |
 | [prompt-proposals.md](./prompt-proposals.md) | Согласование правок инструкций |
