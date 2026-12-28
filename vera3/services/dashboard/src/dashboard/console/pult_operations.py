@@ -52,6 +52,8 @@ GET inbox/{event_id}/message
 GET office-projects
 GET overview
 GET prefs
+GET prompt-proposals
+GET prompt-proposals/accepted
 GET queue
 GET queue/board
 GET queue/changes
@@ -151,6 +153,7 @@ POST inbox/{event_id}/clarification
 POST inbox/{event_id}/expected
 POST inbox/{event_id}/retry
 POST inbox/{event_id}/task
+POST prompt-proposals/{ident}
 POST sniffer/agent-settings
 POST sniffer/reject-retry
 POST studio/agents/{agent_id}

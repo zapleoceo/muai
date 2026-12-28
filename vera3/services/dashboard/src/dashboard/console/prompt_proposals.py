@@ -60,7 +60,22 @@ def _busy(row: dict) -> bool:
 async def proposals(response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
     rows = await state.rows(KIND, states=("pending",))
-    return {"items": [{**{k: row[k] for k in PUBLIC}, "status": "pending"} for row in rows]}
+    current = await _current(rows)
+    # A proposal stays in the queue after the instruction changed, but is marked: accepting it gives 409.
+    return {"items": [{**{k: row[k] for k in PUBLIC}, "status": "pending",
+                       "stale": row["key"] in current and current[row["key"]] != row["rev"]}
+                      for row in rows]}
+
+
+async def _current(rows: list[dict]) -> dict[str, str]:
+    """Current versions of the instructions the pending proposals were made for."""
+    if not rows:
+        return {}
+    remote = any(row["key"].startswith("tool:sniffer:") for row in rows)
+    try:
+        return {item["key"]: item["rev"] for item in await prompt_catalog.list_prompts(local_only=not remote)}
+    except HTTPException:
+        return {}  # versions unknown: do not claim a proposal is outdated
 
 
 @router.get("/accepted")
