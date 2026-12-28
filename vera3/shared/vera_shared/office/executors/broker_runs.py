@@ -48,7 +48,6 @@ from vera_shared.office.executors.broker_progress import (
     progress_text,
 )
 from vera_shared.office.executors.broker_release import release_target, request_release
-from vera_shared.office.executors.broker_release_queue import enter
 from vera_shared.office.executors.broker_run_state import (
     ActiveRun,
     LeaseHolder,
@@ -148,15 +147,10 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
         await alert_quota_cycle(who, run, faults)
     if stopped:
         await alert_stopped(who, run, outcome.error_class or QUOTA_EXHAUSTED, faults)
-    sent = False
     if run.release_to is not None and run.pr is not None and run.pr.url:
-        sent = await request_release(owner=run.release_to, sender=who.principal, room=run.room,
-                                     task_id=run.task_id, run_id=run.run_id, pr_url=run.pr.url,
-                                     sha=full_sha(run.publication or {}), notice=run.pr.notice)
-    if handed_in and run.pr is not None and run.pr.url and (run.ci is None or not waits):
-        # очередь выпуска: срок получателя виден в «застряли»; без получателя карточка просрочена сразу
-        await enter(room=run.room, task_id=run.task_id, owner=run.release_to if sent else None,
-                    pr_url=run.pr.url, why=run.release_request)
+        await request_release(owner=run.release_to, sender=who.principal, room=run.room,
+                              task_id=run.task_id, run_id=run.run_id, pr_url=run.pr.url,
+                              sha=full_sha(run.publication or {}), notice=run.pr.notice)
 
 
 async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,

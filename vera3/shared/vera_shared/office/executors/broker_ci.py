@@ -110,7 +110,7 @@ async def _watch(card: _Card, check: CiCheck, hand_in: HandIn, action: str | Non
             await held[0].commit()
 
 
-async def _request(card: _Card, line: str, notice: str | None) -> None:
+async def _request(card: _Card, line: str, notice: str | None, *, verified_green: bool = False) -> None:
     """Сначала сообщение: его номер постоянный, поэтому повтор после сбоя второго не пишет."""
     owner, said = await release_target(card.hand_in.project)
     reached = None
@@ -120,8 +120,7 @@ async def _request(card: _Card, line: str, notice: str | None) -> None:
                                      notice=". ".join(filter(None, (notice, card.hand_in.notice))) or None)
         said = f"Запрос на выпуск {'отправлен' if sent else 'не подтверждён:'} {owner}"
         reached = owner if sent else None
-    # очередь выпуска: срок получателя виден в «застряли»; без получателя карточка просрочена сразу
-    if await _finish(card, f"{line}. {said}"):
+    if await _finish(card, f"{line}. {said}") and verified_green:
         await enter(room=card.room, task_id=card.task_id, owner=reached, pr_url=card.url, why=said)
 
 
@@ -187,7 +186,8 @@ async def _look(client: httpx.AsyncClient, card: _Card) -> None:
     if state.outcome == "red":
         await _request(card, "CI красный до применения патча", None)
     elif state.outcome == "green":
-        await _request(card, "CI исходного PR зелёный", RELEASE_CI if card.check.repo == "muai" else None)
+        await _request(card, "CI исходного PR зелёный", RELEASE_CI if card.check.repo == "muai" else None,
+                       verified_green=True)
     elif state.outcome == "moved":
         await _watch(card, replace(card.check, head_sha=state.head_sha),
                      replace(done, merging=False, merged=done.merging),

@@ -278,6 +278,7 @@ async def test_no_finished_run_is_not_red_and_not_forever(sqlite_db, pickup, git
     await _look(github)
     (request,) = await _messages(sqlite_db)
     assert request.message_id == "office-release:101" and NO_CI in request.body
+    assert not release_queue.queued(await _card(sqlite_db))
 
 
 async def test_a_cancelled_run_does_not_hide_the_finished_one(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -343,12 +344,14 @@ async def test_the_wait_is_the_one_room_task_wait_writes(sqlite_db, pickup, gith
     assert past.refusal(PRINCIPAL, utc_naive_now()) == SUBMITTED
 
 
-async def test_a_project_without_a_known_ci_asks_at_once(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+async def test_a_project_without_a_known_ci_keeps_manual_review(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
     monkeypatch.setenv(broker_pr.REPOS_ENV, "office=elsewhere/thing")
     assert full_ci("office", "https://github.com/elsewhere/thing/pull/1", SHA) is None
     await _handed_in(sqlite_db)
     (request,) = await _messages(sqlite_db)
-    assert request.message_id == "office-release:101" and release_queue.queued(await _card(sqlite_db))
+    assert request.message_id == "office-release:101"
+    card = await _card(sqlite_db)
+    assert card.status == "blocked" and card.waiting_until is None and not release_queue.queued(card)
 
 
 async def test_the_office_loop_looks_at_the_ci(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
