@@ -10,7 +10,7 @@ from vera_shared import telegram_duet
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_hub import HubUpstreamRow as Upstream
-from vera_shared.hub import google
+from vera_shared.hub import google, wiki
 from vera_shared.hub.status import connector_state
 from vera_shared.llm.employee_roles import ROLE_BY_TOOL
 
@@ -23,9 +23,9 @@ def delegation_block(row: Upstream) -> str:
         path = unquote(urlsplit(row.url or "").path).rstrip("/")
     except ValueError:
         return "Проверьте настройку адреса коннектора."
-    if path in (google.HUB_PATH, telegram_duet.HUB_PATH) or (
+    if path in (google.HUB_PATH, telegram_duet.HUB_PATH, wiki.HUB_PATH) or (
         row.project == "personal" and row.slug in ("google", "telegram")
-    ):
+    ) or (row.project, row.slug) == (wiki.PROJECT, wiki.UPSTREAM):
         return "Этот личный коннектор доступен только Дуэту и DOT."
     return ""
 

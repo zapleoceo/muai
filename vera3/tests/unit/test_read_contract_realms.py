@@ -23,10 +23,13 @@ SERVERS = {
     "vera-telegram-hub": """telegram_chats telegram_history telegram_search telegram_send_status
         telegram_send_prepare telegram_send_check telegram_file""",
     "vera-google-hub": "gmail_accounts gmail_search gmail_read calendar_events",
+    "vera-wiki-hub": """wiki_topics wiki_topic wiki_search wiki_section_create wiki_note_add wiki_note_edit
+        wiki_note_retract wiki_note_history""",
 }
-MCP, MEM, TG, HUB_TG, HUB_GOOGLE, OFFICE = (
-    "/mcp", "/mcp/memory", "/mcp/telegram", "/mcp/telegram-hub", "/mcp/google-hub", "/office/v1/tasks")
-PATHS = (MCP, MEM, TG, HUB_TG, HUB_GOOGLE, OFFICE)
+MCP, MEM, TG, HUB_TG, HUB_GOOGLE, HUB_WIKI, OFFICE = (
+    "/mcp", "/mcp/memory", "/mcp/telegram", "/mcp/telegram-hub", "/mcp/google-hub", "/mcp/wiki-hub",
+    "/office/v1/tasks")
+PATHS = (MCP, MEM, TG, HUB_TG, HUB_GOOGLE, HUB_WIKI, OFFICE)
 # The hub has one token of each kind: the two sets may not share a value.
 OWNER, ROOM, QA, HUB, HUB_MEMORY, SERVICE = (name * 40 for name in "orqhms")
 # grant token -> resource realm it was issued for and its scopes
@@ -41,8 +44,10 @@ GRANTS = {
 REACHES = {
     (OWNER, MCP): "vera", (OWNER, MEM): "vera", (ROOM, MCP): "vera-room", (QA, MCP): "office-qa",
     (HUB, MCP): "vera-room", (HUB, HUB_TG): "vera-telegram-hub", (HUB, HUB_GOOGLE): "vera-google-hub",
+    (HUB, HUB_WIKI): "vera-wiki-hub",
     (HUB_MEMORY, MCP): "vera", (HUB_MEMORY, MEM): "vera",
     (HUB_MEMORY, HUB_TG): "vera-telegram-hub", (HUB_MEMORY, HUB_GOOGLE): "vera-google-hub",
+    (HUB_MEMORY, HUB_WIKI): "vera-wiki-hub",
     ("room-grant", MCP): "vera-room", ("memory-grant", MEM): "vera",
     ("telegram-grant", TG): "vera-telegram",
     (SERVICE, OFFICE): 422,  # past the token check, the intake refuses the empty body itself
@@ -128,6 +133,6 @@ async def test_a_hub_agent_without_the_grant_is_refused(built):
     """A foreign agent name, and Duet or DOT while the hub has not let them use the connector."""
     app, _ = built
     async with _client(app) as client:
-        for path in (HUB_TG, HUB_GOOGLE):
+        for path in (HUB_TG, HUB_GOOGLE, HUB_WIKI):
             for agent in ("codex", "claude", "dot", "claude-duet"):
                 assert await _reached(client, path, HUB, agent) == 403, (path, agent)
