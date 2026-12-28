@@ -8,6 +8,9 @@
 """
 from __future__ import annotations
 
+from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.room.jira_only import JIRA_ONLY_PROJECTS
+
 DEFAULT_PROJECT = "Не переноси сведения или поручения в другие проекты без решения владельца."
 
 JIRA_PROJECT = (
@@ -17,7 +20,9 @@ JIRA_PROJECT = (
     + DEFAULT_PROJECT)
 
 #: Стандартные промты по каноническому ключу проекта (`inbox_project_key`).
-DEFAULT_PROMPTS: dict[str, str] = {"itstep": JIRA_PROJECT, "sinos": JIRA_PROJECT}
+DEFAULT_PROMPTS: dict[str, str] = {
+    key: JIRA_PROJECT for key in sorted(JIRA_ONLY_PROJECTS) if inbox_project_key(key) == key
+}
 
 
 def default_project_prompt(key: str | None) -> str:
