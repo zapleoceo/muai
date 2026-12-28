@@ -100,7 +100,7 @@ async def test_sync_and_read(sqlite_db, monkeypatch):
     async with sqlite_db() as db:
         row = await db.get(revision_repo.Snapshot, PAIR)
         assert evidence(Link(*PAIR, SHA), row)["changed"]
-    await revision_repo.save(PAIR, now + timedelta(seconds=1), None)
+    await revision_repo.save(PAIR, now + timedelta(seconds=1), None, frozenset({("main", "dev")}))
     async with sqlite_db() as db:
         row = await db.get(revision_repo.Snapshot, PAIR)
         assert evidence(Link(*PAIR, SHA), row)["sync"] == "stale"

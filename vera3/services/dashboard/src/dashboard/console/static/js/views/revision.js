@@ -1,6 +1,6 @@
 /** GitHub reports on code. Only the Office can finish a task or change who holds it. */
 import { h } from "../dom.js";
-import { when } from "../format.js";
+import { utcMs, when } from "../format.js";
 
 const QA = {qa_submitted:"в очереди", qa_running:"идёт проверка", qa_fallback:"ждёт проверяющего",
   qa_passed:"принято", qa_rejected:"есть замечания", qa_deployed:"выпуск подтверждён"};
@@ -12,7 +12,16 @@ const RELEASE = {unverified:"Слияние нужно сверить", merged:"
 export function stage(r) {
   if (r.sync === "error") return "GitHub недоступен · повторим автоматически";
   if (r.sync === "pending") return "Ждём сверки с GitHub";
-  if (r.sync === "stale") return "Данные устарели · нужна сверка";
+  if (r.sync === "stale") {
+    const warning = "Данные устарели · нужна сверка";
+    if (!r.state || utcMs(r.checked) === null) return warning;
+    const last = confirmedStage(r);
+    return last ? warning + " · На " + when(r.checked) + " — " + last : warning;
+  }
+  return confirmedStage(r) || "Ждём сверки с GitHub";
+}
+
+function confirmedStage(r) {
   if (r.ambiguous) return "Уточнить ссылку · версия не совпадает";
   if (r.state === "closed") return "Закрыт без слияния";
   if (r.state === "other") return "Проверить целевую ветку";
@@ -20,11 +29,11 @@ export function stage(r) {
   if (r.state === "merged") {
     const conflict = r.changed ? " · другая версия" : r.qa && !["qa_passed", "qa_deployed"].includes(r.qa)
       ? " · сверить с ОТК" : "";
-    return RELEASE[r.release] + conflict;
+    return RELEASE[r.release] && RELEASE[r.release] + conflict;
   }
   if (r.changed) return "Новый коммит · сверить версию";
   if (r.review === "block" || r.qa === "qa_rejected") return "Нужны исправления";
-  if (r.ci !== "success") return "CI · " + CI[r.ci];
+  if (r.ci !== "success") return CI[r.ci] && "CI · " + CI[r.ci];
   if (r.review !== "pass") return "Нужно ревью текущей версии";
   if (r.qa && !["qa_passed", "qa_deployed"].includes(r.qa)) return "Ревью пройдено · ждём ОТК";
   return "Проверки пройдены · ждём слияния";
