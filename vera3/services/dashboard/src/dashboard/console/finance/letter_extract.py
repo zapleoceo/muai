@@ -35,9 +35,12 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
         return []
     meta = row["meta"] or {}
     subject = str(meta.get("subject") or "")
-    if row["project"] != "personal" and not _own_bank_letter(row, subject, own):
+    misprojected = row["project"] != "personal"
+    if misprojected and not _own_bank_letter(row, subject, own):
         return []
-    if not policy.visible(row) or policy.work_source(row, chats) or policy.names_work(row):
+    # The wrong project itself must not hide the letter again; work words, mailbox and chat still do.
+    hints = {**row, "project": "personal"} if misprojected else row
+    if not policy.visible(row) or policy.work_source(row, chats) or policy.names_work(hints):
         return []
     combined = "\n".join([subject, row["content"] or "", str(meta.get("from", "")), str(meta.get("chat_title", ""))])
     if lw.SENSITIVE.search(combined) or lw.OUTSIDE.search(combined):
