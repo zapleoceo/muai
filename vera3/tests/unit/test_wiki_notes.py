@@ -168,6 +168,19 @@ async def test_retraction_hides_the_note_but_keeps_history(base):
     assert (await note(sec)).version == 1  # the freed text may be written again, as a new note
 
 
+async def test_retraction_of_hidden_source_does_not_write_a_version_or_journal(base):
+    event = await add_event("source")
+    added = await note(await section(base), source=SourceIn(Source.EVENT, event))
+    async with get_session() as s:
+        await s.execute(text("UPDATE events SET triage_status = 'hidden' WHERE id = :id"), {"id": event})
+    async with get_session() as s:
+        with pytest.raises(NotFound, match="source event is not available"):
+            await repo.retract_note(s, DOT, added.note_id, 1, confirmed=True, reason="неактуально")
+        history = await repo.history(s, DOT, added.note_id)
+    assert [(v["version"], v["status"]) for v in history["versions"]] == [(1, "active")]
+    assert [(j["action"], j["version"]) for j in history["journal"]] == [("note_add", 1)]
+
+
 async def test_roles_without_the_right_get_nothing(base):
     sec = await section(base)
     written = await note(sec)

@@ -341,6 +341,9 @@ async def retract_note(s: AsyncSession, actor: Actor, note_id: str, expected_ver
     await _lock(s, note_id, expected_version)
     kind = Kind(row[2])
     source = SourceIn(Source(row[7]), row[8], row[9], row[10])
+    if source.kind is Source.EVENT and source.event_fingerprint is None:
+        raise NotFound("the source event is not available")
+    source = await _checked_source(s, actor, source)
     await _advance(s, note_id, expected_version, kind, "retracted", f"retracted:{note_id}:{expected_version + 1}")
     await _insert_version(s, actor, note_id, expected_version + 1, kind, "retracted", row[6], source, why)
     await _journal(s, actor, "note_retract", row[1], note_id, expected_version + 1)
