@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 
 from vera_shared.office.batch_stages import NOT_STARTED
+from vera_shared.room import release_queue
 from vera_shared.room.attention import (
     ANSWERED,
     BLOCKED,
@@ -72,6 +73,8 @@ def bucket(item: TaskItem, open_cards: dict[str, set[str]], now: datetime,
         return "paused"
     if getattr(att, "question_blocked", False):
         return "blocked"
+    if release_queue.overdue(row, now):
+        return STUCK  # срок получателя выпуска вышел, никто не взял
     if att.state in _BY_STATE:
         return _BY_STATE[att.state]
     # срок ожидания важнее держателя: у карточки без аренды он тоже законная причина ждать

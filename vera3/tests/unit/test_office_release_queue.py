@@ -1,0 +1,165 @@
+"""Очередь выпуска: получатель и срок видны, просроченная карточка в «застряли», замечание сообщением возвращает её."""
+from __future__ import annotations
+
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from dashboard.console import stuck
+from sqlalchemy import update
+from test_office_broker_ci import (  # noqa: F401
+    OWNER,
+    PRINCIPAL,
+    _card,
+    _handed_in,
+    _look,
+    _messages,
+    _ready,
+    env,
+    github,
+)
+from test_office_broker_rework import _past  # noqa: F401
+from test_office_self_pickup_broker import pickup  # noqa: F401
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.executors import broker_ci
+from vera_shared.office.executors.broker_release_queue import RemarkWatch
+from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
+from vera_shared.office.routing.grants_service import set_project_grants
+from vera_shared.room import release_queue
+from vera_shared.room.attention import attention
+from vera_shared.room.messages import post_message
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+REMARK = "Нет теста на пустой список: добавьте его"
+
+
+async def _grant(*principals: str) -> None:
+    await set_project_grants(room="main", project="Office", principals=list(principals),
+                             changed_by="owner", reason="тест")
+
+
+async def _queued(db, github):
+    """Сданная карточка с зелёным CI: запрос на выпуск ушёл, карточка в очереди."""
+    ex, broker = await _handed_in(db)
+    github.ci("success")
+    await _look(github)
+    return ex, broker
+
+
+async def _group(db, now) -> tuple[str, str]:
+    row = await _card(db)
+    item = SimpleNamespace(row=row, attention=attention(row, now))
+    return stuck.bucket(item, {}, now), item.attention.label_ru
+
+
+async def _remark(sender: str, text: str = REMARK, *, status: str = "request", to: str = PRINCIPAL,
+                  number: int = 1) -> None:
+    await post_message(room="main", message_id=f"remark:{number}", from_agent=sender, to_agent=to,
+                       task_id="t1", status=status, body=text)
+
+
+def test_the_queue_reason_names_the_owner_and_the_pr() -> None:
+    row = SimpleNamespace(status="blocked", lease_holder=None, waiting_until=utc_naive_now(),
+                          waiting_reason=release_queue.reason("claude-duet", "https://github.com/o/r/pull/7"))
+    assert release_queue.queued(row) and release_queue.who(row) == "claude-duet"
+    nobody = release_queue.reason(None, "https://github.com/o/r/pull/7", "не на связи. совсем")
+    row.waiting_reason = nobody
+    assert release_queue.who(row).startswith(release_queue.NOBODY) and "pull/7" in nobody
+    row.lease_holder = "claude-duet"  # карточку взяли: очереди больше нет
+    assert not release_queue.queued(row)
+
+
+async def test_a_green_pr_is_queued_with_the_owner_and_a_due_time(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    card = await _card(sqlite_db)
+    assert release_queue.queued(card) and release_queue.who(card) == OWNER
+    assert timedelta(hours=1, minutes=55) < card.waiting_until - utc_naive_now() <= release_queue.RELEASE_DUE
+    group, label = await _group(sqlite_db, utc_naive_now())
+    assert group == "until" and OWNER in label
+
+
+async def test_an_untaken_release_is_stuck_after_the_due_time(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    group, label = await _group(sqlite_db, utc_naive_now() + release_queue.RELEASE_DUE + timedelta(minutes=1))
+    assert group == stuck.STUCK and "выпуск не взят" in label
+
+
+async def test_a_release_without_a_live_owner_is_stuck_at_once(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    async def nobody(_project) -> tuple[None, str]:
+        return None, "Выпуск никому не передан: claude-duet сейчас не на связи"
+
+    monkeypatch.setattr(broker_ci, "release_target", nobody)
+    await _queued(sqlite_db, github)
+    assert await _messages(sqlite_db) == []
+    card = await _card(sqlite_db)
+    assert release_queue.who(card).startswith(release_queue.NOBODY) and "не на связи" in card.waiting_reason
+    assert (await _group(sqlite_db, utc_naive_now() + timedelta(seconds=1)))[0] == stuck.STUCK
+
+
+async def test_a_taken_card_leaves_the_queue(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(
+            status="in_progress", lease_holder=OWNER, lease_until=utc_naive_now() + timedelta(hours=1)))
+        await s.commit()
+    assert not release_queue.queued(await _card(sqlite_db))
+    assert not release_queue.overdue(await _card(sqlite_db), utc_naive_now() + timedelta(days=1))
+
+
+async def test_a_remark_message_returns_the_card_to_the_developer(sqlite_db, pickup, github) -> None:  # noqa: F811
+    ex, broker = await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _remark(OWNER)
+    await RemarkWatch().poke()
+    card = await _card(sqlite_db)
+    assert card.status == "open" and card.waiting_until is None and card.lease_holder is None
+    assert OWNER in card.note and "вернулась разработчику" in card.note
+    past = await _past(sqlite_db)
+    assert past.rework and past.reworks == 1 and REMARK in past.remarks[-1] and past.author == PRINCIPAL
+    assert past.refusal("broker-other", utc_naive_now()) == AUTHOR_FIRST
+    await ex.tick()
+    again = broker.submitted[1]
+    assert REMARK in again.prompt and "замечания проверяющего пришли сообщением" in again.prompt
+    assert "CI исходного PR красный" not in again.prompt
+
+
+async def test_the_same_message_is_not_a_second_return(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _remark(OWNER)
+    await RemarkWatch().poke()
+    await RemarkWatch().poke()
+    assert (await _past(sqlite_db)).reworks == 1
+
+
+@pytest.mark.parametrize(("sender", "status", "to"), [
+    ("stranger", "request", PRINCIPAL),  # нет допуска к проекту: права не расширяются
+    (OWNER, "info", PRINCIPAL),  # справка, а не просьба
+    (OWNER, "request", "claude-other"),  # адресовано не разработчику
+    (PRINCIPAL, "request", PRINCIPAL),  # запись самого серверного исполнителя
+], ids=["no_access", "info", "other_addressee", "broker"])
+async def test_other_messages_do_not_return_the_card(sqlite_db, pickup, github, sender, status, to) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _remark(sender, status=status, to=to)
+    await RemarkWatch().poke()
+    card = await _card(sqlite_db)
+    assert card.status == "blocked" and release_queue.queued(card)
+    assert not (await _past(sqlite_db)).rework
+
+
+async def test_a_return_note_from_a_person_works_without_an_address(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _remark(OWNER, f"Возврат на доработку: {REMARK}", status="info", to=None)
+    await RemarkWatch().poke()
+    assert (await _card(sqlite_db)).status == "open"
+
+
+async def test_the_office_loop_returns_remarks_through_the_ci_pass(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _remark(OWNER)
+    await _look(github)
+    assert (await _card(sqlite_db)).status == "open"

@@ -10,7 +10,7 @@ from vera_shared.office.executors.broker_return_kinds import FROM_BASE, REWORK_L
 SUBMITTED = ("работа сдана: её вернёт отказ ОТК по версии серверного исполнителя, возврат на доработку "
              "или человек")
 FAILED = "прогон этого исполнителя уже сорвался: ждёт нового возврата или человека"
-AUTHOR_FIRST = "красный CI первым исправляет тот, кто сдал работу"
+AUTHOR_FIRST = "возвращённую работу первым исправляет тот, кто её сдал"
 OVER_LIMIT = f"доработок больше {REWORK_LIMIT}: карточка у координатора"
 
 
@@ -36,6 +36,7 @@ class PickupReturns:
     base_moved: bool = False
     author: str | None = None
     author_until: datetime | None = None
+    why: str | None = None  # причина возврата автору, если это не красный CI (замечания сообщением)
 
     @property
     def over_limit(self) -> bool:
@@ -78,7 +79,7 @@ class PickupReturns:
         past = ("Ветка и PR прошлой сдачи не записаны: сверь сделанное по истории карточки."
                 if self.handed is None else
                 f"Прошлая сдача: {self.handed.line}. {FROM_BASE}")
-        why = "CI исходного PR красный" if self.author else "после проверки"
+        why = self.why or ("CI исходного PR красный" if self.author else "после проверки")
         return Rework(f"Это доработка №{self.reworks}, {why}. {past}" if self.author else
                       f"Это доработка №{self.reworks} {why}. {past}", self.remarks,
                       self.handed.pr if self.handed else None, self.base_moved,
