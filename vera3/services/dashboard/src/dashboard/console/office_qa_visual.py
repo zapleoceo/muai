@@ -15,7 +15,8 @@ _STYLE = re.compile(r"^vera3/services/dashboard/src/dashboard/(?:[\w.-]+/)*stati
 # A new or removed file, a rename, another mode or a binary is not a small edit of the look.
 _SHAPE = ("new file mode", "deleted file mode", "old mode", "new mode", "rename ", "copy ",
           "Binary files ", "GIT binary patch")
-# The only properties the rule reads: no value of theirs can hide, move, cover or resize anything.
+# The only properties the rule reads: within these bounds they change the look, not what is shown.
+# Not a proof for every layout: a bolder weight or a rounder corner can still wrap or clip in a tight box.
 # A colour can match the background, and a size or a space can push content out of a clipped box:
 # the diff does not show the context, so a model reads those.
 _PROPERTIES = ("border-radius", "font-weight")
