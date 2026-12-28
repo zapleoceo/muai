@@ -178,20 +178,22 @@ const goWindowStates = {
 const recordedNumber = value => value == null ? "Нет данных" : number(value);
 const recordedMoney = value => value == null ? "Нет данных" : money(value);
 
-function openCodePanel(data) {
+function openCodePanel(data, selectedPeriod) {
   const periods = data.periods ?? [];
   const usage = box("stack");
   const period = select(periods.map(item => [String(item.hours), item.hours === 24 ? "24 часа" : "7 дней"]));
+  if (periods.some(item => String(item.hours) === selectedPeriod)) period.value = selectedPeriod;
   function showUsage() {
     const chosen = periods.find(item => String(item.hours) === period.value);
     const rows = (chosen?.models ?? []).map(item => poolRow(
       item.model ? h("code", {}, item.model) : "Модель не подтверждена",
       number(item.runs), recordedNumber(item.calls), recordedNumber(item.input_tokens),
       recordedNumber(item.output_tokens), recordedNumber(item.cache_read_tokens),
+      recordedNumber(item.cache_write_tokens),
       number(item.runs_with_usage) + " из " + number(item.runs)));
     usage.replaceChildren(rows.length ? poolTable("OpenCode Go · журнал Брокера",
       ["Фактическая модель", "Запуски", "Вызовы модели", "Входные", "Выходные",
-        "Из кэша", "Запуски с данными"], rows) : empty("За этот период в журнале нет завершённых запусков."));
+        "Из кэша", "В кэш", "Запуски с журналом"], rows) : empty("За этот период в журнале нет завершённых запусков."));
   }
   period.onchange = showUsage;
   showUsage();
@@ -210,11 +212,12 @@ function openCodePanel(data) {
       h("span", {}, "Доплата · " + recordedMoney(data.overage_cost_usd)),
       h("span", {}, "Расчётная стоимость токенов · " + recordedMoney(data.estimated_token_cost_usd))),
     label("Период журнала", period), usage,
-    sub("Журнал Брокера показывает только сохранённые запуски и не учитывает вызовы за его пределами."));
+    sub("Журнал Брокера показывает только сохранённые запуски. Если часть показаний отсутствует, общий итог не выводится."));
 }
 
 export function brokerProviders(root, ctx) {
   let revision = 0;
+  let subscriptionSnapshot;
   let catalogue = null, archived = new Set();
   let requested = ctx?.params?.addKey ? ctx.params.provider : null;
   let listed = [], selected = null, selectedTab = null, archiveOpen = false;
@@ -316,6 +319,14 @@ export function brokerProviders(root, ctx) {
       empty("По этим фильтрам нет действующих провайдеров."), ...(archive ? [archive] : []));
   }
 
+  function showSubscription(data) {
+    const snapshot = JSON.stringify(data);
+    if (snapshot === subscriptionSnapshot) return;
+    subscriptionSnapshot = snapshot;
+    const period = subscription.querySelector("select")?.value;
+    subscription.replaceChildren(...(data ? [openCodePanel(data, period)] : []));
+  }
+
   async function load() {
     const current = ++revision;
     add.disabled = true;
@@ -323,7 +334,7 @@ export function brokerProviders(root, ctx) {
     try {
       const { catalogue: models, providers, opencode_go } = await api(base + "providers");
       if (current !== revision) return;
-      subscription.replaceChildren(...(opencode_go ? [openCodePanel(opencode_go)] : []));
+      showSubscription(opencode_go);
       const installed = new Map(providers.map(row => [row.provider, row]));
       catalogue = models.map(row => ({ ...row, default_tier: row.default_tier ??
         (installed.get(row.provider)?.paid ? "paid" : "free") }));
@@ -353,8 +364,31 @@ export function brokerProviders(root, ctx) {
       if (current === revision) list.replaceChildren(errorPanel(err, load));
     }
   }
+
+  async function refreshSubscription() {
+    const current = revision;
+    try {
+      const { opencode_go } = await api(base + "providers");
+      if (root.isConnected && current === revision) showSubscription(opencode_go);
+    } catch {
+      // Retain the previous measurement and its timestamp while the broker is unreachable.
+    }
+  }
+
+  function dispose() {
+    clearInterval(timer);
+    ++revision;
+  }
+
+  const timer = setInterval(() => {
+    if (!root.isConnected) dispose();
+    else if (!document.hidden && root.closest(".win.front:not([hidden])") && root.getClientRects().length) {
+      void refreshSubscription();
+    }
+  }, 300_000);
   load();
   return {
+    dispose,
     refresh: ({ keepInput } = {}) => { if (!keepInput) return load(); },
     aim: ({ provider, addKey } = {}) => {
       if (addKey && provider) {

@@ -40,7 +40,8 @@ GO_QUOTA = {
     ],
     "periods": [
         {"hours": 24, "models": [{"model": "fixture-go", "runs": 1, "calls": 2,
-                                  "input_tokens": 0, "output_tokens": None, "runs_with_usage": 1}]},
+                                  "input_tokens": 0, "output_tokens": None, "cache_write_tokens": 3,
+                                  "runs_with_usage": 1}]},
         {"hours": 168, "models": []},
     ],
 }
@@ -81,6 +82,7 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     await quota.get_by_role("rowheader", name="fixture-go").wait_for()
     assert await quota.locator('[data-label="Входные"]').text_content() == "0"
     assert await quota.locator('[data-label="Выходные"]').text_content() == "Нет данных"
+    assert await quota.locator('[data-label="В кэш"]').text_content() == "3"
     await quota.get_by_label("Период журнала").select_option("168")
     await quota.get_by_text("За этот период в журнале нет завершённых запусков.").wait_for()
     await page.get_by_text("Архив провайдеров · 1").wait_for()
