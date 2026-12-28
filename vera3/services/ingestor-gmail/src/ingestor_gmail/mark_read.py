@@ -52,10 +52,21 @@ async def _permit(asked: MarkRead) -> None:
         raise HTTPException(409, str(answer["refused"]))
 
 
+def _header(part: dict[str, Any], name: str) -> str:
+    return next((str(h.get("value", "")) for h in part.get("headers") or []
+                 if str(h.get("name", "")).lower() == name), "").strip()
+
+
+def _inline_image(part: dict[str, Any], disposition: str) -> bool:
+    """A picture of the letter body: an image with a Content-ID that is not marked as an attachment."""
+    return (str(part.get("mimeType", "")).lower().startswith("image/") and bool(_header(part, "content-id"))
+            and not disposition.startswith("attachment"))
+
+
 def _has_file(part: dict[str, Any]) -> bool:
-    disposition = next((str(h.get("value", "")) for h in part.get("headers") or []
-                        if str(h.get("name", "")).lower() == "content-disposition"), "")
-    return (bool(part.get("filename")) or disposition.strip().lower().startswith("attachment")
+    disposition = _header(part, "content-disposition").lower()
+    own = bool(part.get("filename")) or disposition.startswith("attachment")
+    return (own and not _inline_image(part, disposition)
             or any(_has_file(child) for child in part.get("parts") or []))
 
 

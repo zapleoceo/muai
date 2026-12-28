@@ -15,6 +15,24 @@ _LOW = 50
 # Below this the triage calls a letter trivial: a money or documents topic (a report, a cashback, a job
 # advert) no longer keeps it. Card operations and access notices sit above it.
 _TRIVIAL = 30
+_MONEY_TOPIC = frozenset({"финансы"})
+# A receipt of a successful transfer, payment, cashback or ad spend, by its subject only.
+_DONE = re.compile(
+    r"receipt|cash.?back|payment (?:received|successful|confirm|complete)|"
+    r"(?:transfer|payment)\b.{0,20}(?:successful|complete|sent|received)|successful(?:ly)? (?:paid|transfer)|"
+    r"кеш.?бэк|кэш.?бэк|квитанц|чек\b|"
+    r"(?:перевод|оплата|платеж|платёж)\b.{0,20}(?:выполнен|успешн|прошл|получен|завершен|завершён)",
+    re.I)
+# Anything that makes the money letter a request, a failure, a bill, a deadline or an access notice.
+_UNSAFE = re.compile(
+    r"fail|declin|reject|refus|denied|unsuccess|unable|error|problem|cancel|reverse|refund|dispute|chargeback|"
+    r"invoice|bill\b|due\b|overdue|unpaid|debt|expir|renew|subscription|trial|action required|"
+    r"verif|confirm your|code\b|otp|password|security|sign.?in|log.?in|device|access|2fa|"
+    r"document|visa|passport|tax|contract|"
+    r"отказ|отклон|не удалось|неуспеш|не прошл|ошибк|проблем|отмен|возврат|"
+    r"счёт|счет|долг|задолж|просроч|истека|продл|подписк|"
+    r"код\b|парол|вход|устройств|доступ|безопасн|подтверд|документ|виза|визы|паспорт|налог|договор|контракт|штраф",
+    re.I)
 # Saves a letter to a project without asking the model: a routing rule, not a doubt.
 _ROUTING_RULES = ("veranda_mail",)
 _QUIET_REACTIONS = ("memory", "noise", "news", "notice", "no_action", "ci")
@@ -42,8 +60,17 @@ def _low(value: object) -> bool:
     return type(value) is int and 0 <= value < _LOW
 
 
+def _receipt(subject: str) -> bool:
+    """The subject names a finished, successful operation and nothing that wants the owner."""
+    return bool(_DONE.search(subject)) and not _UNSAFE.search(subject)
+
+
 def _unimportant(row: Row) -> bool:
-    """Any letter the triage rated low, without a request, an anomaly, money or sign-in in it."""
+    """Any letter the triage rated low, without a request, an anomaly, money or sign-in in it.
+
+    A receipt of a successful operation (transfer, payment, cashback, ad receipt) is the one money
+    letter admitted: its money topic and wording do not keep it, every other condition holds.
+    """
     meta, triage = row["meta"], row["triage"]
     signals, topics = triage.get("signals"), triage.get("topics")
     if not isinstance(signals, list) or not isinstance(topics, list) or not row.get("content"):
@@ -51,13 +78,15 @@ def _unimportant(row: Row) -> bool:
     # Footers of every mailing speak of passwords, prices and terms.
     subject = _URL.sub(" ", str(meta["subject"]))
     importance = row.get("importance")
+    kept = _TOPICS & {str(t).casefold() for t in topics}
+    receipt = _receipt(subject)
     return (_low(importance)
             and triage.get("needs_action") is False
             and all(isinstance(s, dict) and s.get("type") in ("news", "offer", "event")
                     for s in signals)
-            and (importance < _TRIVIAL or not _TOPICS & {str(t).casefold() for t in topics})
+            and (importance < _TRIVIAL or not kept or receipt and kept <= _MONEY_TOPIC)
             and not any(pattern.search(subject) for pattern, _ in security.SUBJECTS)
-            and not _SENSITIVE.search(subject))
+            and (receipt or not _SENSITIVE.search(subject)))
 
 
 def may_mark_read(row: Row, receipt: Row | None) -> bool:

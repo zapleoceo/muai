@@ -70,6 +70,46 @@ async def test_what_a_mailing_may_carry(changes):
     assert may_mark_read(*letter(**changes))
 
 
+MONEY = {"importance": 35, "triage__topics": ["финансы"], "meta__bulk": None}
+
+
+@pytest.mark.parametrize("subject", [
+    "Your receipt from Example Ads",
+    "Payment successful: transfer to a friend",
+    "Вы получили кэшбэк за покупки",
+    "Квитанция за рекламу",
+    "Перевод выполнен",
+    "Оплата прошла успешно",
+])
+async def test_receipt_of_a_successful_operation_is_admitted(subject):
+    assert may_mark_read(*letter(**MONEY, meta__subject=subject))
+    assert may_mark_read(*letter(importance=10, meta__subject=subject, meta__bulk=None))
+
+
+@pytest.mark.parametrize("changes", [
+    {"meta__subject": "Payment failed"},
+    {"meta__subject": "Receipt: payment declined"},
+    {"meta__subject": "Платёж отклонён, чек не выдан"},
+    {"meta__subject": "Не удалось выполнить перевод"},
+    {"meta__subject": "Invoice 12 is due, receipt attached"},
+    {"meta__subject": "Receipt for your subscription renewal"},
+    {"meta__subject": "Receipt: new device signed in"},
+    {"meta__subject": "Receipt: tax document"},
+    {"meta__subject": "Your invoice 123 is ready"},
+    {"meta__subject": "Special price $19"},
+    {"importance": 50},
+    {"triage__needs_action": True},
+    {"triage__signals": [{"type": "task"}]},
+    {"triage__topics": ["финансы", "документы"]},
+    {"triage__topics": ["должники"]},
+    {"meta__attachment_names": ["receipt.pdf"]},
+    {"account": WORK},
+])
+async def test_money_letter_that_is_not_a_receipt_stays_unread(changes):
+    subject = {"meta__subject": "Your receipt from Example Ads"}
+    assert not may_mark_read(*letter(**{**MONEY, **subject, **changes}))
+
+
 CI = {"meta__bulk": None, "meta__from": "Dev <notifications@github.com>",
       "meta__subject": "[zapleoceo/muai] PR run failed: CI - branch (abcdef1)", "importance": 70,
       "triage__needs_action": True, "triage__signals": [{"type": "anomaly"}],
@@ -115,6 +155,7 @@ async def test_doubt_keeps_a_failed_run_unread(changes):
     {"importance": 30, "triage__topics": ["документы"]},
     {"importance": 40, "triage__topics": ["финансы"]},
     {"importance": 10, "meta__subject": "Your invoice 123 is ready"},
+    {"importance": 35, "meta__subject": "Payment due tomorrow"},
     {"receipt__project_rule": "veranda_sepay"},
     {"triage__needs_action": True},
     {"triage__needs_action": None},
