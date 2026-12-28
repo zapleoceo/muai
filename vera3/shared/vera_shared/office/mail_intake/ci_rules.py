@@ -33,11 +33,14 @@ def ci_key(run: RunFacts) -> str:
     return f"ci:{run.repo}:{run.run_id}:{run.run_attempt}"
 
 
+def verified_targets(repo: str, run_id: int, attempt: int, sha: str, prs: Iterable[int]) -> set[str]:
+    base = f"https://github.com/{repo}"
+    run = f"{base}/actions/runs/{run_id}"
+    return {run, f"{run}/attempts/{attempt}", f"{base}/commit/{sha}", *(f"{base}/pull/{n}" for n in prs)}
+
+
 def targets(run: RunFacts, prs: Iterable[int]) -> set[str]:
-    base = f"https://github.com/{run.repo}"
-    found = {run.url, f"{run.url}/attempts/{run.run_attempt}", f"{base}/commit/{run.head_sha}"}
-    found.update(f"{base}/pull/{n}" for n in prs)
-    return found
+    return verified_targets(run.repo, run.run_id, run.run_attempt, run.head_sha, prs)
 
 
 def _normal(url: str) -> str:
