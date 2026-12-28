@@ -11,7 +11,9 @@ from typing import Any
 
 from sqlalchemy import DateTime, Numeric, String, bindparam, cast, select, text, update
 from vera_shared.db.engine import get_session
+from vera_shared.finance import explain_view
 from vera_shared.finance.explain_rules import identifies
+from vera_shared.inbox.finance_source import POSTINGS
 
 from dashboard.console.financier import (
     backlog_reads,
@@ -82,14 +84,35 @@ async def _by_rule() -> dict[int, set[int]]:
 APPLIED_BY = "owner:applied"
 _SNAPSHOT = ("id", "account_id", "at", "amount", "currency", "counterparty_raw", "description", "op_type",
              "explained_at", "explanation")
-_CONFIRM_SCOPE = (
-    " FROM fin_transactions x JOIN fin_accounts a ON a.id = x.account_id"
-    " JOIN fin_explain_rules r ON r.id = :rule"
-    " WHERE x.id = :tx AND a.provider_ref IN :refs AND x.status = 'explained' AND x.explained_by = 'owner'"
+_CONFIRM_FROM = (" FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
+                 " JOIN fin_explain_rules r ON r.id = :rule")
+_CONFIRM_WHERE = (
+    f" WHERE t.id = :tx AND a.provider_ref IN :refs AND ({explain_view.OWNER_ANSWER})"
+    f" AND t.op_type IN ({', '.join(map(repr, sorted(POSTINGS)))}) AND COALESCE(trim(t.counterparty_raw), '') <> ''"
     " AND r.version = :version AND r.source_ref = :answer AND r.explanation = :words"
     " AND NOT r.archived AND r.revoked_at IS NULL")
-_SNAPSHOT_COLUMNS = ", ".join(f"x.{field}, CAST(x.{field} AS TEXT) AS saved_{field}" for field in _SNAPSHOT)
-_UNCHANGED = " AND ".join(f"CAST(x.{field} AS TEXT) IS NOT DISTINCT FROM :saved_{field}" for field in _SNAPSHOT)
+_SNAPSHOT_COLUMNS = ", ".join(f"t.{field}, CAST(t.{field} AS TEXT) AS saved_{field}" for field in _SNAPSHOT)
+_UNCHANGED = " AND ".join(f"CAST(t.{field} AS TEXT) IS NOT DISTINCT FROM :saved_{field}" for field in _SNAPSHOT)
+
+
+async def _confirmation_scope(s: Any) -> str:
+    """Only the original owner answer, and only while it is still the one the feed shows."""
+    available = explain_view.enabled() and await explain_view.storage_available(s)
+    return (_CONFIRM_FROM + explain_view.explanation_join(available) + _CONFIRM_WHERE
+            + (" AND e.tx_id IS NULL" if available else ""))
+
+
+def _confirmation_params(rule: Any, tx_id: int, refs: set[str]) -> Row:
+    return {"rule": rule.id, "version": rule.version, "answer": rule.source_ref,
+            "tx": tx_id, "refs": sorted(refs), "words": rule.explanation}
+
+
+async def _snapshot(s: Any, scope: str, guard: Row, *, lock: bool = False) -> Row | None:
+    locked = " FOR SHARE OF t, a, r" if lock and s.bind.dialect.name == "postgresql" else ""
+    stmt = text(f"SELECT {_SNAPSHOT_COLUMNS}{scope}{locked}").bindparams(
+        bindparam("refs", expanding=True)).columns(
+            at=DateTime(timezone=True), amount=Numeric(38, 8), explained_at=DateTime())
+    return next(iter(rows(await s.execute(stmt, guard))), None)
 
 
 def operation_mark(tx: Row) -> str:
@@ -125,7 +148,9 @@ async def _applied(row: Row, refs: set[str]) -> tuple[Any, Row] | None:
             or payload.get("explanation") != rule.explanation
             or payload.get("answer") != rule.source_ref):
         return None
-    tx = next(iter(await backlog_reads.operations(refs, named=True, only=[row["tx_id"]])), None)
+    async with get_session() as s:
+        scope = await _confirmation_scope(s)
+        tx = await _snapshot(s, scope, _confirmation_params(rule, row["tx_id"], refs))
     if (tx is None or not _same_explanation(tx["explanation"], rule.explanation)
             or deps_plan.by_rules(tx, [rule], await deps_plan.revoked_rules()) is None):
         return None
@@ -163,17 +188,13 @@ async def confirm_applied(suggestion_id: int, refs: set[str], *, seen: str, oper
         if applied is None or operation_mark(applied[1]) != operation:
             raise suggestions.Changed(suggestion_id)
         rule, tx = applied
-        guard = {"rule": rule.id, "version": rule.version, "answer": rule.source_ref,
-                 "tx": tx["id"], "refs": sorted(refs), "words": rule.explanation}
-        lock = " FOR SHARE OF x, a, r" if s.bind.dialect.name == "postgresql" else ""
-        current = text(f"SELECT {_SNAPSHOT_COLUMNS}{_CONFIRM_SCOPE}{lock}").bindparams(
-            bindparam("refs", expanding=True)).columns(
-                at=DateTime(timezone=True), amount=Numeric(38, 8), explained_at=DateTime())
-        snapshot = next(iter(rows(await s.execute(current, guard))), None)
+        guard = _confirmation_params(rule, tx["id"], refs)
+        scope = await _confirmation_scope(s)
+        snapshot = await _snapshot(s, scope, guard, lock=True)
         if snapshot is None or operation_mark(snapshot) != operation or rule not in await deps_plan.owner_rules():
             raise suggestions.Changed(suggestion_id)
         saved = {f"saved_{field}": snapshot[f"saved_{field}"] for field in _SNAPSHOT}
-        same_operation = text(f"EXISTS (SELECT 1{_CONFIRM_SCOPE} AND {_UNCHANGED})").bindparams(
+        same_operation = text(f"EXISTS (SELECT 1{scope} AND {_UNCHANGED})").bindparams(
             bindparam("refs", expanding=True), **guard, **saved)
         done = await s.execute(update(suggestions_table).where(
             t.id == suggestion_id, t.status == "open", t.kind == row["kind"], t.key == row["key"],

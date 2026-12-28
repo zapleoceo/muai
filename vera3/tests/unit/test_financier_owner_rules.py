@@ -512,6 +512,20 @@ async def test_confirmation_is_refused_for_other_words_or_more_detail(rules_db, 
     assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
 
 
+async def test_later_manual_explanation_invalidates_the_offer_mark(rules_db, clock, monkeypatch):  # noqa: F811
+    await _offered(rules_db, clock)
+    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
+    monkeypatch.setenv("FINANCE_EXPLAIN", "1")
+    offer, seen, applied = await _marks()
+    assert applied
+    await sql(rules_db, "INSERT INTO fin_explanations (tx_id, explanation, explained_by, edited_by_owner, explained_at)"
+                         " VALUES (2, 'Подарок', 'owner', true, :at)", {"at": clock.now + HOUR})
+    assert (await _marks())[2] is None
+    with pytest.raises(suggestions.Changed):
+        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
+    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
+
+
 @pytest.mark.parametrize("change", [
     "UPDATE fin_transactions SET counterparty_raw = 'Other Shop' WHERE id = 2",
     "UPDATE fin_transactions SET amount = -10 WHERE id = 2",
