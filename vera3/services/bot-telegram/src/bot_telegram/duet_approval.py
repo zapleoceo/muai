@@ -184,7 +184,8 @@ async def _recover_direct(item: pending.Pending, now: datetime) -> None:
 async def call_userbot(pending_id: str) -> str:
     secret = os.environ.get("DUET_APPROVAL_SECRET", "")
     if not secret:
-        return "Не отправлено: в боте не настроен DUET_APPROVAL_SECRET."
+        return ("Не отправлено: отправка от твоего имени на сервере не настроена. "
+                "Что сделать: отправь сообщение сам из Telegram.")
     try:
         async with httpx.AsyncClient(base_url=USERBOT, timeout=40, trust_env=False) as client:
             response = await client.post("/duet/execute", json={"pending_id": pending_id},
@@ -196,7 +197,8 @@ async def call_userbot(pending_id: str) -> str:
         return "Отправлено."
     if response.status_code == 502:
         return "Результат неизвестен: проверь чат, прежде чем просить снова."
-    return f"Не отправлено (HTTP {response.status_code})."
+    return (f"Не отправлено: сервер отклонил отправку (код {response.status_code}). "
+            "Что сделать: проверь чат; если сообщения там нет, попроси Claude Duet подготовить его снова.")
 
 
 async def press(bot: Bot, owner_id: int, data: str, from_id: int | None,
