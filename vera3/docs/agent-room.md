@@ -1193,8 +1193,9 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 как `watchdog step <имя> failed after <N>s` с трассой, истечение срока как
 `watchdog step <имя> timed out after <N>s (limit <срок>s)`. Собственный `TimeoutError`
 шага считается ошибкой. Следующий шаг продолжает работу. При штатной остановке
-`Loops.finish` отменяет отдых и даёт активным группам завершить проход в пределах
-отведённого времени. Потеря блокировки владельца отменяет обе группы сразу.
+`Loops.finish` отменяет отдых и даёт каждой активной группе завершить текущий шаг
+в пределах отведённого времени. Следующий шаг уже не запускается.
+Потеря блокировки владельца отменяет обе группы сразу.
 
 Проверки находятся в `tests/unit/test_watchdog_steps.py`, `tests/unit/test_watchdog_cadence.py`,
 `tests/unit/test_office_janitor_loop.py` и `tests/unit/test_pult_loops.py`.
