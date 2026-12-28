@@ -16,13 +16,82 @@ _DOCS = re.compile(r"^vera3/docs/(?:[\w.-]+/)*[\w.-]+\.md$")
 # A new or removed file, a rename, another mode or a binary is not a small edit of the look.
 _SHAPE = ("new file mode", "deleted file mode", "old mode", "new mode", "rename ", "copy ",
           "Binary files ", "GIT binary patch")
-# Outside addresses, generated text, hidden or unclickable controls, and escapes that could disguise them.
-_UNSAFE = re.compile(
-    r"url\s*\(|@import|https?:|//[\w-]+\.|expression\s*\(|\\|\bcontent\s*:|"
-    r"display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?![.\d]*[1-9])|"
-    r"pointer-events\s*:|clip-path\s*:", re.IGNORECASE)
-REASON = ("Допущено по правилу визуальных правок без модельного ревью: изменены только существующие "
-          "стили ({styles}), строк {lines} из {limit}, без внешних адресов и скрытия элементов. CI зелёный.")
+_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_TOKEN = r"var\(--[\w-]+\)"
+_COLOR = re.compile(rf"#(?:[0-9a-fA-F]{{3}}|[0-9a-fA-F]{{6}})|{_TOKEN}")
+_LENGTH = re.compile(rf"(?P<number>{_NUMBER})(?P<unit>px|rem|em)")
+# The only properties the rule reads, with the values that cannot hide, move away or cover anything.
+_COLORS = ("color", "background-color", "border-color", "outline-color", "text-decoration-color")
+_SPACES = ("padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "margin",
+           "margin-top", "margin-right", "margin-bottom", "margin-left", "gap", "row-gap", "column-gap",
+           "border-radius")
+_PROPERTIES = (*_COLORS, *_SPACES, "font-size", "font-weight", "line-height", "letter-spacing")
+# A whole declaration on one line: it starts the line or follows `{` or `;`, and `;` or `}` ends it.
+_DECLARATION = re.compile(
+    rf"(?P<lead>(?:^|[{{;])\s*)(?P<name>{'|'.join(_PROPERTIES)})(?P<colon>\s*:\s*)"
+    r"(?P<value>[^;{}!]*[^;{}!\s])(?=\s*(?:!important\s*)?[;}])")
+# A comment, a string or an escape can make a line mean something else than it shows.
+_DISGUISE = ("/*", "*/", '"', "'", "\\")
+REASON = ("Допущено по правилу визуальных правок без модельного ревью: в существующих стилях ({styles}) "
+          "изменены только значения цвета, отступов, скругления и шрифта, строк {lines} из {limit}. CI зелёный.")
+
+
+def _within(value: str, limits: dict[str, tuple[float, float]]) -> bool:
+    length = _LENGTH.fullmatch(value)
+    if not length or length["unit"] not in limits:
+        return False
+    low, high = limits[length["unit"]]
+    return low <= float(length["number"]) <= high
+
+
+def _cosmetic(name: str, value: str) -> bool:
+    if name in _COLORS:
+        return bool(_COLOR.fullmatch(value))
+    if name in _SPACES:
+        parts = value.split()
+        return len(parts) <= 4 and all(
+            part == "0" or re.fullmatch(_TOKEN, part) or _within(part, {"px": (0, 64), "rem": (0, 4), "em": (0, 4)})
+            for part in parts)
+    if name == "font-size":
+        return _within(value, {"px": (10, 32), "rem": (0.65, 2), "em": (0.65, 2)})
+    if name == "font-weight":
+        return bool(re.fullmatch(r"[1-9]00|normal|bold", value))
+    if name == "line-height":
+        return bool(re.fullmatch(r"1(?:\.\d+)?|2(?:\.0+)?", value)) or _within(value, {"px": (14, 48)})
+    return value == "0" or _within(value, {"px": (0, 2), "em": (0, 0.2)})
+
+
+def _skeleton(line: str) -> str | None:
+    """The line with cosmetic values taken out, or None when one of them is not harmless."""
+    if any(mark in line for mark in _DISGUISE):
+        return None
+    if not all(_cosmetic(found["name"], found["value"]) for found in _DECLARATION.finditer(line)):
+        return None
+    return _DECLARATION.sub(lambda found: found["lead"] + found["name"] + found["colon"] + "?", line)
+
+
+def _only_values(body: str) -> int | None:
+    """Count of changed lines when every one differs from its old line only in cosmetic values."""
+    old: list[str] = []
+    new: list[str] = []
+    count = 0
+    for line in [*body.splitlines()[1:], " "]:
+        if line.startswith("-") and not new:
+            old.append(line[1:])
+        elif line.startswith("+"):
+            new.append(line[1:])
+        else:
+            if len(old) != len(new):
+                return None
+            for before, after in zip(old, new, strict=True):
+                shape = _skeleton(before)
+                if shape is None or shape != _skeleton(after):
+                    return None
+            count += len(old) + len(new)
+            old, new = [], []
+            if line.startswith("-"):
+                old.append(line[1:])
+    return count
 
 
 def reason(diff: str, changed_files: int) -> str | None:
@@ -42,12 +111,10 @@ def reason(diff: str, changed_files: int) -> str | None:
             continue
         if not _STYLE.match(name[2]):
             return None
-        changed = [line[1:] for line in body.splitlines()[1:] if line.startswith(("+", "-"))]
-        added = [line[1:] for line in body.splitlines()[1:] if line.startswith("+")]
-        # Added lines are read together: a declaration may be split across them.
-        if _UNSAFE.search(" ".join(added)):
+        changed = _only_values(body)
+        if changed is None:
             return None
-        lines += len(changed)
+        lines += changed
         styles.append(name[2].rpartition("/")[2])
     if not styles or lines > MAX_LINES:
         return None

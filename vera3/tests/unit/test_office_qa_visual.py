@@ -41,25 +41,51 @@ def test_docs_may_go_with_the_style_change():
     change(meta="deleted file mode 100644\n"),
     change(meta="old mode 100644\nnew mode 100755\n"),
     f"diff --git a/{CSS} b/{CSS}\nsimilarity index 100%\nrename from a\nrename to b\n",
-    change(body="+  color: red;\n" * 61),
-    change(body="+  background: url(x.png);\n"),
-    change(body="+  background:\n+    URL (//host.example/x);\n"),
-    change(body="+@import 'other.css';\n"),
-    change(body="+  display: none;\n"),
-    change(body="+  display:\n+  none;\n"),
-    change(body="+  visibility: hidden;\n"),
-    change(body="+  opacity: 0;\n"),
-    change(body="+  pointer-events: none;\n"),
-    change(body="+  content: 'ok';\n"),
-    change(body="+  background: u\\72l(x);\n"),
+    change(body="-  padding: 4px;\n+  padding: 8px;\n" * 31),
 ])
 def test_anything_else_goes_to_the_model(diff):
     assert visual.reason(diff, diff.count("diff --git ")) is None
 
 
-@pytest.mark.parametrize("body", ["+  opacity: 0.5;\n", "+  visibility: visible;\n", "-  display: none;\n"])
-def test_ordinary_look_is_not_mistaken_for_hiding(body):
-    assert visual.reason(change(body=body), 1)
+@pytest.mark.parametrize(("before", "after"), [
+    ("  block;", "  none;"),  # the value of an unchanged `display:` above
+    ("  display: block;", "  display:/**/none;"),
+    ("  display: none;", "  display: block;"),
+    ("  visibility: visible;", "  visibility: hidden;"),
+    ("  opacity: 1;", "  opacity: 0.5;"),
+    ("  position: static;", "  position: absolute;"),
+    ("  width: 34px;", "  width: 1px;"),
+    ("  color: #fff;", "  color: transparent;"),
+    ("  color: #ffffff;", "  color: #ffffff00;"),
+    ("  font-size: 14px;", "  font-size: 0;"),
+    ("  margin: 0;", "  margin: -999px;"),
+    ("  padding: 4px;", "  padding: 900px;"),
+    ("  color: #000;", "  color: #111 !important;"),
+    ("  color: #000;", "  color: #111; display: none;"),
+    ("  color: #000;", "  color: url(x.png);"),
+    ("  --tile-color: #000;", "  --tile-color: #111;"),
+    (".menu { color: #000; }", ".other { color: #000; }"),
+    ("  content: 'a;color: #000;';", "  content: 'a;color: #111;';"),
+    ("  padding: 4px", "  padding: 8px"),
+])
+def test_anything_but_a_cosmetic_value_goes_to_the_model(before, after):
+    assert visual.reason(change(body=f"-{before}\n+{after}\n"), 1) is None
+
+
+@pytest.mark.parametrize("body", ["+  color: #000;\n", "-  display: none;\n", "+  none;\n"])
+def test_an_added_or_removed_line_goes_to_the_model(body):
+    assert visual.reason(change(body=body), 1) is None
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("#dock button { width:50px; color:#000; }", "#dock button { width:50px; color:#111; }"),
+    ("a:hover{gap:4px;border-radius:6px}", "a:hover{gap:8px;border-radius:var(--radius-control)}"),
+    ("  line-height: 1.2;", "  line-height: 1.4;"),
+    ("  font-weight: 500;", "  font-weight: 600;"),
+    ("  font-size: 13px !important;", "  font-size: 14px !important;"),
+])
+def test_a_new_cosmetic_value_passes_by_rule(before, after):
+    assert visual.reason(change(body=f"-{before}\n+{after}\n"), 1)
 
 
 def test_a_cut_list_of_files_is_not_a_whole_change():
