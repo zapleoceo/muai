@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import String, cast, select, update
+from vera_shared.finance import explain_view
 from vera_shared.finance.explain_rules import identifies
 
 from dashboard.console.financier import (
@@ -74,6 +75,52 @@ async def _by_rule() -> dict[int, set[int]]:
         for tx_id, key in found:
             offered.setdefault(tx_id, set()).add(int(key.split(":")[1]))
     return offered
+
+
+APPLIED_BY = "financier:applied"
+
+
+def _same_words(left: Any, right: Any) -> bool:
+    return isinstance(left, str) and isinstance(right, str) and " ".join(left.split()) == " ".join(right.split())
+
+
+async def settle_applied(refs: set[str], now: datetime) -> int:
+    """Закрыть как принятые открытые предложения по правилу владельца, которые уже исполнены.
+
+    Операцию объяснили штатно (лента, `finance/feed/{tx}/classify`) теми же словами, что и в предложении, правило
+    действует в той же версии и всё ещё подходит операции. Строка получает `accepted`, а не `rejected`: запись и правило
+    не отменяются (`reject` для таких ключей снял бы запись), повторный проход ничего не находит, а `suggest` с тем же
+    ключом нового предложения не создаёт. Другая операция, другие слова, другая версия, иной контур — предложение
+    остаётся открытым: решает владелец. Ответ: сколько предложений закрыто.
+    """
+    t = suggestions_table.c
+    async with st._use() as s:
+        found = await s.execute(select(t.id, t.key, t.tx_id, t.payload).where(
+            t.kind == "explanation", t.status == "open", t.tx_id.is_not(None),
+            t.key.startswith(suggestions.RULE_PREFIX, autoescape=True)).order_by(t.id))
+        rows = [dict(row) for row in found.mappings()]
+    if not rows or not refs:
+        return 0
+    ids = sorted({row["tx_id"] for row in rows})
+    actual = await explain_view.visible_explanations(ids, refs)
+    live = {rule.id: rule for rule in await deps_plan.owner_rules()}
+    revoked = await deps_plan.revoked_rules()
+    undone = {tx_id for tx_id, _ in await deps_plan.undone_rules(ids)}
+    operations = {tx["id"]: tx for tx in await backlog_reads.operations(refs, named=True, only=ids)}
+    closed = 0
+    for row in rows:
+        _, rule_id, tx_id = (row["key"].split(":") + ["", ""])[:3]
+        rule = live.get(int(rule_id)) if rule_id.isdigit() else None
+        done, tx = actual.get(row["tx_id"]), operations.get(row["tx_id"])
+        if (rule is None or tx is None or done is None or done["status"] != "explained" or tx_id != str(row["tx_id"])
+                or row["tx_id"] in undone or row["payload"].get("version") != rule.version
+                or not _same_words(done["explanation"], row["payload"].get("explanation"))
+                or deps_plan.by_rules(tx, [rule], revoked) is None):
+            continue
+        async with st.atomic(), st._use() as s:
+            closed += (await s.execute(update(suggestions_table).where(t.id == row["id"], t.status == "open").values(
+                status="accepted", decided_at=now, decided_by=APPLIED_BY))).rowcount
+    return closed
 
 
 async def recheck_rules(refs: set[str]) -> None:

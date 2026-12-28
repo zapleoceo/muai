@@ -15,6 +15,8 @@ from dashboard.console.financier import (
     backlog_state,
     deps_ledger,
     deps_plan,
+    hidden_offers,
+    open_questions,
     pair_questions,
     suggestion_groups,
     suggestions,
@@ -445,6 +447,77 @@ async def test_no_rule_before_the_kind_can_be_stored(rules_db):
     assert await _answer(rules_db, 1, "Продукты", NOW) is False
     assert [r.id for r in await explain_owner_rules.rules()] == [old]
     assert (await explain_owner_rules.rule_history())[0]["op_type"] is None
+
+
+async def _rule_offers(db):
+    return await sql(db, "SELECT tx_id, status, decided_by FROM financier_suggestions WHERE key LIKE 'owner\\_rule:%'"
+                         " ESCAPE '\\' ORDER BY id")
+
+
+async def _offered(rules_db, clock):  # noqa: F811
+    await _seed_shop(rules_db, clock)
+    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
+
+
+async def test_offer_explained_by_the_owner_in_the_feed_is_accepted_not_rejected(rules_db, clock):  # noqa: F811
+    await _offered(rules_db, clock)
+    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
+    now = clock.now
+    assert await hidden_offers.settle_applied(CTX.refs, now) == 1
+    assert await _rule_offers(rules_db) == [(2, "accepted", hidden_offers.APPLIED_BY)]
+    assert not [r for r in await open_questions.scoped_suggestions() if r["kind"] == "explanation"]
+    assert await hidden_offers.settle_applied(CTX.refs, now) == 0  # повтор ничего не меняет
+    assert len(await _rules(rules_db)) == 1 and (await _rules(rules_db))[0][3:5] == (0, 1)  # правило действует
+    assert await sql(rules_db, "SELECT count(*) FROM fin_auto_journal") == [(0,)]  # проводку не отменяли
+    assert await sql(rules_db, "SELECT explanation FROM fin_transactions WHERE id = 2") == [("Продукты",)]
+    assert not await suggestions.reject((await sql(rules_db, "SELECT id FROM financier_suggestions"))[0][0])
+    clock.now = NOW + 5 * HOUR
+    await backlog.backlog_pass(CTX, _model(DONE)[0])  # повторный прогон: вопроса и дубля нет
+    assert await _rule_offers(rules_db) == [(2, "accepted", hidden_offers.APPLIED_BY)]
+    assert not await suggestions.open_list() and len(await _rules(rules_db)) == 1
+
+
+async def test_offer_stays_open_when_the_operation_is_explained_otherwise_or_changed(rules_db, clock):  # noqa: F811
+    await _offered(rules_db, clock)
+    await _answer(rules_db, 2, "Подарки", clock.now, future=False)  # другие слова: конфликт, решает владелец
+    assert await hidden_offers.settle_applied(CTX.refs, clock.now) == 0
+    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
+    await sql(rules_db, "UPDATE fin_transactions SET counterparty_raw = 'Other Shop' WHERE id = 2")  # содержание изменилось
+    assert await hidden_offers.settle_applied(CTX.refs, clock.now) == 0
+    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
+
+
+async def test_offer_is_not_closed_by_another_operation_scope_version_or_earlier_refusal(rules_db, clock):  # noqa: F811
+    await _offered(rules_db, clock)
+    await _answer(rules_db, 3, "Продукты", clock.now, future=False)  # другая операция
+    assert await hidden_offers.settle_applied(CTX.refs, clock.now) == 0
+    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
+    assert await hidden_offers.settle_applied({"mono:other"}, clock.now) == 0  # чужой контур
+    await sql(rules_db, "UPDATE financier_suggestions SET payload = json_set(payload, '$.version', 0)")
+    assert await hidden_offers.settle_applied(CTX.refs, clock.now) == 0  # прежняя версия правила
+    await sql(rules_db, "UPDATE financier_suggestions SET payload = json_set(payload, '$.version', 1)")
+    (offer,) = await suggestions.open_list()
+    assert await suggestions.reject(offer["id"])  # прежний отказ владельца остаётся отказом
+    assert await hidden_offers.settle_applied(CTX.refs, clock.now) == 0
+    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "rejected")]
+
+
+async def test_next_exact_match_is_explained_by_the_live_rule_once(rules_db, clock):  # noqa: F811
+    await _offered(rules_db, clock)
+    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
+    await hidden_offers.settle_applied(CTX.refs, clock.now)
+    await _add(rules_db, 6, name="Shop One", amount="-3", at="2026-01-10 09:00:00")
+    clock.now = NOW + 6 * HOUR
+    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    rows = await sql(rules_db, "SELECT tx_id, count(*) FROM fin_explanations GROUP BY tx_id")
+    assert all(count == 1 for _, count in rows) and 2 not in {tx for tx, _ in rows}  # по уже объяснённой записи нет
+    (rule, *_), = await _rules(rules_db)
+    assert await explain_owner_rules.revoke_rule(rule)
+    await _add(rules_db, 7, name="Shop One", amount="-2", at="2026-01-11 09:00:00")
+    clock.now = NOW + 7 * HOUR
+    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    assert await sql(rules_db, "SELECT count(*) FROM fin_explanations WHERE tx_id = 7") == [(0,)]  # отозванное не действует
 
 
 async def test_exact_rule_needs_the_same_recipient_account_direction_and_currency():
