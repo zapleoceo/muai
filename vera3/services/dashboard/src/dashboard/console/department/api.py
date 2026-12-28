@@ -42,6 +42,7 @@ class Duty(plans.Form):
     priority: int = Field(ge=0, le=1000)
     prompt: Prompt
     time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    weekday: int | None = Field(default=None, ge=0, le=6)  # только для kind="weekly"
 
 
 class Grants(plans.Form):
@@ -100,19 +101,23 @@ async def save_duty(key: Key, body: Duty) -> st.Row:
     if body.source == "schedule":
         if body.match:
             raise HTTPException(422, "Фильтр данных применим только к входящим событиям")
-        if body.kind != "daily" or not body.time:
-            raise HTTPException(422, "Укажите время ежедневного запуска")
+        if body.kind not in routing.TIME_KINDS or not body.time:
+            raise HTTPException(422, "Укажите вид расписания и время запуска")
+        if (body.kind == "weekly") != (body.weekday is not None):
+            raise HTTPException(422, "День недели нужен только для еженедельного запуска")
     else:
         _factory(body.source)
-        data.update(time=None, next=None)
+        data.update(time=None, next=None, weekday=None)
     async with st.atomic():
         await plans.current(body.agent)
         previous = await st.find(routing.DUTY, key)
         if body.audience is None:
             data["audience"] = previous.get("audience", "shared") if previous else "shared"
         if body.source == "schedule":
-            same_schedule = previous and all(previous.get(k) == data[k] for k in ("source", "time", "enabled"))
-            data["next"] = previous.get("next") if same_schedule else plans.next_time({**data, "trigger": "daily"})
+            same_schedule = previous and all(
+                previous.get(k) == data[k] for k in ("source", "kind", "time", "weekday", "enabled"))
+            data["next"] = previous.get("next") if same_schedule else plans.next_time(
+                {**data, "trigger": body.kind, "weekday": body.weekday or 0})
         if body.enabled and body.kind in listener.events().get(body.source, []) and not any(
             d["enabled"] and (d["source"], d["kind"]) == (body.source, body.kind)
             for d in await st.rows(routing.DUTY)

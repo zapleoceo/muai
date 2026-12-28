@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.inbox.policy import DEFAULT_PROJECT, WORK_RULE
+from vera_shared.inbox.project_prompts import DEFAULT_PROJECT, DEFAULT_PROMPTS
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.task_status import FINAL_STATUSES
@@ -86,7 +86,7 @@ async def directory(response: Response) -> dict:
                       "area": doc.get("area", group.area), "description": doc.get("description", group.description),
                       "rev": doc.get("rev", 0), "active": sum(counts.get(k, 0) for k in keys),
                       "rules": {k: instructions.get(k, "") for k in scopes}})
-    return {"projects": items, "default_rule": DEFAULT_PROJECT, "work_rule": WORK_RULE}
+    return {"projects": items, "default_rule": DEFAULT_PROJECT, "default_rules": DEFAULT_PROMPTS}
 
 
 @router.post("/create", dependencies=[Depends(actions.require_same_origin)])

@@ -20,6 +20,7 @@ GONE = "ТЗ уже выдано или возвращено в очередь"
 FAILED = "PM не смог подготовить ТЗ"
 REFUSED = "ТЗ не принято"
 EMPTY = f"{REFUSED}: {EMPTY_BRIEF}"
+EMPTY_STOP = f"Не удалось 3 раза подряд: {EMPTY}"
 RULES = "Ожидаются правила проекта и PM"
 Row = dict[str, Any]
 log = logging.getLogger(__name__)
@@ -32,6 +33,10 @@ async def intake() -> None:
             await _take(found["id"])
         except Exception as exc:  # one brief must not hold the others
             log.warning("Brief %s was not taken: %s", found["id"], type(exc).__name__)
+    try:
+        await office_pm.escalate_failed()
+    except Exception as exc:  # the queue above must go on
+        log.warning("Stopped briefs were not handed on: %s", type(exc).__name__)
 
 
 async def _take(key: str) -> None:
@@ -66,7 +71,11 @@ async def _follow(row: Row) -> None:
         if event["state"] == "done" and row.get("estimate_pending"):
             await _give_back(row, MISSING_ESTIMATE)
             return
-        # The engine itself has given up, for example the Broker keeps failing. A stop by the owner is a decision.
+        # A stop by the owner is a decision: the record is closed with its reason and nobody is asked.
+        if event["state"] == "cancelled" and not event.get("error"):
+            await office_pm.close(row["id"], office_pm.STOPPED_REASON)
+            return
+        # The engine itself has given up, for example the Broker keeps failing.
         if event["state"] == "failed" and (ready := await _unprepared(row, FAILED)):
             try:
                 async with st._use() as db, db.begin_nested():
@@ -74,7 +83,7 @@ async def _follow(row: Row) -> None:
                 return
             except Exception as exc:  # the message to Duet and DOT is the last resort
                 log.warning("Brief %s was not opened: %s", row["id"], type(exc).__name__)
-        await office_pm.give_up(row["id"], event.get("error") or "Обработка остановлена")
+        await office_pm.give_up(row["id"], event.get("error") or office_pm.STOPPED)
         return
     if (not row.get("estimate_pending") and office_pm.waits_quota(event) and event["waits"].startswith("Ждёт лимита подписки")
             and await _quota_to_pool(row, event)):
@@ -149,10 +158,10 @@ async def _stop(event: Row, row: Row) -> roles.Done | roles.Fail | None:
     return _failed(event, reason)
 
 
-def _failed(event: Row, reason: str) -> roles.Fail:
+def _failed(event: Row, reason: str, *, notification_only: bool = False) -> roles.Fail:
     async def effect() -> None:
         if row := await _live(event):
-            await office_pm.give_up(row["id"], reason)
+            await office_pm.give_up(row["id"], reason, notification_only=notification_only)
 
     return roles.Fail(reason, effect)
 
@@ -165,6 +174,16 @@ def _brief_task(event: Row) -> str | None:
     payload = data.get("payload") if isinstance(data, dict) else None
     task_id = payload.get("task_id") if isinstance(payload, dict) else None
     return task_id if isinstance(task_id, str) and task_id else None
+
+
+async def stopped_after_empty_briefs(row: Row) -> bool:
+    """Recognize the same terminal outcome on records saved before the explicit marker existed."""
+    if (not row.get("engine") or row.get("trusted") or row.get("estimate_pending") or row.get("ci_event_id")
+            or row.get("reason") != EMPTY_STOP):
+        return False
+    event = await store.find(row["engine"])
+    return bool(event and _brief_task(event) == row["id"] and event["state"] == "failed"
+                and event.get("error") == EMPTY_STOP and (event.get("memo") or {}).get("empty_briefs") == 2)
 
 
 async def _live(event: Row) -> Row | None:
@@ -250,6 +269,6 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | r
         reason = f"{REFUSED}: {exc}"
         if (reason == EMPTY and event["memo"].get("empty_briefs") == 2 and not row["trusted"]
                 and not row.get("estimate_pending") and not row.get("ci_event_id")):
-            return _failed(event, f"Не удалось 3 раза подряд: {reason}")
+            return _failed(event, EMPTY_STOP, notification_only=True)
         return roles.Again(reason)
     return _issue(event, {**basis, **ready})
