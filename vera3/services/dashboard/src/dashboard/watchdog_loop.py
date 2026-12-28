@@ -1,6 +1,6 @@
 """Фоновый цикл сторожа задач: раз в минуту. Где он идёт, решает `background`.
 
-Шаги надзора — один список `steps()`: имя, функция, срок, период (каждый какой проход).
+Две последовательные группы из одного списка `steps()` идут по независимым таймерам.
 Каждый шаг идёт под `asyncio.timeout(срок)` в `run_step`: сбой или истечение срока
 пишется в журнал с именем шага и длительностью и не останавливает остальные шаги и
 следующий проход. CancelledError (остановка дашборда) не глотается.
@@ -39,6 +39,8 @@ log = logging.getLogger(__name__)
 INTERVAL_S = 60
 JANITOR_EVERY = 15  # проходов сторожа задач
 CLIP_RETENTION_EVERY = 60
+_EXTERNAL = {"janitor", "mail_intake", "ci_incidents", "github_revisions"}
+_clock = time.monotonic
 
 
 @dataclass(frozen=True)
@@ -99,17 +101,44 @@ def _step(name: str) -> WatchdogStep:
     return next(s for s in steps() if s.name == name)
 
 
+async def _run_group(plan: list[WatchdogStep], interval_s: float, start: float,
+                     owner: asyncio.Task[object]) -> None:
+    """Сроки привязаны к старту. Несколько пропущенных сроков дают один проход."""
+    await pause(0)  # у Loops должна быть отметка обеих групп уже на первом шаге
+    due = dict.fromkeys((step.name for step in plan), 0)
+    tick = 0
+    while True:
+        for step in plan:
+            if interval_s:
+                tick = int((_clock() - start) // interval_s)
+            if tick >= due[step.name]:
+                due[step.name] = (tick // step.every + 1) * step.every
+                try:
+                    await run_step(step)
+                except asyncio.CancelledError:
+                    # TaskGroup сам не переносит отмену шага на соседнюю группу.
+                    # Отмена отдыха через Loops.finish сюда не попадает.
+                    if not owner.cancelling():
+                        owner.cancel()
+                    raise
+                # Loops.finish позволяет закончить текущий шаг, но не начать следующий.
+                await pause(0)
+        tick = min(due.values())
+        await pause(max(0.0, start + tick * interval_s - _clock()))
+
+
 async def watchdog_loop(interval_s: float = INTERVAL_S,
                         janitor_every: int = JANITOR_EVERY,
                         clip_retention_every: int = CLIP_RETENTION_EVERY) -> None:
-    tick = 0
     plan = steps(janitor_every, clip_retention_every)
-    while True:
-        for step in plan:
-            if tick % step.every == 0:
-                await run_step(step)
-        tick += 1
-        await pause(interval_s)
+    start = _clock()
+    owner = asyncio.current_task()
+    assert owner is not None
+    async with asyncio.TaskGroup() as group:
+        for external, name in ((False, "watchdog-db"), (True, "watchdog-io")):
+            lane = [step for step in plan if (step.name in _EXTERNAL) == external]
+            if lane:
+                group.create_task(_run_group(lane, interval_s, start, owner), name=name)
 
 
 async def janitor_pass() -> None:
