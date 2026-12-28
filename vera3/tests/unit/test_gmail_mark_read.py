@@ -10,6 +10,7 @@ from gmail_mark_read_kit import (
     HOURS_AGO,
     MAILBOX,
     MODIFY,
+    PLAIN,
     READONLY,
     SECRET,
     WORK,
@@ -172,6 +173,46 @@ async def test_no_clear_permit_means_no(sqlite_db, monkeypatch, answer):
     response = await post(transport)
     assert (response.status_code, response.json()["detail"]) == (502, "permit_unavailable")
     assert not google.requests
+
+
+PICTURE = {"mimeType": "image/png", "filename": "logo.png",
+           "headers": [{"name": "Content-ID", "value": "<logo>"},
+                       {"name": "Content-Disposition", "value": "inline; filename=logo.png"}]}
+
+
+@pytest.mark.parametrize("payload", [
+    {"mimeType": "multipart/related", "parts": [
+        PLAIN, {**PICTURE, "headers": [{"name": "Content-ID", "value": "<logo>"}]}]},
+    {"mimeType": "multipart/mixed", "parts": [PLAIN, PICTURE]},
+    {"mimeType": "multipart/related", "parts": [
+        PLAIN, {"mimeType": "image/png", "body": {"attachmentId": "synthetic"},
+                "headers": [{"name": "Content-ID", "value": "<logo>"}]}]},
+])
+async def test_ambiguous_image_still_keeps_the_letter(sqlite_db, monkeypatch, payload):
+    google = Gmail(payload=payload)
+    response = await post(await ready(sqlite_db, monkeypatch, google, "on"))
+    assert (response.status_code, response.json()["detail"]) == (409, "has_attachments")
+    assert not google.writes
+
+
+async def test_picture_of_the_body_does_not_keep_the_letter(sqlite_db, monkeypatch):
+    google = Gmail(payload={"mimeType": "multipart/related", "parts": [PLAIN, PICTURE]})
+    response = await post(await ready(sqlite_db, monkeypatch, google, "on"))
+    assert response.status_code == 200 and len(google.writes) == 1
+
+
+@pytest.mark.parametrize("parts", [
+    [PLAIN, {**PICTURE, "headers": [{"name": "Content-ID", "value": "<logo>"},
+                                    {"name": "Content-Disposition", "value": "attachment"}]}],
+    [PLAIN, {**PICTURE, "headers": []}],
+    [PLAIN, {**PICTURE, "mimeType": "application/pdf"}],
+    [PLAIN, PICTURE, {"mimeType": "application/pdf", "filename": "receipt.pdf"}],
+])
+async def test_file_next_to_a_picture_still_keeps_the_letter(sqlite_db, monkeypatch, parts):
+    google = Gmail(payload={"mimeType": "multipart/mixed", "parts": parts})
+    response = await post(await ready(sqlite_db, monkeypatch, google, "on"))
+    assert (response.status_code, response.json()["detail"]) == (409, "has_attachments")
+    assert not google.writes
 
 
 @pytest.mark.parametrize("mode", ["dry_run", "on"])

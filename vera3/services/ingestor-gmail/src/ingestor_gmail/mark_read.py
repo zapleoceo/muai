@@ -52,11 +52,24 @@ async def _permit(asked: MarkRead) -> None:
         raise HTTPException(409, str(answer["refused"]))
 
 
-def _has_file(part: dict[str, Any]) -> bool:
-    disposition = next((str(h.get("value", "")) for h in part.get("headers") or []
-                        if str(h.get("name", "")).lower() == "content-disposition"), "")
-    return (bool(part.get("filename")) or disposition.strip().lower().startswith("attachment")
-            or any(_has_file(child) for child in part.get("parts") or []))
+def _header(part: dict[str, Any], name: str) -> str:
+    return next((str(h.get("value", "")) for h in part.get("headers") or []
+                 if str(h.get("name", "")).lower() == name), "").strip()
+
+
+def _inline_image(part: dict[str, Any], disposition: str, related: bool) -> bool:
+    """Only an explicitly inline image inside a related MIME body is not a file."""
+    return (related and str(part.get("mimeType", "")).lower().startswith("image/")
+            and bool(_header(part, "content-id")) and disposition.split(";", 1)[0].strip() == "inline")
+
+
+def _has_file(part: dict[str, Any], related: bool = False) -> bool:
+    disposition = _header(part, "content-disposition").lower()
+    mime = str(part.get("mimeType", "")).lower()
+    own = (bool(part.get("filename")) or disposition.startswith("attachment") or mime.startswith("image/")
+           or bool((part.get("body") or {}).get("attachmentId")))
+    return (own and not _inline_image(part, disposition, related)
+            or any(_has_file(child, mime == "multipart/related") for child in part.get("parts") or []))
 
 
 def _labels(message: Any, message_id: str) -> list[str] | None:
