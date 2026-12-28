@@ -473,23 +473,29 @@ async def _confirm(clock, refs=None):  # noqa: F811
                                                now=clock.now)
 
 
-async def test_exact_confirmation_accepts_the_applied_offer_without_undo(rules_db, clock):  # noqa: F811
+@pytest.mark.parametrize("words", ["Продукты", "Продукты — овощи и фрукты"])
+async def test_exact_confirmation_accepts_the_applied_offer_without_undo(rules_db, clock, monkeypatch, words):  # noqa: F811
+    async def confirmed():
+        return CTX.refs
+
+    monkeypatch.setattr(open_questions.scope, "confirmed_refs", confirmed)
+    await sql(rules_db, "ALTER TABLE fin_accounts ADD COLUMN source TEXT NOT NULL DEFAULT 'mono'")
     await _offered(rules_db, clock)
     assert (await _marks())[2] is None  # пока операцию не объяснили, подтверждать нечего
-    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
+    await _answer(rules_db, 2, words, clock.now, future=False)
     assert await backlog.backlog_pass(CTX, _model(DONE)[0])  # проход очереди сам предложение не закрывает
     assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
     shown = [r for r in await open_questions.scoped_suggestions() if r["kind"] == "explanation"]
     assert shown[0]["applied"] and shown[0]["seen"]
     assert [i["applied"] for i in (await open_questions.open_questions())["items"] if i["kind"] == "explanation"] == [shown[0]["applied"]]
-    assert await _confirm(clock) is True
+    assert await open_questions.confirm_applied(shown[0]["id"], shown[0]["seen"], shown[0]["applied"])
     assert await _rule_offers(rules_db) == [(2, "accepted", hidden_offers.APPLIED_BY)]
     assert not [r for r in await open_questions.scoped_suggestions() if r["kind"] == "explanation"]
     offer_id = (await sql(rules_db, "SELECT id FROM financier_suggestions"))[0][0]
     assert await hidden_offers.confirm_applied(offer_id, CTX.refs, seen="x", operation="y", now=clock.now) is False  # повтор
     assert len(await _rules(rules_db)) == 1 and (await _rules(rules_db))[0][3:5] == (0, 1)  # правило действует
     assert await sql(rules_db, "SELECT count(*) FROM fin_auto_journal") == [(0,)]  # проводку не отменяли
-    assert await sql(rules_db, "SELECT explanation FROM fin_transactions WHERE id = 2") == [("Продукты",)]
+    assert await sql(rules_db, "SELECT explanation FROM fin_transactions WHERE id = 2") == [(words,)]
     assert not await suggestions.reject(offer_id)  # закрытое отказом не станет
     clock.now = NOW + 5 * HOUR
     await backlog.backlog_pass(CTX, _model(DONE)[0])  # повторный прогон: вопроса и дубля нет
@@ -506,16 +512,40 @@ async def test_confirmation_is_refused_for_other_words_or_more_detail(rules_db, 
     assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
 
 
-async def test_confirmation_is_refused_when_the_operation_changed_after_reading(rules_db, clock):  # noqa: F811
+@pytest.mark.parametrize("change", [
+    "UPDATE fin_transactions SET counterparty_raw = 'Other Shop' WHERE id = 2",
+    "UPDATE fin_transactions SET amount = -10 WHERE id = 2",
+    "UPDATE fin_transactions SET at = '2026-01-06 09:01:00' WHERE id = 2",
+    "UPDATE fin_transactions SET currency = 'EUR' WHERE id = 2",
+    "UPDATE fin_transactions SET op_type = 'statement' WHERE id = 2",
+    "UPDATE fin_transactions SET explained_at = '2026-12-19 13:00:00' WHERE id = 2",
+    "UPDATE fin_transactions SET description = '' WHERE id = 2",
+    "UPDATE fin_accounts SET provider_ref = 'mono:other' WHERE id = 1",
+    "UPDATE fin_explain_rules SET archived = 1, revoked_at = '2026-01-01 00:00:00'",
+    "UPDATE financier_suggestions SET payload = json_set(payload, '$.note', 'new')",
+])
+async def test_confirmation_rechecks_the_snapshot_at_the_final_update(rules_db, clock, monkeypatch, change):  # noqa: F811
     await _offered(rules_db, clock)
     await _answer(rules_db, 2, "Продукты", clock.now, future=False)
     offer, seen, applied = await _marks()
-    for change in ("UPDATE fin_transactions SET counterparty_raw = 'Other Shop' WHERE id = 2",
-                   "UPDATE fin_transactions SET amount = -10 WHERE id = 2",
-                   "UPDATE fin_transactions SET description = 'новое содержание' WHERE id = 2"):
-        await sql(rules_db, change)
-        with pytest.raises(suggestions.Changed):
-            await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
+    real_applied = hidden_offers._applied
+    read_rules = deps_plan.owner_rules
+
+    async def with_late_change(row, refs):
+        result = await real_applied(row, refs)
+        assert result is not None
+
+        async def change_after_snapshot():
+            rules = await read_rules()
+            await sql(rules_db, change)
+            return rules
+
+        monkeypatch.setattr(deps_plan, "owner_rules", change_after_snapshot)
+        return result
+
+    monkeypatch.setattr(hidden_offers, "_applied", with_late_change)
+    with pytest.raises(suggestions.Changed):
+        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
     assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
 
 
@@ -531,6 +561,9 @@ async def test_confirmation_is_refused_for_another_operation_scope_or_stale_mark
         await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen="0" * 32, operation=applied, now=clock.now)
     with pytest.raises(suggestions.Changed):  # отпечаток операции не тот
         await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation="0" * 32, now=clock.now)
+    await sql(rules_db, "UPDATE financier_suggestions SET payload = json_set(payload, '$.note', 'new')")
+    with pytest.raises(suggestions.Changed):
+        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
     assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
 
 
@@ -550,23 +583,6 @@ async def test_confirmation_is_refused_for_a_new_rule_version_revoked_rule_or_ea
     assert await suggestions.reject(offer["id"])  # отказ владельца остаётся отказом
     assert await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now) is False
     assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "rejected")]
-
-
-async def test_guard_in_the_closing_statement_stops_a_race_with_revocation(rules_db, clock, monkeypatch):  # noqa: F811
-    await _offered(rules_db, clock)
-    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
-    offer, seen, applied = await _marks()
-    real = hidden_offers._applied
-
-    async def revoked_meanwhile(row, refs):
-        found = await real(row, refs)  # сверка успела пройти, затем правило отозвали
-        await sql(rules_db, "UPDATE fin_explain_rules SET archived = 1, revoked_at = '2026-01-01 00:00:00'")
-        return found
-
-    monkeypatch.setattr(hidden_offers, "_applied", revoked_meanwhile)
-    with pytest.raises(suggestions.Changed):
-        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
-    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
 
 
 async def test_repeated_confirmation_closes_once(rules_db, clock):  # noqa: F811

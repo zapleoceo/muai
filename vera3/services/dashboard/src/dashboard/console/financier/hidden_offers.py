@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import String, cast, select, text, update
+from sqlalchemy import DateTime, Numeric, String, bindparam, cast, select, text, update
 from vera_shared.db.engine import get_session
 from vera_shared.finance.explain_rules import identifies
 
@@ -19,6 +19,8 @@ from dashboard.console.financier import (
     review_memory,
     suggestions,
 )
+from dashboard.console.financier.deps import rows
+from dashboard.console.financier.journal import named_in
 from dashboard.console.financier.pair_questions import PAST
 from dashboard.console.financier.tables import REVISION, suggestions_table
 from dashboard.console.studio_team import state as st
@@ -80,13 +82,14 @@ async def _by_rule() -> dict[int, set[int]]:
 APPLIED_BY = "owner:applied"
 _SNAPSHOT = ("id", "account_id", "at", "amount", "currency", "counterparty_raw", "description", "op_type",
              "explained_at", "explanation")
-_LIVE_RULE = text(
-    "EXISTS (SELECT 1 FROM fin_explain_rules r WHERE r.id = :rule AND r.version = :version AND r.source_ref = :answer"
-    " AND NOT r.archived AND r.revoked_at IS NULL)")
-_SAME_OPERATION = text(
-    "EXISTS (SELECT 1 FROM fin_transactions x WHERE x.id = :tx AND x.account_id = :account AND x.status = 'explained'"
-    " AND x.explained_by = 'owner' AND x.explanation = :words AND COALESCE(x.counterparty_raw, '') = :payee"
-    " AND COALESCE(x.description, '') = :text)")
+_CONFIRM_SCOPE = (
+    " FROM fin_transactions x JOIN fin_accounts a ON a.id = x.account_id"
+    " JOIN fin_explain_rules r ON r.id = :rule"
+    " WHERE x.id = :tx AND a.provider_ref IN :refs AND x.status = 'explained' AND x.explained_by = 'owner'"
+    " AND r.version = :version AND r.source_ref = :answer AND r.explanation = :words"
+    " AND NOT r.archived AND r.revoked_at IS NULL")
+_SNAPSHOT_COLUMNS = ", ".join(f"x.{field}, CAST(x.{field} AS TEXT) AS saved_{field}" for field in _SNAPSHOT)
+_UNCHANGED = " AND ".join(f"CAST(x.{field} AS TEXT) IS NOT DISTINCT FROM :saved_{field}" for field in _SNAPSHOT)
 
 
 def operation_mark(tx: Row) -> str:
@@ -94,26 +97,36 @@ def operation_mark(tx: Row) -> str:
     return suggestions.fingerprint(*(tx[name] for name in _SNAPSHOT))
 
 
+def _same_explanation(answer: object, proposed: str) -> bool:
+    if not isinstance(answer, str) or not proposed:
+        return False
+    return answer == proposed or any(
+        answer.startswith(proposed + separator) and answer[len(proposed + separator):].strip()
+        for separator in (": ", " — "))
+
+
 async def _applied(row: Row, refs: set[str]) -> tuple[Any, Row] | None:
     """Правило и операция, если предложение уже исполнено именно им: иначе None.
 
     Нужны все связи сразу, нечёткого сравнения слов нет: ключ `owner_rule:<правило>:<операция>` и состав предложения
     называют одно и то же правило и одну операцию; правило действует, его версия и ответ-источник те, что в
-    предложении; операция в личном контуре, её ответ записан владельцем (а не кодом) и совпадает с предложенным
-    слово в слово; правило всё ещё подходит операции.
+    предложении; операция в личном контуре и её ответ записан владельцем. Правило подходит той же операции,
+    а ответ повторяет его формулировку целиком, при необходимости с уточнением после явного разделителя.
     """
     parts = row["key"].split(":")
     payload = row["payload"]
     if (row["kind"] != "explanation" or row["tx_id"] is None or not refs or len(parts) != 3
             or f"{parts[0]}:" != suggestions.RULE_PREFIX or not parts[1].isdigit() or parts[2] != str(row["tx_id"])
-            or payload.get("source") != "owner_rule" or payload.get("rule_id") != int(parts[1])):
+            or payload.get("source") != "owner_rule" or payload.get("rule_id") != int(parts[1])
+            or named_in(row) != {row["tx_id"]}):
         return None
     rule = next((one for one in await deps_plan.owner_rules() if one.id == int(parts[1])), None)
     if (rule is None or not rule.source_ref or payload.get("version") != rule.version
+            or payload.get("explanation") != rule.explanation
             or payload.get("answer") != rule.source_ref):
         return None
     tx = next(iter(await backlog_reads.operations(refs, named=True, only=[row["tx_id"]])), None)
-    if (tx is None or not isinstance(tx["explanation"], str) or tx["explanation"] != payload.get("explanation")
+    if (tx is None or not _same_explanation(tx["explanation"], rule.explanation)
             or deps_plan.by_rules(tx, [rule], await deps_plan.revoked_rules()) is None):
         return None
     return rule, tx
@@ -139,7 +152,7 @@ async def confirm_applied(suggestion_id: int, refs: set[str], *, seen: str, oper
     """
     t = suggestions_table.c
     async with get_session() as s:
-        found = (await s.execute(select(suggestions_table).where(
+        found = (await s.execute(select(suggestions_table, cast(t.payload, String).label("saved_payload")).where(
             t.id == suggestion_id, t.status == "open").with_for_update())).mappings().first()
         if found is None:
             return False
@@ -150,13 +163,22 @@ async def confirm_applied(suggestion_id: int, refs: set[str], *, seen: str, oper
         if applied is None or operation_mark(applied[1]) != operation:
             raise suggestions.Changed(suggestion_id)
         rule, tx = applied
-        guard = {"rule": rule.id, "version": rule.version, "answer": rule.source_ref, "tx": tx["id"],
-                 "account": tx["account_id"], "words": tx["explanation"], "payee": tx["counterparty_raw"] or "",
-                 "text": tx["description"] or ""}
-        rule_guard = _LIVE_RULE.bindparams(**{k: guard[k] for k in ("rule", "version", "answer")})
-        same_operation = _SAME_OPERATION.bindparams(**{k: guard[k] for k in ("tx", "account", "words", "payee", "text")})
+        guard = {"rule": rule.id, "version": rule.version, "answer": rule.source_ref,
+                 "tx": tx["id"], "refs": sorted(refs), "words": rule.explanation}
+        lock = " FOR SHARE OF x, a, r" if s.bind.dialect.name == "postgresql" else ""
+        current = text(f"SELECT {_SNAPSHOT_COLUMNS}{_CONFIRM_SCOPE}{lock}").bindparams(
+            bindparam("refs", expanding=True)).columns(
+                at=DateTime(timezone=True), amount=Numeric(38, 8), explained_at=DateTime())
+        snapshot = next(iter(rows(await s.execute(current, guard))), None)
+        if snapshot is None or operation_mark(snapshot) != operation or rule not in await deps_plan.owner_rules():
+            raise suggestions.Changed(suggestion_id)
+        saved = {f"saved_{field}": snapshot[f"saved_{field}"] for field in _SNAPSHOT}
+        same_operation = text(f"EXISTS (SELECT 1{_CONFIRM_SCOPE} AND {_UNCHANGED})").bindparams(
+            bindparam("refs", expanding=True), **guard, **saved)
         done = await s.execute(update(suggestions_table).where(
-            t.id == suggestion_id, t.status == "open", rule_guard, same_operation
+            t.id == suggestion_id, t.status == "open", t.kind == row["kind"], t.key == row["key"],
+            t.tx_id == row["tx_id"], t.target_id.is_not_distinct_from(row["target_id"]),
+            cast(t.payload, String) == row["saved_payload"], same_operation,
         ).values(status="accepted", decided_at=now, decided_by=APPLIED_BY))
         if done.rowcount != 1:
             raise suggestions.Changed(suggestion_id)

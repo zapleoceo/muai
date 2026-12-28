@@ -71,23 +71,24 @@ async def open_questions() -> Row:
     items = []
     for row in shown:
         item = _view(row, known)
-        if row["id"] in marks or not _settled(item):
-            items.append({**item, "applied": marks.get(row["id"])})
+        mark = None if item["hidden"] else marks.get(row["id"])
+        if mark or not _settled(item):
+            items.append({**item, "applied": mark})
     return {"items": items, "has_more": len(rows) > LIMIT, "available": True}
 
 
-async def _hidden(rows: list[Row]) -> dict[int, int]:
+async def _hidden(rows: list[Row], refs: set[str]) -> dict[int, int]:
     """Сколько операций вне личных счетов названо в каждой строке."""
-    known = await feed.named(await scope.confirmed_refs(), {ident for row in rows for ident in named_in(row)})
+    known = await feed.named(refs, {ident for row in rows for ident in named_in(row)})
     return {row["id"]: len(named_in(row) - known.keys()) for row in rows}
 
 
 async def scoped_suggestions() -> list[Row]:
     """Сырые строки журнала. От строки, где названа операция вне личных счетов, остаются вид, время и их число."""
     rows = await suggestions.open_list()
-    hidden = await _hidden(rows)
-    marks = await hidden_offers.applied_marks([row for row in rows if not hidden[row["id"]]],
-                                              await scope.confirmed_refs())
+    refs = await scope.confirmed_refs()
+    hidden = await _hidden(rows, refs)
+    marks = await hidden_offers.applied_marks([row for row in rows if not hidden[row["id"]]], refs)
     return [{**{key: row[key] for key in ("id", "kind", "status", "created_at")},
              "payload": {"hidden": hidden[row["id"]], "text": PARTLY_HIDDEN}} if hidden[row["id"]]
             else {**row, "seen": suggestions.content_mark(row), "applied": marks.get(row["id"])} for row in rows]
@@ -98,7 +99,7 @@ class NamesHidden(LookupError):
 
 
 async def _all_shown(row: Row) -> None:
-    if (await _hidden([row]))[row["id"]]:
+    if (await _hidden([row], await scope.confirmed_refs()))[row["id"]]:
         raise NamesHidden(row["id"])
 
 
