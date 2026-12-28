@@ -209,7 +209,7 @@ async def test_first_scoped_batch_stops_unanswered_rows_without_legacy_retry(mon
 def test_only_canonical_final_project_is_marked_and_archive_pass_skips_scoped_signals():
     other, work = {"project": "other", WORK_MEMORY: True}, {"project": "itstep"}
     for result in (other, work):
-        triage_calls._scope(result, 1, {1})
+        triage_calls._scope(result, {1})
     assert WORK_MEMORY not in other and work[WORK_MEMORY] is True
     event = EventView(1, "slack", "work/reader", "1", "done", occurred_at=NOW, triage=work)
     target = Target("key", Mutation(event.ref, Change.NEW, 1), 1)
@@ -223,8 +223,8 @@ def test_moved_work_signals_cannot_be_extracted_in_another_project(project):
     classification = {"project": project, "nature": "world_event", "importance": 50, "needs_action": False}
     scoped = {**classification, "signals": signals}
     legacy = {**classification, "signals": signals}
-    triage_calls._scope(scoped, 1, {1})
-    triage_calls._scope(legacy, 2, set())
+    triage_calls._scope(scoped, {1})
+    triage_calls._scope(legacy, set())
     assert scoped == {**classification, "signals": []}
     assert legacy == {**classification, "signals": signals}
 
@@ -236,31 +236,42 @@ def test_moved_work_signals_cannot_be_extracted_in_another_project(project):
 
 
 @pytest.mark.asyncio
-async def test_changed_work_scope_closes_only_the_current_revision(monkeypatch):
-    event = EventView(1, "slack", "work/reader", "1", "done", occurred_at=NOW)
-    item = Claimed(Mutation(event.ref, Change.NEW, 2), 0, 1, "lease")
-    session = SimpleNamespace(execute=AsyncMock(return_value=SimpleNamespace(first=lambda: ("key", 1, False, 1, 2))))
+async def test_reclassified_guided_sibling_closes_only_the_current_revision(monkeypatch):
+    row = _row(2, "slack", "work/reader")
+    row.triage_metadata = {"project": "itstep", "signals": [{"type": "decision", "summary": row.content_text}]}
+    triage_calls._scope(row.triage_metadata, {1})
+    row.project = "veranda"  # A later project override leaves the original triage response intact.
+    event = EventView(row.id, row.source, row.account, row.source_event_id, "done", occurred_at=NOW,
+                      text=row.content_text, triage=row.triage_metadata)
+    context = EventContext(row.project, author=7)
+    item = Claimed(Mutation(event.ref, Change.NEW, 2), 0, row.id, "lease")
+    session = SimpleNamespace(get=AsyncMock(return_value=row),
+                              execute=AsyncMock(return_value=SimpleNamespace(first=lambda: ("key", 1, False, 2, 2))))
 
     @asynccontextmanager
     async def db():
         yield session
 
     monkeypatch.setattr(processing, "get_session", db)
+    monkeypatch.setattr(facts_worker, "_read", AsyncMock(return_value=(event, context, {})))
     fakes = {
         "lock_fact_writes": AsyncMock(), "load_accounts": AsyncMock(return_value=ACCOUNTS),
-        "readable_rows": AsyncMock(return_value={1}), "_same_revision": AsyncMock(return_value=True),
-        "_work_scope_current": AsyncMock(return_value=False), "_close": AsyncMock(),
+        "readable_rows": AsyncMock(return_value={2}), "_same_revision": AsyncMock(return_value=True),
+        "known_work_rows": AsyncMock(return_value={2}), "load_contexts": AsyncMock(return_value={2: context}),
+        "_close": AsyncMock(), "same_author": AsyncMock(return_value=True),
         "_postpone": AsyncMock(), "store_facts": AsyncMock(),
     }
     for name, fake in fakes.items():
         monkeypatch.setattr(processing, name, fake)
-    assert not await processing.finish_item(item, work_memory=True)
+    assert rule_facts(event, context, item.mutation)
+    assert await facts_worker._process(item, None, unmarked_is_work=True) == "outdated"
     fakes["_close"].assert_awaited_once()
     assert fakes["_close"].await_args.args[2:4] == (QueueStatus.SKIPPED, "work_scope_changed")
+    fakes["load_contexts"].assert_awaited_once()
     assert session.execute.await_args.args[1]["seq"] == 2
     fakes["store_facts"].assert_not_awaited()
     fakes["_postpone"].assert_not_awaited()
 
     fakes["_same_revision"].return_value = False
-    assert not await processing.finish_item(item, work_memory=True)
+    assert await facts_worker._process(item, None, unmarked_is_work=True) == "outdated"
     assert fakes["_postpone"].await_args.args[2] == "revision_changed"

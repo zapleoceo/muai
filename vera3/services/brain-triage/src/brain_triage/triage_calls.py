@@ -116,12 +116,15 @@ async def _request(rows: list[EventRow], messages: list[dict[str, str]], *, requ
     return response, meta, scoped
 
 
-def _scope(result: dict[str, Any], event_id: int, scoped: set[int]) -> None:
+def _scope(result: dict[str, Any], scoped: set[int]) -> None:
     result.pop(WORK_MEMORY, None)
-    if scoped and result.get("project") != "itstep":
-        result["signals"] = []
-    elif event_id in scoped:
+    if not scoped:
+        return
+    # The whole response shared the guidance, including results outside the candidate IDs.
+    if result.get("project") == "itstep":
         result[WORK_MEMORY] = True
+    else:
+        result["signals"] = []
 
 
 async def triage_one(event_row: EventRow, *, request_scope: set[int] | None = None) -> dict[str, Any] | None:
@@ -151,7 +154,7 @@ async def triage_one(event_row: EventRow, *, request_scope: set[int] | None = No
     parsed["importance"] = importance
 
     parsed = postprocess_triage(parsed, event_row.source, event_row.metadata_)
-    _scope(parsed, event_row.id, scoped)
+    _scope(parsed, scoped)
     parsed["triaged_by_provider"] = meta.get("provider")
     parsed["triaged_by_model"] = meta.get("model")
     parsed["triaged_at"] = utc_naive_now().isoformat()
@@ -208,7 +211,7 @@ async def triage_group_batch(
         item["importance"] = importance
         item.pop("event_id", None)
         item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
-        _scope(item, eid, scoped)
+        _scope(item, scoped)
         item["triaged_by_provider"] = meta.get("provider")
         item["triaged_by_model"] = meta.get("model")
         item["triaged_at"] = utc_naive_now().isoformat()
