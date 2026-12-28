@@ -39,11 +39,11 @@ async def _grant(*principals: str) -> None:
                              changed_by="owner", reason="тест")
 
 
-async def _queued(db, github):
+async def _queued(db, hub):
     """Сданная карточка с зелёным CI: запрос на выпуск ушёл, карточка в очереди."""
     ex, broker = await _handed_in(db)
-    github.ci("success")
-    await _look(github)
+    hub.ci("success")
+    await _look(hub)
     return ex, broker
 
 
