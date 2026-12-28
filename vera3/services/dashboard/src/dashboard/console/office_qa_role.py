@@ -25,6 +25,7 @@ from vera_shared.room.task_errors import TaskBusy
 
 from dashboard.console import office_qa as review
 from dashboard.console import office_qa_github as github
+from dashboard.console import office_qa_visual as visual
 from dashboard.console.department import roles, store
 from dashboard.console.studio_team import state as st
 
@@ -332,14 +333,52 @@ async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
         if pull["base"]["sha"] != data["base"]:
             return _manual(item, revision, "База PR изменилась после проверки CI, ждём новую квитанцию", checkout=True)
         run = {"id": data["ci"], "head_commit": {"tree_id": data["tree"]}}
-        memo = review.begin(item, pull, run, await github.diff(item["repo"], pull["base"]["sha"], item["sha"]))
+        diff = await github.diff(item["repo"], pull["base"]["sha"], item["sha"])
+        memo = review.begin(item, pull, run, diff)
         memo["policy"] = policy.receipt
         if problem := await github.dropped_proposal(item["repo"], item["pr"], pull):
             return _refuse(item, revision, problem)
+        if rule := visual.reason(diff, pull["changed_files"]):
+            return await _by_rule(item, revision, data, memo, rule)
     text = await github.diff(item["repo"], memo["base"], item["sha"])
     if problem := qa_source.unapplied_in_diff(text):
         return _refuse(item, revision, problem)
     return review.request(memo, text, goal, policy.prompt)
+
+
+async def _build(item: Row, revision: int, data: Row, memo: Row) -> tuple[Any, Row, list[Row]]:
+    """(refusal, pull, runs): right before a verdict the PR, its CI and the tested tree must be unchanged."""
+    pull = await _review_pull(item)
+    runs = await github.runs_of(item["repo"], item["sha"])
+    if problem := qa_source.pull_problem(item, pull):
+        return _refuse(item, revision, problem), pull, []
+    current = qa_source.latest_linked_run(item, runs)
+    if pull.get("merged") and not current:
+        return _manual(item, revision, "PR слит во время проверки, сверьте checkout в логах CI", checkout=True), pull, []
+    if not current or current["status"] != "completed" or current["conclusion"] != "success":
+        return roles.Wait("CI этого SHA ещё не завершён успешно", POLL_S), pull, []
+    tree = await github.checkout_tree(item, pull, current)
+    if (not tree or current["id"] != memo["ci"] or current.get("run_attempt") != data.get("ci_attempt")
+            or memo["base"] != pull["base"]["sha"] or memo["tree"] != tree):
+        return _manual(item, revision, "Сборка изменилась или отсутствует квитанция checkout", checkout=True), pull, []
+    return None, pull, [_verified_run(item, pull, current, tree)]
+
+
+def _passed(item: Row, revision: int, reason: str, evidence: Row, approved: bool | None = True) -> roles.Done:
+    async def effect() -> None:
+        await _finish(item, revision, approved, reason, evidence)
+    return roles.Done(json.dumps({"approved": approved, "reason": reason}, ensure_ascii=False), effect)
+
+
+async def _by_rule(item: Row, revision: int, data: Row, memo: Row, reason: str) -> Any:
+    """A visual-only change: no model turn, the same build checks as before a model verdict."""
+    stop, _, _ = await _build(item, revision, data, memo)
+    if stop:
+        return stop
+    evidence = {"ci": memo["ci"], "ci_status": "success", "base": memo["base"], "policy": memo.get("policy"),
+                "rule": "visual-only", "reviews": [],
+                "coverage": {key: memo[key] for key in ("digest", "parts", "files", "unseen")}}
+    return _passed(item, revision, reason, evidence)
 
 
 async def prepare(row: Row) -> Any:
@@ -355,20 +394,9 @@ def _decide(answer: roles.Answer) -> Step:
         done = review.verdict(memo)
         if done is None:
             return roles.Again(f"Прочитано частей: {len(memo['reviews'])} из {memo['parts']}", memo=memo)
-        pull = await _review_pull(item)
-        runs = await github.runs_of(item["repo"], item["sha"])
-        if problem := qa_source.pull_problem(item, pull):
-            return _refuse(item, revision, problem)
-        current = qa_source.latest_linked_run(item, runs)
-        if pull.get("merged") and not current:
-            return _manual(item, revision, "PR слит во время проверки, сверьте checkout в логах CI", checkout=True)
-        if not current or current["status"] != "completed" or current["conclusion"] != "success":
-            return roles.Wait("CI этого SHA ещё не завершён успешно", POLL_S)
-        tree = await github.checkout_tree(item, pull, current)
-        if (not tree or current["id"] != memo["ci"] or current.get("run_attempt") != data.get("ci_attempt")
-                or memo["base"] != pull["base"]["sha"] or memo["tree"] != tree):
-            return _manual(item, revision, "Сборка изменилась или отсутствует квитанция checkout", checkout=True)
-        runs = [_verified_run(item, pull, current, tree)]
+        stop, pull, runs = await _build(item, revision, data, memo)
+        if stop:
+            return stop
         text = await github.diff(item["repo"], pull["base"]["sha"], item["sha"])
         state, why = review.still_current(memo, item, pull, runs, text)
         if state == "stale":
@@ -378,11 +406,7 @@ def _decide(answer: roles.Answer) -> Step:
         if state == "wait":
             return roles.Wait(why, POLL_S)
         approved, reason, evidence = done
-        evidence |= {"policy": memo.get("policy")}
-
-        async def effect() -> None:
-            await _finish(item, revision, approved, reason, evidence)
-        return roles.Done(json.dumps({"approved": approved, "reason": reason}, ensure_ascii=False), effect)
+        return _passed(item, revision, reason, evidence | {"policy": memo.get("policy")}, approved)
     return step
 
 

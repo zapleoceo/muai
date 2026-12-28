@@ -280,12 +280,12 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
                                  reason=waiting or stage + (" · " + why if why else "")))
 
 
-async def give_up(key: str, reason: str) -> None:
+async def give_up(key: str, reason: str, *, notification_only: bool = False) -> None:
     """Stop preparation, retain its receipt and bring it to the coordinators' attention atomically."""
     live = await st.require(KIND, key)
     if live["state"] not in ACTIVE:
         return
-    live = await st.put(KIND, key, dict(live, state=FAILED, reason=reason))
+    live = await st.put(KIND, key, dict(live, state=FAILED, reason=reason, notification_only=notification_only))
     for source in live["sources"]:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
@@ -307,6 +307,15 @@ async def _failure_notice(db: AsyncSession, key: str, body: str, *, task_id: str
         await add_message(db, room=office_room(), task_id=task_id, from_agent=pm_engine.PM,
                           to_agent=principal, status="blocked", message_id=f"{prefix}-{key}-{principal}",
                           body=f"{name}, {body}")
+
+
+async def _unassigned_failure_notice(db: AsyncSession, live: dict, reason: str) -> None:
+    key = live["id"]
+    then = ("Поручение нужно повторить." if live["trusted"] else
+            "Источник не доверенный, поэтому без ТЗ оно в общий пул не передаётся. "
+            f"Если работа нужна, откройте карточку {key} сами.")
+    await _failure_notice(db, key, f"подготовка ТЗ {key} остановлена. Проект: {live['project']}. "
+                                  f"Причина: {reason}. {then}")
 
 
 async def _keep_preparation(db: AsyncSession, live: dict, card: Task) -> None:
@@ -349,6 +358,10 @@ async def _escalate(db: AsyncSession, live: dict, reason: str, *, notify: bool =
     if live.get("event_id") is not None:
         refs.append({"kind": "event", "ref": str(live["event_id"])})
     personal = await initial_mark(db, live["project"], card, refs)
+    if live.get("notification_only"):
+        if notify and not personal and not private_project(live["project"]):
+            await _unassigned_failure_notice(db, live, reason)
+        return {"help_card": None}
     if private_project(live["project"]) and not personal:
         return None  # a protected project must not create an escalation in the shared scope
     owner = (next((p for p in pm_engine.PRIVATE_RECIPIENTS if private_recipient(p, None)), None)
@@ -369,11 +382,7 @@ async def _escalate(db: AsyncSession, live: dict, reason: str, *, notify: bool =
     if personal and created:
         await _failure_notice(db, key, "Подготовка ТЗ остановлена. Следующий шаг указан в карточке.", task_id=card)
     elif notify and not personal:
-        then = ("Поручение нужно повторить." if live["trusted"] else
-                "Источник не доверенный, поэтому без ТЗ оно в общий пул не передаётся. "
-                f"Если работа нужна, откройте карточку {key} сами.")
-        await _failure_notice(db, key, f"подготовка ТЗ {key} остановлена. Проект: {live['project']}. "
-                                      f"Причина: {reason}. {then}")
+        await _unassigned_failure_notice(db, live, reason)
     return {"help_card": card, "owner": owner, "next_step": step} if item is not None else None
 
 
@@ -393,6 +402,8 @@ async def close(key: str, reason: str) -> None:
 
 async def escalate_failed() -> None:
     """Every stopped record gets its owner once: those stopped before the rule, and those whose card did not open."""
+    from dashboard.console.pm_brief_role import stopped_after_empty_briefs
+
     for row in await st.rows(KIND, states=(FAILED,)):
         if "help_card" in row:
             continue
@@ -402,6 +413,9 @@ async def escalate_failed() -> None:
         async with st.atomic(), st._use() as db:
             live = await st.require(KIND, row["id"])
             if live["state"] != FAILED or "help_card" in live:
+                continue
+            if "notification_only" not in live and await stopped_after_empty_briefs(live):
+                await st.put(KIND, live["id"], dict(live, notification_only=True, help_card=None))
                 continue
             if extra := await _escalate(db, live, live["reason"]):
                 await st.put(KIND, live["id"], dict(live, **extra))

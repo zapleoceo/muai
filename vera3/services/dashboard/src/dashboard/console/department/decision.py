@@ -79,6 +79,23 @@ def memory_key(row: st.Row) -> str | None:
     return None
 
 
+def _included_sources(row: st.Row) -> frozenset[str]:
+    """Only successful server reads in this scheduled event can replace Studio summaries."""
+    included = set()
+    if row.get("economy") and row.get("prefetched"):
+        for action in row["actions"]:
+            result = action.get("result")
+            if (not action.get("prefetch") or action.get("status") != "done"
+                    or not isinstance(result, dict) or not result.get("revision")):
+                continue
+            if action["tool"] == "office.activity" and isinstance(result.get("items"), list):
+                included.add("activity")
+            if (action["tool"] == "office.sla" and action["args"].get("days") == 7
+                    and result.get("window_days") == 7 and "total" in result):
+                included.add("sla")
+    return frozenset(included)
+
+
 async def submit(row: st.Row, call: st.Row) -> st.Row:
     grants = await permissions(row)
     tools = [t for f in factories.catalog() for t in f["tools"] if t["id"] in grants["tools"]]
@@ -99,7 +116,8 @@ async def submit(row: st.Row, call: st.Row) -> st.Row:
     agent = {**agent, "persona": (agent["persona"] or "") + "\n" + _PROTOCOL}
     prompt = row["prompt"] + "\n" + json.dumps(context, ensure_ascii=False, default=str)
     return await engine.send(agent, prompt, row["priority"], call["ticket"], revision=row["policy_rev"],
-                             before_submit=lambda: permissions(row), before_post=sending.hold(call))
+                             before_submit=lambda: permissions(row), before_post=sending.hold(call),
+                             included_sources=_included_sources(row))
 
 
 def validate_actions(reply: Decision, grants: st.Row, row: st.Row) -> list[st.Row]:
