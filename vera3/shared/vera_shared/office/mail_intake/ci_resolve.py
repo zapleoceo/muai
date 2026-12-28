@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 import httpx
 
-from vera_shared.office.mail_intake import ci_github
+from vera_shared.office.mail_intake import ci_attempts, ci_github
 from vera_shared.office.mail_intake.ci_github import (
     SHA,
     GithubRateLimited,
@@ -189,29 +189,27 @@ async def _carries(http: httpx.AsyncClient, repo: str, number: int, merge: str,
 
 
 async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
-                 last: Failed, merges: list[tuple[int, str, int]]) -> int | None:
+                 failures: list[Failed], merges: list[tuple[int, str, int]]) -> int | None:
     """id прогона выкладки, который новее падений и несёт все слияния, иначе None."""
-    params = {"branch": base, "per_page": RECENT_RUNS}
-    if repo not in (AIBROKER_REPO, SIM):
-        params["status"] = "success"
-    body = await ci_github.get(http, f"/repos/{repo}/actions/workflows/{workflow}/runs", params)
-    for run in body["workflow_runs"]:
-        if run["event"] not in DEPLOY_EVENTS or (run["id"], run["run_attempt"]) <= last:
-            continue
-        # A newer interrupted run can replace origin before it reports failure or cancellation.
-        if repo in (AIBROKER_REPO, SIM) and (run.get("status"), run.get("conclusion")) != ("completed", "success"):
+    if repo in (AIBROKER_REPO, SIM):
+        run = await ci_attempts.latest_deploy(http, repo, workflow, base, failures)
+    else:
+        params = {"branch": base, "per_page": RECENT_RUNS, "status": "success"}
+        body = await ci_github.get(http, f"/repos/{repo}/actions/workflows/{workflow}/runs", params)
+        run = next((r for r in body["workflow_runs"] if r["event"] in DEPLOY_EVENTS
+                    and (r["id"], r["run_attempt"]) > max(failures)), None)
+    if not run:
+        return None
+    head = str(run["head_sha"])
+    if not SHA.fullmatch(head) or not await _deployed(http, repo, run):
+        return None
+    deployed = await _tree(http, repo, head)
+    if deployed is None:
+        return None
+    for number, merge, count in merges:
+        if not await _carries(http, repo, number, merge, count, head, deployed):
             return None
-        head = str(run["head_sha"])
-        if not SHA.fullmatch(head) or not await _deployed(http, repo, run):
-            return None
-        deployed = await _tree(http, repo, head)
-        if deployed is None:
-            return None
-        for number, merge, count in merges:
-            if not await _carries(http, repo, number, merge, count, head, deployed):
-                return None  # новейшая выкладка без этого изменения, старшие не в счёт
-        return run["id"]
-    return None
+    return run["id"]
 
 
 async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
@@ -247,7 +245,7 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
         deploys: list[int] = []
         for base, merges in bases.items():
             for workflow in sorted(known):
-                green = await _green(http, repo, workflow, quote(base, safe="/"), runs[-1], merges)
+                green = await _green(http, repo, workflow, quote(base, safe="/"), runs, merges)
                 if green is None:
                     return None
                 deploys.append(green)

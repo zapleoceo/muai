@@ -58,7 +58,8 @@ class Github:
     def merge(self, *, green_run: int = 100) -> None:
         self.pull.update(state="closed", merged_at="2026-12-27T10:00:00Z")
         self.green = [{**run_body(green_run, "success"), "event": "push",
-                       "head_branch": "master", "head_sha": "ef" * 20, "path": self.path}]
+                       "head_branch": "master", "head_sha": "ef" * 20, "path": self.path,
+                       "run_started_at": "2026-12-28T16:03:35Z", "updated_at": "2026-12-28T16:07:39Z"}]
 
     def close(self) -> None:
         self.pull.update(state="closed", merged_at=None)
@@ -93,9 +94,12 @@ class Github:
                 return httpx.Response(200, json=commit)
             if path.endswith("/pulls"):
                 return httpx.Response(200, json=self.branch_pr or [])
+            if path.endswith("/runs/15/attempts/1"):
+                return httpx.Response(200, json={**run_body(15), "run_started_at": "2026-12-28T15:58:41Z"})
             if path.endswith("/runs"):
                 green = request.url.params.get("status") == "success"
-                return httpx.Response(200, json={"workflow_runs": self.green if green else self.newest})
+                runs = self.green if green else self.newest
+                return httpx.Response(200, json={"workflow_runs": runs, "total_count": len(runs)})
             if path.endswith("/jobs"):
                 if path == "/repos/zapleoceo/sim/actions/runs/100/attempts/1/jobs":
                     return httpx.Response(200, json={"total_count": 1, "jobs": [{
@@ -262,6 +266,7 @@ async def test_deploy_receipt_requires_a_supported_current_workflow(github, repo
     if newer:
         pending = newer == "pending"
         github.newest.insert(0, {**github.green[0], "id": 101, "event": "workflow_dispatch",
+                                 "run_started_at": "2026-12-28T16:10:00Z",
                                  "status": "in_progress" if pending else "completed",
                                  "conclusion": None if pending else newer})
     if rolled_back:
@@ -272,6 +277,16 @@ async def test_deploy_receipt_requires_a_supported_current_workflow(github, repo
         assert result and result.deploys == (100,)
     else:
         assert result is None
+
+
+@pytest.mark.parametrize("result", ["cancelled", "failure", None])
+async def test_older_id_retried_after_green_must_not_close(github, result):
+    github.merge()
+    github.newest = [*github.green, {**github.green[0], "id": 12, "run_attempt": 2,
+                                     "run_started_at": "2026-12-28T16:15:00Z",
+                                     "status": "completed" if result else "in_progress", "conclusion": result}]
+    async with ci_github.client(github.transport()) as http:
+        assert await ci_resolve.resolve(http, "zapleoceo/aibroker", (370,), ((15, 1),), (7,)) is None
 
 
 @pytest.mark.parametrize("spoil", [

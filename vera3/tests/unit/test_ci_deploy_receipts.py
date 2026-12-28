@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from vera_shared.office.mail_intake import ci_github, ci_resolve
+from vera_shared.office.mail_intake import ci_attempts, ci_github, ci_resolve
 
 pytestmark = pytest.mark.asyncio
 REPO = "zapleoceo/aibroker"
@@ -19,13 +19,51 @@ async def test_extra_configuration_cannot_replace_the_server_receipt(monkeypatch
 async def test_newer_sim_deploy_rules_out_an_older_success(result):
     def runs(request):
         assert "status" not in request.url.params
-        run = {"event": "push", "run_attempt": 1, "status": "completed" if result else "in_progress"}
-        return httpx.Response(200, json={"workflow_runs": [
-            {**run, "id": 3, "conclusion": result}, {**run, "id": 2, "conclusion": "success"},
+        if request.url.path.endswith("/runs/10/attempts/1"):
+            return httpx.Response(200, json={"id": 10, "run_attempt": 1, "run_started_at": "2026-12-28T15:58:41Z"})
+        run = {"event": "push", "head_branch": "main", "run_attempt": 1, "status": "completed"}
+        return httpx.Response(200, json={"total_count": 2, "workflow_runs": [
+            {**run, "id": 11, "conclusion": "success", "run_started_at": "2026-12-28T16:03:35Z"},
+            {**run, "id": 2, "run_attempt": 2, "conclusion": result, "status": "completed" if result else "in_progress",
+             "run_started_at": "2026-12-28T16:15:00Z"},
         ]})
 
     async with ci_github.client(httpx.MockTransport(runs)) as http:
-        assert await ci_resolve._green(http, ci_resolve.SIM, 7, "main", (1, 1), [(311, MERGE, 1)]) is None
+        assert await ci_resolve._green(http, ci_resolve.SIM, 7, "main", [(10, 1)], [(311, MERGE, 1)]) is None
+
+
+@pytest.mark.parametrize("case", ["ok", "failed", "missing", "invalid", "tie", "duplicate", "short", "limit",
+                                  "stale", "wrong-incident", "missing-incident-time", "count-changed"])
+async def test_retry_on_second_page_needs_a_complete_timeline(case):
+    def answer(request):
+        if request.url.path.endswith("/runs/80/attempts/2"):
+            return httpx.Response(200, json={"id": 80, "run_attempt": 1 if case == "wrong-incident" else 2,
+                                             "run_started_at": None if case == "missing-incident-time"
+                                             else "2026-12-28T16:00:00Z"})
+        assert request.url.params["created"] == ">=2026-11-28"
+        count = 1000 if case == "limit" else 101
+        green = {"id": 100, "run_attempt": 1, "head_branch": "main", "event": "push", "status": "completed",
+                 "conclusion": "success", "run_started_at": "2026-12-28T16:01:00Z"}
+        if request.url.params["page"] == "1":
+            if case == "stale":
+                green["run_started_at"] = "2026-12-28T15:59:00Z"
+            runs = [green, *({"id": i, "event": "pull_request"} for i in range(101, 200))]
+        else:
+            stamp = {"missing": None, "invalid": "not UTC", "tie": green["run_started_at"],
+                     "stale": "2026-12-28T15:58:00Z"}.get(case, "2026-12-28T16:02:00Z")
+            if case == "count-changed":
+                count += 1
+            runs = [] if case == "short" else [
+                {**green, "id": 100 if case == "duplicate" else 2, "run_attempt": 2, "run_started_at": stamp,
+                 "conclusion": "failure" if case == "failed" else "success"}]
+        return httpx.Response(200, json={"total_count": count, "workflow_runs": runs})
+
+    async with ci_github.client(httpx.MockTransport(answer)) as http:
+        latest = await ci_attempts.latest_deploy(http, ci_resolve.SIM, 7, "main", [(80, 2)])
+        if case == "ok":
+            assert latest and latest["id"] == 2 and latest["run_attempt"] == 2
+        else:
+            assert latest is None
 
 
 @pytest.mark.parametrize("change,total", [
