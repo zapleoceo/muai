@@ -30,6 +30,14 @@ async def recent_done_rows(s: AsyncSession, since: datetime, *, predicate=True) 
     return list((await s.execute(q)).scalars().all())
 
 
+async def recent_done_fields(s: AsyncSession, since: datetime) -> Sequence[Row]:
+    """Поля для области, доставки и времени завершения без текстов карточки."""
+    t = RoomTaskRow
+    q = (select(t.room, t.task_id, t.status, t.updated_at, t.created_by, t.project, t.refs, t.paths)
+         .where(t.status == "done", t.updated_at >= since))
+    return (await s.execute(q)).all()
+
+
 def _on_board(since: datetime) -> ColumnElement[bool]:
     # Только недавнее завершение может ещё показывать результат как ожидающий доставки.
     t = RoomTaskRow

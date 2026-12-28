@@ -1,10 +1,11 @@
 """Owner dashboard projection; never mutates Room, queue, dispatch or receipts."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
@@ -66,12 +67,12 @@ def voice_delivery_phase(help_state: str | None, status: str,
     return SENDING
 
 
-def _marked(row: RoomTaskRow, mark: str) -> bool:
+def _marked(row: RoomTaskRow | Row, mark: str) -> bool:
     return any(isinstance(r, dict) and r.get("kind") == "source" and r.get("ref") == mark
                for r in row.refs or [])
 
 
-async def _source_authority(s: AsyncSession, room: str, known: list[RoomTaskRow]
+async def _source_authority(s: AsyncSession, room: str, known: list[RoomTaskRow | Row]
                             ) -> tuple[set[str], set[str]]:
     """Corroborate editable refs with server events; attested completions use their own receipt."""
     manual = {r.task_id for r in known if _marked(r, SOURCE_CONFIRMED)}
@@ -99,11 +100,11 @@ async def _source_authority(s: AsyncSession, room: str, known: list[RoomTaskRow]
     return confirmed, receipt_tasks
 
 
-async def load_voice_delivery(s: AsyncSession, rows: list[RoomTaskRow],
+async def load_voice_delivery(s: AsyncSession, rows: Sequence[RoomTaskRow | Row],
                               now: datetime) -> dict[tuple[str, str], str]:
     """Only fetch exact Listener/Vera bindings in the authorized help room."""
     room = help_room()
-    expected: dict[str, RoomTaskRow] = {}
+    expected: dict[str, RoomTaskRow | Row] = {}
     for row in rows:
         if row.room != room or row.status != "done" or row.created_by != AGENT:
             continue

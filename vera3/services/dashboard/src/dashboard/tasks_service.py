@@ -1,9 +1,11 @@
 """Задачи комнаты для пульта: раскладка по attention, той же функцией, что у MCP."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from sqlalchemy import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -56,6 +58,11 @@ class TaskItem:
     revision_links: list[Link] | None = None  # None: последнее событие ОТК ещё не читали
 
 
+def _delivery_pending(phase: str | None, now: datetime | None, closed_at: datetime | None) -> bool:
+    return (phase in (SENDING, CHECK) and now is not None and closed_at is not None
+            and now - closed_at <= DELIVERY_CHECK_WINDOW)
+
+
 def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
                now: datetime | None = None, closed_at: datetime | None = None,
                reason: str | None = None, revision_links: list[Link] | None = None) -> TaskItem:
@@ -70,8 +77,7 @@ def _task_item(row: RoomTaskRow, att: Attention, delivery: str | None,
             written = redact_view(row.waiting_reason) if row.waiting_reason else ""
             reason = att.label_ru + (f". {written}" if written else "")
         return TaskItem(row, att, delivery, reason, revision_links=revision_links)
-    fresh = (now is not None and closed_at is not None
-             and now - closed_at <= DELIVERY_CHECK_WINDOW)
+    fresh = _delivery_pending(delivery, now, closed_at)
     att = replace(att, label_ru=VOICE_STATUS_TEXT[delivery],
                   state=WAITING if fresh else att.state)
     return TaskItem(row, att, delivery, revision_links=revision_links)
@@ -181,6 +187,13 @@ async def load_recent_done(now: datetime, since: datetime) -> list[TaskItem]:
     async with get_session() as s:
         rows = await tasks_repo.recent_done_rows(s, since)
         return await _done_items(s, rows, now)
+
+
+async def pending_deliveries(s: AsyncSession, rows: Sequence[RoomTaskRow | Row], now: datetime) -> dict[Key, str]:
+    """Закрытые задачи, которые из-за доставки ещё показываются в работе."""
+    delivery = await load_voice_delivery(s, rows, now)
+    closed = await tasks_repo.closed_times(s, list(delivery))
+    return {key: phase for key, phase in delivery.items() if _delivery_pending(phase, now, closed.get(key))}
 
 
 async def filtered_completed_count(now: datetime, predicate) -> int:
