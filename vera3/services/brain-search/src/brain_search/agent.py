@@ -149,6 +149,8 @@ async def run_agent(
 
     trace = AgentTrace(cost_usd=evidence.cost)
     transcript: list[dict[str, str]] = []
+    search_results: dict[str, int] = {}
+    tool_number = 0
 
     # Одинаково на всех шагах: шаблон, правило о данных, инструменты, конфигурация, время.
     system = system_message(
@@ -265,8 +267,16 @@ async def run_agent(
             trace.steps.append({"step": step, **parsed, "observation": obs})
             transcript.append({"role": "assistant",
                                 "content": masked_json(parsed)[:2000]})
-            transcript.append({"role": "tool",
-                                "content": f"{name} → {_observation_text(name, obs)}"})
+            tool_number += 1
+            result = _observation_text(name, obs)
+            # Compare only the visible excerpt, after masking and attribution. Always run the tool.
+            if tool and tool.invoker == "builtin:search_events" and isinstance(obs, dict) and obs.get("events"):
+                first = search_results.setdefault(result, tool_number)
+                if first != tool_number:
+                    reference = f"показанная часть совпадает с результатом инструмента №{first} выше"
+                    if len(reference) < len(result):
+                        result = reference
+            transcript.append({"role": "tool", "content": f"{name} → {result}"})
             continue
 
         # Unknown action — record and continue

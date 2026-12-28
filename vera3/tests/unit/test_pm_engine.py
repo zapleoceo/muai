@@ -357,6 +357,49 @@ async def test_a_refused_brief_tells_the_model_what_to_fix(broker, bad, told):
     assert "previous_answer" not in asked and again == {**asked, "previous_answer": bad}  # it corrects its own draft
 
 
+async def test_empty_brief_rebuilt_without_a_draft(broker):
+    broker.replies = ["{}", "{}", BRIEF]
+    await order(trusted=False)
+    assert (await drive())["state"] == "done"
+    assert [json.loads(body["messages"][1]["content"]).get("previous_answer")
+            for body in broker.bodies] == [None, "{}", None]
+    async with get_session() as db:
+        card, = await db.scalars(select(RoomTaskRow))
+        assert "Проверить пульт" in card.next_action
+
+
+@pytest.mark.parametrize("other", ["не JSON", '{"Цель": "Проверить пульт"}', '{"Нужно": "abc"}'])
+async def test_ordinary_refusal_breaks_empty_streak(broker, other):
+    broker.replies = ["{}", "{}", other, "{}", "{}", BRIEF]
+    await order(trusted=False)
+    assert (await drive())["state"] == "done"
+    assert len(broker.bodies) == 6
+
+
+async def test_empty_brief_stays_visible_until_explicit_retry(broker):
+    broker.replies = ["{}"]
+    await order(trusted=False)
+    assert (await drive())["state"] == "failed"
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    assert len(broker.bodies) == 3
+    await _no_card()
+    assert (await brief_doc())["goal"] == "Добавить поле в Пульт"
+    assert "3 раза подряд" in (await shown())[0][2]
+    async with get_session() as db:
+        notices = list(await db.scalars(select(RoomMessageRow)))
+        assert sorted(m.to_agent for m in notices) == ["claude-duet", "dot"]
+        assert all(m.status == "blocked" and "откройте карточку c" in m.body for m in notices)
+    broker.replies = [BRIEF]
+    await order("again", trusted=False)
+    for _ in range(6):
+        await worker.tick(schedule=False)
+    assert len(broker.bodies) == 4 and not await shown()
+    async with get_session() as db:
+        card, = await db.scalars(select(RoomTaskRow))
+        assert card.task_id == "again" and "Проверить пульт" in card.next_action
+
+
 async def test_an_empty_field_does_not_refuse_the_brief(broker):
     broker.replies = [json.dumps({**json.loads(BRIEF), "Тесты": "", "Критерии": ["Экран открыт", "Ошибок нет"]})]
     await order()
@@ -557,7 +600,7 @@ async def test_a_failed_order_with_a_card_opened_by_hand_is_not_shown(broker):
 
 
 @pytest.mark.parametrize("fault,turns,reason", [
-    ("answer", 6, "ТЗ не принято"), ("effect", 1, "Ошибка шага"), ("broker", 3, "host_fault"), ("refusal", 1, "Плохой запрос")])
+    ("answer", 3, "ТЗ не принято"), ("effect", 1, "Ошибка шага"), ("broker", 3, "host_fault"), ("refusal", 1, "Плохой запрос")])
 async def test_a_constant_failure_stops_and_shows_the_reason(broker, monkeypatch, fault, turns, reason):
     broker.replies = [{"answer": "{}", "effect": BRIEF, "broker": {"status": "error", "error_code": "host_fault"},
                        "refusal": studio_broker.BrokerError(422, "Плохой запрос", status=422)}[fault]]

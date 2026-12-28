@@ -51,12 +51,27 @@ async def executor_binding(db, instance_id: str | None, epoch: int | None, princ
     return {"executor_instance": instance_id, "executor_epoch": epoch}
 
 
+async def room_provenance(db, task, policy: dict) -> bool:
+    """Only the Room admission transaction can bind an existing task to PM."""
+    ident = policy.get("room_event_id")
+    if type(ident) is not int or task.created_by == "intake" or task.room != office_room():
+        return False
+    proof = await db.get(Event, ident)
+    return bool(proof and (proof.room, proof.task_id, proof.kind, proof.agent, proof.source_kind)
+                == (task.room, task.task_id, "metadata_updated", "office_dashboard", "service")
+                and (proof.data or {}).get("action") == "pm_room_preparation"
+                and proof.data.get("project") == policy.get("project") == task.project)
+
+
 async def policy_for(db, task) -> dict | None:
     origin = getattr(task, "created_by", None)
-    if origin not in ("office_dashboard", "intake") or task.room != office_room():
+    if task.room != office_room():
         return None
     item = await db.get(Item, ("office_pm", task.task_id))
     if not item or ("access_required" not in item.body and not item.body.get("models")):
+        return None
+    if ((origin not in ("office_dashboard", "intake") or "room_event_id" in item.body)
+            and not await room_provenance(db, task, item.body)):
         return None
     if origin == "intake" and not await ci_provenance(db, task, item.body):
         return None

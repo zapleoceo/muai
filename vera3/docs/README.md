@@ -161,8 +161,11 @@
 | [office-access-library.md](./office-access-library.md) | Справочник доступов: роли по проектам, запрос доступа |
 | [pm-project-access.md](./pm-project-access.md) | Допуск проекта при приёме задач |
 | [pm-presence.md](./pm-presence.md) | Связь с исполнителями и возврат работы PM |
+| [office-pm-first-pass.md](./office-pm-first-pass.md) | Первый разбор разработки, подготовка ТЗ и повторная выдача |
 | [office-pm-recovery.md](./office-pm-recovery.md) | Восстановление подготовки ТЗ PM |
 | [office-pm-model-selection.md](./office-pm-model-selection.md) | Выбор модели и допуск исполнителя PM |
+| [pm-release-fairness.md](./pm-release-fairness.md) | Очерёдность проверки PR в ожидании выпуска |
+| [tasks/office-pm-completion-agents-tokens-20261228.md](./tasks/office-pm-completion-agents-tokens-20261228.md) | Проверка результата и следующего действия в Офисе |
 | [office-qa.md](./office-qa.md) | ОТК разработки |
 | [office-github-board.md](./office-github-board.md) | Состояние PR, CI и выпуска в карточке |
 | [office-guards.md](./office-guards.md) | Ограничители off/observe/enforce |
@@ -198,6 +201,7 @@
 | [office-panel.md](./office-panel.md) | Пульт my.zapleo.com: вход, API, экраны |
 | [pult-worker.md](./pult-worker.md) | Фоновые циклы Пульта: список, отдельная служба, один владелец |
 | [console-desktop.md](./console-desktop.md) | Рабочий стол владельца: окна, раскладка, стек, разделы и обновление |
+| [pult-attention-counter.md](./pult-attention-counter.md) | Счётчики вопросов и блокировок в меню Пульта |
 | [console-dashboard.md](./console-dashboard.md) | Дашборд пульта |
 | [console-activity.md](./console-activity.md) | Лента Офиса на рабочем столе |
 | [desktop-timeline.md](./desktop-timeline.md) | События сессий за час |

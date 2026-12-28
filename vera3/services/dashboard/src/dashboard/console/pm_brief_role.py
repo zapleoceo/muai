@@ -8,9 +8,9 @@ from vera_shared.office import common_pool, pm_engine, pm_model_fit
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE
 from vera_shared.redact_view import redact_view
 
-from dashboard.console import office_pm, pm_role
+from dashboard.console import office_pm, pm_research, pm_role
 from dashboard.console.department import roles, routing, store
-from dashboard.console.pm_brief import brief, order_terms
+from dashboard.console.pm_brief import EMPTY_BRIEF, brief, order_terms
 from dashboard.console.studio_team import state as st
 
 SOURCE = "office"
@@ -19,6 +19,7 @@ FAILURES = 6  # repeats in a row, about a quarter of an hour with the pauses of 
 GONE = "ТЗ уже выдано или возвращено в очередь"
 FAILED = "PM не смог подготовить ТЗ"
 REFUSED = "ТЗ не принято"
+EMPTY = f"{REFUSED}: {EMPTY_BRIEF}"
 RULES = "Ожидаются правила проекта и PM"
 Row = dict[str, Any]
 log = logging.getLogger(__name__)
@@ -145,6 +146,10 @@ async def _stop(event: Row, row: Row) -> roles.Done | roles.Fail | None:
         return roles.Done(f"{FAILED}: {event['error']}. Исходное поручение, ОТК обязателен.", to_pool)
     reason = f"Не удалось {event['failures']} раз подряд: {event['error']}"
 
+    return _failed(event, reason)
+
+
+def _failed(event: Row, reason: str) -> roles.Fail:
     async def effect() -> None:
         if row := await _live(event):
             await office_pm.give_up(row["id"], reason)
@@ -212,9 +217,21 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
         return _wait(event, RULES, {})
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
         return _issue(event, {"brief": row["brief"]})  # a compatible brief is already stored
+    related = await pm_research.research(row)
+    if related is None:
+        return _wait(event, "Подготовка приостановлена до повторной проверки карточки", {})
     correction = event.get("correction")
-    previous = await store.last_answer(event["id"]) if correction and correction.startswith(REFUSED) else None
-    return pm_role.brief_request(row, policy.prompt, basis, correction, previous)
+    memo = event.get("memo") or {}
+    empty = 0
+    if correction == EMPTY and event.get("error") == EMPTY and memo.get("basis") == basis:
+        empty = memo.get("empty_briefs", 0) + 1
+    # First let the model recover a misplaced draft. Then rebuild from the original order.
+    repair = correction and correction.startswith(REFUSED) and empty < 2
+    previous = await store.last_answer(event["id"]) if repair else None
+    request = pm_role.brief_request(row, policy.prompt, basis, correction, previous, related=related)
+    if empty:
+        request.memo["empty_briefs"] = empty
+    return request
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | roles.Again | roles.Wait:
@@ -230,5 +247,9 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Fail | r
     try:
         ready = brief(row, answer.text)
     except (ValueError, TypeError) as exc:
-        return roles.Again(f"{REFUSED}: {exc}")
+        reason = f"{REFUSED}: {exc}"
+        if (reason == EMPTY and event["memo"].get("empty_briefs") == 2 and not row["trusted"]
+                and not row.get("estimate_pending") and not row.get("ci_event_id")):
+            return _failed(event, f"Не удалось 3 раза подряд: {reason}")
+        return roles.Again(reason)
     return _issue(event, {**basis, **ready})

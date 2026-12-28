@@ -17,7 +17,7 @@ from vera_shared.inbox.delivery import (
     selection,
 )
 from vera_shared.office import common_pool, fitness, pm_lease_refusal, pm_owner_choice
-from vera_shared.office.dispatch import offers_repo
+from vera_shared.office.dispatch import offers_repo, retry_repo
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatcher_names import DISPATCHERS, SERVER_DISPATCHER
 from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED, PM_WAITING_ASSIGNEE, UNPREPARED
@@ -151,8 +151,11 @@ async def _deliver_pm(db, item, task, now, policy):
                 db, task, {**pending, "target": waiting_assignee}, exhausted)
         jobs.finish(item, "waiting_model", reason=reason, **retry_context,
                     due=now + timedelta(seconds=15))
-        return (automatic and task.responsible != PM_WAITING_ASSIGNEE
-                and is_canary(task.project))
+        if not automatic or not is_canary(task.project):
+            return False
+        return task.responsible != PM_WAITING_ASSIGNEE or (
+            not routes and not exhausted and pm_owner_choice.awaits_pick(task, policy)
+            and await retry_repo.has_free_broker(db, task.project, now))
     route = routes[replacement]
     await offers_repo.withdraw_open(db, task.room, task.task_id, now, "reassigned")
     attempt = details.get("attempt", 0) + 3
@@ -163,12 +166,6 @@ async def _deliver_pm(db, item, task, now, policy):
     why = selection.route_reason(route) if policy.get("models") else None
     pm.body = {**pm.body, "responsible": replacement, "executor_principal": route.principal,
                "executor_model": route.model, "executor_reason": why, **binding}
-    if policy.get("models") and route.below and pm.body.get("trusted", True) and not pm.body.get("qa_required"):
-        # A model below the brief is checked by QA, as the reason says. Once per card.
-        pm.body = {**pm.body, "qa_required": True}
-        await record_event(db, room=task.room, task_id=task.task_id, kind="qa_required", agent="office_dashboard",
-                           source_kind="service", data={"role": "developer", **{k: pm.body.get(k) for k in (
-                               "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
     await delivery_issue.issue(db, task, attempt, recipient=route.principal)
     item.body = {k: v for k, v in details.items() if k != "reason"} | retry_context
     await delivery_issue._record_sent(db, item, task, now, attempt, recipient=route.principal,
@@ -179,6 +176,12 @@ async def _deliver_pm(db, item, task, now, policy):
 
 async def _complete_pm_issue(db, task, pm, route, why: str | None) -> None:
     """A waiting brief is issued once, in the same locked transaction as its first delivery."""
+    if pm.body.get("models") and route.below and pm.body.get("trusted", True) and not pm.body.get("qa_required"):
+        # Release reads the QA event, including on reassignment of an already issued brief.
+        pm.body = {**pm.body, "qa_required": True}
+        await record_event(db, room=task.room, task_id=task.task_id, kind="qa_required", agent="office_dashboard",
+                           source_kind="service", data={"role": "developer", **{k: pm.body.get(k) for k in (
+                               "complexity", "models", "qa_required", "decision_reason", "executor_model")}})
     if pm.body.get("state") != "ready" or pm.body.get("stage") != CHOOSING:
         return
     waiting = pm.body.get("reason")

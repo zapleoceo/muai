@@ -7,7 +7,14 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from dashboard.console import agent_prompts, pult_bridge, session, studio
+from dashboard.console import (
+    agent_prompts,
+    prompt_catalog,
+    prompt_proposals,
+    pult_bridge,
+    session,
+    studio,
+)
 from dashboard.console.mount import mount_console
 from dashboard.console.pult_dispatch import PAGE, console_api
 from dashboard.console.pult_operations import OPERATIONS
@@ -163,6 +170,34 @@ async def test_projects_settings_and_agent_edits(dashboard, sqlite_db, monkeypat
         assert (await call("POST agents/roles", body={"id": "otk", "project": "vera",
                                                     "expected_version": 2, "prompt": "Edited"}))["ok"]
         save_role.assert_awaited_once_with("otk", "Edited", 2)
+
+
+@pytest.mark.asyncio
+async def test_prompt_proposals_are_decided_through_the_owner_pult(dashboard, sqlite_db):
+    key = "tool:vera:translate"
+    source = await prompt_catalog.get_prompt(key)
+    ident = await prompt_proposals.propose(key=key, rev=source["rev"], after=source["text"] + "\nКратко.",
+                                           reason="Уточнение", evidence=["#inbox:5"])
+    names = {"GET prompt-proposals", "GET prompt-proposals/accepted", "POST prompt-proposals/{ident}"}
+    async with _open_client() as c:
+        async def call(op, **kwargs):
+            return (await _tool(c, op, **kwargs))["structuredContent"]
+
+        listed = (await call("", name="pult_catalog", search="prompt-proposals"))["operations"]
+        assert set(listed) == names
+        # Executors of the Room get neither the catalog nor the call.
+        assert not {"pult_call", "pult_catalog"} & await _tool_names(c, ROOM_CLAUDE)
+        assert (await _tool(c, "GET prompt-proposals", token=ROOM_CLAUDE))["isError"]
+        item, = (await call("GET prompt-proposals"))["data"]["items"]
+        assert item["id"] == ident and item["stale"] is False
+        assert (await call("GET prompt-proposals/accepted"))["data"] == {"items": []}
+        path = {"ident": ident}
+        assert (await call("POST prompt-proposals/{ident}", path=path, body={"action": "ship"}))["status"] == 422
+        done = await call("POST prompt-proposals/{ident}", path=path, body={"action": "accept"})
+        assert done["ok"] and done["data"] == {"status": "accepted"}
+        assert (await call("POST prompt-proposals/{ident}", path=path, body={"action": "reject"}))["status"] == 409
+        assert (await call("GET prompt-proposals"))["data"]["items"] == []
+        assert [i["id"] for i in (await call("GET prompt-proposals/accepted"))["data"]["items"]] == [ident]
 
 
 @pytest.mark.asyncio
