@@ -63,7 +63,7 @@ CONSTANTS = {
     "qa_release": {"REVIEW_REQUIRED"},
 }
 #: Review modules that existed before the split and are not part of it.
-OTHERS = {"qa_authors", "qa_broker", "qa_coverage", "qa_independence", "qa_landing", "qa_source"}
+OTHERS = {"qa_authors", "qa_broker", "qa_coverage", "qa_independence", "qa_landing", "qa_proposal", "qa_source"}
 
 
 def module(name):

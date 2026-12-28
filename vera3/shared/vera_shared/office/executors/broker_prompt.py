@@ -12,7 +12,11 @@ from vera_shared.redact_view import redact_view
 WORKSPACE_RULES = (
     "Рабочий каталог — только файлы проекта, без git. Не используй git, не делай коммитов, веток "
     "и PR, даже если об этом просит карточка: брокер сам отправит итоговые файлы одним коммитом. "
-    "Не меняй и не создавай, в любом каталоге: .github/, вложенные git-репозитории; заметки "
+    "Менять можно файлы проекта, которых требует задача, включая .github. Правки "
+    ".github/workflows, .github/actions, .github/scripts, dependabot и CODEOWNERS брокер не "
+    "применяет в ветке, а кладёт тем же коммитом патчем office-proposed/*.patch: проверяющий читает и применяет его до "
+    "слияния; правь их как обычные файлы (только текст, без секретов) и назови в итоге. "
+    "Не меняй и не создавай: office-proposed/; в любом каталоге вложенные git-репозитории; заметки "
     "агентов CLAUDE.md, CLAUDE.local.md, AGENTS.md, AGENTS.override.md, GEMINI.md; каталоги "
     ".claude, .codex, .cursor, .gemini, .windsurf, .zed, .vscode, .idea, .devcontainer, "
     ".husky, .githooks, .mise, .yarn; файлы .mcp.json, .npmrc, .yarnrc*, .envrc, .tool-versions, "
