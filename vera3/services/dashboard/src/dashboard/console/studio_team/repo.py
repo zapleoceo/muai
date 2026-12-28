@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, delete, func, literal_column, select
+from sqlalchemy import ColumnElement, delete, exists, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_hub import HubAgentRow, HubCallRow, HubUpstreamRow
+from vera_shared.db.models_room import RoomTaskEventRow as TaskEvent
+from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.studio_items import get_body as get_body
 from vera_shared.db.studio_items import upsert as upsert
 from vera_shared.db.studio_state import LOCK_KEY as LOCK_KEY
@@ -62,6 +64,19 @@ async def count_attempts(s: AsyncSession, agent_id: str, since: str) -> int:
     query = select(func.count()).select_from(Item).where(
         Item.kind == "attempt", field("at") >= since, field("agent") == agent_id)
     return (await s.execute(query)).scalar_one()
+
+
+async def documented_help_decisions(s: AsyncSession, room: str, task_ids: list[str]) -> set[str]:
+    decision = (select(TaskEvent.id).where(
+        TaskEvent.room == Task.room, TaskEvent.task_id == Task.task_id,
+        TaskEvent.kind.in_(("done", "cancelled", "released", "recovered")))
+        .order_by(TaskEvent.id.desc()).limit(1).correlate(Task).scalar_subquery())
+    has_reason = or_(func.trim(TaskEvent.text, " \t\r\n") != "",
+                     func.trim(TaskEvent.data["owner_result"].as_string(), " \t\r\n") != "")
+    query = select(Task.task_id).where(
+        Task.room == room, Task.task_id.in_(task_ids), Task.status.in_(("done", "cancelled")),
+        exists().where(TaskEvent.id == decision, TaskEvent.kind == Task.status, has_reason))
+    return set(await s.scalars(query))
 
 
 async def hub_rows(s: AsyncSession) -> dict[str, list[dict[str, Any]]]:

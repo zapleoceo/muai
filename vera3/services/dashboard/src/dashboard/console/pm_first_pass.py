@@ -6,6 +6,7 @@ from datetime import datetime
 
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_engine, pm_intake, pm_owner_choice, pm_recovery
@@ -26,6 +27,8 @@ from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 
+INBOX_PREFIX = "vera-inbox-"
+
 
 def _new(card: Task) -> bool:
     return bool(card.status == "open" and not card.fencing_token and not card.owner and not card.lease_holder
@@ -37,6 +40,19 @@ def _new(card: Task) -> bool:
                 and not is_jira_only(card.project, card.task_id) and not jira_tracked(card.task_id, card.refs)
                 and not card.task_id.startswith("help-") and not _unconfirmed_voice(card.refs)
                 and not any(r.get("kind") in ("voice_event", "voice_command") for r in card.refs or ()))
+
+
+async def _inbox_recording(db: AsyncSession, card: Task) -> bool:
+    """Dispatcher cards from a talk recording already have their own workflow."""
+    if card.created_by != "office_dashboard" or not card.task_id.startswith(INBOX_PREFIX):
+        return False
+    event_id = card.task_id.removeprefix(INBOX_PREFIX)
+    if not event_id.isascii() or not event_id.isdecimal() or len(event_id) > 19:
+        return False
+    if not any(ref.get("kind") == "event" and ref.get("ref") == event_id for ref in card.refs or ()):
+        return False
+    ident = int(event_id)
+    return 0 < ident < 2**63 and await db.scalar(select(EventRow.source).where(EventRow.id == ident)) == "voice"
 
 
 async def available(db: AsyncSession, card: Task, now: datetime, *, pending: bool) -> bool:
@@ -51,17 +67,22 @@ async def available(db: AsyncSession, card: Task, now: datetime, *, pending: boo
                     and card.waiting_reason == MISSING_ESTIMATE)
     return bool(not refusal and card.auto_pickup and not card.waiting_reason
                 and card.responsible in pm_owner_choice.PENDING_ASSIGNEES
+                and not await _inbox_recording(db, card)
                 and len(card.refs or ()) < MAX_REFS and not has_pm_ref(card.task_id, card.refs or ()))
 
 
 async def pending_admission(card: Task) -> bool:
     """A skipped row still belongs to admission. A reminder must not change its eligibility."""
     try:
-        return bool(card.auto_pickup and card.status == "open" and pm_engine.takes_new() and auto_pickup()
-                    and card.responsible in pm_owner_choice.PENDING_ASSIGNEES
-                    and not card.waiting_reason and len(card.refs or ()) < MAX_REFS
-                    and not has_pm_ref(card.task_id, card.refs or ()) and _new(card)
-                    and await pm_intake.required(card.project, card.title, card.next_action or ""))
+        if not (card.auto_pickup and pm_engine.takes_new() and auto_pickup() and _new(card)
+                and card.responsible in pm_owner_choice.PENDING_ASSIGNEES
+                and not card.waiting_reason and len(card.refs or ()) < MAX_REFS
+                and not has_pm_ref(card.task_id, card.refs or ())):
+            return False
+        async with st._use() as db:
+            if await _inbox_recording(db, card):
+                return False
+        return await pm_intake.required(card.project, card.title, card.next_action or "")
     except Exception as exc:
         log.warning("Room PM admission check deferred (%s)", type(exc).__name__)
         return True

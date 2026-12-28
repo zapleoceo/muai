@@ -190,9 +190,14 @@ def by_owner(row: Row) -> bool:
 
 
 async def pm_task(ident: int, project: str, role: str, goal: str, priority: int,
-                  answer: str | None = None, *, trusted: bool = False) -> str | None:
+                  answer: str | None = None, *, trusted: bool = False, recording: bool = False) -> str | None:
+    """recording: the input is the record of a talk. It is not an order for development, so PM prepares no brief.
+
+    The command to Vera at the end of a record goes its own way (voice commands), the record stays an ordinary card."""
     from vera_shared.office import pm_intake as office_pm
 
+    if recording:
+        return None
     title = f"Проверка входящего №{ident}"
     if role != "tech" and not await office_pm.required(project, title, goal):
         return None

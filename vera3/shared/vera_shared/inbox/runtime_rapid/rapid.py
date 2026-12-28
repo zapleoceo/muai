@@ -201,7 +201,7 @@ async def _card(db: AsyncSession, row: Row, result: Row) -> str | None:
     goal = context.goal(result.get("brief"))
     if prepared := await gate.pm_task(ident, project, result["route"], goal or f"Проверить запрос №{ident}",
                                        priority, owner_answer(row),
-                                       trusted=gate.by_owner(row)):
+                                       trusted=gate.by_owner(row), recording=row["source"] == "voice"):
         result["pm_preparing"] = await pm_intake.preparing(prepared)
         return prepared
     if await gate.server_pickup(db, project):
