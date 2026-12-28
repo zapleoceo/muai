@@ -63,7 +63,29 @@ EXACT_GRANT_UPSTREAMS = frozenset({"sniffer/owner"})
 # Коннекторы, где чтение и запись выдаются отдельно, и их инструменты чтения. Любой другой их
 # инструмент, и будущий тоже, требует записи `проект/апстрим:write` у самого агента.
 WRITE = ":write"
-WRITE_GRANT_UPSTREAMS: dict[str, frozenset[str]] = {"aib/broker": frozenset({"catalog", "read"})}
+VERANDA = "personal/veranda"
+_VERANDA_WRITERS = frozenset({"dot", "claude-duet"})
+WRITE_GRANT_UPSTREAMS: dict[str, frozenset[str]] = {
+    "aib/broker": frozenset({"catalog", "read"}),
+    # Veranda PHP tool registry at 8410cad2. New tools require explicit classification.
+    VERANDA: frozenset({
+        "banya_checks", "banya_day_report", "banya_month_report", "banya_table_report", "banya_tables_list",
+        "bloggers_report", "cashflow_day_checks", "cashflow_day_column", "cashflow_day_revenue", "cashflow_month",
+        "employees_worked_hours", "kitchen_now", "kitchen_receipts",
+        "menu_admin_categories", "menu_admin_ingredient_categories", "menu_admin_ingredient_category",
+        "menu_admin_items", "menu_admin_prepacks", "menu_admin_product", "menu_admin_workshops",
+        "order_guest_lookup", "order_locations", "order_menu", "order_open_checks", "order_pickup_status",
+        "order_staff_status",
+        "payday_balances", "payday_cash_shift", "payday_cash_shift_transaction", "payday_cash_shifts",
+        "payday_checks", "payday_day", "payday_employees", "payday_expenses", "payday_finance_lookup",
+        "payday_finance_transaction", "payday_finance_transactions", "payday_ingredient", "payday_pack",
+        "payday_payment_method", "payday_payment_methods", "payday_storage", "payday_supplies", "payday_supply",
+        "payday_supply_catalog", "payday_supply_items", "payday_transfers",
+        "reservation_get", "reservation_halls", "reservation_tables", "reservations_list",
+        "roma_product_sales", "schedule_current", "schedule_staff", "schedule_versions",
+        "stoplist_active", "stoplist_history", "zapara_day", "zapara_range",
+    }),
+}
 
 
 def normalize_allow(entries: Iterable[str]) -> list[str]:
@@ -94,7 +116,7 @@ def allowed(allow: Iterable[str], project: str, upstream: str) -> bool:
     scope = f"{project}/{upstream}"
     if scope in EXACT_GRANT_UPSTREAMS:
         return scope in grants
-    return bool(grants & {ALL, project, scope, scope + WRITE})
+    return bool(grants & {ALL, project, scope} or scope != VERANDA and scope + WRITE in grants)
 
 
 def split_connector(connector: str) -> tuple[str, str]:
@@ -102,10 +124,18 @@ def split_connector(connector: str) -> tuple[str, str]:
     return project, slug
 
 
-def access_level(allow: Iterable[str], connector: str) -> Level:
+def _write_allowed(grants: set[str], connector: str, actor: str | None) -> bool:
+    if connector + WRITE not in grants:
+        return False
+    if connector != VERANDA:
+        return True
+    return actor in _VERANDA_WRITERS and allowed(grants, *split_connector(connector))
+
+
+def access_level(allow: Iterable[str], connector: str, *, actor: str | None = None) -> Level:
     """«write» бывает только там, где запись выдаётся отдельно от чтения."""
     grants = set(allow)
-    if connector in WRITE_GRANT_UPSTREAMS and connector + WRITE in grants:
+    if connector in WRITE_GRANT_UPSTREAMS and _write_allowed(grants, connector, actor):
         return "write"
     return "read" if allowed(grants, *split_connector(connector)) else "none"
 
@@ -116,9 +146,9 @@ def needs_write(project: str, upstream: str, tool: str) -> bool:
     return reading is not None and tool not in reading
 
 
-def tool_allowed(allow: Iterable[str], project: str, upstream: str, tool: str) -> bool:
+def tool_allowed(allow: Iterable[str], project: str, upstream: str, tool: str, *, actor: str | None = None) -> bool:
     """Право на инструмент. `*`, `проект` и `проект/апстрим` не дают записи там, где она отдельная."""
     grants = set(allow)
     if needs_write(project, upstream, tool):
-        return f"{project}/{upstream}{WRITE}" in grants
+        return _write_allowed(grants, f"{project}/{upstream}", actor)
     return allowed(grants, project, upstream)

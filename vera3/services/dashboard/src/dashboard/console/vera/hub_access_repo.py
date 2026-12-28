@@ -40,7 +40,7 @@ def client_view(row: HubAgentRow, inventory: Inventory) -> dict[str, Any]:
     stamp = [row.id, sorted(allow), row.enabled, row.access_generation,
              [[key, up.id, up.access_generation] for key, up in inventory.items()]]
     rev = int.from_bytes(sha256(json.dumps(stamp).encode()).digest()[:6], "big")
-    access = {key: {"level": access_level(allow, key), "via": access_via(allow, key)}
+    access = {key: {"level": access_level(allow, key, actor=row.name), "via": access_via(allow, key)}
               for key in shown(inventory)}
     return {"id": row.id, "name": row.name, "token_prefix": row.token_prefix, "enabled": row.enabled,
             "rev": rev, "access": access, "last_seen_at": row.last_seen_at}

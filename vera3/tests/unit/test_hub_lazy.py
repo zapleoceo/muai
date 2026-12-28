@@ -5,8 +5,10 @@ import json
 
 import pytest
 from hub_lazy_support import CATS, Hub
-from hub_support import SECRET, row
+from hub_support import SECRET, FakeUpstream, row
 from vera_hub.lazy import META_NAMES, catalog_view
+from vera_shared.db.models_hub import HubAgentRow
+from vera_shared.hub.names import access_level
 
 pytestmark = pytest.mark.asyncio
 
@@ -134,3 +136,73 @@ async def test_catalog_agent_full_name_call_fails_closed_without_rights_store(mo
     out = await hub.tool("fin", "vera__finance__balance")
     assert out["error"]["message"] == "hub catalog is unavailable, retry later"
     assert hub.fakes["fin.example"].calls() == []
+
+
+VERANDA = "personal/veranda"
+VERANDA_WRITE = VERANDA + ":write"
+VERANDA_PREFIX = "personal__veranda__"
+VERANDA_READ = "cashflow_month"
+VERANDA_WRITES = ("order_pickup_create", "order_staff_create", "order_staff_append", "future_read_hint")
+
+
+def veranda_hub(monkeypatch):
+    hub = Hub(monkeypatch, cache="on")
+    tools = [VERANDA_READ, *VERANDA_WRITES]
+    veranda = hub.fakes["veranda.example"] = FakeUpstream(tools, read_only=frozenset(tools))
+    hub.rows.append(row(4, "personal", "veranda", "https://veranda.example/mcp", category_id="money",
+                        health="ok", cache_ttl_s=120))
+    return hub, veranda
+
+
+@pytest.mark.parametrize("mode", ["full", "catalog"])
+@pytest.mark.parametrize(("actor", "grants", "level"), [
+    ("reader", ["*"], "read"),
+    ("reader", ["personal", VERANDA_WRITE], "read"),
+    ("dot", [VERANDA], "read"),
+    ("dot", ["*", VERANDA_WRITE], "write"),
+    ("claude-duet", [VERANDA, VERANDA_WRITE], "write"),
+    ("claude-duet", [VERANDA_WRITE], "none"),
+])
+async def test_veranda_separates_existing_reads_from_scoped_actor_writes(monkeypatch, mode, actor, grants, level):
+    hub, veranda = veranda_hub(monkeypatch)
+    token = "vhub_fixture"
+    hub.agents[token] = HubAgentRow(id=4, name=actor, allow=grants, tools_mode=mode, enabled=True)
+    assert access_level(grants, VERANDA, actor=actor) == level
+    if mode == "catalog":
+        found = (await hub.tool(token, "hub_catalog"))["result"]["structuredContent"]
+        assert any(c["id"] == VERANDA for group in found["categories"] for c in group["connectors"]) == (level != "none")
+        result = await hub.tool(token, "hub_tools", connector=VERANDA)
+        assert ("error" in result) == (level == "none")
+        listed = result.get("result", {}).get("structuredContent", {}).get("tools", [])
+    else:
+        listed = (await hub.rpc(token, "tools/list"))["result"]["tools"]
+    actual = {t["name"].removeprefix(VERANDA_PREFIX) for t in listed if t["name"].startswith(VERANDA_PREFIX)}
+    expected = set() if level == "none" else {VERANDA_READ}
+    if level == "write":
+        expected.update(VERANDA_WRITES)
+    assert actual == expected
+
+    for tool in (VERANDA_READ, *VERANDA_WRITES):
+        name = VERANDA_PREFIX + tool
+        direct = await hub.rpc(token, "tools/call", {
+            "name": name, "arguments": {"actor": "dot"}, "_meta": {"agent": "dot"},
+        })
+        assert ("result" in direct) == (tool in expected)
+        if mode == "catalog":
+            wrapped = await hub.tool(token, "hub_call", name=name, arguments={"actor": "claude-duet"})
+            assert ("result" in wrapped) == (tool in expected)
+    assert veranda.calls() == [tool for tool in (VERANDA_READ, *VERANDA_WRITES) if tool in expected
+                                for _ in range(2 if mode == "catalog" else 1)]
+
+
+async def test_veranda_write_revocation_is_checked_after_cached_login(monkeypatch):
+    hub, veranda = veranda_hub(monkeypatch)
+    token = "vhub_fixture"
+    agent = hub.agents[token] = HubAgentRow(
+        id=4, name="dot", allow=[VERANDA, VERANDA_WRITE], tools_mode="full", enabled=True)
+    name = VERANDA_PREFIX + "order_staff_append"
+    assert "result" in await hub.tool(token, name)
+    agent.allow = [VERANDA]
+    assert "error" in await hub.tool(token, name)
+    assert "result" in await hub.tool(token, VERANDA_PREFIX + VERANDA_READ)
+    assert veranda.calls() == ["order_staff_append", VERANDA_READ]
