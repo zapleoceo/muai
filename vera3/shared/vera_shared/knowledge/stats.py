@@ -52,6 +52,21 @@ class QueueStats:
     queue_lag: timedelta | None
 
 
+async def read_queue_status() -> dict[str, int]:
+    """Только итоговые счётчики очереди: без источников, причин и содержимого."""
+    async with get_session() as s:
+        row = (await s.execute(text("""
+            SELECT count(*) AS total,
+                   count(*) FILTER (WHERE status = 'pending') AS pending,
+                   count(*) FILTER (WHERE status = 'processing') AS processing,
+                   count(*) FILTER (WHERE status = 'done') AS done,
+                   count(*) FILTER (WHERE status = 'skipped') AS skipped,
+                   count(*) FILTER (WHERE status = 'failed') AS failed
+            FROM knowledge_queue
+        """))).mappings().one()
+    return dict(row)
+
+
 async def read_stats() -> QueueStats:
     """Без текста, имён и аккаунтов: закрытые источники сложены по виду."""
     now = utc_naive_now()
