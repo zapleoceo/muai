@@ -46,6 +46,7 @@ class Github:
         self.green: list[dict] = []
         self.newest: list[dict] = []
         self.compare = "ahead"
+        self.receipt_revision = "ahead"
         self.deploy: str | None = "success"
         self.at_head = "1" * 40  # содержимое файла PR в выложенной версии; в слиянии "1…1"
         self.step = "success"
@@ -64,7 +65,8 @@ class Github:
         def handle(request: httpx.Request) -> httpx.Response:
             path = request.url.path
             if "/compare/" in path:
-                return httpx.Response(200, json={"status": self.compare})
+                status = self.compare if f"/compare/{MERGE}..." in path else self.receipt_revision
+                return httpx.Response(200, json={"status": status})
             if path.endswith("/files"):
                 return httpx.Response(200, json=[{"filename": "vera3/shared/a.py"},
                                                  {"filename": "vera3/docs/a.md"}])
@@ -154,6 +156,36 @@ async def test_closed_without_merge_closes(sqlite_db, github):
     github.close()
     assert (await ci_close.run_once(github.transport()))["closed"] == 1
     assert "без слияния" in (await card(sqlite_db)).note
+
+
+@pytest.mark.parametrize(("repo", "receipt_revision", "rolled_back", "newer", "resolved"), [
+    ("zapleoceo/aibroker", "ahead", False, None, True),
+    ("zapleoceo/aibroker", "behind", False, None, False),
+    ("zapleoceo/aibroker", "ahead", True, None, False),
+    ("zapleoceo/sim", "ahead", False, None, False),
+    ("zapleoceo/aibroker", "ahead", False, "failure", False),
+    ("zapleoceo/aibroker", "ahead", False, "cancelled", False),
+    ("zapleoceo/aibroker", "ahead", False, "pending", False),
+    ("zapleoceo/muai", "ahead", False, "failure", True),
+])
+async def test_deploy_receipt_requires_a_supported_current_workflow(github, repo, receipt_revision, rolled_back,
+                                                                   newer, resolved):
+    github.merge()
+    github.receipt_revision = receipt_revision
+    github.newest = list(github.green)
+    if newer:
+        pending = newer == "pending"
+        github.newest.insert(0, {**github.green[0], "id": 101, "event": "workflow_dispatch",
+                                 "status": "in_progress" if pending else "completed",
+                                 "conclusion": None if pending else newer})
+    if rolled_back:
+        github.at_head = "2" * 40
+    async with ci_github.client(github.transport()) as http:
+        result = await ci_resolve.resolve(http, repo, (191,), ((15, 1),), (1,))
+    if resolved:
+        assert result and result.deploys == (100,)
+    else:
+        assert result is None
 
 
 @pytest.mark.parametrize("spoil", [

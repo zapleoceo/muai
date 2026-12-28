@@ -23,11 +23,16 @@ from vera_shared.office.mail_intake.ci_github import (
 )
 
 DEPLOY_EVENTS = ("push", "workflow_dispatch")
-RECENT_GREEN = 5
+RECENT_RUNS = 5
+AIBROKER_REPO = "zapleoceo/aibroker"
 #: репозиторий → (файл workflow, задание, шаг). Шаг проходит, только когда сервер подтвердил
 #: `deployed-sha` этого прогона. Нет репозитория в списке — выкладку доказать нечем.
-DEPLOY_RECEIPTS = {"zapleoceo/muai": (".github/workflows/deploy.yml", "deploy",
-                                      "Trigger restricted deploy")}
+DEPLOY_RECEIPTS = {
+    "zapleoceo/muai": (".github/workflows/deploy.yml", "deploy", "Trigger restricted deploy"),
+    AIBROKER_REPO: (".github/workflows/deploy.yml", "deploy", "Trigger restricted deploy"),
+}
+# AIbroker's older workflow used the same step name before requiring an exact server receipt.
+EXACT_DEPLOY_SINCE = {AIBROKER_REPO: "e958e349503a0742316398b8779b867893b52e96"}
 NOT_DEPLOYED = ("vera3/docs/", "vera3/tests/")
 PAGE = 100
 MAX_PAGES = 5  # дальше файлы PR не сверить
@@ -67,8 +72,14 @@ async def _deployed(http: httpx.AsyncClient, repo: str, run: dict[str, Any]) -> 
         http, f"/repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs",
         {"per_page": PAGE})
     jobs = [job for job in body["jobs"] if job["name"] == job_name]
-    return len(jobs) == 1 and jobs[0]["conclusion"] == "success" and any(
-        step["name"] == step_name and step["conclusion"] == "success" for step in jobs[0]["steps"])
+    if len(jobs) != 1 or jobs[0]["conclusion"] != "success" or not any(
+            step["name"] == step_name and step["conclusion"] == "success" for step in jobs[0]["steps"]):
+        return False
+    if minimum := EXACT_DEPLOY_SINCE.get(repo):
+        compared = await ci_github.get(http, f"/repos/{repo}/compare/{minimum}...{run['head_sha']}",
+                                        {"per_page": 1})
+        return compared["status"] in ("ahead", "identical")
+    return True
 
 
 async def _changed(http: httpx.AsyncClient, repo: str, number: int) -> set[str] | None:
@@ -107,12 +118,16 @@ async def _carries(http: httpx.AsyncClient, repo: str, number: int, merge: str,
 async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
                  last: Failed, merges: list[tuple[int, str]]) -> int | None:
     """id прогона выкладки, который новее падений и несёт все слияния, иначе None."""
-    body = await ci_github.get(
-        http, f"/repos/{repo}/actions/workflows/{workflow}/runs",
-        {"branch": base, "status": "success", "per_page": RECENT_GREEN})
+    params = {"branch": base, "per_page": RECENT_RUNS}
+    if repo != AIBROKER_REPO:
+        params["status"] = "success"
+    body = await ci_github.get(http, f"/repos/{repo}/actions/workflows/{workflow}/runs", params)
     for run in body["workflow_runs"]:
         if run["event"] not in DEPLOY_EVENTS or (run["id"], run["run_attempt"]) <= last:
             continue
+        # A newer interrupted run can replace origin before it reports failure or cancellation.
+        if repo == AIBROKER_REPO and (run.get("status"), run.get("conclusion")) != ("completed", "success"):
+            return None
         head = str(run["head_sha"])
         if not SHA.fullmatch(head) or not await _deployed(http, repo, run):
             return None
