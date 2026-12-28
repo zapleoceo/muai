@@ -126,13 +126,14 @@ def _equal_amounts(content: str) -> bool:
         start = matches[i - 1].end() if i else 0
         labels = list(_BANK_LABEL.finditer(content, max(start, match.start() - 220), match.start()))
         kind = labels[-1].lastgroup if labels else None
-        amount = parse_money(match)
-        if kind is None or amount is None:
+        if kind is None:
             return False
-        if kind != "fee":
-            if kind in found:
-                return False
-            found[kind] = amount
+        if kind == "fee":
+            continue  # A zero fee is not a parsable amount, and a fee never counts.
+        amount = parse_money(match)
+        if amount is None or kind in found:
+            return False
+        found[kind] = amount
     return set(found) == {"principal", "recipient"} and found["principal"] == found["recipient"]
 
 
