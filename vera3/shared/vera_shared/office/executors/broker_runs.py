@@ -28,7 +28,7 @@ from vera_shared.office.executors.broker_faults import (
     temporary_return,
 )
 from vera_shared.office.executors.broker_guard import handover_problem
-from vera_shared.office.executors.broker_instructions import UNCHECKED, reports_incomplete
+from vera_shared.office.executors.broker_instructions import UNCHECKED
 from vera_shared.office.executors.broker_journal import journal, read_rest
 from vera_shared.office.executors.broker_lease import lease_held, release_run, report
 from vera_shared.office.executors.broker_marks import UNREAD_MAX_S
@@ -100,7 +100,7 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict, outcome:
         run.pr = PullRequest(None, problem, UNCHECKED)
     if run.pr is None:
         try:
-            incomplete = outcome.kind == "completed" and reports_incomplete(outcome.detail)
+            incomplete = outcome.incomplete
             run.pr = await open_pull_request(published, run.base_branch, run.task_id,
                                              run.rework.replaces if run.rework else None,
                                              **({"incomplete": True} if incomplete else {}))

@@ -28,7 +28,8 @@ HANDOFF = {"filename": "docs/handoff/2026-12-28-nightly-catalog.md", "status": "
 REPORT = "**Ночное обновление каталога не реализовано и не выпущено.**"
 
 
-async def test_incomplete_handoff_stays_blocked_without_pr_or_repeat(sqlite_db, env, github, monkeypatch):
+@pytest.mark.parametrize("prefix", ["", "x" * 1600 + " "])
+async def test_incomplete_handoff_stays_blocked_without_pr_or_repeat(sqlite_db, env, github, monkeypatch, prefix):
     await _owner_online(monkeypatch)
     monkeypatch.setattr(broker_runs, "full_ci", lambda *_: pytest.fail("no CI hand-in"))
     monkeypatch.setenv(broker_pr.REPOS_ENV, "office=" + REPO)
@@ -45,14 +46,15 @@ async def test_incomplete_handoff_stays_blocked_without_pr_or_repeat(sqlite_db, 
     broker.emit(101, "workspace.ready", project_key="office", head_sha=BASE, branch="main")
     broker.emit(101, "workspace.published", project_key="office", branch=BRANCH,
                 base_sha=BASE, head_sha=SHA, files=1)
-    broker.emit(101, "run.completed", final_text=REPORT)
+    broker.emit(101, "run.completed", final_text=prefix + REPORT)
     await ex.pump()
     await ex.tick()
     task = await _task(sqlite_db)
     assert seen == [("GET", f"/repos/{REPO}/compare/{BASE}...{SHA}")]
     assert task.status == "blocked" and not task.lease_holder and not task.waiting_reason
     assert (task.title, task.next_action) == (original.title, original.next_action)
-    assert "нужна доработка" in task.note and REPORT in task.note
+    assert "нужна доработка" in task.note
+    assert (REPORT in task.note) == (not prefix)
     assert BRANCH in task.note and SHA in task.note
     assert not ex.runs and len(broker.submitted) == 1 and not await _requests(sqlite_db)
     async with sqlite_db() as db:

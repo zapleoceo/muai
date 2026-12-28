@@ -52,11 +52,14 @@ async def test_drift_requires_actual_pm_estimate(sqlite_db, github, monkeypatch)
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "sim")
     broker = subscription(monkeypatch, registered=False)
     await setup_sim(sqlite_db, github)
+    old = await st.require(KIND, CARD)
+    await st.put(KIND, CARD, dict(old, estimate_draft="Implement the old fix"))
     async with ci_github.client(github.transport()) as http:
         assert await ci_resolve.resolve(http, ci_resolve.SIM, (191,), ((15, 1),), (1,)) is None
     assert (await ci_close.run_once(github.transport()))["pm_review"] == 1
     doc = await st.require(KIND, CARD)
     assert doc["state"] == "queued" and doc["estimate_pending"] and not doc.get("work_estimate")
+    assert not doc.get("estimate_draft")
     assert doc["ci_deploy_review"] == {"repo": ci_resolve.SIM, "pr": 191, "run_id": 100, "attempt": 1,
                                        "deployed": HEAD, "merge": MERGE, "changed_paths": 1,
                                        "ci_event_id": doc["ci_event_id"]}

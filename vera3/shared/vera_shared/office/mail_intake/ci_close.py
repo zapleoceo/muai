@@ -284,7 +284,8 @@ async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> s
         # A new attempt key prevents a late development brief from issuing this review.
         body = dict(doc, title=f"Проверка выпуска {incident.repo} #{incident.prs[0]}", goal=goal,
                     ci_deploy_review=proof, state="queued", stage=PREPARATION, reason=MISSING_ESTIMATE,
-                    brief=None, engine=None, broker_key=None, broker_context=None, until="",
+                    brief=None, estimate_draft=None, work_estimate=None, engine=None,
+                    broker_key=None, broker_context=None, until="",
                     attempts=doc["attempts"] + 1)
         row.next_action, row.updated_at = goal, now
         await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=repo.AGENT,
