@@ -45,7 +45,7 @@ from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import pm_first_pass
+from dashboard.console import pm_brief, pm_first_pass
 from dashboard.console.studio_team import state as st
 
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
@@ -184,7 +184,8 @@ async def _prepare_estimate(db, live: dict, refs: list[dict], card: Task | None)
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=True, reason=MISSING_ESTIMATE))
     await st.put(KIND, key, dict(live, state="retry", stage=PREPARATION, reason=MISSING_ESTIMATE,
         estimate_pending=True, responsible=PM_WAITING_ASSIGNEE, work_estimate=None, brief=None,
-        broker_key=None, broker_job=None, broker_context=None, engine=None, until=_after(600),
+        broker_key=None, broker_job=None, broker_context=None, engine=None,
+        until=_after(60 if live.get("estimate_draft") else 600),
         attempts=live.get("attempts", 0) + 1))
 
 
@@ -211,7 +212,10 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         raise ValueError("preparation card changed before delivery")
     if live.get("ci_event_id") and not previous:
         return
-    if not live.get("work_estimate"):
+    live = dict(live, work_estimate=pm_brief.valid_estimate(live.get("work_estimate")))
+    if not live["work_estimate"]:
+        if unprepared:
+            live["estimate_draft"] = None
         await _prepare_estimate(db, live, refs, previous)
         return
     lacking: Counter = Counter()

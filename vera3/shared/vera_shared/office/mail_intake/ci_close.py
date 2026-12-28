@@ -221,7 +221,8 @@ async def _reconcile_hold(http: httpx.AsyncClient, incident: Incident) -> str:
             reason = MISSING_ESTIMATE
             row.waiting_until, row.waiting_decision_owner = None, None
             body = dict(doc, ci_source_task_id=None, state="queued", stage=PREPARATION, reason=reason,
-                        brief=None, work_estimate=None, broker_key=None, broker_job=None, broker_context=None,
+                        brief=None, estimate_draft=None, work_estimate=None,
+                        broker_key=None, broker_job=None, broker_context=None,
                         engine=None, until="", attempts=doc.get("attempts", 0) + 1)
             action, result = "ci_source_requeue", "pm_requeued"
         else:

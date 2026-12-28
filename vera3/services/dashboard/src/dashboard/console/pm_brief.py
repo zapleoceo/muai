@@ -112,7 +112,7 @@ def _words(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _work_estimate(value: object) -> dict | None:
+def valid_estimate(value: object) -> dict | None:
     if not isinstance(value, dict) or not isinstance(value.get("reason"), str):
         return None
     reason = redact_view(value["reason"].strip())[:300]
@@ -121,6 +121,15 @@ def _work_estimate(value: object) -> dict | None:
     except ValueError:
         return None
     return {"hours": hours, "reason": reason} if reason and hours <= estimate.MAX_HOURS else None
+
+
+def estimate_reply(answer: str) -> dict | None:
+    raw = answer.strip()
+    try:
+        data = json.loads(found[1] if (found := _FENCED.fullmatch(raw)) else raw)
+    except ValueError:
+        return None
+    return valid_estimate(data.get("work_estimate")) if isinstance(data, dict) else None
 
 
 def brief(row: dict, answer: str) -> dict:
@@ -147,4 +156,4 @@ def brief(row: dict, answer: str) -> dict:
     families = " / ".join(name.title() for name in chosen["models"])
     qa = "ОТК обязателен" if chosen["qa_required"] else "без отдельного ОТК"
     text = f"PM · Рекомендация по модели: {families} · {qa} · штатный CI/CD и проверка в проде.\n" + text
-    return {"brief": text, **chosen, "work_estimate": _work_estimate(data.get("work_estimate"))}
+    return {"brief": text, **chosen, "work_estimate": valid_estimate(data.get("work_estimate"))}

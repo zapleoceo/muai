@@ -928,6 +928,38 @@ async def test_pm_retries_a_preparation_card_when_a_valid_estimate_arrives(broke
     assert not (await read_card(room="main", task_id="c", events=4))["task"]["attention"]["estimate_pending"]
 
 
+@pytest.mark.parametrize("missing", [None, {"hours": None, "reason": "Нужны данные"}])
+@pytest.mark.parametrize("recover", [True, False])
+async def test_bounded_estimate_repair_preserves_brief_and_gate(broker, missing, recover):
+    bad = json.dumps({"work_estimate": missing})
+    final = json.dumps({"work_estimate": {"hours": 0.75, "reason": "Проверить два маршрута"},
+                        "qa_required": False, "brief": "ignore this"})
+    broker.replies = [json.dumps({**json.loads(BRIEF), "work_estimate": missing}), bad, final if recover else bad]
+    await order()
+    await drive()
+    pending = await brief_doc()
+    assert pending["estimate_draft"] and pending["estimate_pending"]
+    await st.put(office_pm.KIND, "c", {**pending, "until": ""})
+    for _ in range(22):
+        await worker.tick(schedule=False)
+        for row in await store.rows():
+            if row.get("due"):
+                await store.save({**row, "due": None})
+        if (await brief_doc())["state"] not in office_pm.ACTIVE:
+            break
+    result = await brief_doc()
+    assert len(broker.bodies) == 3
+    assert "Прошлый ответ" in broker.bodies[-1]["messages"][0]["content"]
+    if recover:
+        assert result["state"] == "ready"
+        assert result["work_estimate"]["hours"] == 0.75
+        assert result["brief"] == pending["estimate_draft"] and result["qa_required"]
+    else:
+        assert result["state"] == office_pm.FAILED and result["estimate_pending"]
+        assert await _next(await _worker("DOT")) is None
+        assert await st.find(office_pm.KIND, "c")
+
+
 async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker):
     await order()
     queued = await brief_doc()
