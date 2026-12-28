@@ -46,9 +46,11 @@ export function desktop({ render, mount, onChange, layout }) {
     const chosen = typeof section === "string" && sectionOf(id, section);
     if (chosen) {
       if (section === "sniffer" && !params) params = { routeKey: "sniffer", page: "overview" };
+      if (section === "vera-wiki" && !params?.routeKey) params = { ...params, routeKey: section };
       hide();
       w.section = section;
       w.routeKey = params?.routeKey ?? null;
+      w.sections.toggleAttribute("data-reselect", section === "vera-wiki");
     }
     if (isNew || chosen || w.mounted.has(w.section)) desk.refresh(id, !chosen && !isNew, params);
     else if (!w.panel.open && Date.now() - w.updated > 30000) desk.refresh(id, true);
