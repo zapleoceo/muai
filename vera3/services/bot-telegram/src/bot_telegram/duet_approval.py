@@ -27,6 +27,7 @@ from vera_shared.db import duet_media
 from vera_shared.db import duet_pending as pending
 from vera_shared.db.duet_usage import Denied
 from vera_shared.db.engine import get_session
+from vera_shared.hub.telegram import family_agent
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic
 from vera_shared.telegram_send import classify_send_error
@@ -60,7 +61,8 @@ def _fields(item: pending.Pending) -> list[Field]:
 
 
 def preview_html(item: pending.Pending, *, repeat: bool = False) -> str:
-    return card("Claude Duet просит отправить от твоего имени", _fields(item), [Quote(item.text or "")],
+    author = "DOT" if family_agent(item.grant_family) == "dot" else "Claude Duet"
+    return card(f"{author} просит отправить от твоего имени", _fields(item), [Quote(item.text or "")],
                 note=f"{REPEAT_NOTE if repeat else ''}Кнопки действуют до {clock(item.expires_at)}.")
 
 

@@ -25,6 +25,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetUploadPart as Part
 from vera_shared.db.models_hub import HubAgentRow
 from vera_shared.db.models_mcp import McpAuditRow
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -107,6 +108,7 @@ async def test_binding_preview_and_owner_button(sqlite_db, monkeypatch):
         key = ready["pending_id"]
         bot = Files()
         await duet_approval._show_previews(bot, OWNER)
+        assert "DOT просит" in duet_approval.preview_html(await pending.get(key))
         assert bot.files[0][3] == DATA and bot.sent[0][2]["reply_to_message_id"] == 71
         assert not a.telegram.sends and await pending.decide(key, 71, True) == "stale"
         assert await pending.decide(key, bot.next_id, True) == "approved"
@@ -209,6 +211,27 @@ async def test_only_hub_can_stage_attachment_and_cancel_removes_all_parts(sqlite
         assert await pending.decide(key, bot.next_id, False) == "cancelled"
         assert await pending.decide(key, bot.next_id, True) == "stale"
         assert not await parts() and not a.telegram.sends
+
+
+async def test_owner_card_cancelled_during_upload_stops_checked_send(sqlite_db, monkeypatch):
+    async with apps(monkeypatch) as a:
+        await both(a)
+        task = await owner_card()
+        key = payload(await prepare(a, await upload(a), task_id=task))["pending_id"]
+        shown = payload(await check(a, key))
+
+        async def cancel(*args, **kwargs):
+            async with get_session() as db:
+                await db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task).values(status="cancelled"))
+            return "uploaded"
+
+        a.telegram.upload_file = AsyncMock(side_effect=cancel)
+        a.telegram.send_file = AsyncMock(return_value=SimpleNamespace(id=42))
+        refused(await check(a, key, verdict="ok", hash=shown["hash"]))
+        a.telegram.upload_file.assert_awaited_once()
+        a.telegram.send_file.assert_not_awaited()
+        assert (await pending.get(key)).status == "failed"
+        assert not await parts()
 
 
 async def test_grant_revoked_during_upload_stops_final_send(sqlite_db, monkeypatch):
