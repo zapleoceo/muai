@@ -5,10 +5,13 @@ from datetime import datetime
 from typing import NamedTuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.delivery import selection
 from vera_shared.office import device_route, fitness, pm_owner_choice, pm_presence
+from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_estimates import has_pm_ref
 from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.room import qa, qa_independence, qa_release
 from vera_shared.room.personal import is_personal
@@ -20,6 +23,7 @@ class Review(NamedTuple):
     name: str
     principal: str
     instance: str
+    epoch: int
     revision: int
     instruction: str
 
@@ -41,10 +45,21 @@ async def backup(db: AsyncSession, row: Task, now: datetime, prior: dict) -> Rev
             or not qa.SHA.fullmatch(str(data.get("sha") or ""))):
         return None
     policy = await pm_owner_choice.policy_for(db, row)
-    if not policy or policy.get("manual") or "access_required" not in policy:
+    if policy is None:
+        # Direct Room orders can predate PM intake. A missing or invalid linked policy
+        # is never equivalent to a direct order. This path grants no task access.
+        if (row.room != office_room() or row.created_by in ("intake", "office_dashboard")
+                or row.responsible not in pm_owner_choice.PENDING_ASSIGNEES
+                or has_pm_ref(row.task_id, row.refs or ())
+                or await db.get(Item, ("office_pm", row.task_id)) is not None):
+            return None
+    elif policy.get("manual") or "access_required" not in policy:
         return None
     routes = await selection.pm_routes(db, now, row.project, row.title or "", skip_task=row.task_id,
-                                       needs=await fitness.card_needs(db, row), models=policy.get("models") or ())
+                                       needs=await fitness.card_needs(db, row), models=(policy or {}).get("models") or ())
+    if prior.get("release_review") and prior.get("qa_revision") == event.id:
+        routes = {name: route for name, route in routes.items()
+                  if route.instance_id != prior.get("reviewer_instance")}
     if not routes:
         return None
     authors = (await qa_independence.authors_of(db, [row]))[row.task_id]
@@ -57,9 +72,6 @@ async def backup(db: AsyncSession, row: Task, now: datetime, prior: dict) -> Rev
                 or not pm_presence.listening_at(instance.client_info or {}, instance.epoch, row.room, now)
                 or await qa_independence.may_review(db, row, (route.principal, route.instance_id), authors)):
             continue
-        if (prior.get("release_review") and prior.get("qa_revision") == event.id
-                and prior.get("reviewer_instance") == route.instance_id):
-            continue
         check = "Сверь CI, фактическую выкладку и оставшийся шаг."
         snap = await db.get(Snapshot, (data["repo"], data["pr"]))
         facts = snap.facts or {} if snap else {}
@@ -70,5 +82,5 @@ async def backup(db: AsyncSession, row: Task, now: datetime, prior: dict) -> Rev
         instruction = (f"Только сверка {data['repo']} #{data['pr']} ({data['sha'][:8]}). {check} "
                        "Ответь в этой ветке фактами, препятствием и сроком следующего действия. "
                        "Не бери аренду, не меняй карточку, не запускай разработку, приёмку или выпуск.")
-        return Review(name, route.principal, route.instance_id, event.id, instruction)
+        return Review(name, route.principal, route.instance_id, route.epoch, event.id, instruction)
     return None

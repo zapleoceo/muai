@@ -116,10 +116,15 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     resumed: set[str] = set()
     red: set[tuple[str, str]] = set()
     submitted: dict[str, dict[str, Any]] = {}
+    replies: dict[str, tuple[int, int, int]] = {}
     marked = await _verification_keys(db, keys)
     verification = dict((await db.execute(_verification_history(room, marked))).all()) if marked else {}
     releases, fences = {}, {}
     for key, ident, kind, data, at, agent, fence in await db.execute(_history(room, keys)):
+        if kind == "watchdog_action" and agent == "watchdog" and (data or {}).get("action") == block_review_reply.RELEASE_REPLY:
+            replies[key] = (data.get("qa_revision"), fence, data.get("reply_id"))
+            result.setdefault(key, {"at": at, "id": ident, "release_review": True})
+            continue
         if (kind == "watchdog_action" and agent == "watchdog" and (data or {}).get("action") == "pr_release_wait"
                 and key not in resumed and ident > verification.get(key, 0)):
             releases.setdefault(key, (data, at, fence))
@@ -142,6 +147,8 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
             if key not in stages:
                 submitted[key] = data or {}
                 fences[key] = fence
+                if kind == "qa_passed" and key in replies and replies[key][0] == ident:
+                    result[key].update(reply_fence=replies[key][1], release_reply=replies[key][2])
             stages.setdefault(key, (kind, at))
         if key in result:
             continue
@@ -470,11 +477,19 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                 action = (f"Ответ {instead or 'владельца'} получен. Пока нет доступного исполнителя, который может "
                           "подтвердить его. Подбери замену по правилам проекта.")
         backup = None
-        if release and stage == "qa_passed" and not live and not external and label.state == "unassigned":
+        if (release and stage == "qa_passed" and not external and prior.get("release_reply")
+                and prior.get("reply_fence") == row.fencing_token):
+            action = (f"Получен отчёт о проверке №{prior['release_reply']}. Сверь факты и назначь следующий шаг. "
+                      "Отчёт не подтверждает приёмку или выпуск.")
+        elif release and stage == "qa_passed" and not live and not external and label.state == "unassigned":
             backup = await pm_release_review.backup(db, row, now, prior)
             if backup:
                 target, recipient, message_status = backup.name, backup.principal, "request"
                 action, due = backup.instruction, now + timedelta(minutes=15)
+            elif prior.get("release_review"):
+                # Leave the overdue check visible. Do not alternate between the same
+                # unanswered request and the unavailable coordinator.
+                return False
         silent = parked is not None
         if not (silent or reviewer or addressed or live or backup):
             parked = pm_waiting.COORDINATOR if recipient else pm_waiting.NOBODY
@@ -497,6 +512,7 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                 "stage": stage, "recovered": bool(recovered)}
         if backup:
             data.update(release_review=True, reviewer=backup.name, reviewer_instance=backup.instance,
+                        reviewer_epoch=backup.epoch,
                         reviewer_principal=backup.principal, qa_revision=backup.revision)
         if pickup:
             data["pickup"] = True

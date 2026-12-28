@@ -63,6 +63,13 @@ handoff cannot be overridden. The request identifies the revision and gives a
 15-minute reporting deadline. A report does not confer ownership or approval.
 The board shows the fact check separately from release authority. When the
 deadline expires, PM is responsible for checking the result again.
+Direct Room orders that predate PM intake can use this same factual check
+when still in the PM pool. A missing linked brief or invalid binding stops
+the fallback. An unanswered request stays overdue until another eligible
+listener is available or a coordinator returns.
+Only a reply to the exact request from the selected Room instance and epoch
+can end that check. PM verifies the lease fence and QA revision again. A reply
+returns the next step to PM without registering a claim or accepting the result.
 
 Deployment is a separate decision: migration 057 widens only the event-kind
 CHECK, and `ROOM_METADATA_ENABLED=1` activates the tool through the MCP Compose

@@ -264,6 +264,10 @@ def _release_followup(data: dict, now: datetime) -> BoardAction | None:
     except (ValueError, OverflowError):
         return None
     when = f"{deadline:%d.%m %H:%M} UTC"
+    timing = f"до {when}" if deadline > now else f"срок истёк {when}"
+    if data["action"] == "release_review_reply":
+        return {"role": "PM", "actor": None, "availability": "configured",
+                "condition": f"Ответ получен. Сверить факты и выбрать следующий шаг ({timing})."}
     check = ("Сверить CI и фактическую версию в проде" if data["stage"] == "qa_passed"
              else "Проверить выполнение критериев приёмки в проде")
     reviewer = data.get("reviewer")
@@ -278,26 +282,22 @@ def _release_followup(data: dict, now: datetime) -> BoardAction | None:
         return None
     why = ("Координатор не на связи" if data["parked"] == "coordinator"
            else "Нет доступных координаторов")
-    timing = f"до {when}" if deadline > now else f"срок истёк {when}"
     return {"role": "PM", "actor": None, "availability": "configured",
             "condition": f"{why}. {check} ({timing})."}
 
 
 async def _release_actions(s: AsyncSession, cards: dict[Key, RoomTaskRow],
-                           last: dict[Key, dict[str, LastEvent]], now: datetime,
+                           candidates: dict[Key, LastEvent], now: datetime,
                            ) -> dict[Key, BoardAction]:
     """Check the most recent decision, including its lease fence, only for unattended releases."""
-    candidates = {key: qa for key, row in cards.items() if (qa := last.get(key, {}).get(_LATEST_QA))
-                  and qa[1] in _READY_TO_RELEASE and _qa_pr(row, qa) and not row.pending_handoff_to
-                  and not row.waiting_decision_owner
-                  and not (row.lease_holder and row.lease_until and row.lease_until > now)}
     actions = {}
     e = RoomTaskEventRow
     for part in key_parts(candidates):
         # Filter the author after the latest change: a newer decision cancels the old signal.
         # GitHub refreshes can arrive after a reminder without changing the assignment.
         latest = select(func.max(e.id)).where(
-            of_keys(e.room, e.task_id, part), e.kind != "heartbeat",
+            of_keys(e.room, e.task_id, part), e.id > min(candidates[k][0] for k in part),
+            e.kind != "heartbeat",
             or_(e.kind != "metadata_updated", e.agent != "office_dashboard",
                 func.coalesce(e.data["action"].as_string(), "") != "git_revision_changed"),
         ).group_by(e.room, e.task_id)
@@ -306,10 +306,20 @@ async def _release_actions(s: AsyncSession, cards: dict[Key, RoomTaskRow],
             e.agent == "watchdog", e.source_kind == "service")
         for room, task_id, ident, fence, data in await s.execute(query):
             key = room, task_id
-            if ((qa := candidates.get(key)) and ident > qa[0] and fence == cards[key].fencing_token
-                    and isinstance(data, dict) and data.get("action") == "pm_followup"
-                    and data.get("stage") == qa[1] and data.get("qa_revision", qa[0]) == qa[0]
-                    and (action := _release_followup(data, now))):
+            qa = candidates.get(key)
+            if (not qa or ident <= qa[0] or fence != cards[key].fencing_token
+                    or not isinstance(data, dict) or data.get("stage") != qa[1]):
+                continue
+            if data.get("action") == "release_review_reply":
+                if (qa[1] != "qa_passed" or type(data.get("qa_revision")) is not int
+                        or data["qa_revision"] != qa[0]
+                        or type(data.get("request_event_id")) is not int
+                        or not qa[0] < data["request_event_id"] < ident
+                        or type(data.get("reply_id")) is not int or data["reply_id"] <= 0):
+                    continue
+            elif data.get("action") != "pm_followup" or data.get("qa_revision", qa[0]) != qa[0]:
+                continue
+            if action := _release_followup(data, now):
                 actions[key] = action
     return actions
 
@@ -537,7 +547,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
         unresolved = await _dependencies(s, cards, found, set(release) | set(reviewed) | set(reported))
         pairs = set(release.values()) | set(reviewed.values()) | {pair for pair, _ in reported.values()}
         snapshots = await read_snapshots(s, pairs)
-        followups = await _release_actions(s, cards, last, now)
+        followups: dict[Key, LastEvent] = {}
         pm = await pm_rows(s, rows)
         for key, row in cards.items():
             batch = stages.get(key)
@@ -560,8 +570,6 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             if wait:
                 stage = "waiting"
             action = _board_action(row, att, stage, now, qa, snapshot, pending)
-            if stage == "release" and clear and key in followups:
-                action = followups[key]
             if last.get(key, {}).get(VERIFICATION_SLOT) and stage in ("new", "work") and action:
                 action = {**action, "condition": "Фактическая проверка уже выпущенного результата; без нового выпуска"}
             reported_work = report and stage in ("new", "work", "stuck")
@@ -581,9 +589,15 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                     and att.state in (WAITING, UNASSIGNED) and _fresh_wait_after_review(row, now, last.get(key, {}))):
                 stage = "waiting"
                 action = _board_action(row, att, stage, now, qa, snapshot, pending)
+            if (stage == "release" and clear and not pipeline and key in reviewed
+                    and qa and qa[1] in _READY_TO_RELEASE and not row.waiting_decision_owner
+                    and not (row.lease_holder and row.lease_until and row.lease_until > now)):
+                followups[key] = qa
             found[key] = replace(att, board_stage=stage, batch_stage=batch,
                                  board_action=action, board_wait=wait,
                                  estimate_pending=pending, pm_work_estimate=shown_estimate(brief))
+        for key, decision in (await _release_actions(s, cards, followups, now)).items():
+            found[key] = replace(found[key], board_action=decision)
         candidates = {key: row for key, row in cards.items()
                       if found[key].board_stage == "new" and found[key].state == UNASSIGNED
                       and not found[key].estimate_pending and not found[key].owner_paused
