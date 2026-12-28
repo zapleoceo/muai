@@ -132,14 +132,15 @@ async def already_issued(db, live: dict) -> bool:
     key = live["id"]
     ci = bool(live.get("ci_event_id"))
     room_order = "room_event_id" in live
-    lock = ci or room_order
-    if not (card := await db.get(Task, (office_room(), key), with_for_update=lock, populate_existing=lock)):
+    # Never wait for a Room writer while holding the shared Studio lock.
+    lock = {"skip_locked": True} if room_order else ci
+    if not (card := await db.get(Task, (office_room(), key), with_for_update=lock, populate_existing=bool(lock))):
         if room_order:
             return True
         return ci  # a removed incident must not be recreated by a late PM answer
     if live.get("estimate_pending") and card.status in LIVE_STATUSES:
         if room_order:
-            if not await pm_first_pass.current(db, card, live):
+            if not await pm_first_pass.current(db, card, live, refresh_locked=True):
                 return True
             # Research can run with open dependencies. Keep the accepted result until delivery is safe.
             return bool(live.get("brief") and live.get("work_estimate") and not await _deps_done(db, card))
@@ -193,7 +194,8 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     `unprepared`: preserve the incoming order while PM has no usable estimate."""
     if await already_issued(db, live):
         if ("room_event_id" in live and live.get("brief") and live.get("work_estimate")
-                and (await st.require(KIND, live["id"]))["state"] in ACTIVE):
+                and (saved := await st.require(KIND, live["id"]))["state"] in ACTIVE
+                and saved["attempts"] == live["attempts"] and saved.get("engine") == live.get("engine")):
             # A pause during HTTP must not discard an accepted draft or start another model turn.
             reason = "ТЗ готово, ожидается закрытие зависимостей или снятие ограничения"
             await st.put(KIND, live["id"], dict(live, engine=None, attempts=live["attempts"] + 1,

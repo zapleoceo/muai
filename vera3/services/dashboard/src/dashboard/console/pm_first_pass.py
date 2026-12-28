@@ -40,10 +40,26 @@ async def pending_admission(card: Task) -> bool:
         return True
 
 
-async def current(db: AsyncSession, card: Task | None, live: dict) -> bool:
-    return bool(card and card.title == live["title"] and (card.next_action or card.title) == live["goal"]
-                and await pm_owner_choice.room_provenance(db, card, live)
-                and await available(db, card, utc_naive_now(), pending=True))
+def _draft(card: Task, proof: int, at: str, attempts: int) -> dict:
+    return {"project": card.project, "title": card.title, "goal": card.next_action or card.title,
+            **({"needs_architecture": True} if architecture_order(card) else {}),
+            "event_id": None, "room_event_id": proof, "trusted": False, "by_owner": False,
+            "department_owner": pm_engine.PM, "priority": card.priority, "at": at,
+            "attempts": attempts, "sources": [], "state": "queued", "stage": PREPARATION,
+            "estimate_pending": True, "responsible": card.responsible, "reason": MISSING_ESTIMATE}
+
+
+async def current(db: AsyncSession, card: Task | None, live: dict, *, refresh_locked: bool = False) -> bool:
+    if (not card or live.get("manual") or not await pm_owner_choice.room_provenance(db, card, live)
+            or not await available(db, card, utc_naive_now(), pending=True)):
+        return False
+    if card.title == live["title"] and (card.next_action or card.title) == live["goal"]:
+        return True
+    if refresh_locked:
+        # Studio and the Room row are locked. A new event key fences off the old Broker response.
+        await st.put(pm_intake.KIND, card.task_id,
+                     _draft(card, live["room_event_id"], live["at"], live["attempts"] + 1))
+    return False
 
 
 async def _start(key: str, now: datetime) -> bool:
@@ -62,13 +78,7 @@ async def _start(key: str, now: datetime) -> bool:
             kind="metadata_updated", source_kind="service", at=now, text=MISSING_ESTIMATE,
             data={"action": "pm_room_preparation", "estimate_pending": True, "project": card.project})
         # An existing Room id must never be merged into a second card with a matching goal.
-        await st.put(pm_intake.KIND, key, {
-            "project": card.project, "title": card.title, "goal": card.next_action or card.title,
-            **({"needs_architecture": True} if architecture_order(card) else {}),
-            "event_id": None, "room_event_id": proof.id, "trusted": False, "by_owner": False,
-            "department_owner": pm_engine.PM, "priority": card.priority, "at": st.clock(),
-            "attempts": 0, "sources": [], "state": "queued", "stage": PREPARATION,
-            "estimate_pending": True, "responsible": card.responsible, "reason": MISSING_ESTIMATE})
+        await st.put(pm_intake.KIND, key, _draft(card, proof.id, st.clock(), 0))
         return True
 
 
