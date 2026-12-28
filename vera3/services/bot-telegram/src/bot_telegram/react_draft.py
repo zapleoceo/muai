@@ -34,7 +34,7 @@ MODEL_OUTCOMES = ("draft_saved", "owner_draft_kept", "draft_failed", "notified_l
 USERBOT = "http://ingestor-telegram:8000"
 
 
-REPLY_YOURSELF = "Что сделать: черновика нет, ответьте в чате сами."
+REPLY_YOURSELF = "Что сделать: если нужен ответ, откройте сообщение. Ничего не отправлено."
 
 
 def notice_html(incoming: Incoming, rule: Rule, headline: str, draft: str | None = None,
@@ -87,15 +87,11 @@ async def handle(owner_id: int, incoming: Incoming, rule: Rule) -> tuple[str, li
         return "rule_inactive", []
     if not rule.allow_llm:
         return _say(incoming, notice_html(
-            incoming, rule, "Новое сообщение; черновик без модели выключен (нет allow_llm)",
-            action="Что сделать: ответьте в чате сами. Нужны черновики — попросите Claude Duet включить "
-                   f"allow_llm у правила {rule.id}."),
+            incoming, rule, "Для этого правила отключено создание черновиков с моделью"),
             "notified_no_llm")
     if not os.environ.get("DUET_APPROVAL_SECRET", ""):
         return _say(incoming, notice_html(
-            incoming, rule, "Новое сообщение; черновик не записать: нет DUET_APPROVAL_SECRET",
-            action="Что сделать: ответьте в чате сами. Чтобы черновики заработали, настройте "
-                   "DUET_APPROVAL_SECRET в боте."),
+            incoming, rule, "Черновик не сохранён: настройка сохранения в чате отсутствует"),
             "notified_no_secret")
     lines = await react_context.chat_lines(incoming.chat_id, incoming.event_id, HISTORY)
     # Re-read right before the model sees the chat: allow_llm may have been switched off.
@@ -132,5 +128,5 @@ async def handle(owner_id: int, incoming: Incoming, rule: Rule) -> tuple[str, li
     if status == "rule_inactive":
         return "rule_inactive", []
     return _say(incoming, notice_html(
-        incoming, rule, f"Черновик в чат {chat} не записан ({status}).", text),
+        incoming, rule, f"Черновик в чат {chat} не сохранён. Вариант ниже; ничего не отправлено.", text),
         "draft_failed")

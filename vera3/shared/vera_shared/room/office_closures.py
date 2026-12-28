@@ -14,6 +14,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox.receipt_text import brief
 from vera_shared.office.owner_task import OWNER, owner_words
 from vera_shared.office.waiting_cards import shown_title
 from vera_shared.owner_mail import box
@@ -37,6 +38,7 @@ _LABEL = re.compile(r"^(?:\[[A-ZА-Я]{1,6}-?\d+[a-zа-я]?\]\s*|[A-ZА-Я]{1,6}
 class Card:
     task_id: str
     words: str
+    reason: str = ""
 
 
 Render = Callable[[Card], str]
@@ -131,9 +133,10 @@ async def post_failures(now: datetime, render: Callable[[Card, str], str]) -> in
             # An open question already asks the owner for what is missing.
             asked = await db.scalar(select(exists().where(
                 Question.room == ROOM, Question.task_id == event.task_id, Question.status == "open")))
-            if task is not None and not asked and await owner_words(db, task):
+            if task is not None and task.status == event.kind and not asked and await owner_words(db, task):
+                reason = "" if is_personal(task) else brief(task.note or (event.data or {}).get("reason"))
                 posted += await box.post(db, f"failed:{event.id}", Topic.ORDER_FAILED,
-                                         render(Card(task.task_id, plain_title(task)), event.kind), now,
+                                         render(Card(task.task_id, plain_title(task), reason), event.kind), now,
                                          task_id=task.task_id)
             seen[event.id] = event.at.isoformat()
         # The cursor passes an event only when no older one can still be committed.

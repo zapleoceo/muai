@@ -55,11 +55,7 @@ def _message(cards: list[WaitingCard], room: str, now: datetime) -> tuple[str, s
         rest.append(f"Ещё задач: {len(named) - SHOWN}")
     if private := len(cards) - len(named):
         rest.append(f"Личных и семейных: {private}. Их берут только Дуэт и DOT")
-    if named:
-        rest += ["", "Что сделать: откройте Claude или Codex и подключите к Офису. "
-                 "Если исполнитель найдётся сам, действий не нужно: Офис продолжает его искать."]
-    else:
-        rest += ["", "Действий от вас не требуется: личные и семейные задачи берут только Дуэт и DOT."]
+    rest += ["", "Офис продолжает искать исполнителя. Действий от вас не требуется."]
     return "\n".join(html + rest), "\n".join(plain + rest)
 
 

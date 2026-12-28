@@ -240,6 +240,80 @@ async def test_urgent_input_reaches_the_owner_and_is_not_called_a_threat(sqlite_
         assert "Срочное сообщение" in text and "Тревога" not in text
 
 
+def _finance_notice():
+    return {"source": "gmail", "status": "done", "nature": "world_event", "importance": 90,
+            "meta": {"subject": "Interbank transfer receipt", "direction": "received"},
+            "content": "Payment completed.",
+            "triage": {"needs_action": False, "topics": ["финансы", "зарплата"],
+                       "signals": [{"type": "event", "summary": "Перевод выполнен", "date": None}]}}
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "pending"},
+    {"nature": "my_intent"},
+    {"meta": {"subject": "Payment receipt requested"}},
+    {"meta": {"attachment_names": ["receipt.pdf"]}},
+    {"triage": {"needs_action": True}},
+    {"triage": {"topics": ["финансы", "документы"]}},
+    {"triage": {"signals": [{"type": "anomaly"}]}},
+    {"triage": {"signals": [{"type": "event", "date": "2099-01-01"}]}},
+    {"content": "Salary credited."},
+    {"content": "Payment completed: unauthorized operation."},
+    {"content": "Payment failed."},
+    {"content": "Перевод не выполнен."},
+    {"owner_answer": "Проверь операцию"},
+])
+def test_settled_finance_urgency_is_conservative(change):
+    row, result = _finance_notice(), said("reply_needed")
+    result["_dispatcher"]["urgent"] = True
+    assert handover.settled_finance_notice(row, result) and not handover.is_urgent(row, result)
+    for key, value in change.items():
+        if key in ("meta", "triage"):
+            row[key].update(value)
+        else:
+            row[key] = value
+    assert not handover.settled_finance_notice(row, result)
+    assert handover.is_urgent(row, result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alarm_reaction", [False, True])
+async def test_late_triage_of_receipt_uses_locked_event_and_keeps_real_alarm(sqlite_db, one, monkeypatch, alarm_reaction):
+    notice = _finance_notice()
+    await incoming(sqlite_db, source="gmail", meta=notice["meta"], nature=notice["nature"], importance=90)
+    result = said("security_alert" if alarm_reaction else "to_finance",
+                  route="ops" if alarm_reaction else "memory", importance=90)
+    result["_dispatcher"]["urgent"] = True
+    prepare = rapid._prepare
+
+    async def late(row, answer):
+        # The initial dispatcher row has no finished safe finance result yet.
+        async with sqlite_db() as db:
+            fresh = await db.get(EventRow, 1)
+            fresh.triage_metadata, fresh.content_text = notice["triage"], notice["content"]
+        await prepare(row, answer)
+
+    monkeypatch.setattr(rapid, "_prepare", late)
+    receipt = await run(result)
+    async with sqlite_db() as db:
+        assert (await db.get(EventRow, 1)).importance == 90
+    assert receipt["importance"] == 90
+    if alarm_reaction:
+        assert receipt["handover"] == handover.ALARM and await st.find(alarm.KIND, "1")
+    else:
+        assert receipt["reaction"] == "finance" and receipt["dispatcher_reaction"] == "to_finance"
+        assert not receipt.get("urgent") and not await st.find(alarm.KIND, "1")
+
+
+def test_urgent_description_has_context_and_never_copies_credentials():
+    row = {"source": "gmail", "meta": {"subject": "Срок оплаты счёта"},
+           "content": "Срок оплаты счета. account owner@example.test. code 123456"}
+    result = said("reply_needed")
+    description = alarm_context.describe_urgent(row, result).description
+    assert "оплат" in description and "Что сделать:" in description
+    assert "owner@example.test" not in description and "123456" not in description
+
+
 async def announce_urgent(ident, text, reaction="reply_needed", chat=5):
     result = said(reaction, route="reply")
     result["_dispatcher"]["urgent"] = True

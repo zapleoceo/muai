@@ -8,6 +8,7 @@ import re
 from aiogram.types import Message
 from vera_shared.inbox import owner_actions
 from vera_shared.inbox.alarm import Alarm, alarm_event, mail_alarm
+from vera_shared.room.office_report import task_link
 from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.message_style import card
@@ -21,22 +22,29 @@ _MINE = re.compile(
     r"|я (?:вошел|входил|зашел|заходил|авторизовался))(?: с (?:ноутбука|ноута|телефона|смартфона|компьютера))?[.!]*")
 
 
-URGENT_ACTION = "Что сделать: откройте сообщение в Пульте и ответьте собеседнику. Угрозы безопасности здесь нет."
-SECURITY_ACTION = ("Что сделать: откройте событие в Пульте. Если это были не вы, закройте доступ "
-                   "и смените пароль.")
+URGENT_ACTION = "Что сделать: проверьте исходное сообщение в Пульте."
+SECURITY_ACTION = "Что сделать: проверьте, ожидаемо ли это событие; если нет, проверьте доступ в соответствующем сервисе."
 
 
 def _message(alarm: Alarm) -> tuple[str, str]:
     link = f"https://my.zapleo.com/#event:{alarm.event_id}"
     title = "Срочное сообщение" if alarm.urgent else "Тревога безопасности"
+    # Old queued alarms may not contain a description with an action.
     action = URGENT_ACTION if alarm.urgent else SECURITY_ACTION
+    blocks = [alarm.description] if alarm.description else []
+    if not alarm.urgent or "Что сделать:" not in alarm.description:
+        blocks.append(action)
     if alarm.login:
-        action = f"{action}\n{ASK}"
-    tail = "\n\nКарточку по событию получили DOT и Claude Duet, они разбирают её сами." if alarm.task_id else ""
-    blocks = [*([alarm.description] if alarm.description else []), action]
-    html = card(title, [("Что произошло", alarm.title)], blocks)
-    return (f"{html}\n\n{styled_link('Сообщение в Пульте', link)}{tail}",
-            f"{title}\nЧто произошло — {alarm.title}\n\n" + "\n\n".join(blocks) + f"\n\nСообщение в Пульте {link}{tail}")
+        blocks.append(ASK)
+    html = card(title, [("Источник" if alarm.urgent else "Что произошло", alarm.title)], blocks)
+    plain = f"{title}\n{'Источник' if alarm.urgent else 'Что произошло'} — {alarm.title}\n\n" + "\n\n".join(blocks)
+    tail_html, tail_plain = "", ""
+    if alarm.task_id:
+        task = task_link(alarm.task_id)
+        tail_html = "\n" + styled_link("Карточка Офиса", task)
+        tail_plain = "\nКарточка Офиса " + task
+    return (f"{html}\n\n{styled_link('Сообщение в Пульте', link)}{tail_html}",
+            f"{plain}\n\nСообщение в Пульте {link}{tail_plain}")
 
 
 async def post_alarm() -> bool:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 from hashlib import sha256
 
 from sqlalchemy import select
@@ -18,7 +18,8 @@ from vera_shared.inbox.read_policy import NAMES, Row, channel
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
 from vera_shared.inbox.routing import PRIVATE_PROJECT as PRIVATE
 from vera_shared.inbox.runtime_rapid import context
-from vera_shared.inbox.runtime_rapid.alarm_context import AlarmContext, describe_alarm
+from vera_shared.inbox.runtime_rapid.alarm_context import describe_alarm, describe_urgent
+from vera_shared.inbox.runtime_rapid.mark_read_gate import _PROVIDER_DONE, _receipt
 from vera_shared.ingest.envelope import parse_content
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
@@ -27,7 +28,7 @@ from vera_shared.office.request_terms import kind_note
 from vera_shared.room import task_open
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import LIVE_STATUSES
-from vera_shared.timeutil import utc_naive_now
+from vera_shared.timeutil import owner_local, utc_naive_now
 
 OWNER, ALARM, ALARM_REVIEW, NO_DEPARTMENT = "owner", "alarm", "alarm_review", "no_department"
 NOTE = "отдел не нашёлся"
@@ -45,7 +46,6 @@ _STEPS = {
                    "Если проект чата знает только владелец, спросить его здесь один раз. Его ответ "
                    "«Всегда проект: название» закрепит чат, и новые сообщения оттуда придут уже с проектом.",
 }
-URGENT_TEXT = "Диспетчер считает, что это не ждёт. Откройте сообщение."
 _NO_PROJECT = "rule:unknown_project"
 REPEAT = "Повтор открытого вопроса · добавлено в карточку"
 # Open cards «Нужно решение» looked at for a repeat: the newest of the last days.
@@ -61,11 +61,64 @@ def is_alarm(result: Row) -> bool:
     return bool(mark) and not mark.get("hint")
 
 
+_FINANCE_TOPICS = {"финансы", "зарплата"}
+_SALARY = re.compile(r"зарплат|заработн|оклад|salary|payroll|\bwages?\b|lương", re.I)
+_RECEIPT_RISK = re.compile(
+    r"unauthori[sz]ed|fraud|suspicious|pending review|action required|payment due|new device|"
+    r"payment failed|declined|not received|not completed|on hold|unpaid|"
+    r"new (?:login|sign.?in)|password (?:changed|reset)|withdrawal request|"
+    r"(?:please|must) (?:verify|confirm|pay|send)|"
+    r"подозрительн|мошенн|несанкционир|не удалось|не получен|не выполнен|отклон[её]н|требуется действие|подтвердите|"
+    r"ожидает проверк|новый вход|новое устройство|запрос на вывод|пароль измен", re.I)
+
+
+def _past_event_date(value: object) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        return date.fromisoformat(value[:10]) <= owner_local(utc_naive_now()).date()
+    except ValueError:
+        return False
+
+
+def settled_finance_notice(row: Row, result: Row) -> bool:
+    """Suppress urgency, not the event or its score, only on a completed, quiet money notification."""
+    triage, meta = row.get("triage") or {}, row.get("meta") or {}
+    audit = result.get("_dispatcher") or {}
+    if (row.get("source") != "gmail" or row.get("status") != "done" or row.get("nature") != "world_event"
+            or meta.get("direction") != "received" or meta.get("attachment_names") or not row.get("content")
+            or triage.get("needs_action") is not False or row.get("owner_answer")
+            or is_alarm(result) or result.get("security") or audit.get("agent_instruction")):
+        return False
+    topics, signals = triage.get("topics"), triage.get("signals")
+    if not isinstance(topics, list) or not isinstance(signals, list) or not signals:
+        return False
+    topics = {str(topic).casefold() for topic in topics}
+    if "финансы" not in topics or not topics <= _FINANCE_TOPICS:
+        return False
+    if not all(isinstance(signal, dict) and signal.get("type") in ("event", "news")
+               and _past_event_date(signal.get("date")) for signal in signals):
+        return False
+    subject = str(meta.get("subject") or "").strip()
+    if not _receipt(subject):
+        return False
+    words = "\n".join([subject, parse_content(row["content"]).body,
+                       *(str(signal.get("summary") or "") for signal in signals)])
+    # A spurious salary tag is possible. A real salary notification/ambiguous subject stays visible.
+    if _SALARY.search(words) or "зарплата" in topics and not _PROVIDER_DONE.fullmatch(subject):
+        return False
+    return not _RECEIPT_RISK.search(words)
+
+
 def is_urgent(row: Row, result: Row) -> bool:
-    """The model says that the owner has to know now. A channel never addresses him personally."""
-    meta = row.get("meta") or {}
-    return (bool((result.get("_dispatcher") or {}).get("urgent"))
-            and not (meta.get("is_channel") is True or meta.get("chat_kind") == "channel"))
+    """Effective urgency, independent of the memory importance and true security alarms."""
+    meta, audit = row.get("meta") or {}, result.get("_dispatcher") or {}
+    return (bool(audit.get("urgent"))
+            and audit.get("reaction") not in ("spam", "no_action", "expected")
+            and not (meta.get("is_channel") is True or meta.get("chat_kind") == "channel")
+            and not settled_finance_notice(row, result))
 
 
 def _talk(row: Row) -> str:
@@ -208,7 +261,7 @@ async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) ->
     talk, text = _talk(row), _text(row)
     if not alarm and text and await already_raised(db, talk, text):
         return False  # The same message once more. A threat is never held back.
-    explained = describe_alarm(row, result) if alarm else AlarmContext(None, None, URGENT_TEXT)
+    explained = describe_alarm(row, result) if alarm else describe_urgent(row, result)
     description = explained.description + (" Услышано в разговоре." if context.heard(row) else "")
     return await raise_alarm(db, row["id"], channel=NAMES[channel(row["source"])], system=explained.system,
                              action=explained.action, task_id=task, description=description, urgent=not alarm,

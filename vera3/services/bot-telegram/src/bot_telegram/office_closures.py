@@ -20,8 +20,8 @@ PASS_S = 10
 LINE = 140
 STOPPED = {"blocked": "Поручение остановилось: исполнитель не может продолжить",
            "cancelled": "Поручение отменено, работа не сделана"}
-NEXT = {"blocked": "Что сделать: откройте карточку, прочитайте причину и дайте недостающее или отмените поручение.",
-        "cancelled": "Что сделать: если поручение ещё нужно, поставьте его заново."}
+NEXT = {"blocked": "Что сделать: проверьте причину. Офис продолжит, когда препятствие будет снято.",
+        "cancelled": "Что сделать: если поручение ещё нужно, откройте карточку и уточните дальнейший шаг."}
 
 
 def _open(card: Card) -> str:
@@ -34,8 +34,9 @@ def done_html(card: Card) -> str:
 
 
 def failed_html(card: Card, kind: str) -> str:
-    return (f"{styled(STOPPED[kind], blocks=[short(card.words, LINE), NEXT[kind]])}"
-            f"\n\nПричина записана в карточке. {_open(card)}")
+    return (f"{styled(STOPPED[kind], blocks=[short(card.words, LINE),
+                  'Причина: ' + card.reason if card.reason else 'Подробности в карточке.', NEXT[kind]])}"
+            f"\n\n{_open(card)}")
 
 
 def digest_html(cards: list[Card]) -> str:

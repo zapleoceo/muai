@@ -26,7 +26,7 @@ RATE_LIMITED = react_feed.RATE_LIMITED
 LIMIT_NOTE = ("Лимит уведомлений о новых сообщениях на этот час исчерпан — остальные "
               "пропускаю молча. Сами сообщения сохранены. Действий не требуется; "
               "прочитать их можно во «Входящих»: https://my.zapleo.com/#inbox")
-NO_ACTION = "Действий не требуется: ответить можно в самом чате."
+NO_ACTION = "Что сделать: если нужен ответ, откройте сообщение."
 
 
 def excerpt(text: str, chars: int = EXCERPT_CHARS) -> str:
@@ -50,12 +50,13 @@ def notice_html(item: Incoming, rule: Rule, action: str = NO_ACTION) -> str:
 
 def urgent_html(item: Incoming, answer: str | None) -> str:
     """The lines are recognised by the inbox (`own_service_notice`): keep them in step."""
-    return card(settings.QUESTION_ANSWER_TITLE if answer else settings.URGENT_TITLE,
+    html = card(settings.QUESTION_ANSWER_TITLE if answer else settings.URGENT_TITLE,
                 [("От кого", " ".join(item.sender_name.split())[:80] or "Собеседник")],
-                [*([answer] if answer else []), Quote(
-                    "Спасибо, время увидел." if answer else urgent.suggestion(item.text),
-                    "Вариант ответа")],
-                note="Собеседнику ничего не отправлено.")
+                [*([answer] if answer else ["Срочная просьба в личном чате."]),
+                 Quote("Спасибо, время увидел." if answer else urgent.suggestion(item.text), "Вариант ответа"),
+                 "Что сделать: откройте сообщение и ответьте, если нужно."])
+    # The final line is a stable service-notice marker.
+    return html + event_link(item.event_id) + "\nСобеседнику ничего не отправлено."
 
 
 async def notify(item: Incoming, rule: Rule, *, answer: str | None = None) -> tuple[str, list[Letter]]:
