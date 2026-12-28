@@ -195,7 +195,8 @@ async def call_userbot(pending_id: str) -> str:
         return "Результат неизвестен: проверь чат, прежде чем просить снова."
     if response.status_code == 200:
         return "Отправлено."
-    if response.status_code == 502:
+    # Past 503 (refused before the send) a server error may come after Telegram already took the message.
+    if response.status_code >= 500 and response.status_code != 503:
         return "Результат неизвестен: проверь чат, прежде чем просить снова."
     return (f"Не отправлено: сервер отклонил отправку (код {response.status_code}). "
             "Что сделать: проверь чат; если сообщения там нет, попроси Claude Duet подготовить его снова.")

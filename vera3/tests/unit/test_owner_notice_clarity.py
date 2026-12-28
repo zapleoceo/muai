@@ -155,6 +155,18 @@ async def test_refused_send_after_the_button_says_what_to_do(monkeypatch, status
     assert "DUET_" not in text and "HTTP" not in text
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [500, 502, 504])
+async def test_server_error_after_the_button_never_claims_nothing_was_sent(monkeypatch, status):
+    monkeypatch.setenv("DUET_APPROVAL_SECRET", "synthetic")
+    transport = httpx.MockTransport(lambda request: httpx.Response(status))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(duet_approval.httpx, "AsyncClient",
+                        lambda **kwargs: client(transport=transport, **kwargs))
+    text = await duet_approval.call_userbot("synthetic-id")
+    assert text.startswith("Результат неизвестен") and "проверь чат" in text
+
+
 @pytest.mark.parametrize("headline, action, expected", [
     ("Черновик в чате Анна не сохранён", None, "если нужен ответ, откройте сообщение"),
     ("Черновик в чате Анна готов", "Что сделать: откройте чат, проверьте черновик", "проверьте черновик"),
