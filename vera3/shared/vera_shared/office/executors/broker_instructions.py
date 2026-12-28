@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -27,6 +28,25 @@ UNCHECKED = ("Список изменённых файлов проверить 
              "не меняются ли инструкции для агентов")
 _SHA = re.compile(r"[0-9a-f]{40}")
 PROPOSED = "Служебные файлы предложены патчем"
+
+
+@dataclass(frozen=True)
+class NeedsRework:
+    """Private checkpoint only. Never put the report or repository paths into a PR."""
+    reason: str
+
+
+def reports_incomplete(detail: str) -> bool:
+    """A negative result alone cannot reject code or an ordinary documentation change."""
+    return bool(re.search(r"\b(?:не\s+(?:реализован[аоы]?|выполнен[аоы]?|сделан[аоы]?|реализовал[аи]?)"
+                          r"|not\s+(?:implemented|completed))\b", detail, re.I))
+
+
+def _only_handoff(files: list[dict]) -> bool:
+    # Do not hide changes to code moved into the handoff directory.
+    return all(item.get("status") in (None, "added", "modified") and not item.get("previous_filename")
+               and re.fullmatch(r"docs/handoff/[^/]+[.]md", item["filename"], re.I)
+               for item in files)
 
 
 def apply_first(patches: list[str]) -> str:
@@ -64,19 +84,25 @@ def _changed(files: Any) -> set[str] | None:
 
 
 async def review_notice(client: httpx.AsyncClient, repo_url: str,
-                        published: dict[str, Any]) -> str | None:
-    """The line for the PR and the card; None means the full list holds no such file."""
+                        published: dict[str, Any], *, incomplete: bool = False) -> str | NeedsRework | None:
+    """Private rework decision or the public notice. None means no notice is needed."""
     base, head = str(published.get("base_sha") or ""), str(published.get("head_sha") or "")
+    unknown = NeedsRework("Исполнитель сообщил о невыполнении, состав правок не подтверждён") if incomplete else UNCHECKED
     if not _SHA.fullmatch(base) or not _SHA.fullmatch(head):
-        return UNCHECKED
+        return unknown
     try:
         r = await client.get(f"{repo_url}/compare/{base}...{head}")
         answer = r.json() if r.status_code == 200 else None
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.warning("office changed files lookup failed: %s", type(exc).__name__)
-        return UNCHECKED
+        return unknown
     files = answer.get("files") if isinstance(answer, dict) else None
     found = _changed(files)
+    if incomplete:
+        if found is None or len(files) >= MAX_COMPARED:
+            return unknown
+        if _only_handoff(files):
+            return NeedsRework("Вместо реализации передана только записка docs/handoff")
     lines = [read_first(sorted(found))] if found else []
     if patches := _patches(files):
         lines.append(apply_first(patches))

@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 
 from vera_shared import flags
-from vera_shared.office.executors.broker_instructions import UNCHECKED, review_notice
+from vera_shared.office.executors.broker_instructions import UNCHECKED, NeedsRework, review_notice
 from vera_shared.office.executors.broker_public import (
     public_ref,
     publish_message,
@@ -145,7 +145,8 @@ async def previous_pull(project: str, task_id: str, url: str | None, *,
 
 
 async def open_pull_request(published: dict, base_branch: str, task_id: str,
-                            replaces: str | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> PullRequest:
+                            replaces: str | None = None, *, incomplete: bool = False,
+                            transport: httpx.AsyncBaseTransport | None = None) -> PullRequest:
     """Failures become a reason for the checkpoint; the token and API text are never logged.
     A run that pushed to the branch of `replaces` has its PR already, unless it was closed meanwhile."""
     branch = published.get("branch")
@@ -168,7 +169,10 @@ async def open_pull_request(published: dict, base_branch: str, task_id: str,
             past = await read_own_pull(client, repo, project, task_id, old) if old is not None else None
             if past is not None and past.branch == branch:   # the whole PR is reviewed, not one commit
                 published, base_branch = {**published, "base_sha": past.base_sha}, past.base
-            notice = await review_notice(client, f"{API}/repos/{repo}", published)
+            result = await review_notice(client, f"{API}/repos/{repo}", published, incomplete=incomplete)
+            if isinstance(result, NeedsRework):
+                return PullRequest(None, "needs_rework", result.reason)
+            notice = result
             if past is not None and past.branch == branch and past.open:
                 return PullRequest(replaces, notice=notice)
             pr = await _create(client, repo, {
