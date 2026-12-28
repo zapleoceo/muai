@@ -1168,27 +1168,38 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 
 ## Трекер задач — шаг 6 — сторож
 
-Сторож не зависит от исполнителей: цикл `watchdog_loop` (`dashboard/watchdog_loop.py`,
-`INTERVAL_S` = 60) запускается вместе с остальными циклами Пульта (`pult-worker.md`). Проход — `watchdog.run_once` (`vera_shared/room/
-watchdog.py`): кандидаты — задачи `in_progress`/`blocked` с держателем
-(`CANDIDATE_STATUSES`); каждая обрабатывается в своей транзакции под `FOR UPDATE`
-(`check_task`), решения принимает чистая `watchdog_rules.decide` (время — аргумент).
-Раз в `JANITOR_EVERY` (15) проходов тот же цикл зовёт `janitor_pass` — сторож брошенных
-карточек Офиса ([office-janitor.md](./office-janitor.md)); его сбой пишется в лог и цикл
-сторожа задач не останавливает.
+Сторож запускается вместе с остальными циклами Пульта ([pult-worker.md](./pult-worker.md)).
+Один владелец запускает `watchdog_loop` из `dashboard/watchdog_loop.py`. Внутри одного
+`asyncio.TaskGroup` работают две группы. Шаги каждой группы идут последовательно
+в порядке списка `steps()`. Внешний запрос не задерживает старт следующего обхода PM.
 
-Шаги прохода (с 25.12.2026, рефакторинг Пульта, этап 0) — один список `steps()` из
-`WatchdogStep` (имя, функция, срок, период в проходах): `pm_presence` 20 с,
-`room_watchdog` 60 с, `absent_responsible` 20 с, `blocked_dispatch` 30 с,
-`office_reconcile` 60 с, `janitor` 120 с раз в `JANITOR_EVERY`, `mail_intake` 90 с,
-`forget_sessions` 30 с, `clip_retention` 60 с раз в `CLIP_RETENTION_EVERY`. Каждый шаг
-выполняет `run_step` под `asyncio.timeout(срок)`: сбой пишется в журнал как
-`watchdog step <имя> failed after <N>s` (с трассой), истечение срока — как
-`watchdog step <имя> timed out after <N>s (limit <срок>s)`; остальные шаги и следующий проход
-идут дальше. Свой `TimeoutError` шага (не истечение срока) считается сбоем. `CancelledError`
-(остановка дашборда) не глотается. `janitor_pass`, `mail_intake_pass`, `forget_pass`,
-`clip_retention_pass` — прежние имена, теперь это `run_step` соответствующего шага.
-Тесты: `tests/unit/test_watchdog_steps.py`, `tests/unit/test_office_janitor_loop.py`.
+- Надзор БД выполняет `pm_presence` (20 с), `room_watchdog` (60 с), `absent_responsible`
+  (20 с), `blocked_dispatch` (30 с), `office_reconcile` (60 с), `forget_sessions` (30 с)
+  и `clip_retention` (60 с, раз в 60 периодов).
+- Внешние операции включают [сторож брошенных карточек](./office-janitor.md) `janitor`
+  (120 с), `mail_intake` (90 с), `ci_incidents` (90 с) и `github_revisions` (38 с).
+  Для `janitor` и `ci_incidents` период равен `JANITOR_EVERY` (15 базовых периодов).
+
+В скобках указан таймаут. Базовый период `INTERVAL_S` равен 60 с. Обе группы начинают
+с нулевого периода и отсчитывают сроки по монотонным часам от общего старта. Если шаг
+пропустил несколько сроков, группа выполняет его один раз и возвращается к плану.
+Например, после 90 с работы ежеминутный шаг может начаться сразу по завершении
+предыдущего вызова. Два экземпляра одного шага одновременно не запускаются.
+
+В `vera_shared/room/watchdog.py` функция `run_once` выбирает задачи `in_progress`
+и `blocked` с держателем. Для каждой задачи `check_task` открывает отдельную транзакцию
+под `FOR UPDATE` и передаёт время в `watchdog_rules.decide`.
+
+Для каждого шага `run_step` применяет `asyncio.timeout`. Ошибка попадает в журнал
+как `watchdog step <имя> failed after <N>s` с трассой, истечение срока как
+`watchdog step <имя> timed out after <N>s (limit <срок>s)`. Собственный `TimeoutError`
+шага считается ошибкой. Следующий шаг продолжает работу. При штатной остановке
+`Loops.finish` отменяет отдых и даёт каждой активной группе завершить текущий шаг
+в пределах отведённого времени. Следующий шаг уже не запускается.
+Потеря блокировки владельца отменяет обе группы сразу.
+
+Проверки находятся в `tests/unit/test_watchdog_steps.py`, `tests/unit/test_watchdog_cadence.py`,
+`tests/unit/test_office_janitor_loop.py` и `tests/unit/test_pult_loops.py`.
 
 Индексы `room_tasks` (миграция 134, `infra/migrations/134_room_tasks_indexes.sql`,
 `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, те же в ORM `RoomTaskRow`): до неё был только
