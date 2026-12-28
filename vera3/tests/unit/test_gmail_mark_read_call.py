@@ -89,6 +89,54 @@ async def test_receipt_of_a_successful_operation_is_admitted(subject):
     assert may_mark_read(*letter(importance=10, meta__subject=subject, meta__bulk=None))
 
 
+CONFIRMED_RECEIPTS = (
+    "Interbank transfer receipt",
+    "Winthin BIDV transfer receipt",
+    "Your Meta ads receipt (Account ID: placeholder)",
+    "Your OpenCode receipt #123",
+    "[Bybit]Your Auto Cashback Have Been Successfully Redeemed!",
+    "[Bybit]Внутренний перевод отправлен",
+)
+
+
+@pytest.mark.parametrize("subject", CONFIRMED_RECEIPTS)
+async def test_confirmed_receipt_templates_pass_the_full_gate(subject):
+    assert may_mark_read(*letter(**MONEY, meta__subject=subject))
+
+
+@pytest.mark.parametrize("subject", [
+    "Interbank transfer receipt requested",
+    "Winthin BIDV transfer receipt - pending review",
+    "Your Meta ads receipt (Account ID: placeholder) - fraud warning",
+    "Your OpenCode receipt #123: reset password",
+    "[Bybit]Your Auto Cashback Have Been Successfully Redeemed! claim required",
+    "[Bybit]Внутренний перевод отправлен, ожидает проверки",
+    "Your unrelated service receipt",
+    "Your OpenCode receipt #123 login code",
+    "Your Meta ads receipt (Account ID: tax document)",
+])
+async def test_confirmed_receipt_near_misses_stay_unread(subject):
+    for importance in (10, 35):
+        assert not may_mark_read(*letter(**{**MONEY, "importance": importance}, meta__subject=subject))
+
+
+@pytest.mark.parametrize("changes", [
+    {"importance": 80},
+    {"importance": 50},
+    {"triage__needs_action": True},
+    {"triage__signals": [{"type": "anomaly"}]},
+    {"triage__signals": [{"type": "question"}]},
+    {"triage__topics": ["финансы", "документы"], "importance": 10},
+    {"meta__attachment_names": ["receipt.pdf"]},
+    {"account": WORK},
+    {"receipt__task_id": "card"},
+    {"meta__direction": "sent"},
+])
+async def test_confirmed_receipt_still_needs_every_other_gate(changes):
+    for subject in CONFIRMED_RECEIPTS:
+        assert not may_mark_read(*letter(**{**MONEY, "meta__subject": subject, **changes}))
+
+
 @pytest.mark.parametrize("changes", [
     {"meta__subject": "Payment failed"},
     {"meta__subject": "Receipt: payment declined"},

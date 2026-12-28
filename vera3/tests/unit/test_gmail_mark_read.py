@@ -74,6 +74,27 @@ async def test_on_removes_only_unread_once_and_audits_without_mail(sqlite_db, mo
     assert MAILBOX not in json.dumps([first.args, first.before, first.after, first.client])
 
 
+@pytest.mark.parametrize("subject", [
+    "Interbank transfer receipt",
+    "Your OpenCode receipt #123",
+    "[Bybit]Your Auto Cashback Have Been Successfully Redeemed!",
+])
+async def test_confirmed_receipt_marks_only_unread_through_permit(sqlite_db, monkeypatch, subject):
+    google = Gmail()
+    transport = await ready(sqlite_db, monkeypatch, google, meta={"subject": subject})
+    assert (await post(transport)).json() == {"result": "marked"}
+    write, = google.writes
+    assert json.loads(write.content) == {"removeLabelIds": ["UNREAD"]}
+
+
+async def test_receipt_with_password_request_stays_unread_through_permit(sqlite_db, monkeypatch):
+    google = Gmail()
+    transport = await ready(sqlite_db, monkeypatch, google,
+                            meta={"subject": "Your OpenCode receipt #123: reset password"})
+    response = await post(transport)
+    assert response.status_code == 409 and not google.writes
+
+
 @pytest.mark.parametrize("mode,scope,status,result,unread", [
     ("off", MODIFY, 409, "mark_read_off", None),
     ("dry_run", READONLY, 200, "would_mark", True),
