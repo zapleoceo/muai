@@ -14,19 +14,26 @@ from typing import Any
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.db import studio_state as st
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_marks import unresolved
-from vera_shared.office.mail_intake import ci_github, ci_resolve, ci_service
+from vera_shared.office.mail_intake import ci_github, ci_resolve, ci_rules, ci_service
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable
+from vera_shared.office.pm_ci_provenance import ci_provenance
+from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION, pm_rows
+from vera_shared.office.pm_intake import KIND
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import _guard, latest
 from vera_shared.room.qa_release import require_review
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_errors import TaskBusy
+from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait
-from vera_shared.room.task_status import DONE
+from vera_shared.room.task_status import CANCELLED, DONE
 from vera_shared.room.transitions import HANDOFF, LEASE, By, drop_lease, move
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
@@ -115,6 +122,14 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
         return "running"
     # Сданный на ОТК код — это разработка: закрывает только принятое заключение.
     event = await latest(s, row)
+    # The PM's pre-claim requirement is not a developer's submission. A proven external
+    # resolution can still close this untouched incident, never an actual code review.
+    if (event and event.kind == "qa_required" and event.agent == "office_dashboard"
+            and event.source_kind == SERVICE and row.fencing_token == 0
+            and not row.lease_holder and type((event.data or {}).get("ci_event_id")) is int
+            and (await pm_rows(s, [row])).get((row.room, row.task_id), {}).get("ci_event_id")
+            == event.data["ci_event_id"]):
+        event = None
     if event and not (event.kind == "qa_required" and (event.data or {}).get("qa_required") is False):
         data = event.data or {}
         submitted = data.get("pr")
@@ -149,6 +164,80 @@ async def _close(incident: Incident, found: ci_resolve.Resolution) -> str:
     return "closed"
 
 
+async def _held_source(s: AsyncSession, row: RoomTaskRow, incident: Incident, *, lock: bool = False) -> tuple[dict, dict, str | None] | None:
+    """Only an untouched, server-authored PM source hold is eligible for this reconciliation."""
+    doc = await st.find(KIND, row.task_id)
+    if not (_own(row) and doc and doc.get("ci_source_task_id") and not doc.get("ci_review")
+            and doc.get("state") == "ready" and doc.get("estimate_pending") is True
+            and doc.get("ci_event_id") == incident.last_event and await ci_provenance(s, row, doc)
+            and row.status == "open" and row.fencing_token == 0 and not row.lease_holder
+            and not row.auto_pickup and row.responsible == row.waiting_decision_owner == PM_WAITING_ASSIGNEE
+            and row.waiting_reason == row.next_action == doc.get("reason")
+            and not row.depends_on and not await _paused(s, row) and not await latest(s, row)
+            and not await unresolved(s, row.room, row.task_id) and not await attestation_for(s, row.room, row.task_id)):
+        return None
+    proof = await s.get(RoomTaskEventRow, doc["ci_event_id"])
+    source = await s.get(RoomTaskRow, (row.room, doc["ci_source_task_id"]),
+                         with_for_update=lock, populate_existing=lock)
+    if source and (is_personal(source) or source.lease_holder or source.pending_handoff_to or source.recovery_hold):
+        return None
+    return doc, proof.data, source.status if source else None
+
+
+async def _still_failed(http: httpx.AsyncClient, incident: Incident, proof: dict) -> bool:
+    """A newer, pending, green or otherwise unverified head never reopens development."""
+    if len(incident.prs) != 1 or incident.prs != tuple(proof.get("prs", [])):
+        return False
+    run = await ci_github.fetch_run(http, incident.repo, proof["run_id"])
+    if (not run.identity_proven or run.run_attempt != proof["run_attempt"] or run.head_sha != proof.get("head_sha")
+            or run.workflow_id != proof.get("workflow") or ci_rules.skip_reason(run, None)):
+        return False
+    newest = await ci_github.latest_on_branch(http, run, completed=False)
+    if newest != run:
+        return False
+    pull = await ci_github.get(http, f"/repos/{incident.repo}/pulls/{incident.prs[0]}")
+    return bool(pull.get("state") == "open" and (pull.get("head") or {}).get("sha") == run.head_sha)
+
+
+async def _reconcile_hold(http: httpx.AsyncClient, incident: Incident) -> str:
+    async with get_session() as s:
+        row = await s.get(RoomTaskRow, (repo.ROOM, incident.task_id))
+        snapshot = await _held_source(s, row, incident) if row else None
+    if not snapshot or snapshot[2] not in (DONE, CANCELLED, None):
+        return "unresolved"
+    doc, proof, status = snapshot
+    # Cancelled/missing work is a PM decision, not permission to restart it.
+    retry = status == DONE and await _still_failed(http, incident, proof)
+    if status == DONE and not retry:
+        return "unresolved"
+    async with st.atomic(), st._use() as s:
+        row = await repo.lock_card(s, incident.task_id)
+        if not row or await _held_source(s, row, incident, lock=True) != snapshot:
+            return "changed"
+        if await repo.linked_development(s, proof):
+            return "unresolved"
+        now = utc_naive_now()
+        if retry:
+            reason = MISSING_ESTIMATE
+            row.waiting_until, row.waiting_decision_owner = None, None
+            body = dict(doc, ci_source_task_id=None, state="queued", stage=PREPARATION, reason=reason,
+                        brief=None, work_estimate=None, broker_key=None, broker_job=None, broker_context=None,
+                        engine=None, until="", attempts=doc.get("attempts", 0) + 1)
+            action, result = "ci_source_requeue", "pm_requeued"
+        else:
+            reason = (f"Ждёт: PM проверит завершение карточки {doc['ci_source_task_id']}. "
+                      "Источник отменён или отсутствует; автоматически не возобновляем.")
+            body = dict(doc, reason=reason, ci_review=True)
+            action, result = "ci_source_review", "pm_review"
+        row.waiting_reason = row.next_action = reason
+        row.updated_at = now
+        await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=repo.AGENT,
+                           source_kind=SERVICE, text=reason, data={"action": action,
+                           "ci_event_id": doc["ci_event_id"], "ci_source_task_id": doc["ci_source_task_id"]})
+        await st.put(KIND, row.task_id, body)
+    return result
+
+
 async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
     global _offset
     current = ci_service.mode()
@@ -177,7 +266,16 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
                 continue
             _offset += 1
             if found is None:
-                outcome = "unresolved"
+                try:
+                    outcome = await _reconcile_hold(http, incident) if current == "on" else "unresolved"
+                except GithubRateLimited:
+                    _offset -= 1
+                    break
+                except GithubUnavailable:
+                    outcome = "unresolved"
+                except Exception:
+                    log.exception("ci incidents: %s hold reconciliation failed", incident.task_id)
+                    outcome = "unresolved"
             elif current == "dry":
                 log.info("ci incidents (dry): would close %s", incident.task_id)
                 outcome = "would_close"

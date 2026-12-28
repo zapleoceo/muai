@@ -6,9 +6,10 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 from vera_shared.db import models_office_mail  # noqa: F401 — таблицы для create_all
 from vera_shared.db.engine import get_engine
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_office_mail import OfficeMailCursorRow, OfficeMailItemRow
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.mail_intake import ci_service
@@ -21,6 +22,7 @@ from office_mail_fake import (  # noqa: E402
     MAILBOX,
     PR_URL,
     REPO,
+    SHA,
     FakeGithub,
     add_mail,
     mail_meta,
@@ -114,6 +116,7 @@ async def test_old_red_after_newer_green_does_not_wake(sqlite_db, github):
     assert await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed") == []
     items = await rows(sqlite_db, OfficeMailItemRow)
     assert [(i.decision, i.reason) for i in items] == [("ignored", "superseded_by_green")]
+    assert await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.kind == "office_pm") == []
 
 
 async def test_unmatched_failure_opens_a_card_with_refs(sqlite_db, github):
@@ -213,6 +216,7 @@ async def test_dry_run_journals_what_it_would_do_and_writes_nothing_else(
     assert await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed") == []
     assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake") == []
     assert await rows(sqlite_db, RoomTaskRow, RoomTaskRow.created_by == "intake") == []
+    assert await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.kind == "office_pm") == []
     assert (await rows(sqlite_db, OfficeMailCursorRow))[0].last_event_id == last
 
 
@@ -360,3 +364,217 @@ async def test_never_started_run_is_closed_by_a_later_green_one(sqlite_db, githu
     await add_mail(sqlite_db, 37, "g37")
     assert (await ci_service.run_once(github.transport()))["ignored"] == 1
     assert [i.reason for i in await rows(sqlite_db, OfficeMailItemRow)] == ["superseded_by_green"]
+
+
+async def _unmatched(db, github):
+    await start(db, github)
+    github.runs[60] = run_body(60)
+    await add_mail(db, 60, "first")
+    await add_mail(db, 60, "copy")
+    assert await ci_service.run_once(github.transport()) == {"mode": "on", "card_opened": 1, "duplicate": 1}
+    return "ci-muai-pr191-60"
+
+
+async def test_new_incident_gets_one_prepared_pm_handoff(sqlite_db, github, monkeypatch):
+    from dashboard import pm_supervision
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+    from office_pm_helpers import listening, pm_turn, quota, subscription
+    from test_inbox_dispatch import add
+    from test_inbox_routing import here
+    from test_pm_access_delivery import _grant
+    from test_pm_complexity import SONNET, _profile
+    from vera_shared.office import pm_executor_selection, pm_owner_choice
+    from vera_shared.office.pm_ci_provenance import ci_provenance
+    from vera_shared.office.pm_estimates import MISSING_ESTIMATE
+    from vera_shared.room.claim_gate import check_new_lease
+
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
+    broker = subscription(monkeypatch, registered=False)
+    await add(sqlite_db, _grant(1, "claude"), here("Live", "claude"),
+              listening(_profile("Live", SONNET, "claude"), utc_naive_now()), quota("Live", "claude", runtime="claude-code"))
+    key = await _unmatched(sqlite_db, github)
+    doc = await st.require(office_pm.KIND, key)
+    assert doc["estimate_pending"] and doc["trusted"] is False and doc["by_owner"] is False
+    assert "mail-says-this" not in doc["goal"] and "/actions/runs/60/attempts/1" in doc["goal"]
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, ("main", key))
+        assert (task.created_by, task.responsible, task.auto_pickup, task.waiting_reason) == (
+            "intake", "PM", False, MISSING_ESTIMATE)
+        # Removing the editable source reference must not bypass the server's estimate gate.
+        task.refs = [r for r in task.refs if r["kind"] != "source"]
+        gate = await check_new_lease(db, task, utc_naive_now(), agent="claude", via="claim")
+        assert gate.code == "pm_estimate_pending"
+    assert not await pm_supervision._signal("main", key, utc_naive_now() + timedelta(minutes=10))
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.status == "request") == []
+    await pm_turn()
+    ready = await st.require(office_pm.KIND, key)
+    assert ready["state"] == "ready" and not ready["estimate_pending"]
+    assert ready["work_estimate"]["hours"] == 2.5 and ready["qa_required"] is True
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, ("main", key))
+        assert (task.created_by, task.responsible, task.auto_pickup, task.lease_holder) == (
+            "intake", "Live", True, None)
+        assert task.waiting_reason is None and task.fencing_token == 0
+        policy = await pm_owner_choice.policy_for(db, task)
+        assert pm_owner_choice.selected_target(task, policy) == ("claude", "Live")
+        assert policy["executor_instance"] == "Live" and policy["executor_epoch"] == 1
+        assert await pm_executor_selection.eligible(db, task, utc_naive_now(), ("Live",)) == ("Live",)
+        assert await ci_provenance(db, task, policy)
+        assert not await ci_provenance(db, task, dict(policy, ci_event_id=0))
+    cards = await rows(sqlite_db, RoomTaskRow)
+    assert len(cards) == 1
+    requests = await rows(sqlite_db, RoomMessageRow, RoomMessageRow.status == "request")
+    assert [(r.task_id, r.to_agent) for r in requests] == [(key, "claude")]
+    journal = await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.task_id == key)
+    assert sum(e.kind == "created" for e in journal) == 1
+    assert sum(e.kind == "ci_failed" for e in journal) == 1
+    assert sum(e.kind == "qa_required" for e in journal) == 1
+    assert sum("pm_work_estimate" in (e.data or {}) for e in journal) == 1
+    broker.assert_awaited_once()
+
+
+@pytest.mark.parametrize("latest", ["exact", "different_sha", "different_pr", "different_repo", "different_project"])
+async def test_ci_current_qa_without_url_never_uses_stale_revision(sqlite_db, github, latest):
+    from vera_shared.room.task_events import record_event
+
+    await start(sqlite_db, github)
+    await tasks.open_task(room="main", task_id="dev", agent="claude", title="fix", paths=None, project="Vera")
+    data = {"repo": "muai", "pr": 191, "sha": SHA, "project": "Vera"}
+    changes = {"exact": {}, "different_sha": {"sha": "ef" * 20}, "different_pr": {"pr": 192},
+               "different_repo": {"repo": "AIbroker"}, "different_project": {"project": "SIM"}}
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="dev", kind="qa_submitted", agent="claude",
+                           data=data, source_kind="agent")
+        await record_event(db, room="main", task_id="dev", kind="qa_submitted", agent="claude",
+                           data={**data, **changes[latest]}, source_kind="agent")
+    github.runs[61] = run_body(61)
+    await add_mail(sqlite_db, 61, "new")
+    expected = "notified" if latest == "exact" else "card_opened"
+    assert (await ci_service.run_once(github.transport()))[expected] == 1
+    pms = await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.kind == "office_pm")
+    assert len(pms) == (0 if latest == "exact" else 1)
+    [failure] = await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed")
+    assert failure.task_id == ("dev" if latest == "exact" else "ci-muai-pr191-61")
+
+
+@pytest.mark.parametrize("marked_at", ["scan", "lock"])
+async def test_personal_qa_card_does_not_consume_a_project_ci_failure(sqlite_db, github, monkeypatch, marked_at):
+    from vera_shared.office.mail_intake import repository
+    from vera_shared.room.task_events import record_event
+
+    await start(sqlite_db, github)
+    await tasks.open_task(room="main", task_id="dev", agent="claude", title="fix", paths=None, project="Vera")
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="dev", kind="qa_submitted", agent="claude",
+                           data={"repo": "muai", "pr": 191, "sha": SHA, "project": "Vera"}, source_kind="agent")
+        if marked_at == "scan":
+            card = await db.get(RoomTaskRow, ("main", "dev"))
+            card.personal = True
+
+    if marked_at == "lock":
+        lock_card = repository.lock_card
+
+        async def lock_after_mark(db, task_id):
+            await db.execute(
+                update(RoomTaskRow).where(RoomTaskRow.room == "main", RoomTaskRow.task_id == "dev")
+                .values(personal=True),
+                execution_options={"synchronize_session": False},
+            )
+            return await lock_card(db, task_id)
+
+        monkeypatch.setattr(repository, "lock_card", lock_after_mark)
+
+    github.runs[61] = run_body(61)
+    await add_mail(sqlite_db, 61, "new")
+    assert (await ci_service.run_once(github.transport()))["card_opened"] == 1
+    [failure] = await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed")
+    assert failure.task_id == "ci-muai-pr191-61"
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "dev"))).personal is True
+
+
+async def test_pm_intake_failure_rolls_back_card_and_cursor(sqlite_db, github, monkeypatch):
+    from vera_shared.office.mail_intake import repository
+
+    await start(sqlite_db, github)
+    github.runs[62] = run_body(62)
+    event_id = await add_mail(sqlite_db, 62, "new")
+    actual = repository.prepare_ci
+
+    async def fail(*args):
+        await actual(*args)
+        raise RuntimeError("synthetic rollback")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repository, "prepare_ci", fail)
+        with pytest.raises(RuntimeError, match="synthetic rollback"):
+            await ci_service.run_once(github.transport())
+    assert await rows(sqlite_db, RoomTaskRow) == []
+    assert await rows(sqlite_db, OfficeMailItemRow) == []
+    assert await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.kind == "office_pm") == []
+    assert (await rows(sqlite_db, OfficeMailCursorRow))[0].last_event_id < event_id
+    assert (await ci_service.run_once(github.transport()))["card_opened"] == 1
+
+
+@pytest.mark.parametrize("field", ["recovery_hold", "waiting_decision_owner", "pending_handoff_to", "responsible"])
+async def test_prepared_ci_respects_owner_and_other_holds(sqlite_db, github, monkeypatch, field):
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+    from office_pm_helpers import subscription
+
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
+    subscription(monkeypatch, registered=False)
+    key = await _unmatched(sqlite_db, github)
+    changes = {"recovery_hold": True, "waiting_decision_owner": "owner", "pending_handoff_to": "codex",
+               "responsible": "Owner choice"}
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, ("main", key))
+        setattr(task, field, changes[field])
+    async with st.atomic(), st._use() as db:
+        live = await st.require(office_pm.KIND, key)
+        await office_pm.issue(db, dict(live, brief="Fix the failing CI job", work_estimate={"hours": 1, "reason": "test"},
+                                       complexity="standard", models=["sonnet"], decision_reason="test", qa_required=True))
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, ("main", key))
+        assert not task.auto_pickup and getattr(task, field) == changes[field]
+    assert (await st.require(office_pm.KIND, key))["estimate_pending"]
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.status == "request") == []
+
+
+
+async def test_source_appearing_during_pm_preparation_prevents_second_assignment(sqlite_db, github, monkeypatch):
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+    from office_pm_helpers import subscription
+    from vera_shared.room.task_events import record_event
+
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
+    broker = subscription(monkeypatch, registered=False)
+    key = await _unmatched(sqlite_db, github)
+    await tasks.open_task(room="main", task_id="real-development", agent="claude", title="fix", paths=None,
+                          project="Vera")
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="real-development", kind="qa_submitted", agent="claude",
+                           data={"repo": "muai", "pr": 191, "sha": SHA, "project": "Vera"}, source_kind="agent")
+    async with st.atomic(), st._use() as db:
+        live = await st.require(office_pm.KIND, key)
+        await office_pm.issue(db, dict(live, brief="Fix the failing CI job", work_estimate={"hours": 1, "reason": "test"},
+                                       complexity="standard", models=["sonnet"], decision_reason="test", qa_required=True))
+    doc = await st.require(office_pm.KIND, key)
+    assert (doc["state"], doc["ci_source_task_id"], doc["estimate_pending"]) == ("ready", "real-development", True)
+    from vera_shared.room.task_card import read_card
+    view = (await read_card(room="main", task_id=key, events=10))["task"]["attention"]
+    assert view["board_stage"] == "waiting" and not view["estimate_pending"]
+    assert "real-development" in view["board_action"]["condition"]
+    async with sqlite_db() as db:
+        task = await db.get(RoomTaskRow, ("main", key))
+        assert not task.auto_pickup and task.waiting_decision_owner == "PM"
+        assert "real-development" in task.waiting_reason and "GitHub" in task.waiting_reason
+        # Disappearance is not GitHub proof. Even a late prepared brief must not issue the incident.
+        source = await db.get(RoomTaskRow, ("main", "real-development"))
+        source.status = "cancelled"
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, doc)
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.status == "request") == []
+    broker.assert_not_awaited()

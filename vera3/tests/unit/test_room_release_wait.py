@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from dashboard.console.queue_view import board_view
 from dashboard.pm_self_pickup import free_ready_cards
 from sqlalchemy import select
 from test_office_batch_queue import _add
@@ -12,6 +13,7 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch.offers_repo import can_receive_offer, offer_candidates
 from vera_shared.room import task_wait, tasks
 from vera_shared.room.owner_task_actions import continue_by_owner
+from vera_shared.room.task_card import read_card
 from vera_shared.room.task_queue import next_task
 from vera_shared.timeutil import utc_naive_now
 
@@ -32,13 +34,13 @@ async def _plenty(*_args, **_kw):
     return Left(9, "reserve")
 
 
-async def _returned(db, status="open", *, expired=False):
+async def _returned(db, status="open", *, expired=False, decision_owner=None):
     """Taken, set to wait for ten minutes and given back."""
     one, two = await _join("One"), await _join("Two")
     await _add(db, _card("a1"))
     card = await tasks.claim(room="main", task_id="a1", agent="dot", lease_seconds=600, instance=one)
     held = {"room": "main", "task_id": "a1", "agent": "dot", "fencing_token": card["fencing_token"], "instance": one}
-    await task_wait.wait(**held, until_seconds=600, reason="the build runs")
+    await task_wait.wait(**held, until_seconds=600, reason="the build runs", decision_owner=decision_owner)
     if expired:
         await _expire(db)
     return two, await tasks.release(**held, status=status)
@@ -70,6 +72,9 @@ async def test_nobody_gets_it_before_the_time(sqlite_db) -> None:
 async def test_it_comes_back_by_its_time(sqlite_db) -> None:
     two, _ = await _returned(sqlite_db)
     await _expire(sqlite_db)
+    overdue = (await read_card(room="main", task_id="a1", events=10))["task"]["attention"]
+    assert overdue["board_stage"] == "stuck" and "срок ожидания вышел" in overdue["label"]
+    assert overdue["board_action"]["condition"] == "the build runs"
     assert await free_ready_cards(utc_naive_now()) == ["a1"]
     async with sqlite_db() as s:
         assert (await s.get(RoomTaskRow, ("main", "a1"))).waiting_until is None
@@ -109,3 +114,27 @@ async def test_the_owner_does_not_end_the_wait_of_a_live_lease(sqlite_db) -> Non
         await continue_by_owner(room="main", task_id="a1", reason="take it")
     async with sqlite_db() as s:
         assert (await s.get(RoomTaskRow, ("main", "a1"))).waiting_until
+
+
+
+async def test_released_wait_keeps_real_board_state_reason_and_deadline(sqlite_db):
+    two, released = await _returned(sqlite_db, decision_owner="DOT")
+    now = utc_naive_now()
+    detail = (await read_card(room="main", task_id="a1", events=10))["task"]
+    assert detail["lease_holder"] is None and detail["waiting_until"] == released["waiting_until"]
+    attention = detail["attention"]
+    assert attention["state"] == attention["board_stage"] == "waiting"
+    assert "ждёт до" in attention["label"] and "никто не взял" not in attention["label"]
+    assert attention["board_action"] == {"role": "Ожидание", "actor": "DOT",
+                                         "availability": "configured", "condition": "the build runs"}
+    [item] = (await board_view(now)).items
+    assert item.holder is None and item.state == item.board_stage == "waiting"
+    assert item.attention_reason == "the build runs" and item.waiting_until is not None
+    assert not item.wait_elapsed and await _next(two) is None
+    assert await free_ready_cards(now) == []
+    await _expire(sqlite_db)
+    overdue = (await read_card(room="main", task_id="a1", events=10))["task"]["attention"]
+    assert overdue["board_stage"] == "waiting" and "срок проверки вышел" in overdue["label"]
+    assert overdue["board_action"]["actor"] == "DOT" and overdue["board_action"]["condition"] == "the build runs"
+    assert await free_ready_cards(utc_naive_now()) == ["a1"]
+    assert await _next(two) == "a1"

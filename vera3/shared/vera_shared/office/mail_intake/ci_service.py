@@ -21,6 +21,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import flags
+from vera_shared.db import studio_state as st
 from vera_shared.db.engine import get_session
 from vera_shared.office.mail_intake import (
     ci_github,
@@ -77,29 +78,46 @@ async def _verify(http: httpx.AsyncClient, ci: CiMail) -> Verified:
     return Verified(run, prs, None, await ci_github.failed_jobs(http, run))
 
 
+def _concerns(card, verified: Verified, wanted: set[str], revision: dict | None) -> bool:
+    if ci_rules.concerns(card.refs, verified.run, wanted):
+        return True
+    # The QA submission API validates the project and lease, but does not require a URL in refs.
+    return repo.qa_matches(card, verified.run.repo, verified.run.head_sha, verified.prs, revision)
+
+
 async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: bool,
                  ) -> tuple[str, list[str], str | None]:
     text = ci_rules.summary(v.run, v.prs, v.jobs)
     data = {"repo": v.run.repo, "run_id": v.run.run_id, "run_attempt": v.run.run_attempt,
             "head_sha": v.run.head_sha, "workflow": v.run.workflow_id, "prs": list(v.prs), "jobs": list(v.jobs)}
     wanted = ci_rules.targets(v.run, v.prs)
-    hits = [c.task_id for c in await repo.live_cards(s) if ci_rules.concerns(c.refs, v.run, wanted)]
+    cards = await repo.live_cards(s)
+    revisions = await repo.current_qa(s, [c.task_id for c in cards if not ci_rules.concerns(c.refs, v.run, wanted)])
+    hits = [c for c in cards if _concerns(c, v, wanted, revisions.get(c.task_id))]
+    # A real development card is the source of the work; never start a second incident for it.
+    hits.sort(key=lambda c: c.created_by == repo.AGENT)
     if dry:
         if hits:
-            return "would_notify", hits[:MAX_CARDS], None
+            source = [c for c in hits if c.created_by != repo.AGENT] or hits[:1]
+            return "would_notify", [c.task_id for c in source[:MAX_CARDS]], None
         new_id = ci_rules.task_id_for(v.run, v.prs)
         if is_jira_only(ci_rules.project_of(v.run.repo), new_id):
             return "ignored", [], JIRA_ONLY_REASON
         return "would_open_card", [new_id], None
     touched: list[str] = []
-    for task_id in hits[:MAX_CARDS]:
-        row = await repo.lock_card(s, task_id)
+    for card in hits[:MAX_CARDS]:
+        if touched and card.created_by == repo.AGENT:
+            break
+        row = await repo.lock_card(s, card.task_id)
         if row is None:
+            continue
+        if not ci_rules.concerns(row.refs, v.run, wanted) and not _concerns(
+                row, v, wanted, (await repo.current_qa(s, [row.task_id])).get(row.task_id)):
             continue
         holder = ci_rules.live_holder(row.lease_holder, row.lease_until, now)
         author = row.created_by if row.created_by != repo.AGENT else None
         await repo.mark_failure(s, row, key=key, text=text, data=data, to_agent=holder or author)
-        touched.append(task_id)
+        touched.append(row.task_id)
     if touched:
         return "notified", touched, None
     row = await repo.open_card(
@@ -108,7 +126,8 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
         next_action=ci_rules.next_action(v.run), now=now)
     if row is None:  # IT STEP ведётся только в Jira: письмо обработано без карточки
         return "ignored", [], JIRA_ONLY_REASON
-    await repo.mark_failure(s, row, key=key, text=text, data=data, to_agent=None)
+    event = await repo.mark_failure(s, row, key=key, text=text, data=data, to_agent=None)
+    await repo.prepare_ci(row, event, f"{text}\n{ci_rules.next_action(v.run)}")
     return "card_opened", [row.task_id], None
 
 
@@ -116,7 +135,7 @@ async def _record(event_id: int, key: str, v: Verified | None, reason: str | Non
                   dry: bool = False) -> str:
     """v=None — прогон недоступен после повторов: журнал и сдвиг курсора."""
     now = utc_naive_now()
-    async with get_session() as s:
+    async with st.atomic(), st._use() as s:
         at = await repo.lock_cursor(s, CONSUMER)
         if at is not None and at >= event_id:
             return "duplicate"

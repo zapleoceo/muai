@@ -37,7 +37,10 @@ async def incident(monkeypatch):
     task, = receipt["task_ids"]
     assert receipt["ci_key"] == KEY and not calls
     await pr_card(held=False)
-    await change(RoomTaskRow, ("main", task), depends_on=["active-pr"])
+    # The explicit dependency replaces the initial PM estimate wait, rather than
+    # pretending the preparation reason itself refers to a development card.
+    await change(RoomTaskRow, ("main", task), depends_on=["active-pr"],
+                 waiting_reason="depends_on=active-pr\nЖдём фактическую работу источника")
     return google, calls, task
 
 

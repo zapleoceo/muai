@@ -59,6 +59,9 @@ export function statusOf(item) {
   if (item.question_with && item.state === "blocked") return { ...STATUS.blocked, word: item.state_label };
   if (item.question_with) return { ...STATUS.waiting, word: "вопрос у " + item.question_with };
   if (item.state === "answered" && !item.holder) return { ...STATUS.answered, group:"new" };
+  // A recorded external condition can remain after its control date or need no timer at all.
+  if (item.board_stage === "waiting" && item.state === "unassigned" && item.waits_for?.kind === "external")
+    return { ...STATUS.waiting, word: "Ждёт внешнего условия" };
   if (["waiting","unassigned","lease_expired"].includes(item.state) && item.waiting_until && !item.wait_elapsed) {
     return { ...STATUS.waiting, group:"waiting" };
   }
@@ -98,7 +101,7 @@ export function since(value) {
 function waitStatus(item) {
   if (!item.waiting_until || !Number.isFinite(parseUtc(item.waiting_until).getTime())) return null;
   const elapsed = item.wait_elapsed ?? item.state === "stale_progress";
-  const label = elapsed ? "Срок ожидания вышел" : "Ждёт до срока";
+  const label = elapsed ? (item.waits_for?.kind === "external" ? "Срок проверки вышел" : "Срок ожидания вышел") : "Ждёт до срока";
   return `${label} · ${when(item.waiting_until)}`;
 }
 
