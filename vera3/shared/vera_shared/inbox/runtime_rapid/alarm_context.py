@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from email.utils import parseaddr
 
 from vera_shared.inbox.contracts import Row
+from vera_shared.inbox.receipt_text import brief
 from vera_shared.inbox.runtime_rapid.security import SENDERS
 from vera_shared.ingest.envelope import parse_content
+from vera_shared.login_codes import code_digits
 
 _WITHDRAWAL = re.compile(
     r"^(?:\[[^\]]{1,30}\]\s*)?(?:запрос на вывод(?: средств)?|withdrawal request)\s*$", re.I,
@@ -70,3 +72,38 @@ def describe_alarm(row: Row, result: Row) -> AlarmContext:
     text = subject + "\n" + parsed.body
     category = next((label for pattern, label in _CATEGORIES if pattern.search(text)), None)
     return AlarmContext(None, None, (category or "Диспетчер выделил возможную угрозу.") + " Требуется проверка.")
+
+
+_URGENT_KINDS = (
+    (re.compile(r"перезвон|позвон|набери|call me|ring me", re.I),
+     "Собеседник просит связаться.", "Проверьте, кому нужно перезвонить."),
+    (re.compile(r"прорвало|затоп|пожар|авари|\bflood\b|\bfire\b", re.I),
+     "Сообщение о возможной аварийной ситуации.", "Проверьте ситуацию по исходному сообщению."),
+    (re.compile(r"оплат|payment|invoice|сч[её]т", re.I),
+     "Письмо об оплате или счёте.", "Проверьте условия и срок, если требуется действие."),
+    (re.compile(r"отключ|приостанов|suspend|disconnect", re.I),
+     "Сообщение о возможном отключении.", "Проверьте, какой сервис затронут и что требуется."),
+)
+
+
+def describe_urgent(row: Row, result: Row) -> AlarmContext:
+    """Concrete safe subject/category and next action; never copy arbitrary body or model prose."""
+    meta = row.get("meta") or {}
+    subject = str(meta.get("subject") or "")
+    text = subject + "\n" + parse_content(row.get("content")).body
+    category, action = next(((label, step) for pattern, label, step in _URGENT_KINDS if pattern.search(text)),
+                            ("Поступило сообщение, требующее внимания.", "Проверьте исходное сообщение."))
+    reaction = result.get("_notice_reaction", (result.get("_dispatcher") or {}).get("reaction"))
+    if reaction == "reply_needed" and category.startswith("Поступило"):
+        category, action = "Собеседник ждёт ответа.", "Откройте сообщение и ответьте, если нужно."
+    # brief rejects addresses, URLs, long identifiers and quotes; never use a raw email body.
+    if (row.get("source") == "gmail" and 0 < len(subject) <= 160
+            and not re.search(r"\d", subject) and not code_digits(text) and (gist := brief(subject))):
+        category = f"Тема письма: {gist}."
+    if reaction == "to_finance" and result.get("_notice_decision") == "memory":
+        action = "Передано Финансисту. Откройте событие, если операция вам неизвестна."
+    elif reaction == "assign" and result.get("_notice_decision") == "action":
+        action = "Офис проверяет событие; подробности в карточке."
+    elif reaction == "needs_owner":
+        action = "Проверьте событие: нужно уточнить, как поступить."
+    return AlarmContext(None, None, f"{category} Что сделать: {action}"[:240])

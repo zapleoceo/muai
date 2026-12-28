@@ -31,6 +31,7 @@ from vera_shared.room.owner_block import key_parts
 from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.privacy import may_name
 from vera_shared.room.qa import KINDS as QA_KINDS
+from vera_shared.room.review_guard import verification_after
 from vera_shared.room.wait_link import awaited_cards
 
 from dashboard.console.areas import AreaRules, area_of
@@ -123,7 +124,8 @@ async def _reviews(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[Key, Review
     last = (select(func.max(e.id))
             .where(e.room.in_({r for r, _ in held}), e.task_id.in_({t for _, t in held}), e.kind.in_(QA_KINDS))
             .group_by(e.room, e.task_id))
-    found = await s.execute(select(e.room, e.task_id, e.kind).where(e.id.in_(last)))
+    found = await s.execute(select(e.room, e.task_id, e.kind).where(e.id.in_(last),
+                                                                     ~verification_after(e.id, e.room, e.task_id)))
     return {(room, task_id): _REVIEW[kind] for room, task_id, kind in found
             if kind in _REVIEW and (room, task_id) in held}
 

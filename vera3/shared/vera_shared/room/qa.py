@@ -90,6 +90,10 @@ async def _current(db, room, task_id, revision, kinds):
     event = await latest(db, row) if row else None
     if not event:
         raise TaskBusy("По этой карточке нет сдачи в ОТК")
+    from vera_shared.room.review_guard import verification_after
+
+    if await db.scalar(select(verification_after(event.id, room, task_id))):
+        raise TaskBusy("ОТК: этот выпуск уже сохранён; идёт отдельная фактическая проверка")
     if event.id != revision or event.kind not in kinds:
         raise TaskBusy(f"Состояние ОТК изменилось: сейчас {event.kind}, revision {event.id}")
     if (row.status not in HELD_STATUSES or not row.lease_holder or not row.lease_until

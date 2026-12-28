@@ -78,7 +78,8 @@ def _route(decision: Decision) -> Row:
                             # An unsure model does not wake the owner, DOT and Duet look first.
                             # What needs no action is not urgent, whatever the text shouts.
                             "urgent": bool(verdict and verdict.urgent and decision.decided_by not in jira.UNSURE
-                                           and verdict.reaction not in ("spam", "no_action", "expected")),
+                                           and verdict.reaction not in ("spam", "no_action", "expected")
+                                           and reaction not in ("spam", "no_action", "expected")),
                             "agent_instruction": bool(verdict and verdict.agent_instruction)}}
 
 

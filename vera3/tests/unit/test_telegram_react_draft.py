@@ -143,7 +143,7 @@ async def test_without_allow_llm_no_model_only_a_notice(monkeypatch, sqlite_db):
         assert await run(s) == "notified_no_llm"
         assert not s.calls and not s.telegram.drafts
         [(chat, html, _)] = s.bot.sent
-        assert chat == OWNER and "allow_llm" in html
+        assert chat == OWNER and "отключено создание черновиков" in html and "allow_llm" not in html
 
 
 async def test_injection_stays_in_the_untrusted_block_and_cannot_move_the_draft(
@@ -289,7 +289,7 @@ async def test_owner_hears_when_a_rule_starts_feeding_chats_to_the_model(monkeyp
         await deliver(s.bot, OWNER)
         [(chat, html, _)] = s.bot.sent
         assert chat == OWNER and f"Правило {s.rule.id}" in html and "модели" in html
-        assert "типы group" in html and "allow_llm" in html
+        assert "типы group" in html and "отключите доступ модели" in html and "allow_llm" not in html
         await react_llm_notice.announce()
         await deliver(s.bot, OWNER)
         assert len(s.bot.sent) == 1

@@ -138,13 +138,27 @@ async def test_urgent_passes_the_hourly_limit_at_night_but_the_same_words_come_o
     for number, text in enumerate(("Срочно! Перезвони", "СРОЧНО!  перезвони"), 2):
         assert await write(number, text) == ["grouped"]
     assert bot.send_message.await_count == 1
-    # The owner sees the same notice for these two, but they are different calls for help.
+    # A shared safe suggestion does not deduplicate different requests.
     assert await write(4, "Срочно! Помоги, потеряла ключи") == ["notified"]
     assert await write(5, "Срочно! Мне плохо, помоги") == ["notified"]
-    assert len({call.args[1] for call in bot.send_message.await_args_list}) == 2
+    assert bot.send_message.await_count == 3
     now += timedelta(hours=1)
     assert await write(6, "Срочно! Перезвони") == ["notified"]
     assert bot.send_message.await_count == 4
+    async with get_session() as db:
+        event_ids = dict((await db.execute(select(EventRow.source_event_id, EventRow.id))).all())
+    for call, number in zip(bot.send_message.await_args_list, (1, 4, 5, 6), strict=True):
+        recipient, html = call.args
+        assert recipient == OWNER
+        assert "Срочная просьба в личном чате." in html and "Вариант ответа" in html
+        assert "Собеседнику ничего не отправлено." in html
+        expected_id = event_ids[f"tg:{PEER}:{number}"]
+        assert html.count('href="https://my.zapleo.com/#event:') == 1
+        assert f'href="https://my.zapleo.com/#event:{expected_id}">Сообщение в Пульте</a>' in html
+        suggestion = ("Вижу сообщение. Когда удобно созвониться?" if number in (1, 6) else
+                      "Вижу, что срочно. Что нужно в первую очередь и к какому времени?")
+        assert suggestion in html
+        assert "потеряла ключи" not in html and "Мне плохо" not in html
 
 
 @pytest.mark.asyncio

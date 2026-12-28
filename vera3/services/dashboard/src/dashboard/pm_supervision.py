@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -25,7 +26,12 @@ from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import answered_instead
 from vera_shared.room.queue_checks import _deps_done
-from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS, under_review
+from vera_shared.room.review_guard import (
+    REVIEW_END,
+    SUBMISSIONS,
+    under_review,
+    verification_event,
+)
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
@@ -77,6 +83,19 @@ def _history(room: str, keys: list[str]) -> Select[Any]:
         Event.id.in_(last)).order_by(Event.id.desc())
 
 
+async def _verification_keys(db: AsyncSession, keys: list[str]) -> list[str]:
+    # A marker is issued atomically with its PM document. The goal is an index
+    # hint, never evidence itself; most sweeps need no journal lookup.
+    return list(await db.scalars(select(Item.id).where(
+        Item.kind == "office_pm", Item.id.in_(keys),
+        Item.body["post_release_verification_goal"].as_string().is_not(None))))
+
+
+def _verification_history(room: str, keys: list[str]) -> Select[Any]:
+    return select(Event.task_id, func.max(Event.id)).where(
+        Event.room == room, Event.task_id.in_(keys), verification_event()).group_by(Event.task_id)
+
+
 async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, dict[str, Any]]:
     # A new QA revision resets escalation, while ordinary heartbeats do not.
     result: dict[str, dict[str, Any]] = {}
@@ -87,6 +106,8 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     resumed: set[str] = set()
     red: set[tuple[str, str]] = set()
     submitted: dict[str, dict[str, Any]] = {}
+    marked = await _verification_keys(db, keys)
+    verification = dict((await db.execute(_verification_history(room, marked))).all()) if marked else {}
     for key, ident, kind, data, at, agent in await db.execute(_history(room, keys)):
         if kind == pm_review_wait.RED:
             if sha := pm_review_wait.red_sha(kind, agent, data):
@@ -101,7 +122,7 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
                 continue
         if kind in REVIEW_END:
             resumed.add(key)
-        if kind in SUBMISSIONS or (kind == "review" and key not in resumed):
+        if ident > verification.get(key, 0) and (kind in SUBMISSIONS or kind == "review" and key not in resumed):
             if key not in stages and kind == "qa_fallback" and (data or {}).get("manual"):
                 manual.add(key)
             if key not in stages:

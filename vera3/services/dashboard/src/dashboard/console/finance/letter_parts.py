@@ -10,6 +10,7 @@ from email.utils import parseaddr
 from vera_shared.inbox import read_policy as policy
 from vera_shared.media_policy import classify_chat_kind
 from vera_shared.money.amounts import MASK, parse_money
+from vera_shared.projects.source_identity import is_veranda_mail
 from vera_shared.redact_view import redact_view
 
 from dashboard.console.finance import bidv, receipt
@@ -61,6 +62,18 @@ def _name(source: str) -> str:
 
 def _party(value: object) -> str:
     return value if value in ("self", "other") else "unknown"
+
+
+def _eligible(row, chats, own, scope):
+    if is_veranda_mail(row["source"], row["account"], row.get("meta")) or (row["source"], row["account"]) not in scope:
+        return False
+    cross_project = row["project"] != "personal"
+    meta = row.get("meta") or {}
+    if cross_project and (row["source"] != "gmail" or not own or "other" in (meta.get("account_owner"), meta.get("payer"))):
+        return False
+    # Exact account proof is required later. Ignore only the mistaken project label, not actual work clues.
+    return (policy.visible(row) and not policy.work_source(row, chats)
+            and not policy.names_work({**row, "project": "personal"} if cross_project else row))
 
 
 def _parts(row: dict):

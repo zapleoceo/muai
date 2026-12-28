@@ -284,9 +284,12 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             return None
         fresh = await db.get(EventRow, ident, with_for_update=True)
         rules = load_rules()
-        # The first triage called it work during this pass. A guess known before was already judged by the model.
+        # Use the locked event, not the stale copy read before triage finished.
+        latest = {**row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
+                  "importance": fresh.importance, "project": fresh.project, "source": fresh.source,
+                  "account": fresh.account, "meta": fresh.metadata_ or {}, "content": fresh.content_text} if fresh else row
         work_project = bool(fresh) and rules.is_work_project(fresh.project) and not rules.is_work_project(row["project"])
-        if work_project and (handover.is_alarm(result) or handover.is_urgent(row, result)):
+        if work_project and (handover.is_alarm(result) or handover.is_urgent(latest, result)):
             work_project = False
             result.update(route="work", project="itstep", review=False, question=None, linked=None, own=False)
         if not fresh or fresh.triage_status == "hidden" or work_project:
@@ -294,10 +297,6 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                               else ("memory", "Источник скрыт или недоступен · без разбора"))
             jobs.finish(job, "excluded")
             return None
-        # The locked event: a repeated triage may have found a request after the model was asked.
-        latest = {**row, "triage": fresh.triage_metadata, "status": fresh.triage_status, "nature": fresh.nature,
-                  "importance": fresh.importance, "project": fresh.project, "source": fresh.source,
-                  "account": fresh.account, "meta": fresh.metadata_ or {}, "content": fresh.content_text}
         if record := await _veranda_at_commit(db, latest):
             project_sources.record_veranda(result, record)
         elif result.get("_record_only"):
@@ -310,6 +309,10 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         if result["route"] == "to_finance" and not result.get("review"):
             await business.keep_in_project(db, latest, result)
         result = doubts.recheck_quiet(result, latest)
+        # One effective urgency for the card, receipt, explanatory remarks and outgoing notice.
+        # The model's original attempts remain in its audit; no memory/finance score is changed.
+        if (audit := result.get("_dispatcher")) and not handover.is_urgent(latest, result):
+            result["_dispatcher"] = {**audit, "urgent": False}
         route = "ask" if result.get("review") else result["route"]
         task = None
         level = result.get("importance")
@@ -318,7 +321,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         )
         settled = result.get("_settled")
         public_advisory = (not settled and route not in ("work", "linked", "to_finance")
-                           and handover.public_news_alarm(row, result))
+                           and handover.public_news_alarm(latest, result))
         if public_advisory:
             # A broadcast classified as news by the first triage is not an alert about the owner.
             route = "memory"
@@ -341,7 +344,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 route = "ask"
         if result.get("project") in {"itstep", "sinos"} and route in (*ROLE_LABELS, "linked", "to_finance"):
             route = "work"
-        hand = (await handover.outcome(db, ticket, row, result, route)
+        hand = (await handover.outcome(db, ticket, latest, result, route)
                 if not settled and not (route == "ask" and gate.routine(row)) else None)
         if hand:
             # The same question once more in the same chat joins the open card instead of a second one.
@@ -350,7 +353,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
                 task, reason = repeat.task_id, f"{handover.REPEAT} {repeat.task_id}"
                 result["repeat_of"] = repeat.task_id
             else:
-                task, reason = await handover.open_card(db, row, result, hand), handover.reason(hand)
+                task, reason = await handover.open_card(db, latest, result, hand), handover.reason(hand)
             decision, route = "action", "ops"
             result["review"] = False
         elif settled:
@@ -391,7 +394,7 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         if result.get("pm_preparing"):
             reason = "Готовится ТЗ PM"
         said, commanded = result.get("_dispatcher") or {}, context.commanded(row, result)
-        extra.update({key: True for key, on in (("urgent", handover.is_urgent(row, result)),
+        extra.update({key: True for key, on in (("urgent", handover.is_urgent(latest, result)),
                                                 ("agent_instruction", commanded)) if on})
         # A draft of the answer stays clean, it is sent as it is.
         if commanded and decision in SKIP and route != "ask" and said["reaction"] != "reply_needed":
@@ -402,12 +405,12 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra.update(dispatcher_reaction="to_finance", summary=reason)
         if route == "ask" or result.get("review") or (route == "linked" and not task):
             decision = "memory"
-            unlinked = (await handover.outcome(db, ticket, row, result, "ask")
+            unlinked = (await handover.outcome(db, ticket, latest, result, "ask")
                         if route == "linked" and not gate.routine(row) else None)
             if unlinked:
                 # The named card is closed or belongs to another area. DOT and Duet decide where it goes.
                 result["linked"] = None
-                task = await handover.open_card(db, row, result, unlinked)
+                task = await handover.open_card(db, latest, result, unlinked)
                 decision, reason, route = "action", handover.reason(unlinked), "ops"
                 extra.update(handover.marks(unlinked))
             elif gate.routine(row):
@@ -461,6 +464,11 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
             extra["dispatcher_reaction"] = None
         if audit and audit.get("confidence") is not None:
             extra["confidence"] = audit["confidence"]
+        effective_reaction = extra.get("dispatcher_reaction", (audit or {}).get("reaction"))
+        if effective_reaction in ("no_action", "spam", "expected"):
+            extra.pop("urgent", None)
+            if audit:
+                result["_dispatcher"] = {**audit, "urgent": False}
         saved = await st.put(
             repo.RECEIPT,
             str(ident),
@@ -496,7 +504,8 @@ async def _commit(ticket: Row, row: Row, result: Row, *, target_ms: int = DECISI
         await store.confirm(db, ident, saved)
         if not ticket.get("second_pass"):
             if not record_only:
-                await handover.announce(db, row, result, task)
+                await handover.announce(db, latest, {**result, "_notice_reaction": effective_reaction,
+                                                        "_notice_decision": decision}, task)
             elif await project_sources.verified_veranda_alarm(latest, result):
                 alarm = {**result, "_dispatcher": {"reaction": "security_alert"}}
                 await handover.announce(db, latest, alarm, task)
