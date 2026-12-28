@@ -48,7 +48,7 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
         held = as_status == "blocked"
         row = await task_lifecycle.release(room=run.room, task_id=run.task_id, agent=who.principal,
                                            fencing_token=run.fencing, status=as_status, note=note,
-                                           instance=who.instance,
+                                           instance=who.instance, preserve_architecture=True,
                                            review=review if held else None, ci=ci if held else None)
         return held and ci is not None and row["waiting_reason"] == wait_reason(ci[0])
     try:

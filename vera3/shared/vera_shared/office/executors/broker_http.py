@@ -10,6 +10,7 @@ import math
 import os
 import re
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
@@ -39,6 +40,7 @@ TIMEOUT_S = 20.0
 #: 409 занятого каталога: свой прогон с тем же ключом брокер вернул бы раньше этой проверки
 #: ответы, которые брокер даёт, только когда прогона с этим ключом нет: ключ он сверяет раньше
 NOT_CREATED = ((409, "project_workspace_busy"), (400, "session_id"))
+KEY_CONFLICT = "idempotency_key already used with a different payload"
 #: брокер обновляет каталог из GitHub; nonce Office живёт 60 секунд
 CHECK_TIMEOUT_S = 50.0
 #: неверный Retry-After не должен выключать проверку доступа на дни
@@ -173,7 +175,12 @@ class HttpBrokerJobs:
                 raise BrokerRefused("unavailable") from None
         if r.status_code >= 400:
             log.warning("broker %s %s -> %s", method, path, r.status_code)
+            conflict = False
+            if method == "POST" and path == "/v1/agent/runs" and r.status_code == 409:
+                with suppress(ValueError):
+                    conflict = r.json() == {"detail": KEY_CONFLICT}
             raise BrokerRefused(refusal_for(r.status_code, codes), _retry_after(r),
+                                key_conflict=conflict,
                                 no_run=any(r.status_code == status and sign in r.text
                                            for status, sign in NOT_CREATED))
         try:

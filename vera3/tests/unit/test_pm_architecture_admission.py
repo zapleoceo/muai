@@ -1,16 +1,26 @@
 """An automatic pickup cannot race PM's first pass. A direct decision stays a direct decision."""
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from dashboard.console import pm_brief_role, pm_first_pass
+from dashboard.console.inbox import delivery_recovery
+from office_pm_helpers import pm_test_route
+from sqlalchemy import literal, select
+from test_inbox_recovery import configure
 from test_pm_engine import BRIEF, drive
 from test_pm_engine import broker as broker_fixture
 from test_pm_first_pass import card
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.inbox import job_lease, jobs, runtime_delivery
+from vera_shared.inbox.delivery import selection
 from vera_shared.office.dispatch.offers_repo import can_receive_offer
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.owner_task_actions import continue_by_owner
@@ -107,3 +117,44 @@ async def test_owner_continued_before_first_lease_bypasses_admission(broker):
     await continue_by_owner(room="main", task_id="resume", reason="Работу продолжить")
     assert not await pm_first_pass.start(utc_naive_now())
     assert (await pick())["task_id"] == "resume"
+
+
+@pytest.mark.parametrize("mode", ["on", "off", "drain"])
+async def test_recovery_and_dispatcher_respect_the_same_reservation(broker, monkeypatch, mode):
+    async def routes(db, *args, **kwargs):
+        return {"Panel": await pm_test_route(db, "Panel")}
+
+    await configure()
+    monkeypatch.setattr(job_lease, "DUE_NOW", literal("9999"))  # PostgreSQL clock in SQLite
+    monkeypatch.setattr(selection, "pm_routes", routes)
+    choose = AsyncMock(return_value=("Panel", "dot", None))
+    monkeypatch.setattr(selection, "select_executor", choose)
+    async with get_session() as db:
+        row = order("design", project="aibroker", responsible=SERVER_DISPATCHER)
+        db.add_all([row, Event(id=71, room="main", task_id="design", kind="created", agent="codex")])
+    assert not await delivery_recovery.recheck_delivery("main", "design", dispatch=True)
+    async with get_session() as db:
+        assert not await db.get(Item, (jobs.DELIVERY, "71"))
+        now = jobs.stamp(utc_naive_now())
+        db.add(Item(kind=jobs.DELIVERY, id="71", body={
+            "id": "71", "room": "main", "task": "design", "state": "queued", "at": now, "due": now}))
+    assert await runtime_delivery.run_one(server_dispatcher=True)
+    assert not await delivery_recovery.recheck_delivery("main", "design", dispatch=True)
+    async with get_session() as db:
+        row = await db.get(Task, ("main", "design"))
+        assert row.responsible == SERVER_DISPATCHER and not row.next_checkpoint_at
+        assert (await db.get(Item, (jobs.DELIVERY, "71"))).body["state"] == "protected"
+        assert not await db.scalar(select(Message.id))
+    choose.assert_not_awaited()
+
+    monkeypatch.setenv("PM_ENGINE", mode)
+    if mode == "on":
+        assert await pm_first_pass.start(utc_naive_now()) == ["design"]
+        assert not await delivery_recovery.recheck_delivery("main", "design", dispatch=True)
+        choose.assert_not_awaited()
+        return
+    assert await delivery_recovery.recheck_delivery("main", "design", dispatch=True)
+    async with get_session() as db:
+        assert (await db.get(Task, ("main", "design"))).responsible == "Panel"
+        assert (await db.get(Item, (jobs.DELIVERY, "71"))).body["state"] == "sent"
+        assert [(m.status, m.to_agent) for m in await db.scalars(select(Message))] == [("request", "dot")]

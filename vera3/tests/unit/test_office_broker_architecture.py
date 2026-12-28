@@ -1,15 +1,25 @@
 """Architecture on a Codex executor must never fall back to the slot's Sol."""
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
+import httpx
 import pytest
 from office_broker_fake import FakeBroker
 from office_e4_synthetic import router, set_policy
+from sqlalchemy import select
 from test_office_broker_executor import env  # noqa: F401
 from test_office_broker_model import CATALOG, CODEX, chosen  # noqa: F401
-from test_office_broker_recovery import _crash, _edit, _reopen, _task
+from test_office_broker_recovery import _crash, _edit, _grant, _reopen, _task
 from test_office_broker_resume import OTHER, _other
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch import live
+from vera_shared.office.executors.broker_check import submit_keyed
+from vera_shared.office.executors.broker_http import HttpBrokerJobs
+from vera_shared.office.executors.broker_port import BrokerRefused, BrokerRunRequest
+from vera_shared.office.executors.broker_repo import Submission
+from vera_shared.office.executors.broker_run_state import ActiveRun
+from vera_shared.office.executors.broker_submit import _replacement
 
 pytestmark = pytest.mark.asyncio
 ASTRA = "gpt-6.2-astra"
@@ -80,6 +90,143 @@ async def test_only_explicit_complex_class_requires_astra_on_other_cards(
         assert "архитектур" not in card.note
     else:
         assert [r.model for r in broker.submitted] == ["gpt-6.1-sol"]
+
+
+async def test_note_survives_late_busy_and_restart(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    from vera_shared.office.executors import broker_intake
+
+    broker = FakeBroker()
+    broker.catalog = CATALOG
+    submit = broker_intake.submit_run
+
+    async def late(*args, **kwargs):
+        kwargs["recheck"] = AsyncMock(return_value="busy")
+        return await submit(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(broker_intake, "submit_run", late)
+        row = await _start(sqlite_db, broker, monkeypatch, field="note")
+    assert not broker.submitted and row.status == "open" and "архитектур" in row.note
+    await _crash(sqlite_db)
+    ex = await _other(broker)
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await ex.tick()
+    assert [r.model for r in broker.submitted] == [ASTRA]
+
+
+async def test_uncertain_handoff_needs_astra_before_a_first_run(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    import test_office_broker_executor as kit
+
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{kit.PRINCIPAL}:primary,{OTHER}:primary")
+    broker = FakeBroker()
+    broker.catalog, broker.refuse_submit = CATALOG, "unavailable"
+    first = await kit._ready(sqlite_db, broker)
+    await _grant(kit.PRINCIPAL, OTHER)
+    await kit.open_task(sqlite_db, "t1")
+    await _edit(sqlite_db, title="Архитектура очереди")
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await first.tick()
+    assert not broker.submitted
+    await _crash(sqlite_db)
+    await _reopen(sqlite_db)
+    broker.refuse_submit = None
+    other = await _other(broker)
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await other.tick()
+    assert [r.model for r in broker.submitted] == [ASTRA]
+
+
+@pytest.mark.parametrize("failure", [None, "403", "busy", "unavailable", "disconnect", "restart",
+                                     "late_denial", "response_lost"])
+async def test_rewritten_order_requires_fresh_model_selection(sqlite_db, env, monkeypatch, failure) -> None:  # noqa: F811
+    broker = FakeBroker()
+    broker.catalog, broker.refuse_submit = CATALOG, "unavailable"
+    await _start(sqlite_db, broker, monkeypatch, field=None)
+    assert not broker.submitted
+    await _crash(sqlite_db)
+    await _reopen(sqlite_db)
+    await _edit(sqlite_db, title="Архитектура очереди")
+    broker.refuse_submit = None
+    broker.submit = AsyncMock(wraps=broker.submit)
+    if failure == "403":
+        broker.forbidden_models = {ASTRA}
+    if failure in ("busy", "unavailable", "restart", "late_denial"):
+        broker.refuse_submit = "busy" if failure == "busy" else "unavailable"
+    if failure == "response_lost":
+        broker.lose_answer = True
+    if failure == "disconnect":
+        broker.submit.side_effect = TimeoutError
+    ex = await _other(broker)
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await ex.tick()
+    if failure:
+        assert len(broker.submitted) == int(failure == "response_lost")
+        async with sqlite_db() as db:
+            for event in await db.scalars(select(RoomTaskEventRow)):
+                assert "conflicts" not in str(event.data)
+        broker.submit.side_effect = broker.refuse_submit = None
+        broker.forbidden_models = set()
+        broker.lose_answer = False
+        if failure == "late_denial":
+            broker.forbidden_models = {ASTRA}
+            ex.runs[("main", "t1")].next_check = None
+            await ex.pump()
+            assert (await _task(sqlite_db)).status == "open" and not broker.submitted
+            broker.forbidden_models = set()
+        if failure in ("403", "restart", "late_denial", "response_lost"):
+            await _crash(sqlite_db)
+            if failure in ("restart", "response_lost"):
+                await _reopen(sqlite_db)
+            ex = await _other(broker)
+            assert await live.offer_due(router(), "main", "t1") == 1
+            await ex.tick()
+        else:
+            ex.runs[("main", "t1")].next_check = None
+            await ex.pump()
+    assert {(call.args[0].model, call.args[0].idempotency_key) for call in broker.submit.await_args_list} == {
+        (ASTRA, "office:main:t1:1")}
+    assert [r.model for r in broker.submitted] == [ASTRA]
+
+
+CONFLICT = "idempotency_key already used with a different payload"
+
+
+@pytest.mark.parametrize(("status", "detail", "conflict"), [
+    (409, CONFLICT, True), (409, CONFLICT + ".", False), (409, "project_workspace_busy", False),
+    (409, {"error": CONFLICT}, False), (403, CONFLICT, False), (409, None, False)])
+async def test_http_requires_exact_key_conflict(sqlite_db, status, detail, conflict) -> None:
+    def answer(req: httpx.Request) -> httpx.Response:
+        assert b"conflicts" not in req.content and b"historical" not in req.content
+        if detail is None:
+            return httpx.Response(status, text=CONFLICT)
+        return httpx.Response(status, json={"detail": detail})
+
+    client = HttpBrokerJobs("http://broker.test", "k", transport=httpx.MockTransport(answer))
+    with pytest.raises(BrokerRefused) as refused:
+        await client.submit(BrokerRunRequest("agent:codex", "acc", "office", "t1", "do it", "k",
+                                             conflicts=[{"request": "historical"}]))
+    assert refused.value.key_conflict is conflict
+
+
+async def test_recovery_keeps_first_and_limits_conflict_probes() -> None:
+    broker = FakeBroker()
+    run = ActiveRun("main", "t1", 3, 0, key="k")
+    first = req = BrokerRunRequest("agent:codex", "acc", "office", "t1", "historical", "k")
+    for n in range(10):
+        prior = Submission("submitting", "k", None, None, changed=True, request=req)
+        req = _replacement(BrokerRunRequest("agent:codex", "acc", "office", "t1", str(n), "k"), prior)
+    assert len(req.conflicts) == 4 and "historical" not in repr(req)
+    broker.submit = AsyncMock(side_effect=BrokerRefused("busy", key_conflict=True))
+    for run.checks in (0, 1):
+        with pytest.raises(BrokerRefused):
+            await submit_keyed(broker, run, req)
+    sent = [call.args[0].prompt for call in broker.submit.await_args_list]
+    assert sent == ["9", "historical", "8", "9", "7", "6"]
+    broker = FakeBroker()
+    await broker.submit(first)
+    run.checks = 0
+    assert await submit_keyed(broker, run, req) == 101
+    assert broker.submitted == [first] and run.stale == "card_changed"
 
 
 async def test_same_key_is_recovered_after_catalog_loss(sqlite_db, env, monkeypatch) -> None:  # noqa: F811

@@ -11,12 +11,12 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import asdict, replace
 
 from vera_shared.inbox.policy import load_policy
 from vera_shared.office.batch_quota import room_for_new_run
 from vera_shared.office.executors.broker_alerts import alert_stopped
-from vera_shared.office.executors.broker_check import unclear
+from vera_shared.office.executors.broker_check import submit_keyed, unclear
 from vera_shared.office.executors.broker_config import PROVIDERS, BrokerWorker
 from vera_shared.office.executors.broker_continue import continue_previous
 from vera_shared.office.executors.broker_continue_lost import without_session
@@ -36,7 +36,12 @@ from vera_shared.office.executors.broker_model import (
     pick_codex,
     pick_model,
 )
-from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused, BrokerRunRequest
+from vera_shared.office.executors.broker_port import (
+    MAX_CONFLICTS,
+    BrokerJobs,
+    BrokerRefused,
+    BrokerRunRequest,
+)
 from vera_shared.office.executors.broker_progress import RunOutcome, outcome_of
 from vera_shared.office.executors.broker_prompt import RETAKEN, task_prompt
 from vera_shared.office.executors.broker_public import publish_message
@@ -46,7 +51,6 @@ from vera_shared.office.executors.broker_repo import (
     Submission,
     card_of,
 )
-from vera_shared.office.executors.broker_return_kinds import Rework
 from vera_shared.office.executors.broker_run_state import (
     ActiveRun,
     LeaseHolder,
@@ -130,14 +134,14 @@ async def _denied(who: LeaseHolder, run: ActiveRun, note: str) -> None:
 
 async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: bool) -> Result:
     """Прогон мог начаться: карточка остаётся за исполнителем, и он сверяет её с Брокером."""
+    if exc.code == "not_allowed" and run.request and run.request.conflicts:
+        await release_run(who, run, "open", "checkpoint: broker denied the replacement", "disabled")
+        return "no_room", None
     if not exc.no_run and (again or exc.code == "unavailable"):
         await unclear(who, run, f"submit: {exc.code}{_of_another(who, run.submitter)}")
         return f"refused:{exc.code}", run
     await _journal_quietly(who, run, "refused")
     note = f"checkpoint: broker refused the run ({exc.code})"
-    # release replaces the note. Keep an architecture requirement recorded only there.
-    if not again and who.capability == "agent:codex" and run.card and is_architecture(None, run.card.get("note")):
-        note += " (архитектурная задача)"
     if exc.code == "not_allowed":
         await _denied(who, run, note)
     else:
@@ -162,30 +166,31 @@ async def _no_room(who: LeaseHolder, run: ActiveRun, prior: Submission | None,
     return "no_room", None
 
 
-async def _place_again(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun, prior: Submission,
-                       req: BrokerRunRequest, card: dict, rework: Rework | None) -> None:
-    """Прежняя постановка была с другим текстом или от другого исполнителя. Новый запрос с тем же
-    ключом брокер примет, только если прежнего прогона нет; 409 — он есть, и его вернёт прежний."""
-    if not await lease_held(who, run):
-        raise StaleLease(f"lease on {run.task_id!r} is lost")
-    try:
-        run.run_id = await broker.submit(req)
-    except BrokerRefused as exc:
-        if exc.no_run or prior.request is None:
-            raise
-        run.catch_up = True
-        run.run_id = await broker.submit(prior.request)
-        return
-    run.rework = rework
-    run.card, run.request, run.retaken, run.stale = card, req, False, None
-    await journal(who, run, "submitting")
+def _replacement(req: BrokerRunRequest, prior: Submission) -> BrokerRunRequest:
+    """Store the new body first. The older bodies are for confirmed conflicts only."""
+    old = prior.request
+    if old is None:
+        return req
+    stale = _stale(prior)
+    entry = {"request": asdict(replace(old, conflicts=[])), "card": prior.card, "stale": stale,
+             "principal": prior.principal, "pick": asdict(prior.pick) if prior.pick else None,
+             "rework": asdict(prior.rework) if prior.rework else None}
+    body = asdict(req)
+    previous = [item for item in old.conflicts if item["request"] != body]
+    if stale:
+        previous = [{**item, "stale": stale} for item in previous]
+    if old != req:
+        previous.append(entry)
+    if len(previous) > MAX_CONFLICTS:
+        previous = previous[:1] + previous[-(MAX_CONFLICTS - 1):]
+    return replace(req, conflicts=previous)
 
 
 async def _place(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, run: ActiveRun,
                  req: BrokerRunRequest, allow_fallback: bool) -> int:
     """Резерв после 403 допустим только для новой постановки без обязательной модели."""
     try:
-        return await broker.submit(req)
+        return await submit_keyed(broker, run, req)
     except BrokerRefused as exc:
         if exc.no_run and run.resumed and exc.code != "busy":
             await without_session(who, run)
@@ -233,9 +238,11 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
         run.repo = await registered_repo(who, project)
         # свой повтор идёт с прежней моделью: другой запрос с тем же ключом брокер отвергнет.
         # Модель другого исполнителя может быть чужой подписки, поэтому после него выбор новый
-        own = prior is not None and prior.principal == w.principal
+        own = (prior is not None and prior.principal == w.principal
+               and (not prior.request or (prior.request.account_id, prior.request.capability)
+                    == (w.account_id, w.capability)))
         strict = False
-        if prior is None and w.capability == "agent:codex":
+        if (not own or (prior and _stale(prior))) and w.capability == "agent:codex":
             architecture = is_architecture(task.title, task.note) or is_architecture(None, task.next_action)
             try:
                 run.pick, strict = await pick_codex(w, broker, task.room, task.task_id, architecture)
@@ -263,15 +270,13 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             base_sha=run.rework.sha if run.rework else None,
             session_id=run.rework.session if run.rework and run.rework.author == w.principal else None)
         if prior is not None and (not own or _stale(prior)):
-            placed = True
-            run.request, run.rework = run.request or req, prior.rework
-            await _place_again(who, broker, run, prior, req, card_of(task),
-                               task.rework)
+            run.request = _replacement(req, prior)
+            run.card, run.submitter, run.retaken, run.stale = card_of(task), None, False, None
         else:
             run.request = (prior and prior.request) or req
-            await journal(who, run, "submitting")
-            placed = True
-            run.run_id = await _place(who, w, broker, run, run.request, allow_fallback=not (own or strict))
+        await journal(who, run, "submitting")
+        placed = True
+        run.run_id = await _place(who, w, broker, run, run.request, allow_fallback=prior is None and not strict)
     except (StaleLease, TaskNotFound) as exc:
         await _lost(who, run, exc, placed)
         return "lost", None

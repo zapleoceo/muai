@@ -64,11 +64,11 @@ def task_prompt(task: OfferedTask) -> str:
     guide = access_guide(task.project)
     parts = [f"Office task {task.task_id} (project {task.project})",
              f"Справочник доступов — {guide['url']}\n{guide['request']}", WORKSPACE_RULES, CI_RULES,
-             _PROJECT_RULES.get(system_repo(task.project) or "", ""), task.title or ""]
+             _PROJECT_RULES.get(system_repo(task.project) or "", ""), redact_view(task.title or "")]
     remarks = task.rework.remarks if task.rework else ()
     if task.rework:
-        parts += [task.rework.brief, REWORK_RULE if remarks else ""]
-    parts.append(task.next_action or "")
+        parts += [redact_view(task.rework.brief), REWORK_RULE if remarks else ""]
+    parts.append(redact_view(task.next_action or ""))
     text, note = "\n\n".join(p for p in parts if p), redact_view(task.note or "")
     if not remarks and not note:
         return text[:PROMPT_MAX]

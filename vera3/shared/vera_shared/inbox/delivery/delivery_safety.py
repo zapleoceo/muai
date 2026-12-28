@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.contracts import Row
 from vera_shared.office import fitness, pm_executor_profiles, pm_owner_choice
+from vera_shared.office.pm_admission import reserved_for_pm
 from vera_shared.office.pm_recovery import recover as recover_wait
 from vera_shared.room import personal
 from vera_shared.room.claim_gate import check_new_lease
@@ -36,7 +37,8 @@ async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False
         or await attestation_for(db, task.room, task.task_id)
     ):
         return False
-    if await check_new_lease(db, task, utc_naive_now(), agent="vera", via="next") or await under_review(db, task):
+    if (await reserved_for_pm(db, task, now) or await check_new_lease(db, task, now, agent="vera", via="next")
+            or await under_review(db, task)):
         return False
     deps = set(task.depends_on)
     if deps:
