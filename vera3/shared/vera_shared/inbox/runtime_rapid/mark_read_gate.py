@@ -16,23 +16,36 @@ _LOW = 50
 # advert) no longer keeps it. Card operations and access notices sit above it.
 _TRIVIAL = 30
 _MONEY_TOPIC = frozenset({"финансы"})
-# A receipt of a successful transfer, payment, cashback or ad spend, by its subject only.
+# Only these money words may be ignored after a positive receipt match. Reuse the shared
+# sensitive guard for every remaining term, including fraud, security, deadlines and bills.
+_RECEIPT_WORDS = re.compile(
+    r"[$€₫₽₴]|\b(?:receipts?|payments?|transfer|cash.?back|к[еэ]ш.?бэк\w*|квитанц\w*|"
+    r"чек|оплат\w*|плат[её]ж\w*|перевод)\b", re.I)
 _DONE = re.compile(
-    r"receipt|cash.?back|payment (?:received|successful|confirm|complete)|"
-    r"(?:transfer|payment)\b.{0,20}(?:successful|complete|sent|received)|successful(?:ly)? (?:paid|transfer)|"
-    r"кеш.?бэк|кэш.?бэк|квитанц|чек\b|"
-    r"(?:перевод|оплата|платеж|платёж)\b.{0,20}(?:выполнен|успешн|прошл|получен|завершен|завершён)",
-    re.I)
-# Anything that makes the money letter a request, a failure, a bill, a deadline or an access notice.
+    r"\b(?:your|payment|transaction|purchase|order) receipt\b|^receipt(?:$|[: -]| from\b| for\b)|"
+    r"\b(?:transfer|payment)\s+(?:was\s+)?(?:successful|completed?|confirmed|sent|received)\b|"
+    r"\bsuccessfully (?:paid|transferred)\b|"
+    r"\bcash.?back\s+(?:was\s+)?(?:received|credited|earned)\b|"
+    r"\b(?:received|credited|earned)\s+(?:your\s+)?cash.?back\b|"
+    r"^\s*(?:квитанц\w*|чек)\b(?:$|[: -])|"
+    r"\b(?:перевод|оплата|плат[её]ж)\s+(?:выполнен\w*|успешн\w*|прошл\w*|получен\w*|заверш[её]н\w*)\b|"
+    r"\b(?:получил\w*|начислен\w*)\s+к[еэ]ш.?бэк\w*\b|"
+    r"\bк[еэ]ш.?бэк\w*\s+(?:получен\w*|начислен\w*)\b", re.I)
+# Extra request, failure, negation and unresolved-operation words not covered by the common guard.
 _UNSAFE = re.compile(
-    r"fail|declin|reject|refus|denied|unsuccess|unable|error|problem|cancel|reverse|refund|dispute|chargeback|"
-    r"invoice|bill\b|due\b|overdue|unpaid|debt|expir|renew|subscription|trial|action required|"
+    r"[?？]|fail|declin|reject|refus|denied|unsuccess|unable|error|problem|cancel|reverse|refund|dispute|chargeback|"
+    r"invoice|bill\b|due\b|overdue|unpaid|debt|expir|renew|subscription|trial|"
     r"verif|confirm your|code\b|otp|password|security|sign.?in|log.?in|device|access|2fa|"
     r"document|visa|passport|tax|contract|"
+    r"\b(?:please|request\w*|requir\w*|provide|send|claim|submit|upload|must|need\w*|not|no|"
+    r"pending|hold|held|scheduled|await\w*|review|suspicious|fraud\w*|unauthori[sz]ed|unusual|"
+    r"unrecognized|blocked|lock\w*|deadline|before|urgent|confirm|missing|unavailable|invalid|incomplete|reminder|tomorrow)\b|"
     r"отказ|отклон|не удалось|неуспеш|не прошл|ошибк|проблем|отмен|возврат|"
     r"счёт|счет|долг|задолж|просроч|истека|продл|подписк|"
-    r"код\b|парол|вход|устройств|доступ|безопасн|подтверд|документ|виза|визы|паспорт|налог|договор|контракт|штраф",
-    re.I)
+    r"код\b|парол|вход|устройств|доступ|безопасн|подтверд|документ|виза|визы|паспорт|налог|договор|контракт|штраф|"
+    r"\b(?:не|нет|прошу|пожалуйста|нуж\w*|надо|треб\w*|запрос\w*|пришл\w*|предостав\w*|"
+    r"отправь\w*|оплатить|оплатите|перевести|переведи\w*|ожида\w*|провер\w*|мошенн\w*|несанкционир\w*|необычн\w*|"
+    r"заблок\w*|блокиров\w*|приостанов\w*|заморож\w*|срок\w*|срочно|завтра|напоминан\w*)\b", re.I)
 # Saves a letter to a project without asking the model: a routing rule, not a doubt.
 _ROUTING_RULES = ("veranda_mail",)
 _QUIET_REACTIONS = ("memory", "noise", "news", "notice", "no_action", "ci")
@@ -62,7 +75,8 @@ def _low(value: object) -> bool:
 
 def _receipt(subject: str) -> bool:
     """The subject names a finished, successful operation and nothing that wants the owner."""
-    return bool(_DONE.search(subject)) and not _UNSAFE.search(subject)
+    return (bool(_DONE.search(subject.strip())) and not _UNSAFE.search(subject)
+            and not _SENSITIVE.search(_RECEIPT_WORDS.sub(" ", subject)))
 
 
 def _unimportant(row: Row) -> bool:
@@ -80,11 +94,14 @@ def _unimportant(row: Row) -> bool:
     importance = row.get("importance")
     kept = _TOPICS & {str(t).casefold() for t in topics}
     receipt = _receipt(subject)
+    if _RECEIPT_WORDS.search(subject) and not receipt:
+        return False  # A financial-looking subject is not a completed receipt just because triage rated it trivial.
     return (_low(importance)
             and triage.get("needs_action") is False
             and all(isinstance(s, dict) and s.get("type") in ("news", "offer", "event")
                     for s in signals)
-            and (importance < _TRIVIAL or not kept or receipt and kept <= _MONEY_TOPIC)
+            and (not receipt or kept <= _MONEY_TOPIC)
+            and (importance < _TRIVIAL or not kept or receipt)
             and not any(pattern.search(subject) for pattern, _ in security.SUBJECTS)
             and (receipt or not _SENSITIVE.search(subject)))
 

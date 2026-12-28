@@ -57,17 +57,19 @@ def _header(part: dict[str, Any], name: str) -> str:
                  if str(h.get("name", "")).lower() == name), "").strip()
 
 
-def _inline_image(part: dict[str, Any], disposition: str) -> bool:
-    """A picture of the letter body: an image with a Content-ID that is not marked as an attachment."""
-    return (str(part.get("mimeType", "")).lower().startswith("image/") and bool(_header(part, "content-id"))
-            and not disposition.startswith("attachment"))
+def _inline_image(part: dict[str, Any], disposition: str, related: bool) -> bool:
+    """Only an explicitly inline image inside a related MIME body is not a file."""
+    return (related and str(part.get("mimeType", "")).lower().startswith("image/")
+            and bool(_header(part, "content-id")) and disposition.split(";", 1)[0].strip() == "inline")
 
 
-def _has_file(part: dict[str, Any]) -> bool:
+def _has_file(part: dict[str, Any], related: bool = False) -> bool:
     disposition = _header(part, "content-disposition").lower()
-    own = bool(part.get("filename")) or disposition.startswith("attachment")
-    return (own and not _inline_image(part, disposition)
-            or any(_has_file(child) for child in part.get("parts") or []))
+    mime = str(part.get("mimeType", "")).lower()
+    own = (bool(part.get("filename")) or disposition.startswith("attachment") or mime.startswith("image/")
+           or bool((part.get("body") or {}).get("attachmentId")))
+    return (own and not _inline_image(part, disposition, related)
+            or any(_has_file(child, mime == "multipart/related") for child in part.get("parts") or []))
 
 
 def _labels(message: Any, message_id: str) -> list[str] | None:

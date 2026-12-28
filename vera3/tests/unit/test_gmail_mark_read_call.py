@@ -80,6 +80,9 @@ MONEY = {"importance": 35, "triage__topics": ["финансы"], "meta__bulk": N
     "Квитанция за рекламу",
     "Перевод выполнен",
     "Оплата прошла успешно",
+    "Cashback credited",
+    "Payment completed $10",
+    "Чек об оплате",
 ])
 async def test_receipt_of_a_successful_operation_is_admitted(subject):
     assert may_mark_read(*letter(**MONEY, meta__subject=subject))
@@ -108,6 +111,41 @@ async def test_receipt_of_a_successful_operation_is_admitted(subject):
 async def test_money_letter_that_is_not_a_receipt_stays_unread(changes):
     subject = {"meta__subject": "Your receipt from Example Ads"}
     assert not may_mark_read(*letter(**{**MONEY, **subject, **changes}))
+
+
+@pytest.mark.parametrize("subject", [
+    "Payment receipt requested",
+    "Please send payment receipt",
+    "Cashback claim required",
+    "Подозрительный перевод выполнен",
+    "Payment received: pending review",
+    "Unauthorized payment successful",
+    "Payment not received",
+    "Receipt required before 5 January",
+    "Оплата прошла: до 5.01 подтвердите",
+    "Кэшбэк начислен, требуется действие",
+    "Перевод выполнен, ожидает проверки",
+    "Receipt: API whitelist changed",
+    "Payment confirmation required",
+    "Payment complete but on hold",
+    "Receipt until January",
+    "Пять точек",
+    "Cashback offer",
+    "Receipt tariff renewal",
+    "Payment received до 5.01",
+    "Receipt missing",
+    "Your receipt: confirm transfer",
+    "Чек: оплатите",
+    "Payment scheduled tomorrow",
+])
+async def test_ambiguous_or_actionable_money_subject_stays_unread(subject):
+    assert not may_mark_read(*letter(**MONEY, meta__subject=subject))
+    assert not may_mark_read(*letter(**{**MONEY, "importance": 10}, meta__subject=subject))
+
+
+async def test_receipt_does_not_override_other_sensitive_topics_at_low_importance():
+    assert not may_mark_read(*letter(importance=10, triage__topics=["финансы", "документы"],
+                                     meta__subject="Your receipt from Example Ads"))
 
 
 CI = {"meta__bulk": None, "meta__from": "Dev <notifications@github.com>",
