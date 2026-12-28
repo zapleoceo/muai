@@ -20,7 +20,7 @@ from test_office_broker_ci import (  # noqa: F401
 )
 from test_office_broker_rework import _past  # noqa: F401
 from test_office_self_pickup_broker import pickup  # noqa: F401
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office.executors import broker_ci
 from vera_shared.office.executors.broker_release_queue import RemarkWatch
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
@@ -28,6 +28,7 @@ from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import release_queue
 from vera_shared.room.attention import attention
 from vera_shared.room.messages import post_message
+from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -155,6 +156,40 @@ async def test_a_return_note_from_a_person_works_without_an_address(sqlite_db, p
     await _remark(OWNER, f"Возврат на доработку: {REMARK}", status="info", to=None)
     await RemarkWatch().poke()
     assert (await _card(sqlite_db)).status == "open"
+
+
+async def _hold(sqlite_db, kind: str) -> None:
+    """Блок владельца: пауза (отдельное событие, статус не меняет) или открытый вопрос."""
+    if kind == "pause":
+        await pause_by_owner(room="main", task_id="t1", reason="пауза владельца")
+        return
+    async with sqlite_db() as s:
+        s.add(RoomTaskQuestionRow(room="main", task_id="t1", asked_by=PRINCIPAL, question="?", status="open"))
+        await s.commit()
+
+
+@pytest.mark.parametrize("kind", ["pause", "question"])
+async def test_an_owner_block_before_entry_keeps_the_card_out_of_the_queue(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    await _hold(sqlite_db, kind)
+    github.ci("success")
+    await _look(github)
+    card = await _card(sqlite_db)
+    assert not release_queue.queued(card) and card.waiting_until is None
+
+
+@pytest.mark.parametrize("kind", ["pause", "question"])
+async def test_an_owner_block_after_entry_stops_the_remark_return(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _hold(sqlite_db, kind)
+    before = await _card(sqlite_db)
+    await _remark(OWNER)
+    await RemarkWatch().poke()
+    card = await _card(sqlite_db)
+    assert card.status == "blocked" and card.waiting_until == before.waiting_until
+    assert card.waiting_reason == before.waiting_reason and card.note == before.note
+    assert not (await _past(sqlite_db)).rework
 
 
 async def test_the_office_loop_returns_remarks_through_the_ci_pass(sqlite_db, pickup, github) -> None:  # noqa: F811

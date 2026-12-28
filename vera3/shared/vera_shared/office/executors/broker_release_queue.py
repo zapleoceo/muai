@@ -23,7 +23,7 @@ from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.routing import policy_repo
 from vera_shared.redact_view import redact_view
 from vera_shared.room import messages, release_queue
-from vera_shared.room.owner_block import owner_wait
+from vera_shared.room.owner_block import owner_block
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait
@@ -50,8 +50,8 @@ async def enter(*, room: str, task_id: str, owner: str | None, pr_url: str, why:
         async with get_session() as s:
             row = await _locked(s, room, task_id)
             if (row is None or row.status != "blocked" or row.lease_holder is not None
-                    or row.waiting_until is not None or owner_wait(row)):
-                return False
+                    or row.waiting_until is not None or (await owner_block(s, row)).active):
+                return False  # пауза, ожидание или вопрос владельца: очередь их не снимает
             seen = await s.scalar(select(func.max(RoomMessageRow.id)).where(
                 RoomMessageRow.room == room, RoomMessageRow.task_id == task_id)) or 0
             row.waiting_until = release_queue.due_at(owner, now)
@@ -107,6 +107,8 @@ async def _return(row_key: tuple[str, str]) -> None:
         row = await _locked(s, room, task_id)
         if row is None or not release_queue.queued(row):
             return
+        if (await owner_block(s, row)).active:
+            return  # блок владельца снимает только владелец: ничего не меняем
         past = await pickup_returns(s, room, task_id)
         developer = await _developer(s, room, task_id)
         if not (past.submitted and past.by_broker) or developer is None:
