@@ -17,7 +17,7 @@ from test_office_qa_engine import (
 CSS = "vera3/services/dashboard/src/dashboard/console/static/css/workspace.css"
 
 
-def change(path=CSS, body="-  padding: 4px;\n+  padding: 8px;\n", meta=""):
+def change(path=CSS, body="-  border-radius: 4px;\n+  border-radius: 8px;\n", meta=""):
     return (f"diff --git a/{path} b/{path}\n{meta}index 111..222 100644\n--- a/{path}\n+++ b/{path}\n"
             f"@@ -1,3 +1,3 @@ .menu {{\n {path[-3:]}\n{body}")
 
@@ -39,7 +39,7 @@ def test_small_style_change_passes_with_its_facts():
     change(meta="deleted file mode 100644\n"),
     change(meta="old mode 100644\nnew mode 100755\n"),
     f"diff --git a/{CSS} b/{CSS}\nsimilarity index 100%\nrename from a\nrename to b\n",
-    change(body="-  padding: 4px;\n+  padding: 8px;\n" * 31),
+    change(body="-  font-weight: 500;\n+  font-weight: 600;\n" * 31),
 ])
 def test_anything_else_goes_to_the_model(diff):
     assert visual.reason(diff, diff.count("diff --git ")) is None
@@ -65,10 +65,16 @@ def test_anything_else_goes_to_the_model(diff):
     (".menu { color: #000; }", ".other { color: #000; }"),
     ("  content: 'a;color: #000;';", "  content: 'a;color: #111;';"),
     ("  padding: 4px", "  padding: 8px"),
-    ("  padding: 4px;", "  padding: var(--gap-huge);"),
-    ("  gap: var(--gap-small);", "  gap: 8px;"),
-    ("  color: #000;", "  color: var(--ink);"),
-    ("  margin: var(--a) 4px;", "  margin: var(--a) 8px;"),
+    ("  border-radius: 4px;", "  border-radius: var(--radius);"),
+    ("  border-radius: 4px;", "  border-radius: 900px;"),
+    # Readable only with its context: the warning would vanish into the background.
+    (".warning { background-color: #fff; color: #000; }", ".warning { background-color: #fff; color: #fff; }"),
+    ("  background-color: #000;", "  background-color: #111;"),
+    ("  padding: 4px;", "  padding: 8px;"),
+    ("  margin: 0;", "  margin: 8px;"),
+    ("  font-size: 13px;", "  font-size: 14px;"),
+    ("  line-height: 1.2;", "  line-height: 1.4;"),
+    ("  border-radius: 4px;", "  border-radius: 8px !important;"),
 ])
 def test_anything_but_a_cosmetic_value_goes_to_the_model(before, after):
     assert visual.reason(change(body=f"-{before}\n+{after}\n"), 1) is None
@@ -80,11 +86,10 @@ def test_an_added_or_removed_line_goes_to_the_model(body):
 
 
 @pytest.mark.parametrize(("before", "after"), [
-    ("#dock button { width:50px; color:#000; }", "#dock button { width:50px; color:#111; }"),
+    ("#dock button { width:50px; border-radius:4px; }", "#dock button { width:50px; border-radius:8px; }"),
     ("a:hover{color:var(--ink);border-radius:6px}", "a:hover{color:var(--ink);border-radius:8px}"),
-    ("  line-height: 1.2;", "  line-height: 1.4;"),
-    ("  font-weight: 500;", "  font-weight: 600;"),
-    ("  font-size: 13px !important;", "  font-size: 14px !important;"),
+    ("  font-weight: 500;", "  font-weight: bold;"),
+    ("  border-radius: 8px 8px 0 0 !important;", "  border-radius: 12px 12px 0 0 !important;"),
 ])
 def test_a_new_cosmetic_value_passes_by_rule(before, after):
     assert visual.reason(change(body=f"-{before}\n+{after}\n"), 1)

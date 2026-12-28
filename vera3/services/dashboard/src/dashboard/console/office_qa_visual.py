@@ -15,16 +15,12 @@ _STYLE = re.compile(r"^vera3/services/dashboard/src/dashboard/(?:[\w.-]+/)*stati
 # A new or removed file, a rename, another mode or a binary is not a small edit of the look.
 _SHAPE = ("new file mode", "deleted file mode", "old mode", "new mode", "rename ", "copy ",
           "Binary files ", "GIT binary patch")
-_NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
-_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
-_LENGTH = re.compile(rf"(?P<number>{_NUMBER})(?P<unit>px|rem|em)")
-# The only properties the rule reads, with literal values that cannot hide, move away or cover anything.
-# A `var()` is not one of them: the diff does not say what it stands for.
-_COLORS = ("color", "background-color", "border-color", "outline-color", "text-decoration-color")
-_SPACES = ("padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "margin",
-           "margin-top", "margin-right", "margin-bottom", "margin-left", "gap", "row-gap", "column-gap",
-           "border-radius")
-_PROPERTIES = (*_COLORS, *_SPACES, "font-size", "font-weight", "line-height", "letter-spacing")
+# The only properties the rule reads: no value of theirs can hide, move, cover or resize anything.
+# A colour can match the background, and a size or a space can push content out of a clipped box:
+# the diff does not show the context, so a model reads those.
+_PROPERTIES = ("border-radius", "font-weight")
+_RADIUS = re.compile(r"0|(?:\d|[12]\d|3[0-2])px")
+_WEIGHT = re.compile(r"[1-9]00|normal|bold")
 # A whole declaration on one line: it starts the line or follows `{` or `;`, and `;` or `}` ends it.
 _DECLARATION = re.compile(
     rf"(?P<lead>(?:^|[{{;])\s*)(?P<name>{'|'.join(_PROPERTIES)})(?P<colon>\s*:\s*)"
@@ -32,32 +28,14 @@ _DECLARATION = re.compile(
 # A comment, a string or an escape can make a line mean something else than it shows.
 _DISGUISE = ("/*", "*/", '"', "'", "\\")
 REASON = ("Допущено по правилу визуальных правок без модельного ревью: в существующих стилях ({styles}) "
-          "изменены только значения цвета, отступов, скругления и шрифта, строк {lines} из {limit}. CI зелёный.")
-
-
-def _within(value: str, limits: dict[str, tuple[float, float]]) -> bool:
-    length = _LENGTH.fullmatch(value)
-    if not length or length["unit"] not in limits:
-        return False
-    low, high = limits[length["unit"]]
-    return low <= float(length["number"]) <= high
+          "изменены только скругление и жирность шрифта, строк {lines} из {limit}. CI зелёный.")
 
 
 def _cosmetic(name: str, value: str) -> bool:
-    if name in _COLORS:
-        return bool(_COLOR.fullmatch(value))
-    if name in _SPACES:
-        parts = value.split()
-        return len(parts) <= 4 and all(
-            part == "0" or _within(part, {"px": (0, 64), "rem": (0, 4), "em": (0, 4)})
-            for part in parts)
-    if name == "font-size":
-        return _within(value, {"px": (10, 32), "rem": (0.65, 2), "em": (0.65, 2)})
     if name == "font-weight":
-        return bool(re.fullmatch(r"[1-9]00|normal|bold", value))
-    if name == "line-height":
-        return bool(re.fullmatch(r"1(?:\.\d+)?|2(?:\.0+)?", value)) or _within(value, {"px": (14, 48)})
-    return value == "0" or _within(value, {"px": (0, 2), "em": (0, 0.2)})
+        return bool(_WEIGHT.fullmatch(value))
+    parts = value.split()
+    return len(parts) <= 4 and all(_RADIUS.fullmatch(part) for part in parts)
 
 
 def _same_but_values(before: str, after: str) -> bool:
