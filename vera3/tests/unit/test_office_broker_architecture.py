@@ -12,6 +12,7 @@ from test_office_broker_executor import env  # noqa: F401
 from test_office_broker_model import CATALOG, CODEX, chosen  # noqa: F401
 from test_office_broker_recovery import _crash, _edit, _grant, _reopen, _task
 from test_office_broker_resume import OTHER, _other
+from vera_shared.db.models_office_broker_runs import OfficeBrokerRunRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch import live
 from vera_shared.office.executors.broker_check import submit_keyed
@@ -227,6 +228,102 @@ async def test_recovery_keeps_first_and_limits_conflict_probes() -> None:
     run.checks = 0
     assert await submit_keyed(broker, run, req) == 101
     assert broker.submitted == [first] and run.stale == "card_changed"
+
+
+@pytest.mark.parametrize("scenario", ["missing", "old_pick", "no_catalog", "denied", "conflict", "saved"])
+async def test_legacy_order_reselects_only_when_rebuilding(
+        sqlite_db, env, monkeypatch, scenario) -> None:  # noqa: F811
+    broker = FakeBroker()
+    broker.catalog, broker.refuse_submit = CATALOG, "unavailable"
+    await _start(sqlite_db, broker, monkeypatch, field=None if scenario == "saved" else "title")
+    await _crash(sqlite_db)
+    await _reopen(sqlite_db)
+    key = "office:main:t1:1"
+    async with sqlite_db() as db:
+        stored = await db.get(OfficeBrokerRunRow, key)
+        old = {**stored.request, "model": "gpt-6.1-sol", "prompt": "original request"}
+        stored.request = old if scenario == "saved" else None
+        for event in await db.scalars(select(RoomTaskEventRow)):
+            mark = (event.data or {}).get("broker_run")
+            if mark and mark["key"] == key:
+                fields = {k: v for k, v in mark.items() if k != "model"}
+                if scenario != "missing":
+                    fields["model"] = {"launched": old["model"]}
+                event.data = {**event.data, "broker_run": fields}
+        await db.commit()
+    broker.refuse_submit = None
+    if scenario == "conflict":
+        await broker.submit(BrokerRunRequest(**old))
+    if scenario == "denied":
+        broker.forbidden_models = {ASTRA}
+    if scenario in ("no_catalog", "saved"):
+        broker.catalog = None
+    broker.submit = AsyncMock(wraps=broker.submit)
+    ex = await _other(broker)
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await ex.tick()
+    if scenario == "no_catalog":
+        broker.submit.assert_not_awaited()
+        assert (await _task(sqlite_db)).status == "open"
+    elif scenario == "saved":
+        broker.submit.assert_awaited_once_with(BrokerRunRequest(**old))
+    else:
+        if scenario in ("denied", "conflict"):
+            ex.runs[("main", "t1")].next_check = None
+            await ex.pump()
+            assert len(broker.submitted) == int(scenario == "conflict")
+        else:
+            assert [r.model for r in broker.submitted] == [ASTRA]
+        assert {(c.args[0].model, c.args[0].idempotency_key)
+                for c in broker.submit.await_args_list} == {(ASTRA, key)}
+    async with sqlite_db() as db:
+        assert (await db.get(OfficeBrokerRunRow, key)).finished_at is None
+
+
+@pytest.mark.parametrize("case", ["before_post", "accepted", "pm", "takeover", "denied", "no_catalog"])
+async def test_weak_saved_request_needs_proof_before_replay(
+        sqlite_db, env, chosen, monkeypatch, case) -> None:  # noqa: F811
+    if case == "pm":
+        chosen("opus", "astra")
+    broker = FakeBroker()
+    broker.catalog, broker.refuse_submit = CATALOG, "unavailable"
+    await _start(sqlite_db, broker, monkeypatch, field=None if case == "pm" else "title")
+    await _crash(sqlite_db)
+    key = "office:main:t1:1"
+    async with sqlite_db() as db:
+        row = await db.get(OfficeBrokerRunRow, key)
+        row.request = {**row.request, "model": "gpt-6.1-sol"}
+        old = BrokerRunRequest(**row.request)
+        await db.commit()
+    broker.refuse_submit = None
+    if case == "accepted":
+        await broker.submit(old)
+    if case == "denied":
+        broker.forbidden_models = {ASTRA}
+    if case == "no_catalog":
+        broker.catalog = ()
+    broker.submit = AsyncMock(wraps=broker.submit)
+    if case == "takeover":
+        ex = await _other(broker)
+        await ex.pump()
+        broker.submit.assert_not_awaited()
+        assert (await _task(sqlite_db)).status == "open"
+    else:
+        await _reopen(sqlite_db)
+        ex = await _other(broker)
+    assert await live.offer_due(router(), "main", "t1") == 1
+    await ex.tick()
+    calls = [c.args[0] for c in broker.submit.await_args_list]
+    assert all(r.idempotency_key == key for r in calls)
+    if case == "accepted":
+        assert [r.model for r in calls] == [ASTRA, old.model]
+        assert calls[-1] == old and broker.submitted == [old]
+        assert ex.runs[("main", "t1")].run_id == 101
+    elif case in ("denied", "no_catalog"):
+        assert [r.model for r in calls] == ([ASTRA] if case == "denied" else [])
+        assert not broker.submitted and (await _task(sqlite_db)).status == "open"
+    else:
+        assert [r.model for r in calls] == [ASTRA] and broker.submitted == calls
 
 
 async def test_same_key_is_recovered_after_catalog_loss(sqlite_db, env, monkeypatch) -> None:  # noqa: F811

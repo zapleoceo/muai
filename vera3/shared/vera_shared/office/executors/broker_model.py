@@ -11,9 +11,9 @@ import re
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.executors.broker_config import BrokerWorker
-from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
+from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused, BrokerRunRequest
 from vera_shared.office.executors.broker_run_state import ModelPick
-from vera_shared.office.pm_model_fit import CLASSES, family
+from vera_shared.office.pm_model_fit import CLASSES, family, is_architecture
 from vera_shared.office.pm_owner_choice import policy_for
 
 NOT_ALLOWED = "Брокер не разрешил исполнителю выбранную модель"
@@ -25,12 +25,31 @@ class AstraUnavailable(Exception):
     """Новую архитектурную задачу нельзя поставить на этом исполнителе."""
 
 
-async def _chosen(room: str, task_id: str) -> tuple[str, ...] | None:
-    """Семейства по порядку. None — нет политики PM, пустой список ничего не разрешает."""
+async def _policy(room: str, task_id: str) -> tuple[tuple[str, ...] | None, bool]:
     async with get_session() as s:
         task = await s.get(RoomTaskRow, (room, task_id))
         policy = await policy_for(s, task) if task is not None else None
-    return tuple(policy.get("models") or ()) if policy is not None else None
+        architecture = bool(task and (is_architecture(task.title, task.note)
+                                      or is_architecture(None, task.next_action)))
+    return (tuple(policy.get("models") or ()) if policy is not None else None), architecture
+
+
+async def _chosen(room: str, task_id: str) -> tuple[str, ...] | None:
+    """Семейства по порядку. None — нет политики PM, пустой список ничего не разрешает."""
+    return (await _policy(room, task_id))[0]
+
+
+def _complex_only(models: tuple[str, ...] | None) -> bool:
+    return bool(models and set(models).issubset(CLASSES["complex"]))
+
+
+async def unsafe_replay(room: str, task_id: str, req: BrokerRunRequest, card: dict | None) -> bool:
+    """An unconfirmed POST could start its first run. Check the original and current order."""
+    if req.capability != "agent:codex" or family(req.model or "") == "astra":
+        return False
+    models, architecture = await _policy(room, task_id)
+    return architecture or _complex_only(models) or bool(card and (
+        is_architecture(card.get("title"), card.get("note")) or is_architecture(None, card.get("next_action"))))
 
 
 def _version(model: str) -> list[int]:
@@ -68,8 +87,8 @@ async def _astra(w: BrokerWorker, broker: BrokerJobs, models: tuple[str, ...] | 
 async def pick_codex(w: BrokerWorker, broker: BrokerJobs, room: str, task_id: str,
                      architecture: bool) -> tuple[ModelPick, bool]:
     """Новая постановка на Codex. Та же политика определяет выбор и запрет резерва после 403."""
-    models = await _chosen(room, task_id)
-    if architecture or (models and set(models).issubset(CLASSES["complex"])):
+    models, live_architecture = await _policy(room, task_id)
+    if architecture or live_architecture or _complex_only(models):
         return await _astra(w, broker, models), True
     return await _usual(w, broker, models), False
 

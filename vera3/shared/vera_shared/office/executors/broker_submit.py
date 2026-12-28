@@ -35,6 +35,7 @@ from vera_shared.office.executors.broker_model import (
     AstraUnavailable,
     pick_codex,
     pick_model,
+    unsafe_replay,
 )
 from vera_shared.office.executors.broker_port import (
     MAX_CONFLICTS,
@@ -236,11 +237,12 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
                               "disabled" if prior else None)
             return "policy_unavailable", None
         run.repo = await registered_repo(who, project)
-        # свой повтор идёт с прежней моделью: другой запрос с тем же ключом брокер отвергнет.
-        # Модель другого исполнителя может быть чужой подписки, поэтому после него выбор новый
-        own = (prior is not None and prior.principal == w.principal
-               and (not prior.request or (prior.request.account_id, prior.request.capability)
-                    == (w.account_id, w.capability)))
+        # Только сохранённое тело можно повторить с прежней моделью. В старых записях
+        # может остаться один ключ и выбор модели без запроса. Тогда выбор делаем заново.
+        own = (prior is not None and prior.request is not None and prior.principal == w.principal
+               and (prior.request.account_id, prior.request.capability) == (w.account_id, w.capability))
+        if own and prior and prior.request and not _stale(prior):
+            own = not await unsafe_replay(task.room, task.task_id, prior.request, card_of(task))
         strict = False
         if (not own or (prior and _stale(prior))) and w.capability == "agent:codex":
             architecture = is_architecture(task.title, task.note) or is_architecture(None, task.next_action)
@@ -252,7 +254,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
                 await release_run(who, run, "open", note, "disabled")
                 return "no_room", None
         else:
-            run.pick = (prior.pick or ModelPick(w.model) if own
+            run.pick = (prior.pick or ModelPick(prior.request.model or w.model) if own
                         else await pick_model(w, broker, task.room, task.task_id))
         if recheck is not None and (
                 why := await recheck(task, project, prior is not None)) is not None:

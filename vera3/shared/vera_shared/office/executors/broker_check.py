@@ -13,6 +13,7 @@ from vera_shared.office.executors.broker_continue_lost import without_session
 from vera_shared.office.executors.broker_journal import journal
 from vera_shared.office.executors.broker_lease import release_run
 from vera_shared.office.executors.broker_marks import UNREAD_MAX_S
+from vera_shared.office.executors.broker_model import unsafe_replay
 from vera_shared.office.executors.broker_port import (
     MAX_CONFLICTS,
     BrokerJobs,
@@ -114,6 +115,10 @@ async def locate(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun) -> bool:
         return False
     if run.request is None:
         return await unclear(who, run, "submit: request not stored")
+    if await unsafe_replay(run.room, run.task_id, run.request, run.card):
+        # Do not close the key. A fresh admission checks the worker's grants and selects Astra.
+        await release_run(who, run, "open", "checkpoint: повтор требует проверки Astra", "disabled")
+        return True
     try:
         run.run_id = await submit_keyed(broker, run, run.request)
     except BrokerRefused as exc:
