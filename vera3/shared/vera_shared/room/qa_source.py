@@ -1,6 +1,7 @@
 """Is this exactly the submitted revision, and which CI run proves it. Facts from GitHub, no I/O."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from vera_shared.room import qa
@@ -9,6 +10,22 @@ from vera_shared.room.qa_landing import LANDING, release_branch
 #: The workflow whose result on the pull request is the CI of the project.
 WORKFLOWS = {"muai": "deploy", "sniffer": "quality", "AIbroker": "deploy", "veranda_my": "ci"}
 Row = dict[str, Any]
+#: the broker's patch of the files a server executor may only propose (AIbroker, executor_publish.py)
+PROPOSED_PATCH = re.compile(r"office-proposed/run-[0-9]+\.patch")
+_DIFFED_PATCH = re.compile(rf"^diff --git a/({PROPOSED_PATCH.pattern}) b/\1\n(?!deleted file)", re.MULTILINE)
+
+
+def unapplied(names: list[str]) -> str | None:
+    """Why a change that still carries a proposal patch cannot be accepted; None without one."""
+    found = sorted(name for name in names if PROPOSED_PATCH.fullmatch(name))
+    if not found:
+        return None
+    return (f"В PR лежит неприменённый патч {', '.join(found)}: прочитайте, выполните git apply --index, "
+            "удалите файл, дождитесь CI и сдайте новый SHA.")
+
+
+def unapplied_in_diff(diff: str) -> str | None:
+    return unapplied(_DIFFED_PATCH.findall(diff))
 
 
 def _full_name(side: Row | None) -> str:
