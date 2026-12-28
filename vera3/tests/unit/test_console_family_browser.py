@@ -1,6 +1,7 @@
 """Семейное дерево на синтетическом наборе без доступа к семейному архиву."""
 # ruff: noqa: F811
 import pytest
+from dashboard.auth import OWNER_ID
 from test_console_browser import (  # noqa: F401
     chromium,
     no_sideways_scroll,
@@ -9,24 +10,45 @@ from test_console_browser import (  # noqa: F401
     window,
 )
 from vera_shared import family
+from vera_shared.graph import repo
+from vera_shared.knowledge.entity_keys import entity_key
+from wiki_kit import add_event, add_fact, knowledge_tables
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_family_full_graph_and_editor(chromium, served, width):
+    await knowledge_tables()
+    owner = await repo.upsert_entity(type="person", name="Синтетический владелец",
+                                     source="telegram", identifier=f"user:{OWNER_ID}")
+    await add_fact(entity_key(owner), await add_event("owner-fact"), "Выдуманный факт владельца",
+                   key="owner-fact", status="confirmed")
     people = {}
     for i in range(1, 6):
         person = await family.save("people", {"name": f"Персона {i}", "birth": f"19{i}0"}, actor="fixture")
         people[i] = person["id"]
     for a, b, kind in [(1, 3, "parent"), (2, 3, "parent"), (3, 4, "parent"), (3, 5, "partner")]:
         await family.save("relations", {"from_id": people[a], "to_id": people[b], "kind": kind}, actor="fixture")
+    before = await family.read_tree()
 
-    page, problems = await open_console(chromium, served, width)
+    page, problems = await open_console(chromium, served, width, "#family-tree")
     try:
-        await page.evaluate("location.hash='family-tree'")
-        panel = window(page, "vera").locator(".ft-page")
+        window_ = window(page, "vera")
+        wiki = window_.locator('[data-view="vera-wiki"]')
+        await wiki.get_by_role("heading", name="Про меня", exact=True).wait_for()
+        await wiki.get_by_text("Выдуманный факт владельца", exact=True).wait_for()
+        await wiki.get_by_role("heading", name="Генеалогическое дерево", exact=True).wait_for()
+        assert not await window_.locator('aside [data-section="family-tree"]').count()
+        panel = wiki.locator(".ft-page")
         profile = panel.locator(".ft-profile")
         await profile.get_by_text("Персона 3", exact=True).wait_for()
+        assert await family.read_tree() == before
+        await wiki.get_by_role("button", name="Все темы", exact=True).click()
+        await page.wait_for_url("**/#vera-wiki")
+        await wiki.get_by_role("button", name="Про меня", exact=True).click()
+        await page.wait_for_url("**/#family-tree")
+        await profile.get_by_text("Персона 3", exact=True).wait_for()
+        assert await family.read_tree() == before
         graph = panel.get_by_role("region", name="Схема семейного дерева")
         nodes = graph.locator(".ft-graph-node")
         assert await nodes.count() == 5

@@ -103,7 +103,6 @@ const brokerView = drawn(() => import("./views/broker.js"), "brokerView");
 const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
 const wikiView = lazy(() => import("./views/vera-wiki.js"), "wikiView", "vera");
 const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
-const familyView = lazy(() => import("./views/family.js"), "familyView", "family");
 const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "vera-map");
 const dupesView = lazy(() => import("./views/vera-dupes.js"), "dupesView", "vera");
 const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvalsView", "vera");
@@ -166,7 +165,6 @@ export const APPS = {
       ["vera-progress", "Ход разбора", "gauge", progressView], ["vera-connect", "Подключить источник", "plus", connectView],
       ["vera-search", "Поиск", "search", searchView], ["vera-wiki", "Wiki", "zones", wikiView],
       ["vera-events", "События", "jobs", eventsView],
-      ["family-tree", "Семейное дерево", "team", familyView],
       ["vera-people", "Люди", "team", peopleView], ["vera-dupes", "Дубли", "overview", dupesView],
       ["vera-approvals", "Согласования", "check", approvalsView],
       ["sniffer", "SnifferBot", "search", snifferView],
@@ -212,6 +210,7 @@ export const appOf = (section) => Object.keys(APPS).find(id => sectionOf(id, sec
 /** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старые адреса сохраняются. */
 export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
+  if (key === "family-tree") return { app: "vera", section: "vera-wiki", params: { ownerPage: true, routeKey: key } };
   if (BLOCKS.has(key)) return { app: "office", section: "connectors", params: { key: BLOCKS.get(key) } };
   key = MOVED.get(key) ?? key;
   if (key === "settings" || key === "events") key = "office";  // убранный раздел

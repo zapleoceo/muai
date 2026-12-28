@@ -13,7 +13,7 @@ from vera_shared.knowledge.candidates import (
     decide,
     load_candidates,
 )
-from vera_shared.knowledge.entity_keys import is_topic_key
+from vera_shared.knowledge.entity_keys import entity_key, entity_of, is_topic_key
 from vera_shared.knowledge.notes import Actor, NoteView, SectionView
 from vera_shared.knowledge.scope import Reader
 from vera_shared.knowledge.stats import read_queue_status
@@ -27,7 +27,7 @@ from vera_shared.knowledge.wiki import (
 )
 from vera_shared.redact_view import redact_tree
 
-from dashboard.console.vera.gate import CLIENT, WRITE, section_router
+from dashboard.console.vera.gate import CLIENT, WRITE, owner_entity_id, section_router
 from dashboard.graph_labels import role_label
 from dashboard.source_registry import resolve_source
 
@@ -42,6 +42,7 @@ NOTE_KIND = {"fact": "факт", "note": "заметка", "hypothesis": "гип
 _Offset = Annotated[int, Query(ge=0, le=1_000_000)]
 #: Страницы читает владелец с сессией Пульта: он видит и личные разделы. Агентам они закрыты в `notes`.
 OWNER = Actor("owner", Reader.OWNER)
+OWNER_TOPIC = "owner"
 
 
 class VerdictBody(BaseModel):
@@ -144,6 +145,13 @@ async def vera_wiki_verdict(body: VerdictBody) -> dict[str, Any]:
 
 @router.get("/wiki/{key}")
 async def vera_wiki_topic(key: Annotated[str, Path(max_length=64)], offset: _Offset = 0) -> dict[str, Any]:
+    owner_id = await owner_entity_id() if key == OWNER_TOPIC or entity_of(key) is not None else None
+    if key == OWNER_TOPIC and owner_id is None:
+        return {**_only_sections(key, "Про меня", "person", 0), "next_offset": None,
+                "items": [], "sections": [], "owner_page": True}
+    owner = key == OWNER_TOPIC or (owner_id is not None and key == entity_key(owner_id))
+    if key == OWNER_TOPIC and owner_id is not None:
+        key = entity_key(owner_id)
     wiki = await load_wiki()
     topic = next((t for t in wiki.topics if t.key == key), None) if is_topic_key(key) else None
     sections: list[SectionView] = []
@@ -153,12 +161,12 @@ async def vera_wiki_topic(key: Annotated[str, Path(max_length=64)], offset: _Off
             sections = await notes_repo.sections_of(s, OWNER, key)
             named = await topic_names(s, [key]) if topic is None and sections else {}
     page = [_section(section) for section in sections]
-    if topic is None and key in named:
-        return redact_tree({**_only_sections(key, *named[key], len(sections)), "next_offset": None, "items": [],
-                            "sections": page})
+    if topic is None and (key in named or owner):
+        return redact_tree({**_only_sections(key, *named.get(key, ("Про меня", "person")), len(sections)),
+                            "next_offset": None, "items": [], "sections": page, **({"owner_page": True} if owner else {})})
     if topic is None:
         raise HTTPException(404, "Темы нет: у неё не осталось фактов с доступным источником")
     after = offset + PAGE
     return redact_tree({**_topic(topic, len(sections)), "next_offset": after if after < len(topic.statements) else None,
                         "items": [_statement(st, wiki.titles) for st in topic.statements[offset:after]],
-                        "sections": page if not offset else []})
+                        "sections": page if not offset else [], **({"owner_page": True} if owner else {})})

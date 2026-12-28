@@ -6,14 +6,39 @@ import io
 
 import pytest
 from console_kit import client, console_app
+from dashboard.auth import OWNER_ID
 from dashboard.console import family_public
 from PIL import Image
 from vera_shared import family
+from vera_shared.graph import repo
+from vera_shared.knowledge.entity_keys import entity_key
+from wiki_kit import add_entity, add_event, add_fact, knowledge_tables
 
 pytestmark = pytest.mark.asyncio
 PUBLIC = "/console/family-tree"
 PREVIEW = "/console/family-tree-preview"
 SETTING = "/console/api/family-public"
+WIKI = "/console/api/vera/wiki/"
+
+
+async def test_family_wiki_module_resolves_owner_by_alias_and_requires_owner_session(sqlite_db):
+    await knowledge_tables()
+    name = "Синтетический тёзка"
+    owner = await repo.upsert_entity(type="person", name=name, source="telegram", identifier=f"user:{OWNER_ID}")
+    homonym = await add_entity(name)
+    await add_fact(entity_key(owner), await add_event("actual-owner"), "Профиль владельца",
+                   key="actual-owner", status="confirmed")
+    await add_fact(entity_key(homonym), await add_event("homonym"), "Профиль тёзки", key="homonym", status="confirmed")
+    app = console_app()
+    async with client(app, signed_in=False) as anon, client(app) as authorized:
+        assert (await anon.get(WIKI + "owner")).status_code == 401
+        assert (await anon.get("/console/api/family")).status_code == 401
+        own = (await authorized.get(WIKI + "owner")).json()
+        assert own["owner_page"] is True and own["key"] == entity_key(owner)
+        assert [item["text"] for item in own["items"]] == ["Профиль владельца"]
+        assert (await authorized.get(WIKI + entity_key(owner))).json() == own
+        other = (await authorized.get(WIKI + entity_key(homonym))).json()
+        assert "owner_page" not in other and [item["text"] for item in other["items"]] == ["Профиль тёзки"]
 
 
 @pytest.fixture

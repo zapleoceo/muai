@@ -1,4 +1,5 @@
 /** «Wiki»: темы, страница темы, поиск и отдельный список непроверенного. У каждого факта есть кнопка источника, она открывает событие. */
+import { arrive, reloadPage } from "../apps.js";
 import { api, box, button, errorPanel, fill, h, number, stamp, sub, tag, toast } from "../kit.js";
 import { candidatesView } from "./vera-wiki-candidates.js";
 import { eventWindow } from "./vera-event.js";
@@ -10,7 +11,9 @@ function plural(n, one, few, many) {
 }
 const factsOf = (t) => `${plural(t.facts, "факт", "факта", "фактов")}, ${plural(t.sources, "источник", "источника", "источников")}`;
 
-export function wikiView(root, { open } = {}) {
+const OWNER_TOPIC = "owner";
+
+export function wikiView(root, { open, params } = {}) {
   const text = h("input", { type: "search", maxLength: 200, placeholder: "Имя, организация или слова из факта", "aria-label": "Поиск по Wiki" });
   const kind = h("select", { "aria-label": "Вид темы" }, h("option", { value: "" }, "Все темы"));
   const note = h("p", { class: "muted", role: "status" });
@@ -18,15 +21,35 @@ export function wikiView(root, { open } = {}) {
   const more = h("div", {});
   const left = h("p", { class: "muted wiki-left" });
   const unverified = button("Непроверенные", () => review(), "plain");
-  const contents = box("stack", box("toolbar wiki-find", text, kind, unverified), note, list, more, left);
+  const about = button("Про меня", () => open
+    ? open("vera-wiki", { ownerPage: true, routeKey: "family-tree" }) : show(OWNER_TOPIC), "plain");
+  const contents = box("stack", box("toolbar wiki-find", text, kind, unverified, about), note, list, more, left);
   const page = box("stack wiki-page");
   page.hidden = true;
   const rest = box("wiki-more");
   // У списка и темы свои счётчики запросов: открытая тема не отменяет поиск, а поиск — тему.
   let listTurn = 0;
+  let loadedList = false;
   let topicTurn = 0;
   let topicKey = null;
   let candidates = null;
+  let family = null;
+
+  function clearFamily() {
+    family?.dispose();
+    family = null;
+  }
+
+  async function showFamily(host) {
+    try {
+      const { familyView } = await arrive(import("./family.js"), "family");
+      if (host.isConnected && page.contains(host) && !page.hidden) {
+        family = familyView(host, { heading: "Генеалогическое дерево", headingTag: "h3" });
+      }
+    } catch (error) {
+      if (host.isConnected && page.contains(host)) host.replaceChildren(reloadPage(error));
+    }
+  }
 
   const sourceButton = (source) => button(`${source.title}, ${stamp(source.occurred_at)}`,
     () => eventWindow(source.event_id, (entity) => open?.("vera-people", { focus: entity })), "text wiki-source", "links");
@@ -38,7 +61,7 @@ export function wikiView(root, { open } = {}) {
       await api("vera/wiki-candidates", { fact: item.fact, version: item.version, confirm: false });
       toast("Факт отозван, он в отклонённых");
       line.remove();
-      if (!page.querySelector(".wiki-facts > li")) { back(); load(); }
+      if (!page.querySelector(".wiki-facts > li, .wiki-family")) { back(); load(); }
     } catch (error) { toast(error.message); }
   }, "plain");
 
@@ -82,6 +105,7 @@ export function wikiView(root, { open } = {}) {
   }
 
   async function load(offset = 0) {
+    loadedList = true;
     const current = ++listTurn;
     const query = new URLSearchParams({ q: text.value.trim(), kind: kind.value, offset });
     // Прежняя «Показать ещё» дописала бы к старому списку страницу нового запроса.
@@ -104,15 +128,19 @@ export function wikiView(root, { open } = {}) {
   }
 
   function back() {
+    clearFamily();
     topicKey = null;
     candidates = null;
     topicTurn += 1;
     page.hidden = true;
+    page.replaceChildren();
     contents.hidden = false;
     text.focus({ preventScroll: true });
+    if (!loadedList) void load();
   }
 
   function review() {
+    clearFamily();
     topicTurn += 1;
     contents.hidden = true;
     page.hidden = false;
@@ -125,10 +153,17 @@ export function wikiView(root, { open } = {}) {
   async function show(key, offset = 0) {
     const current = ++topicTurn;
     topicKey = key;
+    candidates = null;
     contents.hidden = true;
     page.hidden = false;
-    const leave = button("Все темы", back, "plain wiki-back");
-    if (!offset) { page.replaceChildren(leave, h("p", { class: "muted", role: "status" }, "Загрузка…")); }
+    const leave = button("Все темы", () => {
+      if (key === OWNER_TOPIC && open) open("vera-wiki", { routeKey: "vera-wiki" });
+      else back();
+    }, "plain wiki-back");
+    if (!offset) {
+      clearFamily();
+      page.replaceChildren(leave, h("p", { class: "muted", role: "status" }, "Загрузка…"));
+    }
     try {
       const topic = await api(`vera/wiki/${encodeURIComponent(key)}?offset=${offset}`);
       if (current !== topicTurn) return;
@@ -137,12 +172,15 @@ export function wikiView(root, { open } = {}) {
         page.querySelector(".wiki-facts").append(...topic.items.map(fact));
         return;
       }
-      const person = topic.kind === "человек" && open
-        && button("Открыть в «Людях»", () => open("vera-people", { focus: Number(key.split(":")[1]) }), "plain");
-      const title = h("h2", { tabIndex: -1 }, topic.title);
+      const person = topic.kind === "человек" && topic.key.startsWith("entity:") && open
+        && button("Открыть в «Людях»", () => open("vera-people", { focus: Number(topic.key.split(":")[1]) }), "plain");
+      const title = h("h2", { tabIndex: -1 }, topic.owner_page ? "Про меня" : topic.title);
+      const tree = topic.owner_page && box("wiki-family", h("p", { role: "status" }, "Загрузка…"));
       fill(page, box("toolbar", leave, person), title, sub(`${topic.kind} · ${factsOf(topic)}`),
+        tree,
         h("ul", { class: "rows wiki-facts" }, ...topic.items.map(fact)), rest,
         ...topic.sections.map(sectionBlock));
+      if (tree) void showFamily(tree);
       title.focus({ preventScroll: true });
       root.closest(".content")?.scrollTo?.({ top: 0 });
     } catch (error) {
@@ -157,9 +195,20 @@ export function wikiView(root, { open } = {}) {
   text.oninput = () => { clearTimeout(timer); timer = setTimeout(() => load(), 250); };
   kind.onchange = () => load();
   root.replaceChildren(h("div", { class: "page vera-page" }, h("h1", {}, "Wiki"), contents, page));
-  load();
+  function aim(target) {
+    if (target?.ownerPage) return show(OWNER_TOPIC);
+    back();
+  }
+  if (params?.ownerPage) void aim(params);
+  else void load();
   return {
+    aim,
     refresh: ({ keepInput = true } = {}) => keepInput ? true : candidates ? candidates.load() : topicKey ? show(topicKey) : load(),
-    dispose: () => clearTimeout(timer),
+    dispose() {
+      clearTimeout(timer);
+      listTurn += 1;
+      topicTurn += 1;
+      clearFamily();
+    },
   };
 }

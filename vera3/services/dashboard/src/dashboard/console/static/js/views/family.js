@@ -58,8 +58,9 @@ function initialPerson(people, relations) {
     (connections.get(person.id) || 0) > (connections.get(best.id) || 0) ? person : best).id;
 }
 
-export function familyView(root) {
+export function familyView(root, { heading = "Семейное дерево", headingTag = "h1" } = {}) {
   let data, focus, graph, graphKey, branchMode, sequence = 0, readAt = 0;
+  let disposed = false;
   let people = new Map(), sources = new Map(), searchMatches = [];
   const openEditors = new Set();
   const counts = h("small", { role: "status" });
@@ -296,6 +297,7 @@ export function familyView(root) {
   addPerson.disabled = library.disabled = search.disabled = true;
 
   async function refresh() {
+    if (disposed) return;
     const mine = ++sequence;
     try {
       const next = visibleTree(await api("family"));
@@ -322,9 +324,17 @@ export function familyView(root) {
 
   profile.hidden = true;
   root.replaceChildren(box("page ft-page",
-    box("ft-toolbar", box("ft-heading", h("h1", {}, "Семейное дерево"), counts), searchBox,
+    box("ft-toolbar", box("ft-heading", h(headingTag, {}, heading), counts), searchBox,
       tool("Обновить дерево", "refresh", refresh), library, addPerson),
     notice, layout));
   refresh();
-  return { refresh };
+  return {
+    refresh,
+    dispose() {
+      disposed = true;
+      sequence += 1;
+      graph?.dispose();
+      for (const entry of openEditors) entry.editor.invalidate();
+    },
+  };
 }
