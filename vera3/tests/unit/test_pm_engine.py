@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -14,6 +15,7 @@ from dashboard.console import (
     pm_questions,
     pm_role,
     pm_server_role,
+    stuck_view,
     studio_broker,
     studio_tasks,
 )
@@ -36,6 +38,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox.delivery import selection
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.office import (
     agent_answer,
@@ -50,8 +53,11 @@ from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, queue_list, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.privacy import reading_as
+from vera_shared.room.task_cancel import cancel
 from vera_shared.room.task_card import read_card
 from vera_shared.room.task_events import record_event
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 ENDED = ("done", "failed", "cancelled")
@@ -264,8 +270,9 @@ async def test_a_brief_stopped_during_the_wait_does_not_hold_the_others(broker):
     for _ in range(6):
         await worker.tick(schedule=False)
     first, second = await brief_doc(), await st.require(office_pm.KIND, "d")
-    assert (first["state"], second["state"]) == (office_pm.FAILED, "ready")
-    assert "остановлена" in first["reason"] and "остановлена" in await receipt_reason()
+    assert (first["state"], second["state"]) == (office_pm.CLOSED, "ready")  # a decision of the owner, not a failure
+    assert "Остановлено владельцем" in first["reason"] and "Остановлено владельцем" in await receipt_reason()
+    assert await shown() == [] and not await _help_cards()
     assert len(broker.bodies) == 2 and len(await store.rows()) == 2  # one turn each, `c` is not asked again
 
 
@@ -357,6 +364,54 @@ async def test_a_refused_brief_tells_the_model_what_to_fix(broker, bad, told):
     assert "previous_answer" not in asked and again == {**asked, "previous_answer": bad}  # it corrects its own draft
 
 
+async def test_empty_brief_rebuilt_without_a_draft(broker):
+    broker.replies = ["{}", "{}", BRIEF]
+    await order(trusted=False)
+    assert (await drive())["state"] == "done"
+    assert [json.loads(body["messages"][1]["content"]).get("previous_answer")
+            for body in broker.bodies] == [None, "{}", None]
+    async with get_session() as db:
+        card, = await db.scalars(select(RoomTaskRow))
+        assert "Проверить пульт" in card.next_action
+
+
+@pytest.mark.parametrize("other", ["не JSON", '{"Цель": "Проверить пульт"}', '{"Нужно": "abc"}'])
+async def test_ordinary_refusal_breaks_empty_streak(broker, other):
+    broker.replies = ["{}", "{}", other, "{}", "{}", BRIEF]
+    await order(trusted=False)
+    assert (await drive())["state"] == "done"
+    assert len(broker.bodies) == 6
+
+
+async def test_empty_brief_stays_visible_until_explicit_retry(broker):
+    broker.replies = ["{}"]
+    await order(trusted=False)
+    assert (await drive())["state"] == "failed"
+    stopped = await brief_doc()
+    assert stopped["notification_only"] and stopped["help_card"] is None
+    # The previous release recorded the terminal engine outcome without either marker.
+    await st.put(office_pm.KIND, "c", {k: v for k, v in stopped.items() if k not in {"notification_only", "help_card"}})
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    assert (await brief_doc())["help_card"] is None and not await _help_cards()
+    assert len(broker.bodies) == 3
+    await _no_card()
+    assert (await brief_doc())["goal"] == "Добавить поле в Пульт"
+    assert "3 раза подряд" in (await shown())[0][2]
+    async with get_session() as db:
+        notices = list(await db.scalars(select(RoomMessageRow)))
+        assert sorted(m.to_agent for m in notices) == ["claude-duet", "dot"]
+        assert all(m.status == "blocked" and "откройте карточку c" in m.body for m in notices)
+    broker.replies = [BRIEF]
+    await order("again", trusted=False)
+    for _ in range(6):
+        await worker.tick(schedule=False)
+    assert len(broker.bodies) == 4 and not await shown()
+    async with get_session() as db:
+        card, = await db.scalars(select(RoomTaskRow))
+        assert card.task_id == "again" and "Проверить пульт" in card.next_action
+
+
 async def test_an_empty_field_does_not_refuse_the_brief(broker):
     broker.replies = [json.dumps({**json.loads(BRIEF), "Тесты": "", "Критерии": ["Экран открыт", "Ошибок нет"]})]
     await order()
@@ -373,8 +428,8 @@ async def test_an_incomplete_brief_of_outsiders_opens_no_card(broker, words):
     broker.replies = [json.dumps({**json.loads(BRIEF), **dict.fromkeys(pm_brief.FIELDS, ""), "Нужно": words})]
     await order(title=words, trusted=False)
     assert (await drive())["state"] == "failed"
+    await _no_card()
     async with get_session() as db:
-        assert not list(await db.scalars(select(RoomTaskRow)))
         assert [m.to_agent for m in await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id))] == ["claude-duet", "dot"]
     assert [(k, s) for k, s, _ in await shown()] == [("c", "failed")]
 
@@ -449,9 +504,14 @@ async def test_a_trusted_order_without_a_brief_becomes_one_card(broker, fault, t
     assert (await brief_doc())["estimate_pending"] and await receipt_reason() == office_pm.MISSING_ESTIMATE
 
 
-async def _no_card():
+async def _cards():
+    """The cards of the assignments themselves: the card «нужна помощь» of a stop is not one of them."""
     async with get_session() as db:
-        assert not list(await db.scalars(select(RoomTaskRow)))
+        return [c for c in await db.scalars(select(RoomTaskRow)) if not c.task_id.startswith(office_pm.HELP)]
+
+
+async def _no_card():
+    assert not await _cards()
 
 
 @pytest.mark.parametrize("fault,turns", [("answer", 6), ("broker", 3), ("refusal", 1)])
@@ -516,7 +576,152 @@ async def test_an_order_stopped_by_the_owner_opens_no_card(broker):
     for _ in range(3):
         await worker.tick(schedule=False)
     await _no_card()
-    assert (await brief_doc())["state"] == "failed"
+    assert (await brief_doc())["state"] == office_pm.CLOSED
+    assert await shown() == [] and not await _help_cards()
+    async with get_session() as db:
+        assert not list(await db.scalars(select(RoomMessageRow)))  # the owner did it himself, nobody is told
+
+
+async def _help_cards():
+    async with get_session() as db:
+        return list(await db.scalars(select(RoomTaskRow).where(RoomTaskRow.task_id.startswith(office_pm.HELP))))
+
+
+async def test_an_exhausted_preparation_gets_an_owner_and_a_next_step(broker):
+    """vera-inbox-637958: six refusals, no card, nobody owned the record."""
+    broker.replies = ['{"Цель": "Проверить пульт"}']  # partial brief, not the separate empty-answer path
+    await order(trusted=False)
+    assert (await drive())["state"] == "failed" and len(broker.bodies) == 6
+    doc = await brief_doc()
+    assert doc["state"] == office_pm.FAILED and doc["help_card"] == "help-c" and doc["owner"] == selection.PM
+    card, = await _help_cards()
+    assert (card.status, card.responsible, card.project, card.auto_pickup) == ("open", selection.PM, "muai", True)
+    assert "поручению c" in card.next_action and "ТЗ не принято" in card.next_action and "note" in card.next_action
+    assert "Добавить поле" not in card.next_action and "Пульт" not in card.next_action  # no text of an outsider
+    assert [(r["kind"], r["ref"]) for r in card.refs] == [("source", "office_pm:c")]  # the card adds an `excerpt`
+    (item,) = (await studio_tasks.preparations())["items"]
+    assert (item["help_card"], item["owner"]) == ("help-c", selection.PM) and item["next_step"] == card.next_action
+
+
+async def test_exhausted_estimate_preparation_notifies_on_the_original_card(broker):
+    await order(trusted=False)
+    async with st.atomic(), st._use() as db:
+        live = await brief_doc()
+        await office_pm.issue(db, {**live, **pm_brief.brief(live, BRIEF), "work_estimate": None})
+    live = await brief_doc()
+    assert live["estimate_pending"]
+    await st.put(office_pm.KIND, "c", {**live, "until": ""})
+    broker.replies = [FAULTS["answer"]]
+    assert (await drive())["state"] == "failed"
+    await office_pm.escalate_failed()
+    doc = await brief_doc()
+    assert doc["state"] == office_pm.FAILED and doc["help_card"] is None
+    async with get_session() as db:
+        card, = await db.scalars(select(RoomTaskRow))
+        assert (card.task_id, card.status, card.waiting_reason, card.auto_pickup) == (
+            "c", "open", MISSING_ESTIMATE, False)
+        assert card.next_action == office_pm.PREPARATION_FAILED
+        notices = list(await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.to_agent)))
+    assert [(m.task_id, m.to_agent) for m in notices] == [("c", "claude-duet"), ("c", "dot")]
+
+
+async def test_private_preparation_help_is_assigned_in_its_existing_scope(broker):
+    await order(project="personal", trusted=False)
+    async with st.atomic():
+        await office_pm.give_up("c", "Не вышло")
+    doc = await brief_doc()
+    card, = await _help_cards()
+    assert (card.task_id, card.personal, card.responsible, card.auto_pickup) == ("help-c", True, "claude-duet", False)
+    assert (doc["help_card"], doc["owner"]) == (card.task_id, card.responsible)
+    notices = await messages.history(room="main", limit=10)
+    assert len(notices) == 2 and all(m["task_id"] == card.task_id for m in notices)
+    with reading_as(False):
+        assert not await messages.history(room="main", limit=10)
+
+
+async def test_the_card_of_a_stop_is_counted_and_becomes_stuck(broker):
+    broker.replies = ['{"Цель": "Проверить пульт"}']
+    await order(trusted=False)
+    await drive()
+    fresh = (await stuck_view.stuck_view()).areas["all"]
+    assert fresh.count == 0 and {g.key: g.count for g in fresh.groups}["fresh"] == 1  # counted at once
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "help-c"))).updated_at = utc_naive_now() - timedelta(hours=3)
+    area = (await stuck_view.stuck_view()).areas["all"]
+    assert [i.task_id for i in area.items] == ["help-c"] and area.count == 1  # nobody took it for an hour
+    assert sum(g.count for g in area.groups) == 1
+
+
+@pytest.mark.parametrize("decision", ["silent_cancel", "cancel", "done"])
+async def test_only_a_documented_help_card_decision_leaves_the_list(broker, decision):
+    await order(trusted=False)
+    async with st.atomic():
+        await office_pm.give_up("c", "Не вышло")
+    assert [k for k, _, _ in await shown()] == ["c"]
+    card, = await _help_cards()
+    if decision == "silent_cancel":
+        async with get_session() as db:
+            row = await db.get(RoomTaskRow, ("main", "help-c"))
+            row.note = "Старая служебная заметка до решения"
+            row.status = "cancelled"
+        assert [k for k, _, _ in await shown()] == ["c"]
+        return
+    if decision == "cancel":
+        await cancel(room="main", task_id=card.task_id, agent=card.created_by,
+                     fencing_token=card.fencing_token, reason="Поручение больше не требуется")
+    else:
+        claim = await tasks.claim(room="main", task_id=card.task_id, agent=card.responsible,
+                                  lease_seconds=600)
+        await tasks.release(room="main", task_id=card.task_id, agent=card.responsible,
+                            fencing_token=claim["fencing_token"], status="done",
+                            owner_result="Создана рабочая карточка по исходному поручению.")
+    assert await shown() == []
+    await order("again", trusted=False)
+    assert [(k, s) for k, s, _ in await shown()] == [("again", "queued")]
+
+
+async def test_the_help_card_failing_to_open_does_not_lose_the_stop_and_is_retried(broker, monkeypatch):
+    await order(trusted=False)
+    real = office_pm.open_in_session
+    monkeypatch.setattr(office_pm, "open_in_session", AsyncMock(side_effect=RuntimeError))
+    async with st.atomic():
+        await office_pm.give_up("c", "Не вышло")
+    doc = await brief_doc()
+    assert doc["state"] == office_pm.FAILED and "help_card" not in doc and not await _help_cards()
+    monkeypatch.setattr(office_pm, "open_in_session", real)
+    await pm_brief_role.intake()
+    assert (await brief_doc())["help_card"] == "help-c" and len(await _help_cards()) == 1
+    await pm_brief_role.intake()
+    assert len(await _help_cards()) == 1  # once
+
+
+async def test_old_stopped_records_are_sorted_out_once(broker):
+    """The records of 25.12 and of vera-inbox-637958 were stopped before the rule."""
+    for key, reason in (("stopped", office_pm.STOPPED), ("refused", "Не удалось 6 раз подряд: ТЗ не принято"),
+                        ("by-hand", "Не вышло")):
+        await order(key, title=key, trusted=False)
+        doc = await st.require(office_pm.KIND, key)
+        await st.put(office_pm.KIND, key, dict(doc, state=office_pm.FAILED, reason=reason))
+    async with get_session() as db:
+        db.add(RoomTaskRow(room="main", task_id="by-hand", title="Вручную", created_by="claude", project="muai",
+                           next_action="Начать"))
+    await pm_brief_role.intake()
+    await pm_brief_role.intake()
+    states = {k: (await st.require(office_pm.KIND, k)) for k in ("stopped", "refused", "by-hand")}
+    assert states["stopped"]["state"] == office_pm.CLOSED and "Остановлено владельцем" in states["stopped"]["reason"]
+    assert states["refused"]["state"] == office_pm.FAILED and states["refused"]["help_card"] == "help-refused"
+    assert states["by-hand"]["help_card"] is None  # a card of its own already has an owner
+    assert [c.task_id for c in await _help_cards()] == ["help-refused"]
+    assert [k for k, _, _ in await shown()] == ["refused"]
+
+
+async def test_a_ci_incident_stop_opens_no_second_card(broker):
+    await order(trusted=True)
+    doc = await brief_doc()
+    await st.put(office_pm.KIND, "c", dict(doc, ci_event_id=1))
+    async with st.atomic():
+        await office_pm.give_up("c", "Не вышло")
+    assert not await _help_cards()  # the incident card exists and has its own owner
 
 
 @pytest.mark.parametrize("fault", ["answer", "broker"])
@@ -535,8 +740,7 @@ async def test_an_old_failed_order_is_not_taken_again(broker):
         await office_pm.give_up("c", "Не вышло")
     for _ in range(3):
         await worker.tick(schedule=False)
-    async with get_session() as db:
-        assert not list(await db.scalars(select(RoomTaskRow)))
+    await _no_card()
     assert not broker.bodies and not await store.rows() and (await brief_doc())["state"] == "failed"
 
 
@@ -557,7 +761,7 @@ async def test_a_failed_order_with_a_card_opened_by_hand_is_not_shown(broker):
 
 
 @pytest.mark.parametrize("fault,turns,reason", [
-    ("answer", 6, "ТЗ не принято"), ("effect", 1, "Ошибка шага"), ("broker", 3, "host_fault"), ("refusal", 1, "Плохой запрос")])
+    ("answer", 3, "ТЗ не принято"), ("effect", 1, "Ошибка шага"), ("broker", 3, "host_fault"), ("refusal", 1, "Плохой запрос")])
 async def test_a_constant_failure_stops_and_shows_the_reason(broker, monkeypatch, fault, turns, reason):
     broker.replies = [{"answer": "{}", "effect": BRIEF, "broker": {"status": "error", "error_code": "host_fault"},
                        "refusal": studio_broker.BrokerError(422, "Плохой запрос", status=422)}[fault]]

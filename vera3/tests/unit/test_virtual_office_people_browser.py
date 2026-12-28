@@ -141,8 +141,12 @@ async def test_every_active_agent_is_on_the_map_with_its_facts(served, chromium,
         assert (await lead.locator(".vo-person-text").inner_text()).split("\n") == [
             "Claude-A", "Собрать отчёт по сверке операций…"]
         await expect(lead.locator(".vo-under .vo-state")).to_have_attribute("title", re.compile("^работает"))
-        dot_box, face_box = [await lead.locator(css).bounding_box() for css in (".vo-under", ".portrait")]
-        assert dot_box["y"] >= face_box["y"] + face_box["height"]
+        # The scroll or scene may move between two Playwright calls.
+        assert await lead.evaluate("""el => {
+          const dot = el.querySelector('.vo-under').getBoundingClientRect();
+          const face = el.querySelector('.portrait').getBoundingClientRect();
+          return dot.top >= face.bottom;
+        }""")
         await expect(lead.locator(".vo-tasks b")).to_have_text("2")
         # Все четыре вида счётчиков с двузначными числами остаются внутри карточки участника.
         assert await lead.evaluate("""el => {

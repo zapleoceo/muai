@@ -53,7 +53,8 @@ class GitHub:
             run_id = int(path.split("/")[-2])
             current = max((r for r in self.runs if r["id"] == run_id), key=lambda r: r["run_attempt"], default=run())
             proof = f"{'e'*40}-{getattr(self, 'checkout_base', BASE)}-{SHA}-{TREE}"
-            artifacts = [{"name": f"qa-checkout-1-{proof}"}]
+            artifacts = [{"name": f"qa-checkout-1-{proof}",
+                          "workflow_run": {"id": run_id, "head_sha": SHA}, "expired": False}]
             if current["run_attempt"] > 1:
                 artifacts = [{"name": f"qa-checkout-{current['run_attempt']}-{proof}",
                               "workflow_run": {"id": run_id, "head_sha": SHA}, "expired": False,

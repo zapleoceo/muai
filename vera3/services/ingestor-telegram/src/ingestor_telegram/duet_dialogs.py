@@ -1,13 +1,15 @@
 """Operations on dialogs of the connected Telegram account."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from telethon import TelegramClient
+from telethon import TelegramClient, types
 from vera_shared import telegram_duet as duet
+from vera_shared.db import duet_media, duet_pending
 from vera_shared.db.duet_grants import DuetGrant
 from vera_shared.db.duet_usage import Denied
 from vera_shared.office.policy.action import GuardAction, GuardFacts
@@ -101,13 +103,42 @@ async def send_approved(client: TelegramClient, chat_id: int, text: str, reply_t
 async def send_checked(client: TelegramClient, chat_id: int, text: str, reply_to: int | None,
                        last_check: Callable[[], Awaitable[None]]) -> tuple[int, str]:
     """Existing dialog, Office policy, then last_check right before Telegram: (id, chat title)."""
+    dialog = await _send_target(client, chat_id)
+    await last_check()
+    message = await client.send_message(dialog.input_entity, text, reply_to=reply_to,
+                                        parse_mode=None, link_preview=False)
+    return int(message.id), str(dialog.name or "")
+
+
+async def _send_target(client: TelegramClient, chat_id: int) -> Any:
     dialog = await _dialog(client, chat_id)
     decision = await check_action(GuardAction(
         kind="send_message", actor=duet.ACTOR, facts=GuardFacts(live_send=True, trust_class="agent")))
     if not decision.allowed:
         raise Denied(403, "send_blocked_by_policy")
-    # Dialog lookup and policy can outlive a revoke or the TTL: re-check with nothing in between.
-    await last_check()
-    message = await client.send_message(dialog.input_entity, text, reply_to=reply_to,
-                                        parse_mode=None, link_preview=False)
-    return int(message.id), str(dialog.name or "")
+    return dialog
+
+
+async def send_attachment(client: TelegramClient, item: duet_pending.Pending,
+                          last_check: Callable[[], Awaitable[None]]) -> int:
+    try:
+        async with duet_media.materialize(item) as (path, meta):
+            await _send_target(client, item.chat_id)
+            await last_check()
+            uploaded = await client.upload_file(str(path), file_name=meta["filename"], file_size=meta["bytes"])
+    except TimeoutError:
+        raise Denied(504, "telegram_unavailable") from None
+    if meta["mode"] == "photo":
+        media = types.InputMediaUploadedPhoto(file=uploaded)
+    else:
+        media = types.InputMediaUploadedDocument(
+            file=uploaded, mime_type="application/octet-stream",
+            attributes=[types.DocumentAttributeFilename(meta["filename"])], force_file=True)
+    # Upload is not delivery. A revoke during it must stop the final send.
+    async with asyncio.timeout(25):
+        await check_account(client)
+        dialog = await _send_target(client, item.chat_id)
+        await last_check()
+        sent = await client.send_file(dialog.input_entity, media, caption=item.text or "",
+                                      parse_mode=None, reply_to=item.reply_to)
+        return int(sent.id)

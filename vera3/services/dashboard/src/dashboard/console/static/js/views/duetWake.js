@@ -16,6 +16,11 @@ function field(label, type) {
 }
 
 export function duetWakeSection() {
+  const dot = h("p", { class: "muted" }, "Проверяем подписку DOT…");
+  api.dotSubscription().then(({expires_at}) => {
+    dot.textContent = expires_at ? `Подписка DOT на сообщения действует до ${when(expires_at)}.`
+      : "У DOT нет действующей подписки на сообщения.";
+  }).catch(() => { dot.textContent = "Не удалось проверить срок подписки DOT."; });
   const state = h("p", { class: "muted" }, "Загружаем…");
   const [address, addressField] = field("Адрес вызова", "text");
   const [token, tokenField] = field("Ключ", "password");
@@ -61,5 +66,5 @@ export function duetWakeSection() {
   api.duetWake().then(show).catch((failure) => { state.textContent = failure.message; });
   return h("section", { "data-section": "duet-wake" }, h("h2", {}, "Будильник Duet"),
     h("p", { class: "faint" }, "Запускает чат Duet, когда DOT ждёт ответа. Ключ после сохранения не показывается."),
-    state, form, result);
+    state, form, result, h("h3", {}, "Сообщения Duet → DOT"), dot);
 }

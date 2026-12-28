@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from vera_shared.db.duet_media import Digest, Upload
 from vera_shared.telegram_text import utf16_len
 
 from ingestor_telegram import duet_check, duet_file
@@ -44,21 +45,22 @@ class Search(_Arguments):
 class Prepare(_Arguments):
     chat_id: Peer
     # The bot's preview adds a header and must fit Telegram's 4096-character message.
-    text: Annotated[str, Field(min_length=1, max_length=PREPARE_UNITS)]
+    text: Annotated[str, Field(max_length=PREPARE_UNITS)] = ""
+    attachment_id: Digest | None = None
     reply_to: MessageId | None = None
     # Hub path only: a retry with the same request_id returns the first pending send.
     request_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{8,64}$")] | None = None
     # Hub path only: the Office card this message belongs to.
     task_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 
-    @field_validator("text")
-    @classmethod
-    def nonblank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("empty text")
-        if utf16_len(value) > PREPARE_UNITS:
-            raise ValueError("text too long")
-        return value
+    @model_validator(mode="after")
+    def validate_message(self) -> Prepare:
+        if self.attachment_id:
+            if not self.request_id or utf16_len(self.text) > 1024:
+                raise ValueError("invalid attachment caption")
+        elif not self.text.strip() or utf16_len(self.text) > PREPARE_UNITS:
+            raise ValueError("invalid text")
+        return self
 
 
 class Status(_Arguments):
@@ -66,4 +68,4 @@ class Status(_Arguments):
 
 
 MODELS = {"chats": Chats, "history": History, "search": Search, "prepare": Prepare,
-          "status": Status, "check": duet_check.CheckSend, "file": duet_file.ReadFile}
+          "status": Status, "check": duet_check.CheckSend, "file": duet_file.ReadFile, "upload_part": Upload}

@@ -44,6 +44,7 @@ class By(StrEnum):
     OWNER_CONTINUE = "owner_continue"
     OWNER_START = "owner_start"
     CI = "ci_red"
+    REMARK = "review_remark"
     INCIDENT = "ci_incident_resolved"
 
 
@@ -60,6 +61,7 @@ TRANSITIONS: dict[By, tuple[tuple[str, ...], tuple[str, ...]]] = {
     By.CANCEL: (LIVE_STATUSES, (CANCELLED,)),
     By.VOICE_DENIED: (LIVE_STATUSES, (CANCELLED,)),
     By.CI: ((BLOCKED,), (OPEN,)),
+    By.REMARK: ((BLOCKED,), (OPEN,)),
     By.INCIDENT: (LIVE_STATUSES, (DONE,)),
     **{by: (LIVE_STATUSES, (OPEN,)) for by in (
         By.ANSWER, By.WATCHDOG, By.JANITOR, By.PM, By.FORGOTTEN, By.OWNER_CONTINUE, By.OWNER_START)},

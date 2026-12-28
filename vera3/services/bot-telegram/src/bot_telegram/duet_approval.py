@@ -21,10 +21,13 @@ from aiogram.exceptions import (
     TelegramNetworkError,
     TelegramServerError,
 )
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 from vera_shared.db import duet_direct as direct
+from vera_shared.db import duet_media
 from vera_shared.db import duet_pending as pending
+from vera_shared.db.duet_usage import Denied
 from vera_shared.db.engine import get_session
+from vera_shared.hub.telegram import family_agent
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic
 from vera_shared.telegram_send import classify_send_error
@@ -58,7 +61,8 @@ def _fields(item: pending.Pending) -> list[Field]:
 
 
 def preview_html(item: pending.Pending, *, repeat: bool = False) -> str:
-    return card("Claude Duet просит отправить от твоего имени", _fields(item), [Quote(item.text or "")],
+    author = "DOT" if family_agent(item.grant_family) == "dot" else "Claude Duet"
+    return card(f"{author} просит отправить от твоего имени", _fields(item), [Quote(item.text or "")],
                 note=f"{REPEAT_NOTE if repeat else ''}Кнопки действуют до {clock(item.expires_at)}.")
 
 
@@ -118,14 +122,42 @@ async def _show_direct(bot: Bot, owner_id: int, item: pending.Pending) -> None:
         log.exception("duet direct notice %s shown but not recorded", item.id)
 
 
+async def _show_original(bot: Bot, owner_id: int, item: pending.Pending) -> int | None:
+    async with duet_media.materialize(item) as (path, meta):
+        if not await pending.bot_file_ready(item):
+            return None
+        kind = "Фото" if meta["mode"] == "photo" else "Документ"
+        label = (f"Оригинал для проверки перед отправкой. {kind} · {meta['bytes']} байт\n"
+                 f"Получатель {item.chat_id}\nSHA-256 {meta['sha256']}")
+        original = await bot.send_document(owner_id, FSInputFile(path, filename=meta["filename"]),
+                                           caption=label, parse_mode=None, disable_content_type_detection=True)
+        return original.message_id
+
+
 async def _show_preview(bot: Bot, owner_id: int, item: pending.Pending) -> None:
     """One message per preview; without a receipt one repeat with a note. A refusal waits, others go on."""
     not_before = _refused.get(item.id, (0, None))[1]
     if not_before is not None and utc_naive_now() < not_before or not await pending.take_preview(item):
         return
     try:
+        reply = {}
+        if item.attachment_id:
+            if not pending.intact(item):
+                await pending.settle(item.id, "rejected")
+                return
+            original_id = item.original_message_id
+            if original_id is None:
+                original_id = await _show_original(bot, owner_id, item)
+                if original_id is None or not await pending.original_shown(item.id, original_id):
+                    return
+            if not await pending.bot_file_ready(item):
+                return
+            reply = {"reply_to_message_id": original_id, "allow_sending_without_reply": False}
         sent = await bot.send_message(owner_id, preview_html(item, repeat=item.notice_message_id is not None),
-                                      reply_markup=buttons(item.id))
+                                      reply_markup=buttons(item.id), **reply)
+    except Denied:
+        await pending.settle(item.id, "rejected")
+        return
     except Exception as exc:
         if classify_send_error(exc) == "error":
             tries = _refused.get(item.id, (0, None))[0] + 1

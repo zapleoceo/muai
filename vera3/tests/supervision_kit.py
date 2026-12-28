@@ -151,7 +151,7 @@ def read_whole_history(monkeypatch: Any) -> None:
                  "waiting", "question", "ack_answer", "handoff_offer", "rebind", "lease_expired")
         if pm.pm_review_wait.engine_on():
             kinds = (*kinds, "ci_failed")
-        return select(row.task_id, row.id, row.kind, row.data, row.at, row.agent).where(
+        return select(row.task_id, row.id, row.kind, row.data, row.at, row.agent, row.fencing_token).where(
             row.room == room, row.task_id.in_(keys), row.kind.in_(kinds)).order_by(row.id.desc())
 
     def episodes(room: str, keys: list[str]) -> Any:

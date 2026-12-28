@@ -19,7 +19,7 @@ KIND = "telegram_duet"
 READ_PER_MINUTE = 40
 SEND_PER_MINUTE = 5
 SENDING = ("prepare", "send", "send_direct")
-UNLIMITED = ("file",)  # the owner, 2026-12-25: no limits on files
+UNLIMITED = ("file", "upload_part", "review_part")  # the owner, 2026-12-25: no limits on files
 
 
 def direct_limits() -> tuple[int, int]:
@@ -57,7 +57,7 @@ async def check_scope(token: str | HubCaller, operation: str) -> DuetGrant:
         return grant
 
 
-async def reserve(token: str | HubCaller, operation: str, chat_id: int | None) -> int:
+async def reserve(token: str | HubCaller, operation: str, chat_id: int | None, *, review_part: bool = False) -> int:
     async with get_session() as db:
         # A write lock on the single registered client serializes quota and request
         # IDs across workers, refreshes and restarts, including in SQLite tests.
@@ -70,6 +70,8 @@ async def reserve(token: str | HubCaller, operation: str, chat_id: int | None) -
         if duet.OPERATIONS[operation] not in grant.scopes:
             raise Denied(403, "insufficient_scope")
 
+        if operation == "check" and review_part:
+            operation = "review_part"
         if operation == "send_direct":
             await _within_direct_limits(db)
         else:

@@ -22,7 +22,9 @@ from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
 from dashboard.console import session
 from financier_support import create_tables
 from question_kit import for_the_owner
+from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room_events import RoomEventSubscriptionRow
 from vera_shared.room import questions, tasks
 from vera_shared.timeutil import utc_naive_now
 
@@ -75,7 +77,8 @@ STUDIO_SECTIONS = {
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "agent-access", "office-journal"]
 SEARCH_READS = ["overview", "queue"]
-CONNECTOR_READS = ["connectors", "sites", "sites/cloudflare", "duet-wake", "hub/status", "vera/hub/admin"]
+CONNECTOR_READS = ["connectors", "sites", "sites/cloudflare", "duet-wake", "dot-subscription",
+                   "hub/status", "vera/hub/admin"]
 
 
 class LateConnectors:
@@ -695,7 +698,9 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await summary.get_by_text("Какой домен?").wait_for()
     assert await page.locator("#dock button").count() == 5
     assert await page.locator(".win:visible").count() == 0
-    assert await page.locator("#dock [data-id='office'] .counter").inner_text() == "1"
+    ring = page.locator("#dock [data-id='office'] .attn")
+    await ring.wait_for()
+    assert await ring.inner_text() == "1" and await ring.get_attribute("title") == "1 вопрос"
     assert await page.locator("#bar [data-live-status]").count() == 1
     assert await page.locator("b:text('задача')").count() == 0
     assert not await page.locator("#launcher .desk-metrics").get_by_text("Поток событий", exact=True).count()
@@ -887,16 +892,21 @@ async def test_desktop_has_no_task_board_and_ignores_the_saved_area(served, chro
     assert not await page.locator("#launcher").get_by_text("Все задачи").count()
     assert not await page.locator("#launcher").get_by_role("group", name="Область").count()
     assert not [url for url in asked if url.endswith("/api/stuck")]
-    inbox = await page.locator("#launcher .inbox-feed").bounding_box()
-    events = await page.locator("#launcher .now").bounding_box()
+    # The dashboard can refresh between Playwright calls. Compare positions in a single layout.
+    widgets = [".inbox-feed", ".now", ".desk-actions", ".vo-office", ".desk-gantt"]
+    for selector in widgets:
+        await page.locator(f"#launcher {selector}").wait_for(state="visible")
+    inbox, events, asks, office, gantt = await page.locator("#launcher").evaluate(
+        """(root, selectors) => selectors.map(s => root.querySelector(s).getBoundingClientRect().toJSON())""",
+        widgets,
+    )
+    assert all(box["width"] > 0 and box["height"] > 0 for box in (inbox, events, asks, office, gantt))
     # Вопрос владельцу стоит выше всего остального на столе.
-    asks, office = [await page.locator(css).bounding_box() for css in ("#launcher .desk-actions", "#launcher .vo-office")]
     assert asks["y"] + asks["height"] <= office["y"]
     if width > 850:
         assert abs(inbox["y"] - events["y"]) <= 1
         assert inbox["x"] >= events["x"] + events["width"]
         # На месте убранного виджета не остаётся пустой строки.
-        gantt = await page.locator("#launcher .desk-gantt").bounding_box()
         assert 0 <= events["y"] - (gantt["y"] + gantt["height"]) <= 20
     else:
         assert inbox["y"] >= events["y"] + events["height"]
@@ -2265,7 +2275,7 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
         assert word not in copy
     assert "Запад" in copy and "Атлас" not in copy and "gpt-4.1" not in copy and "Codex" not in copy
     assert await team.locator("aside [data-section]").evaluate_all(
-        "items => items.map(x => x.dataset.section)") == ["agents-live", "agent-usage", "schedule"]
+        "items => items.map(x => x.dataset.section)") == ["agents-live", "agent-usage", "schedule", "automation"]
     assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
     await shot(page, f"{width}-activity")
     await content.locator(".ag-card").first.scroll_into_view_if_needed()
@@ -2295,6 +2305,82 @@ async def test_activity_boundaries_and_hidden_studio(served, chromium, width):
     await page.wait_for_url("**#sources")
     assert not problems
     await page.context.close()
+
+
+async def test_automation_expired_subscription_and_pending_probe(served, chromium):
+    from dashboard.console.department import api as department
+    from dashboard.console.studio_team import plans
+    from studio_kit import install_staff
+
+    await install_staff()
+    await plans.save("trial", plans.Plan(
+        rev=0, title="Пробное правило", steps=[plans.Step(agent="staff-iris", prompt="Тест")],
+        trigger="daily", weekday=0, time="10:00", enabled=False), await plans.roster())
+    await department.save_duty("trial-duty", department.Duty(
+        rev=0, title="Пробное дежурство", agent="staff-iris", source="schedule",
+        kind="daily", time="09:00", priority=100, prompt="Тест", enabled=False))
+    async with get_session() as db:
+        db.add(RoomEventSubscriptionRow(
+            id="expired-test", principal="test-subscriber", room="main", event_name="task",
+            status="active", expires_at=utc_naive_now() - timedelta(minutes=1),
+            callback_url="https://example.test/hooks", encrypted_secret="synthetic"))
+
+    page, problems = await open_console(chromium, served, 1280)
+    requests = []
+    releases = {origin: asyncio.Event() for origin in ("plan", "duty")}
+
+    async def probe(route):
+        origin = "duty" if "/duty/" in route.request.url else "plan"
+        requests.append((origin, route.request.post_data_json))
+        await releases[origin].wait()
+        if origin == "duty":
+            await route.fulfill(status=409, json={"detail": "Синтетический отказ пробы"})
+        else:
+            await route.fulfill(json={"state": "queued"})
+
+    await page.route("**/api/automation/rules/plan/trial/test", probe)
+    await page.route("**/api/automation/rules/duty/trial-duty/test", probe)
+    try:
+        await page.goto(f"{served}/console/?agents=1#automation")
+        view = window(page, "team")
+        expired = view.get_by_role("row").filter(has_text="test-subscriber")
+        await playwright.expect(expired).to_contain_text("Срок истёк")
+        await playwright.expect(expired.get_by_role("switch")).to_have_count(0)
+        await expired.click()
+        detail = view.locator(".auto-editor")
+        await playwright.expect(detail).to_contain_text("СтатусСрок истёк")
+        await detail.get_by_role("button", name="Закрыть", exact=True).click()
+
+        trial = view.get_by_role("button", name="Пробный запуск: Пробное правило")
+        await trial.click()
+        await view.get_by_role("button", name="По времени", exact=True).click()
+        await playwright.expect(trial).to_be_disabled()
+        await trial.dispatch_event("click")
+        releases["plan"].set()
+        await playwright.expect(trial).to_be_enabled()
+
+        duty = view.get_by_role("row").filter(has_text="Пробное дежурство")
+        await duty.click()
+        row_trial = duty.get_by_role("button", name="Пробный запуск: Пробное дежурство")
+        editor_trial = detail.get_by_role("button", name="Пробный запуск", exact=True)
+        await editor_trial.click()
+        await playwright.expect(row_trial).to_be_disabled()
+        await detail.get_by_role("button", name="Закрыть", exact=True).click()
+        await duty.click()
+        await playwright.expect(editor_trial).to_be_disabled()
+        await editor_trial.dispatch_event("click")
+        await row_trial.dispatch_event("click")
+        releases["duty"].set()
+        await page.get_by_text("Синтетический отказ пробы", exact=True).wait_for()
+        await playwright.expect(editor_trial).to_be_enabled()
+        await playwright.expect(row_trial).to_be_enabled()
+        assert [origin for origin, _ in requests] == ["plan", "duty"]
+        assert all(payload["request_id"] for _, payload in requests)
+        assert not [problem for problem in problems if "status of 409" not in problem]
+    finally:
+        for release in releases.values():
+            release.set()
+        await page.context.close()
 
 
 @pytest.mark.parametrize("width", [375, 1280])

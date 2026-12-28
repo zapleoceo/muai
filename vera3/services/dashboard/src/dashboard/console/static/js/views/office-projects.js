@@ -81,7 +81,8 @@ export function projectsView(root) {
     const area = h("select", {}, ...Object.entries(areas).map(([k, title]) => option(k, title)));
     area.value = item.area;
     const description = text(3, item.description, "Что входит в проект и как его узнать");
-    const rules = text(7, item.rules[requested], data.default_rule);
+    const standard = (data.default_rules || {})[requested] || data.default_rule;
+    const rules = text(7, item.rules[requested], standard);
     const feedback = h("span", {class:"muted", role:"status"});
     const save = h("button", {type:"submit", class:"primary", disabled:true}, "Сохранить");
     const reset = h("button", {type:"button", class:"plain", disabled:true, onclick:() => {
@@ -97,7 +98,7 @@ export function projectsView(root) {
       scope.length > 1 ? field("Область промпта", scope) : null,
       field("Промпт правил проекта", rules),
       h("p", {class:"muted"}, "Диспетчер и Финансист читают эти правила вместе с правилами агента. Описание служит справкой. Смена типа меняет только группировку."),
-      ["itstep", "sinos"].includes(requested) ? h("p", {class:"pr-info"}, data.work_rule) : null,
+      h("p", {class:"pr-info"}, "Пока поле пусто, действует стандартный промт (он показан серым). Сохранённый текст заменяет его целиком."),
       h("div", {class:"pr-actions"}, save, reset, feedback, item.can_transfer ? remove : null));
     function changed() {
       dirty = area.value !== item.area || description.value !== item.description || rules.value !== item.rules[requested];

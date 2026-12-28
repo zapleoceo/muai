@@ -218,15 +218,26 @@ async def current_qa(s: AsyncSession, ids: list[str]) -> dict[str, dict]:
 
 
 
-def qa_matches(card: RoomTaskRow, repo: str, sha: str, prs: list[int] | tuple[int, ...],
-               revision: dict | None) -> bool:
+def development_project_matches(card: RoomTaskRow, repo: str) -> bool:
+    canonical = system_repo(card.project)
+    return ((card.project or "").casefold() == ci_rules.project_of(repo).casefold()
+            or bool(canonical and repo.casefold() == f"zapleoceo/{canonical}".casefold()))
+
+
+def qa_pull_matches(card: RoomTaskRow, repo: str, prs: list[int] | tuple[int, ...],
+                    revision: dict | None) -> bool:
     revision = revision or {}
-    short = str(revision.get("repo", "")).casefold()
+    short, sha = str(revision.get("repo", "")).casefold(), revision.get("sha")
     return (revision.get("project") == card.project
             and str(system_repo(card.project) or "").casefold() == short
             and f"zapleoceo/{short}" == repo.casefold()
             and type(revision.get("pr")) is int and revision["pr"] in prs
-            and revision.get("sha") == sha)
+            and isinstance(sha, str) and bool(SHA.fullmatch(sha)))
+
+
+def qa_matches(card: RoomTaskRow, repo: str, sha: str, prs: list[int] | tuple[int, ...],
+               revision: dict | None) -> bool:
+    return qa_pull_matches(card, repo, prs, revision) and (revision or {}).get("sha") == sha
 
 
 async def linked_development(s: AsyncSession, data: dict) -> str | None:
@@ -240,10 +251,7 @@ async def linked_development(s: AsyncSession, data: dict) -> str | None:
     wanted = ci_rules.verified_targets(name, data["run_id"], data["run_attempt"], sha, prs)
 
     def candidate(row: RoomTaskRow) -> bool:
-        canonical = system_repo(row.project)
-        return (row.created_by != AGENT and not is_personal(row)
-                and ((row.project or "").casefold() == ci_rules.project_of(name).casefold()
-                     or bool(canonical and name.casefold() == f"zapleoceo/{canonical}".casefold())))
+        return row.created_by != AGENT and not is_personal(row) and development_project_matches(row, name)
 
     def matches(row: RoomTaskRow, revision: dict | None) -> bool:
         return candidate(row) and (ci_rules.refers_to(row.refs, wanted) or qa_matches(row, name, sha, prs, revision))

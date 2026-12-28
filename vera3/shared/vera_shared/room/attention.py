@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from vera_shared.office.batch_stages import Stage
     from vera_shared.office.wait_alert_routing import BoardWait
 
+from vera_shared.room import release_queue
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.release_wait import release_ref
 
@@ -134,6 +135,12 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
     waiting_until = task.waiting_until
     if release_ref(task):
         return make(WAITING, task.waiting_reason, waiting_until)
+    if release_queue.queued(task):
+        if waiting_until > now:
+            return make(WAITING, f"ждёт выпуска у {release_queue.who(task)} до {waiting_until:%Y-%m-%d %H:%M} UTC "
+                        f"(ещё {humanize(waiting_until - now)})", waiting_until)
+        return make(WAITING, f"выпуск не взят: {release_queue.who(task)}, срок вышел "
+                    f"{humanize(now - waiting_until)} назад", waiting_until)
     if task.status == "blocked" and in_review:
         return make(WAITING, IN_REVIEW, task.updated_at)
     if task.status == "blocked":

@@ -9,7 +9,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.room.privacy import visible
-from vera_shared.room.qa import KINDS, SHA, _paused, _session, no_code
+from vera_shared.room.qa import KINDS, SHA, WORKER, _paused, _session, no_code
 from vera_shared.room.qa_independence import (
     RESERVE,
     authors_of,
@@ -24,6 +24,7 @@ from vera_shared.room.qa_independence import (
     verdict_by,
 )
 from vera_shared.room.review_guard import verification_after
+from vera_shared.room.source_kind import AGENT, SERVICE
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.timeutil import utc_naive_now
@@ -137,6 +138,8 @@ async def prior_landed_pass(room, task_id, repo, pr, sha, *, session=None):
             if not data.get("review"):
                 continue
             if (event.kind != "qa_passed" or data.get("project") != row.project
+                    or data.get("reviewer") != event.agent
+                    or event.source_kind != (SERVICE if event.agent == WORKER else AGENT)
                     or any(data.get(k) != v for k, v in (("repo", repo), ("pr", pr), ("sha", sha)))
                     or data.get("ci_status") != "success" or type(data.get("ci")) is not int
                     or data["ci"] <= 0 or type(data.get("ci_attempt")) is not int or data["ci_attempt"] < 1

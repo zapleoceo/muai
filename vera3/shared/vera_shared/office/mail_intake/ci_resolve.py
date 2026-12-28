@@ -7,6 +7,9 @@
 """
 from __future__ import annotations
 
+import json
+import os
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -14,7 +17,7 @@ from urllib.parse import quote
 
 import httpx
 
-from vera_shared.office.mail_intake import ci_github
+from vera_shared.office.mail_intake import ci_attempts, ci_github
 from vera_shared.office.mail_intake.ci_github import (
     SHA,
     GithubRateLimited,
@@ -23,14 +26,20 @@ from vera_shared.office.mail_intake.ci_github import (
 )
 
 DEPLOY_EVENTS = ("push", "workflow_dispatch")
-RECENT_GREEN = 5
-#: репозиторий → (файл workflow, задание, шаг). Шаг проходит, только когда сервер подтвердил
-#: `deployed-sha` этого прогона. Нет репозитория в списке — выкладку доказать нечем.
-DEPLOY_RECEIPTS = {"zapleoceo/muai": (".github/workflows/deploy.yml", "deploy",
-                                      "Trigger restricted deploy")}
+RECENT_RUNS = 5
+AIBROKER_REPO = "zapleoceo/aibroker"
+# AIbroker's older workflow used the same step name before requiring an exact server receipt.
+EXACT_DEPLOY_SINCE = {AIBROKER_REPO: "e958e349503a0742316398b8779b867893b52e96"}
+RECEIPTS_ENV = "OFFICE_CI_DEPLOY_RECEIPTS"
+# SIM prints the server revision but does not compare it in the workflow.
+RESTRICTED = (".github/workflows/deploy.yml", "deploy", "Trigger restricted deploy")
+SIM = "zapleoceo/sim"
+DEPLOY_RECEIPTS = {"zapleoceo/muai": RESTRICTED, AIBROKER_REPO: RESTRICTED,
+                   SIM: (".github/workflows/ci.yml", "Deploy production", "Readiness smoke")}
 NOT_DEPLOYED = ("vera3/docs/", "vera3/tests/")
 PAGE = 100
-MAX_PAGES = 5  # дальше файлы PR не сверить
+MAX_FILES = 3000  # GitHub truncates the PR files endpoint here.
+Tree = dict[str, tuple[str, str, str]]
 Failed = tuple[int, int]  # id прогона и попытка
 
 
@@ -59,45 +68,120 @@ class Resolution:
                 "deploys": list(self.deploys)}
 
 
+def receipts() -> dict[str, tuple[str, str, str]]:
+    """Встроенные квитанции и записи окружения; испорченная запись не доказывает ничего."""
+    found = dict(DEPLOY_RECEIPTS)
+    try:
+        extra = json.loads(os.environ.get(RECEIPTS_ENV) or "{}")
+    except ValueError:
+        return found
+    for name, spec in (extra.items() if isinstance(extra, dict) else ()):
+        if (isinstance(name, str) and isinstance(spec, list) and len(spec) == 3
+                and all(isinstance(part, str) and part for part in spec)):
+            found.setdefault(name.lower(), (spec[0], spec[1], spec[2]))
+    return found
+
+
+async def _sim_revision(http: httpx.AsyncClient, job: dict, step: dict, head: str) -> bool:
+    """Only the final remote cat in the smoke step counts, never checkout or cleanup output."""
+    start, end = step.get("started_at"), step.get("completed_at")
+    if (type(job.get("id")) is not int or not isinstance(head, str) or not SHA.fullmatch(head)
+            or job.get("head_sha") != head or not isinstance(start, str) or not isinstance(end, str)):
+        return False
+    try:
+        async with http.stream("GET", f"/repos/{SIM}/actions/jobs/{job['id']}/logs", follow_redirects=True) as resp:
+            if resp.status_code != 200:
+                return False
+            data = bytearray()
+            async for chunk in resp.aiter_bytes():
+                if len(data) + len(chunk) > 2_000_000:
+                    return False
+                data.extend(chunk)
+    except httpx.HTTPError:
+        return False
+    groups = re.split(rb"(?m)^\d{4}-\d\d-\d\dT[\d:.]+Z ##\[group\]Run ", data)[1:]
+    receipt = [part for part in groups if b"cat /var/www/sim/REVISION" in part.partition(b"##[endgroup]")[0]]
+    if len(receipt) != 1 or receipt[0] == groups[-1]:
+        return False
+    output = receipt[0].partition(b"##[endgroup]")[2].rstrip(b"\r\n").splitlines()
+    stamp = rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ([0-9a-f]{40})"
+    match = re.fullmatch(stamp, output[-1]) if output else None
+    if not match or any(re.fullmatch(stamp, line) for line in output[:-1]):
+        return False
+    return match[2] == head.encode() and start <= match[1].decode() + "Z" <= end
+
+
 async def _deployed(http: httpx.AsyncClient, repo: str, run: dict[str, Any]) -> bool:
-    path, job_name, step_name = DEPLOY_RECEIPTS[repo]
+    path, job_name, step_name = receipts()[repo]
     if str(run["path"]).partition("@")[0] != path:
         return False
     body = await ci_github.get(
         http, f"/repos/{repo}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs",
         {"per_page": PAGE})
+    if type(body.get("total_count")) is not int or body["total_count"] != len(body["jobs"]):
+        return False
     jobs = [job for job in body["jobs"] if job["name"] == job_name]
-    return len(jobs) == 1 and jobs[0]["conclusion"] == "success" and any(
-        step["name"] == step_name and step["conclusion"] == "success" for step in jobs[0]["steps"])
+    if len(jobs) != 1 or jobs[0]["conclusion"] != "success":
+        return False
+    job = jobs[0]
+    if (job.get("run_id") != run["id"] or job.get("run_attempt") != run["run_attempt"]
+            or job.get("head_sha") != run["head_sha"]):
+        return False
+    steps = [step for step in job["steps"] if step["name"] == step_name]
+    if len(steps) != 1 or steps[0]["conclusion"] != "success":
+        return False
+    if minimum := EXACT_DEPLOY_SINCE.get(repo):
+        compared = await ci_github.get(http, f"/repos/{repo}/compare/{minimum}...{run['head_sha']}",
+                                        {"per_page": 1})
+        return compared["status"] in ("ahead", "identical")
+    return repo != SIM or await _sim_revision(http, job, steps[0], run["head_sha"])
 
 
-async def _changed(http: httpx.AsyncClient, repo: str, number: int) -> set[str] | None:
-    """Пути, которыми PR меняет то, что выкладывается; None — список не прочитать целиком."""
-    paths: set[str] = set()
-    for page in range(1, MAX_PAGES + 1):
-        files = await ci_github.get(http, f"/repos/{repo}/pulls/{number}/files",
-                                    {"per_page": PAGE, "page": page})
-        for item in files:
-            paths.update(str(item[k]) for k in ("filename", "previous_filename") if item.get(k))
-        if len(files) < PAGE:
-            return {p for p in paths if not p.startswith(NOT_DEPLOYED)}
-    return None
-
-
-async def _tree(http: httpx.AsyncClient, repo: str, sha: str) -> dict[str, str] | None:
-    body = await ci_github.get(http, f"/repos/{repo}/git/trees/{sha}", {"recursive": 1})
-    if body["truncated"]:
+async def _changed(http: httpx.AsyncClient, repo: str, number: int, count: int) -> set[str] | None:
+    """Compare the complete files list with the PR count, including both ends of a rename."""
+    if type(count) is not int or not 0 < count <= MAX_FILES:
         return None
-    return {str(e["path"]): str(e["sha"]) for e in body["tree"] if e["type"] == "blob"}
+    names: set[str] = set()
+    previous: set[str] = set()
+    for offset in range(0, count, PAGE):
+        files = await ci_github.get(http, f"/repos/{repo}/pulls/{number}/files",
+                                    {"per_page": PAGE, "page": 1 + offset // PAGE})
+        if not isinstance(files, list) or len(files) != min(PAGE, count - offset):
+            return None
+        for item in files:
+            name = item.get("filename")
+            if not isinstance(name, str) or not name or name in names:
+                return None
+            names.add(name)
+            if item.get("status") == "renamed" or "previous_filename" in item:
+                old = item.get("previous_filename")
+                if not isinstance(old, str) or not old:
+                    return None
+                previous.add(old)
+    paths = names | previous
+    return {p for p in paths if not p.startswith(NOT_DEPLOYED)} if repo == "zapleoceo/muai" else paths
+
+
+async def _tree(http: httpx.AsyncClient, repo: str, sha: str) -> Tree | None:
+    body = await ci_github.get(http, f"/repos/{repo}/git/trees/{sha}", {"recursive": 1})
+    if body.get("truncated") is not False or not body.get("tree"):
+        return None
+    entries: Tree = {}
+    for entry in body["tree"]:
+        path, kind, mode, oid = entry["path"], entry["type"], entry["mode"], entry["sha"]
+        if not path or path in entries or not mode or not kind or not SHA.fullmatch(oid):
+            return None
+        entries[path] = kind, mode, oid
+    return entries
 
 
 async def _carries(http: httpx.AsyncClient, repo: str, number: int, merge: str,
-                   head: str, deployed: dict[str, str]) -> bool:
-    """head содержит слияние, и изменённые PR файлы в нём те же, что в коммите слияния."""
+                   count: int, head: str, deployed: Tree) -> bool:
+    """Check ancestry and identity, including executable bits, symlinks and gitlinks."""
     compared = await ci_github.get(http, f"/repos/{repo}/compare/{merge}...{head}", {"per_page": 1})
     if compared["status"] not in ("ahead", "identical"):
         return False
-    paths = await _changed(http, repo, number)
+    paths = await _changed(http, repo, number, count)
     if paths is None:
         return False
     merged = await _tree(http, repo, merge)
@@ -105,25 +189,27 @@ async def _carries(http: httpx.AsyncClient, repo: str, number: int, merge: str,
 
 
 async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
-                 last: Failed, merges: list[tuple[int, str]]) -> int | None:
+                 failures: list[Failed], merges: list[tuple[int, str, int]]) -> int | None:
     """id прогона выкладки, который новее падений и несёт все слияния, иначе None."""
-    body = await ci_github.get(
-        http, f"/repos/{repo}/actions/workflows/{workflow}/runs",
-        {"branch": base, "status": "success", "per_page": RECENT_GREEN})
-    for run in body["workflow_runs"]:
-        if run["event"] not in DEPLOY_EVENTS or (run["id"], run["run_attempt"]) <= last:
-            continue
-        head = str(run["head_sha"])
-        if not SHA.fullmatch(head) or not await _deployed(http, repo, run):
+    if repo in (AIBROKER_REPO, SIM):
+        run = await ci_attempts.latest_deploy(http, repo, workflow, base, failures)
+    else:
+        params = {"branch": base, "per_page": RECENT_RUNS, "status": "success"}
+        body = await ci_github.get(http, f"/repos/{repo}/actions/workflows/{workflow}/runs", params)
+        run = next((r for r in body["workflow_runs"] if r["event"] in DEPLOY_EVENTS
+                    and (r["id"], r["run_attempt"]) > max(failures)), None)
+    if not run:
+        return None
+    head = str(run["head_sha"])
+    if not SHA.fullmatch(head) or not await _deployed(http, repo, run):
+        return None
+    deployed = await _tree(http, repo, head)
+    if deployed is None:
+        return None
+    for number, merge, count in merges:
+        if not await _carries(http, repo, number, merge, count, head, deployed):
             return None
-        deployed = await _tree(http, repo, head)
-        if deployed is None:
-            return None
-        for number, merge in merges:
-            if not await _carries(http, repo, number, merge, head, deployed):
-                return None  # новейшая выкладка без этого изменения, старшие не в счёт
-        return run["id"]
-    return None
+    return run["id"]
 
 
 async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
@@ -135,7 +221,7 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
     merged: list[int] = []
     closed: list[int] = []
     heads: list[tuple[int, str]] = []
-    bases: dict[str, list[tuple[int, str]]] = {}
+    bases: dict[str, list[tuple[int, str, int]]] = {}
     try:
         for number in numbers:
             pull = await ci_github.get(http, f"/repos/{repo}/pulls/{number}")
@@ -149,17 +235,17 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
             if not SHA.fullmatch(merge) or pull["base"]["ref"] != pull["base"]["repo"]["default_branch"]:
                 return None
             merged.append(number)
-            bases.setdefault(str(pull["base"]["ref"]), []).append((number, merge))
+            bases.setdefault(str(pull["base"]["ref"]), []).append((number, merge, pull.get("changed_files")))
         if not merged:
             return Resolution(repo, (), tuple(closed), heads=tuple(heads))
-        if repo not in DEPLOY_RECEIPTS:
+        if repo not in receipts():
             return None
         known = set(workflows) or {(await ci_github.fetch_run(http, repo, run_id)).workflow_id
                                    for run_id, _ in runs}
         deploys: list[int] = []
         for base, merges in bases.items():
             for workflow in sorted(known):
-                green = await _green(http, repo, workflow, quote(base, safe="/"), runs[-1], merges)
+                green = await _green(http, repo, workflow, quote(base, safe="/"), runs, merges)
                 if green is None:
                     return None
                 deploys.append(green)

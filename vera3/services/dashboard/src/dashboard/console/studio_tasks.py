@@ -29,6 +29,7 @@ from vera_shared.room.task_fields import PROJECT_RE
 from dashboard.console import actions, office_pm, routes, session
 from dashboard.console.contracts import TaskCard
 from dashboard.console.studio_team import state as st
+from dashboard.console.studio_team.repo import documented_help_decisions
 
 router = APIRouter(prefix="/console/api/studio", dependencies=[Depends(session.require_console)])
 WRITE = [Depends(actions.require_same_origin)]
@@ -103,18 +104,21 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
 async def preparations() -> dict[str, Any]:
     rows = await st.rows(office_pm.KIND, states=(*office_pm.ACTIVE, office_pm.FAILED))
     if failed := [row["id"] for row in rows if row["state"] == office_pm.FAILED]:
+        helps = [row["help_card"] for row in rows if row["state"] == office_pm.FAILED and row.get("help_card")]
         async with get_session() as db:  # somebody has opened the card by hand, nothing is left to repeat
             opened = set(await db.scalars(select(Task.task_id).where(
                 Task.room == office_room(), Task.task_id.in_(failed),
                 or_(Task.status != "cancelled", ~exists().where(
                     Question.room == Task.room, Question.task_id == Task.task_id, Question.status == "open")))))
-        rows = [row for row in rows if row["state"] != office_pm.FAILED or row["id"] not in opened]
+            decided = await documented_help_decisions(db, office_room(), helps)
+        rows = [row for row in rows if row["state"] != office_pm.FAILED
+                or (row["id"] not in opened and row.get("help_card") not in decided)]
     for row in rows:
         if row["state"] in office_pm.ACTIVE and not (
                 pm_engine.takes_new() or (pm_engine.enabled() and row.get("engine"))):
             row["reason"] = "ТЗ ждёт, пока PM снова будет брать новые поручения"
     fields = ("title", "project", "at", "attempts", "reason", "complexity", "models",
-              "qa_required", "decision_reason", "executor_model", "priority")
+              "qa_required", "decision_reason", "executor_model", "priority", "help_card", "owner", "next_step")
     return {"items": [{"task_id": row["id"], "status": row["state"],
                        **{k: row[k] for k in fields if k in row},
                        **({"executor_model": shown_model(row["executor_model"])} if "executor_model" in row else {})}

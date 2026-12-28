@@ -12,7 +12,7 @@ from vera_shared.office.intake_common import office_room
 
 log = logging.getLogger(__name__)
 TITLE = "Владелец"
-NEXT = ("This one is for the owner himself: Vera's Telegram bot is about to deliver the text as it is, "
+NEXT = ("This one is for the owner himself: Vera's Telegram bot is about to deliver the message as prepared, "
         "without buttons. Do not repeat it; poll telegram_send_status.")
 
 
@@ -30,14 +30,14 @@ async def require_card(task_id: str) -> None:
 
 
 async def journal(task_id: str | None, key: str, chat_id: int, text: str, agent: str,
-                  step: str = outbound_message.STARTED) -> None:
+                  step: str = outbound_message.STARTED, *, attachment_id: str | None = None) -> None:
     """The card gets the action without the text, before the bot can see the row and add the outcome."""
     if task_id is None:
         return
     try:
         await outbound.record_direct(
             office_room(), task_id, outbound_message.Message(
-                key, pending.payload_hash(chat_id, None, text), "telegram", TITLE),
+                key, pending.payload_hash(chat_id, None, text, attachment_id), "telegram", TITLE),
             outbound_message.coordinator(agent), step)
     except Exception:
         log.exception("telegram_duet message to the owner: card journal failed")

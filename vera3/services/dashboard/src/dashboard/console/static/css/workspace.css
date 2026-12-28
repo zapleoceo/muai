@@ -42,6 +42,15 @@
   @media (pointer:fine) { .section-strip>aside .item { min-height:32px; } }
 }
 .counter{background:var(--accent-fill);color:var(--on-accent);margin-left:auto;border-radius:var(--radius-pill);padding:0 6px}
+/* Счётчик зависшего: цифра общая, кольцо вокруг неё — синяя дуга вопросов и красная дуга блокировок. */
+.attn{position:relative;display:inline-grid;place-items:center;flex:none;width:24px;height:24px;margin-left:auto;
+  border-radius:50%;background:var(--pane);color:var(--ink);font-size:var(--fs-xs);font-weight:var(--fw-medium);line-height:1}
+.attn svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
+.attn circle{stroke-width:3}
+.attn .attn-track{stroke:var(--line)}
+.attn .attn-arc.questions{stroke:var(--accent-fill)}
+.attn .attn-arc.blocked{stroke:var(--critical)}
+.attn-number{position:relative;font-variant-numeric:tabular-nums}
 .frame .content,.inspector[open]{position:relative;flex:1;min-width:0;container-type:inline-size;overflow:auto;overscroll-behavior:contain}
 .frame:has(.inspector[open]) .content{display:none}
 .inspector[open]{display:block;inset:auto;max-width:none;max-height:none;width:auto;height:auto;margin:0;padding:0;border:0;border-radius:0;box-shadow:none}

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, exists, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
@@ -23,6 +23,27 @@ from vera_shared.timeutil import utc_naive_now
 #: столько же живёт готовность исполнителя (enrollment.READY_TTL_S): дольше молчит — его нет
 SUBMITTER_SILENT = timedelta(minutes=3)
 _GONE = ("offline", "disabled", "archived")
+
+
+async def lock_pm_slot(s: AsyncSession, ident: str) -> tuple[OfficeExecutorRow | None, int]:
+    """Serialize PM offers for different cards with each other and with office_accept.
+
+    Skip a contended executor instead of waiting behind another card's choice. Count
+    after taking the lock so a committed offer or its replacement lease is visible.
+    """
+    reg = await s.scalar(select(OfficeExecutorRow).where(
+        OfficeExecutorRow.executor_id == ident).with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True))
+    if not reg:
+        return None, 0
+    now = utc_naive_now()
+    leases = select(func.count()).select_from(RoomTaskRow).where(
+        RoomTaskRow.holder_instance == ident, RoomTaskRow.lease_until > now)
+    pending = select(func.count()).select_from(OfficeOfferRow).where(
+        OfficeOfferRow.executor_id == ident, OfficeOfferRow.state == "sent",
+        OfficeOfferRow.expires_at > now)
+    used = await s.scalar(select(leases.scalar_subquery() + pending.scalar_subquery()))
+    return reg, reg.max_parallel - (used or 0)
 
 
 async def can_receive_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, agent: str) -> bool:
