@@ -47,8 +47,10 @@ async def test_ring_shows_both_arcs_and_one_number_before_any_section_is_opened(
     assert await ring.get_attribute("aria-label") == "3 вопроса, 2 блокировки"
     arcs = ring.locator(".attn-arc")
     assert await arcs.count() == 2
-    blue, red = (await ring.locator(f".attn-arc.{kind}").first.get_attribute("stroke-dasharray") for kind in
-                 ("questions", "blocked"))
+    blue, red = [
+        await ring.locator(f".attn-arc.{kind}").first.get_attribute("stroke-dasharray")
+        for kind in ("questions", "blocked")
+    ]
     assert float(blue.split()[0]) > float(red.split()[0]) > 0  # длина по доле
     palette = await page.evaluate("""() => {
       const read = (name) => { const probe = document.createElement('i'); probe.style.color = `var(${name})`;
