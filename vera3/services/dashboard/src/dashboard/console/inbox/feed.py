@@ -10,9 +10,7 @@ from datetime import datetime, timedelta
 from functools import partial
 
 from fastapi import HTTPException
-from sqlalchemy import and_, or_, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import event_repo as repo
@@ -38,7 +36,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import WAITING, attention
-from vera_shared.room.task_status import DONE, FINAL_STATUSES
+from vera_shared.room.task_status import DONE
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import tasks_repo, tasks_service
@@ -210,23 +208,9 @@ def _count_card(row, now: datetime, rules: AreaRules, scope: DisplayScope, count
     return True
 
 
-def _office_window(scope: DisplayScope):
-    # Same window as all_tasks. One snapshot: closing or reopening cannot move a card into both sets or neither.
-    t = RoomTaskRow
-    a = aliased(t)
-    order = (a.updated_at.desc(), a.room, a.task_id)
-    final = a.status.in_(FINAL_STATUSES)
-    archive = (select(a.room, a.task_id).where(final, scope.predicate(a.project))
-               .order_by(*order).limit(tasks_repo.CLOSED_LIMIT).correlate(None))
-    # The joined entity is NULL for archived rows. Only the inputs of area_of, delivery and counters remain.
-    return (select(t, a.room, a.task_id, a.status, a.project, a.created_at, a.refs, a.paths, a.created_by)
-            .select_from(a).outerjoin(t, and_(t.status.notin_(FINAL_STATUSES), a.room == t.room, a.task_id == t.task_id))
-            .where(or_(~final, tuple_(a.room, a.task_id).in_(archive))).order_by(*order))
-
-
 async def _undecided_tabs(now: datetime, scope: DisplayScope, rules: AreaRules, count: Counter, last: dict, cards: bool):
     async with get_session() as db:
-        rows = (await db.execute(_office_window(scope))).all()
+        rows = await tasks_repo.inbox_rows(db, archive_filter=scope.predicate(RoomTaskRow.project))
         active = [r[0] for r in rows if r[0] is not None]
         closed = [r for r in rows if r[0] is None]
         pending = await tasks_service.pending_deliveries(db, closed, now)
