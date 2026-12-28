@@ -258,6 +258,34 @@ async def test_landed_repeat_with_same_base_and_other_tree_starts_independent_qa
     assert await state() == "qa_running"
 
 
+@pytest.mark.parametrize("changed", ["rerun", "newer_preview", "revert"])
+async def test_landed_repeat_rechecks_github_after_checkout(engine, github, served, monkeypatch, changed):  # noqa: F811
+    served(commit(MERGE))
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer()])
+    github.pull = merged(base={**merged()["base"], "sha": OTHER})
+    await submit()
+    original = office_qa_github.checkout_proof
+
+    async def checkout(item, current, **kwargs):
+        proof = await original(item, current, **kwargs)
+        if kwargs.get("historical"):
+            if changed == "rerun":
+                github.runs = [run(run_attempt=2, status="in_progress", conclusion=None)]
+            elif changed == "newer_preview":
+                github.runs.append(run(id=30, run_number=6))  # a newer green run without the carried proof
+            else:
+                served(commit(MERGE), undo(MERGE))
+        return proof
+
+    monkeypatch.setattr(office_qa_github, "checkout_proof", checkout)
+    await poll()
+    assert len(await events(engine, "qa_passed")) == 1
+    assert await state() == "qa_fallback"
+
+
 async def test_landed_pass_rechecks_independence_after_network_read(engine, github, served, monkeypatch):  # noqa: F811
     served(commit(MERGE))
     await card(engine)

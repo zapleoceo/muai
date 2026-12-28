@@ -113,6 +113,24 @@ def _hangs(repo: str, run: Row) -> bool:
     return repo in STUCK and datetime.now(UTC) - started > STUCK[repo]
 
 
+def _landed_run(item: Row, pull: Row, runs: list[Row], prior: Row) -> Row | None:
+    """The newest applicable run must still be the exact successful attempt in the verdict."""
+    run = qa_source.latest_run(item, runs)
+    if (not run or run["id"] != prior["ci"] or run.get("run_attempt") != prior["ci_attempt"]
+            or run["status"] != "completed"
+            or run["conclusion"] != "success"):
+        return None
+    links = run.get("pull_requests") or []
+    if links:
+        matching = [p for p in links if p.get("number") == item["pr"]
+                    and (p.get("head") or {}).get("sha") == item["sha"]
+                    and qa.SHA.fullmatch(str((p.get("base") or {}).get("sha") or ""))
+                    and (p.get("base") or {}).get("ref", pull["base"]["ref"]) == pull["base"]["ref"]]
+        if len(matching) != 1:
+            return None
+    return run
+
+
 async def _restore_landed(item: Row, pull: Row, runs: list[Row]) -> bool:
     """Reuse an independent, already accepted landed revision using its historical CI evidence.
 
@@ -122,26 +140,24 @@ async def _restore_landed(item: Row, pull: Row, runs: list[Row]) -> bool:
     if pull.get("number") != item["pr"] or item.get("developer") == qa.WORKER:
         return False
     prior = await qa_queue.prior_landed_pass(item["room"], item["task_id"], item["repo"], item["pr"], item["sha"])
-    if not prior:
+    if not prior or not (run := _landed_run(item, pull, runs, prior)):
         return False
-    run = qa_source.latest_run(item, runs)
-    if (not run or run["id"] != prior["ci"] or run.get("run_attempt") != prior["ci_attempt"]
-            or run["status"] != "completed"
-            or run["conclusion"] != "success"):
-        return False
-    links = run.get("pull_requests") or []
-    if links:
-        matching = [p for p in links if p.get("number") == item["pr"]
-                    and (p.get("head") or {}).get("sha") == item["sha"]
-                    and qa.SHA.fullmatch(str((p.get("base") or {}).get("sha") or ""))
-                    and (p.get("base") or {}).get("ref", pull["base"]["ref"]) == pull["base"]["ref"]]
-        if len(matching) != 1:
-            return False
     # The link base SHA is mutable/stale. The prior proof must match the immutable
     # checkout parents and tree, and that same tree must have actually landed.
     base, tree = prior["base"], prior["tree"]
     if ((base, tree) != await github.checkout_proof(item, run, historical=True)
             or tree != await github.landed_tree(item["repo"], pull)):
+        return False
+    # The receipt lookup may have overlapped a rerun, another CI run, or a revert.
+    try:
+        current_pull = await github.pull(item["repo"], item["pr"])
+        current_runs = await github.runs_of(item["repo"], item["sha"])
+    except github.Missing:
+        return False
+    if (current_pull.get("number") != item["pr"] or current_pull.get("merged") is not True
+            or current_pull.get("merge_commit_sha") != pull["merge_commit_sha"]
+            or qa_source.pull_problem(item, current_pull)
+            or not (run := _landed_run(item, current_pull, current_runs, prior))):
         return False
     key, _ = review.event(item)
     recovery = (run["id"], run["run_attempt"], base, tree) if item.get("checkout_recovery") else None
