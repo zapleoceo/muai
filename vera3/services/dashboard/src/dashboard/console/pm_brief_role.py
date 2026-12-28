@@ -8,7 +8,7 @@ from vera_shared.office import common_pool, pm_engine, pm_model_fit
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE
 from vera_shared.redact_view import redact_view
 
-from dashboard.console import office_pm, pm_role
+from dashboard.console import office_pm, pm_research, pm_role
 from dashboard.console.department import roles, routing, store
 from dashboard.console.pm_brief import EMPTY_BRIEF, brief, order_terms
 from dashboard.console.studio_team import state as st
@@ -217,6 +217,9 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
         return _wait(event, RULES, {})
     if row.get("brief") and row.get("models") and all(row.get(k) == v for k, v in basis.items()):
         return _issue(event, {"brief": row["brief"]})  # a compatible brief is already stored
+    related = await pm_research.research(row)
+    if related is None:
+        return _wait(event, "Подготовка приостановлена до повторной проверки карточки", {})
     correction = event.get("correction")
     memo = event.get("memo") or {}
     empty = 0
@@ -225,7 +228,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
     # First let the model recover a misplaced draft. Then rebuild from the original order.
     repair = correction and correction.startswith(REFUSED) and empty < 2
     previous = await store.last_answer(event["id"]) if repair else None
-    request = pm_role.brief_request(row, policy.prompt, basis, correction, previous)
+    request = pm_role.brief_request(row, policy.prompt, basis, correction, previous, related=related)
     if empty:
         request.memo["empty_briefs"] = empty
     return request

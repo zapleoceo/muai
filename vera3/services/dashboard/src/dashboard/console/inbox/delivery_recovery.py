@@ -36,6 +36,7 @@ from dashboard.console.studio_team import repo
 PAGE = 16
 log = logging.getLogger(__name__)
 RETURNED = ("accepted", "protected", "reassigned")
+PM_WAITING = ("waiting_model", "waiting_executor")
 
 
 async def _repair_owner_wait(db, task):
@@ -80,12 +81,17 @@ async def _opened_live(db: AsyncSession, task: Task) -> bool:
     return bool(since and task.created_at and jobs.stamp(task.created_at) >= since)
 
 
-async def _dispatch(db, job, task, now):
+async def _dispatch(db, job, task, now, *, pm_retry=False):
     # Same ticket and task locks as D1. No second issue or artificial claim.
     await db.flush()
     offer = await delivery._advance(db, job, task, now, server_dispatcher=True)
     state = job.body["state"]
     due = now + (pickup_backoff.RETRY if job.body.get(pickup_backoff.EXHAUSTED) else timedelta(minutes=15))
+    if pm_retry and state in (*PM_WAITING, "sent"):
+        # Keep a bounded audit trail even when the same reason produces no new card event.
+        count = job.body.get("pm_recheck", {}).get("count", 0)
+        job.body = {**job.body, "pm_recheck": {"count": count + 1, "at": jobs.stamp(now), "result": state}}
+        due = now + timedelta(minutes=1)
     if state == "sent" and (closes := pickup_backoff.closes_at(job.body)):
         due = closes
     if offer:
@@ -106,7 +112,7 @@ async def _dispatch(db, job, task, now):
 
 
 async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispatch=False,
-                  manual=False) -> bool:
+                  manual=False, pm_retry=False) -> bool:
     async with get_session() as db:
         cfg = await repo.get_body(db, "inbox", "config", lock=False)
         if not cfg or not cfg.get("enabled") or not cfg.get("fast_dispatch") or cfg.get("fast_paused"):
@@ -114,7 +120,7 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
         # Same lock order as deliver(). A concurrent recovery of a missing 087 row must
         # re-read the key after obtaining the task lock, before it can insert.
         key = (jobs.DELIVERY, str(event_id))
-        job = await db.get(Item, key, with_for_update=True)
+        job = await db.get(Item, key, with_for_update={"skip_locked": True} if pm_retry else True)
         task = await db.get(Task, (room, task_id), with_for_update={"skip_locked": True})
         if not task or is_self_pickup(task.project) or area_of(task, load_rules()) != PERSONAL:
             return False
@@ -131,6 +137,19 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
             return False
         if not job:
             job = await db.get(Item, key)
+            if pm_retry and job:
+                return False  # locked by a worker or inserted after our first read
+        if pm_retry:
+            policy = await pm_owner_choice.policy_for(db, task)
+            if not pm_owner_choice.awaits_pick(task, policy) or policy.get("state") != "ready":
+                return False
+            initial = "room_event_id" in policy and (not job or job.body.get("state") == "queued")
+            if not initial and (not job or job.body.get("state") not in PM_WAITING):
+                return False
+            if job:
+                closes = pickup_backoff.closes_at(job.body)
+                if job.body.get("fence") or (closes and closes > now):
+                    return False
         issued = bool(job and await _issued(db, job, task))
         # The request names only the card. No text and no fact of a protected project leaves with it.
         live = issued or await _opened_live(db, task)
@@ -151,7 +170,7 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
                             or closes > now))
                         or not await delivery_safety._safe(db, task)):
                     return False
-                return await _dispatch(db, job, task, now)
+                return await _dispatch(db, job, task, now, pm_retry=pm_retry)
             if (nudge and (body.get("room"), body.get("task")) == (room, task_id)
                     and body.get("state") in {"waiting_executor", "waiting_model"} and not body.get("fence")
                     and task.auto_pickup and await delivery_safety._safe(db, task)):
@@ -183,7 +202,7 @@ async def _resume(room: str, task_id: str, event_id: int, *, nudge=False, dispat
                     "attempt": job.body.get("attempt", 0) + 3}
         jobs.finish(job, "queued", due=utc_naive_now())
         if dispatch:
-            return await _dispatch(db, job, task, now)
+            return await _dispatch(db, job, task, now, pm_retry=pm_retry)
         return True
 
 
