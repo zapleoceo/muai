@@ -115,12 +115,27 @@ async def checkout_tree(item: Row, pull: Row, run: Row) -> str | None:
     return result[1] if result and result[0] == pull["base"]["sha"] else None
 
 
-async def checkout_proof(item: Row, run: Row) -> tuple[str, str] | None:
+async def checkout_proof(item: Row, run: Row, *, historical: bool = False) -> tuple[str, str] | None:
     """Historical base and tested tree from the immutable checkout receipt and Git commit."""
     try:
-        return await _checkout(item, run)
+        return await _checkout(item, run, historical=historical)
     except Missing:
         return None
+
+
+async def landed_tree(repo: str, pull: Row) -> str | None:
+    """The tree of the commit GitHub records as merged, not a later head of the base branch."""
+    merge = pull.get("merge_commit_sha")
+    if not isinstance(merge, str) or not ci_github.SHA.fullmatch(merge):
+        return None
+    try:
+        commit = (await _get(f"/repos/zapleoceo/{repo}/git/commits/{merge}")).json()
+    except Missing:
+        return None
+    if not isinstance(commit, dict) or commit.get("sha") != merge or not isinstance(commit.get("tree"), dict):
+        return None
+    tree = commit["tree"].get("sha")
+    return tree if isinstance(tree, str) and ci_github.SHA.fullmatch(tree) else None
 
 
 _RECEIPT = re.compile(r"qa-checkout-([1-9][0-9]*)-([0-9a-f]{40})-([0-9a-f]{40})-([0-9a-f]{40})-([0-9a-f]{40})")
@@ -212,7 +227,7 @@ async def _rerun_proof(item: Row, run: Row, docs: list, receipts: list, current:
     return proof if current_count and expected == found.keys() else None
 
 
-async def _checkout(item: Row, run: Row) -> tuple[str, str] | None:
+async def _checkout(item: Row, run: Row, *, historical: bool) -> tuple[str, str] | None:
     if type(run.get("run_attempt")) is not int or run["run_attempt"] < 1:
         return None
     path = f"/repos/zapleoceo/{item['repo']}/actions/runs/{run['id']}/artifacts"
@@ -229,6 +244,8 @@ async def _checkout(item: Row, run: Row) -> tuple[str, str] | None:
     current = [(a, m) for a, m in docs if int(m[1]) == run["run_attempt"]]
     if run["run_attempt"] == 1:
         if len(current) != 1 or current[0][0].get("expired"):
+            return None
+        if historical and (current[0][0].get("expired") is not False or not _artifact_matches(current[0][0], run)):
             return None
         parts = current[0][1].groups()[1:]
     else:
