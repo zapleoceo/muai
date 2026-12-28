@@ -1,13 +1,11 @@
 /** Агенты: процессы из этапов, расписание, согласования передач и журнал запусков. */
 import {h,box,sub,span,button,tool,icon,modal,form,api,label,input,select,stamp,empty,toast,face,errorPanel} from "../kit.js";
-const triggers={manual:"Вручную",hourly:"Каждый час",daily:"Ежедневно",workdays:"По будням",weekly:"Раз в неделю"};
-const week=["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"];
+import {scheduleFields,scheduleText,TIMED_KINDS} from "../controls/schedule.js";
 const states={queued:"В очереди",sending:"Отправка",running:"В работе",review:"На согласовании",cancelled:"Остановлен",failed:"Ошибка",done:"Готово"};
 const person=(ctx,k)=>ctx.agents.find(a=>a.agent_def_id===k);
 const name=(ctx,k)=>person(ctx,k)?.name||k;
 const live=r=>["running","queued","sending"].includes(r.state);
 const state=r=>span(states[r.state],"tag "+(r.state==="done"?"ok":r.state==="failed"||r.state==="review"?"warn":""));
-const schedule=p=>p.trigger==="manual"?"Вручную":p.trigger==="hourly"?"Каждый час в :"+p.time.slice(-2):(p.trigger==="weekly"?week[p.weekday]:triggers[p.trigger])+" · "+p.time;
 const scheduledTime=value=>!value?"—":new Date(value).toLocaleString("ru",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit",timeZone:"Asia/Ho_Chi_Minh"});
 const next=p=>scheduledTime(p.next);
 const audiences=[["shared","Общие"],["dot","DOT"],["claude-duet","Дуэт"]];
@@ -40,7 +38,7 @@ export function flowLine(ctx,p){
   const invalid=stale(ctx,p);
   return box("tile stack",
     box("row between wrap",h("h3",{},p.title),span(invalid?"Проверьте настройки":!p.enabled?"Вручную":planned(ctx)?"По расписанию":"Планировщик выключен","tag "+(invalid?"warn":p.enabled&&planned(ctx)?"ok":""))),
-    route(ctx,p),box("row between wrap",sub(p.enabled?schedule(p)+" · UTC+7":p.trigger==="manual"?"Без расписания":"Автозапуск выключен · "+schedule(p)),
+    route(ctx,p),box("row between wrap",sub(p.enabled?scheduleText(p):p.trigger==="manual"?"Без расписания":"Автозапуск выключен · "+scheduleText(p)),
       box("row wrap",button("Изменить",()=>editFlow(ctx,p),"plain","edit"),!invalid&&button("Запустить",()=>launch(ctx,p),"primary","play"))));
 }
 export function editFlow(ctx,p,first){
@@ -48,15 +46,14 @@ export function editFlow(ctx,p,first){
   const fresh=()=>({agent:"",prompt:"",review:true});
   const steps=p?p.steps.map(({agent,prompt,review})=>({agent,prompt,review})):[{...fresh(),agent:first||""}];
   const title=input("Например, обзор за неделю",{value:p?.title||"",maxLength:80,required:true});
-  const trigger=select(Object.entries(triggers),p?.trigger||"manual");
-  const weekday=select(week.map((v,i)=>[i,v]),p?.weekday??0);
-  const time=input("",{type:"time",value:p?.time||"09:00",required:true});
+  const trigger=select([["manual","Вручную"],...TIMED_KINDS],p?.trigger||"manual");
+  const timing=scheduleFields(p || undefined);
   const enabled=h("input",{type:"checkbox",checked:!!p?.enabled&&!stale(ctx,p)});
   const priority=select([["batch","Общая очередь"],["interactive","Сразу"]],p?.priority||"batch");
   const id=p?.id||crypto.randomUUID(),stepsNode=box("stack");
-  const scheduleNode=box("stack",box("cols",label("День недели",weekday),label("Время · UTC+7",time)),h("label",{class:"check"},enabled,"Включить автозапуск"),sub("Хошимин · UTC+7. Для ежечасного запуска учитываются только минуты."),
+  const scheduleNode=box("stack",timing.node,h("label",{class:"check"},enabled,"Включить автозапуск"),
     !planned(ctx)&&box("note",PLANNER_OFF));
-  trigger.onchange=()=>{scheduleNode.hidden=trigger.value==="manual";weekday.parentElement.hidden=trigger.value!=="weekly";time.required=!scheduleNode.hidden;};
+  trigger.onchange=()=>{scheduleNode.hidden=trigger.value==="manual";timing.sync(trigger.value,!scheduleNode.hidden);};
   trigger.onchange();
   const add=button("Добавить этап",()=>{if(steps.length<8){steps.push(fresh());draw();}},"plain","plus");
   function draw(){
@@ -79,7 +76,9 @@ export function editFlow(ctx,p,first){
   }
   draw();
   modal(p?"Настройка процесса":"Новый процесс",form("Сохранить процесс",async close=>{
-    const body={title:title.value.trim(),rev:p?.rev||0,steps,trigger:trigger.value,weekday:Number(weekday.value),time:time.value||"09:00",priority:priority.value,enabled:trigger.value!=="manual"&&enabled.checked};
+    const timed=trigger.value!=="manual";
+    const body={title:title.value.trim(),rev:p?.rev||0,steps,trigger:trigger.value,
+      ...timing.values(trigger.value,timed),priority:priority.value,enabled:timed&&enabled.checked};
     await api("studio/plans/"+id,body);if(!close())return;ctx.reload();ctx.open("flows");toast("Процесс сохранён");
   },label("Название",title),p&&stale(ctx,p)&&box("note","Проверьте состав и права. При сохранении будут использованы текущие версии сотрудников."),
     stepsNode,add,box("cols",label("Периодичность",trigger),label("Приоритет",priority)),scheduleNode,
@@ -137,7 +136,7 @@ export function flowView(ctx,k,data){
   if(k==="schedule"){
     const daily=data.schedules||[], rules=data.duty_rules||[];
     const dutyLine=d=>box("tile row between wrap",
-      box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · "+({hourly:"каждый час в :"+d.time.slice(-2),workdays:"по будням "+d.time,weekly:"раз в неделю "+d.time}[d.kind]||"ежедневно "+d.time)+" UTC+7"),
+      box("copy",h("b",{},d.title),sub(name(ctx,d.agent)+" · "+scheduleText(d)),
         sub(!d.enabled?"На паузе":!person(ctx,d.agent)?.active?"Агент выключен":planned(ctx)?"Следующий запуск · "+next(d):"Планировщик выключен"),
         sub(d.last_run?"Последний запуск · "+scheduledTime(d.last_run.started_at)+" · "+(scheduleStates[d.last_run.state]||"Статус неизвестен"):"Запусков ещё не было")));
     const groups=audiences.map(([key,title])=>{

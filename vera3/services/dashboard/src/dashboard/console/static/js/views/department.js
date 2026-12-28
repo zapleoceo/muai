@@ -1,6 +1,7 @@
 /** Обязанности и события ИИ-департамента. Состояние поступает из рабочего реестра. */
 import {api, box, button, empty, face, form, h, icon, input, label, modal, select, span, stamp, sub, toast} from "../kit.js";
 import {touched} from "../preserve.js";
+import {scheduleFields,scheduleText,TIMED_KINDS} from "../controls/schedule.js";
 import {dispatch} from "./department-journal.js";
 import {libraryView} from "./department-library.js";
 export {toolPanel} from "./department-library.js";
@@ -11,7 +12,7 @@ const factory = (data, id) => data.factories.find(f => f.id === id)?.title || id
 const audiences = [["shared", "Общие"], ["dot", "DOT"], ["claude-duet", "Дуэт"]];
 const audienceName = id => audiences.find(([key]) => key === id)?.[1] || "Общие";
 const trigger = (data, row) => row.source === "schedule"
-  ? "Ежедневно · " + row.time + " UTC+7" : factory(data, row.source) + " · " + eventName(row.kind);
+  ? scheduleText(row) : factory(data, row.source) + " · " + eventName(row.kind);
 
 export async function departmentView(ctx, section) {
   if (section === "knowledge" || section === "tools") return libraryView(ctx, section);
@@ -60,28 +61,29 @@ function eventFields(data, row = {}, schedule = false) {
   const kind = input("Название события", {value:row.kind || "", maxLength:100, required:true});
   const suggestions = box("row wrap");
   const event = box("stack", label("Тип события", kind, "Выберите событие ниже или укажите собственное для отправки через пульт."), suggestions);
-  const time = input("", {type:"time", value:row.time || "09:00", required:true});
-  const daily = label("Ежедневно в · UTC+7", time,
-    data.scheduler_enabled ? "Часовой пояс Хошимина" : "Планировщик выключен. Расписание сохранится без автозапуска.");
+  const every = select(TIMED_KINDS, row.source === "schedule" ? row.kind : "daily");
+  const timing = scheduleFields(row);
+  const scheduledFields = box("stack", label("Как часто", every), timing.node,
+    !data.scheduler_enabled && sub("Планировщик выключен. Расписание сохранится без автозапуска."));
   function update() {
     const scheduled = source.value === "schedule";
     event.hidden = kind.disabled = scheduled;
-    daily.hidden = time.disabled = !scheduled;
+    scheduledFields.hidden = every.disabled = !scheduled;
+    timing.sync(every.value, scheduled);
     const kinds = data.subscriptions[source.value] || [];
     suggestions.hidden = !kinds.length;
     suggestions.replaceChildren(sub("События по подписке"), ...kinds.map(k =>
       button(eventName(k), () => { kind.value = k; touched(kind); kind.focus(); }, "chip")));
   }
   source.onchange = () => { kind.value = ""; update(); };
+  every.onchange = update;
   update();
   return {
-    node: box("stack", label("Источник", source), event, daily),
+    node: box("stack", label("Источник", source), event, scheduledFields),
     values() {
       if (!source.value || (!kind.disabled && !kind.value.trim())) throw Error("Укажите источник и тип события.");
-      // Правило с другим видом расписания (центр «Автоматизация») сохраняет вид и день недели.
-      const scheduled = !kind.disabled ? null : row.source === "schedule" && row.kind ? row : {kind:"daily"};
-      return {source:source.value, kind:kind.disabled ? scheduled.kind : kind.value.trim(),
-        time:time.disabled ? null : time.value, weekday:kind.disabled ? scheduled.weekday ?? null : null};
+      return {source:source.value, kind:kind.disabled ? every.value : kind.value.trim(),
+        ...timing.values(every.value, kind.disabled)};
     }
   };
 }
