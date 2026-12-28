@@ -14,7 +14,7 @@ from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.knowledge import facts_pass, facts_worker, processing
 from vera_shared.knowledge.accounts import Link, SourceAccounts
 from vera_shared.knowledge.events_view import EventView
-from vera_shared.knowledge.extraction import EventContext
+from vera_shared.knowledge.extraction import EventContext, rule_facts
 from vera_shared.knowledge.facts_pass_repo import Target
 from vera_shared.knowledge.processing import Claimed
 from vera_shared.knowledge.queue import Change, Mutation, QueueStatus
@@ -180,6 +180,24 @@ def test_only_canonical_final_project_is_marked_and_archive_pass_skips_scoped_si
     target = Target("key", Mutation(event.ref, Change.NEW, 1), 1)
     outcome = facts_pass._judge(event, target, {}, {1: EventContext("itstep")})
     assert outcome == "work_memory_online" and outcome not in facts_pass.EXAMINED
+
+
+@pytest.mark.parametrize("project", ["other", "veranda"])
+def test_moved_work_signals_cannot_be_extracted_in_another_project(project):
+    signals = [{"type": "decision", "summary": "Решили открыть набор 15 января"}]
+    classification = {"project": project, "nature": "world_event", "importance": 50, "needs_action": False}
+    scoped = {**classification, "signals": signals}
+    legacy = {**classification, "signals": signals}
+    triage_calls._scope(scoped, 1, {1})
+    triage_calls._scope(legacy, 2, {1})
+    assert scoped == {**classification, "signals": []}
+    assert legacy == {**classification, "signals": signals}
+
+    context = EventContext(project, author=7)
+    for result, expected in ((scoped, False), (legacy, True)):
+        event = EventView(1, "slack", "work/reader", "1", "done", occurred_at=NOW,
+                          text="Решили открыть набор 15 января.", triage=result)
+        assert bool(rule_facts(event, context, Mutation(event.ref, Change.NEW, 1))) is expected
 
 
 @pytest.mark.asyncio

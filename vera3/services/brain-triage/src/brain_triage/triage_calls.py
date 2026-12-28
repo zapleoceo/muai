@@ -111,8 +111,12 @@ async def _request(rows: list[EventRow], messages: list[dict[str, str]],
 
 def _scope(result: dict[str, Any], event_id: int, scoped: set[int]) -> None:
     result.pop(WORK_MEMORY, None)
-    if event_id in scoped and result.get("project") == "itstep":
+    if event_id not in scoped:
+        return
+    if result.get("project") == "itstep":
         result[WORK_MEMORY] = True
+    else:
+        result["signals"] = []
 
 
 async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
