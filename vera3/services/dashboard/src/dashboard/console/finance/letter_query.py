@@ -25,12 +25,22 @@ def enabled() -> bool:
     return bool(_scope())
 
 
+def bank_receipt():
+    """Официальное банковское уведомление BIDV по отправителю и теме. Чей счёт, решает разбор письма, не запрос."""
+    return ((E.source == "gmail") & E.metadata_["from"].as_string().regexp_match(bidv.SENDER)
+            & E.metadata_["subject"].as_string().regexp_match(bidv.SUBJECT))
+
+
 def permitted():
+    """Личный проект, либо банковское уведомление из разрешённой пары: ошибочный проект триажа его не прячет.
+
+    Принадлежность счёта запрос не доказывает: `letter_extract` пропускает такое письмо с чужим проектом
+    только если счёт подтверждён владельцем в журнале."""
     headers = [E.metadata_[key].as_string() for key in VERANDA_MAIL_FIELDS]
     pattern = veranda_mail_pattern()
     excluded = or_(*(func.lower(func.coalesce(value, "")).regexp_match(pattern)
                      for value in headers))
-    return (E.project == "personal", tuple_(E.source, E.account).in_(sorted(_scope())),
+    return (or_(E.project == "personal", bank_receipt()), tuple_(E.source, E.account).in_(sorted(_scope())),
             or_(E.source != "gmail", ~excluded))
 
 

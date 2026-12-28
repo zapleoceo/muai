@@ -15,16 +15,30 @@ from dashboard.console.finance import letter_words as lw
 from dashboard.console.studio_team import state as st
 
 
+def _own_bank_letter(row: dict, subject: str, own: frozenset[str]) -> bool:
+    """Official BIDV notice about an account the owner confirmed as theirs: the triage project does not matter."""
+    meta = row["meta"] or {}
+    if row["source"] != "gmail" or not own:
+        return False
+    for body, attachment in lp._parts(row):
+        letter = None if attachment else bidv.read(body, subject, str(meta.get("from") or ""), list(MONEY.finditer(body)))
+        if letter and letter.account and bidv.fingerprint(row["account"], letter.account) in own:
+            return True
+    return False
+
+
 def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> list[dict]:
     """Every amount of the letter, nothing is left out: `fold` decides what is a row and what lies inside one."""
     if is_veranda_mail(row["source"], row["account"], row.get("meta")):
         return []
     if (row["source"], row["account"]) not in lq._scope():
         return []
-    if row["project"] != "personal" or not policy.visible(row) or policy.work_source(row, chats) or policy.names_work(row):
-        return []
     meta = row["meta"] or {}
     subject = str(meta.get("subject") or "")
+    if row["project"] != "personal" and not _own_bank_letter(row, subject, own):
+        return []
+    if not policy.visible(row) or policy.work_source(row, chats) or policy.names_work(row):
+        return []
     combined = "\n".join([subject, row["content"] or "", str(meta.get("from", "")), str(meta.get("chat_title", ""))])
     if lw.SENSITIVE.search(combined) or lw.OUTSIDE.search(combined):
         return []
