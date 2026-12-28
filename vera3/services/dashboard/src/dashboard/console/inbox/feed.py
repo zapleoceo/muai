@@ -5,11 +5,13 @@ import asyncio
 import logging
 import re
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta
 from functools import partial
 
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import owner_actions
@@ -33,8 +35,11 @@ from vera_shared.office.batch_stages import NOT_STARTED
 from vera_shared.office.intake_common import office_room
 from vera_shared.pult_bridge import VIA_MCP
 from vera_shared.redact_view import redact_view
+from vera_shared.room.attention import WAITING, attention
+from vera_shared.room.task_status import DONE
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard import tasks_repo, tasks_service
 from dashboard.console.areas import AreaRules, area_of, load_rules
 from dashboard.console.contracts import BatchStage, QueueItem
 from dashboard.console.financier.event_queue import event_results
@@ -53,6 +58,7 @@ from dashboard.console.queue_view import queue_item
 from dashboard.console.repo import prior_claims
 from dashboard.console.studio_team import state as st
 from dashboard.console.waits import item_stages
+from dashboard.office_voice_delivery import VOICE_STATUS_TEXT
 from dashboard.tasks_service import TaskItem, load_tabs
 
 log = logging.getLogger(__name__)
@@ -188,33 +194,65 @@ def _summary(raw: TaskItem, now: datetime, rules: AreaRules, tab: str,
     return item, task
 
 
+def _count_card(row, now: datetime, rules: AreaRules, scope: DisplayScope, count: Counter,
+                last: dict, cards: bool) -> bool:
+    if area_of(row, rules) == "work":
+        if scope.matches(row.project, work=True):
+            count["restricted"] += 1
+        return False
+    if scope.matches(row.project) and not row.task_id.startswith("vera-inbox-"):
+        last["office"] = max(row.created_at, last.get("office", row.created_at))
+        if row.created_at >= now - timedelta(days=1):
+            count["office"] += 1
+            count["action"] += cards
+    return True
+
+
+async def _undecided_tabs(now: datetime, scope: DisplayScope, rules: AreaRules, count: Counter, last: dict, cards: bool):
+    async with get_session() as db:
+        rows = await tasks_repo.inbox_rows(db, archive_filter=scope.predicate(RoomTaskRow.project))
+        active = [r[0] for r in rows if r[0] is not None]
+        closed = [r for r in rows if r[0] is None]
+        pending = await tasks_service.pending_deliveries(db, closed, now)
+        checked = {(r.room, r.task_id): r for r in closed if (r.room, r.task_id) in pending}
+        deliveries = []
+        for task in await tasks_repo.tasks_by_keys(db, list(pending)):
+            prior = checked[task.room, task.task_id]
+            if (task.status != DONE or task.created_by != prior.created_by or task.project != prior.project
+                    or task.refs != prior.refs or task.paths != prior.paths):
+                # Recheck delivery on the current card. The previous phase may belong to a different route.
+                active.append(task)
+            else:
+                phase = pending[task.room, task.task_id]
+                state = replace(attention(task, now), state=WAITING, label_ru=VOICE_STATUS_TEXT[phase])
+                deliveries.append(TaskItem(task, state, phase))
+        items = await tasks_service._items(db, active, now)
+    for row in closed:
+        if (row.room, row.task_id) not in pending:
+            _count_card(row, now, rules, scope, count, last, cards)
+    return tasks_service.split_tabs(items + deliveries)
+
+
 async def _office(now: datetime, count: Counter, last: dict, scope: DisplayScope, *,
-                  include_archive: bool, link_messages: bool, cards: bool = True) -> tuple[list, dict]:
-    tabs = await load_tabs(now, archive_filter=scope.predicate(RoomTaskRow.project))
+                  include_archive: bool, link_messages: bool, cards: bool = True,
+                  undecided_only: bool = False) -> tuple[list, dict]:
+    rules = load_rules()
+    tabs = (await _undecided_tabs(now, scope, rules, count, last, cards) if undecided_only else
+            await load_tabs(now, archive_filter=scope.predicate(RoomTaskRow.project)))
     stages = await item_stages([*tabs["me"], *tabs["work"]], now)
     created = [raw.row.created_at for tab in ("me", "work", "done") for raw in tabs[tab]]
     # Уточнения старше самой старой карточки ленты ни к одной строке не относятся. Сутки запаса:
     # created_at ставит сервер базы, body.at — процесс бота (UTC).
     since = min(created) - timedelta(days=1) if created and all(created) else None
-    decisions = await repo.direct_decisions(since=since)
+    decisions = {} if undecided_only else await repo.direct_decisions(since=since)
     rows, lookup, problems, free = [], {}, {}, {}
-    rules = load_rules()
     room = office_room()
     for tab in ("me", "work", "done"):
         for raw in tabs[tab]:
             row = raw.row
             key = row.task_id
-            if area_of(row, rules) == "work":
-                if scope.matches(row.project, work=True):
-                    count["restricted"] += 1
+            if not _count_card(row, now, rules, scope, count, last, cards):
                 continue
-            # Counters cover the archive even when only the open list is requested.
-            if scope.matches(row.project) and not key.startswith("vera-inbox-"):
-                at = row.created_at
-                last["office"] = max(at, last.get("office", at))
-                if at >= now - timedelta(days=1):
-                    count["office"] += 1
-                    count["action"] += cards
             if tab == "done" and not include_archive:
                 # Resolve only closed tasks linked from the actual message page, after pagination.
                 if link_messages and row.room == room:
@@ -413,7 +451,7 @@ async def _feed(source: str, decision: str, q: str, before: str, owner: str,
     daily, (office, lookup) = await asyncio.gather(
         repo.events(since=now - timedelta(days=1), sources=CHANNELS + SYSTEM, text=False),
         _office(now, counts, last, scope, include_archive=include_archive,
-                link_messages=decision not in (*TASK_FILTERS, UNDECIDED), cards=cards),
+                link_messages=decision not in (*TASK_FILTERS, UNDECIDED), cards=cards, undecided_only=decision == UNDECIDED),
     )
     for row in daily:
         if visible(row):

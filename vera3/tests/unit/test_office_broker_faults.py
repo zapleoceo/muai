@@ -280,13 +280,20 @@ async def test_refused_submission_is_told_and_only_403_pauses(
     assert ("отдайте карточку вручную" in alert.body) is not paused
 
 
-async def test_card_returns_after_403_until_the_fault_limit(sqlite_db, env) -> None:  # noqa: F811
+async def test_card_returns_after_403_until_the_fault_limit(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    from vera_shared.office.dispatch import issue
+
+    # Test the responses after acceptance. A slow runner can miss the five-second
+    # offer before the first tick. Extend only the stored offer, not the retry schedule.
+    deadline = issue.offer_deadline
+    monkeypatch.setattr(issue, "offer_deadline", lambda start, rnd: deadline(start, rnd) + timedelta(minutes=1))
     broker = FakeBroker()
     broker.refuse_submit = "not_allowed"
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
     for number in range(1, FAULT_LIMIT + 1):
         task = await _row(sqlite_db, RoomTaskRow, KEY)
+        assert [o.reason for o in await _offers(sqlite_db)] == ["returned_host_fault"] * number
         assert task.status == ("open" if number < FAULT_LIMIT else "blocked")
         assert await live.offer_due(router(), "main", "t1") == 0
         await _due(sqlite_db, number - 1)

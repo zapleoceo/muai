@@ -4,8 +4,19 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, Row, and_, func, literal, or_, select, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    Row,
+    Select,
+    and_,
+    func,
+    literal,
+    or_,
+    select,
+    tuple_,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room.task_status import FINAL_STATUSES
 
@@ -13,14 +24,29 @@ CLOSED_LIMIT = 500
 EVENTS_LIMIT = 200
 
 
-async def all_tasks(s: AsyncSession, *, archive_filter=True) -> list[RoomTaskRow]:
+def _task_window(query: Select, archive_filter) -> Select:
     # Ограничиваем только архив. Задачу нельзя вытеснить из очереди потоком закрытий.
     t = RoomTaskRow
     closed = t.status.in_(FINAL_STATUSES)
     order = (t.updated_at.desc(), t.room, t.task_id)
-    archive = select(t.room, t.task_id).where(closed, archive_filter).order_by(*order).limit(CLOSED_LIMIT)
-    q = select(t).where(or_(~closed, tuple_(t.room, t.task_id).in_(archive))).order_by(*order)
+    archive = (select(t.room, t.task_id).where(closed, archive_filter)
+               .order_by(*order).limit(CLOSED_LIMIT).correlate(None))
+    return query.where(or_(~closed, tuple_(t.room, t.task_id).in_(archive))).order_by(*order)
+
+
+async def all_tasks(s: AsyncSession, *, archive_filter=True) -> list[RoomTaskRow]:
+    q = _task_window(select(RoomTaskRow), archive_filter)
     return list((await s.execute(q)).scalars().all())
+
+
+async def inbox_rows(s: AsyncSession, *, archive_filter) -> Sequence[Row]:
+    """One snapshot of open cards and the fields needed for closed counters and delivery."""
+    t = RoomTaskRow
+    active = aliased(t)
+    q = (select(active, t.room, t.task_id, t.status, t.project, t.created_at, t.refs, t.paths, t.created_by)
+         .select_from(t).outerjoin(active, and_(active.status.notin_(FINAL_STATUSES),
+                                              active.room == t.room, active.task_id == t.task_id)))
+    return (await s.execute(_task_window(q, archive_filter))).all()
 
 
 async def recent_done_rows(s: AsyncSession, since: datetime, *, predicate=True) -> list[RoomTaskRow]:
@@ -28,6 +54,14 @@ async def recent_done_rows(s: AsyncSession, since: datetime, *, predicate=True) 
     t = RoomTaskRow
     q = select(t).where(t.status == "done", t.updated_at >= since, predicate)
     return list((await s.execute(q)).scalars().all())
+
+
+async def recent_done_fields(s: AsyncSession, since: datetime) -> Sequence[Row]:
+    """Поля для области, доставки и времени завершения без текстов карточки."""
+    t = RoomTaskRow
+    q = (select(t.room, t.task_id, t.status, t.updated_at, t.created_by, t.project, t.refs, t.paths)
+         .where(t.status == "done", t.updated_at >= since))
+    return (await s.execute(q)).all()
 
 
 def _on_board(since: datetime) -> ColumnElement[bool]:

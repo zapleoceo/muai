@@ -12,13 +12,15 @@ from dashboard import tasks_service
 from dashboard.console import actions, office_telemetry, queue_view, stuck, stuck_view
 from dashboard.console.areas import area_of, load_rules
 from dashboard.console.office_telemetry_snapshot import Snapshots
+from dashboard.console.queue_changes import queue_changes
 from dashboard.console.queue_filter import canonical_project
 from dashboard.console.waits import item_stages
 from dashboard.office_voice_delivery import CHECK
 from fastapi import HTTPException
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.voice_help.policy import AGENT, help_task_id
 
 pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 12, 25, 12, 0)
@@ -48,6 +50,74 @@ def reads():
 def _card(key: str, status: str, age: timedelta, **values) -> RoomTaskRow:
     return RoomTaskRow(**{"room": "main", "task_id": key, "created_by": "dot", "title": key, "status": status,
                           "updated_at": NOW - age, "created_at": NOW - age, **values})
+
+
+@pytest.mark.parametrize("active_only", [True, False])
+async def test_empty_delta_counts_without_loading_closed_cards(sqlite_db, active_only):
+    async with sqlite_db() as s:
+        s.add_all(_card(f"open-{n}", "open", timedelta(hours=2), project="muai") for n in range(40))
+        s.add_all(_card(f"done-{n}", "done", timedelta(minutes=n + 1), project="muai") for n in range(200))
+    with reads() as cost:
+        delta = await queue_changes(0, NOW, active_only=active_only)
+    assert not delta.full and not delta.items and not delta.removed
+    assert delta.done_projects == {"all": {"muai": 200}, "personal": {"muai": 200}, "work": {}}
+    assert delta.completed_count == (200 if active_only else None)
+    assert cost["queries"] <= (3 if active_only else 2)
+    assert cost["cards"] == 0
+
+
+async def test_delta_rechecks_area_and_time_without_new_events(sqlite_db, monkeypatch):
+    day = queue_view.DONE_DAY
+    tick = timedelta(microseconds=1)
+    async with sqlite_db() as s:
+        s.add_all([
+            _card("edge", "done", day, project="edge"),
+            _card("old", "done", day + tick),
+            _card("future", "done", -tick),
+            _card("skip", "cancelled", tick),
+            _card("SIN-4", "done", tick),
+            _card("ref", "done", tick, refs=[{"ref": "https://gitlab.itstep.org/x"}]),
+            _card("path", "done", tick, paths=["D:/projects/SintOS"]),
+            _card("other", "done", tick, room="other", project="custom"),
+        ])
+    for now, extra in ((NOW, ""), (NOW + tick, ",custom")):
+        monkeypatch.setenv("CONSOLE_WORK_PROJECTS", "SintOS" + extra)
+        recent = await tasks_service.load_recent_done(now, now - day)
+        expected = queue_view.done_projects(recent, now, load_rules())
+        result = await queue_changes(0, now, active_only=True)
+        assert result.done_projects == expected
+        assert result.done_day == queue_view.done_day(expected)
+        assert result.completed_count == 7
+        assert result.done_day["work"] == (4 if extra else 3)
+        assert ("edge" in result.done_projects["all"]) == (now == NOW)
+
+
+async def test_delta_checks_real_delivery_binding_and_close_time(sqlite_db, monkeypatch):
+    monkeypatch.setenv("VOICE_HELP_ROOM", "voice-test")
+    key = help_task_id("pending")
+    async with sqlite_db() as s:
+        for room in ("voice-test", "other"):
+            s.add(_card(key, "done", timedelta(hours=1), room=room, created_by=AGENT,
+                        refs=[{"kind": "voice_command", "ref": "pending"}]))
+            s.add(RoomTaskEventRow(room=room, task_id=key, kind="done", at=NOW - queue_view.DONE_DAY))
+        jira = help_task_id("jira")
+        s.add(_card(jira, "done", timedelta(hours=1), room="voice-test", created_by=AGENT,
+                    refs=[{"kind": "voice_command", "ref": "jira"}], paths=["D:/projects/SintOS"]))
+        s.add(RoomTaskEventRow(room="voice-test", task_id=jira, kind="done", at=NOW - timedelta(hours=1)))
+    # Neither the same id in another room nor a Jira-only task has a voice delivery.
+    for now, count in ((NOW, 2), (NOW + timedelta(microseconds=1), 3)):
+        recent = await tasks_service.load_recent_done(now, now - queue_view.DONE_DAY)
+        with reads() as cost:
+            result = await queue_changes(1000, now, active_only=True)
+        assert cost["cards"] == 0
+        assert result.completed_count == result.done_day["all"] == count
+        assert result.done_day["work"] == 1
+        assert result.completed_count == await tasks_service.completed_count(recent)
+
+
+async def test_delta_requires_a_session(sqlite_db):
+    async with client(console_app(), signed_in=False) as c:
+        assert (await c.get("/console/api/queue/changes?since=0")).status_code == 401
 
 
 async def _seed(db) -> None:

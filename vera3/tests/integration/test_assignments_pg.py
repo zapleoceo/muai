@@ -86,6 +86,8 @@ async def test_parallel_calls_with_one_key_pay_once(monkeypatch, assignments):
         assert states == {"running", "done"}
         while assignments._tasks:
             await asyncio.gather(*assignments._tasks)
+            # Already-finished tasks can make gather return before the discard callbacks run.
+            await asyncio.sleep(0)
         assert paid.await_count == 1
         stored = await admin.fetch("SELECT id, body->>'state' AS state FROM console_studio_items")
         assert [tuple(r) for r in stored] == [(key, "done")]
