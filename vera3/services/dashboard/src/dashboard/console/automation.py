@@ -184,12 +184,21 @@ async def _subscriptions() -> list[Row]:
             for r in found]
 
 
+def _duty_of(event: Row) -> str | None:
+    """Обязанность события: привязанная движком или названная в данных пробы."""
+    if event.get("duty"):
+        return str(event["duty"])
+    payload = event.get("data", {}).get("payload", {})
+    return str(payload["duty"]) if event["source"] == "owner" and event["kind"] == "test" and payload.get("duty") else None
+
+
 async def _last_runs() -> dict[str, Row]:
     """Последний запуск каждого правила: события отдела по обязанности и запуски Студии по процессу."""
     found: dict[str, Row] = {}
     for event in await store.rows(500):
-        if event.get("duty") and f"duty:{event['duty']}" not in found:
-            found[f"duty:{event['duty']}"] = {"at": event.get("started_at") or event["created"],
+        duty = _duty_of(event)
+        if duty and f"duty:{duty}" not in found:
+            found[f"duty:{duty}"] = {"at": event.get("started_at") or event["created"],
                                               "state": event["state"], "trigger": event["source"]}
     for run in await st.recent_runs():
         if f"plan:{run['plan']}" not in found:
@@ -268,7 +277,9 @@ async def test_run(origin: Literal["duty", "plan"], key: Key, body: Probe) -> Ro
     agent = await plans.current(duty["agent"])
     if not agent["active"]:
         raise HTTPException(409, f"Включите агента «{agent.get('name', duty['agent'])}»")
-    fixed = {"agent": duty["agent"], "id": duty["id"], "rev": duty["rev"], "title": "Проба · " + duty["title"],
+    # id=None: проба не зависит от паузы и ревизии правила (движок сверяет их только у привязанных обязанностей).
+    # Связь с правилом лежит в данных события, по ней журнал и «последний запуск» находят правило.
+    fixed = {"agent": duty["agent"], "id": None, "rev": 0, "title": "Проба · " + duty["title"],
              "prompt": duty["prompt"]}
     event = await routing.accept("owner", "test", f"{key}:{body.request_id}", {"duty": key, "test": True},
                                  fixed=fixed, priority="interactive")
@@ -282,7 +293,7 @@ async def journal() -> Row:
     for event in await store.rows(100):
         if event["source"] == "schedule" and event["kind"] == "plan":
             continue  # этот запуск виден строкой своего процесса
-        lines.append({"id": event["id"], "journal": "event", "at": event["at"], "rule": event.get("duty") and f"duty:{event['duty']}",
+        lines.append({"id": event["id"], "journal": "event", "at": event["at"], "rule": _duty_of(event) and f"duty:{_duty_of(event)}",
                       "agent": event.get("agent"), "source": event["source"], "kind": event["kind"], "state": event["state"],
                       "message": event["trace"][-1]["message"] if event["trace"] else ""})
     for run in await st.recent_runs():
