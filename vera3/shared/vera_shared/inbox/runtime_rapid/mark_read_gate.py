@@ -53,6 +53,15 @@ _BANK_TOPIC_WORDS = re.compile(
 _BANK_STATUS = re.compile(
     r"\b(?:transaction\s+status|trạng\s+thái\s+giao\s+dịch)[ \t]*[:：][ \t]*([^\r\n]*)", re.I)
 _BANK_COMPLETED = frozenset({"success", "successful", "completed", "thành công", "hoàn tất"})
+_BANK_ACTION = re.compile(
+    r"\b(?:transaction|transfer|payment)\s+(?:is|was|has\s+been)\s+"
+    r"(?:disputed|failed|reversed|declined|cancelled|canceled|pending)\b|"
+    r"\b(?:please|kindly)\s+(?:confirm|verify|approve|authori[sz]e|complete)\s+"
+    r"(?:(?:this|the|your)\s+)?(?:transaction|transfer|payment)\b|"
+    r"\b(?:перевод|операци[яю]|плат[её]ж)\s+(?:оспорен\w*|отклон[её]н\w*|отмен[её]н\w*)\b|"
+    r"\bподтвердите\s+(?:этот\s+|эту\s+)?(?:перевод|операцию|плат[её]ж)\b|"
+    r"\bgiao\s+dịch\s+(?:(?:đã|bị)\s+)*(?:bị\s+từ\s+chối|từ\s+chối|bị\s+hủy|hủy|tranh\s+chấp)\b|"
+    r"\bvui\s+lòng\s+xác\s+nhận\s+giao\s+dịch\b", re.I)
 _BANK_LABEL = re.compile(
     r"(?P<principal>\btransaction\s+amount\b|\bsố\s+tiền\s+giao\s+dịch\b)"
     r"|(?P<fee>\btransaction\s+fee\b|\bphí\s+giao\s+dịch\b)"
@@ -165,6 +174,7 @@ def _high_bank_receipt(row: Row, subject: str) -> bool:
             and not any(pattern.search(subject) for pattern, _ in security.SUBJECTS)
             and bool(statuses := _BANK_STATUS.findall(content))
             and all(status.strip().casefold() in _BANK_COMPLETED for status in statuses)
+            and not _BANK_ACTION.search(content)
             and _equal_amounts(content))
 
 

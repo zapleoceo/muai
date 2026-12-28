@@ -73,6 +73,8 @@ def test_held_topics_keep_the_receipt(topics):
     {"content": BODY.replace(STATUS, "Transaction status: Failed")},
     {"content": BODY.replace(STATUS, "Transaction status: Pending")},
     {"content": BODY + "\nTrạng thái giao dịch: Không thành công"},
+    {"content": BODY + "\nThis transaction is disputed"},
+    {"content": BODY + "\nPlease confirm this transfer"},
     {"content": "Transfer done. Transaction amount: 250,000 VND"},
     {"content": "Debit account: 1 Transaction amount: 250,000 VND Credit amount: 250,000 VND 9,000 VND"},
     {"receipt__task_id": "card"},
