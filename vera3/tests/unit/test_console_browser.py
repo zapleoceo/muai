@@ -889,16 +889,21 @@ async def test_desktop_has_no_task_board_and_ignores_the_saved_area(served, chro
     assert not await page.locator("#launcher").get_by_text("Все задачи").count()
     assert not await page.locator("#launcher").get_by_role("group", name="Область").count()
     assert not [url for url in asked if url.endswith("/api/stuck")]
-    inbox = await page.locator("#launcher .inbox-feed").bounding_box()
-    events = await page.locator("#launcher .now").bounding_box()
+    # The dashboard can refresh between Playwright calls. Compare positions in a single layout.
+    widgets = [".inbox-feed", ".now", ".desk-actions", ".vo-office", ".desk-gantt"]
+    for selector in widgets:
+        await page.locator(f"#launcher {selector}").wait_for(state="visible")
+    inbox, events, asks, office, gantt = await page.locator("#launcher").evaluate(
+        """(root, selectors) => selectors.map(s => root.querySelector(s).getBoundingClientRect().toJSON())""",
+        widgets,
+    )
+    assert all(box["width"] > 0 and box["height"] > 0 for box in (inbox, events, asks, office, gantt))
     # Вопрос владельцу стоит выше всего остального на столе.
-    asks, office = [await page.locator(css).bounding_box() for css in ("#launcher .desk-actions", "#launcher .vo-office")]
     assert asks["y"] + asks["height"] <= office["y"]
     if width > 850:
         assert abs(inbox["y"] - events["y"]) <= 1
         assert inbox["x"] >= events["x"] + events["width"]
         # На месте убранного виджета не остаётся пустой строки.
-        gantt = await page.locator("#launcher .desk-gantt").bounding_box()
         assert 0 <= events["y"] - (gantt["y"] + gantt["height"]) <= 20
     else:
         assert inbox["y"] >= events["y"] + events["height"]
