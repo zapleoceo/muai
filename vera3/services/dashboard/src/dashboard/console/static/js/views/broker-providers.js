@@ -171,6 +171,48 @@ function modelRow(model) {
       sub(number(model.calls) + " вызовов")));
 }
 
+const goWindowNames = { "5h": "5 часов", week: "Неделя", month: "Месяц" };
+const goWindowStates = {
+  unavailable: "Нет актуального статуса", stale: "Устарело", available: "Доступно", limited: "Лимит исчерпан",
+};
+const recordedNumber = value => value == null ? "Нет данных" : number(value);
+const recordedMoney = value => value == null ? "Нет данных" : money(value);
+
+function openCodePanel(data) {
+  const periods = data.periods ?? [];
+  const usage = box("stack");
+  const period = select(periods.map(item => [String(item.hours), item.hours === 24 ? "24 часа" : "7 дней"]));
+  function showUsage() {
+    const chosen = periods.find(item => String(item.hours) === period.value);
+    const rows = (chosen?.models ?? []).map(item => poolRow(
+      item.model ? h("code", {}, item.model) : "Модель не подтверждена",
+      number(item.runs), recordedNumber(item.calls), recordedNumber(item.input_tokens),
+      recordedNumber(item.output_tokens), recordedNumber(item.cache_read_tokens),
+      number(item.runs_with_usage) + " из " + number(item.runs)));
+    usage.replaceChildren(rows.length ? poolTable("OpenCode Go · журнал Брокера",
+      ["Фактическая модель", "Запуски", "Вызовы модели", "Входные", "Выходные",
+        "Из кэша", "Запуски с данными"], rows) : empty("За этот период в журнале нет завершённых запусков."));
+  }
+  period.onchange = showUsage;
+  showUsage();
+  return h("section", { class: "bp-detail stack", "aria-label": "Подписка OpenCode Go" },
+    box("row between wrap", h("h2", {}, "OpenCode Go"), sub("Источник квоты · OpenCode Go")),
+    sub(data.last_success_at ? "Последнее успешное чтение · " + stamp(data.last_success_at) : "Данные квоты недоступны"),
+    box("row wrap", ...(data.windows ?? []).map(window => box("bp-lines",
+      h("strong", {}, goWindowNames[window.window] ?? window.window),
+      sub(goWindowStates[window.state] ?? goWindowStates.unavailable),
+      window.percent_used != null && h("progress", { value: window.percent_used, max: 100,
+        "aria-label": "Использовано за период «" + (goWindowNames[window.window] ?? window.window) + "»" }),
+      window.percent_used != null && sub("Использовано " + number(window.percent_used) + " % · осталось " +
+        number(window.percent_remaining) + " %"),
+      window.resets_at && sub("Сброс · " + stamp(window.resets_at))))),
+    box("row wrap", h("span", {}, "Подписка · " + recordedMoney(data.subscription_cost_usd)),
+      h("span", {}, "Доплата · " + recordedMoney(data.overage_cost_usd)),
+      h("span", {}, "Расчётная стоимость токенов · " + recordedMoney(data.estimated_token_cost_usd))),
+    label("Период журнала", period), usage,
+    sub("Журнал Брокера показывает только сохранённые запуски и не учитывает вызовы за его пределами."));
+}
+
 export function brokerProviders(root, ctx) {
   let revision = 0;
   let catalogue = null, archived = new Set();
@@ -183,10 +225,11 @@ export function brokerProviders(root, ctx) {
   const filters = box("bp-filters", label("Поиск", search), label("Возможность", capability),
     h("label", { class: "row start" }, live, "Только с живыми ключами"));
   const list = box("stack");
+  const subscription = box("stack");
   const add = button("Добавить ключ", null, "plain", "plus");
   add.disabled = true;
   root.replaceChildren(box("br bp-pool pad stack", box("row between wrap", h("h1", {}, "Провайдеры"),
-    box("row wrap", add, tool("Обновить", "refresh", () => load()))), filters, list));
+    box("row wrap", add, tool("Обновить", "refresh", () => load()))), subscription, filters, list));
 
   function openKeyForm(provider) {
     const choices = catalogue.filter(row => !archived.has(row.provider) || row.provider === provider);
@@ -278,8 +321,9 @@ export function brokerProviders(root, ctx) {
     add.disabled = true;
     list.replaceChildren(sub("Загрузка…"));
     try {
-      const { catalogue: models, providers } = await api(base + "providers");
+      const { catalogue: models, providers, opencode_go } = await api(base + "providers");
       if (current !== revision) return;
+      subscription.replaceChildren(...(opencode_go ? [openCodePanel(opencode_go)] : []));
       const installed = new Map(providers.map(row => [row.provider, row]));
       catalogue = models.map(row => ({ ...row, default_tier: row.default_tier ??
         (installed.get(row.provider)?.paid ? "paid" : "free") }));

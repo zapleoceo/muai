@@ -30,6 +30,20 @@ LEGACY_ACCOUNT = {"provider": "claude-sub", "account_id": "owner", "name": "Fixt
                   "state": "logged_out"}
 LOGIN = {"id": 4, "state": "awaiting_user", "wants_code": True, "active": True,
          "auth_url": "https://auth.openai.com/fixture"}
+GO_QUOTA = {
+    "last_success_at": "2026-12-20T10:00:00Z",
+    "windows": [
+        {"window": "5h", "state": "available", "percent_used": 25, "percent_remaining": 75,
+         "resets_at": "2026-12-20T15:00:00Z"},
+        {"window": "week", "state": "stale"},
+        {"window": "month", "state": "unavailable"},
+    ],
+    "periods": [
+        {"hours": 24, "models": [{"model": "fixture-go", "runs": 1, "calls": 2,
+                                  "input_tokens": 0, "output_tokens": None, "runs_with_usage": 1}]},
+        {"hours": 168, "models": []},
+    ],
+}
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -49,7 +63,7 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
                 {"provider": "cerebras", "alive": 0, "total": 1, "keys": [
                     {"id": 12, "provider": "cerebras", "label": "Retired fixture", "is_active": False},
                 ]},
-            ], "catalogue": CATALOGUE},
+            ], "catalogue": CATALOGUE, "opencode_go": GO_QUOTA},
             "provider-keys/1/test": {"verdict": "alive", "http_status": 200},
             "subscriptions": {"accounts": [ACCOUNT, LEGACY_ACCOUNT]},
             "subscriptions/codex-sub/owner/login": LOGIN if posting else {},
@@ -60,6 +74,15 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     await page.route("**/console/api/studio/broker/**", data)
     await page.reload()
     page.set_default_timeout(8000)
+    quota = page.get_by_role("region", name="Подписка OpenCode Go")
+    await quota.get_by_text("Использовано 25 % · осталось 75 %", exact=True).wait_for()
+    await quota.get_by_text("Устарело", exact=True).wait_for()
+    await quota.get_by_text("Доплата · Нет данных", exact=True).wait_for()
+    await quota.get_by_role("rowheader", name="fixture-go").wait_for()
+    assert await quota.locator('[data-label="Входные"]').text_content() == "0"
+    assert await quota.locator('[data-label="Выходные"]').text_content() == "Нет данных"
+    await quota.get_by_label("Период журнала").select_option("168")
+    await quota.get_by_text("За этот период в журнале нет завершённых запусков.").wait_for()
     await page.get_by_text("Архив провайдеров · 1").wait_for()
     assert not await page.get_by_text("cerebras", exact=True).is_visible()
     await page.get_by_text("Архив провайдеров · 1").click()
