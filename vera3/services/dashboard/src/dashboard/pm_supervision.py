@@ -388,7 +388,7 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         if row.status in _TERMINAL:
             return False
         label = (await attention_map(db, [row], now))[room, key]
-        if not _owner_review(row, label) and await pm_first_pass.pending_admission(row):
+        if not _owner_review(row, label) and await pm_first_pass.pending_admission(db, row, now):
             return False
         # The durable PM preparation owns this incident; a second coordinator cannot issue it.
         if ((row.created_by == "intake" or has_pm_ref(row.task_id, row.refs or ())) and not _owner_review(row, label)
@@ -554,7 +554,7 @@ async def reconcile_office(now: datetime | None = None) -> list[str]:
         labels = await attention_map(db, rows, now)
         rows = [row for row in rows if not _too_early(row, labels[room, row.task_id], now)]
         rows = [row for row in rows if _owner_review(row, labels[room, row.task_id])
-                or not await pm_first_pass.pending_admission(row)]
+                or not await pm_first_pass.pending_admission(db, row, now)]
         sweep.early = sweep.total - len(rows)
         signals = await _signals(db, room, [row.task_id for row in rows]) if rows else {}
         rows = [row for row in rows if pm_completion.supervise(

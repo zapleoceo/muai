@@ -11,6 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batch_claims import keep_waiting, not_its_turn
 from vera_shared.office.executors.broker_marks import unresolved
+from vera_shared.office.pm_model_fit import is_architecture
 from vera_shared.room import ci_hand_in
 from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.ci_wait import CiCheck
@@ -39,7 +40,7 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                   status: str, note: str | None = None, owner_result: str | None = None,
                   instance: str | None = None, keep_wait: bool = True,
                   executor_quota_seconds: int | None = None, pause_self: bool = False,
-                  review: str | None = None,
+                  review: str | None = None, preserve_architecture: bool = False,
                   ci: tuple[CiCheck, HandIn] | None = None) -> dict[str, Any]:
     """keep_wait=False: ожидание было частью работы самого отпускающего и кончилось вместе с ней.
     review: что сдано на проверку. Карточка ждёт проверяющего, а не помощи.
@@ -47,6 +48,11 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
     async with get_session() as s:
         row = await held_row(s, room, task_id, agent, fencing_token, instance, files=False,
                              text="\n".join(filter(None, (note, owner_result))))
+        # A transient broker checkpoint replaces the note. Keep a model requirement
+        # even when the worker never started and has no persisted run to recover.
+        if (preserve_architecture and status in {"open", "blocked"} and note is not None
+                and is_architecture(None, row.note) and not is_architecture(None, note)):
+            note += " (архитектурная задача)"
         return await release_held(s, row, status=status, note=note, owner_result=owner_result, keep_wait=keep_wait,
                                   executor_quota_seconds=executor_quota_seconds, pause_self=pause_self,
                                   review=review, ci=ci)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,12 +13,15 @@ from vera_mcp import room_tools as room
 from vera_shared.office.access_library import access_guide, assignment_view
 from vera_shared.office.executors.broker_prompt import (
     CI_RULES,
+    PROMPT_MAX,
     WORKSPACE_RULES,
     task_prompt,
 )
 from vera_shared.office.executors.broker_repo import OfferedTask
+from vera_shared.office.executors.broker_return_kinds import Rework
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.grants_service import set_project_grants
+from vera_shared.redact_view import MASK
 
 URL = "https://github.com/zapleoceo/muai/blob/master/vera3/docs/office-access-library.md"
 
@@ -41,6 +45,37 @@ def test_links_are_public_fixed_and_have_real_sections(name, anchor):
     assert "карточке" in guide["request"]
     assert "## " + anchor.replace("-", " ") in doc.read_text(encoding="utf-8").lower().splitlines()
     assert set(guide) == {"url", "request"}
+
+
+@pytest.mark.parametrize(("project", "docs"), [
+    ("AIbroker", "docs/conventions.md"), (" vera ", "vera3/docs"), ("SIM", None),
+])
+def test_broker_uses_only_the_current_repository_rules(project, docs):
+    prompt = task_prompt(OfferedTask("offer", 1, "main", "test", project, "title", "note"))
+    assert ("обнови vera3/docs" in prompt) == (docs == "vera3/docs")
+    assert ("docs/conventions.md" in prompt) == (docs == "docs/conventions.md")
+    assert "Не обходи ограничения" in prompt and "Отчёт передаст исполнитель Офиса" in prompt
+    assert "pytest" in prompt and "-p no:cacheprovider" in prompt and "не ставь" in prompt
+
+
+def test_broker_masks_card_fields_before_truncation() -> None:
+    sample = "synthetic" * 3
+    auth = f"Bearer {sample}"
+    task = OfferedTask("offer", 1, "main", "test", "SIM", f"Заголовок {auth}", None,
+                       next_action=f"Проверить {auth} и сохранить результат",
+                       rework=Rework(f"Доработать {auth} по замечаниям"))
+    prompt = task_prompt(task)
+    assert sample not in prompt and task_prompt(task) == prompt
+    assert f"Заголовок Bearer {MASK}" in prompt
+    assert f"Проверить Bearer {MASK} и сохранить результат" in prompt
+    assert f"Доработать Bearer {MASK} по замечаниям" in prompt
+
+    # Only nine characters of an unmasked value would fit, too few to recognise after cutting.
+    prefix = "Проверить Bearer "
+    left = PROMPT_MAX - len(task_prompt(replace(task, next_action=prefix))) - 9
+    long_task = replace(task, next_action="." * left + prefix + sample + " конец")
+    capped = task_prompt(long_task)
+    assert len(capped) == PROMPT_MAX and capped.endswith(prefix + MASK + " ")
 
 
 def test_broker_keeps_link_before_long_note_and_excludes_private_contacts():
