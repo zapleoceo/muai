@@ -29,8 +29,8 @@ from vera_shared.office.executors import (  # noqa: E402
     broker_runs,
 )
 from vera_shared.office.executors.broker_instructions import (  # noqa: E402
-    UNCHECKED,
     PROPOSED,
+    UNCHECKED,
     apply_first,
     read_first,
     review_notice,
