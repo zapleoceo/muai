@@ -17,6 +17,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_console import ConsolePrefRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
+from vera_shared.inbox.project_prompts import default_project_prompt
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.projects.rules import PROJECTS, chat_key
@@ -27,8 +28,6 @@ EVENT_KIND = "inbox_project_answer"
 SOURCE_KIND = "inbox_project_source"
 KNOWN = (set(PROJECTS) - {"other"}) | {"vera", "office", "sim", "aibroker", "sniffer", "sinos"}
 DEFAULT_AGENT = "Действуй только в пределах своей роли. Если решение неоднозначно, уточни его у владельца."
-DEFAULT_PROJECT = "Не переноси сведения или поручения в другие проекты без решения владельца."
-WORK_RULE = "Рабочее сообщение разбери без создания поручений в Офисе."
 BOTH = ("Обязательны оба уровня правил. Запрет любого уровня имеет приоритет. "
         "При противоречии не выполняй действие, задай вопрос владельцу.")
 QUESTION = "К какому проекту отнести сообщение? Назовите проект разово или напишите «Всегда проект: …»."
@@ -119,10 +118,8 @@ async def load_policy(project: str | None, agent: str, session: AsyncSession | N
             value = pref.value if pref else None
             text = value.get("text") if isinstance(value, dict) else value
             common = (text.strip() if isinstance(text, str) else "") or flags.text("INBOX_OWNER_RULES").strip()
-        common = common[:4000] or "Рабочие сообщения по SinOS и IT STEP разбирай без создания задач в Офисе."
-    rules = texts.get(PROJECT_RULES_KIND) or DEFAULT_PROJECT
-    if key in {"itstep", "sinos"}:
-        rules = WORK_RULE + "\n" + rules
+        common = common[:4000]
+    rules = texts.get(PROJECT_RULES_KIND) or default_project_prompt(key)
     fallback = DEFAULT_AGENT
     if key not in {"sim", "veranda"}:
         fallback = ("Действуй в пределах полномочий. При неопределённости проверь доступные источники "
