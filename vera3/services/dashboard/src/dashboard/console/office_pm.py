@@ -38,12 +38,14 @@ from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
 from vera_shared.room.personal import private_project
+from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import LIVE_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
+from dashboard.console import pm_first_pass
 from dashboard.console.studio_team import state as st
 
 ENDED = ("done", "failed", "cancelled")  # final states of an engine event
@@ -129,9 +131,18 @@ async def already_issued(db, live: dict) -> bool:
     """The card exists, so the assignment is issued. The card itself is not touched."""
     key = live["id"]
     ci = bool(live.get("ci_event_id"))
-    if not (card := await db.get(Task, (office_room(), key), with_for_update=ci, populate_existing=ci)):
+    room_order = "room_event_id" in live
+    lock = ci or room_order
+    if not (card := await db.get(Task, (office_room(), key), with_for_update=lock, populate_existing=lock)):
+        if room_order:
+            return True
         return ci  # a removed incident must not be recreated by a late PM answer
     if live.get("estimate_pending") and card.status in LIVE_STATUSES:
+        if room_order:
+            if not await pm_first_pass.current(db, card, live):
+                return True
+            # Research can run with open dependencies. Keep the accepted result until delivery is safe.
+            return bool(live.get("brief") and live.get("work_estimate") and not await _deps_done(db, card))
         if ci and not await _ci_preparation_allowed(db, card, live):
             return True
         now = utc_naive_now()
@@ -181,6 +192,12 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
 
     `unprepared`: preserve the incoming order while PM has no usable estimate."""
     if await already_issued(db, live):
+        if ("room_event_id" in live and live.get("brief") and live.get("work_estimate")
+                and (await st.require(KIND, live["id"]))["state"] in ACTIVE):
+            # A pause during HTTP must not discard an accepted draft or start another model turn.
+            reason = "ТЗ готово, ожидается закрытие зависимостей или снятие ограничения"
+            await st.put(KIND, live["id"], dict(live, engine=None, attempts=live["attempts"] + 1,
+                                               state="retry", reason=reason))
         return
     key, room = live["id"], office_room()
     refs = [{"kind": "source", "ref": "office_pm:" + key}]
@@ -196,7 +213,13 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         await _prepare_estimate(db, live, refs, previous)
         return
     lacking: Counter = Counter()
-    found = None if unprepared else await executor(db, live, lacking)
+    # Room already has a delivery lifecycle. Its worker locks the ticket before the task,
+    # checks holds, and reserves the slot atomically with the first addressed request.
+    room_order = "room_event_id" in live
+    if room_order:
+        found = (SERVER_DISPATCHER, None, None) if is_self_pickup(live["project"]) else None
+    else:
+        found = None if unprepared else await executor(db, live, lacking)
     waiting_assignee = (SERVER_DISPATCHER if not live.get("ci_event_id")
                         and (unprepared or private_project(live["project"])) else PM_WAITING_ASSIGNEE)
     target, route, pool = found or (waiting_assignee, None, None)
@@ -205,13 +228,16 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         binding = await pm_owner_choice.executor_binding(db, route.instance_id, route.epoch, route.principal)
         if binding is None:
             found, target, route, pool, binding = None, waiting_assignee, None, None, {}
-    waiting = f"{CHOOSING}. {waiting_reason(live, lacking)}" if not found and not unprepared else None
+    waiting = None
+    if not found and not unprepared:
+        reason = "Подбор продолжит диспетчер." if room_order else waiting_reason(live, lacking)
+        waiting = f"{CHOOSING}. {reason}"
     stage = UNPREPARED if unprepared else CHOOSING if waiting else ISSUED
     why = selection.route_reason(route) if route and live.get("models") else None
     if route and live.get("models") and route.below and live["trusted"]:
         live = dict(live, qa_required=True)  # a model below the brief is checked by QA, as the reason says
     live = dict(live, executor_model=route.model if route else None,
-                executor_principal=route.principal if route else None, access_required=live["trusted"],
+                executor_principal=route.principal if route else None, access_required=live["trusted"] or room_order,
                 executor_reason=why, **binding)
     step = card_step(live["brief"])
     if previous is not None:
@@ -281,7 +307,8 @@ async def give_up(key: str, reason: str) -> None:
         receipt = await st.find(repo.RECEIPT, source)
         if receipt and receipt.get("task_id") == key:
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=f"ТЗ не готово. {reason}"))
-    if live.get("ci_event_id"):
+    existing = live.get("ci_event_id") or live.get("room_event_id")
+    if existing:
         then = f"Карточка {key} сохранена; передавать её без оценки нельзя. PM должен возобновить подготовку."
     else:
         then = ("Поручение нужно повторить." if live["trusted"] else
@@ -293,7 +320,7 @@ async def give_up(key: str, reason: str) -> None:
                 db, room=office_room(), from_agent=pm_engine.PM, to_agent=principal, status="blocked",
                 message_id=f"pm-brief-failed-{key}-{principal}",
                 body=(f"{name}, подготовка ТЗ {key} остановлена"
-                      f"{'' if live.get('ci_event_id') else ', карточки в Room нет'}. "
+                      f"{'' if existing else ', карточки в Room нет'}. "
                       f"Проект: {live['project']}. Причина: {reason}. {then}"))
 
 
