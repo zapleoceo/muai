@@ -214,3 +214,97 @@ async def test_failure_retains_room_card_and_names_it_in_notice(broker):
         notices = list(await db.scalars(select(Message)))
         assert sorted(m.to_agent for m in notices) == ["claude-duet", "dot"]
         assert all("Карточка a сохранена" in m.body and "карточки в Room нет" not in m.body for m in notices)
+
+
+async def _correct(key, **fields):
+    from vera_shared.room.task_metadata import correct_metadata
+
+    async with get_session() as db:
+        updated = (await db.get(Task, ("main", key))).updated_at.isoformat()
+    await correct_metadata(room="main", task_id=key, agent="dot", expected_updated_at=updated,
+                           reason="Уточнение поручения", **fields)
+
+
+@pytest.mark.parametrize("phase", ["before", "running", "finish"])
+async def test_correction_replaces_only_the_stale_room_brief(broker, monkeypatch, phase):
+    from dashboard.console.department import role_worker
+
+    revised = json.dumps({**json.loads(BRIEF), **dict.fromkeys(json.loads(BRIEF).keys() - {
+        "complexity", "model", "qa_required", "decision_reason", "work_estimate"}, "Проверить выгрузку")})
+    broker.replies = [revised] if phase == "before" else [BRIEF, revised]
+    async with get_session() as db:
+        db.add(card("corrected"))
+    assert await pm_first_pass.start(utc_naive_now()) == ["corrected"]
+    if phase != "before":
+        await worker.tick(schedule=False)
+        assert len(broker.keys) == 1
+    original = await st.require(office_pm.KIND, "corrected")
+    goal = "Добавить выгрузку"
+    if phase == "finish":
+        finish = role_worker._finish
+
+        async def correct_before_effect(row, end):
+            await _correct("corrected", next_action=goal)
+            await finish(row, end)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(role_worker, "_finish", correct_before_effect)
+            await worker.tick(schedule=False)
+    else:
+        await _correct("corrected", next_action=goal)
+        await pm_brief_role.intake()
+    fresh = await st.require(office_pm.KIND, "corrected")
+    assert fresh["goal"] == goal and fresh["room_event_id"] == original["room_event_id"]
+    assert fresh["attempts"] == original["attempts"] + 1
+    assert not any(fresh.get(k) for k in ("brief", "engine", "broker_key", "work_estimate"))
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    ready = await st.require(office_pm.KIND, "corrected")
+    assert ready["state"] == "ready" and ready["engine"] != original.get("engine")
+    assert len(broker.keys) == len(broker.bodies) == (1 if phase == "before" else 2)
+    assert goal in str(json.loads(broker.bodies[-1]["messages"][1]["content"]))
+    async with get_session() as db:
+        task = await db.get(Task, ("main", "corrected"))
+        assert "Проверить выгрузку" in task.next_action and "Проверить пульт" not in task.next_action
+        assert len(list(await db.scalars(select(Event).where(Event.kind == "qa_required")))) == 1
+
+
+async def test_correction_respects_manual_assignment(broker):
+    async with get_session() as db:
+        db.add(card("manual"))
+    assert await pm_first_pass.start(utc_naive_now()) == ["manual"]
+    await _correct("manual", next_action="Проверить выгрузку", responsible="Panel")
+    await worker.tick(schedule=False)
+    assert not broker.bodies
+    async with get_session() as db:
+        task = await db.get(Task, ("main", "manual"))
+        assert task.responsible == "Panel" and task.next_action == "Проверить выгрузку"
+
+
+async def test_locked_room_card_does_not_block_other_briefs(broker, monkeypatch):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    broker.replies = [BRIEF]
+    async with get_session() as db:
+        db.add_all([card("a"), card("b")])
+    assert set(await pm_first_pass.start(utc_naive_now())) == {"a", "b"}
+    get = AsyncSession.get
+    seen = []
+
+    async def skip_first(db, model, ident, **kw):
+        if model is Task and ident == ("main", "a") and kw.get("with_for_update"):
+            seen.append(kw["with_for_update"])
+            return None
+        return await get(db, model, ident, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncSession, "get", skip_first)
+        await pm_brief_role.intake()
+    assert seen == [{"skip_locked": True}]
+    assert not (await st.require(office_pm.KIND, "a")).get("engine")
+    assert (await st.require(office_pm.KIND, "b"))["engine"]
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    assert len(broker.keys) == 2
+    for key in ("a", "b"):
+        assert (await st.require(office_pm.KIND, key))["state"] == "ready"
