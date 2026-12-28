@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 
 from vera_shared.inbox.read_policy import Row, visible, work
 from vera_shared.inbox.runtime_rapid import security
@@ -10,8 +11,11 @@ from vera_shared.inbox.triage_safety import SENSITIVE_TEXT as _SENSITIVE
 from vera_shared.inbox.triage_safety import SENSITIVE_TOPICS as _TOPICS
 from vera_shared.inbox.triage_safety import URL as _URL
 from vera_shared.inbox.triage_safety import sensitive as sensitive
+from vera_shared.money.amounts import MONEY, parse_money
+from vera_shared.timeutil import utc_naive_now
 
 _LOW = 50
+_HIGHEST = 100
 # Below this the triage calls a letter trivial: a money or documents topic (a report, a cashback, a job
 # advert) no longer keeps it. Card operations and access notices sit above it.
 _TRIVIAL = 30
@@ -38,6 +42,19 @@ _PROVIDER_DONE = re.compile(
     r"your (?P<opencode>OpenCode) receipt(?: #\d+)?|"
     r"\[Bybit\]\s*your auto cashback have been successfully redeemed!?|"
     r"\[Bybit\]\s*внутренний перевод отправлен", re.I)
+# The bank's own completed-transfer notice, matched in full, and the domain Gmail verified for its sender.
+_BANK_RECEIPT = re.compile(r"(?:interbank|wi(?:n)?thin BIDV) transfer receipt", re.I)
+_BANK_DOMAIN = "bidv.com.vn"
+# A topic that keeps even a verified bank receipt: documents, debts, visas, sign-in, codes, security.
+_BANK_TOPICS_HELD = frozenset({"документы", "должники", "виза"})
+_BANK_TOPIC_WORDS = re.compile(
+    r"безопас|security|вход|login|log.?in|sign.?in|код\b|\bcode\b|\botp\b|парол|password|2fa|доступ|"
+    r"документ|document|виза|visa|должник", re.I)
+_BANK_LABEL = re.compile(
+    r"(?P<principal>\btransaction\s+amount\b|\bsố\s+tiền\s+giao\s+dịch\b)"
+    r"|(?P<fee>\btransaction\s+fee\b|\bphí\s+giao\s+dịch\b)"
+    r"|(?P<recipient>\bcredit\s+amount\b|\bsố\s+tiền\s+ghi\s+có\b)", re.I)
+_BANK_ZONE_HOURS = 7  # The bank dates its letters in Vietnam time.
 # Extra request, failure, negation and unresolved-operation words not covered by the common guard.
 _UNSAFE = re.compile(
     r"[?？]|fail|declin|reject|refus|denied|unsuccess|unable|error|problem|cancel|reverse|refund|dispute|chargeback|"
@@ -91,6 +108,59 @@ def _receipt(subject: str) -> bool:
             and not _SENSITIVE.search(_RECEIPT_WORDS.sub(" ", subject)))
 
 
+def _past_event(signal: object) -> bool:
+    if not isinstance(signal, dict) or signal.get("type") != "event":
+        return False
+    try:
+        when = date.fromisoformat(str(signal.get("date"))[:10])
+    except ValueError:
+        return False
+    return when <= (utc_naive_now() + timedelta(hours=_BANK_ZONE_HOURS)).date()
+
+
+def _equal_amounts(content: str) -> bool:
+    """The transferred and the credited amount are both labelled and equal; a fee is set aside."""
+    matches = list(MONEY.finditer(content))
+    found: dict[str, tuple[str, object]] = {}
+    for i, match in enumerate(matches):
+        start = matches[i - 1].end() if i else 0
+        labels = list(_BANK_LABEL.finditer(content, max(start, match.start() - 220), match.start()))
+        kind = labels[-1].lastgroup if labels else None
+        amount = parse_money(match)
+        if kind is None or amount is None:
+            return False
+        if kind != "fee":
+            if kind in found:
+                return False
+            found[kind] = amount
+    return set(found) == {"principal", "recipient"} and found["principal"] == found["recipient"]
+
+
+def _high_bank_receipt(row: Row, subject: str) -> bool:
+    """A finished transfer notice of the verified bank, whatever importance the triage gave it.
+
+    The triage rates a real receipt high (50-100), so importance cannot be the test. Instead every
+    sign must hold: the full bank subject, the sender domain Gmail verified, no action wanted, only
+    past-dated event signals, equal transferred and credited amounts, and no held topic. A harmless
+    extra topic (the project, a bar) does not matter; documents, debts, visas, sign-in, codes and
+    security do.
+    """
+    triage, importance = row["triage"], row.get("importance")
+    signals, topics = triage.get("signals"), triage.get("topics")
+    if not (type(importance) is int and _LOW <= importance <= _HIGHEST) or triage.get("needs_action") is not False:
+        return False
+    if not isinstance(signals, list) or not isinstance(topics, list) or not signals:
+        return False
+    names = {str(t).casefold() for t in topics}
+    return (bool(_BANK_RECEIPT.fullmatch(subject.strip()))
+            and str(row["meta"].get("sender_verified") or "").casefold() == _BANK_DOMAIN
+            and all(_past_event(s) for s in signals)
+            and not names & _BANK_TOPICS_HELD
+            and not any(_BANK_TOPIC_WORDS.search(n) for n in names)
+            and not any(pattern.search(subject) for pattern, _ in security.SUBJECTS)
+            and _equal_amounts(str(row.get("content") or "")))
+
+
 def _unimportant(row: Row) -> bool:
     """Any letter the triage rated low, without a request, an anomaly, money or sign-in in it.
 
@@ -104,7 +174,9 @@ def _unimportant(row: Row) -> bool:
     # Footers of every mailing speak of passwords, prices and terms.
     subject = _URL.sub(" ", str(meta["subject"]))
     importance = row.get("importance")
-    kept = _TOPICS & {str(t).casefold() for t in topics}
+    if _high_bank_receipt(row, subject):
+        return True
+    kept =_TOPICS & {str(t).casefold() for t in topics}
     receipt = _receipt(subject)
     if _RECEIPT_WORDS.search(subject) and not receipt:
         return False  # A financial-looking subject is not a completed receipt just because triage rated it trivial.
