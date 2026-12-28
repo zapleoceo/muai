@@ -409,7 +409,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
             latest_qa[key] = marks.get(_LATEST_QA)
         if for_display and (marker := marks.get(VERIFICATION_SLOT)):
             qa = marks.get(_LATEST_QA)
-            if qa and marker[0] > qa[0] and (marker[3] or {}).get(VERIFICATION_SLOT, {}).get("qa_revision") == qa[0]:
+            if qa and marker[0] > qa[0] and (marker[3] or {}).get(VERIFICATION_SLOT, {}).get("qa_revision") == str(qa[0]):
                 marks.pop(_LATEST_QA)
             else:
                 marks.pop(VERIFICATION_SLOT)

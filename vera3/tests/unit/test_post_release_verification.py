@@ -13,7 +13,7 @@ from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.room import qa, qa_queue, task_metadata
 from vera_shared.room.free_cards import free_cards
 from vera_shared.room.qa_release import require_review
-from vera_shared.room.review_guard import under_review
+from vera_shared.room.review_guard import VERIFICATION_SLOT, under_review
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
 from vera_shared.room.tasks import TaskBusy
@@ -148,3 +148,16 @@ async def test_failed_newer_snapshot_refresh_is_not_fresh(sqlite_db):
         snapshot.attempted = snapshot.checked + timedelta(seconds=1)
     with pytest.raises(TaskBusy, match="fresh exact deployed"):
         await _return(revision, stamp)
+
+
+
+@pytest.mark.parametrize("case", ["bool", "number", "leading_zero", "negative", "decimal", "dict", "null"])
+async def test_malformed_marker_cannot_clear_qa(sqlite_db, case):
+    revision, _ = await _card(sqlite_db)
+    bad_revision = {"bool": True, "number": revision, "leading_zero": f"0{revision}",
+                    "negative": f"-{revision}", "decimal": f"{revision}.0", "dict": {}, "null": None}[case]
+    async with sqlite_db() as s:
+        row = await s.get(RoomTaskRow, ("main", "t1"))
+        await record_event(s, room="main", task_id="t1", kind="metadata_updated", agent="dot",
+                           source_kind="agent", data={VERIFICATION_SLOT: {"qa_revision": bad_revision}})
+        assert await under_review(s, row)

@@ -87,7 +87,7 @@ async def _verification(db, row, revision, now, next_action):
                  "executor_principal": None, "executor_instance": None,
                  "executor_epoch": None, "executor_model": None, "executor_reason": None,
                  "post_release_verification_goal": next_action}
-    return {"qa_revision": revision, "repo": repo, "pr": pr, "sha": sha, "deploy_run": deploy}
+    return {"qa_revision": str(revision), "repo": repo, "pr": pr, "sha": sha, "deploy_run": deploy}
 
 
 async def correct_metadata(*, room: str, task_id: str, agent: str,

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import BigInteger, String, and_, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -17,17 +17,26 @@ REVIEW_END = ("resumed", "unblocked", "claimed", "handoff_accept", "progress")
 VERIFICATION_SLOT = "post_release_verification"
 
 
+def _revision_json(event: Any) -> Any:
+    # The internal marker uses a canonical decimal JSON string, not a number or
+    # arbitrary text. Comparing serialized JSON rejects malformed/boolean values
+    # on both PostgreSQL and SQLite; no narrowing cast or unsafe integer parse.
+    return cast(event.data[VERIFICATION_SLOT]["qa_revision"], String)
+
+
 def verification_event(event: Any = Event) -> Any:
     return and_(event.kind == "metadata_updated", event.agent == "dot",
-                event.source_kind == "agent", event.data[VERIFICATION_SLOT]["qa_revision"].as_string().is_not(None))
+                event.source_kind == "agent", _revision_json(event).regexp_match(r'^"[1-9][0-9]*"$'))
 
 
 def verification_after(revision: Any, room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
     """Only an authenticated, validated explicit return supersedes this exact QA revision."""
+    revision = literal(revision, type_=BigInteger) if isinstance(revision, int) else revision
+    quoted_revision = literal('"') + cast(revision, String) + literal('"')
     marker = aliased(Event)
     mark = select(marker.id).where(marker.room == room, marker.task_id == task_id,
                                      verification_event(marker), marker.id > revision,
-                                     marker.data[VERIFICATION_SLOT]["qa_revision"].as_string() == cast(revision, String))
+                                     _revision_json(marker) == quoted_revision)
     return mark.exists()
 
 

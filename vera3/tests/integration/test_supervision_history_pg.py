@@ -73,7 +73,12 @@ async def _measure(db) -> dict[str, float]:
     watched = [row.task_id for row in rows if not pm._too_early(row, labels["main", row.task_id], NOW)]
     blocked = [row.task_id for row in rows if wd._eligible(row, NOW) and labels["main", row.task_id].state == "blocked"]
     total = {"cards": len(watched), "scanned": 0, "returned": 0, "ms": 0.0}
-    for query in (pm._history("main", watched), wd._history("main", blocked)):
+    queries = [pm._history("main", watched), wd._history("main", blocked)]
+    # Include the additional journal lookup whenever the real sweep uses it.
+    marked = await pm._verification_keys(db, watched)
+    if marked:
+        queries.append(pm._verification_history("main", marked))
+    for query in queries:
         sql = str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
         [plan] = await _explain(db, sql)
         total["scanned"] += _read(plan["Plan"])
@@ -108,3 +113,55 @@ async def test_a_pass_reads_a_fraction_of_the_history(pg_db, monkeypatch) -> Non
     assert result["after"]["cards"] < result["before"]["cards"] == 300
     assert result["after"]["returned"] * 5 < result["before"]["returned"]
     assert result["after"]["scanned"] < result["before"]["scanned"]
+
+
+
+async def test_verification_history_is_indexed_and_not_in_the_ordinary_sweep(pg_db):
+    from vera_shared.db.models_console import ConsoleStudioItemRow
+    from vera_shared.room.review_guard import VERIFICATION_SLOT
+    from vera_shared.room.task_events import record_event
+
+    await store(random_cards(60, 167, 11))
+    keys = [f"r{i}" for i in range(60)]
+    async with pg_db() as db:
+        assert await pm._verification_keys(db, keys) == []
+        for key in ("r0", "r1"):
+            db.add(ConsoleStudioItemRow(kind="office_pm", id=key, body={
+                "post_release_verification_goal": "Read-only verification"}))
+        event = await record_event(db, room="main", task_id="r0", kind="metadata_updated",
+                                   agent="dot", source_kind="agent",
+                                   data={VERIFICATION_SLOT: {"qa_revision": "1"}})
+        await db.flush()
+        marked = await pm._verification_keys(db, keys)
+        assert set(marked) == {"r0", "r1"}
+        query = pm._verification_history("main", marked)
+        assert dict((await db.execute(query)).all()) == {"r0": event.id}
+        await db.execute(text("ANALYZE room_task_events"))
+        sql = str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        [plan] = await _explain(db, sql)
+        assert _read(plan["Plan"]) <= 2 * 168
+
+
+
+async def test_canonical_verification_revision_on_postgres(pg_db):
+    from vera_shared.room.review_guard import (
+        VERIFICATION_SLOT,
+        under_review,
+        verification_after,
+    )
+    from vera_shared.room.task_events import record_event
+
+    await store(random_cards(1, 3, 11))
+    async with pg_db() as db:
+        accepted = await record_event(db, room="main", task_id="r0", kind="qa_passed", agent="office-qa",
+                                      source_kind="service")
+        # Numeric JSON is noncanonical even if it equals the real revision.
+        await record_event(db, room="main", task_id="r0", kind="metadata_updated", agent="dot",
+                           source_kind="agent", data={VERIFICATION_SLOT: {"qa_revision": accepted.id}})
+        assert not await db.scalar(select(verification_after(accepted.id, "main", "r0")))
+        await record_event(db, room="main", task_id="r0", kind="metadata_updated",
+                           agent="dot", source_kind="agent",
+                           data={VERIFICATION_SLOT: {"qa_revision": str(accepted.id)}})
+        assert await db.scalar(select(verification_after(accepted.id, "main", "r0")))
+        row = await db.get(RoomTaskRow, ("main", "r0"))
+        assert not await under_review(db, row)

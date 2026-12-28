@@ -39,7 +39,8 @@ an eligible, unheld PM card without a pause, pin, wait, unanswered/unacknowledge
 question, or unresolved dependency. It clears obsolete PM executor bindings and
 records a structured event; the original brief and exact code QA evidence stay
 intact. PM selection resumes and prior QA release work no longer appears in the
-active queue. The previous exact release revision cannot be acted on again by
+active queue. Supervision keeps its ordinary indexed history query unchanged and
+looks up markers only for cards with an explicit PM verification goal. The previous exact release revision cannot be acted on again by
 the QA worker. Closing still requires the existing exact-SHA verdict reuse
 procedure; pending, rejected or unknown QA never authorizes this operation.
 
