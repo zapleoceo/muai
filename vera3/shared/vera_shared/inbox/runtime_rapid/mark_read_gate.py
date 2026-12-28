@@ -48,7 +48,7 @@ _BANK_DOMAIN = "bidv.com.vn"
 # A topic that keeps even a verified bank receipt: documents, debts, visas, sign-in, codes, security.
 _BANK_TOPICS_HELD = frozenset({"документы", "должники", "виза"})
 _BANK_TOPIC_WORDS = re.compile(
-    r"безопас|security|вход|login|log.?in|sign.?in|код\b|\bcode\b|\botp\b|парол|password|2fa|доступ|"
+    r"безопас|security|вход|login|log.?in|sign.?in|код(?:ы|ов)?\b|\bcode\b|\botp\b|парол|password|2fa|доступ|"
     r"документ|document|виза|visa|должник", re.I)
 _BANK_LABEL = re.compile(
     r"(?P<principal>\btransaction\s+amount\b|\bsố\s+tiền\s+giao\s+dịch\b)"

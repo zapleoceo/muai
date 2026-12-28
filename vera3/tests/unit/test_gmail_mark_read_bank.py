@@ -37,6 +37,7 @@ def test_within_bidv_subject_and_fee_are_accepted():
 @pytest.mark.parametrize("topics", [
     ["финансы", "документы"], ["финансы", "безопасность"], ["финансы", "вход в аккаунт"],
     ["финансы", "коды"], ["финансы", "должники"], ["финансы", "виза"], ["финансы", "login"],
+    ["финансы", "коды подтверждения"], ["финансы", "проверка кодов"],
 ])
 def test_held_topics_keep_the_receipt(topics):
     assert not check(triage__topics=topics)
