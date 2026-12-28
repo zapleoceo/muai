@@ -54,6 +54,7 @@ from vera_shared.office.request_terms import OWNER_WAITS
 from vera_shared.room import messages, questions, queue_list, task_queue, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.privacy import reading_as
+from vera_shared.room.task_cancel import cancel
 from vera_shared.room.task_card import read_card
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -651,13 +652,29 @@ async def test_the_card_of_a_stop_is_counted_and_becomes_stuck(broker):
     assert sum(g.count for g in area.groups) == 1
 
 
-async def test_a_decided_help_card_leaves_the_list_and_a_repeat_starts_anew(broker):
+@pytest.mark.parametrize("decision", ["silent_cancel", "cancel", "done"])
+async def test_only_a_documented_help_card_decision_leaves_the_list(broker, decision):
     await order(trusted=False)
     async with st.atomic():
         await office_pm.give_up("c", "Не вышло")
     assert [k for k, _, _ in await shown()] == ["c"]
-    async with get_session() as db:
-        (await db.get(RoomTaskRow, ("main", "help-c"))).status = "cancelled"  # the coordinator wrote why
+    card, = await _help_cards()
+    if decision == "silent_cancel":
+        async with get_session() as db:
+            row = await db.get(RoomTaskRow, ("main", "help-c"))
+            row.note = "Старая служебная заметка до решения"
+            row.status = "cancelled"
+        assert [k for k, _, _ in await shown()] == ["c"]
+        return
+    if decision == "cancel":
+        await cancel(room="main", task_id=card.task_id, agent=card.created_by,
+                     fencing_token=card.fencing_token, reason="Поручение больше не требуется")
+    else:
+        claim = await tasks.claim(room="main", task_id=card.task_id, agent=card.responsible,
+                                  lease_seconds=600)
+        await tasks.release(room="main", task_id=card.task_id, agent=card.responsible,
+                            fencing_token=claim["fencing_token"], status="done",
+                            owner_result="Создана рабочая карточка по исходному поручению.")
     assert await shown() == []
     await order("again", trusted=False)
     assert [(k, s) for k, s, _ in await shown()] == [("again", "queued")]

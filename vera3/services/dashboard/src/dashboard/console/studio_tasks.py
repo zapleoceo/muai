@@ -28,6 +28,7 @@ from vera_shared.room.task_fields import PROJECT_RE
 
 from dashboard.console import actions, office_pm, routes, session
 from dashboard.console.contracts import TaskCard
+from dashboard.console.studio_team.repo import documented_help_decisions
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/studio", dependencies=[Depends(session.require_console)])
@@ -109,9 +110,7 @@ async def preparations() -> dict[str, Any]:
                 Task.room == office_room(), Task.task_id.in_(failed),
                 or_(Task.status != "cancelled", ~exists().where(
                     Question.room == Task.room, Question.task_id == Task.task_id, Question.status == "open")))))
-            # the card "нужна помощь" is finished: the coordinator has decided and written why
-            decided = set(await db.scalars(select(Task.task_id).where(
-                Task.room == office_room(), Task.task_id.in_(helps), Task.status.in_(("done", "cancelled")))))
+            decided = await documented_help_decisions(db, office_room(), helps)
         rows = [row for row in rows if row["state"] != office_pm.FAILED
                 or (row["id"] not in opened and row.get("help_card") not in decided)]
     for row in rows:
