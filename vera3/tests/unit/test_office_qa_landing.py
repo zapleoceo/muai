@@ -138,6 +138,8 @@ def _serve(github, *commits):  # noqa: F811
 
     def handle(request):
         path = request.url.path
+        if path.endswith(f"/git/commits/{MERGE}"):
+            return httpx.Response(200, json={"sha": MERGE, "tree": {"sha": getattr(github, "landed_tree", "c" * 40)}})
         if path.endswith("...master"):
             return httpx.Response(200, json={"behind_by": 0, "total_commits": len(commits), "commits": list(commits)})
         if path.endswith("/commits"):
@@ -189,12 +191,14 @@ async def test_landed_repeat_preserves_historical_checkout(engine, github, serve
     first, second = await events(engine, "qa_passed")
     assert second.data["carried_from"] == first.id
     assert second.data["base"] == "b" * 40 and second.data["tree"] == "c" * 40
+    assert second.data["landed_merge"] == MERGE
     assert second.data["ci_attempt"] == first.data["ci_attempt"] == 1
     assert await state() == "qa_passed"
 
 
-@pytest.mark.parametrize("obstacle", ["different_checkout", "missing_attempt", "rerun", "wrong_run", "red",
-                                      "missing_receipt", "other_pr", "other_branch", "reverted"])
+@pytest.mark.parametrize("obstacle", ["different_checkout", "different_landed_tree", "missing_attempt", "rerun",
+                                      "wrong_run", "red", "missing_receipt", "foreign_receipt", "non_native_pass",
+                                      "other_pr", "other_branch", "reverted"])
 async def test_landed_repeat_does_not_carry_unproven_version(engine, github, served, obstacle):  # noqa: F811
     served(commit(MERGE))
     await card(engine)
@@ -202,18 +206,22 @@ async def test_landed_repeat_does_not_carry_unproven_version(engine, github, ser
     await poll()
     await drive([answer()])
     [passed] = await events(engine, "qa_passed")
-    if obstacle in ("different_checkout", "missing_attempt"):
+    if obstacle in ("different_checkout", "missing_attempt", "non_native_pass"):
         async with engine() as db:
             row = await db.get(RoomTaskEventRow, passed.id)
             data = dict(row.data)
             if obstacle == "different_checkout":
                 data.update(base=OTHER, tree="1" * 40)
                 github.runs = [run(head_commit={"tree_id": "1" * 40})]  # same complete diff, not the tested checkout
-            else:
+            elif obstacle == "missing_attempt":
                 data.pop("ci_attempt")
+            else:
+                row.source_kind = "human"
             row.data = data
             await db.commit()
-    if obstacle == "rerun":
+    if obstacle == "different_landed_tree":
+        github.landed_tree = "1" * 40
+    elif obstacle == "rerun":
         github.runs = [run(run_attempt=2)]
     elif obstacle == "wrong_run":
         github.runs[0]["id"] = 30
@@ -221,6 +229,9 @@ async def test_landed_repeat_does_not_carry_unproven_version(engine, github, ser
         github.runs[0]["conclusion"] = "failure"
     elif obstacle == "missing_receipt":
         github.no_receipt = True
+    elif obstacle == "foreign_receipt":
+        github.artifacts = [{"name": f"qa-checkout-1-{'e'*40}-{'b'*40}-{SHA}-{'c'*40}",
+                             "expired": False, "workflow_run": {"id": 30, "head_sha": SHA}}]
     elif obstacle == "other_pr":
         github.runs[0]["pull_requests"][0]["number"] = 8
     elif obstacle == "other_branch":
@@ -232,6 +243,19 @@ async def test_landed_repeat_does_not_carry_unproven_version(engine, github, ser
     await poll()
     assert len(await events(engine, "qa_passed")) == 1
     assert await state() in {"qa_fallback", "qa_rejected", "qa_submitted"}
+
+
+async def test_landed_repeat_with_same_base_and_other_tree_starts_independent_qa(engine, github, served):  # noqa: F811
+    served(commit(MERGE))
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer()])
+    github.landed_tree = "1" * 40
+    await submit()
+    await poll()
+    assert len(await events(engine, "qa_passed")) == 1
+    assert await state() == "qa_running"
 
 
 async def test_landed_pass_rechecks_independence_after_network_read(engine, github, served, monkeypatch):  # noqa: F811
@@ -251,9 +275,9 @@ async def test_landed_pass_rechecks_independence_after_network_read(engine, gith
     original = office_qa_github.checkout_proof
     changed = False
 
-    async def checkout(item, current):
+    async def checkout(item, current, **kwargs):
         nonlocal changed
-        proof = await original(item, current)
+        proof = await original(item, current, **kwargs)
         if not changed:
             changed = True
             async with engine() as db:
