@@ -289,3 +289,19 @@ async def test_native_answer_guard_serializes_concurrent_answers(pg_db):
         count = (await session.execute(text(
             "SELECT COUNT(*) FROM room_task_answers WHERE qid = :qid"), {"qid": qid})).scalar_one()
     assert count == 1
+
+
+async def test_off_page_cycle_on_postgres(pg_db) -> None:
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.room.dependency_facts import dependency_facts
+
+    async with pg_db() as db:
+        first = RoomTaskRow(room="main", task_id="a", created_by="agent", depends_on=["b"])
+        db.add_all([first,
+                    RoomTaskRow(room="main", task_id="b", created_by="agent", depends_on=["c", "gone"]),
+                    RoomTaskRow(room="main", task_id="c", created_by="agent", depends_on=["a"]),
+                    RoomTaskRow(room="other", task_id="gone", created_by="agent")])
+        await db.flush()
+        page = {("main", "a"): first}
+        statuses, cycles = await dependency_facts(db, page, page)
+        assert cycles == set(statuses) == {("main", "a"), ("main", "b"), ("main", "c")}

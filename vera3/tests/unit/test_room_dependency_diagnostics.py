@@ -1,0 +1,79 @@
+"""Only display labels explain broken dependencies. The picker still needs every dependency done."""
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room.attention import Attention
+from vera_shared.room.dependency_facts import dependency_facts
+from vera_shared.room.queue_checks import _deps_done
+from vera_shared.room.task_attention import _dependencies, attention_map
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+
+
+def card(name: str, *deps: str, state: str = "open", room: str = "main") -> RoomTaskRow:
+    return RoomTaskRow(room=room, task_id=name, created_by="agent", status=state,
+                       title="restricted title", depends_on=list(deps))
+
+
+async def test_distinct_labels_and_only_cycle_members_are_blocked(sqlite_db: Any) -> None:
+    page = [card("missing", "absent"), card("cancelled", "stopped"), card("ready", "finished"),
+            card("cycle", "hidden"), card("before", "cycle"), card("self", "self")]
+    async with get_session() as db:
+        db.add_all([*page, card("absent", room="other"), card("stopped", state="cancelled"),
+                    card("hidden", "end"), card("end", "cycle"), card("finished", "ready", state="done")])
+        await db.flush()
+        now = utc_naive_now()
+        normal = await attention_map(db, page, now)
+        assert {att.state for att in normal.values()} == {"unassigned"}
+        assert [r.task_id for r in page if await _deps_done(db, r)] == ["ready"]
+        display = await attention_map(db, page, now, for_display=True)
+        assert display["main", "cycle"].state == "blocked"
+        assert display["main", "cycle"].label_ru == display["main", "self"].label_ru == "Циклическая зависимость задач"
+        assert display["main", "missing"].label_ru == "Не найдена необходимая задача"
+        assert display["main", "cancelled"].label_ru == "Необходимая задача отменена"
+        assert display["main", "ready"].state == "unassigned"
+        assert display["main", "before"].state == "waiting"
+        assert display["main", "before"].label_ru == "Ждёт завершения других задач · 1"
+
+
+async def test_one_query_for_deep_off_page_chains_and_shared_branches(
+    sqlite_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = [card(f"root-{i}", "left", "right") for i in range(30)]
+    cards = {(row.room, row.task_id): row for row in page}
+    async with get_session() as db:
+        db.add_all([*page, card("left", "node-0"), card("right", "node-0"),
+                    *(card(f"node-{i}", f"node-{i + 1}") for i in range(100)),
+                    card("node-100", "root-0"), card("unrelated", "unrelated")])
+        await db.flush()
+        read = AsyncMock(wraps=db.execute)
+        monkeypatch.setattr(db, "execute", read)
+        labels = {key: Attention("unassigned", "", None, None, None) for key in cards}
+        assert await _dependencies(db, cards, labels, set()) == set(cards)
+        assert [k for k, att in labels.items() if att.dependency_blocked] == [("main", "root-0")]
+        read.assert_awaited_once()
+        sql = str(read.await_args.args[0])
+        assert "room_tasks.title" not in sql and "room_tasks.note" not in sql
+
+
+async def test_no_cross_room_pairs_or_edges_beyond_terminal_tasks(sqlite_db: Any) -> None:
+    page = [card("a", "first", "completed"), card("b", "second", room="other")]
+    cards = {(row.room, row.task_id): row for row in page}
+    async with get_session() as db:
+        db.add_all([*page, card("first", "cancelled"), card("second", "b", room="other"),
+                    card("second"), card("first", room="other"),
+                    card("completed", "archive", state="done"), card("archive"),
+                    card("cancelled", "ignored", state="cancelled"), card("ignored")])
+        await db.flush()
+        statuses, cycles = await dependency_facts(db, cards, cards)
+        assert statuses == {
+            ("main", "a"): "open", ("main", "first"): "open", ("main", "completed"): "done",
+            ("main", "cancelled"): "cancelled", ("other", "b"): "open", ("other", "second"): "open",
+        }
+        assert cycles == {("other", "b"), ("other", "second")}
