@@ -24,7 +24,6 @@ from vera_shared.room.stall_scope import jira_tracked
 from vera_shared.room.task_lease import _unconfirmed_voice
 from vera_shared.room.task_refs import MAX_REFS
 
-
 INBOX_PREFIX = "vera-inbox-"
 
 
