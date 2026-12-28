@@ -47,7 +47,8 @@ async def test_only_room_message_subscriptions_count(sqlite_db: Any) -> None:
 
 
 async def test_expiry_boundary_and_new_term(sqlite_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    now = utc_naive_now()
+    # В момент тревоги часы сторожа совпадают с серверным created_at сообщения.
+    now = utc_naive_now() - DAY
     monkeypatch.setattr(channel, "utc_naive_now", lambda: now)
     deadline = now + DAY
     await subscribe("carrier", deadline, event_name="blocker", kinds=["message"])
@@ -93,6 +94,32 @@ async def test_no_repeat_after_midnight_or_short_recovery(sqlite_db: Any, monkey
     now += DAY
     await channel.check_subscription()
     assert len(await notices()) == 4
+
+
+@pytest.mark.parametrize("prior", [False, True])
+async def test_two_readers_across_midnight_before_first_write(
+        sqlite_db: Any, monkeypatch: pytest.MonkeyPatch, prior: bool) -> None:
+    midnight = utc_naive_now().replace(hour=0, minute=0, second=0, microsecond=0)
+    if prior:
+        monkeypatch.setattr(channel, "utc_naive_now", lambda: midnight - 2 * DAY)
+        await channel.check_subscription()
+        async with get_session() as db:
+            for msg in await db.scalars(select(Message)):
+                msg.created_at = midnight - 2 * DAY
+    times = iter([midnight - timedelta(seconds=1), midnight + timedelta(seconds=1)])
+    monkeypatch.setattr(channel, "utc_naive_now", lambda: next(times))
+    original = channel.post_message
+
+    async def before_first_write(**fields: Any) -> None:
+        # Оба прохода успевают прочитать историю, затем второй записывает раньше первого.
+        monkeypatch.setattr(channel, "post_message", original)
+        await channel.check_subscription()
+        await original(**fields)
+
+    monkeypatch.setattr(channel, "post_message", before_first_write)
+    await channel.check_subscription()
+    fresh = [m.to_agent for m in await notices() if m.created_at >= midnight]
+    assert sorted(fresh) == ["claude-duet", "dot"]
 
 
 async def test_resume_partial_notification(sqlite_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:

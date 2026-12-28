@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room_events import RoomEventSubscriptionRow as Subscription
@@ -24,9 +24,15 @@ async def deadline(room: str, now: datetime) -> datetime | None:
                     if name == MESSAGE_EVENT or MESSAGE_EVENT in kinds), default=None)
 
 
-async def recipients_since(room: str, keys: set[str], since: datetime) -> set[str]:
+async def offline_keys(room: str, agents: tuple[str, ...], since: datetime) -> dict[str, str]:
+    # У повторной тревоги только один возможный предшественник для каждого адресата.
+    # Два читателя одного состояния получат один ключ даже по разные стороны полуночи.
+    last = select(func.max(Message.id)).where(
+        Message.room == room, Message.from_agent == "watchdog", Message.to_agent.in_(agents),
+        Message.message_id.startswith("dot-offline-")).group_by(Message.to_agent)
     async with get_session() as db:
-        sent = await db.scalars(select(Message.to_agent).where(
-            Message.room == room, Message.from_agent == "watchdog",
-            Message.message_id.in_(keys), Message.created_at > since))
-        return {agent for agent in sent if agent is not None}
+        rows = await db.execute(select(Message.to_agent, Message.id, Message.created_at).where(
+            Message.id.in_(last)))
+        previous = {agent: (key, stamp) for agent, key, stamp in rows}
+    return {agent: f"dot-offline-{agent}-{previous[agent][0] if agent in previous else 0}"
+            for agent in agents if agent not in previous or previous[agent][1] <= since}
