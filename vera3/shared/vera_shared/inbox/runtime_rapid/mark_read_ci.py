@@ -26,9 +26,17 @@ from vera_shared.office.mail_intake.ci_rules import (
     SUPERSEDED,
     live_holder,
     refers_to,
+    verified_targets,
 )
-from vera_shared.office.mail_intake.repository import AGENT, ROOM
-from vera_shared.room.owner_block import BY_HOLDER, owner_block, pause_state
+from vera_shared.office.mail_intake.repository import (
+    AGENT,
+    ROOM,
+    current_qa,
+    development_project_matches,
+    qa_pull_matches,
+)
+from vera_shared.office.pm_ci_provenance import matching_source_hold, source_holds
+from vera_shared.room.owner_block import BY_HOLDER, owner_block, pause_state, snooze_until
 from vera_shared.room.personal import is_personal
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_status import LIVE_STATUSES
@@ -92,10 +100,10 @@ async def _safe_card(s: AsyncSession, card: Task) -> bool:
             and not _owners(card) and not (await owner_block(s, card)).active)
 
 
-async def _handled_incident(s: AsyncSession, card: Task, key: str) -> bool:
+async def _handled_incident(s: AsyncSession, card: Task, key: str, pm_hold: tuple[str, int] | None) -> bool:
     """A verified attempt handed to its actual source PR is being handled despite the wait."""
-    if ((dependency := incident_dependency(card)) is None
-            or (await pause_state(s, ROOM, card.task_id))[BY_HOLDER]):
+    dependency = pm_hold[0] if pm_hold else incident_dependency(card)
+    if dependency is None or (await pause_state(s, ROOM, card.task_id))[BY_HOLDER]:
         return False
     _, repo, run, attempt = key.split(":")
     event = await s.scalar(select(TaskEvent).where(
@@ -111,18 +119,27 @@ async def _handled_incident(s: AsyncSession, card: Task, key: str) -> bool:
     if (not isinstance(prs, list) or any(type(pr) is not int or pr <= 0 for pr in prs)
             or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)):
         return False
-    base = f"https://github.com/{repo}"
-    targets = {f"{base}/actions/runs/{run}", f"{base}/actions/runs/{run}/attempts/{attempt}",
-               f"{base}/commit/{sha}", *(f"{base}/pull/{pr}" for pr in prs)}
+    targets = verified_targets(repo, int(run), int(attempt), sha, prs)
     source = await s.get(Task, (ROOM, dependency))
     if (source is None or source.created_by == AGENT
             or source.status not in ("open", "in_progress", "done")
             or not taken(source) or not refers_to(card.refs, targets)
-            or not refers_to(source.refs, targets)
-            or not await _safe_card(s, source)):
+            or not await _safe_card(s, source) or (await pause_state(s, ROOM, source.task_id))[BY_HOLDER]):
         return False
-    # A paused executor is not working, even if its lease has not expired yet.
-    return not (await pause_state(s, ROOM, source.task_id))[BY_HOLDER]
+    if not pm_hold:
+        return refers_to(source.refs, targets)
+    if (pm_hold[1] != event.id or not await matching_source_hold(s, card, dependency, event)
+            or source.pending_handoff_to or not development_project_matches(source, repo)):
+        return False
+    now = utc_naive_now()
+    for watched in (card, source):
+        if (until := await snooze_until(s, ROOM, watched.task_id)) and until > now:
+            return False
+    if refers_to(source.refs, targets):
+        return True
+    # The failed SHA is bound by the exact hold. The same PR may already have a newer native QA revision.
+    revisions = await current_qa(s, [source.task_id])
+    return qa_pull_matches(source, repo, prs, revisions.get(source.task_id))
 
 
 async def _with_developer(keys: list[str], key: str) -> bool:
@@ -131,9 +148,10 @@ async def _with_developer(keys: list[str], key: str) -> bool:
         cards = list(await s.scalars(select(Task).where(Task.room == ROOM, Task.task_id.in_(keys))))
         if len(cards) != len(set(keys)):
             return False
+        holds = await source_holds(s, cards)
         for card in cards:
             if (not await _safe_card(s, card)
-                    or not taken(card) and not await _handled_incident(s, card, key)):
+                    or not taken(card) and not await _handled_incident(s, card, key, holds.get(card.task_id))):
                 return False
     return True
 
