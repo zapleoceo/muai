@@ -2,7 +2,7 @@ import { box, h, icon, span, tool } from "../kit.js";
 import { APPS } from "../apps.js";
 
 export function createWindow(desk, id) {
-  const {wins, order, stage, compact, layout, onChange, shown, bounds, minimize, fillMenu, raise, drag, keyboardBounds, paintBadges} = desk;
+  const {wins, order, stage, compact, layout, onChange, shown, bounds, minimize, fillMenu, raise, drag, keyboardBounds, repaint} = desk;
   const app = APPS[id];
   const saved = layout.get(id);
   const w = {
@@ -52,6 +52,6 @@ export function createWindow(desk, id) {
   keyboardBounds(w, w.moveHandle, false);
   keyboardBounds(w, grip, true);
   bounds(w);
-  paintBadges();
+  repaint();
   return w;
 }

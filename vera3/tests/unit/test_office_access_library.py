@@ -55,6 +55,7 @@ def test_broker_uses_only_the_current_repository_rules(project, docs):
     assert ("обнови vera3/docs" in prompt) == (docs == "vera3/docs")
     assert ("docs/conventions.md" in prompt) == (docs == "docs/conventions.md")
     assert "Не обходи ограничения" in prompt and "Отчёт передаст исполнитель Офиса" in prompt
+    assert "pytest" in prompt and "-p no:cacheprovider" in prompt and "не ставь" in prompt
 
 
 def test_broker_masks_card_fields_before_truncation() -> None:

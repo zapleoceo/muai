@@ -102,12 +102,10 @@ function route(hash) {
   return true;
 }
 
-/** Сколько вопросов ждут владельца — на кнопке Офиса в доке и на рабочем столе. */
-function badge(state) {
-  if (!state.ready) return;
-  let asks = 0;
-  for (const item of state.items.values()) if (item.asks_owner && item.state !== "done") asks += 1;
-  desk.badge("office", "tasks", asks);
+/** Сводка зависшего (вопросы и блокировки) — на кнопках дока, пунктах меню и в мобильном списке разделов. */
+const ATTENTION_POLL_MS = 60000;
+function attention(state) {
+  if (state.ready && state.meta) desk.setAttention(state.meta);
 }
 
 /** Положение окон и имена исполнителей — на сервере. Не прочиталось за 2 с — стол встаёт по умолчанию, без ошибок. */
@@ -138,7 +136,8 @@ desk.onReveal = board.show;
 const loginDestination = returnCard();
 if (!route(location.hash || loginDestination)) desk.reveal();
 addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
-store.subscribe("tasks", badge);
+store.subscribe("attention", attention);
+setInterval(() => { if (!document.hidden) store.refresh("attention"); }, ATTENTION_POLL_MS);
 watchSignOut();
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive(async (topics) => {

@@ -63,7 +63,9 @@ IDLE = {
     "dispatcher": _PULT - {
         "OFFICE_QA_ENGINE", "ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ",
     },
-    "finance": {*_PULT, "DISPATCHER_MODE", "FINANCE_BYBIT_LEDGER", "PM_ENGINE"},
+    # The department adapters import console routes. The finance process does not call the HTTP attention summary.
+    "finance": {*_PULT, "DISPATCHER_MODE", "FINANCE_BYBIT_LEDGER", "PM_ENGINE",
+                "FINANCE_FEED", "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
 }
 
 

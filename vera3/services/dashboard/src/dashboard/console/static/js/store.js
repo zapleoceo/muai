@@ -265,6 +265,18 @@ store.define("tasks", {
   },
 });
 
+/** Сводка «что зависло» по разделам меню: одна серверная сводка на все окна. Живые темы будят пересчёт;
+ * источники без своей темы (предложения правил, согласования) догоняет `ATTENTION_POLL_MS` в main.js. */
+store.define("attention", {
+  topics: ["tasks", "inbox", "inbox_feed"],
+  keyOf: () => "",
+  async load() {
+    const data = await api.attention();
+    if (!data || typeof data.sections !== "object" || !Array.isArray(data.unavailable)) throw new Error("Неполная сводка");
+    return { meta: data };
+  },
+});
+
 const questionKey = (item) => JSON.stringify([item.room, item.task_id, item.qid]);
 store.define("ownerQuestions", {
   topics: [],
