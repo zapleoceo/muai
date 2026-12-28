@@ -123,9 +123,13 @@ export function automationView(root, ctx) {
     return box("row", rule.can_toggle && h("button", { type: "button", class: "auto-switch", role: "switch",
       "aria-checked": String(rule.enabled), "aria-label": (rule.enabled ? "Поставить на паузу: " : "Включить: ") + rule.title,
       onclick: () => toggle(rule) }, rule.enabled ? "Вкл." : "Выкл."),
-    rule.can_test && h("button", { type: "button", class: "tool", "aria-label": "Пробный запуск: " + rule.title,
-      title: "Пробный запуск", disabled: pendingProbes.has(rule.id),
-      onclick: e => probe(rule, e.currentTarget) }, icon("play", 16)));
+    rule.can_test && probeButton(rule, { class: "tool", "aria-label": "Пробный запуск: " + rule.title,
+      title: "Пробный запуск" }, icon("play", 16)));
+  }
+
+  function probeButton(rule, attrs, ...children) {
+    return h("button", { ...attrs, type: "button", "data-probe-rule": rule.id,
+      disabled: pendingProbes.has(rule.id), onclick: e => probe(rule, e.currentTarget) }, ...children);
   }
 
   async function toggle(rule) {
@@ -137,10 +141,15 @@ export function automationView(root, ctx) {
   }
 
   async function probe(rule, control) {
-    if (pendingProbes.has(rule.id)) return;
+    if (control.disabled || pendingProbes.has(rule.id)) return;
+    function disable(value) {
+      for (const button of root.querySelectorAll("[data-probe-rule]")) {
+        if (button.dataset.probeRule === rule.id) button.disabled = value;
+      }
+    }
     pendingProbes.add(rule.id);
-    control.disabled = true;
     try {
+      disable(true);
       const done = await api(`automation/rules/${rule.origin}/${rule.key}/test`, { request_id: crypto.randomUUID() });
       toast("Проба принята · " + (STATES[done.state] || done.state) + ". Квитанция в журнале.", "success");
       journal = true;
@@ -148,6 +157,7 @@ export function automationView(root, ctx) {
       toast(err.message, "error");
     } finally {
       pendingProbes.delete(rule.id);
+      disable(false);
     }
     await load();
     await loadJournal();
@@ -246,7 +256,7 @@ export function automationView(root, ctx) {
       box("cols", label("Название", title), label("Кому", who)),
       label("Тип", kind), timeFields, eventFields, kinds, conditions,
       label("Инструкция", prompt), h("label", { class: "check" }, enabled, "Включено"),
-      box("row wrap end", !fresh && button("Пробный запуск", () => probe(rule), "plain", "play"),
+      box("row wrap end", rule?.can_test && probeButton(rule, { class: "plain" }, icon("play", 18), "Пробный запуск"),
         button("Закрыть", close, "plain"), h("button", { type: "submit", class: "primary" }, "Сохранить")));
   }
 
