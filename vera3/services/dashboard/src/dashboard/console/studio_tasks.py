@@ -28,8 +28,8 @@ from vera_shared.room.task_fields import PROJECT_RE
 
 from dashboard.console import actions, office_pm, routes, session
 from dashboard.console.contracts import TaskCard
-from dashboard.console.studio_team.repo import documented_help_decisions
 from dashboard.console.studio_team import state as st
+from dashboard.console.studio_team.repo import documented_help_decisions
 
 router = APIRouter(prefix="/console/api/studio", dependencies=[Depends(session.require_console)])
 WRITE = [Depends(actions.require_same_origin)]
