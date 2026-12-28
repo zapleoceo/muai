@@ -81,6 +81,28 @@ async def test_what_cannot_be_read_in_full_is_refused(override) -> None:
     assert "office-proposed/" in await dropped_unapplied(_github(**override), "/r", 1, PULL)
 
 
+@pytest.mark.parametrize("continues", [True, False])
+async def test_a_second_proposal_of_a_file_must_continue_the_first(continues: bool) -> None:
+    last, start = "d" * 40, NEW if continues else OLD
+    second = f"diff --git a/{FLOW} b/{FLOW}\nindex {start}..{last} 100644\n"
+    tree = [{"path": FLOW, "sha": start, "mode": "100644"}, {"path": "office-proposed/run-8.patch",
+                                                            "sha": "second", "mode": "100644"}]
+    read = _github(
+        after={FLOW: (last, "100644")},
+        _r_commits=[{"sha": "pub"}, {"sha": "again"}],
+        _r_pulls_1_commits=[{"sha": "pub"}, {"sha": "again"}],
+        _r_commits_again={"files": [{"filename": "office-proposed/run-8.patch", "status": "added"}]},
+        _r_git_trees_again={"truncated": False, "tree": tree},
+        _r_git_blobs_second={"content": base64.b64encode(second.encode()).decode()})
+    answer = await dropped_unapplied(read, "/r", 1, PULL)
+    assert answer is None if continues else "не продолжает" in answer
+
+
+async def test_a_deleted_file_that_became_a_directory_is_refused() -> None:
+    after = APPLIED | {SCRIPT: ("e" * 40, "040000")}
+    assert "не совпадает" in await dropped_unapplied(_github(after=after), "/r", 1, PULL)
+
+
 async def test_commits_outside_the_pull_request_and_other_branches_are_ignored() -> None:
     elsewhere = [{"sha": "one"}, {"sha": "two"}]
     assert await dropped_unapplied(_github(after={}, _r_pulls_1_commits=elsewhere), "/r", 1, PULL) is None

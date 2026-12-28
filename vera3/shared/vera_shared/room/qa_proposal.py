@@ -61,7 +61,14 @@ async def _tree(read: Read, source: str, ref: str) -> dict[str, tuple[str, str]]
     tree = await read(f"{source}/git/trees/{ref}", {"recursive": "1"})
     if not tree or tree.get("truncated") is not False:
         raise _Refused(f"GitHub не отдал дерево {ref[:8]} полностью")
-    return {item["path"]: (item["sha"], item["mode"]) for item in tree["tree"] if item["type"] != "tree"}
+    # directories stay: a deleted file whose path became a directory is not a deletion
+    return {item["path"]: (item["sha"], item["mode"]) for item in tree["tree"]}
+
+
+def _starts_from(state: Entry, before: Entry) -> bool:
+    if state and before and before[0] is None:      # only the mode changes: any blob, that mode
+        return state[1] == before[1]
+    return state == before
 
 
 async def _own_commits(read: Read, source: str, number: int, expected: int) -> list[str]:
@@ -110,8 +117,11 @@ async def _check(read: Read, source: str, number: int, pull: dict) -> None:
             raise _Refused(f"{patch} не удалось прочитать")
         for path, (before, after) in changes.items():
             was = tree.get(path)
-            if was != before and not (was and before and before[0] is None and was[1] == before[1]):
+            if not _starts_from(was, before):
                 raise _Refused(f"{patch} не соответствует исходному {path}")
+            # a later proposal for the same file must continue the earlier one, or one of the two is lost
+            if path in wanted and not _starts_from(wanted[path], before):
+                raise _Refused(f"{patch} не продолжает прежнее предложение для {path}")
             if after and after[0] is None:          # only the mode changes
                 after = (was[0], after[1]) if was else after
             wanted[path] = after
