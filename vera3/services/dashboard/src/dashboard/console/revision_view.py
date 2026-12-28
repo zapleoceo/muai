@@ -1,9 +1,10 @@
 """Same evidence for the list, changes and detail. No HTTP on the response path."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime
 
 from vera_shared.db.engine import get_session
+from vera_shared.room.task_attention import _fresh
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.contracts import QueueItem
@@ -12,11 +13,11 @@ from dashboard.console.task_links import Link, bindings
 from dashboard.tasks_service import TaskItem
 
 
-def evidence(link: Link, row: Snapshot | None) -> dict:
+def evidence(link: Link, row: Snapshot | None, *, now: datetime | None = None) -> dict:
     base = {"repo": link.repo, "pr": link.number, "qa": link.check, "expected": link.expected}
     if not row or not row.checked or not row.facts:
         return {**base, "sync": "error" if row else "pending"}
-    stale = row.attempted > row.checked or utc_naive_now() - row.checked > timedelta(minutes=15)
+    stale = not _fresh(row, now or utc_naive_now())
     changed = bool(link.expected and not row.facts["sha"].startswith(link.expected))
     return {**base, **row.facts, "checked": row.checked.isoformat() + "Z", "changed": changed,
             "sync": "stale" if stale else "fresh", "ambiguous": link.inferred and changed}
@@ -31,7 +32,8 @@ async def enrich(items: list[QueueItem], raws: list[TaskItem]) -> None:
         # The area is an owner filter. Access is governed by is_personal inside bindings.
         groups.update(await bindings(db, unread))
         known = await snapshots(db, [link for group in groups.values() for link in group])
+        now = utc_naive_now()
         for item in items:
             links = groups.get((item.room, item.task_id), [])
             if links:
-                item.revisions = [evidence(link, known.get((link.repo, link.number))) for link in links]
+                item.revisions = [evidence(link, known.get((link.repo, link.number)), now=now) for link in links]

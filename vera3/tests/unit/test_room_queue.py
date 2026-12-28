@@ -461,6 +461,8 @@ async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_d
                       "stuck", "Разбор проверки"),
         "old_snapshot": ({"state": "open", "ci": "running", "ci_run": 55,
                           "ci_activity": {"status": "in_progress", "updated_at": update}}, "release", None),
+        "failed_refresh": ({"state": "open", "ci": "running", "ci_run": 59,
+                            "ci_activity": {"status": "in_progress", "updated_at": update}}, "release", None),
         "new_head": ({"state": "open", "ci": "running", "ci_run": 56, "sha": "c" * 40,
                       "ci_activity": {"status": "in_progress", "updated_at": update}}, "check", None),
         "paused": ({"state": "open", "ci": "failed", "ci_run": 57,
@@ -480,7 +482,8 @@ async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_d
                                    source_kind="service", at=now - timedelta(minutes=20),
                                    data={"project": "muai", "repo": "muai", "pr": number, "sha": reviewed})
             checked = now - timedelta(minutes=16 if task_id == "old_snapshot" else 1)
-            db.add(Snapshot(repo="muai", number=number, attempted=now, checked=checked,
+            attempted = now if task_id == "failed_refresh" else checked
+            db.add(Snapshot(repo="muai", number=number, attempted=attempted, checked=checked,
                             facts={"sha": reviewed, **facts}))
         await record_event(db, room="main", task_id="paused", kind="paused", agent="owner",
                            source_kind="human", at=now - timedelta(minutes=1), data={"by": "owner"})
@@ -515,15 +518,16 @@ async def test_github_state_change_refreshes_the_card_and_its_waiter(sqlite_db) 
                         depends_on=["release"], created_at=now, updated_at=now),
         ])
     running = {"sha": head, "state": "open", "ci_run": 42, "ci": "running"}
-    await save(("muai", 6), now + timedelta(minutes=1), running)
+    candidates = frozenset({("main", "release")})
+    await save(("muai", 6), now + timedelta(minutes=1), running, candidates)
     async with get_session() as db:
         first, keys = await changed_tasks(db, 0, 20, now)
     assert keys == [("main", "release"), ("main", "waiter")]
-    await save(("muai", 6), now + timedelta(minutes=2), running)
+    await save(("muai", 6), now + timedelta(minutes=2), running, candidates)
     async with get_session() as db:
         _, keys = await changed_tasks(db, first, 20, now)
     assert keys == []
-    await save(("muai", 6), now + timedelta(minutes=3), {**running, "ci": "failed"})
+    await save(("muai", 6), now + timedelta(minutes=3), {**running, "ci": "failed"}, candidates)
     async with get_session() as db:
         _, keys = await changed_tasks(db, first, 20, now)
         row = await db.get(RoomTaskRow, ("main", "release"))

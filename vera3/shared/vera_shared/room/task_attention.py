@@ -108,7 +108,8 @@ def _head_changed(qa: LastEvent, snapshot: Snapshot | None) -> bool:
 
 
 def _fresh(snapshot: Snapshot | None, now: datetime) -> bool:
-    return bool(snapshot and snapshot.checked and now - _SNAPSHOT_TTL <= snapshot.checked <= now)
+    return bool(snapshot and snapshot.checked and snapshot.attempted <= snapshot.checked
+                and now - _SNAPSHOT_TTL <= snapshot.checked <= now)
 
 
 def _confirmed_revert(facts: dict) -> bool:
