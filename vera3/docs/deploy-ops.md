@@ -77,9 +77,20 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    classes or top-level names still run Chromium. Mixed PM modules such as
    `console/office_pm.py` keep the regular interface checks.
    Regular pull request updates run `docs`, `quality`, and up to 24 affected unit
-   test files. Interface changes also run one Chromium job with up to two related
-   test files or a console smoke test. The full suite starts on `release/*` pull
-   requests or the `ready_for_review` event on an individual PR. The browser
+   test files. Interface changes also run one Chromium job: quick selection
+   includes all explicitly changed browser tests and existing mapped screen tests,
+   retaining exact named cases when the multi-screen file itself is unchanged.
+   The mapping also covers the affected agent refresh, access touch and Inbox
+   regressions seen in full CI. Existing ranked related guards (including static
+   build/cache checks) are retained; a mapped case replaces a heuristic whole-file
+   selection for its screen. Mixed mapped/unmapped changes also use the old
+   two-file budget (reduced by explicitly changed browser files) for the unmapped
+   paths. A console smoke test runs when no tests are selected. A missing mapped file falls back to that heuristic;
+   a missing named case runs its existing file. The full suite starts on `release/*` pull
+   requests or the `ready_for_review` event on an individual PR. Quick success is
+   not a full pre-merge receipt: for mixed runtime changes, run full pre-merge
+   (`ready_for_review` or the release branch) and obtain its exact green receipt
+   before merging. The normal push must not substitute quick CI for it. The browser
    gate uses `release_browser_plan`: explicitly mapped screens run all of their
    selected tests (not the quick ranking's two-file cap). Known groups cover Kanban, Virtual Office, Office map, Broker, Finance, Agents/access/policy, Projects, Journal, Wiki and People; multi-screen fixtures use the relevant named cases. Unknown or mixed
    runtime changes retain full Chromium when needed; manual recovery retains the

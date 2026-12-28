@@ -279,8 +279,20 @@ def quick_tests(base: str, head: str) -> dict[str, list[str]]:
     matches = ranked(changed, tests, timings)
     browser_matches = [path for path in matches if path in browser_files]
     explicit = [path for path in browser_matches if path in changed]
-    related = [path for path in browser_matches if path not in changed]
-    browser = explicit + related[:max(0, 2 - len(explicit))]
+    mapped, unmapped = _quick_owned(changed, tests, browser_files)
+    budget = max(0, 2 - len(explicit))
+    related = [path for path in browser_matches if path not in explicit][:budget]
+    # Preserve ranked guards (e.g. static build/cache checks). A mapped case
+    # replaces a whole-file heuristic on its screen, not an explicitly changed test.
+    scoped = {path.split("::", 1)[0] for path in mapped if "::" in path}
+    related = [path for path in related if path not in scoped]
+    if mapped and unmapped and budget:
+        fallback = ranked(unmapped, {path: tests[path] for path in browser_files}, timings)
+        # Mixed diffs also keep a bounded heuristic for the unowned changes.
+        related += [path for path in fallback if path not in explicit and path not in mapped][:budget]
+    selected = list(dict.fromkeys(explicit + mapped + related))
+    whole = {path for path in selected if "::" not in path}
+    browser = [path for path in selected if "::" not in path or path.split("::", 1)[0] not in whole]
     return {
         "unit": [path.removeprefix("vera3/") for path in matches if path not in browser_files][:24],
         "browser": [path.removeprefix("vera3/") for path in browser]
@@ -365,6 +377,58 @@ def _screen_tests(path: str) -> tuple[str, ...] | None:
             files.extend(found)
         return tuple(sorted(set(files))) + tuple(f"test_console_browser.py::{name}" for name in cases)
     return None
+
+
+# Extra quick-only ownership proven by full-CI cross-screen regressions (#1161, #1180).
+# Do not use these extra paths to certify a release as visual-only.
+_AGENT_REFRESH = ("test_console_live_state_browser.py::test_background_agents_refresh_keeps_filters_and_scroll",)
+_ACCESS_TOUCH = ("test_console_section_touch_browser.py::test_touch_controls_in_sections",)
+_QUICK_EXTRA = {
+    **{name: _AGENT_REFRESH for name in (
+        "js/views/agent-directory.js", "css/agents-settings.css", "css/agents-screen.css",
+    )},
+    **{name: _ACCESS_TOUCH for name in (
+        "js/views/agent-access.js", "js/views/agent-access-matrix.js", "js/views/agent-access-model.js",
+        "js/views/studio-source-matrix.js", "css/agent-access.css",
+    )},
+    "js/views/agents-screen.js": _AGENT_REFRESH + _ACCESS_TOUCH,
+    "js/views/inbox-item.js": ("test_inbox_browser.py", "test_inbox_problems_browser.py"),
+    "js/views/kanban.js": ("test_console_browser.py::test_board_live_titles_age_and_reorder_keep_the_right_action",),
+}
+
+
+def _quick_owned(changed: list[str], tests: dict[str, str],
+                 browser_files: set[str]) -> tuple[list[str], list[str]]:
+    """Known screen owners are not ranked out; the old heuristic handles unknown paths."""
+    selected: list[str] = []
+    unmapped: list[str] = []
+    functions: dict[str, set[str]] = {}
+    for path in changed:
+        if path.endswith(".md") or path in tests:
+            continue  # Docs and explicitly changed test files need no ownership lookup.
+        owned = ((_screen_tests(path) or ()) + _QUICK_EXTRA.get(path.removeprefix(_STATIC), ())
+                 if path.startswith(_STATIC) else ())
+        incomplete = not owned
+        for name in owned:
+            file, _, case = ("vera3/tests/unit/" + name).partition("::")
+            if file not in browser_files:
+                incomplete = True
+                continue
+            if case:
+                if file not in functions:
+                    try:
+                        functions[file] = {node.name for node in ast.parse(tests[file]).body
+                                           if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                    except SyntaxError:
+                        functions[file] = set()
+                # A renamed or malformed test still runs its file rather than silently dropping it.
+                if case in functions[file]:
+                    selected.append(file + "::" + case)
+                    continue
+            selected.append(file)
+        if incomplete:
+            unmapped.append(path)
+    return selected, unmapped
 
 
 def _existing_asset(base: str, path: str) -> bool:
