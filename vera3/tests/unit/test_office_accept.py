@@ -406,8 +406,7 @@ async def test_offer_stays_opaque_and_only_accept_reveals_the_task(sqlite_db,
     assert (got.project, got.title) == ("Office", "секретный заголовок")
 
 
-async def test_rounds_follow_the_current_window_and_never_offer_expired(sqlite_db,
-                                                                        canary) -> None:
+async def test_rounds_follow_the_current_window_and_never_offer_expired(sqlite_db, canary, monkeypatch) -> None:
     from datetime import datetime
 
     from vera_shared.db.models_office_offers import OfficeOfferRow
@@ -420,17 +419,21 @@ async def test_rounds_follow_the_current_window_and_never_offer_expired(sqlite_d
     for second, expected in windows:
         assert live.current_round(start, start + timedelta(seconds=second)) == expected
     await _ready(sqlite_db)
+    # Check the deadline at dispatch, independent of how long the subsequent DB reads take.
+    now = utc_naive_now()
+    monkeypatch.setattr(live, "utc_naive_now", lambda: now)
     for task_id, age in (("skipped", 7), ("late", 40)):
         await open_task(sqlite_db, task_id)
         async with sqlite_db() as s:
-            (await s.get(RoomTaskRow, ("main", task_id))).created_at -= timedelta(seconds=age)
+            (await s.get(RoomTaskRow, ("main", task_id))).created_at = now - timedelta(seconds=age)
             await s.commit()
     assert await live.offer_due(router(), "main", "skipped") == 1
     assert await live.offer_due(router(), "main", "late") == 0
     async with sqlite_db() as s:
         rows = (await s.execute(select(OfficeOfferRow))).scalars().all()
     assert [(r.task_id, r.round) for r in rows] == [("skipped", 2)]
-    assert all(r.expires_at > utc_naive_now() for r in rows)
+    assert rows[0].sent_at == now
+    assert rows[0].expires_at == now + timedelta(seconds=3)
 
 
 async def test_rule_writes_are_versioned_with_author_and_reason(sqlite_db) -> None:
