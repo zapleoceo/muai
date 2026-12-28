@@ -1,9 +1,11 @@
 """An automatic pickup cannot race PM's first pass. A direct decision stays a direct decision."""
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from dashboard import pm_supervision
 from dashboard.console import pm_brief_role, pm_first_pass
 from dashboard.console.inbox import delivery_recovery
 from office_pm_helpers import pm_test_route
@@ -109,6 +111,22 @@ async def test_inactive_admission_never_reserves_a_card(broker, monkeypatch, fla
         await db.flush()
         assert await _still_eligible(db, row, utc_naive_now(), "tester")
     assert not await pm_first_pass.start(utc_naive_now())
+
+
+async def test_overdue_pm_return_is_supervised_without_an_initial_lease(broker, monkeypatch):
+    # Exercise the common queue. Self-pickup projects deliberately omit unassigned reminders.
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
+    monkeypatch.setattr(delivery_recovery, "recheck_delivery", AsyncMock(return_value=False))
+    async with get_session() as db:
+        db.add(order("pm-return", fencing_token=0))
+        db.add(Event(room="main", task_id="pm-return", kind="watchdog_action", agent="pm",
+                     data={"action": "pm_requeue"}))
+    now = utc_naive_now() + timedelta(hours=2)
+    assert await pm_supervision.reconcile_office(now) == ["pm-return"]
+    async with get_session() as db:
+        assert await db.get(Item, ("office_pm", "pm-return")) is None
+        assert await db.scalar(select(Event.id).where(
+            Event.task_id == "pm-return", Event.data["action"].as_string() == "pm_followup"))
 
 
 async def test_manual_assignment_returns_and_unrelated_projects_stay_outside_the_hold(broker):

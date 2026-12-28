@@ -16,9 +16,8 @@ from vera_shared.office.pm_admission import (
     requires_brief,
 )
 from vera_shared.office.pm_admission import available as available
-from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION, has_pm_ref
+from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION
 from vera_shared.room.task_events import record_event
-from vera_shared.room.task_refs import MAX_REFS
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import pm_sweep
@@ -27,14 +26,13 @@ from dashboard.console.studio_team import state as st
 log = logging.getLogger(__name__)
 
 
-async def pending_admission(card: Task) -> bool:
+async def pending_admission(db: AsyncSession, card: Task, now: datetime) -> bool:
     """A skipped row still belongs to admission. A reminder must not change its eligibility."""
     try:
-        return bool(card.auto_pickup and card.status == "open" and pm_engine.takes_new() and auto_pickup()
-                    and card.responsible in pm_owner_choice.PENDING_ASSIGNEES
-                    and not card.waiting_reason and len(card.refs or ()) < MAX_REFS
-                    and not has_pm_ref(card.task_id, card.refs or ()) and new_order(card)
-                    and await requires_brief(card))
+        return bool(card.auto_pickup and pm_engine.takes_new() and auto_pickup() and new_order(card)
+                    and not await db.scalar(select(Item.id).where(
+                        Item.kind == pm_intake.KIND, Item.id == card.task_id))
+                    and await requires_brief(card) and await available(db, card, now, pending=False))
     except Exception as exc:
         log.warning("Room PM admission check deferred (%s)", type(exc).__name__)
         return True

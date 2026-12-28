@@ -65,9 +65,10 @@ async def keep_run(s: AsyncSession, who: LeaseHolder, run: ActiveRun, state: str
     now = utc_naive_now()
     stored = await s.scalar(select(Run).where(Run.key == run.key).with_for_update())
     if stored is None:
-        stored = Run(key=run.key, room=run.room, task_id=run.task_id,
-                     principal=run.submitter or who.principal, started_at=now)
+        stored = Run(key=run.key, room=run.room, task_id=run.task_id, started_at=now)
         s.add(stored)
+    # A replacement can reuse the key. Use the journal's author, including a recovered old request.
+    stored.principal = run.submitter or who.principal
     stored.holder_instance, stored.fencing, stored.state = who.instance_id, run.fencing, state
     stored.run_id, stored.context, stored.updated_at = run.run_id or None, _context(run), now
     stored.checks, stored.unclear_since, stored.unclear_reason = 0, run.unclear_since, None

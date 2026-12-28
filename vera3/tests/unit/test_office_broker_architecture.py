@@ -115,26 +115,44 @@ async def test_note_survives_late_busy_and_restart(sqlite_db, env, monkeypatch) 
     assert [r.model for r in broker.submitted] == [ASTRA]
 
 
-async def test_uncertain_handoff_needs_astra_before_a_first_run(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_uncertain_handoff_needs_astra_before_a_first_run(sqlite_db, env, monkeypatch, accepted) -> None:  # noqa: F811
     import test_office_broker_executor as kit
+    from vera_shared.office.executors.broker_adopt import cancel_closed
+    from vera_shared.room.owner_task_actions import cancel_by_owner
 
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{kit.PRINCIPAL}:primary,{OTHER}:primary")
     broker = FakeBroker()
-    broker.catalog, broker.refuse_submit = CATALOG, "unavailable"
+    broker.catalog, broker.lose_answer = CATALOG, accepted
+    broker.refuse_submit = None if accepted else "unavailable"
     first = await kit._ready(sqlite_db, broker)
     await _grant(kit.PRINCIPAL, OTHER)
     await kit.open_task(sqlite_db, "t1")
     await _edit(sqlite_db, title="Архитектура очереди")
     assert await live.offer_due(router(), "main", "t1") == 1
     await first.tick()
-    assert not broker.submitted
+    assert len(broker.submitted) == int(accepted)
     await _crash(sqlite_db)
     await _reopen(sqlite_db)
-    broker.refuse_submit = None
+    broker.refuse_submit, broker.lose_answer = None, False
     other = await _other(broker)
     assert await live.offer_due(router(), "main", "t1") == 1
     await other.tick()
-    assert [r.model for r in broker.submitted] == [ASTRA]
+    assert [r.model for r in broker.submitted] == [kit.MODEL if accepted else ASTRA]
+    author = kit.PRINCIPAL if accepted else OTHER
+    async with sqlite_db() as db:
+        stored = await db.get(OfficeBrokerRunRow, broker.submitted[0].idempotency_key)
+        marks = [e.data["broker_run"] for e in await db.scalars(select(RoomTaskEventRow)
+                 .order_by(RoomTaskEventRow.id)) if "broker_run" in (e.data or {})]
+        assert marks[-1]["principal"] == stored.principal == author
+        assert stored.run_id == 101 and stored.request["model"] == broker.submitted[0].model
+    await _crash(sqlite_db)
+    restarted = await _other(broker)
+    assert restarted.runs[("main", "t1")].submitter == author
+    await _crash(sqlite_db)
+    await cancel_by_owner(room="main", task_id="t1", reason="не нужно")
+    await cancel_closed(first.holder if accepted else restarted.holder, broker)
+    assert broker.cancelled == [101]
 
 
 @pytest.mark.parametrize("failure", [None, "403", "busy", "unavailable", "disconnect", "restart",
