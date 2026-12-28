@@ -103,7 +103,7 @@ def test_a_cut_list_of_files_is_not_a_whole_change():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["open", "merged_exact_tree", "merged_during_rule_with_other_tree"])
+@pytest.mark.parametrize("case", ["open", "merged_exact_tree", "merged_during_checkout_with_other_tree"])
 async def test_the_engine_accepts_a_style_change_without_a_model_only_for_open_prs(
     engine, github, served, monkeypatch, case,  # noqa: F811
 ):
@@ -114,20 +114,20 @@ async def test_the_engine_accepts_a_style_change_without_a_model_only_for_open_p
 
     if case == "merged_exact_tree":
         served(commit(MERGE))
-    elif case == "merged_during_rule_with_other_tree":
-        original = office_qa_github.pull
+    elif case == "merged_during_checkout_with_other_tree":
+        original = office_qa_github.checkout_proof
         github.landed_tree = "1" * 40
 
-        async def pull(repo, number):
-            snapshot = await original(repo, number)
-            if snapshot["state"] == "open":
-                served(commit(MERGE))
-            return snapshot
+        async def checkout(item, current):
+            proof = await original(item, current)
+            assert proof is not None and github.pull["state"] == "open"
+            served(commit(MERGE))
+            return proof
 
-        monkeypatch.setattr(office_qa_github, "pull", pull)
+        monkeypatch.setattr(office_qa_github, "checkout_proof", checkout)
 
     asked, _ = await drive([answer()] if case == "merged_exact_tree" else [])
-    if case == "merged_during_rule_with_other_tree":
+    if case == "merged_during_checkout_with_other_tree":
         assert asked == [] and await state() == "qa_fallback"
         assert not await events(engine, "qa_passed")
         return

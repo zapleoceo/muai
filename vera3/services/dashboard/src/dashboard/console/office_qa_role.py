@@ -366,19 +366,23 @@ async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
 
 async def _build(item: Row, revision: int, data: Row, memo: Row) -> tuple[Any, Row, list[Row]]:
     """(refusal, pull, runs): right before a verdict the PR, its CI and the tested tree must be unchanged."""
-    pull = await _review_pull(item)
     runs = await github.runs_of(item["repo"], item["sha"])
+    current = qa_source.latest_linked_run(item, runs)
+    green = current is not None and current["status"] == "completed" and current["conclusion"] == "success"
+    proof = None
+    if green and current["id"] == memo["ci"] and current.get("run_attempt") == data.get("ci_attempt"):
+        proof = await github.checkout_proof(item, current)
+    # A merge can land while checkout evidence is being read. Read the authoritative PR last.
+    pull = await _review_pull(item)
     if problem := qa_source.pull_problem(item, pull):
         return _refuse(item, revision, problem), pull, []
-    current = qa_source.latest_linked_run(item, runs)
     if pull.get("merged") and not current:
         return _manual(item, revision, "PR слит во время проверки, сверьте checkout в логах CI", checkout=True), pull, []
-    if not current or current["status"] != "completed" or current["conclusion"] != "success":
+    if not green:
         return roles.Wait("CI этого SHA ещё не завершён успешно", POLL_S), pull, []
-    tree = await github.checkout_tree(item, pull, current)
-    if (not tree or current["id"] != memo["ci"] or current.get("run_attempt") != data.get("ci_attempt")
-            or memo["base"] != pull["base"]["sha"] or memo["tree"] != tree):
+    if proof != (pull["base"]["sha"], memo["tree"]) or memo["base"] != pull["base"]["sha"]:
         return _manual(item, revision, "Сборка изменилась или отсутствует квитанция checkout", checkout=True), pull, []
+    tree = memo["tree"]
     if pull.get("merged") and tree != await github.landed_tree(item["repo"], pull):
         return _manual(item, revision, "Дерево слитого PR не подтверждено квитанцией checkout", checkout=True), pull, []
     return None, pull, [_verified_run(item, pull, current, tree)]
