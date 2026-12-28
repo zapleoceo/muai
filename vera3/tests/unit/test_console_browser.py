@@ -75,7 +75,8 @@ STUDIO_SECTIONS = {
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "agent-access", "office-journal"]
 SEARCH_READS = ["overview", "queue"]
-CONNECTOR_READS = ["connectors", "sites", "sites/cloudflare", "duet-wake", "hub/status", "vera/hub/admin"]
+CONNECTOR_READS = ["connectors", "sites", "sites/cloudflare", "duet-wake", "dot-subscription",
+                   "hub/status", "vera/hub/admin"]
 
 
 class LateConnectors:
@@ -695,7 +696,9 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await summary.get_by_text("Какой домен?").wait_for()
     assert await page.locator("#dock button").count() == 5
     assert await page.locator(".win:visible").count() == 0
-    assert await page.locator("#dock [data-id='office'] .counter").inner_text() == "1"
+    ring = page.locator("#dock [data-id='office'] .attn")
+    await ring.wait_for()
+    assert await ring.inner_text() == "1" and await ring.get_attribute("title") == "1 вопрос"
     assert await page.locator("#bar [data-live-status]").count() == 1
     assert await page.locator("b:text('задача')").count() == 0
     assert not await page.locator("#launcher .desk-metrics").get_by_text("Поток событий", exact=True).count()
@@ -887,16 +890,21 @@ async def test_desktop_has_no_task_board_and_ignores_the_saved_area(served, chro
     assert not await page.locator("#launcher").get_by_text("Все задачи").count()
     assert not await page.locator("#launcher").get_by_role("group", name="Область").count()
     assert not [url for url in asked if url.endswith("/api/stuck")]
-    inbox = await page.locator("#launcher .inbox-feed").bounding_box()
-    events = await page.locator("#launcher .now").bounding_box()
+    # The dashboard can refresh between Playwright calls. Compare positions in a single layout.
+    widgets = [".inbox-feed", ".now", ".desk-actions", ".vo-office", ".desk-gantt"]
+    for selector in widgets:
+        await page.locator(f"#launcher {selector}").wait_for(state="visible")
+    inbox, events, asks, office, gantt = await page.locator("#launcher").evaluate(
+        """(root, selectors) => selectors.map(s => root.querySelector(s).getBoundingClientRect().toJSON())""",
+        widgets,
+    )
+    assert all(box["width"] > 0 and box["height"] > 0 for box in (inbox, events, asks, office, gantt))
     # Вопрос владельцу стоит выше всего остального на столе.
-    asks, office = [await page.locator(css).bounding_box() for css in ("#launcher .desk-actions", "#launcher .vo-office")]
     assert asks["y"] + asks["height"] <= office["y"]
     if width > 850:
         assert abs(inbox["y"] - events["y"]) <= 1
         assert inbox["x"] >= events["x"] + events["width"]
         # На месте убранного виджета не остаётся пустой строки.
-        gantt = await page.locator("#launcher .desk-gantt").bounding_box()
         assert 0 <= events["y"] - (gantt["y"] + gantt["height"]) <= 20
     else:
         assert inbox["y"] >= events["y"] + events["height"]

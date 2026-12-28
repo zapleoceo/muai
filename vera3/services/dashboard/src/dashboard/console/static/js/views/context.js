@@ -47,7 +47,6 @@ export function studioContext(desk, { task }) {
     const plans = data.plans.filter(p => !hidden.plans.includes(p.id));
     ctx.team = { ...data, agents: ctx.agents, plans, catalog, allPlans: data.plans,
       scheduler_enabled: schedulerEnabled(data, settings) };
-    ctx.badge("team", "approvals", data.runs.filter((r) => r.state === "review").length);
     return ctx.team;
   }
 

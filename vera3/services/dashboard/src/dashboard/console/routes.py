@@ -25,6 +25,7 @@ from dashboard.console.agent_usage import agent_usage
 from dashboard.console.agents_contracts import AgentsScreen
 from dashboard.console.agents_screen import agents_screen
 from dashboard.console.areas import Area
+from dashboard.console.attention_summary import AttentionSummary, attention_summary
 from dashboard.console.cloudflare_rum import AnalyticsError
 from dashboard.console.contracts import (
     CompletedQueue,
@@ -114,6 +115,11 @@ async def get_desktop_gantt(period: Period = "day", offset: Annotated[int, Query
 @api.get("/desktop/questions", response_model=OwnerQuestions)
 async def get_owner_questions() -> OwnerQuestions:
     return await owner_questions()
+
+
+@api.get("/desktop/attention", response_model=AttentionSummary)
+async def get_attention_summary() -> AttentionSummary:
+    return await attention_summary()
 
 
 @api.get("/queue", response_model=QueueView)

@@ -70,6 +70,32 @@ async def fire() -> st.Row:
     return sorted(await store.rows(), key=lambda r: r["created"])[-1]
 
 
+async def test_scheduled_reports_do_not_read_the_same_sources_twice(broker, monkeypatch):
+    fake, _ = broker
+    reads = [{"tool": "office.activity"}, {"tool": "office.sla", "args": {"days": 7}}]
+    await api.save_grants(AGENT, api.Grants(rev=0, tools=[i["tool"] for i in reads],
+                                           documents=[], prefetch=[decision.Action(**i) for i in reads]))
+    seen_sources = []
+    original = decision.engine.sources.collect
+
+    async def capture(keys):
+        seen_sources.append(keys)
+        return await original(keys)
+
+    monkeypatch.setattr(decision.engine.sources, "collect", capture)
+    event = await fire()
+    assert event["state"] == "done" and len(fake.calls) == 1
+    assert seen_sources == [["queue"]]
+    payload, _ = json.JSONDecoder().raw_decode(fake.calls[0][1].split("\n", 1)[1])
+    assert payload["history"] == event["actions"]
+    assert decision._included_sources(event) == {"activity", "sla"}
+    assert not decision._included_sources({**event, "economy": False})
+    activity, sla = event["actions"]
+    for change in ({"prefetch": False}, {"status": "failed"}, {"result": {}}):
+        assert not decision._included_sources({**event, "actions": [{**a, **change} for a in (activity, sla)]})
+    assert not decision._included_sources({**event, "actions": [{**sla, "args": {"days": 1}}]})
+
+
 async def test_reads_run_before_the_first_and_only_model_call(broker):
     fake, _ = broker
     await grant([READ, LIST])

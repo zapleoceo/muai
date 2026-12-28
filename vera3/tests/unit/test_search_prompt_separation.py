@@ -134,6 +134,32 @@ async def test_every_agent_step_keeps_roles_and_a_stable_system(monkeypatch):
         assert "NOTE-FROM-CODE" in messages[1]["content"].split(f"{tag}>>>", 1)[1]
 
 
+async def test_repeated_search_only_references_the_same_visible_result(monkeypatch):
+    queries = ("lease", "lease payment", "rent")
+    replies = [(json.dumps({"action": "tool", "name": "search_events", "params": {"q": q}}), {}) for q in queries]
+    question = "Когда оплатили?"
+    model = AsyncMock(side_effect=replies + [('{"action":"answer","text":"ok"}', {})])
+    event = {"event_id": 9, "source": "gmail", "preview": OBSERVATION + " аренда" * 60}
+    first = {"found": 1, "events": [event]}
+    changed = {"found": 1, "events": [{**event, "preview": "Сумма изменилась"}]}
+    execute = AsyncMock(side_effect=[first, changed, first])
+    monkeypatch.setattr(agent, "chat_async", model)
+    monkeypatch.setattr(agent, "collect_tools", AsyncMock(return_value=[
+        agent.ToolDescriptor("search_events", "Search", {}, "builtin:search_events")]))
+    monkeypatch.setattr(agent, "execute_tool", execute)
+    trace = await agent.run_agent(user_query=question, initial_context=EVENT, self_context="",
+                                  history_block="", allow_connectors=False)
+    assert trace.answer == "ok" and execute.await_count == 3
+    assert [step["observation"] for step in trace.steps[:-1]] == [first, changed, first]
+    messages = model.await_args.kwargs["messages"]
+    block = _check(messages, "agent-loop", question, OBSERVATION, "Сумма изменилась")
+    assert block.count(OBSERVATION) == 1
+    assert block.count("tool: search_events →") == 3
+    assert "показанная часть совпадает с результатом инструмента №1" in block
+    previous = model.await_args_list[-2].kwargs["messages"]
+    assert len(messages[1]["content"]) - len(previous[1]["content"]) < len(event["preview"])
+
+
 async def test_agent_connector_observation_is_data(monkeypatch):
     model = AsyncMock(return_value=(json.dumps({"action": "answer", "text": "ok"}), {}))
     monkeypatch.setattr(agent, "chat_async", model)

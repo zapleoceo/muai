@@ -5,12 +5,13 @@ import asyncio
 import hmac
 import logging
 import os
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from telethon import TelegramClient
 from vera_shared import telegram_duet as duet
 from vera_shared.auth import internal_secret_ok
+from vera_shared.db import duet_media
 from vera_shared.db import duet_usage as usage
 
 from ingestor_telegram import duet_approved, duet_check, duet_read, duet_send_state
@@ -72,12 +73,16 @@ def router(client: TelegramClient) -> APIRouter:
                 raise usage.Denied(422, "invalid_arguments")
             if isinstance(args, Prepare) and (seen := await duet_send_state.replayed(args, initial.family_id)):
                 return seen  # a retry costs no quota and never touches Telegram
-            audit_id = await usage.reserve(who, operation, getattr(args, "chat_id", None))
+            audit_id = await usage.reserve(who, operation, getattr(args, "chat_id", None),
+                                           review_part=isinstance(args, duet_check.CheckSend) and args.part is not None)
             if isinstance(args, duet_check.CheckSend):
                 return await _checked(args, who, audit_id)
             try:
                 async with asyncio.timeout(25):
-                    result = await duet_read.answer(client, args, pages, initial)
+                    if isinstance(args, duet_media.Upload):
+                        result = await duet_media.put(args, initial.family_id)
+                    else:
+                        result = await duet_read.answer(client, args, pages, initial)
                     grant = await usage.check_scope(who, operation)
                     if grant != initial:
                         raise usage.Denied(403, "grant_changed")
@@ -89,7 +94,11 @@ def router(client: TelegramClient) -> APIRouter:
                 await usage.finish(audit_id, "failed")
                 raise usage.Denied(502, "telegram_unavailable") from None
             if isinstance(args, Prepare):
-                result = await duet_send_state.queued(args, result, grant.family_id)
+                try:
+                    result = await duet_send_state.queued(args, result, grant.family_id)
+                except usage.Denied:
+                    await usage.finish(audit_id, "denied")
+                    raise
             await usage.finish(audit_id, "done", getattr(args, "message_id", None))
             return result
         except usage.Denied as exc:
@@ -106,7 +115,7 @@ def router(client: TelegramClient) -> APIRouter:
         return await serve(operation, token, request)
 
     @routes.post("/hub/{operation}", include_in_schema=False)
-    async def perform_for_hub(operation: Operation, request: Request) -> dict[str, Any]:
+    async def perform_for_hub(operation: Operation | Literal["upload_part"], request: Request) -> dict[str, Any]:
         """Internal path of the MCP hub: the mcp service vouches for the agent with INTERNAL_SECRET;
         rights are re-read from the hub's own tables on every call."""
         if not internal_secret_ok(request.headers.get("x-internal-secret"),
