@@ -18,6 +18,7 @@ from test_inbox_recovery import configure
 from test_pm_engine import BRIEF, drive
 from test_pm_engine import broker as broker_fixture
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -77,6 +78,27 @@ async def test_room_card_admitted_by_supervisor_on_first_pass(broker):
     await pm_supervision.reconcile_office(now)
     assert (await st.require(office_pm.KIND, "first"))["room_event_id"] == row["room_event_id"]
     assert not broker.bodies
+
+
+async def test_first_pass_keeps_talk_recordings_in_their_existing_workflow(broker):
+    now = utc_naive_now()
+    async with get_session() as db:
+        recording = EventRow(source="voice", source_event_id="example-recording", occurred_at=now)
+        command = EventRow(source="voice_command", source_event_id="example-command", occurred_at=now)
+        db.add_all([recording, command])
+        await db.flush()
+        recording_key, command_key = f"vera-inbox-{recording.id}", f"vera-inbox-{command.id}"
+        raw = card(recording_key, created_by="office_dashboard", responsible=selection.SERVER_DISPATCHER,
+                   refs=[{"kind": "event", "ref": str(recording.id)}])
+        directed = card(command_key, created_by="office_dashboard", responsible=selection.SERVER_DISPATCHER,
+                        refs=[{"kind": "event", "ref": str(command.id)}])
+        db.add_all([raw, directed, card("room-order")])
+    assert not await pm_first_pass.pending_admission(raw)
+    assert set(await pm_first_pass.start(now)) == {command_key, "room-order"}
+    assert await st.find(office_pm.KIND, recording_key) is None
+    async with get_session() as db:
+        saved = await db.get(Task, ("main", recording_key))
+        assert saved.auto_pickup and saved.responsible == selection.SERVER_DISPATCHER
 
 
 async def test_skipped_lock_preserves_next_admission_attempt(broker, monkeypatch):
