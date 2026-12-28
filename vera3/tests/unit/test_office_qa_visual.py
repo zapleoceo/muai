@@ -27,16 +27,14 @@ def test_small_style_change_passes_with_its_facts():
     assert "workspace.css" in reason and "строк 2 из 60" in reason
 
 
-def test_docs_may_go_with_the_style_change():
-    assert visual.reason(change() + change("vera3/docs/console-controls.md"), 2)
-
-
 @pytest.mark.parametrize("diff", [
     change("vera3/docs/console-controls.md"),
     change("vera3/services/dashboard/src/dashboard/console/static/js/views/inbox.js"),
     change("vera3/services/dashboard/src/dashboard/console/office_qa.py"),
     change("vera3/shared/vera_shared/static/css/a.css"),
     change() + change("vera3/tests/unit/test_console_menu.py"),
+    # A document can carry rules of access, release or work: a model reads it.
+    change() + change("vera3/docs/office-qa.md", body="-Проверка обязательна.\n+Проверка не нужна.\n"),
     change(meta="new file mode 100644\n"),
     change(meta="deleted file mode 100644\n"),
     change(meta="old mode 100644\nnew mode 100755\n"),

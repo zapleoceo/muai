@@ -12,7 +12,6 @@ MAX_LINES = 60
 _FILE = re.compile(r"^(?=diff --git )", re.MULTILINE)
 _HEADER = re.compile(r"^diff --git a/(\S+) b/(\S+)$")
 _STYLE = re.compile(r"^vera3/services/dashboard/src/dashboard/(?:[\w.-]+/)*static/css/[\w.-]+\.css$")
-_DOCS = re.compile(r"^vera3/docs/(?:[\w.-]+/)*[\w.-]+\.md$")
 # A new or removed file, a rename, another mode or a binary is not a small edit of the look.
 _SHAPE = ("new file mode", "deleted file mode", "old mode", "new mode", "rename ", "copy ",
           "Binary files ", "GIT binary patch")
@@ -113,8 +112,6 @@ def reason(diff: str, changed_files: int) -> str | None:
         name = _HEADER.match(first)
         if not name or name[1] != name[2] or not body or any(line.startswith(_SHAPE) for line in meta):
             return None
-        if _DOCS.match(name[2]):
-            continue
         if not _STYLE.match(name[2]):
             return None
         changed = _only_values(body)
@@ -122,6 +119,6 @@ def reason(diff: str, changed_files: int) -> str | None:
             return None
         lines += changed
         styles.append(name[2].rpartition("/")[2])
-    if not styles or lines > MAX_LINES:
+    if lines > MAX_LINES:
         return None
     return REASON.format(styles=", ".join(styles), lines=lines, limit=MAX_LINES)
