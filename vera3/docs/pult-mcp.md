@@ -38,6 +38,7 @@
 | Проекты | `GET office-projects` | `PUT office-projects/{key}` |
 | Правила | `GET inbox/rules` | `PUT inbox/rules` |
 | Офис | `GET tasks/{room}/{task_id}` | `POST tasks/{room}/{task_id}/answer` |
+| Предложения правил | `GET prompt-proposals`, `GET prompt-proposals/accepted` | `POST prompt-proposals/{ident}` |
 | Финансы | `GET finance/obligations` | `POST finance/obligations/{obligation_id}/edit` |
 
 Обзор Брокера доступен через `GET studio/broker/overview` при наличии маршрута Пульта. В `query.period` передай `24h`, `7d` или `30d`. Сервису требуются права `observability:read` и `usage:read`.
