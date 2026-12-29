@@ -1,6 +1,7 @@
 /** Журнал работы: все действия с карточками Офиса, новые сверху, старые подгружаются при прокрутке. */
 import { api, button, h } from "../kit.js";
 import { cardLink, catchUp, exactTime, facts, journalHead, journalTable } from "./journal-table.js";
+import { journalTimeline } from "./journal-timeline.js";
 
 const UNKNOWN = "Не зафиксировано";
 const SEND = /^(?:prepared|checked|refused|started|sent|failed|unknown): /;
@@ -12,8 +13,8 @@ const RESULTS = {
 };
 const known = (value) => (value && value !== UNKNOWN ? value : null);
 
-const keyOf = ({ at, type, action, agent, reference }) =>
-  [at, type, action, agent, reference?.task ?? reference?.inbox ?? ""].join("|");
+const keyOf = ({ key, at, type, action, agent, reference }) =>
+  key ?? [at, type, action, agent, reference?.task ?? reference?.inbox ?? ""].join("|");
 
 function row(item) {
   const ref = item.reference;
@@ -39,23 +40,28 @@ function row(item) {
 
 export function officeJournalView(root) {
   const table = journalTable({ label: "Журнал работы", more: () => void more() });
+  const timeline = journalTimeline((bucket) => { selected = bucket; void refresh({ graph: false }); });
   const search = h("input", { type: "search", maxLength: 96, placeholder: "Найти: карточка, агент или действие",
     "aria-label": "Поиск по журналу работы" });
   let epoch = 0;
   let known = { items: [], next: null };
   let query = null; // по какому поиску прочитаны записи
+  let selected = null;
+  let applied = null;
   let loading = false;
   let timer = null;
 
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(refresh, 300); });
-  root.replaceChildren(h("div", { class: "page jr-page" }, journalHead("Журнал работы", search), table.root));
+  root.replaceChildren(h("div", { class: "page jr-page" }, journalHead("Журнал работы", search), timeline.root, table.root));
 
-  const read = (q, before) => api("office/journal?" + new URLSearchParams(
-    { period: "60d", summary: "false", q, before: before ?? "" }));
+  const read = (q, before, bucket) => api("office/journal?" + new URLSearchParams(
+    { period: "60d", summary: "false", q, before: before ?? "",
+      ...(bucket ? { from_at: bucket.from_at, until_at: bucket.until_at } : {}) }));
 
   function finish() {
-    table.note(known.next ? "Загружаю ещё…" : known.items.length ? "Это все записи за 60 дней."
-      : query ? "Ничего не нашлось." : "За 60 дней записей нет.");
+    table.note(known.next ? "Загружаю ещё…" : known.items.length
+      ? applied ? "Это все записи интервала." : "Это все записи за 60 дней."
+      : query ? "Ничего не нашлось." : applied ? "В интервале записей нет." : "За 60 дней записей нет.");
     if (known.next) table.watch();
   }
 
@@ -78,7 +84,7 @@ export function officeJournalView(root) {
   function more() {
     if (loading || !known.next) return undefined;
     return load(async () => {
-      const page = await read(query, known.next);
+      const page = await read(query, known.next, applied);
       return () => {
         known = { items: [...known.items, ...page.items], next: page.next };
         table.append(page.items.map(row));
@@ -87,16 +93,19 @@ export function officeJournalView(root) {
   }
 
   /** Обновление ставит новые записи сверху, прочитанные страницы остаются. Новый поиск читается заново. */
-  function refresh({ keepInput = false } = {}) {
+  function refresh({ keepInput = false, graph = true } = {}) {
     if (keepInput && loading) return undefined;
     clearTimeout(timer);
-    if (search.value.trim() !== query) table.note("Загружаю…");
+    const asked = search.value.trim();
+    const bucket = selected;
+    if (graph) void timeline.refresh(asked);
+    if (asked !== query || bucket !== applied) table.note("Загружаю…");
     return load(async () => {
-      const asked = search.value.trim();
-      const fresh = await catchUp(asked === query ? known : { items: [], next: null }, keyOf,
-        (before) => read(asked, before));
+      const fresh = await catchUp(asked === query && bucket === applied ? known : { items: [], next: null }, keyOf,
+        (before) => read(asked, before, bucket));
       return () => {
         query = asked;
+        applied = bucket;
         known = fresh;
         table.set(known.items.map(row));
       };

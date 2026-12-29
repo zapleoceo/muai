@@ -4,6 +4,29 @@
 .jr-head { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-4); }
 .jr-head h1 { font-size:var(--fs-xl); line-height:var(--lh-tight); }
 .jr-head input { flex:1 1 220px; min-width:0; max-width:420px; min-height:var(--target); font-size:var(--fs-m); }
+.jr-timeline { box-sizing:border-box; height:112px; min-width:0; padding:5px 8px; display:grid;
+  grid-template-rows:27px minmax(0,1fr) 16px; gap:4px; border:1px solid var(--line); border-radius:8px; }
+.jr-chart-top,.jr-chart-legend { display:flex; align-items:center; gap:8px; min-width:0; }
+.jr-periods { display:flex; align-items:center; gap:4px; }
+.jr-timeline :is(.jr-periods button,.jr-chart-reset) { min-height:26px; padding:0 5px; font-size:var(--fs-s); white-space:nowrap; }
+.jr-periods [aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+.jr-chart-count { margin-inline-start:auto; white-space:nowrap; font-size:var(--fs-s); color:var(--muted); }
+.jr-chart-reset[hidden] { display:none; }
+.jr-bars { display:flex; align-items:stretch; min-width:0; gap:2px; border-bottom:1px solid var(--line); }
+.jr-bars .jr-bar { display:flex; flex:1 1 0; flex-direction:column-reverse; min-height:0; min-width:0;
+  padding:0; border:0; border-radius:2px 2px 0 0; background:var(--pane); }
+.jr-bars .jr-bar:hover { background:var(--hover); }
+.jr-bars .jr-bar:is([aria-pressed=true],:focus-visible) { outline:2px solid var(--focus); outline-offset:-1px; }
+.jr-segment { display:block; }
+.jr-actions { background:var(--accent); }
+.jr-confirmed { background:var(--good); }
+.jr-problems { background:var(--critical); }
+.jr-chart-bottom { position:relative; min-width:0; color:var(--muted); font-size:var(--fs-s); }
+.jr-chart-legend span { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+.jr-chart-legend .jr-segment { width:7px; height:7px; border-radius:2px; }
+.jr-chart-help:not(:empty) { position:absolute; inset:auto 0 0; padding:3px 5px; z-index:1;
+  color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:4px; pointer-events:none; }
+.jr-chart-state { margin:auto; color:var(--muted); font-size:var(--fs-s); }
 .jr-table { width:100%; border-collapse:collapse; table-layout:fixed; text-align:left; font-size:var(--fs-m); }
 .jr-table[hidden] { display:none; }
 .jr-table th { height:var(--target); color:var(--muted); font-size:var(--fs-s); font-weight:var(--fw-medium); }
