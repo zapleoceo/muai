@@ -33,9 +33,9 @@ from vera_shared.office.outbound_message import (
     PREPARED,
     REFUSED,
     SENT,
+    SERVER_SENT,
     STARTED,
     UNKNOWN,
-    ZALO,
     Actor,
     Message,
     SendRefused,
@@ -131,8 +131,8 @@ async def _confirmed(db: AsyncSession, row: RoomTaskRow, request_id: str | None,
 
 def _sent_without_id(last: dict[str, Any] | None, request_id: str | None) -> None:
     """Старый клиент без ID не начинает вторую заявку с тем же текстом после отправки."""
-    if last and last["step"] == SENT and last.get("channel") == ZALO and request_id is None:
-        raise SendRefused("zalo_same_text_already_sent_pass_new_request_id")
+    if last and last["step"] == SENT and last.get("channel") in SERVER_SENT and request_id is None:
+        raise SendRefused(f"{last['channel']}_same_text_already_sent_pass_new_request_id")
 
 
 async def prepare_request(room: str, task_id: str, message: Message,
@@ -202,7 +202,7 @@ async def start(room: str, task_id: str, key: str, author: Actor, *,
     """Израсходовать проверку прямо перед отправкой.
 
     `owner_approved` — владелец нажал кнопку в боте, это знает сервер. `by_answer` — его «да»
-    ищется среди ответов в карточке, словам автора веры нет. `request_id` (только Zalo) —
+    ищется среди ответов в карточке, словам автора веры нет. `request_id` (Zalo и WhatsApp) —
     повтор отправленной заявки вернёт её итог с `duplicate`, не начиная отправку и не требуя
     связи. `ready` — проверка готовности канала: вызывается только для новой отправки, под
     блокировкой, после всех проверок и до записи `started`; отказ ничего не расходует.
@@ -244,7 +244,7 @@ def _unclear(last: dict[str, Any], outcome: str) -> dict[str, Any]:
 
 async def finish(room: str, task_id: str, key: str, author: Actor, outcome: str,
                  link: str | None = None, request_id: str | None = None,
-                 fingerprint: str | None = None) -> dict[str, Any]:
+                 fingerprint: str | None = None, receipt: str | None = None) -> dict[str, Any]:
     """Итог начатой отправки; `unknown` можно позже уточнить до `sent` или `failed`."""
     if outcome not in OUTCOMES:
         raise ValueError(f"unknown send outcome {outcome!r}")
@@ -259,7 +259,7 @@ async def finish(room: str, task_id: str, key: str, author: Actor, outcome: str,
         if last["author"] != author.name:
             raise SendRefused("only_author_sends")
         return await _write(db, row, author, {
-            **last, "step": outcome, "link": link, **_unclear(last, outcome)})
+            **last, "step": outcome, "link": link, "receipt": receipt, **_unclear(last, outcome)})
 
 
 async def record_direct(room: str, task_id: str, message: Message, author: Actor, outcome: str,
