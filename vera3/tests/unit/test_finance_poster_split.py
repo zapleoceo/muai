@@ -11,11 +11,11 @@ SURFACE = {
     "poster_status": {"fresh": ["row"], "read_status": ["row", "rows", "ops"], "has": ["rows", "ops"],
                       "covers": ["row", "end"], "flow_status": ["op", "row", "rows", "owners"]},
     "poster_rows": {"item": ["row", "owner"], "propose": ["items", "others"]},
-    "poster_overview": {"decide": ["change"], "overview": ["through"]},
+    "poster_overview": {"one": ["ident"], "decide": ["change"], "overview": ["through"]},
     "poster_sync": {"tick": [], "loop": []},
     "poster_names": {},
 }
-INNER = {"_note", "_review", "_points", "_reconciled", "_save_balance", "_balance", "_save", "_end_ms", "_checks",
+INNER = {"_shown", "_note", "_review", "_points", "_reconciled", "_save_balance", "_balance", "_save", "_end_ms", "_checks",
          "_retry", "_cashflow", "_read", "_history"}
 
 
