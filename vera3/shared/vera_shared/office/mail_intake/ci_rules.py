@@ -87,38 +87,46 @@ def task_id_for(run: RunFacts, prs: tuple[int, ...]) -> str:
     return f"ci-{name}-{where}-{run.run_id}"
 
 
-def _headline(run: RunFacts) -> str:
+def _headline(run: RunFacts, outside: str | None = None) -> str:
+    if outside:
+        return "Выкладка остановилась, правка ни при чём"
     return "CI не запустился" if run.never_started else "Упал CI"
 
 
-def next_action(run: RunFacts) -> str:
+def next_action(run: RunFacts, outside: str | None = None) -> str:
+    if outside:
+        return f"Устранить причину: {outside}. Правку не отменять, после этого повторить упавшее задание."
     if run.never_started:
         return ("Открыть прогон по ссылке: GitHub пишет там причину. Проверить файл workflow, вызываемые "
                 "общие workflow, раннеры и оплату Actions, починить и добиться запуска.")
     return "Разобрать падение CI по ссылке на прогон и починить."
 
 
-def _revert_hint(run: RunFacts) -> str:
+def _revert_hint(run: RunFacts, outside: str | None) -> str:
     """Упало уже после слияния: какую правку отменить, если её не чинят новым PR."""
+    if outside:
+        return (f"Причина: {outside}. Отменять правку не нужно. Слитую сервером он выложит повторно сам, "
+                "каждые 15 минут. Слитую вручную: повторите упавшее задание.\n")
     if run.event != "push" or run.head_branch not in ("master", "main") or run.never_started:
         return ""
     return (f"Правка уже слита. Почините новым PR или отмените через PR: git revert -m 1 {run.head_sha}. "
             "Миграции базы назад не откатывать.\n")
 
 
-def summary(run: RunFacts, prs: tuple[int, ...], jobs: tuple[str, ...]) -> str:
+def summary(run: RunFacts, prs: tuple[int, ...], jobs: tuple[str, ...],
+            outside: str | None = None) -> str:
     """Только факты GitHub API: репозиторий, PR, workflow, SHA, упавшие задания, ссылка."""
     where = ", ".join(f"PR #{n}" for n in prs) or (run.head_branch or run.event)
     detail = (f"Ни одно задание не создано, журнала нет. Файл: {run.path or '—'}" if run.never_started
               else f"Упавшие задания: {', '.join(jobs) or '—'}")
-    return (f"{_headline(run)} · {run.repo} · {where} · {run.name or run.event} · {run.head_sha[:12]} · "
-            f"{run.conclusion}\n{detail}\n{_revert_hint(run)}"
+    return (f"{_headline(run, outside)} · {run.repo} · {where} · {run.name or run.event} · {run.head_sha[:12]} · "
+            f"{run.conclusion}\n{detail}\n{_revert_hint(run, outside)}"
             f"{run.url}/attempts/{run.run_attempt}")
 
 
-def card_title(run: RunFacts, prs: tuple[int, ...]) -> str:
+def card_title(run: RunFacts, prs: tuple[int, ...], outside: str | None = None) -> str:
     where = f"PR #{prs[0]}" if prs else (run.head_branch or run.event)
-    return f"{_headline(run)}: {run.repo} {where} — {run.name or run.event}"[:500]
+    return f"{_headline(run, outside)}: {run.repo} {where} — {run.name or run.event}"[:500]
 
 
 def card_refs(run: RunFacts, prs: tuple[int, ...]) -> list[dict[str, str]]:

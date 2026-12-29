@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import httpx
 
-from vera_shared.office.auto_release.config import GITHUB_OWNER, OUTSIDE, Rule
+from vera_shared.office.auto_release.config import GITHUB_OWNER, Rule, outside_reason
 from vera_shared.office.executors.broker_ci_github import (
     changed_files,
     failures,
@@ -200,10 +200,7 @@ class GitHub:
         return any(r["head_sha"] == sha for r in runs) or bool(runs) and await self._contains(rule, runs[0], sha)
 
     async def _outside(self, rule: Rule, run: Row) -> str | None:
-        """Причина остановки, в которой правка не виновата. None: выкладка её не назвала."""
-        names = (step["name"] for job in await self._jobs(rule, run) for step in job.get("steps", ())
-                 if step["conclusion"] == "success")
-        return next((name.removeprefix(OUTSIDE).lstrip(": ") for name in names if name.startswith(OUTSIDE)), None)
+        return outside_reason(await self._jobs(rule, run))
 
     async def _contains(self, rule: Rule, run: Row, sha: str) -> bool:
         return (await self._get(rule, f"compare/{sha}...{run['head_sha']}", per_page=1))["status"] == "ahead"

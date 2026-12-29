@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from vera_shared.office.auto_release.config import outside_reason
+
 API = "https://api.github.com"
 TIMEOUT_S = 10.0
 # GitHub не смог создать задания: сломан файл workflow, не найден общий workflow, отказ по оплате.
@@ -191,15 +193,15 @@ async def prs_of_run(http: httpx.AsyncClient, run: RunFacts) -> tuple[int, ...]:
         return ()
 
 
-async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[str, ...]:
-    """Имена упавших заданий этой попытки — из API, не из письма."""
+async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[tuple[str, ...], str | None]:
+    """Имена упавших заданий этой попытки — из API, не из письма — и причина, если правка ни при чём."""
     if run.never_started:
-        return ()  # заданий нет, а отказ на пустой запрос стоил бы карточки
+        return (), None  # заданий нет, а отказ на пустой запрос стоил бы карточки
     body = await get(http, f"/repos/{run.repo}/actions/runs/{run.run_id}/attempts/"
                             f"{run.run_attempt}/jobs", {"per_page": 50})
-    jobs = body.get("jobs") if isinstance(body, dict) else None
-    return tuple(str(j.get("name"))[:120] for j in jobs or ()
-                 if isinstance(j, dict) and j.get("conclusion") in FAILED)[:MAX_JOBS]
+    jobs = [j for j in (body.get("jobs") if isinstance(body, dict) else None) or () if isinstance(j, dict)]
+    failed = [j for j in jobs if j.get("conclusion") in FAILED]
+    return tuple(str(j.get("name"))[:120] for j in failed)[:MAX_JOBS], outside_reason(failed)
 
 
 async def pull_head(http: httpx.AsyncClient, repo: str, number: int) -> str:
