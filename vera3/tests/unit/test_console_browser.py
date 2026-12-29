@@ -1465,7 +1465,7 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     await shot(page, "375-sessions")
     await work.click()
     detail = page.locator("[data-card='task:main:session-live']")
-    people = detail.locator(".task-now")
+    people = detail.locator(".task-people > div").filter(has=page.locator(".executor-pill"))
     await playwright.expect(people).to_have_count(1)
     await playwright.expect(people).to_contain_text("ИсполнительCodex")
     await playwright.expect(detail.locator("[data-key=service]")).not_to_contain_text("Отвечает")
