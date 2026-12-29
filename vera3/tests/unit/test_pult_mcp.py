@@ -479,6 +479,16 @@ async def test_every_other_post_is_only_a_message(sqlite_db, asked, curator, how
 
 
 @pytest.mark.asyncio
+async def test_direct_ack_uses_a_verified_coordinator_session(sqlite_db, asked, curator):
+    qid = await asked()
+    result = await curator(qid, status="ack", task_id="t", to=questions.question_message_id(qid))
+    assert result["ok"] and await _answers(sqlite_db) == []
+    async with sqlite_db() as db:
+        active = select(pm_engine.taken_up(utc_naive_now())).where(RoomTaskQuestionRow.qid == qid)
+        assert await db.scalar(active)
+
+
+@pytest.mark.asyncio
 async def test_only_the_question_of_the_request_is_closed(sqlite_db, asked, curator):
     first = await asked("Закрываем карточку или доделываем?")
     async with sqlite_db() as db:

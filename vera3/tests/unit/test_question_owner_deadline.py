@@ -183,3 +183,24 @@ async def test_a_confirmed_need_keeps_the_text_and_the_reason(sqlite_db, monkeyp
                                 body="Решает только Дима", in_reply_to=pm_engine.request_id(qid, "claude-duet"))
     assert await _pass(monkeypatch, send, at)
     assert "Какой формат даты?" in send.await_args.args[1] and "Решает только Дима" in send.await_args.args[1]
+
+
+@pytest.mark.parametrize("change", ["personal", "curator"])
+async def test_automatic_delivery_rechecks_the_card_after_handover(sqlite_db, monkeypatch, change):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    qid, send = await _ask(), AsyncMock(return_value=101)
+    at = await _to_the_owner(monkeypatch, send, utc_naive_now())
+    assert await question_handoff.route_next(at, set())
+    if change == "personal":
+        async with get_session() as db:
+            (await db.get(RoomTaskRow, (R, T))).personal = True
+    else:
+        posted, _ = await messages.post_message(
+            room=R, message_id="handling", from_agent="claude-duet", task_id=T, status="ack",
+            body="Разбираюсь", in_reply_to=pm_engine.request_id(qid, "claude-duet", repeat=True))
+        async with get_session() as db:
+            (await db.get(RoomMessageRow, posted["id"])).created_at = at
+
+    assert not await _pass(monkeypatch, send, at)
+    send.assert_not_awaited()
+    assert await _pass(monkeypatch, send, at + WINDOW) is (change == "curator")

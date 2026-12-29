@@ -114,7 +114,7 @@ async def room_post(
             raise ValueError(f"in_reply_to message {in_reply_to} not found in room {room}")
         reply_id = prior["message_id"]
     sender = check_session(me, session)
-    if pm_engine.asks_curator(reply_id):
+    if pm_engine.asks_curator(reply_id) or (me == "dot" and (reply_id or "").startswith("task-q-")):
         sender = await caller_session(me, instance)
     settle, qid = None, pm_engine.question_of(reply_id)
     card = await agent_answer.card_of(_room(room), qid) if qid else None

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from html import escape
 
 from aiogram.types import Message
-from sqlalchemy import String, and_, cast, or_, select
+from sqlalchemy import ColumnElement, String, and_, cast, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +25,7 @@ from vera_shared.office.question_route import in_jira
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.redact_view import redact_view
 from vera_shared.room.office_source import task_original_link
+from vera_shared.room.privacy import personal_card
 from vera_shared.room.task_number import task_number
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.telegram_send import Send
@@ -108,9 +109,14 @@ async def _unchanged(db: AsyncSession, receipt: Item) -> bool:
     return bool(receipt.body == seen)
 
 
+def _automatic_allowed(now: datetime) -> ColumnElement[bool]:
+    return and_(not_paused_by_owner(), ~personal_card(Task), ~pm_engine.taken_up(now))
+
+
 async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. An ambiguous outcome is repeated once, with a note."""
-    now = utc_naive_now().isoformat()
+    at = utc_naive_now()
+    now = at.isoformat()
     mark = aliased(Item)
     query = (select(Question, Task.title, Task.refs, Item, pm_engine.confirmation(), pm_engine.automatic(mark))
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
@@ -120,7 +126,7 @@ async def _claim() -> Delivery | None:
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
     query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(
         or_(pm_engine.owner_turn(mark), Item.id.is_not(None)),  # a refused delivery is repeated here
-        or_(~pm_engine.automatic(mark), not_paused_by_owner()))
+        or_(~pm_engine.automatic(mark), _automatic_allowed(at)))
     async with get_session() as db:
         jira = await in_jira(db)
         found = (await db.execute(query.where(Question.qid.not_in(jira)))).first()
@@ -151,7 +157,8 @@ async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:
         .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
         .join(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
         .outerjoin(mark, pm_engine.mark_of(mark))
-        .where(or_(~pm_engine.automatic(mark), not_paused_by_owner()), Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
+          .where(or_(~pm_engine.automatic(mark), _automatic_allowed(now)), Question.room == office_room(),
+                 Question.status == "open", Task.status.not_in(CLOSED),
                Question.qid.not_in(jira), in_self_pickup(Task.project), Item.body["at"].as_string() <= (now - REMIND_AFTER).isoformat(),
                Item.body["state"].as_string().in_(("sent", "unknown")), Item.body[REMINDED].as_string().is_(None))
         .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))).first()
