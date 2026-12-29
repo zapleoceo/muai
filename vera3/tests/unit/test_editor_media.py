@@ -17,6 +17,7 @@ from editor_kit import (
     CAPTION,
     EDITION,
     LINK,
+    ORDER,
     PLANNED,
     install,
     post,
@@ -237,7 +238,7 @@ async def test_late_retry_keeps_the_planned_edition(sqlite_db, monkeypatch) -> N
     install(monkeypatch, now="2027-01-02T04:30:00+00:00")  # the next Saturday has already come
     event = {"source": "schedule", "created": "2027-01-02T04:30:00+00:00",
              "data": {"payload": {"scheduled_at": PLANNED.isoformat()}}}
-    order = {"scene": "s" * 20, "headline": "Late"}
+    order = {**ORDER, "headline": "Late"}
     action = {"tool": "editor.cover", "args": order}
     grants = {"documents": [], "tools": ["editor.cover"]}
     outcome, _ = await worker._call(event, action, "ticket", grants)
