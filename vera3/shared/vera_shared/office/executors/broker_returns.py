@@ -147,7 +147,8 @@ class _Reading:
             if past.handed is not None:
                 past.handed = replace(past.handed, sha=data["ci"]["head_sha"])
         elif kind == "unblocked":
-            self.give_back((data["remarks"],), again=True)
+            # каждое замечание отдельно: обрезка в задании длинного отчёта CI не съедает слова проверяющего
+            self.give_back((data["remarks"], *data.get("more", ())), again=True)
             past.base_moved = bool(data.get("from_base"))
             past.author, past.author_until = agent, at + AUTHOR_HOLD
             past.why = data.get("why")

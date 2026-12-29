@@ -132,14 +132,14 @@ async def _give_back(card: _Card, remarks: str, *, from_base: bool = False) -> N
         s, row = held
         past = await pickup_returns(s, card.room, card.task_id)
         # Возврат по CI закрывает эту сдачу: замечания проверяющих уходят вместе с ним, иначе они потеряются.
-        remarks = "\n".join([remarks, *await remarks_since(s, row)])
+        written = await remarks_since(s, row)
         if past.reworks < REWORK_LIMIT:
             clear_holder_wait(row)
             return_to_queue(row, by=By.CI, now=utc_naive_now())
             row.note = f"{about}. Карточка вернулась исполнителю."
             await record_event(s, room=card.room, task_id=card.task_id, kind="unblocked", agent=card.agent,
                                source_kind=SERVICE, text=about,
-                               data={"action": CI_RED, "remarks": f"{about}\n{remarks}",
+                               data={"action": CI_RED, "remarks": f"{about}\n{remarks}", "more": written,
                                      "from_base": from_base})
             await s.commit()
             return

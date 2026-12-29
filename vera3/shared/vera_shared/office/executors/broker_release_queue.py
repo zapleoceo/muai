@@ -208,7 +208,6 @@ async def _return_locked(room: str, task_id: str, client: httpx.AsyncClient | No
         parts = [_said(m) for m in found]
         if block is not None and stopped:
             parts.append(f"{GITHUB}: {block.text[:MAX_REMARK]}")
-        text = "\n".join(parts)
         line = (f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли сообщением" if found
                 else "Проверяющий остановил PR на GitHub")
         now = utc_naive_now()
@@ -217,7 +216,7 @@ async def _return_locked(room: str, task_id: str, client: httpx.AsyncClient | No
         row.note = f"{line}. Карточка вернулась разработчику. {row.note or ''}"[:MAX_NOTE]
         await record_event(s, room=room, task_id=task_id, kind="unblocked", agent=developer,
                            source_kind=SERVICE, text=line,
-                           data={"action": REVIEW_REMARK, "remarks": text, "why": WHY if found else WHY_GITHUB,
+                           data={"action": REVIEW_REMARK, "remarks": parts[0], "more": parts[1:], "why": WHY if found else WHY_GITHUB,
                                  "from_base": False,
                                  "messages": [m["id"] for m in found]})
         await s.commit()

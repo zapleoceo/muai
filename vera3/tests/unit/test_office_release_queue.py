@@ -13,7 +13,6 @@ from test_office_broker_ci import (  # noqa: F401
     OWNER,
     PRINCIPAL,
     SHA,
-    TEST,
     _card,
     _finish,
     _handed_in,
@@ -387,15 +386,22 @@ async def test_the_coordinator_is_called_after_the_card_is_unlocked(
     assert held == [0]
 
 
-async def test_a_red_ci_carries_the_remark_written_meanwhile(sqlite_db, pickup, github) -> None:  # noqa: F811
-    await _handed_in(sqlite_db)
+async def test_a_red_ci_carries_the_remark_written_meanwhile(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    async def report(*_) -> str:
+        return "x" * 1900
+
+    monkeypatch.setattr(broker_ci, "failures", report)
+    ex, broker = await _handed_in(sqlite_db)
     await _grant(PRINCIPAL, OWNER)
     await _handed_in_earlier(sqlite_db)
     await _remark(OWNER)
     github.ci("failure")
     await _look(github)
     past = await _past(sqlite_db)
-    assert past.reworks == 1 and REMARK in past.remarks[-1] and TEST in past.remarks[-1]
+    assert past.reworks == 1 and "x" * 1900 in past.remarks[0]
+    await ex.tick()
+    assert REMARK in broker.submitted[-1].prompt  # длинный отчёт CI не вытеснил замечание
 
 
 async def test_a_remark_written_during_ci_returns_the_card(sqlite_db, pickup, github) -> None:  # noqa: F811
