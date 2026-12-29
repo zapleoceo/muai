@@ -71,6 +71,7 @@ from vera_shared.voice_help.tracking import (
 )
 
 from bot_telegram.result_sender import deliver_result, result_unknown, send_final
+from bot_telegram.voice_texts import request_line
 
 log = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ async def tell_cancelled(row: VoiceCommandRow, now: datetime) -> None:
     reason = " ".join(redact_secrets(ending.reason or ending.text).split())[:REASON_CHARS].rstrip(". ") \
         if ending is not None and source_trusted(row.confidence, row.source) else ""
     await queue_notice(row.command_id, CANCELLED_TEXT + (f": {reason}" if reason else "")
-                       + ". Повтори, если ещё нужно.", now)
+                       + ". Повтори, если ещё нужно." + request_line(row), now)
 
 
 async def track_help(send: Send, now: datetime) -> int:
@@ -175,7 +176,7 @@ async def _stall(row: VoiceCommandRow, now: datetime) -> str | None:
             text = NOT_TAKEN_TEXT
         elif answer and await return_to_agents(room, task_id, answer):
             return RETURNED if await mark_returned(row.command_id, state, now, answer) else None
-        if not await queue_notice(row.command_id, f"{text}\n{task_link(task_id, room)}", now):
+        if not await queue_notice(row.command_id, f"{text}{request_line(row)}\n{task_link(task_id, room)}", now):
             log.warning("help-worker: %s, сообщение о простое не поставлено: по команде уже есть другое", row.command_id)
     return STALLED if await mark_stalled(row.command_id, state, now, answer) else None
 
@@ -244,7 +245,7 @@ async def _track_one(send: Send, row: VoiceCommandRow, now: datetime, idle: time
                 await review_result(row.command_id, "execution_ended_without_delivery", now)
         else:
             if row.task_opened_at is None or now - row.task_opened_at <= MAX_RESULT_AGE:
-                await queue_notice(row.command_id, GONE_TEXT, now)
+                await queue_notice(row.command_id, GONE_TEXT + request_line(row), now)
             await review_result(row.command_id, "execution_ended_without_delivery", now)
     return step
 

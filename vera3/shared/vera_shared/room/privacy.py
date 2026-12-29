@@ -18,10 +18,12 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+from vera_shared.office import personal_keepers
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.lease_check import instance_profile, resolve_instance
 from vera_shared.room.personal import (
+    DOT_ACCOUNTS,
     PRIVATE_PROJECTS,
     is_personal,
     private_project,
@@ -42,8 +44,9 @@ async def reader(principal: str, instance: str | None) -> bool:
     """DOT shares its account with developers, so its name comes from the verified instance."""
     if private_recipient(principal, None):
         return True
-    if not instance or not private_recipient(principal, "DOT"):
+    if not instance or principal not in DOT_ACCOUNTS:
         return False
+    await personal_keepers.refresh()
     return private_recipient(principal, await verified_session(principal, instance))
 
 

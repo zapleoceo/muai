@@ -80,6 +80,7 @@ jobs:
       base: ${{ steps.scope.outputs.base }}
       quick: ${{ steps.scope.outputs.quick }}
       quick_parts: ${{ steps.scope.outputs.quick_parts }}
+      browser_parts: ${{ steps.scope.outputs.browser_parts }}
       static_only: ${{ steps.scope.outputs.static_only }}
     steps:
       - uses: actions/checkout@v7
@@ -166,12 +167,14 @@ jobs:
               quick="$(cat "$RUNNER_TEMP/browser-plan")"
             fi
           fi
-          # По коду не видно, какие тесты открывают изменённый экран: привязка по именам пропустила три
-          # файла из #1307. Правка статики Пульта гонит весь браузерный набор теми же восемью группами.
-          if [ "$CI_EVENT" = pull_request ] && ! git diff --quiet "$BASE" "$CI_HEAD" -- vera3/services/dashboard/src/dashboard/console/static; then
+          # Правка одного экрана берёт его тесты, правка общего кода Пульта весь набор теми же восемью
+          # группами (ci_screen_tests.py). Весь набор после слияния идёт фоном в любом случае.
+          if [ "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("full_browser", False))' "$quick")" = True ]; then
             browser=true
             full_browser=true
           fi
+          browser_parts="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]).get("browser_parts", [1])))' "$quick")"
+          echo "browser_parts=$browser_parts" >> "$GITHUB_OUTPUT"
           if [ "$static_only" = true ] && [ "$full" = false ]; then
             browser=false
             full_browser=false
@@ -296,11 +299,11 @@ jobs:
           bash vera3/scripts/ci_gate_vulture.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
       - name: Install monitor test runner
-        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
+        if: steps.base.outputs.monitor == 'true' && (steps.scope.outputs.static_only != 'true' || steps.scope.outputs.full == 'true')
         run: bash vera3/scripts/ci_install.sh monitor
 
       - name: Monitor smoke (OOM and alert flapping)
-        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
+        if: steps.base.outputs.monitor == 'true' && (steps.scope.outputs.static_only != 'true' || steps.scope.outputs.full == 'true')
         working-directory: vera3
         # Эти тесты проверяют shell-скрипт с заглушками, им не нужны общие фикстуры БД.
         run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
@@ -635,7 +638,7 @@ jobs:
       fail-fast: false
       max-parallel: ${{ inputs.background && 4 || 8 }}
       matrix:
-        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || '[1]') }}
+        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || needs.docs.outputs.browser_parts || '[1]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/qa-checkout-proof
@@ -686,6 +689,7 @@ jobs:
         env:
           CONSOLE_E2E: "1"
           TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.quick).browser) }}
+          PYTEST_SHARD: ${{ strategy.job-total > 1 && format('{0}/{1}', matrix.shard, strategy.job-total) || '' }}
         run: |
           python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
       - name: Verify affected tests were selected
