@@ -99,7 +99,8 @@ GitHub. Копия письма с тем же ключом даёт `duplicate`
 Для остальных `mark_failure` пишет:
 
 - событие `ci_failed` (агент `intake`, `source_kind = service`, текущий fencing, в `data` —
-  repo, run, попытка, SHA, PR, задания), текст — `ci_rules.summary` (только факты API);
+  repo, run, попытка, SHA, PR, задания), текст — `ci_rules.summary` (только факты API; у падения после слияния в `master` или `main` ещё готовая
+  команда `git revert -m 1 <SHA>`);
 - сообщение `status = request` держателю живой аренды (`ci_rules.live_holder`); живого
   держателя нет — автору карточки (`created_by`), если это не сам приём. Идентификатор
   сообщения выводится из ключа сигнала, карточки и адресата, поэтому повтор не шлёт второе.
