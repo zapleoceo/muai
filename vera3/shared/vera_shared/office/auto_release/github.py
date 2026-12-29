@@ -73,22 +73,21 @@ class GitHub:
         return (await self._get(rule, f"actions/runs/{run['id']}/jobs", per_page=100))["jobs"]
 
     async def pull_ci(self, rule: Rule, sha: str) -> Outcome:
-        """Решает последний прогон этого SHA. Где нужен полный, после него мог идти короткий, поэтому ищем и раньше."""
+        """Решает последний прогон этого SHA. Успешный прогон без задания `full` ничего не решает."""
         rows = (await self._get(rule, "actions/runs", event="pull_request", head_sha=sha, per_page=100))["workflow_runs"]
         runs = sorted((r for r in rows if r["path"] == f".github/workflows/{rule.ci}.yml" and r["head_sha"] == sha),
                       key=lambda r: r["run_number"], reverse=True)
-        if rule.full is None and runs and runs[0]["conclusion"] == "success":
-            return Outcome("green", runs[0])
-        for run in runs if rule.full else ():
-            if run["conclusion"] == "success":
-                full = [j for j in await self._jobs(rule, run) if j["name"].startswith(rule.full)]
-                if full and all(job["conclusion"] == "success" for job in full):
-                    return Outcome("green", run)
-        if not runs:
-            return Outcome("none")
-        if runs[0]["status"] != "completed":
-            return Outcome("running", runs[0])
-        return Outcome("red" if runs[0]["conclusion"] in RED else "none", runs[0])
+        for run in runs:
+            if run["status"] != "completed":
+                return Outcome("running", run)
+            if run["conclusion"] != "success":
+                return Outcome("red" if run["conclusion"] in RED else "none", run)
+            if rule.full is None:
+                return Outcome("green", run)
+            full = [j for j in await self._jobs(rule, run) if j["name"].startswith(rule.full)]
+            if full and all(job["conclusion"] == "success" for job in full):
+                return Outcome("green", run)
+        return Outcome("none", runs[0] if runs else None)
 
     async def start_ci(self, pull: Row) -> None:
         """Прогон запускает переход из черновика в готовые, SHA остаётся прежним."""

@@ -17,7 +17,7 @@ GITHUB_OWNER = "zapleoceo"
 @dataclass(frozen=True)
 class Rule:
     """ci и deploy: файлы workflow проверки PR и выкладки.
-    full: выкладка этого репозитория ещё требует полный прогон PR; начало имени задания, которого в коротком нет.
+    full: начало имени задания с тестами, которого нет в прогоне черновика. Прогон без него слияния не разрешает.
     None: достаточно любого успешного прогона PR.
     after: имя (run-name) полного прогона основной ветки после слияния. None: такого прогона ещё нет.
     paths: файлы, правка которых запускает CI и выкладку, как `paths` в workflow. None: любые."""
@@ -37,7 +37,7 @@ class Rule:
 RULES = {rule.repo: rule for rule in (
     Rule("muai", "master", "deploy", "deploy", after="Full tests of master",
          paths=r"vera3/(?!docs/.*\.md$).+|\.github/workflows/deploy\.yml"),
-    Rule("AIbroker", "master", "deploy", "deploy", "integration"),
+    Rule("AIbroker", "master", "deploy", "deploy", "affected", after="Full tests of master"),
     Rule("sniffer", "master", "quality", "deploy", "ruff · mypy · pytest"),
     Rule("veranda_my", "main", "ci", "deploy", "MCP на MariaDB"),
     Rule("sim", "main", "ci", "ci"),

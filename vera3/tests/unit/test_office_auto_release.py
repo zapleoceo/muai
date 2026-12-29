@@ -233,6 +233,8 @@ async def test_handed_in_pr_is_merged_deployed_and_closed_without_qa(sqlite_db, 
     hub = Hub(repo)
     await _handed(sqlite_db, repo=repo, progress="Готово.\nИтог для владельца: Меню открывается с первого нажатия.")
     hub.run("success")
+    if hub.rule.after:
+        hub.after("success")
     await hub.tick()
     card = await _card(sqlite_db)
     assert card.lease_holder == NAME and card.fencing_token == 2 and hub.calls == []
@@ -259,10 +261,10 @@ async def test_short_run_is_not_enough_and_the_full_one_is_started(sqlite_db, hu
     assert hub.calls == ["draft", "ready", "merge"]
 
 
-async def test_green_full_run_counts_even_if_a_later_run_is_short_or_red(sqlite_db, hub) -> None:
+async def test_green_run_with_tests_counts_after_a_later_run_without_them(sqlite_db, hub) -> None:
     await _handed(sqlite_db)
     hub.run("success")
-    hub.run("failure", full=False)
+    hub.run("success", full=False)
     await _ticks(hub, 2)
     assert hub.calls == ["merge"]
 
