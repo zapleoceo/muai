@@ -50,11 +50,24 @@ def item(row: dict, owner: poster_owner.Owner) -> dict:
     op, amount, mine = row["op"], Decimal(str(row["amount"])), owner.mine
     live, unknown = row["state"] == CHARGED, row["state"] == MISSING or row["state"] == CHARGED and mine is None
     cafe = op in (TOPUP, DIVIDEND)
+    title, note = row["description"], _note(op, row, mine)
+    direction = "unknown"
+    if op == TOPUP and amount < 0:
+        title = f"Снятие с депозита, операция № {row['number']}"
+    if op == DIVIDEND and row["proof"] != poster_owner.BY_PAYEE:
+        title = f"Операция кафе № {row['number']}"
+        if mine and live:
+            note = "Назначение выплаты не подтверждено"
+    elif live and mine and amount:
+        if op in (OP_TYPE, TOPUP):
+            direction = "deposit"
+        else:
+            direction = "income" if amount > 0 else "expense"
     return {"id": f"deposit:{row['id']}", "movement_day": str(row["day"]), "day": str(row["day"]),
             "account": poster_names.ACCOUNT if op in (OP_TYPE, TOPUP) else poster_names.CAFE_ACCOUNT, "currency": row["currency"],
             "amount": format(abs(amount), "f"),
-            "sign": "" if not (live and mine and amount) else "+" if amount > 0 else "−",
-            "kind": op, "title": row["description"], "note": _note(op, row, mine),
+            "sign": "" if direction == "unknown" else "+" if amount > 0 else "−",
+            "kind": op, "title": title, "note": note, "poster_direction": direction,
             "review": _review(row, owner),
             "seen": poster_owner.fingerprint(row) if cafe else "",
             "account_source": "Poster", "account_owner": "self" if mine else "unknown", "origin": "deposit",
@@ -74,7 +87,7 @@ def propose(items: list[dict], others: list[dict]) -> None:
             amounts[other["currency"], Decimal(other["amount"])].append(other)
     pairs = []
     for row in items:
-        if not row["sign"] or row["kind"] == OP_TYPE or row["account_owner"] != "self":
+        if row.get("poster_direction") == "unknown" or not row["sign"] or row["kind"] == OP_TYPE or row["account_owner"] != "self":
             continue
         # Деньги пришли владельцу: выплаченные дивиденды и возврат с депозита.
         kind = "income" if (row["kind"] == DIVIDEND) == (row["sign"] == "+") and row["kind"] != ORDER else "expense"

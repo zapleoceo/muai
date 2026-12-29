@@ -11,6 +11,7 @@ from dashboard.console.finance import (
     ledger,
     overview,
     poster,
+    poster_coverage,
     poster_names,
     poster_overview,
     poster_owner,
@@ -122,14 +123,14 @@ def cafe(server, monkeypatch):
     """Движение денег кафе: рядом с операциями владельца — чужие."""
     monkeypatch.setenv("VERA_POSTER_TOPUP_CATEGORIES", "70,71")
     monkeypatch.setenv("VERA_POSTER_DIVIDEND_CATEGORIES", "80")
-    monkeypatch.setenv("VERA_POSTER_PAYEE", "Тест | Test")
+    monkeypatch.setenv("VERA_POSTER_PAYEE", "Тест | Test | Test Owner")
     server.answers[poster.CLIENT]["response"][0].update(firstname="Test ", lastname="Owner")
     server.answers[poster.ACCOUNTS] = {"response": [{"account_id": "1", "type": "1"}, {"account_id": "2", "type": "3"}]}
     server.flows = {
         "70": [flow("1", "70", 20000000, "Test Owner topped up the e-Wallet in cash", "2"),
                flow("2", "70", 700, "Test Ownerson topped up the e-Wallet in cash"),
                flow("3", "70", 900, "Тест депозит")],
-        "71": [flow("7", "79", 100, "Test Owner topped up the e-Wallet in cash")], "80": [flow("4", "80", -50000000, " тест", "2"), flow("5", "80", -800, "Чужой secret"),
+        "71": [flow("7", "79", 100, "Test Owner topped up the e-Wallet in cash")], "80": [flow("4", "80", -50000000, " Test Owner", "2"), flow("5", "80", -800, "Чужой secret"),
                          flow("6", "80", -600, "Тест и Чужой")]}
     return server
 
@@ -345,16 +346,16 @@ async def test_own_dividends_and_topups_stay_out_of_income_and_expense(sqlite_db
 
 
 @pytest.mark.parametrize(("comment", "mine"), [
-    ("Тест", True), (" тест. ", True), ("Test", True), ("Дивиденды Тест 1.200.000 со счета", True),
-    ("Тест дивиденды часть счет Степана", True), ("Дивиденды Тест перевод со счета Степана 5млн", True),
-    ("Тест (ушло за краску)", True), ("Тест. В счёт краски.", True), ("Вторая половина дивидендов Тест 700т", True),
-    ("Created by someone@example.com тест", True), ("Created by someone@example.comДивиденды Тест", True),
-    ("Тест Чужой", False), ("Чужой Тест", False), ("Тест, Чужой", False), ("Тест + Чужой", False), ("Тест и Чужой", False),
-    ("Тест/Чужой", False), ("Тест со счета Чужой", False), ("Дивиденды Чужой со счета Теста", False),
-    ("не Тест", False), ("Тест?", False), ("Тест Тест", False), ("Тестов", False),
+    ("Тест Владелец", True), (" тест владелец. ", True), ("Тест", False), ("Дивиденды Тест Владелец 1.200.000 со счета", True),
+    ("Тест Владелец дивиденды часть счет Степана", True), ("Дивиденды Тест Владелец перевод со счета Степана 5млн", True),
+    ("Тест Владелец (ушло за краску)", False), ("Тест Владелец. В счёт краски.", False), ("Вторая половина дивидендов Тест Владелец 700т", True),
+    ("Created by someone@example.com тест владелец", True), ("Created by someone@example.comДивиденды Тест Владелец", True),
+    ("Тест Владелец Чужой", False), ("Чужой Тест Владелец", False), ("Тест Владелец, Чужой", False), ("Тест Владелец + Чужой", False), ("Тест Владелец и Чужой", False),
+    ("Тест Владелец/Чужой", False), ("Тест Владелец со счета Чужой", False), ("Дивиденды Чужой со счета Тест Владелеца", False),
+    ("не Тест Владелец", False), ("Тест Владелец?", False), ("Тест Владелец Тест Владелец", False), ("Тест Владелецов", False),
     ("Created by test@example.com", False), ("", False)])
 async def test_dividend_is_his_only_when_he_is_the_only_payee(comment, mine):
-    assert poster_owner.is_only_payee(comment, ["test", "тест"]) is mine
+    assert poster_owner.is_only_payee(comment, "тест владелец") is mine
 
 
 async def test_client_with_one_name_is_not_proof(sqlite_db, cafe):
@@ -386,20 +387,26 @@ def spent(ident, day, amount, check_sum):
 
 
 def mine_of(rows, points=(), decisions=None):
-    return {ident: o.mine for ident, o in poster_owner.owners(rows, decisions or {}, points).items()}
+    return {ident: o.mine for ident, o in poster_owner.owners(rows, decisions or {}, points, covered=lambda start, end: True).items()}
 
 
 async def test_topup_is_proven_by_the_change_of_the_deposit():
-    # Депозит кончился на втором чеке: всё списанное с нуля равно пополнению.
-    rows = [entry("t", TOPUP, 0, 500), spent("a", 1, 300, 300), spent("b", 2, 200, 900)]
+    # Оба чека с доплатой подтверждают нулевой остаток на границах интервала.
+    start = spent("opening", -1, 100, 300)
+    rows = [start, entry("t", TOPUP, 0, 500), spent("a", 1, 300, 300), spent("b", 2, 200, 900)]
     assert mine_of(rows)["t"] is True
-    assert mine_of([*rows, entry("other", TOPUP, 1, 70)]) | {"a": 0, "b": 0} == {"t": True, "other": None, "a": 0, "b": 0}
+    ownership = mine_of([*rows, entry("other", TOPUP, 1, 70)])
+    assert (ownership["t"], ownership["other"]) == (True, None)
+    # Полное покрытие импорта не доказывает ноль до первого известного остатка.
+    assert mine_of(rows[1:])["t"] is None
+    candidate = entry("unknown", TOPUP, 0, 100)
+    assert mine_of([candidate], [(AT + DAY, Decimal(100))])["unknown"] is None
     # Два одинаковых пополнения не различить, пропавшая операция и лишний донг ничего не доказывают.
     assert mine_of([*rows, entry("twin", TOPUP, 1, 500)])["t"] is None
     assert mine_of([*rows, entry("gone", TOPUP, 1, 9, state="missing")])["t"] is None
-    assert mine_of([entry("t", TOPUP, 0, 501), *rows[1:]])["t"] is None
+    assert mine_of([start, entry("t", TOPUP, 0, 501), *rows[2:]])["t"] is None
     # Чек оплачен полностью: был ли после него ноль, неизвестно.
-    assert mine_of([*rows[:2], spent("b", 2, 200, 200)])["t"] is None
+    assert mine_of([*rows[:-1], spent("b", 2, 200, 200)])["t"] is None
 
 
 async def test_topup_is_proven_between_two_readings():
@@ -645,7 +652,7 @@ async def known(cafe, monkeypatch):
     cafe.answers[poster.CHECKS] = {"response": [check("11", 15000000, date_close=str(int(inside.timestamp() * 1000)))]}
     stamp = inside.astimezone(st.TZ).strftime("%Y-%m-%d %H:%M:%S")
     cafe.flows = {"70": [flow("1", "70", 20000000, "Test Owner topped up the e-Wallet in cash", date=stamp)], "71": [],
-                  "80": [flow("4", "80", -50000000, "Тест", date=stamp)]}
+                  "80": [flow("4", "80", -50000000, "Test Owner", date=stamp)]}
     await st.edit(balances.STORE, "VND", 0, {"snapshots": [{
         "account": poster_names.ACCOUNT, "day": start.date().isoformat(), "balance": "1184000", "provider": "poster",
         "observed_at": start.isoformat(timespec="seconds")}]})
@@ -843,3 +850,115 @@ async def test_transition_ignores_a_check_that_never_charged():
     raw = deposit_repo.transition(None, paid, "t", "s")
     assert deposit_repo.transition(raw, paid, "t", "s") is None
     assert len(deposit_repo.transition(raw, replace(paid, amount=Decimal(8)), "t", "s")["changes"]) == 1
+
+async def test_single_candidate_competes_with_signed_combinations():
+    for alternatives in ((40, 60), (140, -40), (10, -10), (100,)):
+        rows = [entry(str(i), TOPUP, 1, n) for i, n in enumerate((100, *alternatives))]
+        points = [(AT, Decimal(0)), (AT + 2 * DAY, Decimal(100))]
+        assert all(v is None for v in mine_of(rows, points).values())
+
+
+async def test_withdrawal_and_shared_payment_preserve_six_answers(sqlite_db, cafe):
+    cafe.flows["70"] += [flow(str(n), "70", -10000, "Тест депозит") for n in range(20, 25)]
+    await poster_sync.tick()
+    for n in range(20, 25):
+        await decide(TOPUP, str(n), True)
+    await decide(DIVIDEND, "6", True)
+    before = dict(cafe.rows)
+    await poster_sync.tick()
+    assert cafe.rows == before
+    for n in range(20, 25):
+        row = (await rows_of(TOPUP))[str(n)]
+        assert (row["poster_direction"], row["sign"], row["amount"]) == ("deposit", "−", "100")
+        assert "Снятие" in row["title"]
+    shared = (await rows_of(DIVIDEND))["6"]
+    assert (shared["account_owner"], shared["poster_direction"], shared["sign"]) == ("self", "unknown", "")
+    assert "дивиденд" not in (shared["title"] + shared["note"]).lower()
+
+@pytest.mark.parametrize("legacy", ["payee", "sole_payee"])
+async def test_old_payee_proof_waits_for_source_and_incomplete_window_stays_open(legacy):
+    old = entry("old", DIVIDEND, 1, 100, proof=legacy)
+    assert mine_of([old])["old"] is None
+    candidate = entry("new", TOPUP, 1, 100)
+    reading = [(AT + 2 * DAY, Decimal(100))]
+    assert poster_owner.owners([candidate], {}, reading, covered=None)["new"].mine is None
+
+@pytest.mark.parametrize(("comment", "firstname", "lastname", "expected"), [
+    ("Test", "Test", "Owner", "pending"),
+    ("Other Owner", "Test", "Owner", "pending"),
+    ("Test Owner", "Test Owner", "", "pending"),
+    ("Test Owner и Other Owner", "Test", "Owner", "pending"),
+    ("Test Owner", "Test", "Owner", "auto"),
+])
+async def test_payee_requires_the_verified_client_identity(
+    sqlite_db, cafe, monkeypatch, comment, firstname, lastname, expected
+):
+    monkeypatch.setenv("VERA_POSTER_PAYEE", "Test | Other Owner | Test Owner")
+    cafe.answers[poster.CLIENT]["response"][0].update(firstname=firstname, lastname=lastname)
+    cafe.flows["80"][0]["comment"] = comment
+    await poster_sync.tick()
+    assert (await rows_of(DIVIDEND))["4"]["review"] == expected
+
+
+async def test_balance_proof_requires_both_completed_streams_for_this_window(sqlite_db, cafe):
+    scope = poster.account_scope()
+    rows = [entry("candidate", TOPUP, 1, 100)]
+    points = [(AT, Decimal(0)), (AT + 2 * DAY, Decimal(100))]
+    start, end = AT.date(), (AT + 3 * DAY).date()
+
+    async def verdict():
+        doc = await poster_review.load(scope)
+        covered = poster_coverage.verified(doc, poster.coverage_stream())
+        return poster_owner.owners(rows, {}, points, covered=covered)["candidate"].mine
+
+    assert await verdict() is None
+    await poster_sync._checks(start, end, scope)
+    await poster_sync._cashflow(end, end + DAY, scope)
+    assert await verdict() is None
+    await poster_sync._cashflow(start, end, scope)
+    assert await verdict() is True
+
+    # A failed middle day stays open even when a later range succeeds.
+    middle = start + DAY
+    cafe.answers[poster.CHECKS] = 500
+    with pytest.raises(httpx.HTTPStatusError):
+        await poster_sync._checks(middle, middle, scope)
+    cafe.answers[poster.CHECKS] = {"response": []}
+    await poster_sync._checks(end, end, scope)
+    assert await verdict() is None
+    await poster_sync._checks(middle, middle, scope)
+    assert await verdict() is True
+    cafe.flows["70"].append(flow("901", "70", "?", "Test депозит"))
+    await poster_sync._cashflow(middle, middle, scope)
+    assert await verdict() is None
+
+async def test_old_sole_payee_keeps_the_manual_answer_without_claiming_dividends(sqlite_db, cafe, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    cafe.flows["80"][0]["comment"] = "Test"
+    await poster_sync.tick()
+    await decide(DIVIDEND, "4", True)
+    record = shown(cafe, DIVIDEND)["4"]
+    record["raw"]["proof"] = "sole_payee"
+    decisions = (await poster_review.load(poster.account_scope()))["decisions"].copy()
+    for _ in range(2):
+        row = (await rows_of(DIVIDEND))["4"]
+        assert (row["account_owner"], row["poster_direction"], row["sign"]) == ("self", "unknown", "")
+        await poster_sync.tick()
+    assert (await poster_review.load(poster.account_scope()))["decisions"] == decisions
+    saved = shown(cafe, DIVIDEND)["4"]
+    assert saved["amount"] == record["amount"]
+    assert saved["raw"]["changes"][-1]["old"]["proof"] == "sole_payee"
+    assert saved["raw"]["proof"] == "mention"
+
+
+async def test_current_day_coverage_stops_at_each_request(sqlite_db, cafe):
+    scope, stream = poster.account_scope(), poster.coverage_stream()
+    today = datetime.now(st.TZ).date()
+    for name in ("checks", stream):
+        ticket = await poster_coverage.begin(scope, name, today, today)
+        await poster_coverage.finish(scope, name, ticket, complete=True)
+    observed = datetime.now(UTC)
+    covered = poster_coverage.verified(await poster_review.load(scope), stream)
+    start = datetime.combine(today, datetime.min.time(), st.TZ)
+    assert covered(start, start)
+    assert not covered(start, observed)
