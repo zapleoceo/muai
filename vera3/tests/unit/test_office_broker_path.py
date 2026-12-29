@@ -58,3 +58,29 @@ async def test_a_card_returned_by_the_quota_is_taken_by_another_subscription(
     task = await _task(sqlite_db)
     assert (task.status, task.lease_holder) == ("in_progress", OTHER)
     assert (len(empty.submitted), [r.model for r in full.submitted]) == (1, ["gpt-6.1-sol"])
+
+
+async def test_a_card_waits_in_the_queue_while_both_subscriptions_are_empty(
+        sqlite_db, pickup, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary,{OTHER}:primary")
+    claude, codex = FakeBroker(), FakeBroker()
+    ex = await _ready(sqlite_db, claude)
+    other = await _other(codex)
+    await _grant(PRINCIPAL, OTHER)
+    await open_task(sqlite_db, "t1")
+    reset = datetime.now(UTC) + timedelta(hours=3)
+    for executor, broker in ((other, codex), (ex, claude)):  # Codex runs out first, Claude takes the card
+        assert await executor._pick() == "accepted"
+        broker.emit(101, "run.failed", error_class="quota_exhausted", message="m", reset_at=reset.isoformat())
+        await executor.pump()
+    assert await ex._pick() is None and await other._pick() is None
+    task = await _task(sqlite_db)
+    assert (task.status, task.lease_holder, len(codex.submitted), len(claude.submitted)) == ("open", None, 1, 1)
+    async with sqlite_db() as s:  # the reset has come: the pause of the return is over too
+        for event in await s.scalars(select(RoomTaskEventRow)):
+            event.at -= timedelta(hours=3)
+        await s.commit()
+    other._quota_until = datetime.now(UTC) - timedelta(seconds=1)
+    assert await other._pick() == "accepted"
+    task = await _task(sqlite_db)
+    assert (task.status, task.lease_holder, len(codex.submitted)) == ("in_progress", OTHER, 2)
