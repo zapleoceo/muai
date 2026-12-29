@@ -18,6 +18,8 @@ from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_media
 from vera_shared.db import duet_pending as pending
 from vera_shared.db.duet_usage import Denied
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.hub.telegram import family_agent
 
 from ingestor_telegram import duet_own
@@ -35,7 +37,7 @@ def _is_channel(chat_id: int) -> bool:
     return chat_id < 0 and os.getenv("BEER_AI_CHANNEL_ID", "").strip() == str(chat_id)
 
 
-def check_arguments(args: BaseModel) -> None:
+async def check_arguments(args: BaseModel) -> None:
     """What the editor may ask for: a photo with a caption, for the owner or the channel."""
     if isinstance(args, duet_media.Upload):
         fits = args.mode == "photo"
@@ -45,6 +47,23 @@ def check_arguments(args: BaseModel) -> None:
         return
     if not fits or not (duet_own.is_owner(args.chat_id) or _is_channel(args.chat_id)):
         raise Denied(403, "insufficient_scope")
+    if isinstance(args, Prepare) and not await _is_saved_post(args):
+        raise Denied(409, "edition_mismatch")
+
+
+async def _is_saved_post(args: Prepare) -> bool:
+    """The send is exactly the post the editor saved for the current edition and this chat, under its one id."""
+    edition = beer_ai.edition_of(_now())
+    if args.request_id != beer_ai.post_request_id(edition, args.chat_id) or beer_ai.caption_problem(args.text):
+        return False
+    target = beer_ai.CHANNEL if _is_channel(args.chat_id) else beer_ai.OWNER
+    async with get_session() as db:
+        row = await db.get(ConsoleStudioItemRow, (beer_ai.POST_KIND, beer_ai.post_key(edition, target)))
+    saved = row.body if row else {}
+    # The id is a keyed digest of the name, the mode and the SHA-256, `put` and `inspect` hold the bytes to it.
+    return (saved.get("state") in ("preparing", "prepared") and saved.get("caption") == args.text
+            and bool(saved.get("sha256")) and args.attachment_id == duet_media.attachment_id(
+                beer_ai.photo_name(edition), "photo", saved["sha256"]))
 
 
 def _open(chat_id: int) -> bool:
@@ -53,9 +72,8 @@ def _open(chat_id: int) -> bool:
 
 
 def permits(args: Prepare, family: str) -> bool:
-    """True when this send needs no button: the editor's post of the current edition in the channel."""
-    return (family_agent(family) == duet.EDITOR and _open(args.chat_id)
-            and args.request_id == beer_ai.post_request_id(beer_ai.edition_of(_now()), args.chat_id))
+    """True when this send needs no button: the editor's post, already checked, in the channel."""
+    return family_agent(family) == duet.EDITOR and _open(args.chat_id)
 
 
 def is_standing(item: pending.Pending) -> bool:

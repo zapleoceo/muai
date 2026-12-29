@@ -9,9 +9,10 @@ from unittest.mock import AsyncMock
 import pytest
 from bot_telegram import duet_approval, own_messages
 from dashboard.console.department import editor_hub, editor_media
-from editor_kit import install, post, ready_cover, stored
+from dashboard.console.studio_team import state as st
+from editor_kit import CAPTION, install, post, ready_cover, stored
 from ingestor_telegram import duet_approved, duet_standing
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from telegram_duet_support import SECRET as INTERNAL
 from test_editor_media import Hub
 from test_telegram_duet_approval import OWNER
@@ -19,16 +20,40 @@ from test_telegram_hub import add_agent, apps, call, payload
 from test_telegram_hub_check import OTHER, refused
 from test_telegram_upload import PHOTO, Files, chunk, parts
 from vera_shared import telegram_duet as duet
-from vera_shared.beer_ai import ICT, edition_of, post_request_id
+from vera_shared.beer_ai import (
+    ICT,
+    edition_of,
+    photo_name,
+    post_key,
+    post_request_id,
+)
+from vera_shared.beer_ai import OWNER as TO_OWNER
+from vera_shared.db import duet_media
 from vera_shared.db import duet_pending as pending
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_hub import HubAgentRow
+from vera_shared.telegram_text import hidden_links
 
 pytestmark = pytest.mark.asyncio
-CHANNEL, TEXT = -22, "Synthetic caption"
+CHANNEL, TEXT = -22, CAPTION
+VISIBLE = hidden_links(TEXT)[0]
+WEEKLY = "2026-12-26"
 FLAG = "BEER_AI_STANDING_POST"
 NOW = datetime(2026, 12, 26, 4, 5, tzinfo=UTC)
 THIS, PAST = (post_request_id(edition, CHANNEL) for edition in ("2026-12-26", "2026-12-19"))
+
+
+async def save(target="@aibeernhatrang", edition=WEEKLY, **values):
+    """The post as the editor stores it before its prepare call."""
+    await st.put("editor_post", post_key(edition, target), {
+        "edition": edition, "target": target, "caption": TEXT, "state": "preparing",
+        "sha256": chunk(PHOTO)["sha256"], **values})
+
+
+async def forget():
+    async with get_session() as db:
+        await db.execute(delete(ConsoleStudioItemRow).where(ConsoleStudioItemRow.kind == "editor_post"))
 
 
 @asynccontextmanager
@@ -41,11 +66,12 @@ async def editor(monkeypatch, *, permit: str = "on"):
             await add_agent(name, allow=("personal/telegram",))
         a.telegram.upload_file = AsyncMock(return_value="file")
         a.telegram.send_file = AsyncMock(return_value=SimpleNamespace(id=42))
+        await save()
         yield a
 
 
 async def staged(a, agent=duet.EDITOR, **kw):
-    args = {"data": PHOTO, "mode": "photo", "filename": "cover.png", **kw}
+    args = {"data": PHOTO, "mode": "photo", "filename": photo_name(WEEKLY), **kw}
     return payload(await call(a, "telegram_upload_part", agent=agent, **chunk(**args)))["attachment_id"]
 
 
@@ -65,7 +91,7 @@ async def test_current_edition_goes_out_once_without_a_button(sqlite_db, monkeyp
         sent = payload(await prepare(a, ident))
         assert (sent["status"], sent["message_id"]) == ("sent", 42) and not await parts()
         args, options = a.telegram.send_file.await_args
-        assert args[0] == CHANNEL and options["caption"] == TEXT
+        assert args[0] == CHANNEL and options["caption"] == VISIBLE
         assert not await pending.unannounced()
         assert payload(await prepare(a, ident))["message_id"] == 42
         status = payload(await call(a, "telegram_send_status", agent=duet.EDITOR, pending_id=sent["pending_id"]))
@@ -78,15 +104,65 @@ async def test_second_post_of_the_edition_is_refused_even_after_a_new_grant(sqli
         await prepare(a, await staged(a))
         await set_agent(access_generation=7)
         ident = await staged(a)
-        assert "request_id_reused" in refused(await prepare(a, ident, text="Another caption"))
+        await save(caption=TEXT + "b")
+        assert "request_id_reused" in refused(await prepare(a, ident, text=TEXT + "b"))
+        await save()
         assert payload(await prepare(a, ident))["message_id"] == 42
         a.telegram.send_file.assert_awaited_once()
 
 
-@pytest.mark.parametrize("permit,request_id", [("on", PAST), ("on", "beer-ai:extra-post"), ("off", THIS)])
-async def test_without_the_permit_the_owner_gets_his_button(sqlite_db, monkeypatch, permit, request_id) -> None:
-    async with editor(monkeypatch, permit=permit) as a:
-        ready = payload(await prepare(a, await staged(a), request_id=request_id))
+@pytest.mark.parametrize("chat,request_id", [(CHANNEL, PAST), (CHANNEL, "beer-ai:extra-post"), (OWNER, "beer-ai:extra-post"),
+                                             (OWNER, THIS)])
+async def test_any_other_request_id_is_refused(sqlite_db, monkeypatch, chat, request_id) -> None:
+    async with editor(monkeypatch) as a:
+        await save(TO_OWNER)
+        ident = await staged(a, chat_id=chat)
+        assert "edition_mismatch" in refused(await prepare(a, ident, chat_id=chat, request_id=request_id))
+        a.telegram.send_file.assert_not_awaited()
+
+
+async def test_owner_gets_one_test_post_on_any_day(sqlite_db, monkeypatch) -> None:
+    async with editor(monkeypatch, permit="off") as a:
+        monkeypatch.setattr(duet_standing, "_now", lambda: datetime(2026, 12, 30, 12, tzinfo=ICT))
+        await save(TO_OWNER)
+        ident = await staged(a, chat_id=OWNER)
+        mine = {"chat_id": OWNER, "request_id": post_request_id(WEEKLY, OWNER)}
+        first = payload(await prepare(a, ident, **mine))
+        assert first["status"] == "queued"
+        assert "edition_mismatch" in refused(await prepare(a, ident, chat_id=OWNER, request_id="beer-ai:second-post"))
+        assert payload(await prepare(a, ident, **mine)) == first
+        bot = Files()
+        for _ in range(2):
+            await own_messages.deliver_queued(bot, OWNER)
+        assert len(bot.files) == 1
+
+
+@pytest.mark.parametrize("saved,sent", [
+    ({"caption": TEXT + "b"}, {}), ({"sha256": "1" * 64}, {}), ({"sha256": None}, {}), ({"state": "queued"}, {}),
+    ({"state": "failed"}, {}), ({"caption": TEXT[:200]}, {"text": TEXT[:200]}), ({}, {"text": TEXT + "b"})])
+async def test_only_the_saved_post_passes(sqlite_db, monkeypatch, saved, sent) -> None:
+    async with editor(monkeypatch) as a:
+        await save(**saved)
+        assert "edition_mismatch" in refused(await prepare(a, await staged(a), **sent))
+        assert not await pending.unannounced()
+        a.telegram.send_file.assert_not_awaited()
+
+
+async def test_changed_photo_is_refused(sqlite_db, monkeypatch) -> None:
+    async with editor(monkeypatch) as a:
+        assert "edition_mismatch" in refused(await prepare(a, await staged(a, data=PHOTO + b"x")))
+        a.telegram.send_file.assert_not_awaited()
+
+
+async def test_without_a_saved_post_nothing_is_prepared(sqlite_db, monkeypatch) -> None:
+    async with editor(monkeypatch) as a:
+        await forget()
+        assert "edition_mismatch" in refused(await prepare(a, await staged(a)))
+
+
+async def test_without_the_permit_the_owner_gets_his_button(sqlite_db, monkeypatch) -> None:
+    async with editor(monkeypatch, permit="off") as a:
+        ready = payload(await prepare(a, await staged(a)))
         assert ready["status"] == "pending"
         bot = Files()
         await duet_approval._show_previews(bot, OWNER)
@@ -103,8 +179,11 @@ async def test_permit_holds_only_on_saturday_from_eleven(sqlite_db, monkeypatch,
     async with editor(monkeypatch) as a:
         moment = datetime(2026, 12, day, hour, minute, tzinfo=ICT)
         monkeypatch.setattr(duet_standing, "_now", lambda: moment)
-        request_id = post_request_id(edition_of(moment), CHANNEL)
-        assert payload(await prepare(a, await staged(a), request_id=request_id))["status"] == status
+        edition = edition_of(moment)
+        await save(edition=edition)
+        ident = await staged(a, filename=photo_name(edition))
+        request_id = post_request_id(edition, CHANNEL)
+        assert payload(await prepare(a, ident, request_id=request_id))["status"] == status
         assert a.telegram.send_file.await_count == (status == "sent")
 
 
@@ -173,7 +252,7 @@ async def _left_approved(a, monkeypatch) -> str:
 async def test_repeat_finishes_a_post_left_by_a_restart(sqlite_db, monkeypatch) -> None:
     async with editor(monkeypatch) as a:
         await _left_approved(a, monkeypatch)
-        ident = duet_standing.duet_media._id({"filename": "cover.png", "mode": "photo", "sha256": chunk(PHOTO)["sha256"]})
+        ident = duet_media.attachment_id(photo_name(WEEKLY), "photo", chunk(PHOTO)["sha256"])
         for _ in range(2):
             assert payload(await prepare(a, ident))["status"] == "sent"
         a.telegram.send_file.assert_awaited_once()
@@ -214,15 +293,19 @@ async def test_unknown_outcome_is_told_and_never_repeated(sqlite_db, monkeypatch
         a.telegram.send_file.assert_awaited_once()
 
 
-async def test_whole_way_from_the_editor_to_the_receipt(sqlite_db, monkeypatch) -> None:
+@pytest.mark.parametrize("lost", [None, "telegram_send_prepare"])
+async def test_whole_way_from_the_editor_to_the_receipt(sqlite_db, monkeypatch, lost) -> None:
     install(monkeypatch)
     async with editor(monkeypatch) as a:
-        monkeypatch.setattr(editor_hub, "call", Hub(a).call)
+        await forget()
+        hub = Hub(a)
+        hub.lose = lost
+        monkeypatch.setattr(editor_hub, "call", hub.call)
         await ready_cover()
         await post()
         await post("@aibeernhatrang")
         bot = Files()
-        for _ in range(3):
+        for _ in range(5):
             await editor_media.advance()
             await own_messages.deliver_queued(bot, OWNER)
         assert (await stored("@aibeernhatrang"))["receipt"]["message_id"] == 42

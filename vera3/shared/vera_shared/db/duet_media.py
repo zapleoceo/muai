@@ -67,8 +67,12 @@ def _key(family: str, chat: int, attachment_id: str) -> str:
     return _mac("upload", family, chat, attachment_id)
 
 
+def attachment_id(filename: str, mode: str, sha256: str) -> str:
+    return _mac("attachment", filename, mode, sha256)
+
+
 def _id(data: dict) -> str:
-    return _mac("attachment", data["filename"], data["mode"], data["sha256"])
+    return attachment_id(data["filename"], data["mode"], data["sha256"])
 
 
 def _decode(content: str) -> bytes:

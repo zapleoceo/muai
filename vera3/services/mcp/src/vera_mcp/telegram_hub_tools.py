@@ -63,7 +63,7 @@ _REASONS = frozenset("""
     owner_answer_not_found owner_confirmation_required send_not_started send_outcome_unknown_check_history
     expired_before_send revoked_before_send invalid_attachment invalid_part_or_size attachment_invalid
     attachment_in_use part_conflict part_out_of_order upload_storage_full attachment_incomplete
-    attachment_hash_mismatch use_document_for_this_format
+    attachment_hash_mismatch use_document_for_this_format edition_mismatch
 """.split())
 
 

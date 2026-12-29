@@ -25,6 +25,7 @@ from editor_kit import (
     stored,
 )
 from fastapi import HTTPException
+from ingestor_telegram import duet_standing
 from test_telegram_duet_approval import OWNER
 from test_telegram_hub import APPROVAL, add_agent, apps, call, payload
 from test_telegram_upload import Files, parts
@@ -58,6 +59,7 @@ class Hub:
 async def running(monkeypatch):
     install(monkeypatch)
     async with apps(monkeypatch) as a:
+        monkeypatch.setattr(duet_standing, "_now", lambda: PLANNED)
         await add_agent(duet.EDITOR, allow=("personal/telegram",))
         double = Hub(a)
         monkeypatch.setattr(editor_hub, "call", double.call)

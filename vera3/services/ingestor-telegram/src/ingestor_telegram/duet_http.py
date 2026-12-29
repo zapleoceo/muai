@@ -79,7 +79,7 @@ def router(client: TelegramClient) -> APIRouter:
             except ValueError:
                 raise usage.Denied(422, "invalid_arguments") from None
             if isinstance(who, usage.HubCaller) and who.agent == duet.EDITOR:
-                duet_standing.check_arguments(args)
+                await duet_standing.check_arguments(args)
             if isinstance(args, Prepare) and (args.request_id is None) == isinstance(who, usage.HubCaller):
                 # Hub sends must carry a request_id; the OAuth connector never has one.
                 raise usage.Denied(422, "invalid_arguments")
