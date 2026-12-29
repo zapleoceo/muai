@@ -130,8 +130,7 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (room, task_id))
         past = await pickup_returns(s, room, task_id)
-        if (row is None or past.reworks >= REWORK_LIMIT or await _hand_in(s, room, task_id) is None
-                or (await owner_block(s, row)).active):
+        if row is None or await _hand_in(s, room, task_id) is None or (await owner_block(s, row)).active:
             return None  # вернуть её всё равно нельзя: GitHub не спрашиваем
         handed: Handed | None = past.handed
         found = _PULL.fullmatch(handed.pr or "") if handed else None

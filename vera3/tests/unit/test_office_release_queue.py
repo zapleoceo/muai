@@ -29,7 +29,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.office.executors import broker_ci
+from vera_shared.office.executors import broker_ci, broker_release_queue
 from vera_shared.office.executors.broker_release_queue import RemarkWatch
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
 from vera_shared.office.revision_snapshot import Snapshot
@@ -301,6 +301,17 @@ async def test_a_card_another_agent_blocked_stays_blocked(sqlite_db, pickup, git
     await _remark(OWNER)
     assert await _poke(_review()) == []
     assert (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_a_block_over_the_limit_calls_the_coordinator_once(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _snapshot(sqlite_db, "block")
+    monkeypatch.setattr(broker_release_queue, "REWORK_LIMIT", 0)
+    await _poke(_review())
+    await _poke(_review())
+    alerts = [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
+    assert len(alerts) == 1 and (await _card(sqlite_db)).status == "blocked"
 
 
 async def test_a_fixed_remark_does_not_return_the_next_hand_in(sqlite_db, pickup, github) -> None:  # noqa: F811
