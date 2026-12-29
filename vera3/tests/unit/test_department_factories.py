@@ -154,7 +154,10 @@ async def test_factories_validation_and_inputs():
     catalog = factories.catalog()
     assert [s["id"] for s in catalog] == ["office", "vera", "broker", "knowledge", "editor"]
     tools = {t["id"]: t for s in catalog for t in s["tools"]}
-    assert {k for k, t in tools.items() if t["write"]} == {"knowledge.save", "office.create_task"}
+    assert {k for k, t in tools.items() if t["write"]} == {
+        "editor.cover", "editor.text_photo", "knowledge.save", "office.create_task",
+    }
+    assert tools["editor.public_search"]["write"] is False
     assert all(t["schema"]["additionalProperties"] is False for t in tools.values())
     assert "client_id" not in tools["office.create_task"]["schema"]["properties"]
     for name, args in (("unknown", {}), ("broker.models", {"key": "x"}),
