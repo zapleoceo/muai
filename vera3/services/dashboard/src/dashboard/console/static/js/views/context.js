@@ -71,7 +71,9 @@ export function studioContext(desk, { task }) {
       if (!ctx.focus()) ctx.open("office", "tasks");
       return show(import("./office.js"), m => m.newTask(ctx, { title, text }));
     },
-    profile: (a, tab) => show(import("./staff.js"), m => m.profile(ctx, a, tab)),
+    profile: (a, tab, beforeOpen) => show(import("./staff.js"), m => {
+      if (!beforeOpen || beforeOpen()) m.profile(ctx, a, tab);
+    }),
     /** Панель участника на карте. `search` — запасной поиск, если его записи уже нет. */
     openAgent: target => ctx.open("team", "agents-live", { ...target, routeKey: "agents-live" }),
     openExecutor: person => ctx.openAgent({ reference: person.reference || person.registration_reference,
