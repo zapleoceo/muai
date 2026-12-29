@@ -1,6 +1,7 @@
-FROM python:3.14-slim
+FROM python:3.12-slim
 WORKDIR /app
-RUN pip install --no-cache-dir torrent-search-mcp==4.9.0
+COPY shared/constraints/ /constraints/
+RUN pip install --no-cache-dir -c /constraints/default.txt torrent-search-mcp==4.9.0
 COPY services/torrent-search/src/ ./
 COPY services/torrent-search/smoke.py ./
 RUN python -B smoke.py
