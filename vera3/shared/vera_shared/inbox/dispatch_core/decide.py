@@ -24,6 +24,7 @@ from vera_shared.inbox.dispatch_core.verdict import (
     with_marks,
 )
 from vera_shared.inbox.policy import BOTH, Policy, confidence_threshold, load_policy
+from vera_shared.inbox.project_prompts import default_project_prompt
 from vera_shared.inbox.project_rules import inbox_project_key
 from vera_shared.inbox.routing import JIRA_ONLY, LOW_CONFIDENCE, SECOND_OUTAGE
 from vera_shared.timeutil import utc_naive_now
@@ -183,6 +184,8 @@ async def decide(item: InboxItem, ports: Ports, *, idem_prefix: str, live: bool 
         return done(NO_TEXT.reaction, f"rule:{NO_TEXT.rule}", rules_version=rules.version)
     profile = (policy.project_rules if policy else
                await ports.project_rules(project) if project and ports.project_rules else None)
+    if project and not profile:
+        profile = default_project_prompt(project)
     queue = ports.queue.queue
     attempts: list[dict[str, Any]] = []
     idem_key = f"{idem_prefix}-{item.id}"
