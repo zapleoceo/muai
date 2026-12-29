@@ -170,6 +170,9 @@ It compares against the last verified full Chromium ancestor, covering all merge
 If there is no usable evidence, it runs Chromium.
 The full Chromium suite also runs nightly, and a manually started background run keeps the full suite by default.
 The background workflow cannot deploy. Manual runs without a receipt use their own queue.
+If several deployments schedule an automatic run for the same master SHA, the second run checks for a completed
+successful full run on that SHA with a successful `test` job. It records the existing run in its summary and reuses
+that result. A pending, cancelled or failed run does not suppress the checks.
 `sqlite_db` creates the tables once per process and hands every test a copy of that file:
 creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
 Images are built early only when a Dockerfile or a dependency list changed; otherwise the deploy builds
