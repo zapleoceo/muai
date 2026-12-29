@@ -23,6 +23,7 @@ PARALLEL_MAX = 16
 #: что принимает Брокер в /v1/agent/runs, в секундах
 WALL_RANGE = (10, 7200)
 IDLE_RANGE = (5, 1800)
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _PROJECT_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 
 
@@ -40,6 +41,8 @@ class DeveloperSettings:
     projects: tuple[str, ...] | None = None
     wall_timeout_s: int = 3600
     idle_timeout_s: int = 600
+    #: глубина размышления; None — как решит сама модель
+    effort: str | None = None
 
     def __post_init__(self) -> None:
         named = (self.model, *(self.models or ()))
@@ -55,11 +58,14 @@ class DeveloperSettings:
         for value, (low, high) in ((self.wall_timeout_s, WALL_RANGE), (self.idle_timeout_s, IDLE_RANGE)):
             if type(value) is not int or not low <= value <= high:
                 raise ValueError("timeout")
+        if self.effort is not None and self.effort not in EFFORTS:
+            raise ValueError("effort")
 
     def over(self, worker: BrokerWorker) -> BrokerWorker:
         return replace(worker, model=self.model, models=self.models, max_parallel=self.max_parallel,
                        projects=None if self.projects is None else frozenset(self.projects),
-                       wall_timeout_s=self.wall_timeout_s, idle_timeout_s=self.idle_timeout_s)
+                       wall_timeout_s=self.wall_timeout_s, idle_timeout_s=self.idle_timeout_s,
+                       effort=self.effort)
 
 
 @dataclass(frozen=True)
@@ -71,7 +77,7 @@ class SavedDeveloper:
 def _read(principal: str, body: dict[str, Any]) -> SavedDeveloper | None:
     try:
         named = {key: None if body.get(key) is None else tuple(body[key]) for key in ("models", "projects")}
-        times = {key: body[key] for key in ("wall_timeout_s", "idle_timeout_s") if key in body}
+        times = {key: body[key] for key in ("wall_timeout_s", "idle_timeout_s", "effort") if key in body}
         return SavedDeveloper(int(body["version"]), DeveloperSettings(
             model=body["model"], max_parallel=body["max_parallel"], **named, **times))
     except (KeyError, TypeError, ValueError) as exc:

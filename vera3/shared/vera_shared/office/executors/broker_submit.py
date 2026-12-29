@@ -268,7 +268,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             capability=w.capability, account_id=w.account_id, project_key=project,
             task_id=task.task_id, prompt="\n\n".join(p for p in parts if p),
             idempotency_key=run.key, model=run.pick.launched,
-            wall_timeout_s=w.wall_timeout_s, idle_timeout_s=w.idle_timeout_s,
+            wall_timeout_s=w.wall_timeout_s, idle_timeout_s=w.idle_timeout_s, effort=w.effort,
             publish_message=publish_message(task.task_id),
             base_branch=run.rework.branch if run.rework else None,
             base_sha=run.rework.sha if run.rework else None,

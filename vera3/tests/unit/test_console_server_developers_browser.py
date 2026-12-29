@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 import test_console_browser as browser
-from dashboard.console import broker_models
+from dashboard.console import broker_models, broker_resources
 from playwright.async_api import expect
-from test_console_server_developers import MODELS
+from test_console_server_developers import ACCOUNTS, PAGE
 from vera_shared.llm.templates_executor import RULES
 
 served = browser.served
@@ -19,7 +19,8 @@ async def test_models_and_count_are_saved_from_the_studio(served, chromium, widt
                        "broker-codex=codex:gpt-6.1-sol@owner/3,broker-claude=claude:claude-sonnet-5-5@claude-2")
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "muai")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "aibroker")
-    monkeypatch.setattr(broker_models, "broker_model_list", AsyncMock(return_value={"models": MODELS, "providers": []}))
+    monkeypatch.setattr(broker_models, "broker_model_list", AsyncMock(return_value=PAGE))
+    monkeypatch.setattr(broker_resources, "subscriptions", AsyncMock(return_value=ACCOUNTS))
     page, errors = await browser.open_console(chromium, served, width)
     try:
         await page.evaluate("location.hash='agents-live'")
@@ -27,8 +28,19 @@ async def test_models_and_count_are_saved_from_the_studio(served, chromium, widt
         panel = page.get_by_role("region", name="Серверные разработчики")
         codex = panel.locator('[data-principal="broker-codex"]')
         claude = panel.locator('[data-principal="broker-claude"]')
-        await expect(codex.get_by_role("group", name="Доступные модели").get_by_role("checkbox")).to_have_count(2)
-        await expect(claude.get_by_text("Брокер сейчас не отдаёт")).to_be_visible()
+        await expect(codex.get_by_role("group", name="Доступные модели").get_by_role("checkbox")).to_have_count(5)
+        for name, why in (("gpt-gone", "подписка сейчас не отдаёт"), ("gpt-off", "выключена в Брокере")):
+            await expect(codex.get_by_role("checkbox", name=name)).to_be_disabled()
+            await expect(codex.locator("label", has_text=name)).to_contain_text(why)
+        await expect(claude.get_by_text("Брокер такую модель не знает")).to_be_visible()
+        await expect(codex.locator(".sd-group summary")).to_have_text([
+            "Claude по подписке · CLAUDE_A · claude-2 · 1", "Claude по подписке · CLAUDE_A · owner · 1",
+            "gemini · по API · 1", "openrouter · по API · 1"])
+        for index, why in ((0, "работает по другой подписке"), (2, "только по API, за деньги"), (3, "только по API")):
+            group = codex.locator(".sd-group").nth(index)
+            await group.locator("summary").click()
+            await expect(group.locator("li small, li .sub").first).to_have_text(" · " + why)
+        await browser.shot(page, f"server-developer-models-{width}")
         save = codex.get_by_role("button", name="Сохранить")
         await expect(save).to_be_disabled()
         await codex.get_by_role("checkbox", name="gpt-6.1-sol").uncheck()
@@ -37,6 +49,8 @@ async def test_models_and_count_are_saved_from_the_studio(served, chromium, widt
         wall = codex.get_by_label("Сколько минут может идти прогон")
         await expect(wall).to_have_value("60")
         await wall.fill("90")
+        effort = codex.get_by_label("Глубина размышления")
+        await effort.select_option(label="Высокая")
         await codex.get_by_role("checkbox", name="aibroker").uncheck()
         await count.fill("6")
         await page.evaluate("dispatchEvent(new Event('focus'))")
@@ -47,6 +61,7 @@ async def test_models_and_count_are_saved_from_the_studio(served, chromium, widt
         await expect(codex.get_by_role("checkbox", name="gpt-6.1-sol")).not_to_be_checked()
         await expect(count).to_have_value("6")
         await expect(wall).to_have_value("90")
+        await expect(effort).to_have_value("high")
         await expect(codex.get_by_role("checkbox", name="aibroker")).not_to_be_checked()
         await codex.get_by_role("checkbox", name="gpt-6.2-astra").uncheck()
         await expect(save).to_be_disabled()

@@ -108,7 +108,8 @@ async def _deployed(gh: GitHub, release: Release, pull: Row, deploy: Row) -> Non
         if full.state == "red":
             await undo.failed(gh, release, pull, full, undo.FULL_RUN)
             return
-        if full.state == "none" and utc_naive_now() - at(pull["merged_at"]) > STARTS:
+        # от конца выкладки: в muai прогон запускает она, а сама она часто ждёт очереди дольше STARTS
+        if full.state == "none" and utc_naive_now() - at(deploy["updated_at"]) > STARTS:
             await back(release, f"слит и выложен ({pull['merge_commit_sha']}), но полный прогон после слияния не начался. "
                                 "Запустите его и проверьте результат.")
         if full.state != "green":

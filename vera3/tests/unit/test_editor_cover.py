@@ -7,7 +7,7 @@ import pytest
 from dashboard.console import studio_broker
 from dashboard.console.department import editor_cover, editor_media
 from dashboard.console.studio_team import state as st
-from editor_kit import EDITION, MODEL, ORDER, PLANNED, SCENE, drawn, install, png
+from editor_kit import EDITION, MODEL, ORDER, PLANNED, SCENE, STORY, drawn, install, png
 from fastapi import HTTPException
 from PIL import Image
 
@@ -24,7 +24,7 @@ async def test_story_reaches_the_image_model_and_the_picture_is_kept(sqlite_db, 
     await editor_media.advance()
     [(request, _, target)] = broker.posts
     text = request["messages"][-1]["content"]
-    assert SCENE in text and ORDER["headline"] in text and "no recognizable person" in text
+    assert all(part in text for part in (STORY, *ORDER["anchors"], SCENE, ORDER["headline"], "no recognizable person"))
     # Only this subscription model may answer, and the option that switches off its image tool is absent.
     assert request["key_tier"] == "subscription" and request["subscription_models"] == [request["model"]] == [MODEL["id"]]
     assert "no_shell" not in request and target == {"capability": "chat:fast"}
@@ -35,7 +35,7 @@ async def test_story_reaches_the_image_model_and_the_picture_is_kept(sqlite_db, 
     again = await editor_cover.cover(**ORDER, scheduled_at=PLANNED, request_id="r2")
     assert again["state"] == "ready" and len(broker.posts) == 1
     with pytest.raises(HTTPException) as conflict:
-        await editor_cover.cover(SCENE + " at night", "Agents at work", PLANNED, "r3")
+        await editor_cover.cover(**{**ORDER, "scene": SCENE + " at night"}, scheduled_at=PLANNED, request_id="r3")
     assert conflict.value.status_code == 409
 
 
@@ -71,7 +71,7 @@ async def test_failed_drawing_repeats_and_then_stops(sqlite_db, monkeypatch, rep
         await editor_media.advance()
     assert (await row())["state"] == "failed" and len(broker.jobs) == editor_cover.ATTEMPTS
     assert await editor_cover.image(EDITION) is None
-    assert (await editor_cover.cover(SCENE + " again", "New try", PLANNED, "r2"))["state"] == "queued"
+    assert (await editor_cover.cover(**{**ORDER, "headline": "New try"}, scheduled_at=PLANNED, request_id="r2"))["state"] == "queued"
 
 
 async def test_refused_request_is_not_sent_forever(sqlite_db, monkeypatch) -> None:
