@@ -89,7 +89,7 @@ async def test_pipeline(broker):
 
 
 async def test_each_step_uses_the_agent_version_current_when_it_is_sent(broker):
-    first, second = [s["agent"] for s in (await st.require("plan", "morning"))["steps"]]
+    first, second = (s["agent"] for s in (await st.require("plan", "morning"))["steps"])
     version = await edit_agent(first, "Первая правка")
     run = await _morning_in_review(broker)
     await edit_agent(second, "Вторая правка")
