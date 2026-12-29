@@ -15,9 +15,9 @@ import yaml
 VERA = Path(__file__).resolve().parents[2]
 SCRIPT = VERA / "scripts" / "ci_reuse_tests.py"
 module = runpy.run_path(str(SCRIPT))
-merged_head, passed_full_ci = module["merged_head"], module["passed_full_ci"]
+merged_head, passed_ci = module["merged_head"], module["passed_ci"]
 REPO, SHA = "owner/repo", "a" * 40
-FULL_RUN = [{"name": name, "conclusion": "success"} for name in module["FULL_RUN_JOBS"]]
+GATE = [{"name": name, "conclusion": "success"} for name in module["GATE_JOBS"]]
 
 
 @pytest.fixture
@@ -84,7 +84,7 @@ def test_rerun_checkout_receipt_reads_both_parents_from_a_shallow_clone(repo, tm
 def api(run=None, jobs=None, missing=0):
     entry = {"id": 7, "event": "pull_request", "conclusion": "success", "head_sha": SHA,
              "path": ".github/workflows/deploy.yml", "head_repository": {"full_name": REPO}} | (run or {})
-    listed = FULL_RUN if jobs is None else jobs
+    listed = GATE if jobs is None else jobs
 
     def fetch(path):
         if path.endswith("/runs/7/jobs?per_page=100"):
@@ -94,10 +94,10 @@ def api(run=None, jobs=None, missing=0):
     return fetch
 
 
-def test_green_full_run_of_the_head_is_enough():
-    chromium = [{"name": "console-e2e", "conclusion": "skipped"}, {"name": "typecheck", "conclusion": "success"}]
-    assert passed_full_ci(REPO, SHA, api())
-    assert passed_full_ci(REPO, SHA, api(jobs=[*FULL_RUN, *chromium]))
+def test_green_quick_run_of_the_head_is_enough():
+    quick = [{"name": "test", "conclusion": "skipped"}, {"name": "test-shard", "conclusion": "skipped"}]
+    assert passed_ci(REPO, SHA, api())
+    assert passed_ci(REPO, SHA, api(jobs=[*GATE, *quick]))
 
 
 @pytest.mark.parametrize("run", [
@@ -105,15 +105,15 @@ def test_green_full_run_of_the_head_is_enough():
     {"path": ".github/workflows/other.yml"}, {"head_repository": {"full_name": "fork/repo"}}, {"head_repository": None},
 ])
 def test_any_other_run_is_not_a_proof(run):
-    assert not passed_full_ci(REPO, SHA, api(run))
+    assert not passed_ci(REPO, SHA, api(run))
 
 
-@pytest.mark.parametrize("name", module["FULL_RUN_JOBS"])
-def test_a_quick_run_or_a_missing_job_is_not_a_full_run(name):
-    without = [job for job in FULL_RUN if job["name"] != name]
-    for jobs in (without, [*without, {"name": name, "conclusion": "skipped"}], [*FULL_RUN, FULL_RUN[0]]):
-        assert not passed_full_ci(REPO, SHA, api(jobs=jobs))
-    assert not passed_full_ci(REPO, SHA, api(missing=1))
+@pytest.mark.parametrize("name", module["GATE_JOBS"])
+def test_a_missing_gate_job_is_not_a_proof(name):
+    without = [job for job in GATE if job["name"] != name]
+    for jobs in (without, [*without, {"name": name, "conclusion": "skipped"}], [*GATE, GATE[0]]):
+        assert not passed_ci(REPO, SHA, api(jobs=jobs))
+    assert not passed_ci(REPO, SHA, api(missing=1))
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])
@@ -132,7 +132,7 @@ def test_cli_ships_two_pull_requests_merged_one_after_another(repo, monkeypatch,
     second = commit("second")
     git("checkout", "-q", "master")
     main = module["main"]
-    monkeypatch.setitem(main.__globals__, "passed_full_ci", lambda _, head, __: head in (first, second))
+    monkeypatch.setitem(main.__globals__, "passed_ci", lambda _, head, __: head in (first, second))
     monkeypatch.setenv("CI_EVENT", "push")
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     for topic in (first, second):
@@ -231,8 +231,12 @@ def test_deploy_needs_the_proof_or_every_green_test():
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
-    shards = [f"test-shard ({n})" for n in jobs["test-shard"]["strategy"]["matrix"]["shard"]]
-    assert [name for name in module["FULL_RUN_JOBS"] if "(" in name] == shards
+    assert "needs.test-shard.result == 'success'" in jobs["test"]["if"]
+    background = jobs["full-after-merge"]
+    assert background["if"] == "github.event_name == 'push' && needs.docs.outputs.tested == 'true'"
+    assert background["permissions"] == {"actions": "write"} and "background=true" in background["steps"][0]["run"]
+    assert "inputs.background != true" in jobs["deploy"]["if"]
+    assert "full-after-merge" not in jobs["deploy"]["needs"]
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
                    "needs.docs.outputs.tested == 'true'", "github.event_name == 'workflow_dispatch'",

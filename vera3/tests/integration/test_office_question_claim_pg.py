@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import os
 from contextvars import ContextVar
-from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -62,10 +61,9 @@ async def test_a_bot_with_an_old_snapshot_sends_nothing(pg, monkeypatch, state):
             claim = await db.get(bot.Item, receipt)
             claim.body = {**claim.body, **({"retry_at": "2000-01-01"} if state == "refused" else {})}
             (await db.get(RoomTaskRow, ("main", "t"))).project = "muai"
-            question = await db.get(bot.Question, asked["qid"])
             if state == "reminder":
-                question.asked_at = question.asked_at - bot.REMIND_AFTER - timedelta(minutes=1)
-    query_width = 4 if state == "reminder" else 5  # the columns of the query to stop: a reminder, a claim
+                claim.body = {**claim.body, "at": "2000-01-01T00:00:00"}
+    query_width = 5 if state == "reminder" else 6  # the columns of the query to stop: a reminder, a claim
     execute = AsyncSession.execute
 
     async def gated(self, statement, *args, **kwargs):

@@ -64,15 +64,25 @@ async def _reconciled(rows: list[dict], doc: dict, owners: dict, state: dict[str
             f"{poster.CURRENCY}" + (f"; не объяснено {gap:f}." if gap else "; сходится."))
 
 
-async def decide(change: poster_review.Decision) -> dict:
-    scope = poster.account_scope()
-    row = await poster_review.decide(scope, change)
+async def _shown(scope: str, row: dict) -> dict:
     doc = await poster_review.load(scope)
     rows = await deposit_repo.entries(poster_names.SOURCE + ":" + scope)
     owners = poster_owner.owners([*(r for r in rows if r["id"] != row["id"]), row], doc.get("decisions", {}), await _points(),
                                 covered=None if doc.get("pending") or doc.get("unclear") else
                                 poster_coverage.verified(doc, poster.coverage_stream()))
-    return poster_rows.item(row, owners[row["id"]])
+    return {**poster_rows.item(row, owners[row["id"]]), "signed_amount": format(Decimal(str(row["amount"])), "f"),
+            "source_state": row["state"], "seen": poster_review.token(row, doc), "decision": poster_review.answer(row, doc)}
+
+
+async def one(ident: str) -> dict:
+    """Одна операция кафе по её id: сумма со знаком источника, состояние, отпечаток и действующее решение."""
+    scope = poster.account_scope()
+    return await _shown(scope, await poster_review.find_row(scope, ident))
+
+
+async def decide(change: poster_review.Decision) -> dict:
+    scope = poster.account_scope()
+    return await _shown(scope, await poster_review.decide(scope, change))
 
 
 async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
