@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+from dashboard.console import office_pm
 from dashboard.console.studio_team import state as st
 from sqlalchemy import select
 from test_office_ci_incident_close import (
@@ -17,8 +18,10 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.office.mail_intake import ci_close, ci_github, ci_resolve
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE
 from vera_shared.office.pm_intake import KIND
+from vera_shared.office.pm_owner_choice import CHOOSING
 from vera_shared.room import qa_no_code, tasks
 from vera_shared.room.claim_gate import check_new_lease
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 __all__ = ["github"]
@@ -89,6 +92,49 @@ async def test_drift_requires_actual_pm_estimate(sqlite_db, github, monkeypatch)
     await qa_no_code.confirm_no_code(**key, reviewer="claude-duet", reason="Выпуск сверен без изменения кода.")
     await tasks.release(**key, agent="dot", fencing_token=1, status="done")
     assert (await card(sqlite_db)).status == "done"
+
+
+async def test_drift_reframes_unclaimed_pm_brief(sqlite_db, github, monkeypatch):
+    async def no_route(*_args):
+        return None
+
+    monkeypatch.setattr(office_pm, "executor", no_route)
+    await setup_sim(sqlite_db, github)
+    before = await card(sqlite_db)
+    next_action = "Found the previous deployment receipt"
+    await change(next_action=next_action)
+    pending = await st.require(KIND, CARD)
+    issued = dict(pending, brief="Implement the original fix", complexity="normal", models=[],
+                  qa_required=True, decision_reason="CI incident",
+                  work_estimate={"hours": 1.5, "reason": "Investigate the failed job"})
+    async with st.atomic(), st._use() as s:
+        await record_event(s, room="main", task_id=CARD, kind="metadata_updated", agent="reviewer",
+                           source_kind="agent", data={
+                               "before": {"next_action": before.next_action, "responsible": "PM"},
+                               "after": {"next_action": next_action, "responsible": "PM"},
+                           })
+        await office_pm.issue(s, issued)
+        await record_event(s, room="main", task_id=CARD, kind="metadata_updated", agent="watchdog",
+                           source_kind="service", data={"action": "pm_followup"})
+    issued = await st.require(KIND, CARD)
+    assert issued["stage"] == CHOOSING and not issued["estimate_pending"]
+    before = await card(sqlite_db)
+    assert before.auto_pickup and before.estimate_hours is None and before.fencing_token == 0
+
+    assert (await ci_close.run_once(github.transport()))["pm_review"] == 1
+    review = await st.require(KIND, CARD)
+    after = await card(sqlite_db)
+    assert after.status == "open" and not after.auto_pickup and after.fencing_token == 0
+    assert after.waiting_reason == MISSING_ESTIMATE and after.next_action == review["goal"]
+    assert review["state"] == "queued" and review["estimate_pending"] and review["work_estimate"] is None
+    assert review["brief"] is None and review["attempts"] == issued["attempts"] + 1
+    assert review["ci_deploy_review"]["ci_event_id"] == issued["ci_event_id"]
+    assert "room_task_qa_no_code" in review["goal"]
+    async with sqlite_db() as s:
+        refusal = await check_new_lease(s, after, utc_naive_now(), agent="test", via="claim")
+        assert refusal.code == "pm_estimate_pending"
+    assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
+    assert await st.require(KIND, CARD) == review
 
 
 @pytest.mark.parametrize("state", ["queued", "cancelled", "failed"])
