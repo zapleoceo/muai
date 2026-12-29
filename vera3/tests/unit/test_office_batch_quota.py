@@ -241,13 +241,13 @@ async def test_another_address_of_the_provider_is_another_subscription(sqlite_db
     assert await _left(sqlite_db, one) == Left(3, "reserve")
 
 
-def _broker_account(name, used, mark=MARK):
+def _broker_account(name, used, mark=MARK, ago=1):
     windows = tuple(BrokerQuotaWindow(w["window"], w["percent_used"], w["resets_at"], w["measured_at"])
-                    for w in _windows(used, label="5h"))
+                    for w in _windows(used, label="5h", ago=ago))
     return asdict(BrokerAccount(name, quota_windows=windows, fingerprint=mark))
 
 
-async def _servers(db, second=MARK, answered=0, used=40.0):
+async def _servers(db, second=MARK, answered=0, used=40.0, ago=1):
     """Two names of one Claude subscription, as in production, unless the second mark differs."""
     found = []
     for principal, name, mark in (("broker-claude", "owner", MARK), ("broker-claude2", "claude-2", second)):
@@ -256,7 +256,7 @@ async def _servers(db, second=MARK, answered=0, used=40.0):
             row = await s.get(RoomLeaseInstanceRow, handle.split("~")[0])
             row.client_info = {ACCOUNT_KEY: {
                 "epoch": row.epoch, "login": ["claude", name], "answered_at": _at(seconds=-answered),
-                "account": _broker_account(name, used, mark)}}
+                "account": _broker_account(name, used, mark, ago)}}
             s.add(OfficeExecutorRow(executor_id=row.instance_id, principal=principal, machine="",
                                     runtime="aibroker-claude", epoch=row.epoch))
         found.append(handle)
@@ -454,6 +454,19 @@ async def test_the_gate_stops_only_a_server_executor(sqlite_db, fresh) -> None:
     async with sqlite_db() as s:
         opened = [await batch_quota.Gate(who.split("~")[0]).opens(s, ("main", "a1")) for who in (server, one)]
     assert opened == [False, True]
+
+
+@pytest.mark.parametrize(("used", "opens"), [(40.0, True), (95.0, False), (100.0, False)])
+async def test_an_old_measurement_does_not_close_the_queue_for_a_server_executor(sqlite_db, used, opens) -> None:
+    """29.12.2026: a card waited 312 s with free slots because the Broker had not measured for half an hour."""
+    server, _ = await _servers(sqlite_db, used=used, ago=45)
+    await _add(sqlite_db, _card("a1"), *[_card(f"b{n}") for n in range(9)])
+    for n in range(9):  # more runs since then than the old rest would carry by the estimate
+        await _mark(sqlite_db, f"b{n}", "submitted", run_id=n + 1)
+    async with sqlite_db() as s:
+        assert await batch_quota.Gate(server.split("~")[0]).opens(s, ("main", "a1")) is opens
+        assert await batch_quota.share_left(s, server.split("~")[0], ("main", "a1")) is None
+    assert await batch_quota.room_for_new_run(server.split("~")[0], ("main", "a1")) is opens
 
 
 def _spoiled(case):

@@ -117,7 +117,8 @@ def _contradict(a: _Reading, b: _Reading) -> bool:
 
 def quota_view(me: QuotaUser, everyone: Iterable[QuotaUser], now: datetime) -> QuotaView:
     """Окна подписки по ответам capacity всех её имён: в каждом окне берётся самый строгий из
-    действующих замеров. Окно, которого по ответу провайдера у подписки нет, не ограничивает."""
+    действующих замеров. Окно, которого по ответу провайдера у подписки нет, не ограничивает.
+    Действующего замера нет: state «stale», а в used последний известный остаток."""
     who, mine, key = f"учётка {'/'.join(me.login)}", me.last_account, quota_key(me, now)
     if mine is None:
         return QuotaView("unknown", {}, f"{who}: брокер не сообщил лимиты")
@@ -155,26 +156,36 @@ def quota_view(me: QuotaUser, everyone: Iterable[QuotaUser], now: datetime) -> Q
         return QuotaView("unknown", {}, f"{who}: лимиты неизвестны ({why})")
     used: dict[str, float] = {}
     counted: list[datetime] = []
+    old: list[str] = []
     for name in QUOTA_REQUIRED:
         valid = [reading for reading in found[name] if reading.valid(now)]
         if not valid:
-            return QuotaView("stale", {}, f"{who}: замер {name} устарел")
-        strict = max(valid, key=_Reading.weight)
+            old.append(name)
+        strict = (max(valid, key=_Reading.weight) if valid
+                  else max(found[name], key=lambda reading: reading.at or now))
         if strict.used is not None and strict.at is not None:
-            used[name] = strict.used
+            renewed = strict.reset is not None and strict.reset <= now
+            used[name] = 0.0 if renewed else strict.used
             counted.append(strict.at)
     if not used:
         return QuotaView("unknown", {}, f"{who}: ни одного действующего окна, остаток неизвестен")
     text = ", ".join(f"{n} осталось {max(0.0, 100 - used[n]):.0f}%" if n in used
                      else f"{n} у подписки нет" for n in QUOTA_REQUIRED)
+    if old:
+        return QuotaView("stale", used, f"{who}: замер {', '.join(old)} устарел, последний "
+                                        f"известный: {text}", min(counted))
     return QuotaView("ok", used, f"{who}: {text}", min(counted))
 
 
 def quota_room(view: QuotaView, held: int, run_quota: dict[str, float]) -> tuple[int | None, str]:
     """Сколько новых прогонов подписки можно поставить при held резервах. None — лимиты неизвестны.
 
-    После всех резервов и самого нового прогона в каждом окне остаётся не меньше QUOTA_FLOOR."""
-    if view.state != "ok":
+    После всех резервов и самого нового прогона в каждом окне остаётся не меньше QUOTA_FLOOR.
+    Устаревший замер прогоны не останавливает: решает последний известный остаток без резервов,
+    а настоящее исчерпание сообщает брокер (решение владельца 26.12)."""
+    if view.state == "stale" and view.used:
+        held = 0
+    elif view.state != "ok":
         return None, f"{view.reason} — новых прогонов нет"
     rooms: list[int] = []
     for name in view.used:

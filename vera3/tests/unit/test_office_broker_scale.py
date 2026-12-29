@@ -315,18 +315,38 @@ def test_one_account_is_shared_and_the_same_name_elsewhere_is_not() -> None:
     (None, "unknown"),
     (BrokerAccount("owner", "Max", (), "not_measured", fingerprint=MARK), "unknown"),
     (replace(_account(), quota_windows=_account().quota_windows[:1]), "unknown"),  # нет недельного
-    (_account(measured=-timedelta(hours=1)), "stale"),        # брокер давно не мерил
-    (_account(resets=-timedelta(minutes=1)), "stale"),        # окно сброшено, процент прежний
     (_account(account_id="claude-2"), "conflict"),            # ответ за другую учётку
     (_account(measured=timedelta(hours=1)), "conflict"),      # замер из будущего
 ])
-def test_unknown_stale_or_conflicting_quota_means_no_new_run(account, state) -> None:
+def test_unknown_or_conflicting_quota_means_no_new_run(account, state) -> None:
     idle, busy = _member(static_parallel=2), _member(static_parallel=2, active=1)
     idle.last_account = busy.last_account = account
     assert _view(account).state == state
     for m, limit in ((idle, 0), (busy, 1)):  # идущий прогон доводится
         plan = _plan(m, host=_calm(**BIG))
         assert (plan.known, plan.new, plan.limit) == (False, 0, limit)
+
+
+@pytest.mark.parametrize(("used5", "usedw", "hours", "new"), [
+    (60, 10, 1, 3),       # брокер давно не мерил, но места было достаточно
+    (60, 10, 30, 3),
+    (85.1, 10, 1, 0),     # и в последнем замере места уже не было
+    (10, 93.1, 1, 0), (100, 10, 1, 0),
+])
+def test_an_old_measurement_stops_new_runs_only_if_it_had_no_room(used5, usedw, hours, new) -> None:
+    account = _account(used5, usedw, measured=-timedelta(hours=hours))
+    assert _view(account).state == "stale"
+    # прогоны после замера не вычитаются: иначе старый замер сам дошёл бы до отказа
+    ran = Load(held=("broker-claude",), finished=(("broker-claude", NOW - timedelta(minutes=1)),) * 9)
+    plan = _plan(_member(account=account), host=_calm(**BIG), load=ran)
+    assert (plan.new, plan.known) == (new, True)
+    assert "последний известный" in plan.text()
+
+
+def test_a_window_that_was_reset_since_the_measurement_is_free() -> None:
+    account = _account(100, resets=-timedelta(minutes=1))
+    assert (_view(account).state, _view(account).used["5h"]) == ("stale", 0.0)
+    assert _plan(_member(account=account), host=_calm(**BIG)).new > 0
 
 
 def _without_5h(at: timedelta = -timedelta(minutes=5), usedw: float = 10) -> BrokerAccount:
@@ -343,7 +363,6 @@ def test_a_window_the_provider_says_does_not_exist_is_not_a_limit() -> None:
 
 
 @pytest.mark.parametrize(("account", "state"), [
-    (_without_5h(-timedelta(hours=1)), "stale"),      # подтверждение старое
     (_without_5h(timedelta(hours=1)), "conflict"),
     (replace(_account(), absent_windows=_without_5h().absent_windows), "conflict"),  # и есть, и нет
     (BrokerAccount("owner", "Max", absent_windows=tuple(

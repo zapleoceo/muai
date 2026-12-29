@@ -258,7 +258,7 @@ async def _own_report(s: AsyncSession, instance_id: str, now: datetime) -> _Know
     first_at = first_received(sorted((pair for seen in reports.values() for pair in seen if pair[0]), key=itemgetter(0)))
     sessions = [quota_user(one, key, now, first_at, measured.get(one)) for one in reports]
     view = quota_view(sessions[0], sessions, now)
-    if view.measured_at is None:
+    if view.state != "ok" or view.measured_at is None:
         return None
     cards = [(provider_of(card.provider), subscription_of(card.provider, card.address))
              for card in await session_cards(s, view.measured_at)]
