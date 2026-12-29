@@ -2,8 +2,8 @@
 
 Automatic background checks start after a successful deployment receipt.
 The dispatch targets the current master, which may already include a later merge.
-Skip it only when the same master SHA already has a pending, running or successful
-full run. Failed, skipped and cancelled checks do not qualify. If lookup fails,
+Skip it when the same master SHA already has a pending or running full run, or
+when a completed successful run has a green `test` job. If lookup fails,
 run the checks. Each release still requires its own deployment evidence. If master
 moves between the two calls, the run skips planning; the next deployment starts another.
 A running full run is never cancelled: releases come every 10-15 minutes, so none would
@@ -174,6 +174,9 @@ It compares against the last verified full Chromium ancestor, covering all merge
 If there is no usable evidence, it runs Chromium.
 The full Chromium suite also runs nightly, and a manually started background run keeps the full suite by default.
 The background workflow cannot deploy. Manual runs without a receipt use their own queue.
+If several deployments schedule an automatic run for the same master SHA, the second run checks for a completed
+successful full run on that SHA with a successful `test` job. It records the existing run in its summary and reuses
+that result. A pending, cancelled or failed run does not suppress the checks.
 `sqlite_db` creates the tables once per process and hands every test a copy of that file:
 creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
 Images are built early only when a Dockerfile or a dependency list changed; otherwise the deploy builds
@@ -525,8 +528,9 @@ start. Два источника обрыва:
 держит открытым `GET /console/api/stream`, а uvicorn без срока ждёт все соединения. До завершения lifespan дело не
 доходило: фоновые задачи обрывались, `finance_read_stats` не ставил `stopped_at`.
 
-Исправлено: `--timeout-graceful-shutdown 8` в Dockerfile пульта и `stop_grace_period: 30s` в compose (тест
-`test_dashboard_graceful_shutdown.py`). Через 8с uvicorn отменяет оставшиеся запросы и запускает остановку задач;
+Исправлено: `--timeout-graceful-shutdown 20` в Dockerfile пульта и `stop_grace_period: 40s` в compose (тест
+`test_dashboard_graceful_shutdown.py`). До 29.12.2026 срок был 8с: при замене без
+перерыва долгий запрос ленты входящих обрывался с 502. Через 20с uvicorn отменяет оставшиеся запросы и запускает остановку задач;
 вкладка переподключается к потоку сама.
 
 `stop_grace_period` хранится в контейнере: при первой выкладке старый контейнер ещё остановится по-старому.
@@ -610,15 +614,9 @@ Docker (82% всех) никем не востребованы** плюс **3.74
 замок держала выкладка Брокера. Во второй срок в два часа нашёл 3 КБ, потому что при выкладке
 раз в десять минут почти весь кэш моложе; срок в двадцать минут дал 4,1 ГБ.
 
-**Крон на сервере**, `/etc/cron.d/docker-builder-prune`, раз в 30 минут делал то же с одним сроком в
-два часа и без журнала. Его строка вызывает тот же код:
-
-```
-*/30 * * * * root /bin/bash /var/www/vera3/infra/deploy_cleanup.sh >> /var/log/docker-builder-prune.log 2>&1
-```
-
-Файл крона лежит вне репозитория и меняется на сервере вручную. Ночная строка (03:30, `until=24h`)
-остаётся, она же начинает журнал заново.
+**Крон на сервере**, `/etc/cron.d/docker-builder-prune`, раз в 30 минут чистит кэш только со сроком в
+два часа и без журнала. Его оставили как есть (30.12.2026): свежий кэш при нехватке места чистит
+выкладка. Если этого станет мало, крон может звать тот же код: `bash /var/www/vera3/infra/deploy_cleanup.sh`.
 
 Деплой пишет итог каждой очистки кэша и причину пропуска в журнал CI. Логи работающих контейнеров
 ограничены в Compose тремя файлами по 10 МБ.

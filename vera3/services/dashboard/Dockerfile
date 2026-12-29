@@ -20,4 +20,4 @@ USER vera
 HEALTHCHECK --interval=30s --timeout=5s CMD curl -fsS http://localhost:8000/healthz || exit 1
 # /console/api/stream открыт, пока открыта вкладка пульта: без срока uvicorn ждёт её до SIGKILL,
 # и lifespan не доходит до остановки. Срок должен быть меньше stop_grace_period в docker-compose.yml.
-CMD ["uvicorn", "dashboard.app:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "8"]
+CMD ["uvicorn", "dashboard.app:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "20"]

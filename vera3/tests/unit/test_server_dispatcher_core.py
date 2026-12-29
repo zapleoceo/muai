@@ -6,6 +6,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -235,6 +236,25 @@ async def test_discovered_project_is_evaluated_with_its_rules_before_issuing_wor
     assert [entry["job_id"] for entry in result.usage] == [501, 502]
     assert "Обычные уведомления" not in queue.calls[0][0][0]["content"]
     assert "Обычные уведомления" in queue.calls[1][0][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_project_guidance_is_scoped_to_the_confirmed_text_card():
+    queue = FakeQueue(ok_result())
+    runtime = ports(queue, Clock(T0))
+    for project in ("IT STEP", "vera"):
+        await decide(item(), runtime, project=project, idem_prefix=project)
+    work, other = (call[0][0]["content"] for call in queue.calls)
+    assert "даты и числа" in work and "только в Jira" in work
+    assert "даты и числа" not in other and "только в Jira" not in other
+    assert "Рабочие сообщения по SinOS и IT STEP" not in other
+    custom = "Запоминай только даты открытия набора."
+    queue.result = ok_result(json.dumps({"reaction": "assign", "project": "itstep"}))
+    runtime = replace(runtime, project_rules=AsyncMock(return_value=custom))
+    result = await decide(item(), runtime, project="IT STEP", idem_prefix="edited")
+    edited = queue.calls[-1][0][0]["content"]
+    assert custom in edited and "даты и числа" not in edited
+    assert _route(result)["route"] == "work"
 
 
 @pytest.mark.asyncio

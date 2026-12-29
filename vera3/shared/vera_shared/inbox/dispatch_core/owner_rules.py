@@ -18,10 +18,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsolePrefRow, ConsoleStudioItemRow
 
 PREFS_KEY = "dispatcher.rules"
-DEFAULT_RULES = (
-    "Рабочие сообщения по SinOS и IT STEP: разбирать и показывать во Входящих, "
-    "задачи в Офисе не создавать."
-)
+DEFAULT_RULES = "Разбери входящее по правилам его проекта в пределах своих полномочий."
 MAX_CHARS = 4000
 
 

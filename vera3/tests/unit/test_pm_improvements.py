@@ -175,3 +175,13 @@ async def test_an_improvement_goes_with_the_last_card_that_needs_it(sqlite_db, e
     await pm_blocks.intake()
     row = await _row(lack)
     assert row.status == "cancelled" and "second" in row.note and not row.lease_holder
+
+
+async def test_pm_reads_the_original_block_instead_of_the_child_note(sqlite_db, events):
+    lack = await _open(events)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", lack))
+        row.status, row.note = "cancelled", "Лишняя: инструмент уже есть"
+    reason = _sent(await pm_blocks.prepare(await _event(events, "t")))["reason"]
+    assert "нет доступа к журналам сборки" in reason
+    assert "Лишняя: инструмент уже есть" not in reason and lack not in reason

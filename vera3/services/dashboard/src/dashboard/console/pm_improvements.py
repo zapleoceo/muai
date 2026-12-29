@@ -9,6 +9,7 @@ from vera_shared.office import pm_engine
 from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
+from vera_shared.office.pm_recovery import stopped
 from vera_shared.redact_view import redact_view
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_cancel import apply_cancel
@@ -95,8 +96,14 @@ async def cancelled(db: AsyncSession, task: Task, last: Event) -> Task | None:
 
 
 async def read_again(db: AsyncSession, task: Task, link_event: int) -> None:
-    """Keep the origin on the parent so rechecking never copies another card's contents."""
+    """Keep the original blocker available without copying another card's contents."""
+    original = await db.scalar(select(Event.text).where(
+        Event.room == task.room, Event.task_id == task.task_id, Event.id < link_event,
+        Event.agent != pm_engine.PM, stopped(Event),
+    ).order_by(Event.id.desc()).limit(1))
+    text = "Связанная доработка отменена. Уточните, что осталось выполнить в исходной карточке."
+    if original:
+        text += f"\nИсходная причина остановки: {redact_view(original)[:MAX_LACK]}"
     await record_event(db, room=task.room, task_id=task.task_id, kind="blocked", agent=pm_engine.PM,
-                       source_kind=SERVICE, fencing_token=task.fencing_token,
-                       text="Связанная доработка отменена. Уточните, что осталось выполнить в исходной карточке.",
+                       source_kind=SERVICE, fencing_token=task.fencing_token, text=text,
                        data={"action": CANCELLED_RECHECK, "link_event": link_event})
