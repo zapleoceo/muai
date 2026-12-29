@@ -179,9 +179,17 @@ async def centre(locator) -> tuple[float, float]:
 @pytest.mark.asyncio
 async def test_nothing_changed_is_not_reported_as_success(served, chromium):  # noqa: F811
     page, problems, card, sent = await open_card(chromium, served, "T-held")
+    # Живой поток принёс бы паузу раньше нажатия: здесь карточка на экране должна остаться старой.
+    await page.add_init_script("window.EventSource = class extends EventTarget { close() {} };")
+    await page.reload()
+    await card.locator("[data-action='pause']").wait_for()
+    await page.wait_for_load_state("networkidle")
     await pause_by_owner(room="main", task_id="T-held", reason="с другого устройства")
     await card.locator("[data-action='pause']").click()
-    await card.get_by_role("alert").filter(has_text="Менять было нечего").wait_for()
+    await card.locator("[data-action='resume']").wait_for()  # карточка перечитана, ответ остался
+    await page.wait_for_timeout(300)
+    assert await card.get_by_role("alert").filter(has_text="Менять было нечего").count() == 1
+    assert not await card.locator("[data-undo]").count()
     assert not await card.get_by_role("status").filter(has_text="Задача на паузе").count()
     assert not problems
     await page.context.close()
