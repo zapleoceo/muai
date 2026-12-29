@@ -5,14 +5,14 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db import models_office_registry  # noqa: F401 — office_offers FK
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import pm_owner_choice
+from vera_shared.office import delivered, pm_owner_choice
 from vera_shared.office.areas import PERSONAL, area_of, load_rules
 from vera_shared.office.dispatch.offers_repo import withdraw_open
 from vera_shared.office.executors.broker_marks import unresolved
@@ -42,6 +42,12 @@ from vera_shared.room.wait_link import (
 )
 
 
+def stopped(event: Any) -> Any:
+    """SQL condition: a block with its reason. `task_finish(blocked)` writes it as a release, not as a block."""
+    return or_(event.kind == "blocked", and_(
+        event.kind == "released", event.data["status"].as_string() == "blocked", event.text != ""))
+
+
 async def _dependency_block(db: AsyncSession, row: Task) -> bool:
     # A generic block may concern access, the build, or a decision. Require
     # an explicit dependency reference as well as confirmation in Room.
@@ -57,11 +63,13 @@ async def _blocked_by_dependency(db: AsyncSession, rows: list[Task]) -> set[str]
     if not rows:
         return set()
     lease = {row.task_id: row.fencing_token for row in rows}
-    found = await db.execute(select(Event.task_id, Event.fencing_token, Event.text).where(
-        Event.room == rows[0].room, Event.task_id.in_(lease), Event.kind == "blocked").order_by(Event.id))
+    found = await db.execute(select(Event.task_id, Event.fencing_token, Event.text, Event.kind).where(
+        Event.room == rows[0].room, Event.task_id.in_(lease), stopped(Event)).order_by(Event.id))
     carried = await carried_events(db, rows, "blocked")
     reason = {key: event.text for key, event in carried.items()}
-    reason.update({key: text for key, token, text in found if token == lease[key]})
+    # A release with a report does not cancel the dependency that the block has named.
+    reason.update({key: text for key, token, text, kind in found
+                   if token == lease[key] and (kind == "blocked" or text.startswith("depends_on="))})
     return {row.task_id for row in rows
             if any(reason.get(row.task_id) == f"depends_on={key}" for key in row.depends_on or ())}
 
@@ -104,13 +112,14 @@ def _early(row: Task, now: datetime) -> bool:
     return bool(row.waiting_until and row.waiting_until > now)
 
 
-def _held_back(row: Task, label: Attention, now: datetime, *, check_live: bool = False) -> bool:
+def _held_back(row: Task, label: Attention, now: datetime, *, check_live: bool = False,
+               control: bool = True) -> bool:
     states = {"lease_expired", "blocked", "unassigned"} | ({"waiting"} if _early(row, now) else set())
     return bool(label.owner_paused or label.state not in states or release_ref(row)
                 or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
                 or _unconfirmed_voice(row.refs)
                 or (not check_live and row.lease_holder and (not row.lease_until or row.lease_until > now))
-                or (row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until))
+                or (control and row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until))
 
 
 def _taken(room: Any, task_id: Any, now: datetime) -> Any:
@@ -134,9 +143,10 @@ def _event_counts(row: Task, label: Attention) -> bool:
                 and not is_external(row))
 
 
-async def ready_for_event(db: AsyncSession, row: Task, label: Attention, now: datetime) -> bool:
-    """Nothing but the awaited event keeps the card from the queue."""
-    return (not _held_back(row, label, now) and _event_counts(row, label)
+async def ready_for_event(db: AsyncSession, row: Task, label: Attention, now: datetime, *,
+                          control: bool = True) -> bool:
+    """Nothing but the awaited event keeps the card from the queue. control=False: the next check is no obstacle."""
+    return (not _held_back(row, label, now, control=control) and _event_counts(row, label)
             and not await _busy_elsewhere(db, row, now))
 
 
@@ -266,13 +276,14 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         row.auto_pickup = True
         reason += ". Возврат в автоматический подбор после наблюдения"
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
+    verify = await delivered.only_rest(db, row) if row.status == "blocked" else {}
     clear_holder_wait(row)
     return_to_queue(row, by=By.PM, now=now)
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
                        agent="watchdog", source_kind=SERVICE, text=reason,
                        fencing_token=row.fencing_token, data={
                            "action": "pm_requeue", "previous_holder": previous,
-                           "auto_pickup": row.auto_pickup, "from": label.state,
+                           "auto_pickup": row.auto_pickup, "from": label.state, **verify,
                            **({"parked_quota": True} if parked else {}),
                            **({"ci": {**asdict(ci.awaited), "outcome": ci.outcome,
                                       "conclusion": ci.conclusion}} if ci and early else {})})
