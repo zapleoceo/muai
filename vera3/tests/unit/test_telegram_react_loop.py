@@ -301,7 +301,8 @@ async def test_notify_limit_says_so_once_and_then_keeps_quiet(monkeypatch, sqlit
     for n in range(3):
         await stored(f"line {n}")
     assert await tick(bot, OWNER) == ["notified", "rate_limited", "rate_limited"]
-    assert [text for _, text in bot.sent][1:] == [react_notify.LIMIT_NOTE]
+    (_, note), = bot.sent[1:]
+    assert "больше 1" in note and "line 1" in note and "Действий не требуется" in note
 
 
 async def test_digest_waits_for_its_window_then_sends_one_summary(sqlite_db, on):

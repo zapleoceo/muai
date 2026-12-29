@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from bot_telegram import help_worker, result_sender, voice_open, voice_step
 from bot_telegram.owner_notices import deliver_notices
-from bot_telegram.result_sender import UNTRUSTED_TEXT
+from bot_telegram.result_sender import UNTRUSTED_TEXT, untrusted_text
 from gateway.voice_command import accept_voice_command
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_voice import VoiceCommandRow
@@ -133,7 +133,8 @@ async def test_unverified_source_gets_an_honest_line_without_the_result():
     assert (await queue_row(row.command_id)).help_state == "result_review"
     for _ in range(2):
         await deliver_notices(sender, row.task_opened_at + timedelta(minutes=2))
-    assert sender.sent == [UNTRUSTED_TEXT]
+    assert sender.sent == [untrusted_text(row)] and sender.sent[0].startswith(UNTRUSTED_TEXT)
+    assert row.instruction not in sender.sent[0] and "#task:" in sender.sent[0]
 
 
 async def test_stale_opened_help_does_not_send_a_competing_stale_answer():
