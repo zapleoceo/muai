@@ -381,3 +381,60 @@ async def test_a_person_accepts_a_merged_revision_but_never_the_own_one(engine, 
     proof = await qa_worker.manual_proof(assigned, 29, True)
     await qa_verdict.finish("main", "code", taken["revision"], True, "Проверено", reviewer="claude-duet", evidence=proof)
     assert await state() == "qa_passed"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_manual_checkout_fallback_records_the_tested_tree(engine, github, monkeypatch, legacy):  # noqa: F811
+    plain = _serve(github, commit(MERGE))
+    github.pull["head"]["ref"] = "topic"
+    github.checkout_base = "5" * 40
+    github.landed_tree = "6" * 40
+    github.runs = [run(head_branch="topic", pull_requests=[], head_commit={"tree_id": OTHER})]
+    github.no_receipt = True
+
+    def handle(request):
+        if request.url.path.endswith("/actions/runs/29"):
+            return httpx.Response(200, json=github.runs[0])
+        return plain(request)
+
+    monkeypatch.setattr(qa_worker.ci_github, "client", lambda *_: httpx.AsyncClient(
+        base_url="https://api.github.com", transport=httpx.MockTransport(handle)))
+    await card(engine)
+    revision = (await submit())["revision"]
+    if legacy:
+        running, _, _ = await qa_take.start("main", "code", revision, 29, github.pull["base"]["sha"],
+                                            "c" * 40, run="engine")
+        await qa_verdict.finish("main", "code", running, None, "Проверить checkout",
+                                evidence={"checkout_fallback": True})
+    else:
+        await qa_verdict.missing_checkout("main", "code", revision, github.pull["base"]["sha"])
+    fallback = (await events(engine, "qa_fallback"))[-1]
+    taken = await qa_take.take("main", "code", fallback.id, SHA, "claude-duet")
+    if legacy:
+        async with engine() as db:
+            reserve = await db.get(RoomTaskEventRow, taken["revision"])
+            assert reserve.data["submission"] == revision
+            reserve.data = {key: value for key, value in reserve.data.items() if key != "checkout_fallback"}
+        with pytest.raises(TaskBusy, match="checkout"):
+            await qa_verdict.finish("main", "code", taken["revision"], True, "Проверен исходный PR",
+                                    reviewer="claude-duet", evidence={
+                                        "ci": 29, "ci_status": "success", "sha": SHA,
+                                        "base": github.pull["base"]["sha"], "tree": OTHER,
+                                    })
+    assigned = await qa_take.assignment("main", "code", taken["revision"], "claude-duet", SHA)
+    assert assigned["checkout_fallback"] is True
+    with pytest.raises(qa_worker.ReviewSourceMismatch, match="checkout"):
+        await qa_worker.manual_proof(assigned, 29, True)
+    assert await state() == "qa_fallback"
+
+    github.no_receipt = False
+    with pytest.raises(qa_worker.ReviewSourceMismatch, match="checkout"):
+        await qa_worker.manual_proof(assigned, 29, True)
+    github.pull["base"]["sha"] = github.checkout_base
+    proof = await qa_worker.manual_proof(assigned, 29, True)
+    await qa_verdict.finish("main", "code", taken["revision"], True, "Проверен исходный PR",
+                            reviewer="claude-duet", evidence=proof)
+    [passed] = await events(engine, "qa_passed")
+    assert passed.data["base"] == github.checkout_base
+    assert passed.data["tree"] == "c" * 40 and passed.data["ci_attempt"] == 1
+    assert not await events(engine, "qa_deployed")

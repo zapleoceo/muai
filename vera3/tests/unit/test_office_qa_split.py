@@ -9,7 +9,7 @@ import pkgutil
 
 import vera_shared.room as room_package
 
-#: Home module and parameters of every outer function that `room/qa.py` had before the split.
+#: Home module and parameters of the review entry points, including checkout proof.
 FUNCTIONS = {
     "qa": {
         "next_hour": "at",
@@ -26,12 +26,19 @@ FUNCTIONS = {
     "qa_submit": {
         "submit": "async *, room, task_id, agent, fencing_token, repo, pr, sha, instance=None",
     },
+    "qa_checkout": {
+        "artifact_matches": "artifact, run",
+        "artifacts": "async read, source, run",
+        "checked_tree": "async read, source, sha, parts",
+        "first_attempt": "async read, item, run, *, historical",
+    },
     "qa_take": {
         "take": "async room, task_id, revision, sha, reviewer, instance=None",
         "assignment": "async room, task_id, revision, reviewer, sha, instance=None",
         "start": "async room, task_id, revision, ci, base, tree, *, run=None, session=None, ci_span=None, ci_attempt=None, recover_checkout=False",
         "running": "async room, task_id, run",
         "remember_job": "async room, task_id, revision, job, policy",
+        "requires_checkout_receipt": "async db, event",
     },
     "qa_verdict": {
         "missing_checkout": "async room, task_id, revision, base",
