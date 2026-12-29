@@ -107,6 +107,7 @@ async def test_staff_pulse_removal_keeps_journal_and_enabled_plans():
         await put("run", "r1", journal)
 
         removal = MIGRATION.with_name("155_remove_staff_pulse.sql")
+        assert f"pg_advisory_xact_lock({repo.LOCK_KEY})" in removal.read_text(encoding="utf-8")
         await run(removal)
         await run(removal)
 

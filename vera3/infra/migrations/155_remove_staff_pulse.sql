@@ -11,7 +11,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 -- Тот же замок, под которым пульт меняет документы Студии (vera_shared.db.studio_state.LOCK_KEY).
-SELECT pg_advisory_xact_lock(6220409331092048207);
+SELECT pg_advisory_xact_lock(24298469670013263);  -- studio_state.LOCK_KEY
 
 DELETE FROM console_studio_items
  WHERE kind IN ('policy', 'dep_grant') AND id = 'staff-pulse';
