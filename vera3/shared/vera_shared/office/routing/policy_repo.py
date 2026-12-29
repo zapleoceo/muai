@@ -1,17 +1,17 @@
 """SQL политики маршрутизации: версии допусков проектов (только дописывание) и правила.
-Проект везде сравнивается по каноническому ключу (project_key)."""
+Проект везде сравнивается по каноническому ключу (access_key)."""
 from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow, OfficeRoutingRuleRow
 from vera_shared.office.routing.policy_lock import hold_policy
-from vera_shared.office.routing.project_key import project_key
+from vera_shared.office.routing.project_key import access_key, access_names
 
 
 class GrantVersionConflict(RuntimeError):
@@ -21,16 +21,17 @@ class GrantVersionConflict(RuntimeError):
 async def current_grant(s: AsyncSession, room: str, project: str) -> OfficeProjectGrantRow | None:
     return (await s.execute(
         select(OfficeProjectGrantRow)
-        .where(OfficeProjectGrantRow.room == room, OfficeProjectGrantRow.project == project_key(project))
+        .where(OfficeProjectGrantRow.room == room, OfficeProjectGrantRow.project == access_key(project))
         .order_by(OfficeProjectGrantRow.version.desc()).limit(1)
     )).scalar_one_or_none()
 
 
 async def grant_history(s: AsyncSession, room: str, project: str) -> Sequence[OfficeProjectGrantRow]:
+    """Прежние ключи идут первыми: они только журнал, действует последняя версия access_key."""
+    row, key = OfficeProjectGrantRow, access_key(project)
     return (await s.execute(
-        select(OfficeProjectGrantRow)
-        .where(OfficeProjectGrantRow.room == room, OfficeProjectGrantRow.project == project_key(project))
-        .order_by(OfficeProjectGrantRow.version)
+        select(row).where(row.room == room, row.project.in_(access_names(project)))
+        .order_by(case((row.project == key, 1), else_=0), row.project, row.version)
     )).scalars().all()
 
 
@@ -41,10 +42,10 @@ async def append_grant(s: AsyncSession, *, room: str, project: str, principals: 
     await hold_policy(s, exclusive=True)
     latest = (await s.execute(
         select(func.max(OfficeProjectGrantRow.version))
-        .where(OfficeProjectGrantRow.room == room, OfficeProjectGrantRow.project == project_key(project))
+        .where(OfficeProjectGrantRow.room == room, OfficeProjectGrantRow.project == access_key(project))
     )).scalar_one_or_none()
     version = (latest or 0) + 1
-    s.add(OfficeProjectGrantRow(room=room, project=project_key(project), version=version,
+    s.add(OfficeProjectGrantRow(room=room, project=access_key(project), version=version,
                                 principals=principals, changed_by=changed_by, reason=reason))
     try:
         await s.flush()

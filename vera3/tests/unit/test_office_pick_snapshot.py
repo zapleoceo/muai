@@ -216,6 +216,6 @@ async def test_proven_keeps_its_contract(sqlite_db):
     await _registry(sqlite_db, alive=1, old=3)
     now = datetime.now(UTC)
     access = PgProjectAccess("main")
-    assert await access.proven({"li_a000": 1}, now) == {"li_a000": frozenset({"vera"})}
+    assert await access.proven({"li_a000": 1}, now) == {"li_a000": frozenset({"muai"})}
     assert await access.proven({"li_a000": 2}, now) == {}
     assert await access.proven({}, now) == {}

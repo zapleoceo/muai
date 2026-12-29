@@ -91,7 +91,7 @@ async def office_access_result(
     if scope and (not head or not remote_head or
                   (bound.principal, bound.instance_id, bound.epoch, bound.room, bound.project_key,
                    bound.workspace_id, bound.repo) != (principal, scope.instance_id, scope.epoch,
-                   scope.room, scope.project, scope.workspace_id, scope.repo)):
+                   scope.room, scope.access_key, scope.workspace_id, scope.repo)):
         raise AccessToolsDisabled
     att = await PgAccessProbes(bound.room).answer(
         principal, instance,

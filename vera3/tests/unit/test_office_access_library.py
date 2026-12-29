@@ -121,7 +121,7 @@ async def test_scope_uses_exact_grant_and_authenticated_recipient(sqlite_db):
                              changed_by="owner", reason="test")
     task = {"lease_holder": "dot", "room": "main", "project": "Vera"}
     assert await assignment_view(task, "guest") == task
-    for override in ({"room": "other"}, {"project": "muai"}, {"project": "unknown"},
+    for override in ({"room": "other"}, {"project": "aibroker"}, {"project": "unknown"},
                      {"lease_holder": "guest", "holder_session": "dot"}):
         request = {**task, **override}
         result = await assignment_view(request, request["lease_holder"])

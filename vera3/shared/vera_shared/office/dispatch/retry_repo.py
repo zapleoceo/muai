@@ -29,7 +29,7 @@ from vera_shared.office.executors.broker_marks import (
     mark_state,
     unresolved,
 )
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none, project_key_or_none
 from vera_shared.room.review_guard import review_condition
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
@@ -88,7 +88,7 @@ async def free_projects(s: AsyncSession, executor_ids: Iterable[str]) -> dict[st
     ex = OfficeExecutorRow
     rows = await s.execute(select(ex.executor_id, ex.projects_available).where(
         ex.executor_id.in_(list(executor_ids)), ex.principal.startswith(BROKER_PREFIX)))
-    return {ident: frozenset(filter(None, map(project_key_or_none, claimed or ())))
+    return {ident: frozenset(filter(None, map(access_key_or_none, claimed or ())))
             for ident, claimed in rows}
 
 
@@ -100,18 +100,18 @@ async def has_broker_executors(s: AsyncSession) -> bool:
 
 async def has_free_broker(s: AsyncSession, project: str | None, now: datetime) -> bool:
     """Дешёвая проверка до Router: готов ли хоть один исполнитель брокера с этим проектом."""
-    ex, key = OfficeExecutorRow, project_key_or_none(project)
+    ex, key = OfficeExecutorRow, access_key_or_none(project)
     claims = await s.scalars(select(ex.projects_available).where(
         ex.principal.startswith(BROKER_PREFIX), ex.status == "ready", ex.ready_until > now,
         or_(ex.paused_until.is_(None), ex.paused_until <= now)))
-    return any(key in map(project_key_or_none, claimed or ()) for claimed in claims)
+    return any(key in map(access_key_or_none, claimed or ()) for claimed in claims)
 
 
 async def split_busy(s: AsyncSession, project: str | None, ranked: tuple[str, ...]
                      ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(кому можно предложить, исполнители брокера с занятым проектом). Заявка только
     убирает кандидата: допуск и доступ она не даёт."""
-    key, free = project_key_or_none(project), await free_projects(s, ranked)
+    key, free = access_key_or_none(project), await free_projects(s, ranked)
     busy = tuple(e for e in ranked if e in free and key not in free[e])
     return tuple(e for e in ranked if e not in busy), busy
 

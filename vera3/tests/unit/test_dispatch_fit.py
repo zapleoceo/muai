@@ -119,7 +119,7 @@ async def test_named_account_is_asked_and_the_author_never_replaces_it(sqlite_db
         inst = await db.get(Instance, joined["instance_id"])
         inst.client_info = {**inst.client_info, "rules_version": 0}
     if granted:
-        await add(sqlite_db, _grant("vera", "dot"))
+        await add(sqlite_db, _grant("muai", "dot"))
     now = await _card(sqlite_db, responsible="helper", refs=PULL)
     assert await _step(sqlite_db, now) == ("helper", "sent")
     missed = now + delivery_issue.ACK + timedelta(seconds=5)
@@ -293,7 +293,7 @@ async def test_unknown_name_goes_to_the_ordinary_choice(sqlite_db):
 async def test_passport_decides_who_gets_the_card(sqlite_db, granted, hardware, client, text, refs, able):
     await _member(sqlite_db, "dot", "DOT", hardware, client)
     if granted:
-        await add(sqlite_db, _grant("vera", "dot"))
+        await add(sqlite_db, _grant("muai", "dot"))
     now = await _card(sqlite_db, text=text, refs=refs)
     assert await _step(sqlite_db, now) == (("DOT", "sent") if able else (SERVER_DISPATCHER, "waiting_executor"))
     if not able:

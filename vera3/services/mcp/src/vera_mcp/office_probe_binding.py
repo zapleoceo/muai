@@ -9,6 +9,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office.registry import access_repo
 from vera_shared.office.routing.policy_repo import current_grant
+from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.room.lease_check import resolve_instance
 
 from vera_mcp.tool_errors import AccessToolsDisabled
@@ -29,6 +30,10 @@ class ProbeBinding(BaseModel):
     machine: str
     repo: str
     path: str
+
+    @property
+    def access_key(self) -> str | None:
+        return access_key_or_none(self.project)
 
 
 def configured() -> ProbeBinding | None:
@@ -57,7 +62,7 @@ async def checked(principal: str, handle: str, *, hello: bool = False) -> ProbeB
         ws = await access_repo.workspace(db, scope.workspace_id)
         if (not ws or ws.revoked_at is not None
                 or (ws.room, ws.project_key, ws.principal, ws.repo, ws.machine, ws.path) != (
-                    scope.room, scope.project, principal, scope.repo, scope.machine, scope.path)):
+                    scope.room, scope.access_key, principal, scope.repo, scope.machine, scope.path)):
             raise AccessToolsDisabled
         grant = await current_grant(db, scope.room, scope.project)
         if not grant or principal not in grant.principals:

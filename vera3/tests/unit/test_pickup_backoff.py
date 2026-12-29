@@ -23,6 +23,7 @@ from vera_shared.inbox.delivery import (
 )
 from vera_shared.office import pm_presence
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.routing.project_key import access_key
 from vera_shared.room import queue_addressing, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
@@ -37,7 +38,7 @@ async def _setup(sqlite_db, project="Vera", principal="claude", name=NAME):
                                      client_info={"executor_model": SONNET})
     row = task(KEY)
     row.project, row.responsible = project, SERVER_DISPATCHER
-    await add(sqlite_db, row, Grant(room="main", project=project.casefold(), principals=["claude"], version=1,
+    await add(sqlite_db, row, Grant(room="main", project=access_key(project), principals=["claude"], version=1,
                                     changed_by="owner", reason="synthetic"))
     return joined
 

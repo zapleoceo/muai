@@ -136,8 +136,7 @@ async def _declared(db: AsyncSession, reg: Reg) -> dict[str, Any]:
 
 async def _repository(db: AsyncSession, project: str | None, instance_id: str) -> bool:
     """A verified checkout of this project. A grant alone proves no tools."""
-    return bool(project and await pm_access.verifiable(db, project)
-                and await pm_access.can_execute(db, project, instance_id, utc_naive_now()))
+    return bool(project and await pm_access.has_checkout(db, project, instance_id, utc_naive_now()))
 
 
 async def missing(db: AsyncSession, instance_id: str | None, needs: Needs) -> Needs:

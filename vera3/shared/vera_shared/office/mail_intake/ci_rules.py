@@ -98,13 +98,21 @@ def next_action(run: RunFacts) -> str:
     return "Разобрать падение CI по ссылке на прогон и починить."
 
 
+def _revert_hint(run: RunFacts) -> str:
+    """Упало уже после слияния: какую правку отменить, если её не чинят новым PR."""
+    if run.event != "push" or run.head_branch not in ("master", "main") or run.never_started:
+        return ""
+    return (f"Правка уже слита. Почините новым PR или отмените через PR: git revert -m 1 {run.head_sha}. "
+            "Миграции базы назад не откатывать.\n")
+
+
 def summary(run: RunFacts, prs: tuple[int, ...], jobs: tuple[str, ...]) -> str:
     """Только факты GitHub API: репозиторий, PR, workflow, SHA, упавшие задания, ссылка."""
     where = ", ".join(f"PR #{n}" for n in prs) or (run.head_branch or run.event)
     detail = (f"Ни одно задание не создано, журнала нет. Файл: {run.path or '—'}" if run.never_started
               else f"Упавшие задания: {', '.join(jobs) or '—'}")
     return (f"{_headline(run)} · {run.repo} · {where} · {run.name or run.event} · {run.head_sha[:12]} · "
-            f"{run.conclusion}\n{detail}\n"
+            f"{run.conclusion}\n{detail}\n{_revert_hint(run)}"
             f"{run.url}/attempts/{run.run_attempt}")
 
 
