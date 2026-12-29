@@ -1,4 +1,5 @@
-"""A card taken by its number or handed over: when the subscription refuses, and what the journal says otherwise."""
+"""A card taken by its number or handed over: a session always gets it, a server executor needs room, and what the
+journal says."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -8,8 +9,8 @@ from sqlalchemy import select
 from test_office_batch_queue import _add
 from test_office_batch_quota import (  # noqa: F401
     _held,
-    _nothing_is_taken,
     _report,
+    _servers,
     _windows,
     switched_on,
 )
@@ -17,6 +18,7 @@ from test_office_self_pickup import _card, _join
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import batch_quota, quota_order
 from vera_shared.room import handoff, tasks
+from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -41,20 +43,49 @@ async def _event(db, kind, **fields):
         s.add(RoomTaskEventRow(room="main", task_id="a1", kind=kind, **fields))
 
 
-async def test_a_known_reserve_stops_a_claim_by_number(sqlite_db) -> None:
+@pytest.mark.parametrize("used", [86, 100])
+async def test_a_session_takes_a_card_at_any_known_rest(sqlite_db, used) -> None:
     await _add(sqlite_db, _card("a1"))
-    with pytest.raises(tasks.TaskBusy, match="no_quota: reserve"):
-        await _claim(await _low())
-    await _nothing_is_taken(sqlite_db)
+    await _claim(await _report(await _join("One"), _windows(used)))
+    event = await _last(sqlite_db, "claimed")
+    assert event.data["over_quota"] == {"why": "reserve", "by": None} and event.text is None
 
 
 @pytest.mark.parametrize("known", [True, False])
-async def test_an_unknown_rest_stops_a_claim_by_number(sqlite_db, known) -> None:
+async def test_a_session_takes_a_card_at_an_unknown_rest(sqlite_db, known) -> None:
     await _add(sqlite_db, _card("a1", responsible="One"))
-    with pytest.raises(tasks.TaskBusy, match="no_quota: unknown.*room_executor_report"):
-        await _claim(await _join("One") if known else None)
-    await _nothing_is_taken(sqlite_db)
-    assert await _last(sqlite_db, "claimed") is None
+    await _claim(await _join("One") if known else None)
+    assert (await _last(sqlite_db, "claimed")).data["over_quota"] == {"why": "unknown", "by": None}
+
+
+async def test_a_silent_server_account_does_not_stop_the_sessions_of_its_provider(sqlite_db) -> None:
+    """29.12.2026: one Claude account of the Broker without a fresh answer refused every Claude session."""
+    await _servers(sqlite_db, answered=61)
+    await _add(sqlite_db, _card("a1"))
+    one = await _report(await _join("One"), _windows(10))
+    assert (await _claim(one))["lease_holder"] == "dot"
+
+
+async def test_ten_sessions_of_one_subscription_hold_ten_leases(sqlite_db) -> None:
+    keys = [f"p{n}" for n in range(10)]
+    await _add(sqlite_db, *[_card(key, paths=[f"{key}.py"]) for key in keys])
+    handles = [await _report(await _join(f"S{n}"), _windows(90)) for n in range(10)]
+    for key, handle in zip(keys, handles, strict=True):
+        await _claim(handle, key)
+    async with sqlite_db() as s:
+        rows = list(await s.scalars(select(RoomTaskRow)))
+    assert {row.holder_instance for row in rows} == {handle.split("~")[0] for handle in handles}
+    assert len(rows) == 10 and all(row.lease_until > utc_naive_now() for row in rows)
+
+
+@pytest.mark.parametrize(("used", "answered", "why"), [(95.0, 0, "reserve"), (40.0, 61, "unknown")])
+async def test_a_server_executor_still_needs_a_proved_rest(sqlite_db, used, answered, why) -> None:
+    server, _ = await _servers(sqlite_db, used=used, answered=answered)
+    await _add(sqlite_db, _card("a1"))
+    async with sqlite_db() as s:
+        verdict = await quota_order.named_card(s, await s.get(RoomTaskRow, ("main", "a1")), "broker-claude",
+                                               LeaseIdentity(server.split("~")[0], 1))
+    assert verdict.refusal.startswith(f"no_quota: {why}") and verdict.note is None
 
 
 async def test_an_order_passes_an_unknown_rest(sqlite_db) -> None:
@@ -90,26 +121,23 @@ async def test_an_order_is_proved_by_the_journal(sqlite_db, event, by) -> None:
     await _add(sqlite_db, _card("a1", responsible="One"))
     await _event(sqlite_db, **event)
     one = await _low()
-    if by is None:
-        with pytest.raises(tasks.TaskBusy, match="no_quota: reserve"):
-            await _claim(one)
-        return
     await _claim(one)
     taken = await _last(sqlite_db, "claimed")
-    assert taken.data["over_quota"] == {"why": "reserve", "by": by} and by in taken.text
+    assert taken.data["over_quota"] == {"why": "reserve", "by": by}
+    assert by in taken.text if by else taken.text is None
 
 
 async def test_an_order_for_another_session_does_not_help(sqlite_db) -> None:
     await _add(sqlite_db, _card("a1", responsible="Two"))
     await _event(sqlite_db, kind="created", agent="claude-duet", data={"assigned_to": "Two"})
-    with pytest.raises(tasks.TaskBusy, match="no_quota: reserve"):
-        await _claim(await _low())
+    await _claim(await _low())
+    assert (await _last(sqlite_db, "claimed")).data["over_quota"]["by"] is None
 
 
 @pytest.mark.parametrize("why", ["reserve", "unknown"])
 @pytest.mark.parametrize(("sender", "owner", "by"), [
     ("Two", False, None), ("DOT", False, "DOT"), ("Two", True, "владелец")])
-async def test_a_handoff_asks_too_unless_it_is_an_order(sqlite_db, sender, owner, by, why) -> None:
+async def test_a_handoff_passes_and_names_whose_order_it_was(sqlite_db, sender, owner, by, why) -> None:
     holder = await _join(sender)
     await _add(sqlite_db, _held("a1", holder, fencing_token=1))
     one = await _join("One", "codex")
@@ -117,17 +145,10 @@ async def test_a_handoff_asks_too_unless_it_is_an_order(sqlite_db, sender, owner
         await _report(one, _windows(86), agent="codex")
     await handoff.offer(room="main", task_id="a1", agent="dot", fencing_token=1, to_agent="codex", instance=holder,
                         owner_check=(lambda _row: None) if owner else None)
-    accept = handoff.accept(room="main", task_id="a1", agent="codex", instance=one)
-    if by is None:
-        with pytest.raises(handoff.HandoffError, match=f"no_quota: {why}"):
-            await accept
-        async with sqlite_db() as s:
-            row = await s.get(RoomTaskRow, ("main", "a1"))
-        assert (row.lease_holder, row.fencing_token, row.pending_handoff_to) == ("dot", 1, "codex")
-        return
-    await accept
+    await handoff.accept(room="main", task_id="a1", agent="codex", instance=one)
     taken = await _last(sqlite_db, "handoff_accept")
-    assert taken.data["over_quota"] == {"why": why, "by": by} and by in taken.text
+    assert taken.data["over_quota"] == {"why": why, "by": by}
+    assert by in taken.text if by else "сверх остатка" not in (taken.text or "")
 
 
 @pytest.mark.parametrize("mode", ["", "shadow"])
@@ -161,18 +182,13 @@ async def _claim_anew(handle):
 
 
 @pytest.mark.parametrize("why", ["reserve", "unknown"])
-async def test_a_takeover_from_another_session_needs_a_proved_rest(sqlite_db, why) -> None:
+async def test_a_takeover_from_another_session_passes_and_is_marked(sqlite_db, why) -> None:
     """The principal is one for all sessions, the subscription is not."""
     other = await _report(await _join("Other"), _windows(0), provider="openai")
     one = await (_low() if why == "reserve" else _join("One"))
     await _add(sqlite_db, _held("a1", other, fencing_token=1))
-    with pytest.raises(tasks.TaskBusy, match=f"no_quota: {why}"):
-        await _claim_anew(one)
-    async with sqlite_db() as s:
-        row = await s.get(RoomTaskRow, ("main", "a1"))
-    assert (row.holder_instance, row.fencing_token) == (other.split("~")[0], 1)
-    await _report(one, _windows(10))
     assert (await _claim_anew(one))["fencing_token"] == 2
+    assert (await _last(sqlite_db, "rebind")).data["over_quota"] == {"why": why, "by": None}
 
 
 async def test_a_takeover_by_order_passes(sqlite_db) -> None:

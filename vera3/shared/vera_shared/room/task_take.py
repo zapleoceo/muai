@@ -16,6 +16,7 @@ from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.pm_estimates import pm_rows, shown_estimate
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
+from vera_shared.room.claim_refusals import note_refusal
 from vera_shared.room.jira_only import require_not_jira_only
 from vera_shared.room.late_renewal import regain
 from vera_shared.room.lease_check import resolve_instance
@@ -137,6 +138,10 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             return {**task_dict(row), **({"answered_questions": answered} if answered else {}),
                     **({"warning": warning} if warning else {}),
                     **estimate.hint_field(estimate.claim_hint(row, estimate_hours, estimated))}
+    except TaskBusy as exc:
+        await note_refusal(room=room, task_id=task_id, agent=agent, session=session, instance=instance,
+                           reason=str(exc))
+        raise
     except IntegrityError:
         raise TaskBusy(f"task {task_id!r} was created concurrently; retry the claim"
                        ) from None

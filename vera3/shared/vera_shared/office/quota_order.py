@@ -1,4 +1,5 @@
-"""A card taken by its number or by a handoff: when the quota refuses, and whose order it does not stop.
+"""A card taken by its number or by a handoff: when the quota refuses a server executor, and whose order it does not stop.
+A session is never refused, the journal keeps that its rest was low or unknown.
 
 An order is what the journal proves: the owner named this executor or passed the card on, Duet opened the card
 for it, or Duet or DOT handed the card over from their own lease. Taking a card oneself is nobody's order."""
@@ -13,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import batch_quota
+from vera_shared.office import batch_quota, pm_access
 from vera_shared.office.batch_quota import REASONS, UNKNOWN
 from vera_shared.office.batches import batch_mode
 from vera_shared.room.lease_check import LeaseIdentity
@@ -29,13 +30,14 @@ _DUET = "claude-duet"
 
 @dataclass(frozen=True)
 class Verdict:
-    """refusal: the card stays where it is. note: what the journal says about a card taken by order without room."""
+    """refusal: the card stays where it is. note: what the journal says about a card taken without room.
+    by: whose order it was, None for a session that took the card itself."""
     refusal: str | None = None
     note: Mapping[str, Any] | None = None
 
     @property
     def text(self) -> str | None:
-        if not self.note:
+        if not self.note or not self.note["by"]:
             return None
         return f"Взята сверх остатка подписки, распорядился {self.note['by']}. Причина: {self.note['why']}"
 
@@ -44,7 +46,8 @@ async def named_card(s: AsyncSession, row: RoomTaskRow, agent: str, identity: Le
                      *, ordered: str | None = None) -> Verdict:
     """Asked before the lease, under the locks of `take_turn` and `file_barrier.enter`.
 
-    The rest has to be proved as in the queue: too low and unknown are both a refusal, unless it is an order."""
+    A server executor has to prove the rest as in the queue: too low and unknown are both a refusal, unless it is
+    an order. For a session it is only a note."""
     if batch_mode() != "on" or agent == VOICE_RELAY:
         return Verdict()
     ident = identity.instance_id if identity else None
@@ -52,7 +55,7 @@ async def named_card(s: AsyncSession, row: RoomTaskRow, agent: str, identity: Le
     if left.cards:
         return Verdict()
     by = ordered or await _assigned_by(s, row, agent, identity)
-    if not by:
+    if not by and pm_access.is_server(agent):
         return Verdict(f"no_quota: {REASONS[left.why]}")
     return Verdict(note={"why": left.why, "by": by})
 
