@@ -136,10 +136,10 @@ async def _unprepared(row: Row, why: str) -> Row | None:
     if not policy.allowed:
         return None
     return {**basis, "brief": f"Исходное доверенное поручение; {why}. "
-                              "Уточни контекст, оцени сложность, выполни с обязательным ОТК.\n"
+                              "Уточни контекст, оцени сложность и выполни.\n"
                               + "\n".join(filter(None, (order_terms(row), redact_view(row["goal"])))),
             "complexity": "complex", "models": list(pm_model_fit.CLASSES["complex"]), "qa_required": True,
-            "decision_reason": f"{why}; исходная доверенная задача, независимая проверка.", "executor_model": None}
+            "decision_reason": f"{why}; исходная доверенная задача.", "executor_model": None}
 
 
 async def _give_back(row: Row, reason: str, ready: Row | None = None) -> None:
@@ -158,7 +158,7 @@ async def _stop(event: Row, row: Row) -> roles.Done | roles.Fail | None:
                 async with st._use() as db:
                     await office_pm.issue(db, {**live, **ready}, unprepared=True)
 
-        return roles.Done(f"{FAILED}: {event['error']}. Исходное поручение, ОТК обязателен.", to_pool)
+        return roles.Done(f"{FAILED}: {event['error']}. Исходное поручение.", to_pool)
     reason = f"Не удалось {event['failures']} раз подряд: {event['error']}"
 
     return _failed(event, reason)

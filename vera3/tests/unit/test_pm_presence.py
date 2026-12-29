@@ -105,7 +105,7 @@ async def test_no_ping_and_protected_work(sqlite_db, reason):
         await snooze_by_owner(room="main", task_id="pm-work", reason="wait", span=MIN * 60)
     if reason == "qa":
         async with sqlite_db() as db:
-            await record_event(db, room="main", task_id="pm-work", kind="qa_submitted", agent="codex")
+            await record_event(db, room="main", task_id="pm-work", kind="review", agent="codex")
     assert not await presence.check_presence(now + (40 if reason == "old" else 16) * MIN)
     async with sqlite_db() as db:
         assert not await db.scalar(select(Message.id))

@@ -203,8 +203,6 @@ async def test_returned_work_of_another_agent_comes_with_the_remarks(sqlite_db, 
     ex = await _ready(sqlite_db, broker)
     await open_task(sqlite_db, "t1")
     await _write(sqlite_db, TAKE, SUBMIT, REJECT, FREE)
-    assert await _runs(ex, broker) == 0
-    await _write(sqlite_db, TAKE, BACK)
     assert await _runs(ex, broker) == 1 and REVIEW in broker.submitted[0].prompt
 
 
@@ -246,7 +244,7 @@ async def test_reason_is_one_line_without_messages(sqlite_db, pickup, caplog) ->
         await ex.tick()
         await ex.tick()
     lines = [r.getMessage() for r in caplog.records if r.name == broker_queue.log.name]
-    assert lines == [f"{PRINCIPAL} не берёт карточку t1: {broker_queue.IN_REVIEW}"]
+    assert lines == [f"{PRINCIPAL} не берёт карточку t1: {SUBMITTED}"]
     async with sqlite_db() as s:
         assert await s.scalar(select(func.count()).select_from(RoomMessageRow)) == before
 
@@ -309,7 +307,7 @@ OTHER = "broker-codex"
 @pytest.mark.parametrize("end", ENDS)
 @pytest.mark.parametrize("submitter", [PRINCIPAL, OTHER, "claude"])
 async def test_submitted_work_needs_a_real_return(sqlite_db, pickup, submitter, end) -> None:  # noqa: F811
-    """Кто сдал × чем кончилось × кто берёт: ответ не зависит ни от сдавшего, ни от берущего."""
+    """Сдача серверного исполнителя держит карточку до возврата, сдача живого агента в ОТК её не держит."""
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await open_task(sqlite_db, "t1")
@@ -319,8 +317,8 @@ async def test_submitted_work_needs_a_real_return(sqlite_db, pickup, submitter, 
     else:
         await _hand_in(sqlite_db, submitter)
     events, taken = ENDS[end]
-    if submitter == "claude" and end.startswith("rejected"):
-        taken = False  # версию живого агента правит он сам
+    if submitter == "claude":
+        taken = end != "manual-review"
     await _write(sqlite_db, *events)
     past, now = await _past(sqlite_db), utc_naive_now()
     assert {past.refusal(who, now) for who in (PRINCIPAL, OTHER)} == {None if taken else SUBMITTED}
@@ -334,7 +332,8 @@ async def test_submitted_work_needs_a_real_return(sqlite_db, pickup, submitter, 
     assert len(broker.submitted) == taken
     if taken:
         prompt = broker.submitted[0].prompt
-        assert PR in prompt and (REVIEW in prompt or BACK[3] in prompt)
+        remarks = REVIEW in prompt or BACK[3] in prompt
+        assert (past.handed.pr in prompt and remarks) if past.rework else submitter == "claude"
 
 
 async def _reopen(db) -> None:
@@ -477,9 +476,8 @@ async def test_an_executor_gets_no_hint_about_its_own_return(sqlite_db) -> None:
     assert await return_hint("main", "t1", PRINCIPAL, "open") is None
 
 
-@pytest.mark.parametrize("returned", [None, "note", "person"])
-async def test_live_agent_keeps_its_rejected_work_after_the_lease(sqlite_db, pickup, returned) -> None:  # noqa: F811
-    """Сдал живой агент, ОТК отказала, аренда истекла: прогон — только по явному возврату."""
+async def test_rejected_work_of_a_lost_agent_goes_on_with_the_remarks(sqlite_db, pickup) -> None:  # noqa: F811
+    """Сдал живой агент, ОТК отказала, аренда истекла: карточка свободна, следующий получает замечания."""
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await open_task(sqlite_db, "t1")
@@ -488,20 +486,11 @@ async def test_live_agent_keeps_its_rejected_work_after_the_lease(sqlite_db, pic
         for kind, agent, data in (("qa_submitted", "claude", {**QA, "developer": "claude"}), REJECT):
             await record_event(s, room="main", task_id="t1", kind=kind, agent=agent, data=data, fencing_token=1)
         await s.commit()
-    await watchdog.check_task("main", "t1", utc_naive_now() + timedelta(days=1))
-    async with sqlite_db() as s:
-        assert (await s.get(RoomTaskRow, ("main", "t1"))).status == "open"
     await ex.tick()
     assert broker.submitted == []
-    if returned == "note":
-        await _write(sqlite_db, TAKE, BACK)
-    elif returned == "person":
-        async with sqlite_db() as s:
-            await record_event(s, room="main", task_id="t1", kind="unblocked", source_kind=HUMAN)
-            await s.commit()
+    await watchdog.check_task("main", "t1", utc_naive_now() + timedelta(days=1))
     await ex.tick()
-    assert len(broker.submitted) == (returned is not None)
-    assert all(REVIEW in req.prompt for req in broker.submitted)
+    assert len(broker.submitted) == 1 and REVIEW in broker.submitted[0].prompt
 
 
 async def test_hint_never_breaks_a_finished_release(sqlite_db, monkeypatch) -> None:

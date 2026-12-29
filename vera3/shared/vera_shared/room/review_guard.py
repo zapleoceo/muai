@@ -1,4 +1,4 @@
-"""Do not offer submitted work to another executor while PM checks the handoff."""
+"""Do not offer work handed in for a manual check to another executor."""
 from __future__ import annotations
 
 from typing import Any
@@ -48,19 +48,13 @@ def verification_current(room: Any = Task.room, task_id: Any = Task.task_id) -> 
 
 
 def review_condition(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
-    # A QA submission stays in review even on lease expiry, until QA sends it back.
-    # A manual review ends when its executor explicitly resumes activity or QA sends the work back.
-    same = (Event.room == room, Event.task_id == task_id)
-
-    def last(*kinds: str, explicit_return: bool = False) -> Any:
-        wanted = Event.kind.in_(kinds)
-        if explicit_return:
-            wanted = or_(wanted, verification_event())
-        return func.coalesce(select(Event.kind).where(*same, wanted).order_by(
-            Event.id.desc()).limit(1).scalar_subquery(), REJECTED)
-
-    return or_(and_(last(*SUBMISSIONS) != REJECTED, ~verification_current(room, task_id)),
-               last("review", REJECTED, *REVIEW_END, explicit_return=True) == "review")
+    # A code review by QA is advice and never holds a card. Only an explicit manual hand-in does,
+    # until its executor resumes activity or the work comes back.
+    last = select(Event.kind).where(
+        Event.room == room, Event.task_id == task_id,
+        or_(Event.kind.in_(("review", REJECTED, *REVIEW_END)), verification_event()),
+    ).order_by(Event.id.desc()).limit(1).scalar_subquery()
+    return func.coalesce(last, REJECTED) == "review"
 
 
 #: A hand-in and everything that is newer news than it: a later block, release, QA verdict or activity.

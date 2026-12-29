@@ -41,8 +41,8 @@ records a structured event; the original brief and exact code QA evidence stay
 intact. PM selection resumes and prior QA release work no longer appears in the
 active queue. Supervision keeps its ordinary indexed history query unchanged and
 looks up markers only for cards with an explicit PM verification goal. The previous exact release revision cannot be acted on again by
-the QA worker. Closing still requires the existing exact-SHA verdict reuse
-procedure; pending, rejected or unknown QA never authorizes this operation.
+the QA worker. Pending, rejected or unknown QA never authorizes this operation.
+Closing a card does not require a QA verdict.
 
 An older accepted code review can lack the CI attempt. An explicit DOT request for
 read-only verification may recover the first attempt from a fresh deployed snapshot
@@ -797,7 +797,7 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 - Пауза и отсрочка владельца, `recovery_hold` остаются и по-прежнему не дают взять карточку. Ожидание владельца
   снимается (`wait_resolved`), только если его поставил сам спросивший после отвеченного вопроса в той же
   аренде; иначе остаётся. Ожидание держателя с будущим сроком остаётся.
-- Карточка на проверке или принятая (`under_review`; отказ ОТК проверку завершает) и неподтверждённый голосовой источник в очередь не возвращаются.
+- Карточка, сданная на ручную проверку (`under_review`, событие `review`), и неподтверждённый голосовой источник в очередь не возвращаются.
 - Второй ответ на карточку, которая уже в очереди, события не добавляет (`answer_was_requeued`; условие SQL —
   `answer_requeued`: после возврата не было нового события `question`).
 - `next` берёт такую карточку и отдаёт `answered_questions`; исполнитель подтверждает ответ через `ack`.

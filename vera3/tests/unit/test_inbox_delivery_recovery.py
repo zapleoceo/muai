@@ -133,7 +133,7 @@ async def test_recovery_protects_holds_and_rechecks_after_resume(sqlite_db):
             task("blocked", status="blocked"), task("final", status="done"), task("manual"), task("queued")]
     rows[-2].auto_pickup = False
     await add(sqlite_db, *rows, *(event(row.task_id, "created", id=i) for i, row in enumerate(rows, 1)),
-              event("qa", "qa_submitted"), event("owner", "paused", agent="owner", data={"by": "owner"}),
+              event("qa", "review"), event("owner", "paused", agent="owner", data={"by": "owner"}),
               event("snooze", "watchdog_action", data={"action": "owner_snooze",
                     "until": (now + timedelta(minutes=3)).isoformat()}))
     existing = {"id": "10", "state": "queued", "fence": "other", "due": jobs.stamp(now)}

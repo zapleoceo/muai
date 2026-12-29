@@ -144,9 +144,9 @@ async def test_ready_broker_waits_for_offers_instead_of_room(sqlite_db, short):
             Event.room == "main", Event.task_id == KEY, Event.kind == "qa_required"
         ))).one()
         assert event.data["qa_required"] is True and event.data["role"] == "developer"
-    with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
-        await tasks.release(room="main", task_id=KEY, agent=PRINCIPAL,
-                            instance=holder.instance, fencing_token=1, status="done")
+    done = await tasks.release(room="main", task_id=KEY, agent=PRINCIPAL,
+                               instance=holder.instance, fencing_token=1, status="done")
+    assert done["status"] == "done"
 
 
 @pytest.mark.parametrize(

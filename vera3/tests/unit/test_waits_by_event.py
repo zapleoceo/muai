@@ -368,16 +368,15 @@ async def test_claim_wait_cannot_target_personal_or_self(sqlite_db):
     assert not (await card()).waiting_until
 
 
-@pytest.mark.parametrize("kind", ["qa_passed", "qa_deployed"])
 @pytest.mark.parametrize("expired", [False, True])
-async def test_claim_notice_does_not_requeue_review(sqlite_db, kind, expired):
+async def test_claim_notice_does_not_requeue_review(sqlite_db, expired):
     from vera_shared.room.review_guard import under_review
     from vera_shared.room.task_events import record_event
 
     await held(DEP)
     await held(CARD)
     async with get_session() as db:
-        await record_event(db, room=R, task_id=CARD, kind=kind, agent="office-qa",
+        await record_event(db, room=R, task_id=CARD, kind="review", agent="claude",
                            source_kind="service", fencing_token=1)
     await wait(f"claimed={DEP}")
     now = utc_naive_now() + timedelta(minutes=11 if expired else 1)

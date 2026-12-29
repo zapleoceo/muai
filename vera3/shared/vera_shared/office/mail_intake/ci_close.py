@@ -32,7 +32,6 @@ from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import KINDS as QA_KINDS
 from vera_shared.room.qa import _guard, latest
-from vera_shared.room.qa_release import require_review
 from vera_shared.room.source_kind import AGENT, SERVICE
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -130,7 +129,7 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
         return "paused"
     if await unresolved(s, row.room, row.task_id) or await attestation_for(s, row.room, row.task_id):
         return "running"
-    # Сданный на ОТК код — это разработка: закрывает только принятое заключение.
+    # Заключение ОТК не нужно, но выложен должен быть именно тот код, который сдали по карточке.
     event = await latest(s, row)
     # The PM's pre-claim requirement is not a developer's submission. A proven external
     # resolution can still close this untouched incident, never an actual code review.
@@ -144,11 +143,7 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
         if submitted and (str(data.get("repo", "")).casefold() != incident.repo.split("/")[1].casefold()
                           or submitted not in incident.failed_prs
                           or dict(found.heads).get(submitted, "") != data.get("sha")):
-            return "qa"  # на ОТК сдан другой PR или другая версия: заключение не про выложенное
-        try:
-            await require_review(s, row)
-        except TaskBusy:
-            return "qa"
+            return "qa"  # по карточке сдан другой PR или другая версия: выложено не то
     return None
 
 
@@ -325,8 +320,7 @@ async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> s
                 f"изменены пути ({drift.changed_paths}). Выпуск {drift.deployed} подтверждён "
                 f"https://github.com/{incident.repo}/actions/runs/{drift.run_id}/attempts/{drift.attempt}. "
                 "Сверить с текущим выпуском, подтвердить сохранение исправления доказательствами "
-                "или передать расхождение PM. Без изменения кода, запуска CI и выкладки. "
-                "Перед завершением получить независимое подтверждение через room_task_qa_no_code.")
+                "или передать расхождение PM. Без изменения кода, запуска CI и выкладки.")
         # A new attempt key prevents a late development brief from issuing this review.
         body = dict(doc, title=f"Проверка выпуска {incident.repo} #{incident.prs[0]}", goal=goal,
                     ci_deploy_review=proof, state="queued", stage=PREPARATION, reason=MISSING_ESTIMATE,

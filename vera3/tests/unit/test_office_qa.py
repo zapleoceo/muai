@@ -1,10 +1,10 @@
-"""Release cannot skip review or replay approval after a code change."""
+"""A review is advice: it never holds a card, and an approval is not replayed after a code change."""
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from sqlalchemy import select
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.llm import subscription_route, usage_receipts
 from vera_shared.room import (
     qa,
@@ -55,8 +55,6 @@ async def submit(sha=SHA):
 async def test_review_reject_retry_deliver(sqlite_db):
     await setup_dev(sqlite_db)
     assert (await qa_queue.instructions("main", [KEY]))["qa-test"]["state"] == "qa_required"
-    with pytest.raises(tasks.TaskBusy):
-        await tasks.release(**HELD, status="done")
     rev = await submit()
     assert await submit() == rev
     assert (await qa_queue.pending("main"))[0]["sha"] == SHA
@@ -89,13 +87,35 @@ async def test_review_reject_retry_deliver(sqlite_db):
     assert (await tasks.release(**HELD, status="done"))["status"] == "done"
 
 
+@pytest.mark.parametrize(("project", "repo"), [("muai", "muai"), ("Veranda", "veranda_my")])
+async def test_code_card_goes_from_claim_to_done_without_review(sqlite_db, project, repo):
+    await tasks.open_task(**KEY, title="Fix", project=project, agent="dot", paths=None)
+    await tasks.claim(**KEY, agent="dot", lease_seconds=900)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", KEY["task_id"]))
+        row.refs = [{"kind": "pr", "ref": f"https://github.com/zapleoceo/{repo}/pull/12"}]
+    assert (await tasks.release(**HELD, status="done"))["status"] == "done"
+    async with sqlite_db() as db:
+        assert not list(await db.scalars(select(RoomTaskEventRow.id).where(RoomTaskEventRow.kind.like("qa_%"))))
+
+
+@pytest.mark.parametrize("stage", ["qa_required", "qa_submitted", "qa_running", "qa_rejected"])
+async def test_an_open_review_does_not_hold_the_closing(sqlite_db, stage):
+    await setup_dev(sqlite_db)
+    if stage != "qa_required":
+        revision = await submit()
+    if stage in ("qa_running", "qa_rejected"):
+        revision, _, _ = await qa_take.start(**KEY, revision=revision, ci=1, base=BASE, tree=TREE)
+    if stage == "qa_rejected":
+        await qa_verdict.finish(**KEY, revision=revision, approved=False, reason="Needs test")
+    assert (await tasks.release(**HELD, status="done"))["status"] == "done"
+
+
 async def test_logical_review_needs_no_ci_or_delivery_receipt(sqlite_db):
     await setup_dev(sqlite_db)
     rev = await submit()
     running, facts, _ = await qa_take.start(**KEY, revision=rev, ci=None, base=BASE, tree=None)
     assert facts["ci"] is None and facts["tree"] is None
-    with pytest.raises(tasks.TaskBusy):
-        await tasks.release(**HELD, status="done")
     await qa_verdict.finish(**KEY, revision=running, approved=True, reason="Matches task")
     assert not await qa_queue.pending("main", review_only=True)
     assert (await tasks.release(**HELD, status="done"))["status"] == "done"

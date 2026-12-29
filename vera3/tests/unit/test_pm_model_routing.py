@@ -126,7 +126,7 @@ async def test_a_complex_card_prefers_its_family_and_a_known_quota(sqlite_db):
     routes = await _routes(sqlite_db)
     assert list(routes) == ["Odd", "Stale", "Low", "NoMeasure", "Plain"]
     why = selection.route_reason(routes["NoMeasure"])
-    assert "ниже рекомендованной" in why and "ОТК" in why and "не подтверждён" in why
+    assert "ниже рекомендованной" in why and "ОТК" not in why and "не подтверждён" in why
     assert "acer" not in why.casefold()
     assert "не распознано" in selection.route_reason(routes["Plain"])
 

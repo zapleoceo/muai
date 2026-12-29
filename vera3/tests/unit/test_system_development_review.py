@@ -24,8 +24,6 @@ async def test_holder_can_start_review_without_pm(sqlite_db):
     async with sqlite_db() as db:
         row = await db.get(Task, ("main", "qa-test"))
         row.refs = [{"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/12"}]
-    with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
-        await tasks.release(**HELD, status="done", note="готово")
     with pytest.raises(ValueError, match="Репозиторий"):
         await qa_submit.submit(**HELD, repo="sniffer", pr=12, sha=SHA)
     for _ in range(2):
@@ -35,8 +33,7 @@ async def test_holder_can_start_review_without_pm(sqlite_db):
         events = await db.scalars(select(Event.kind).where(Event.kind.like("qa_%")).order_by(Event.id))
         assert list(events) == ["qa_required", "qa_submitted"]
     assert await qa_queue.pending("main")
-    with pytest.raises(tasks.TaskBusy):
-        await tasks.release(**HELD, status="done", note="готово")
+    assert (await tasks.release(**HELD, status="done", note="готово"))["status"] == "done"
 
 
 @pytest.mark.asyncio
