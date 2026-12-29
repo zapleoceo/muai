@@ -255,10 +255,13 @@ def build_app(*, wiki_media: PrivateMedia | None = None) -> Starlette:
     # запускаются здесь, иначе первый же запрос упадёт на «task group not initialized».
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        background = contextlib.nullcontext if os.getenv("VERA_ROLLOUT_BRIDGE") == "1" else None
         async with (vera.session_manager.run(), room.session_manager.run(),
                     telegram.session_manager.run(), telegram_hub.session_manager.run(),
                     google.session_manager.run(), wiki.session_manager.run(), qa.session_manager.run(),
-                    delivery_running(), cloud_pickup_running(), review_running()):
+                    (background or delivery_running)(),
+                    (background or cloud_pickup_running)(),
+                    (background or review_running)()):
             yield
 
     app = Starlette(routes=[Mount("/office/v1", app=office_app()),

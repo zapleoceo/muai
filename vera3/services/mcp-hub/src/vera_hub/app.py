@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import hmac
 import json
+import os
 import time
 from collections.abc import AsyncIterator, Callable
 
@@ -103,7 +104,8 @@ def build_app(registry: Registry | None = None, auth: AgentAuth | None = None,
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         await init_engine()
-        task = asyncio.create_task(health_loop(reg, catalog)) if background else None
+        task = (asyncio.create_task(health_loop(reg, catalog))
+                if background and os.getenv("VERA_ROLLOUT_BRIDGE") != "1" else None)
         try:
             yield
         finally:

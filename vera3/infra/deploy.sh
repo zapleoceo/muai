@@ -117,8 +117,8 @@ apply_migrations() {
 
 start_stack() {
     cd "$TARGET_DIR/infra" || return $?
-    echo "--- compose up ---"
-    docker compose up -d --remove-orphans || return $?
+    echo "--- последовательная замена служб ---"
+    python3 "$INFRA_DIR/rollout.py" || return $?
     sleep "$SETTLE_S"
 }
 
@@ -132,6 +132,10 @@ stop_before_swap() {
 
 deploy_release() {
     local plan healthy
+    if ! python3 "$INFRA_DIR/rollout.py" --check; then
+        echo "ВЫКЛАДКА ОСТАНОВЛЕНА: сначала установите nginx upstreams (docs/deploy-ops.md). Контейнеры не тронуты."
+        exit 22
+    fi
     healthy=$(healthy_release)
     if ! plan=$(build_plan); then
         echo "Не удалось определить список образов. Собираем всё."

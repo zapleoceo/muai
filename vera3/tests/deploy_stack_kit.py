@@ -14,6 +14,7 @@ from pathlib import Path
 
 VERA3 = Path(__file__).resolve().parents[1]
 SCRIPTS = ("infra/deploy.sh", "infra/deploy_verify.sh", "infra/deploy_cleanup.sh", "infra/deploy_rollback.sh",
+           "infra/rollout.py", "infra/rollout_nginx.py",
            "infra/prune/retention.sh",
            "infra/deploy_detached.sh", "infra/deploy_lock.sh", "scripts/private_log.sh", "scripts/migration_scan.py",
            "scripts/migration_lib.sh", "scripts/apply_migration.sh", "scripts/apply_pending_migrations.sh",
@@ -36,8 +37,8 @@ case "$*" in
   "compose up"*)
     fail hang_up && kill -HUP $PPID
     if fail slow; then touch "$S/swapping"; while [ ! -f "$S/client_gone" ]; do sleep 0.1; done; fi
-    if fail up && [[ "$*" != *--no-build* ]]; then exit 1; fi
-    if fail restore && [[ "$*" == *--no-build* ]]; then exit 1; fi
+    if fail up && [[ "$(image_id vera3-gateway)" == "$(cat "$S/next")" ]]; then exit 1; fi
+    if fail restore && [[ "$(image_id vera3-gateway)" != "$(cat "$S/next")" ]]; then exit 1; fi
     for s in gateway worker; do cat "$S/tags/vera3-$s@latest" > "$S/containers/$s"; done ;;
   "compose ps -aq "*) echo "${@: -1}" ;;
   "compose ps -a "*) for s in gateway worker; do printf '%s\t%s\trunning\timg\n' $s $s; done ;;
