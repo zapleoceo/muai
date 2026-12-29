@@ -176,7 +176,7 @@ async def test_review_followup_then_dispatch_no_reissue(sqlite_db, stage):
         assert "a"*40 not in notices[0].body
     actions = (await watchdog.run_once(start + 180 * MIN))["actions"]
     row = await get("work")
-    if stage == "qa_rejected":  # the review is over, so a lost executor frees the card as usual
+    if stage != "review":  # a code review is advice, so a lost executor frees the card as usual
         assert ("main", "work", "lease_expired") in actions
         async with get_session() as db:
             row.status, row.auto_pickup, row.lease_holder = "open", True, None
@@ -211,7 +211,7 @@ async def test_review_not_counted_against_pickup_batch_limit(sqlite_db, monkeypa
                               project="Vera", auto_pickup=True, next_action="implement", responsible="dot",
                               priority=1 if key == "submitted" else 2)
     async with get_session() as db:
-        await record_event(db, room="main", task_id="submitted", kind="qa_submitted", agent="dot")
+        await record_event(db, room="main", task_id="submitted", kind="review", agent="dot")
     selected = await task_queue.next_task(room="main", agent="claude", project="Vera",
                                           lease_seconds=900, session=None, account=None)
     assert selected["task_id"] == "ready"

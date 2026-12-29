@@ -210,7 +210,7 @@ async def test_wait_cleanup_keeps_unproven_manual_or_active_pins(sqlite_db):
         row.lease_holder, row.lease_until = "claude", now + DAYS
         row = await db.get(RoomTaskRow, ("main", "handoff"))
         row.pending_handoff_to = "claude"
-        await record_event(db, room="main", task_id="review", agent="claude", kind="qa_submitted")
+        await record_event(db, room="main", task_id="review", agent="claude", kind="review")
         await record_event(db, room="main", task_id="ci", agent="claude", kind="waiting",
                            fencing_token=4, text="Внешняя зависимость", data={
                                "ci": {"repo": "muai", "pr": 42, "check": "test", "head_sha": "a" * 40},
