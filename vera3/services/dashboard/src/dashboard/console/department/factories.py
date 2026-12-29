@@ -9,7 +9,7 @@ from typing import Annotated, Any
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import AfterValidator, BaseModel, Field, ValidationError
-from vera_shared.beer_ai import CAPTION, caption_problem
+from vera_shared.beer_ai import CAPTION_LIMIT, caption_problem
 from vera_shared.redact_view import redact_tree
 
 from dashboard.console import studio, studio_broker
@@ -47,7 +47,7 @@ def _caption(text: str) -> str:
 class EditorialPost(Form):
     target: editor_media.Target
     caption: Annotated[str, AfterValidator(_caption), Field(description=(
-        f"Видимый текст без адресов от {CAPTION[0]} до {CAPTION[1]} знаков UTF-16, целься в 900. "
+        f"Видимый текст без адресов не больше {CAPTION_LIMIT} знаков UTF-16. Не удлиняй его ради объёма. "
         "Ссылки только в виде [слова](https://адрес). Голоса и комментарии Hacker News нужны для отбора, "
         "в тексте их не упоминай."))]
 
