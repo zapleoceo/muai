@@ -20,6 +20,7 @@ from vera_shared.office.intake_common import auto_pickup
 from vera_shared.room.answer_requeue import PAUSE_PRIORITY
 from vera_shared.room.attention import Attention
 from vera_shared.room.ci_wait import CiVerdict
+from vera_shared.room.claim_wait import claimed, wake_holder
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.personal import is_personal
 from vera_shared.room.queue_checks import _deps_done
@@ -37,6 +38,7 @@ from vera_shared.room.wait_link import (
     awaited_ci,
     awaited_finished,
     carried_events,
+    claim_target,
 )
 
 
@@ -100,19 +102,22 @@ def _early(row: Task, now: datetime) -> bool:
     return bool(row.waiting_until and row.waiting_until > now)
 
 
-def _held_back(row: Task, label: Attention, now: datetime, *, quota_parked: bool = False) -> bool:
+def _held_back(row: Task, label: Attention, now: datetime, *, check_live: bool = False) -> bool:
     states = {"lease_expired", "blocked", "unassigned"} | ({"waiting"} if _early(row, now) else set())
     return bool(label.owner_paused or label.state not in states or release_ref(row)
                 or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
                 or _unconfirmed_voice(row.refs)
-                or (not quota_parked and row.lease_holder and (not row.lease_until or row.lease_until > now))
+                or (not check_live and row.lease_holder and (not row.lease_until or row.lease_until > now))
                 or (row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until))
 
 
 def _taken(room: Any, task_id: Any, now: datetime) -> Any:
     """Handed in for review, delivered by an attestation, or already offered."""
+    return or_(review_condition(room, task_id), _reserved(room, task_id, now))
+
+
+def _reserved(room: Any, task_id: Any, now: datetime) -> Any:
     return or_(
-        review_condition(room, task_id),
         exists().where(Event.room == room, Event.task_id == task_id, Event.kind == "delegated_attestation"),
         exists().where(Offer.room == room, Offer.task_id == task_id, Offer.state == "sent", Offer.expires_at > now))
 
@@ -148,10 +153,11 @@ async def _event_came(db: AsyncSession, row: Task, label: Attention, ci: CiVerdi
 
 def _may_return(row: Task, label: Attention, now: datetime) -> bool:
     """What `recover` needs from the card itself. The quota of a live holder is left for it to prove."""
-    if _held_back(row, label, now, quota_parked=True):
+    if _held_back(row, label, now, check_live=True):
         return False
     if _early(row, now):
-        return _event_counts(row, label) and bool(awaited_cards(row) or quota_only(row.waiting_reason))
+        return _event_counts(row, label) and bool(
+            awaited_cards(row) or quota_only(row.waiting_reason) or claim_target(row.waiting_reason))
     if row.status == "blocked":
         return bool(row.depends_on)
     return bool(row.waiting_until or (row.pending_handoff_to and row.lease_holder))
@@ -175,8 +181,14 @@ async def worth_locking(db: AsyncSession, rows: list[Task], labels: dict[tuple[s
             or row.waiting_decision_owner in (row.depends_on or ())]
     if not rows:
         return set()
+    # Only notifying the current holder is compatible with a pending review.
+    wake = [row.task_id for row in rows if row.lease_holder and row.lease_until
+            and row.lease_until > now and _early(row, now) and claim_target(row.waiting_reason)]
+    review = review_condition(Task.room, Task.task_id)
     return set(await db.scalars(select(Task.task_id).where(
-        Task.room == room, Task.task_id.in_([row.task_id for row in rows]), ~_taken(Task.room, Task.task_id, now))))
+        Task.room == room, Task.task_id.in_([row.task_id for row in rows]),
+        ~_reserved(Task.room, Task.task_id, now),
+        or_(~review, Task.task_id.in_(wake)) if wake else ~review)))
 
 
 async def _parked_for_quota(db: AsyncSession, row: Task, label: Attention, now: datetime) -> bool:
@@ -208,10 +220,24 @@ async def _parked_for_quota(db: AsyncSession, row: Task, label: Attention, now: 
 async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, *,
                   disconnected: bool = False, ci: CiVerdict | None = None) -> str | None:
     """Only resolve a proven blocker. A return to the pool never grants a lease."""
-    parked = await _parked_for_quota(db, row, label, now)
-    if _held_back(row, label, now, quota_parked=parked):
+    milestone = _early(row, now) and bool(claim_target(row.waiting_reason))
+    parked = False if milestone else await _parked_for_quota(db, row, label, now)
+    if _held_back(row, label, now, check_live=parked or milestone):
         return None
-    early = await _event_came(db, row, label, ci) if _early(row, now) else None
+    if milestone:
+        if ci or row.status != "in_progress" or not _event_counts(row, label):
+            return None
+        wait = await claimed(db, row, now)
+        if not wait:
+            return None
+        if row.lease_holder and (not row.lease_until or row.lease_until > now):
+            if (not row.lease_until or not await _deps_done(db, row)
+                    or await db.scalar(select(_reserved(row.room, row.task_id, now)))):
+                return None
+            return await wake_holder(db, row, now, wait.id)
+        early = "Связанную карточку взяли в работу"
+    else:
+        early = await _event_came(db, row, label, ci) if _early(row, now) else None
     if _early(row, now) and not early:
         return None
     expired = bool(row.waiting_until and row.waiting_until <= now)

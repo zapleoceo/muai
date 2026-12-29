@@ -7,7 +7,9 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import event_repo as repo
@@ -60,6 +62,7 @@ STOPPED_REASON = "Остановлено владельцем: подготов�
 HELP = "help-"
 PREPARATION_FAILED = ("Подготовка ТЗ остановлена. Проверь причину в записи PM и возобнови подготовку "
                       "этой карточки либо зафиксируй решение в ней. Без оценки карточку не передавать.")
+Row = dict[str, Any]
 log = logging.getLogger(__name__)
 
 
@@ -350,11 +353,16 @@ def help_id(key: str) -> str:
 
 async def _failure_notice(db: AsyncSession, key: str, body: str, *, task_id: str | None = None,
                           existing: bool = False) -> None:
+    """Once per record and recipient: a second stop of the same record must not undo its help card."""
     prefix = "pm-preparation-card" if existing else "pm-brief-failed"
+    ids = {principal: f"{prefix}-{key}-{principal}" for principal in pm_engine.PRIVATE_RECIPIENTS}
+    sent = set(await db.scalars(select(Message.message_id).where(
+        Message.room == office_room(), Message.message_id.in_(ids.values()))))
     for principal, name in pm_engine.PRIVATE_RECIPIENTS.items():
+        if ids[principal] in sent:
+            continue
         await add_message(db, room=office_room(), task_id=task_id, from_agent=pm_engine.PM,
-                          to_agent=principal, status="blocked", message_id=f"{prefix}-{key}-{principal}",
-                          body=f"{name}, {body}")
+                          to_agent=principal, status="blocked", message_id=ids[principal], body=f"{name}, {body}")
 
 
 async def _unassigned_failure_notice(db: AsyncSession, live: dict, reason: str) -> None:
@@ -450,26 +458,33 @@ async def close(key: str, reason: str) -> None:
 
 async def escalate_failed() -> None:
     """Every stopped record gets its owner once: those stopped before the rule, and those whose card did not open."""
-    from dashboard.console.pm_brief_role import stopped_after_empty_briefs
-
     for row in await st.rows(KIND, states=(FAILED,)):
         if "help_card" in row:
             continue
-        if row.get("reason") == STOPPED:  # only the engine stop has no error text of its own
-            await close(row["id"], STOPPED_REASON)
-            continue
-        async with st.atomic(), st._use() as db:
-            live = await st.require(KIND, row["id"])
-            if live["state"] != FAILED or "help_card" in live:
-                continue
-            if "room_event_id" in live:
-                await st.put(KIND, live["id"], dict(live, help_card=None))
-                continue  # the original Room card and its prior notices already own the failure
-            if "notification_only" not in live and await stopped_after_empty_briefs(live):
-                await st.put(KIND, live["id"], dict(live, notification_only=True, help_card=None))
-                continue
-            if extra := await _escalate(db, live, live["reason"]):
-                await st.put(KIND, live["id"], dict(live, **extra))
+        try:
+            await _hand_on(row)
+        except Exception as exc:  # one record must not hold the others
+            log.warning("Stopped brief %s was not handed on: %s", row["id"], type(exc).__name__)
+
+
+async def _hand_on(row: Row) -> None:
+    from dashboard.console.pm_brief_role import stopped_after_empty_briefs
+
+    if row.get("reason") == STOPPED:  # only the engine stop has no error text of its own
+        await close(row["id"], STOPPED_REASON)
+        return
+    async with st.atomic(), st._use() as db:
+        live = await st.require(KIND, row["id"])
+        if live["state"] != FAILED or "help_card" in live:
+            return
+        if "room_event_id" in live:
+            await st.put(KIND, live["id"], dict(live, help_card=None))
+            return  # the original Room card and its prior notices already own the failure
+        if "notification_only" not in live and await stopped_after_empty_briefs(live):
+            await st.put(KIND, live["id"], dict(live, notification_only=True, help_card=None))
+            return
+        if extra := await _escalate(db, live, live["reason"]):
+            await st.put(KIND, live["id"], dict(live, **extra))
 
 
 async def show_reason(live: dict) -> None:

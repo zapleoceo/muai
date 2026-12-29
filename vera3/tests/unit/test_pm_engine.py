@@ -603,6 +603,31 @@ async def test_an_exhausted_preparation_gets_an_owner_and_a_next_step(broker):
     assert (item["help_card"], item["owner"]) == ("help-c", selection.PM) and item["next_step"] == card.next_action
 
 
+async def test_a_notice_sent_before_does_not_undo_the_help_card_or_hold_the_others(broker, monkeypatch):
+    """29.12: one repeated message_id rolled the help card back every 8 seconds, 3404 times."""
+    await order(project="personal", trusted=False)
+    async with st.atomic():
+        await office_pm.give_up("c", "Не вышло")
+    doc = await brief_doc()
+    async with get_session() as db:
+        await db.delete(await db.get(RoomTaskRow, ("main", "help-c")))
+        await db.commit()
+    old = {k: v for k, v in doc.items() if k not in ("help_card", "owner", "next_step")}
+    await st.put(office_pm.KIND, "c", old)
+    await st.put(office_pm.KIND, "bad", {**old, "id": "bad"})
+    hand_on = office_pm._hand_on
+
+    async def broken(row):
+        if row["id"] == "bad":
+            raise RuntimeError("one record")
+        await hand_on(row)
+
+    monkeypatch.setattr(office_pm, "_hand_on", broken)
+    await office_pm.escalate_failed()
+    assert (await brief_doc())["help_card"] == "help-c" and len(await _help_cards()) == 1
+    assert len(await messages.history(room="main", limit=10)) == 2
+
+
 async def test_exhausted_estimate_preparation_notifies_on_the_original_card(broker):
     await order(trusted=False)
     async with st.atomic(), st._use() as db:

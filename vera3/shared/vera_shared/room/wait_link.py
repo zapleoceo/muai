@@ -38,8 +38,14 @@ def _marked(reason: str | None, kind: str) -> list[str]:
     return [value for _, value in found]
 
 
+def claim_target(reason: str | None) -> str | None:
+    """A single explicit milestone. No inference from prose or mixed conditions."""
+    match = re.fullmatch(r"claimed=([A-Za-z0-9_.-]{1,128})", (reason or "").strip())
+    return match[1] if match else None
+
+
 def has_mark(reason: str) -> bool:
-    return bool(_LATE.search(reason))
+    return bool(_LATE.search(reason) or claim_target(reason))
 
 
 def awaited_cards(row: RoomTaskRow) -> set[str]:
@@ -140,6 +146,8 @@ async def _named(s: AsyncSession, row: RoomTaskRow, words: set[str]) -> dict[str
 
 async def wait_hint(s: AsyncSession, row: RoomTaskRow) -> str | None:
     """How the holder has to write the wait for it to end with its event."""
+    if claim_target(row.waiting_reason):
+        return None
     if marked := set(_marked(row.waiting_reason, DEPENDS)):
         if loose := sorted(marked - set(row.depends_on or [])):
             return (f"Метка называет {', '.join(loose)}, но в depends_on карточки этого номера нет. "

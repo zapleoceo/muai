@@ -18,7 +18,7 @@ from vera_shared.room.task_fields import clean_decision_owner
 from vera_shared.room.task_lease import held_row
 from vera_shared.room.task_lifecycle import release_held
 from vera_shared.room.task_view import task_dict
-from vera_shared.room.wait_link import has_mark, wait_hint
+from vera_shared.room.wait_link import claim_target, has_mark, wait_hint
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -66,6 +66,14 @@ async def wait_held(s: AsyncSession, row: RoomTaskRow, *, until_seconds: int, re
                     check: CiCheck | None = None) -> dict[str, Any]:
     """Строку заблокировал и сверил `held_row`. ci: просили проверку, check: её назвал GitHub."""
     owner = clean_decision_owner(decision_owner)
+    target = claim_target(reason)
+    if target:
+        from vera_shared.room.claim_wait import validate_target
+
+        if ci or owner:
+            raise ValueError("claimed requires a single wait condition")
+        await validate_target(s, row, target)
+        reason = f"claimed={target}"
     if not ci and not owner and not has_mark(reason) and row.auto_pickup and quota_only(reason):
         # The current holder is the only party that may cooperatively release this live lease.
         result = await release_held(s, row, status="open", executor_quota_seconds=until_seconds,
@@ -87,6 +95,7 @@ async def wait_held(s: AsyncSession, row: RoomTaskRow, *, until_seconds: int, re
                        session=row.holder_session, account=row.holder_account,
                        fencing_token=row.fencing_token, text=reason,
                        data={"until_seconds": until_seconds,
+                             **({"await_claim": target} if target else {}),
                              **({"decision_owner": owner} if owner else {}),
                              **({"ci": asdict(check)} if check else {})})
     await s.refresh(row)

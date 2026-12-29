@@ -4,13 +4,16 @@ from __future__ import annotations
 from datetime import timedelta
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from dashboard.console import stuck
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from test_office_broker_ci import (  # noqa: F401
     OWNER,
     PRINCIPAL,
+    SHA,
     _card,
+    _finish,
     _handed_in,
     _look,
     _messages,
@@ -20,15 +23,22 @@ from test_office_broker_ci import (  # noqa: F401
 )
 from test_office_broker_rework import _past  # noqa: F401
 from test_office_self_pickup_broker import pickup  # noqa: F401
-from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
-from vera_shared.office.executors import broker_ci
+from vera_shared.db.models_room import (
+    RoomMessageRow,
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
+from vera_shared.office.executors import broker_ci, broker_release_queue
 from vera_shared.office.executors.broker_release_queue import RemarkWatch
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
+from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import release_queue
 from vera_shared.room.attention import attention
 from vera_shared.room.messages import post_message
 from vera_shared.room.owner_actions import pause_by_owner
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -197,4 +207,145 @@ async def test_the_office_loop_returns_remarks_through_the_ci_pass(sqlite_db, pi
     await _grant(PRINCIPAL, OWNER)
     await _remark(OWNER)
     await _look(github)
+    assert (await _card(sqlite_db)).status == "open"
+
+
+# ── решение проверяющего на GitHub ─────────────────────────────────────
+
+
+BLOCKED = "VERDICT: BLOCK\nНет реализации, только описание"
+
+
+def _review(body: str = BLOCKED, sha: str = SHA, **more) -> dict:
+    return {"body": body, "commit_id": sha, "state": "COMMENTED", "author_association": "OWNER", **more}
+
+
+async def _snapshot(db, review: str, sha: str = SHA, state: str = "open") -> None:
+    now = utc_naive_now()
+    async with db() as s:
+        s.add(Snapshot(repo="muai", number=833, attempted=now, checked=now, facts={
+            "sha": sha, "review": review, "state": state}))
+        await s.commit()
+
+
+async def _poke(*reviews: dict, status: int = 200) -> list[str]:
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(status, json=list(reviews))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        await RemarkWatch().poke(client)
+    return asked
+
+
+async def _strand(db) -> None:
+    """Карточка сдана раньше, чем появилась очередь: ожидания нет, её никто не ведёт."""
+    async with db() as s:
+        await s.execute(update(RoomTaskRow).values(waiting_until=None, waiting_reason=None))
+        await s.execute(delete(RoomTaskEventRow).where(
+            RoomTaskEventRow.data["action"].as_string() == "release_queued"))
+        await s.commit()
+
+
+@pytest.mark.parametrize("stranded", [False, True], ids=["queued", "stranded"])
+async def test_a_block_on_github_returns_the_card_with_its_text(sqlite_db, pickup, github, stranded) -> None:  # noqa: F811
+    ex, broker = await _queued(sqlite_db, github)
+    if stranded:
+        await _strand(sqlite_db)
+    await _snapshot(sqlite_db, "block")
+    assert await _poke(_review()) == ["/repos/zapleoceo/muai/pulls/833/reviews"]
+    card = await _card(sqlite_db)
+    assert card.status == "open" and "остановил PR на GitHub" in card.note
+    past = await _past(sqlite_db)
+    assert past.reworks == 1 and "Нет реализации" in past.remarks[-1]
+    assert await _poke(_review()) == []  # второго возврата нет
+    await ex.tick()
+    assert "Нет реализации" in broker.submitted[1].prompt
+
+
+@pytest.mark.parametrize(("review", "sha", "reviews", "status"), [
+    ("pass", SHA, [_review("VERDICT: PASS")], 200),
+    ("block", "e" * 40, [_review()], 200),  # снимок другой версии
+    ("block", SHA, [_review(), _review("VERDICT: PASS")], 200),  # решение уже изменили
+    ("block", SHA, [_review(author_association="NONE")], 200),  # посторонний
+    ("block", SHA, [], 502),
+], ids=["pass", "other_sha", "changed", "outsider", "no_answer"])
+async def test_other_github_answers_leave_the_card(
+        sqlite_db, pickup, github, review, sha, reviews, status) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _snapshot(sqlite_db, review, sha)
+    await _poke(*reviews, status=status)
+    assert release_queue.queued(await _card(sqlite_db))
+
+
+@pytest.mark.parametrize("state", ["merged", "closed", "other"])
+async def test_a_finished_pull_request_is_not_reworked(sqlite_db, pickup, github, state) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _strand(sqlite_db)
+    await _snapshot(sqlite_db, "block", state=state)
+    assert await _poke(_review()) == []
+    assert (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_a_card_another_agent_blocked_stays_blocked(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _strand(sqlite_db)
+    await _grant(PRINCIPAL, OWNER)
+    await _snapshot(sqlite_db, "block")
+    async with sqlite_db() as s:
+        await record_event(s, room="main", task_id="t1", kind="released", agent=OWNER, text="жду решения",
+                           data={"status": "blocked"})
+        await s.commit()
+    await _remark(OWNER)
+    assert await _poke(_review()) == []
+    assert (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_a_block_over_the_limit_calls_the_coordinator_once(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _snapshot(sqlite_db, "block")
+    monkeypatch.setattr(broker_release_queue, "REWORK_LIMIT", 0)
+    await _poke(_review())
+    await _poke(_review())
+    alerts = [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
+    assert len(alerts) == 1 and (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_a_fixed_remark_does_not_return_the_next_hand_in(sqlite_db, pickup, github) -> None:  # noqa: F811
+    ex, broker = await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _remark(OWNER)
+    await RemarkWatch().poke()
+    async with sqlite_db() as s:  # часы SQLite идут по секундам: замечание заведомо раньше второй сдачи
+        await s.execute(update(RoomMessageRow).where(RoomMessageRow.message_id == "remark:1").values(
+            created_at=utc_naive_now() - timedelta(minutes=1)))
+        await s.commit()
+    await ex.tick()
+    await _finish(ex, broker, 102)
+    async with sqlite_db() as s:  # вторая сдача в очередь не встала
+        await s.execute(update(RoomTaskRow).values(waiting_until=None, waiting_reason=None))
+        await s.commit()
+    assert (await _card(sqlite_db)).status == "blocked"
+    await RemarkWatch().poke()
+    assert (await _card(sqlite_db)).status == "blocked" and (await _past(sqlite_db)).reworks == 1
+
+
+async def test_a_remark_reaches_a_stranded_card_and_an_old_one_does_not(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _strand(sqlite_db)
+    await _remark(OWNER, number=1)
+    async with sqlite_db() as s:
+        await s.execute(update(RoomMessageRow).where(RoomMessageRow.message_id == "remark:1").values(
+            created_at=utc_naive_now() - timedelta(days=1)))
+        await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.kind == "released").values(
+            at=utc_naive_now() - timedelta(hours=1)))
+        await s.commit()
+    await RemarkWatch().poke()
+    assert (await _card(sqlite_db)).status == "blocked"
+    await _remark(OWNER, f"Возврат на доработку: {REMARK}", to="PM", number=2)
+    await RemarkWatch().poke()
     assert (await _card(sqlite_db)).status == "open"

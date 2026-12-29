@@ -63,6 +63,26 @@ async def current_pull(http: httpx.AsyncClient, item: dict) -> dict:
     return pull
 
 
+async def hand_in_problem(repo: str, pr: int, sha: str) -> str | None:
+    """Why the reviewer would refuse this version unread: a draft or an old SHA. One request to GitHub.
+
+    None also when GitHub does not answer: the review itself repeats the check."""
+    try:
+        async with ci_github.client() as http:
+            response = await http.get(f"/repos/zapleoceo/{repo}/pulls/{pr}")
+            pull = response.raise_for_status().json()
+        head, draft, is_open = pull["head"]["sha"], pull["draft"], pull["state"] == "open"
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        log.warning("hand-in of %s#%s not checked: %s", repo, pr, type(exc).__name__)
+        return None
+    if head != sha:
+        return (f"Сдан не последний SHA этого PR. На GitHub последний: {head}. Сдай его, а если только что "
+                "отправил новый, повтори через минуту.")
+    if draft and is_open:
+        return "PR ещё черновик. Сними черновик (gh pr ready) и сдай этот же SHA."
+    return None
+
+
 async def _dropped_proposal(http: httpx.AsyncClient, item: dict, pull: dict) -> str | None:
     async def read(path: str, params: dict) -> Any:
         found = await http.get(path, params=params)

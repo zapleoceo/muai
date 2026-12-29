@@ -14,6 +14,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_estimates import has_pm_ref
 from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.room import qa, qa_independence, qa_release
+from vera_shared.room.block_review_reply import release_checkable
 from vera_shared.room.personal import is_personal
 from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.task_lease import _unconfirmed_voice
@@ -30,9 +31,8 @@ class Review(NamedTuple):
 
 async def backup(db: AsyncSession, row: Task, now: datetime, prior: dict) -> Review | None:
     """The project listener can report evidence. Only the regular QA path can accept it."""
-    if (row.status != "open" or not row.auto_pickup or row.owner or row.recovery_hold
+    if (not release_checkable(row, now) or not row.auto_pickup or row.owner or row.recovery_hold
             or row.waiting_reason or row.waiting_until or row.waiting_decision_owner or row.pending_handoff_to
-            or (row.lease_holder and row.lease_until and row.lease_until > now)
             or is_personal(row) or _unconfirmed_voice(row.refs) or not qa.system_repo(row.project)
             or not await _deps_done(db, row) or await pm_owner_choice.owner_assigned(db, row)
             or await device_route.requested_machine(db, row)):

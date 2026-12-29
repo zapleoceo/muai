@@ -240,3 +240,47 @@ async def test_cards_of_one_batch_pr_share_one_read_and_get_own_reviews(monkeypa
     assert await qa_worker.review_pass() == 5
     assert sum(path.endswith(f"compare/{BASE}...{HEAD}") for path, _ in log) == 1
     assert started == [(f"card-{n}", 20 + n, BASE, patch) for n in range(3)]
+
+
+# ── a hand-in the reviewer would refuse unread is refused at once ─────
+
+
+def _at_github(monkeypatch, answer):
+    client = qa_worker.ci_github.client
+    monkeypatch.setattr(qa_worker.ci_github, "client", lambda: client(httpx.MockTransport(answer)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("change", "said"), [
+    ({}, None),
+    ({"draft": True}, "черновик"),
+    ({"draft": True, "state": "closed"}, None),  # a closed one keeps the ordinary explanation of the review
+    ({"head": {"sha": "c" * 40}}, "c" * 40),
+], ids=["ready", "draft", "closed", "old_sha"])
+async def test_a_draft_or_an_old_sha_is_named_before_the_review(monkeypatch, change, said):
+    _at_github(monkeypatch, lambda _request: httpx.Response(200, json={**pull("muai", 1), **change}))
+    problem = await qa_worker.hand_in_problem("muai", 12, HEAD)
+    assert problem is None if said is None else said in problem
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [httpx.Response(403), httpx.Response(502), httpx.Response(200, json={})])
+async def test_github_that_does_not_answer_never_stops_a_hand_in(monkeypatch, answer):
+    _at_github(monkeypatch, lambda _request: answer)
+    assert await qa_worker.hand_in_problem("muai", 12, HEAD) is None
+
+
+@pytest.mark.asyncio
+async def test_a_refused_hand_in_writes_nothing(monkeypatch):
+    from vera_mcp import qa_tools
+
+    async def draft(*_):
+        return "PR ещё черновик."
+
+    async def submit(**_):
+        raise AssertionError("must not be recorded")
+
+    monkeypatch.setattr(qa_tools, "hand_in_problem", draft)
+    monkeypatch.setattr(qa_tools.qa_submit, "submit", submit)
+    with pytest.raises(TaskBusy, match="черновик"):
+        await qa_tools.room_task_qa_submit("t1", 1, "muai", 12, HEAD, None)

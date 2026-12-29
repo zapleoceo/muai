@@ -276,7 +276,7 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
         due = max(due, prior["at"] + timedelta(minutes=15))
     if (prior.get("stage") == "qa_passed" and prior.get("noticed_stage") == "qa_passed"
             and prior.get("parked") in (pm_waiting.COORDINATOR, pm_waiting.NOBODY)
-            and label.state == "unassigned"):
+            and label.state in {"unassigned", "lease_expired"}):
         # Backoff belongs to reminders, not to finding a listener for a stranded release.
         return due if due <= now else None
     if prior.get("action") in _ACTIONS:
@@ -302,7 +302,8 @@ _STEPS = {
     "qa_submitted": "Проверь запуск ОТК по сданному SHA.",
     "qa_running": "Проверь результат запущенного ОТК, не запускай дубликат.",
     "qa_fallback": "Проверь, принял ли резервный проверяющий ОТК.",
-    "qa_passed": "ОТК пройден. Проверь CI и допуски, сразу проведи штатный выпуск и сверь фактическую версию. Уже слитый PR повторно не выпускать.",
+    "qa_passed": ("ОТК пройден. Проверь CI и допуски, сразу проведи штатный выпуск и сверь фактическую версию. Уже слитый PR повторно не выпускать. "
+                  + pm_completion.CLOSE),
     "qa_rejected": "Проверь возврат разработчику замечаний ОТК и срок нового SHA.",
     "qa_deployed": pm_completion.ACCEPT,
     "release_check": pm_completion.ACCEPT,
@@ -485,7 +486,8 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                 and prior.get("reply_fence") == row.fencing_token):
             action = (f"Получен отчёт о проверке №{prior['release_reply']}. Сверь факты и назначь следующий шаг. "
                       "Отчёт не подтверждает приёмку или выпуск.")
-        elif release and stage == "qa_passed" and not live and not external and label.state == "unassigned":
+        elif (release and stage == "qa_passed" and not live and not external
+              and label.state in {"unassigned", "lease_expired"}):
             backup = await pm_release_review.backup(db, row, now, prior)
             if backup:
                 target, recipient, message_status = backup.name, backup.principal, "request"

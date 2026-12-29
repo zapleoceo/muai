@@ -59,6 +59,7 @@ async def free_ready_cards(now: datetime) -> list[str]:
         rows = list(await db.scalars(select(Task).where(
             Task.room == room, Task.status.in_(LIVE_STATUSES),
             or_(Task.lease_until.is_(None), Task.lease_until <= now,
+                Task.waiting_reason.like("claimed=%"),
                 Task.waiting_reason.ilike("сброс лимита%"),
                 Task.waiting_reason.like("Сброс лимита%"),
                 Task.waiting_reason.ilike("ждёт сброса лимита%"),

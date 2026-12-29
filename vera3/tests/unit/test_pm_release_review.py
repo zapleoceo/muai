@@ -57,7 +57,8 @@ async def test_offline_coordinator_backup_preserves_release_and_goal(sqlite_db, 
 
 
 @pytest.mark.parametrize("change", ["not_listening", "owner", "hold", "pin", "lease", "other_project",
-                                     "dependency", "wait", "old", "not_independent"])
+                                     "dependency", "wait", "old", "not_independent",
+                                     "missing_expiry", "live_progress", "handoff"])
 async def test_reserve_does_not_override_holds_or_pick_a_stale_listener(sqlite_db, monkeypatch, change):
     await _card(sqlite_db)
     now = utc_naive_now() + 20*MIN
@@ -73,6 +74,13 @@ async def test_reserve_does_not_override_holds_or_pick_a_stale_listener(sqlite_d
             monkeypatch.setattr(pm.pm_owner_choice, "owner_assigned", AsyncMock(return_value=True))
         elif change == "lease":
             row.lease_holder, row.lease_until = "dot", now + MIN
+        elif change in {"missing_expiry", "live_progress", "handoff"}:
+            row.lease_holder = "dot"
+            row.status = "in_progress" if change == "live_progress" else "open"
+            if change == "live_progress":
+                row.lease_until = now + MIN
+            if change == "handoff":
+                row.lease_until, row.pending_handoff_to = now - MIN, "other"
         elif change == "other_project":
             row.project = "AIbroker"
         elif change == "dependency":
@@ -122,7 +130,8 @@ async def test_direct_room_order_after_batched_release_keeps_exact_qa(sqlite_db,
         assert len(requests) == (0 if broken_link else 1)
 
 
-async def test_reply_ends_only_the_matching_check(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+async def test_reply_ends_only_the_matching_check(sqlite_db, monkeypatch, expired):
     monkeypatch.setattr(pm.pm_waiting, "_quiet", {})
     rev, _ = await _card(sqlite_db)
     now = utc_naive_now() + 20*MIN
@@ -133,6 +142,9 @@ async def test_reply_ends_only_the_matching_check(sqlite_db, monkeypatch):
                      reason="synthetic project access"))
         row = await db.get(Task, KEY)
         row.created_by, row.fencing_token = "dot", 3
+        if expired:
+            row.status, row.lease_holder = "in_progress", "developer"
+            row.lease_until = utc_naive_now() - MIN
         await db.delete(await db.get(Item, ("office_pm", "t1")))
     await routeable_reviewers(sqlite_db, now, {"Verify": who["instance_id"]})
     routes = AsyncMock(wraps=pm.selection.pm_routes)
@@ -151,7 +163,9 @@ async def test_reply_ends_only_the_matching_check(sqlite_db, monkeypatch):
             Event.data["action"].as_string() == block_review_reply.RELEASE_REPLY))).one()
         assert receipt.data["reply_id"] == answer["id"] and receipt.data["qa_revision"] == rev
         row = await db.get(Task, KEY)
-        assert await under_review(db, row) and row.status == "open" and not row.lease_holder
+        assert await under_review(db, row) and row.fencing_token == 3
+        assert row.status == ("in_progress" if expired else "open")
+        assert row.lease_holder == ("developer" if expired else None)
     routes.reset_mock()
     await pm.reconcile_office(now + 16*MIN)
     routes.assert_not_called()
