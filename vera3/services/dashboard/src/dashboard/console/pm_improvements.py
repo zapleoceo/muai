@@ -19,6 +19,7 @@ from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 PREFIX = "pm-lack-"
+CANCELLED_RECHECK = "pm_improvement_cancelled"
 MAX_LACK = 1000
 _SOURCE = "room_task:"
 _RIGHTS = ("Выдачу прав, деньги и сообщения людям решает владелец: если без этого нельзя, задайте ему один вопрос "
@@ -93,8 +94,12 @@ async def cancelled(db: AsyncSession, task: Task, last: Event) -> Task | None:
     return lack if lack and lack.status == "cancelled" else None
 
 
-async def read_again(db: AsyncSession, task: Task, lack: Task) -> None:
-    """The card gets a new block and PM reads it again."""
+async def read_again(db: AsyncSession, task: Task, lack: Task, link_event: int) -> None:
+    """Keep the outcome of the cancelled dependency visible on the next pass."""
+    reason = redact_view(lack.note or "").strip()[:MAX_LACK]
+    text = f"Доработка {lack.task_id} отменена, а без неё работа стояла: {lack.title}"
+    if reason:
+        text += f"\nПричина отмены: {reason}"
     await record_event(db, room=task.room, task_id=task.task_id, kind="blocked", agent=pm_engine.PM,
                        source_kind=SERVICE, fencing_token=task.fencing_token,
-                       text=f"Доработка {lack.task_id} отменена, а без неё работа стояла: {lack.title}")
+                       text=text, data={"action": CANCELLED_RECHECK, "card": lack.task_id, "link_event": link_event})

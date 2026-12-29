@@ -11,6 +11,7 @@ from test_pm_server_role import _finish, _run
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_owner_choice
+from vera_shared.room import task_cancel
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -85,12 +86,18 @@ async def test_a_long_reason_still_opens_the_improvement(sqlite_db, events, size
 async def test_a_cancelled_improvement_is_read_again(sqlite_db, events):
     lack = await _open(events)
     first = await _event(events)
-    await _close(lack, "cancelled")
+    cancelled = "Подтверждение не требуется для внутреннего отчёта"
+    await task_cancel.cancel(room="main", task_id=lack, agent="pm", fencing_token=0, reason=cancelled)
     event = await _event(events)
     assert event is not first and (await _row()).depends_on == []
-    assert "отменена" in _sent(await pm_blocks.prepare(event))["reason"]
+    request = _sent(await pm_blocks.prepare(event))
+    assert cancelled in request["reason"] and "improvements" not in request
     async with get_session() as db:
         count = len(list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "blocked"))))
+    await _finish(await _run(event, _reply("lack", text=LACK)))
+    question, = await _questions()
+    assert question.task_id == "t" and cancelled in question.question
+    assert not (await _row()).depends_on and (await _row(lack)).status == "cancelled"
     await pm_blocks.intake()
     async with get_session() as db:
         assert len(list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "blocked")))) == count

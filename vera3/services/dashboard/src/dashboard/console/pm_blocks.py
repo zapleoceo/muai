@@ -55,6 +55,10 @@ class Found(NamedTuple):
     task: Task
     reason: str
     used: set[str]  # rules that have already returned this card and did not help
+    cancelled_improvement: bool
+
+    def may_improve(self) -> bool:
+        return not self.cancelled_improvement and pm_improvements.may_open(self.task)
 
 
 async def _last_block(db: AsyncSession, task: Task) -> Event | None:
@@ -90,7 +94,9 @@ async def _find(db: AsyncSession, key: str, block: int, *, lock: bool = False) -
     used = set(await db.scalars(select(Event.data["rule"].as_string()).where(
         Event.room == task.room, Event.task_id == key, Event.kind == "watchdog_action",
         Event.data["rule"].as_string().is_not(None))))
-    return Found(task, _reason(task, event), used)
+    cancelled_improvement = (event.agent == pm_engine.PM and event.source_kind == SERVICE
+                             and (event.data or {}).get("action") == pm_improvements.CANCELLED_RECHECK)
+    return Found(task, _reason(task, event), used, cancelled_improvement)
 
 
 async def _same_block(db: AsyncSession, key: str, block: int) -> bool:
@@ -155,7 +161,7 @@ async def _cancelled() -> None:
             linked, task.depends_on = task.depends_on, [dep for dep in task.depends_on if dep != lack.task_id]
             await db.flush()  # the common check must see the card without the cancelled link
             if await _find(db, key, last.id, lock=True):
-                await pm_improvements.read_again(db, task, lack)
+                await pm_improvements.read_again(db, task, lack, last.id)
             else:
                 task.depends_on = linked
 
@@ -199,7 +205,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Wait:
             {**{k: getattr(found.task, k) for k in ("project", "task_id", "title")}, "task": redact_view(step)[:STEP]},
             redact_view(found.reason),
             policy.prompt if policy.allowed else "", rules, await _asked(db, found.task.project),
-            await pm_improvements.open_ones(db, found.task.project) if pm_improvements.may_open(found.task) else None,
+            await pm_improvements.open_ones(db, found.task.project) if found.may_improve() else None,
             correction=event.get("correction"))
 
 
@@ -210,7 +216,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
             return await _not_now(db, key, block)
         policy = await office_pm._policy(found.task.project, db)
         rules, open_ = await _rules(db, found, policy.project_rules), await _asked(db, found.task.project)
-        improvements = await pm_improvements.open_ones(db, found.task.project)
+        improvements = await pm_improvements.open_ones(db, found.task.project) if found.may_improve() else {}
     verdict = pm_role.block_verdict(answer.text)
     if verdict is None:
         return roles.Again("Ответ не по форме")
@@ -224,10 +230,13 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
         if verdict.ref.isdecimal() and int(verdict.ref) in open_:
             return roles.Wait(f"Такой же вопрос №{verdict.ref} уже задан, PM ждёт ответа", WAIT_S)
         return roles.Again("На такой же вопрос уже ответили", memo={"answered": verdict.ref})
-    if verdict.kind == "lack" and pm_improvements.may_open(found.task):
-        if verdict.ref and verdict.ref not in improvements:
-            return roles.Again("Такой открытой доработки нет в списке")
-        return _improve(key, block, verdict.ref, verdict.text)
+    if verdict.kind == "lack":
+        if found.may_improve():
+            if verdict.ref and verdict.ref not in improvements:
+                return roles.Again("Такой открытой доработки нет в списке")
+            return _improve(key, block, verdict.ref, verdict.text)
+        if found.cancelled_improvement:
+            return _question(key, block, "")
     return _question(key, block, verdict.text)
 
 
@@ -243,7 +252,7 @@ def _finished(key: str, block: int, result: str) -> roles.Done:
 def _improve(key: str, block: int, ref: str, lack: str) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
-            if found := await _locked_find(db, key, block):
+            if (found := await _locked_find(db, key, block)) and found.may_improve():
                 await delivered.only_rest(db, found.task, found.reason)
                 await pm_improvements.link(db, found.task, block, ref, lack, found.reason)
 
