@@ -28,6 +28,7 @@ function condition(rule) {
 
 function nextText(rule) {
   if (rule.state === "expired") return "Срок истёк";
+  if (rule.state === "system" && rule.kind === "event") return "—";
   if (rule.kind === "event") return rule.enabled === false ? "На паузе" : "по событию";
   if (rule.enabled === false) return "На паузе";
   if (rule.next) return when(rule.next);
@@ -35,7 +36,7 @@ function nextText(rule) {
 }
 
 function lastText(rule) {
-  return rule.last ? when(rule.last.at) : "Запусков не было";
+  return rule.last ? when(rule.last.at) : rule.state === "system" ? "—" : "Запусков не было";
 }
 
 export function automationView(root, ctx) {
@@ -108,7 +109,7 @@ export function automationView(root, ctx) {
       onkeydown: e => { if (e.key === "Enter" && e.target === e.currentTarget) pick(); } },
       h("td", { "data-label": "Агент" }, h("b", {}, rule.agent_name), sub(rule.title)),
       h("td", { "data-label": "Триггер" }, trigger(rule)),
-      h("td", { "data-label": "Источник / условие" }, condition(rule)),
+      h("td", { "data-label": "Источник / условие" }, condition(rule), rule.runtime_status && state(rule.runtime_status)),
       h("td", { "data-label": "Инструкция", class: "auto-text" }, text.length > 120 ? text.slice(0, 117) + "…" : text),
       h("td", { "data-label": "Последний запуск" }, lastText(rule), rule.last && state(rule.last.state)),
       h("td", { "data-label": "Следующий" }, nextText(rule)),

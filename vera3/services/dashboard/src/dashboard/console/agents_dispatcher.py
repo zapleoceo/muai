@@ -87,14 +87,19 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
                     and 0 <= (now - legacy_at).total_seconds() <= LEGACY_PULSE_SECONDS)
     active = state.get("active") is True
     checked = _at(state.get("checked_at"))
-    result: dict[str, Any] = {"requested_mode": requested,
-                             "owner_control_available": state.get("owner_control_available") is True}
+    result: dict[str, Any] = {
+        "requested_mode": requested,
+        "owner_control_available": state.get("owner_control_available") is True,
+        "owner_pause_confirmed": state.get("owner_pause_confirmed") is True,
+        "server_fresh_error": state.get("fresh_error") is True,
+        "server_last_result_at": _at(state.get("last_result_at")),
+    }
     if active or (requested == "live" and not legacy_alive):
         result.update({
             "name": SERVER_DISPATCHER, "host": _label(state.get("host"), 120), "mode": "live",
             "alive": active if checked else None, "pulse_at": checked,
             "pulse_source": "dispatcher_runtime" if checked else "none",
-            "queue_name": _label(state.get("queue"), 64), "last_result_at": _at(state.get("last_result_at")),
+            "queue_name": _label(state.get("queue"), 64), "last_result_at": result["server_last_result_at"],
             "room_status": "ready" if active and state.get("room_status") == "ready" else None,
             "runtime_error": _fault(state.get("error")),
             "item_id": state.get("last_item_id"),

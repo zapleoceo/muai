@@ -24,6 +24,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard import watchdog_loop
 from dashboard.console import session
 from dashboard.console.actions import require_same_origin
+from dashboard.console.agents_dispatcher import dispatcher_runtime
 from dashboard.console.department import api as department
 from dashboard.console.department import listener, routing, store
 from dashboard.console.finance import bybit_worker, mono_sync
@@ -162,6 +163,42 @@ def _services() -> list[Row]:
             for rid, title, every, path, hint in SERVICES]
 
 
+async def _dispatcher_rule() -> Row:
+    async with get_session() as db:
+        runtime = await dispatcher_runtime(db, utc_naive_now())
+    mode = runtime["requested_mode"]
+    server = runtime.get("mode") == "live"
+    alive = runtime.get("alive") is True
+    server_error = mode == "live" and runtime["server_fresh_error"]
+    if mode == "paused" and server and alive:
+        note = "Владелец запросил паузу. Сервер ещё обрабатывает входящие."
+    elif mode == "paused" and runtime["owner_pause_confirmed"]:
+        note = "Серверный диспетчер приостановлен владельцем."
+    elif mode == "paused":
+        note = "Владелец запросил паузу. Подтверждения от сервера нет."
+    elif mode != "live":
+        note = "Рабочий режим серверного диспетчера выключен."
+    elif server and alive:
+        note = "Рабочий сигнал серверного диспетчера подтверждён."
+    elif server_error:
+        note = "Серверный диспетчер сообщил об ошибке."
+        if runtime.get("mode") == "legacy" and alive:
+            note += " Входящие разбирает Пульт."
+    elif runtime.get("mode") == "legacy" and alive:
+        note = "Нет свежего сигнала сервера. Входящие разбирает Пульт."
+    else:
+        note = "Нет свежего подтверждения работы серверного диспетчера."
+    finished = runtime["server_last_result_at"]
+    return {"id": "service:inbox-dispatcher", "origin": "service", "key": "inbox-dispatcher",
+            "title": "Обработка входящих серверным диспетчером", "agent": "system", "agent_name": "Служба",
+            "kind": "event", "state": "system", "enabled": None, "schedule": None,
+            "event": {"source": "inbox", "kind": "incoming"}, "source": "Очередь входящих",
+            "instruction": "", "priority": None, "audience": "shared", "note": note,
+            "runtime_status": "failed" if server_error else None,
+            "last": {"at": _iso(finished), "state": "done"} if finished else None,
+            "next": None, "editable": False, "can_toggle": False, "can_test": False}
+
+
 def _external() -> list[Row]:
     return [{"origin": "external", "key": item["id"], "agent_name": item["agent"], "state": "external",
              "schedule": None, "event": None, "instruction": "", "priority": None, "audience": "shared",
@@ -222,7 +259,7 @@ async def registry() -> list[Row]:
     rules = [_duty_rule(d, names, last, on) for d in team["duties"]]
     rules += [_plan_rule(p, names, last, on) for p in team["plans"]
               if p["trigger"] != "manual" and p["id"] not in hidden["plans"]]
-    return [*rules, *_loops(), *_services(), *_external(), *await _subscriptions()]
+    return [*rules, *_loops(), *_services(), await _dispatcher_rule(), *_external(), *await _subscriptions()]
 
 
 def _counts(rules: list[Row]) -> Row:

@@ -36,8 +36,10 @@ def owner_control_available(state: dict[str, Any], now: datetime) -> bool:
     return 0 <= age <= FRESH_SECONDS
 
 
-def is_fresh(state: dict[str, Any], now: datetime, changed_at: str | None = None) -> bool:
-    if state.get("mode") != "live" or state.get("status") != "ok":
+def is_fresh(
+    state: dict[str, Any], now: datetime, changed_at: str | None = None, *, status: str = "ok",
+) -> bool:
+    if state.get("mode") != "live" or state.get("status") != status:
         return False
     try:
         checked = datetime.fromisoformat(state["checked_at"])
@@ -71,9 +73,13 @@ async def read_state(db: AsyncSession | None = None) -> dict[str, Any]:
     now = utc_naive_now()
     data["owner_paused"] = paused
     data["owner_control_available"] = owner_control_available(data, now)
-    live = configured_live() and not (controlled and paused)
+    configured = configured_live()
+    live = configured and not (controlled and paused)
     change = control.get("changed_at") if controlled else None
+    data["owner_pause_confirmed"] = (configured and paused and isinstance(change, str)
+                                     and is_fresh(data, now, change, status="paused"))
     data["active"] = live and is_fresh(data, now, change)
+    data["fresh_error"] = live and is_fresh(data, now, change, status="error")
     return data
 
 
