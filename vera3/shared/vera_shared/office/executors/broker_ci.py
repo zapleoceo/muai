@@ -132,42 +132,40 @@ async def _watch(card: _Card, check: CiCheck, hand_in: HandIn, action: str | Non
 
 
 async def _request(card: _Card, line: str, notice: str | None, *, verified_green: bool = False) -> None:
-    """Зелёный CI: запрос, снятое ожидание и очередь пишутся одной транзакцией. Замечание, успевшее
-    раньше, отменяет запрос и возвращает карточку. Номер сообщения постоянный, повтор второго не пишет."""
-    if verified_green:
-        async with _still(card) as held:
-            if held is None or await return_remarked(*held) or not await releasable(*held):
-                return  # на паузе и при вопросе владельцу карточка дальше ждёт с тем же зелёным CI
+    """Запрос и снятое ожидание пишутся одной транзакцией, при зелёном CI вместе с очередью. Замечание,
+    успевшее раньше, отменяет запрос и возвращает карточку. Номер сообщения постоянный, повтор второго не пишет."""
+    async with _still(card) as held:
+        if held is None or not await releasable(*held):
+            return  # на паузе и при вопросе владельцу карточка дальше ждёт этот CI, даже если срок вышел
+        if verified_green and await return_remarked(*held):
+            return
     owner, said = await release_target(card.hand_in.project)
     reached, settled = None, False
 
-    async def to_queue(s: AsyncSession, said: str, to: str | None, why: str | None = None) -> None:
+    async def hand_over(s: AsyncSession, said: str, to: str | None, why: str | None = None) -> None:
         row = await _held(s, card)
-        if row is None or await needs_rework(s, row):
-            raise Superseded
+        if row is None or not await releasable(s, row) or verified_green and await needs_rework(s, row):
+            raise Superseded  # владелец или проверяющий успел раньше: ни запроса, ни снятого ожидания
         await _checked(s, row, f"{line}. {said}")
-        if not await enter(s, row, to, card.url, why):
-            raise Superseded  # владелец успел раньше: ни запроса, ни снятого ожидания
+        if verified_green and not await enter(s, row, to, card.url, why):
+            raise Superseded
 
     async def settle(s: AsyncSession) -> None:
         nonlocal settled
-        await to_queue(s, f"Запрос на выпуск отправлен {owner}", owner)
+        await hand_over(s, f"Запрос на выпуск отправлен {owner}", owner)
         settled = True
 
     if owner is not None:
         sent = await request_release(owner=owner, sender=card.agent, room=card.room, task_id=card.task_id,
                                      run_id=card.hand_in.run_id, pr_url=card.url, sha=card.check.head_sha,
                                      notice=". ".join(filter(None, (notice, card.hand_in.notice))) or None,
-                                     settle=settle if verified_green else None)
+                                     settle=settle)
         said = f"Запрос на выпуск {'отправлен' if sent else 'не подтверждён:'} {owner}"
         if sent and settled:
             return
         reached = owner if sent else None
-    if not verified_green:
-        await _finish(card, f"{line}. {said}")
-        return
     async with get_session() as s:
-        await to_queue(s, said, reached, said)
+        await hand_over(s, said, reached, said)
         await s.commit()
 
 

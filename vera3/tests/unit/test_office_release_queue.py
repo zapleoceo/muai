@@ -20,6 +20,7 @@ from test_office_broker_ci import (  # noqa: F401
     _look,
     _messages,
     _ready,
+    _time_is_up,
     env,
     github,
 )
@@ -230,6 +231,45 @@ async def test_a_held_card_keeps_its_ci_wait_and_asks_nobody(
     card = await _card(sqlite_db)
     assert not release_queue.queued(card) and not await _requests(sqlite_db)
     assert (card.status, card.waiting_until, card.note) == ("blocked", before.waiting_until, before.note)
+    assert card.waiting_until is not None
+
+
+@pytest.mark.parametrize("kind", ["pause", "question", "snooze", "recovery", "handoff"])
+async def test_a_remark_does_not_move_a_held_card(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    await _grant(PRINCIPAL, OWNER)
+    await _handed_in_earlier(sqlite_db)
+    await _remark(OWNER)
+    await (_handoff if kind in ("recovery", "handoff") else _hold)(sqlite_db, kind)
+    before = await _card(sqlite_db)
+    github.ci("success")
+    await _look(github)
+    card = await _card(sqlite_db)
+    assert (card.status, card.waiting_until, card.note) == ("blocked", before.waiting_until, before.note)
+    assert not (await _past(sqlite_db)).rework and not await _requests(sqlite_db)
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("kind", ["question", "snooze", "recovery"])
+async def test_a_held_card_outlives_the_ci_deadline(sqlite_db, pickup, github, monkeypatch, kind, late) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    await _time_is_up(sqlite_db)
+    hold = _handoff if kind == "recovery" else _hold
+    target = broker_ci.release_target
+
+    async def held_meanwhile(project):
+        await hold(sqlite_db, kind)
+        return await target(project)
+
+    if late:
+        monkeypatch.setattr(broker_ci, "release_target", held_meanwhile)
+    else:
+        await hold(sqlite_db, kind)
+    before = await _card(sqlite_db)
+    await _look(github)  # завершённого прогона нет, срок ожидания вышел
+    card = await _card(sqlite_db)
+    assert not await _requests(sqlite_db)
+    assert (card.waiting_until, card.waiting_reason) == (before.waiting_until, before.waiting_reason)
     assert card.waiting_until is not None
 
 
