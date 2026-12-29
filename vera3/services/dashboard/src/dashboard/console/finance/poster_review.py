@@ -8,12 +8,14 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.finance import deposit_repo
 from vera_shared.finance.deposit_repo import DIVIDEND, TOPUP
+from vera_shared.pult_bridge import ACTOR, VIA_MCP
 
 from dashboard.console.finance import ledger
-from dashboard.console.finance.poster_owner import fingerprint, key
+from dashboard.console.finance.poster_owner import decided, fingerprint, key
 from dashboard.console.studio_team import state as st
 
 STORE = "finance_poster"
+OWNER = "owner"
 Span = tuple[date, date]
 
 
@@ -23,7 +25,7 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(max_length=64)
     seen: str = Field(max_length=64)
-    mine: bool | None
+    mine: bool | None = Field(description="true — операция владельца, false — не его, null — вернуть на проверку")
 
 
 async def load(scope: str) -> dict:
@@ -34,7 +36,7 @@ async def _save(scope: str, doc: dict, **fields: dict | list) -> None:
     await st.edit(STORE, scope, doc.get("rev", 0), {**doc, **fields})
 
 
-async def _row(scope: str, ident: str) -> dict:
+async def find_row(scope: str, ident: str) -> dict:
     for row in await deposit_repo.entries("poster:" + scope):
         if f"deposit:{row['id']}" == ident and row["op"] in (TOPUP, DIVIDEND):
             return row
@@ -42,17 +44,29 @@ async def _row(scope: str, ident: str) -> dict:
 
 
 async def decide(scope: str, change: Decision) -> dict:
-    row = await _row(scope, change.id)
+    row = await find_row(scope, change.id)
     if change.seen != fingerprint(row):
         raise HTTPException(409, "Операция изменилась в Poster. Обновите страницу и проверьте её ещё раз")
     async with st.atomic():
         doc = await load(scope)
-        decisions = {k: v for k, v in doc.get("decisions", {}).items() if k != key(row["op"], row["number"])}
+        decisions = dict(doc.get("decisions", {}))
+        old = decisions.pop(key(row["op"], row["number"]), None)
         if change.mine is not None:
             decisions[key(row["op"], row["number"])] = {
-                "mine": change.mine, "seen": change.seen, "comment": row["comment"], "at": st.clock()}
-        await _save(scope, doc, decisions=decisions)
-    return await _row(scope, change.id)  # пока решение сохранялось, чтение Poster могло изменить строку
+                "mine": change.mine, "seen": change.seen, "comment": row["comment"], "at": st.clock(),
+                "by": f"agent:{ACTOR.get() or 'mcp'}" if VIA_MCP.get() else OWNER}
+        repeated = old is None if change.mine is None else old and (old["mine"], old["seen"]) == (change.mine, change.seen)
+        if not repeated:
+            await _save(scope, doc, decisions=decisions)
+    return await find_row(scope, change.id)  # пока решение сохранялось, чтение Poster могло изменить строку
+
+
+def answer(row: Mapping, doc: Mapping) -> dict | None:
+    """Действующее решение по строке. У прежних решений автора нет: тогда их принимал только владелец в Пульте."""
+    if decided(row, doc.get("decisions", {})) is None:
+        return None
+    saved = doc["decisions"][key(row["op"], row["number"])]
+    return {"mine": saved["mine"], "at": saved["at"], "by": saved.get("by", OWNER)}
 
 
 async def remember(scope: str, skipped: Mapping[str, Span], clear: Iterable[str] = (), asked: Iterable[str] = ()) -> int:
