@@ -743,7 +743,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await card.locator("[data-action='resume']").wait_for()
     await card.get_by_label("Ответ").fill("my.zapleo.com")
     await card.get_by_role("button", name="Ответить").click()
-    await card.get_by_text("my.zapleo.com").first.wait_for()
+    await card.locator(".story-text", has_text="my.zapleo.com").first.wait_for(state="attached")
     await shot(page, f"{width}-task")
     await page.locator(".win[data-win='office'] .inspector").get_by_role("button", name="Назад").click()
     await board.locator("[data-task='T-free']").wait_for()
