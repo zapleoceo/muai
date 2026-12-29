@@ -128,8 +128,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Migrations are never rolled back.
 6. **`notify` job** — if ANY job above failed or was cancelled on a
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
-   `OWNER_TELEGRAM_ID`) with the names of the failed jobs, the state of production
-   and the revert command. The Office incident card carries the same command
+   `OWNER_TELEGRAM_ID`) in plain Russian: what failed, which version works, who fixes it, the link.
+   The names of the failed jobs and the revert command stay in the run summary. The Office incident
+   card carries the same command
    ([office-mail-intake.md](office-mail-intake.md)).
 
 ### What gates a release, and where the full suite runs
@@ -236,6 +237,10 @@ A batch is still possible when several changes must ship together:
    for exactly that commit from a branch of this repository, with `docs` and `quality` green (a red
    test job makes the run red). The base, the resulting tree and the age of the run are not compared.
    The normal push runs docs, quality and deployment with its health checks.
+
+The docs job records the source pull request number, head and attempt in the
+`qa-source-pr` artifact for checks targeting `master`. This evidence remains
+available when GitHub clears the run's pull request association after merge.
 
 If the merged pull request has no such run, the
 push stops before deployment. For recovery, run `gh workflow run deploy.yml --ref master`

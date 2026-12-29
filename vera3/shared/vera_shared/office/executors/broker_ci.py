@@ -142,7 +142,7 @@ async def _request(card: _Card, line: str, notice: str | None, *, verified_green
         if verified_green and await return_remarked(*held):
             return
         if PROPOSED not in (card.hand_in.notice or "") and rule_for(card.check.repo, card.check.pr):
-            # полный CI на текущей основной ветке выпуск запускает сам, поэтому итог исходного прогона ему не нужен
+            # выпуск сам проверит CI этого PR и вернёт карточку, если он красный
             s, row = held
             await _checked(s, row, f"{line}. Выпуск ведёт сервер")
             if await enter(s, row, SERVER, card.url):
@@ -242,7 +242,8 @@ async def _look(client: httpx.AsyncClient, card: _Card) -> None:
     if state.outcome == "red":
         await _request(card, "CI красный до применения патча", None)
     elif state.outcome == "green":
-        await _request(card, "CI исходного PR зелёный", RELEASE_CI if card.check.repo == "muai" else None,
+        said = "CI исходного PR зелёный" if state.run else "CI не нужен: изменённые файлы его не запускают"
+        await _request(card, said, RELEASE_CI if state.run and card.check.repo == "muai" else None,
                        verified_green=True)
     elif state.outcome == "moved":
         await _watch(card, replace(card.check, head_sha=state.head_sha),
