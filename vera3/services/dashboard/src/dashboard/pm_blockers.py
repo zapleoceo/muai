@@ -25,13 +25,15 @@ def held(row: Task, now: datetime) -> bool:
 
 
 async def _remarks(db: AsyncSession, row: Task) -> bool:
-    """The last thing that happened to the work is a refusal of QA that nobody has taken up since."""
-    last = await db.scalar(select(Event.kind).where(
+    """The last thing that happened to the work is a refusal of QA that nobody has taken up since.
+
+    Only a refusal with a review counts. A technical one has judged no code, so there is nothing to rework."""
+    last = await db.scalar(select(Event).where(
         Event.room == row.room, Event.task_id == row.task_id, or_(
             Event.kind.in_((*SUBMISSIONS, "review", "claimed", "handoff_accept")),
             and_(Event.kind == "watchdog_action", Event.data["action"].as_string() == ACTION)),
     ).order_by(Event.id.desc()).limit(1))
-    return last == REJECTED
+    return bool(last and last.kind == REJECTED and (last.data or {}).get("review"))
 
 
 async def requeue(db: AsyncSession, row: Task, label: Attention, now: datetime) -> str | None:

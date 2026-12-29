@@ -15,7 +15,6 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.delivery import delivery_hold, selection
 from vera_shared.office import device_route, fitness, pm_owner_choice
-from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_estimates import has_pm_ref, pm_rows
 from vera_shared.office.pm_recovery import recover
@@ -331,7 +330,7 @@ async def _request_review(db: AsyncSession, row: Task, now: datetime, external: 
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
                                agent="watchdog", source_kind=SERVICE, fencing_token=row.fencing_token,
                                text=body, data={"action": "owner_question_review", "checked_at": now.isoformat(),
-                                                "open": opened, "answered": answered, "dispatcher": SERVER_DISPATCHER})
+                                                "open": opened, "answered": answered, "dispatcher": pm_owner_choice.PM_WAITING_ASSIGNEE})
     return True
 
 
@@ -420,7 +419,7 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                       and not row.pending_handoff_to and not prior.get("stage_at") and await _deps_done(db, row)
                       and not await pm_owner_choice.owner_assigned(db, row))
         holder = row.lease_holder if pm_blockers.held(row, now) else None
-        target = (row.holder_session or holder) if holder else SERVER_DISPATCHER
+        target = (row.holder_session or holder) if holder else pm_owner_choice.PM_WAITING_ASSIGNEE
         parked = reviewer = None
         private = (row.status == "blocked" and stage == "blocked" and not external
                    and is_personal(row))
@@ -488,9 +487,9 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         if (not recovered and prior.get("noticed_stage") in (None, stage)
                 and pm_waiting.unchanged(prior, parked, label.state)):
             return False
-        if (not backup and not handoff and not row.responsible and not external
+        if (not backup and not handoff and not row.responsible and not external and not is_personal(row)
                 and not recovered and label.state != "answered"):
-            row.responsible = SERVER_DISPATCHER
+            row.responsible = pm_owner_choice.PM_WAITING_ASSIGNEE
         # A silent recheck must not move the deadline without a new recorded decision.
         if (not row.lease_holder or not row.lease_until or row.lease_until <= now) and (
                 review or not row.next_checkpoint_at or row.next_checkpoint_at <= now):
