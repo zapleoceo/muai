@@ -20,7 +20,13 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_department import DepartmentRunRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_marks import unresolved
-from vera_shared.office.mail_intake import ci_github, ci_resolve, ci_rules, ci_service
+from vera_shared.office.mail_intake import (
+    ci_github,
+    ci_green_head,
+    ci_resolve,
+    ci_rules,
+    ci_service,
+)
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable
 from vera_shared.office.pm_ci_provenance import ci_provenance
@@ -55,6 +61,7 @@ class Incident:
     runs: tuple[ci_resolve.Failed, ...]
     workflows: tuple[int, ...]  # пусто, если хоть одно старое событие их не назвало
     last_event: int
+    source: ci_green_head.Failure | None
 
 
 def _well_formed(data: Any) -> bool:
@@ -84,10 +91,12 @@ def _incident(row: RoomTaskRow, events: list[Any]) -> Incident | None:
     if not failed:  # редактируемая ссылка может только добавить условие, но не стать доказательством
         return None
     workflows = {d.get("workflow") for d in data}
+    source = (ci_green_head.source(row.task_id, data[0])
+              if len(events) == 1 and events[0].source_kind == SERVICE and linked <= failed else None)
     return Incident(row.task_id, name, tuple(sorted(linked | failed)),
                     tuple(sorted(failed)),
                     tuple(sorted({(d["run_id"], d["run_attempt"]) for d in data})),
-                    () if None in workflows else tuple(sorted(workflows)), events[-1].id)
+                    () if None in workflows else tuple(sorted(workflows)), events[-1].id, source)
 
 
 async def _candidates() -> list[Incident]:
@@ -131,6 +140,23 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
         return "running"
     # Заключение ОТК не нужно, но выложен должен быть именно тот код, который сдали по карточке.
     event = await latest(s, row)
+    if found.green:
+        doc = (await pm_rows(s, [row])).get((row.room, row.task_id), {})
+        if not (found.green.failed == incident.source and doc.get("ci_event_id") == incident.last_event
+                and repo.development_project_matches(row, incident.repo)
+                and row.status == "open" and row.fencing_token == 0 and not row.lease_holder
+                and row.responsible == PM_WAITING_ASSIGNEE and not await owner_assigned(s, row)
+                and not row.owner and not row.pending_handoff_to and not row.recovery_hold
+                and not row.depends_on and not row.waiting_until and not row.waiting_decision_owner
+                and not any(doc.get(k) for k in ("manual", "engine", "broker_job", "trusted",
+                                                 "ci_source_task_id", "ci_review", "ci_deploy_review"))):
+            return "protected"
+        if row.auto_pickup:
+            return None if await _untouched_pm_issue(s, row, doc, event, incident.repo) else "protected"
+        if (event or row.waiting_reason != MISSING_ESTIMATE or doc.get("work_estimate")
+                or doc.get("estimate_pending") is not True or doc.get("state") not in ("queued", "retry", "failed", "ready")):
+            return "protected"
+        return None
     # The PM's pre-claim requirement is not a developer's submission. A proven external
     # resolution can still close this untouched incident, never an actual code review.
     if (event and _pm_preclaim_qa(row, event)
@@ -350,7 +376,8 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
             try:
                 found = await ci_resolve.resolve(http, incident.repo, incident.prs,
                                                  incident.runs, incident.workflows,
-                                                 incident.prs == incident.failed_prs and len(incident.workflows) == 1)
+                                                 incident.prs == incident.failed_prs and len(incident.workflows) == 1,
+                                                 incident.source)
             except GithubRateLimited as e:
                 log.warning("ci incidents: GitHub rate limit, retry next pass: %s", e)
                 break  # очередь не сдвигается: с этой карточки начнёт следующий проход
