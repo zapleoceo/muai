@@ -6,8 +6,10 @@ from typing import Any, TypeVar
 
 from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.office import pm_engine
+from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import pm_blocks, pm_brief_role, pm_questions
+from dashboard import pm_sweep
+from dashboard.console import pm_blocks, pm_brief_role, pm_first_pass, pm_questions
 from dashboard.console.department import roles, sending
 
 _WORK: dict[str, Any] = {pm_brief_role.BRIEF: pm_brief_role, pm_questions.QUESTION: pm_questions,
@@ -47,6 +49,8 @@ async def intake() -> None:
     """Questions first: an executor is blocked until the answer."""
     await pm_questions.intake()
     await pm_blocks.intake()
+    await pm_sweep.optional("recent_orders", lambda: pm_first_pass.start(utc_naive_now(), recent=True),
+                            timeout_s=1)
     await pm_brief_role.intake()
 
 
