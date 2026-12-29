@@ -200,7 +200,7 @@ def waiting_for(models: Collection[str], lacking: Counter | None = None) -> str:
         found.append(f"подходящие заняты — {lacking[BUSY]}")
     if not found:
         found.append("нет живой сессии с доступом к проекту")
-    return f"{need} Не хватает: {'; '.join(found)}. Подбор повторится автоматически."
+    return f"{need} Не хватает: {'; '.join(found)}."
 
 
 async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, manual=None, specialist=None,

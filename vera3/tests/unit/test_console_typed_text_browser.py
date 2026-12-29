@@ -11,7 +11,7 @@ import pytest
 import test_console_browser as browser
 from playwright.async_api import expect
 from test_console_browser import go, no_sideways_scroll, open_console
-from test_console_slow_network_browser import LOCKED, REASON, Late, reread
+from test_console_slow_network_browser import LOCKED, REASON, STORE, Late, reread
 from test_console_task_actions_browser import open_card
 from test_console_vera_browser import STATS, pane
 from test_inbox_i2_browser import SLA
@@ -114,14 +114,24 @@ async def test_session_denial_forgets_drafts(served, chromium, width, reason):
     page, card, _ = await card_of(chromium, served, width)
     answer = card.get_by_label("Ответ", exact=True)
     await answer.fill("Не сохранять")
-    await page.context.clear_cookies()
+    respond = asyncio.Event()
 
     async def deny(route):
+        await respond.wait()
         headers = {} if reason is None else {"X-Vera-Session-Reason": reason}
         await route.fulfill(status=401, json={"detail": "unauthorized"}, headers=headers)
 
     await page.route(API, deny)
-    await reread(page)
+    try:
+        await page.context.clear_cookies()
+        # Wait for dispatch, then let the 401 navigate away from this document.
+        await page.evaluate(f"""async () => {{
+            const {{store, invalidate}} = await {STORE};
+            invalidate();
+            void store.topic('tasks', String(Math.random()));
+        }}""")
+    finally:
+        respond.set()
     await page.get_by_text("Войти через Telegram", exact=True).wait_for()
     await expect(page.locator("#session-lost")).to_have_count(0)
     await expect(answer).to_have_count(0)

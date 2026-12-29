@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 import httpx
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db import studio_state as st
@@ -25,13 +26,14 @@ from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUn
 from vera_shared.office.pm_ci_provenance import ci_provenance
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION, pm_rows
 from vera_shared.office.pm_intake import KIND
-from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE, owner_assigned
+from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED, PM_WAITING_ASSIGNEE, owner_assigned
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
 from vera_shared.room.personal import is_personal
+from vera_shared.room.qa import KINDS as QA_KINDS
 from vera_shared.room.qa import _guard, latest
 from vera_shared.room.qa_release import require_review
-from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.source_kind import AGENT, SERVICE
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait
@@ -115,6 +117,12 @@ async def _paused(s: AsyncSession, row: RoomTaskRow) -> bool:
             or any((await pause_state(s, row.room, row.task_id)).values()))
 
 
+def _pm_preclaim_qa(row: RoomTaskRow, event: RoomTaskEventRow | None) -> bool:
+    return bool(event and event.kind == "qa_required" and event.agent == "office_dashboard"
+                and event.source_kind == SERVICE and row.fencing_token == 0 and not row.lease_holder
+                and type((event.data or {}).get("ci_event_id")) is int)
+
+
 async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
                     found: ci_resolve.Resolution) -> str | None:
     """Почему карточку нельзя закрыть без человека; None — можно."""
@@ -126,9 +134,7 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
     event = await latest(s, row)
     # The PM's pre-claim requirement is not a developer's submission. A proven external
     # resolution can still close this untouched incident, never an actual code review.
-    if (event and event.kind == "qa_required" and event.agent == "office_dashboard"
-            and event.source_kind == SERVICE and row.fencing_token == 0
-            and not row.lease_holder and type((event.data or {}).get("ci_event_id")) is int
+    if (event and _pm_preclaim_qa(row, event)
             and (await pm_rows(s, [row])).get((row.room, row.task_id), {}).get("ci_event_id")
             == event.data["ci_event_id"]):
         event = None
@@ -241,26 +247,63 @@ async def _reconcile_hold(http: httpx.AsyncClient, incident: Incident) -> str:
     return result
 
 
+def _preissue_note(event: RoomTaskEventRow, qa_id: int) -> bool:
+    data = event.data
+    if not (event.id < qa_id and event.source_kind == AGENT and event.kind == "metadata_updated"
+            and event.agent and event.agent not in ("owner", "dima")
+            and isinstance(data, dict) and data.keys() == {"before", "after"}):
+        return False
+    return all(isinstance(fields, dict) and fields.keys() == {"next_action", "responsible"}
+               and isinstance(fields["next_action"], str) and fields["responsible"] == PM_WAITING_ASSIGNEE
+               for fields in data.values())
+
+
+async def _untouched_pm_issue(s: AsyncSession, row: RoomTaskRow, doc: dict,
+                              event: RoomTaskEventRow | None) -> bool:
+    if not (event and _pm_preclaim_qa(row, event) and event.data["ci_event_id"] == doc["ci_event_id"]
+            and event.data.get("qa_required") is True and not event.data.get("pr")
+            and not event.data.get("no_code") and row.estimate_hours is None and not row.waiting_reason
+            and doc.get("state") == "ready" and doc.get("estimate_pending") is False
+            and doc.get("stage") in (CHOOSING, ISSUED) and doc.get("responsible") == row.responsible
+            and doc.get("work_estimate") and not any(doc.get(key) for key in (
+                "manual", "executor_principal", "executor_instance", "executor_epoch"))):
+        return False
+    # Later PM paperwork must not hide earlier QA, an offer or an operator's intervention.
+    prior_work = await s.scalars(select(RoomTaskEventRow).where(
+        RoomTaskEventRow.room == row.room, RoomTaskEventRow.task_id == row.task_id,
+        RoomTaskEventRow.id != event.id,
+        or_(RoomTaskEventRow.source_kind.is_distinct_from(SERVICE),
+            RoomTaskEventRow.kind.in_((*QA_KINDS, "review", "offer_sent")),
+        )))
+    return all(_preissue_note(change, event.id) for change in prior_work)
+
+
 async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> str:
-    """Reframe a pending, unassigned incident once. The usual PM estimate still gates it."""
+    """Reframe an untouched incident once. The usual PM estimate still gates it."""
     async with st.atomic(), st._use() as s:
         row = await repo.lock_card(s, incident.task_id)
         if not (row and _own(row) and repo.development_project_matches(row, incident.repo)
                 and row.status == "open" and not row.fencing_token and not row.lease_holder
                 and not row.owner and not row.pending_handoff_to and not row.depends_on
-                and not row.auto_pickup and row.responsible == PM_WAITING_ASSIGNEE
+                and row.responsible == PM_WAITING_ASSIGNEE
                 and not row.waiting_decision_owner and not row.waiting_until
-                and row.waiting_reason == MISSING_ESTIMATE and not await owner_assigned(s, row)):
+                and not await owner_assigned(s, row)):
             return "unresolved"
         events = await repo.failures(s, row.task_id)
         if not events or _incident(row, events) != incident:
             return "changed"
         doc = await st.find(KIND, row.task_id)
-        if not (doc and doc.get("state") in ("queued", "retry", "failed", "ready")
-                and doc.get("estimate_pending") is True and doc.get("ci_event_id") == incident.last_event
+        if not (doc and doc.get("ci_event_id") == incident.last_event
                 and not any(doc.get(k) for k in ("ci_source_task_id", "ci_review", "ci_deploy_review",
-                                                 "work_estimate", "broker_job", "trusted"))
+                                                 "broker_job", "trusted"))
                 and await ci_provenance(s, row, doc)):
+            return "unresolved"
+        event = await latest(s, row)
+        if row.auto_pickup:
+            if not await _untouched_pm_issue(s, row, doc, event):
+                return "unresolved"
+        elif (event or row.waiting_reason != MISSING_ESTIMATE or doc.get("work_estimate")
+              or doc.get("estimate_pending") is not True or doc.get("state") not in ("queued", "retry", "failed", "ready")):
             return "unresolved"
         if engine := doc.get("engine"):
             run = await s.get(DepartmentRunRow, engine)
@@ -270,7 +313,8 @@ async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> s
                 return "unresolved"  # no interrupting an active request or reversing a cancellation
         now = utc_naive_now()
         gate = await check_new_lease(s, row, now, agent=repo.AGENT, via="next")
-        if (not gate or gate.code != "pm_estimate_pending" or await _paused(s, row) or await latest(s, row)
+        expected_gate = None if row.auto_pickup else "pm_estimate_pending"
+        if ((gate.code if gate else None) != expected_gate or await _paused(s, row)
                 or await unresolved(s, row.room, row.task_id) or await attestation_for(s, row.room, row.task_id)
                 or await repo.linked_development(s, events[-1].data)):
             return "unresolved"
@@ -284,9 +328,10 @@ async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> s
         # A new attempt key prevents a late development brief from issuing this review.
         body = dict(doc, title=f"Проверка выпуска {incident.repo} #{incident.prs[0]}", goal=goal,
                     ci_deploy_review=proof, state="queued", stage=PREPARATION, reason=MISSING_ESTIMATE,
-                    brief=None, estimate_draft=None, work_estimate=None, engine=None,
+                    estimate_pending=True, brief=None, estimate_draft=None, work_estimate=None, engine=None,
                     broker_key=None, broker_context=None, until="",
                     attempts=doc["attempts"] + 1)
+        row.auto_pickup, row.waiting_reason = False, MISSING_ESTIMATE
         row.next_action, row.updated_at = goal, now
         await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=repo.AGENT,
                            source_kind=SERVICE, text=goal, data=dict(proof, action="ci_deploy_review"))
