@@ -77,6 +77,13 @@ def computer_of_row(inst: Instance, reg: Reg | None) -> str | None:
     return computer_of(inst.principal, places, (session_name(inst), inst.label))
 
 
+def seen_at(inst: Instance, reg: Reg | None) -> datetime:
+    """Серверный исполнитель в комнату не обращается: его пульс пишется только в реестр."""
+    if reg and inst.principal.startswith("broker-"):
+        return max(inst.last_seen_at, reg.last_seen_at)
+    return inst.last_seen_at
+
+
 async def assigned(s: AsyncSession) -> dict[str, str]:
     """Дежурный каждого компьютера: выбор владельца, без него начальное значение."""
     saved = {ident: body.get("session") for ident, body in await s.execute(
@@ -91,11 +98,12 @@ async def leads(s: AsyncSession, now: datetime) -> dict[str, Lead]:
     for computer, session in names.items():
         wanted.setdefault(session.casefold(), []).append(computer)
     heard: dict[str, datetime] = {}
-    for inst in await s.scalars(select(Instance)):
+    for inst, reg in await s.execute(select(Instance, Reg).outerjoin(
+            Reg, (Reg.executor_id == Instance.instance_id) & (Reg.principal == Instance.principal))):
         server = inst.principal if inst.principal.startswith("broker-") else None
         own = {name.casefold() for name in (session_name(inst), server) if name}
         for computer in {c for name in own for c in wanted.get(name, ())}:
-            at = min(last_heard(inst.client_info, inst.last_seen_at), now)
+            at = min(last_heard(inst.client_info, seen_at(inst, reg)), now)
             heard[computer] = max(heard.get(computer, at), at)
     return {computer: Lead(computer, session, heard.get(computer)) for computer, session in names.items()}
 

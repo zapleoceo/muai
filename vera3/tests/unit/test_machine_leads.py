@@ -117,6 +117,21 @@ async def test_one_session_with_two_entries_is_one_row_and_the_fresh_entry_count
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("pulse", "silent"), [(1, False), (11, True)])
+async def test_a_server_executor_is_heard_by_its_registry_pulse(sqlite_db, pulse, silent):
+    """Он обращается к комнате один раз при старте, дальше обновляется только строка реестра."""
+    issued = await _enter(sqlite_db, "Claude Sonnet", "Hetzner", principal="broker-claude", silent=timedelta(hours=1))
+    now = utc_naive_now()
+    async with sqlite_db() as db:
+        reg = await db.get(Reg, issued["instance_id"])
+        reg.last_seen_at, reg.status = now - timedelta(minutes=pulse), "ready"
+        await db.flush()
+        assert (await machine_leads.leads(db, now))["server"].silent(now) is silent
+        row, = await machine_view.sessions(db, "main", "server", now)
+        assert row["heard"] == reg.last_seen_at and (row["presence"] == "offline") is silent
+
+
+@pytest.mark.asyncio
 async def test_silence_starts_after_ten_minutes_and_tells_each_session_once(sqlite_db):
     lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=9))
     await _enter(sqlite_db, "Known")
