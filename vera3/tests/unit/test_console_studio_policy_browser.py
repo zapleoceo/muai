@@ -39,18 +39,22 @@ async def test_studio_policy_edit_keeps_grants_and_revision(served, chromium, wi
         await expect(card.get_by_text("Проверяй источники")).to_be_visible()
         assert not writes
 
-        await card.get_by_role("button", name="Изменить правила").click()
-        dialog = browser.window(page, "team").locator(".inspector")
-        await expect(dialog.get_by_label("Инструкции для модели")).to_have_value("Проверяй источники")
+        edit = card.get_by_role("button", name="Изменить правила")
+        await edit.click()
+        dialog = page.get_by_role("dialog", name="Правила · Атлас", exact=True)
+        rules = dialog.get_by_label("Инструкции для модели")
+        await expect(rules).to_be_focused()
+        await expect(rules).to_have_value("Проверяй источники")
         await expect(dialog.get_by_label("Лимит запросов в день")).to_have_value("8")
         # No change must not invalidate existing pinned workflows.
         await dialog.get_by_role("button", name="Сохранить", exact=True).click()
         await expect(dialog).to_be_hidden()
+        await expect(edit).to_be_focused()
         assert not writes
 
         previous = dict(policy)
-        await card.get_by_role("button", name="Изменить правила").click()
-        await dialog.get_by_label("Инструкции для модели").fill("Называй источник")
+        await edit.click()
+        await rules.fill("Называй источник")
         await dialog.get_by_label("Лимит запросов в день").fill("")
         await dialog.get_by_role("button", name="Сохранить", exact=True).click()
         await expect(card.get_by_text("Называй источник")).to_be_visible()
@@ -78,12 +82,20 @@ async def test_studio_policy_conflict_keeps_draft(served, chromium):
         await page.reload()
         content = browser.window(page, "team").locator(".content")
         card = content.locator('[data-studio-policy="atlas"]')
-        await card.get_by_role("button", name="Изменить правила").click()
-        dialog = browser.window(page, "team").locator(".inspector")
-        await dialog.get_by_label("Инструкции для модели").fill("Черновик")
+        edit = card.get_by_role("button", name="Изменить правила")
+        await edit.click()
+        dialog = page.get_by_role("dialog", name="Правила · Атлас", exact=True)
+        rules = dialog.get_by_label("Инструкции для модели")
+        limit = dialog.get_by_label("Лимит запросов в день")
+        await rules.fill("Черновик")
+        await limit.fill("9")
         await dialog.get_by_role("button", name="Сохранить", exact=True).click()
         await expect(dialog.get_by_text("Правила изменились. Обновите страницу")).to_be_visible()
-        await expect(dialog.get_by_label("Инструкции для модели")).to_have_value("Черновик")
+        await expect(rules).to_have_value("Черновик")
+        await expect(limit).to_have_value("9")
+        await rules.press("Escape")
+        await expect(dialog).to_be_hidden()
+        await expect(edit).to_be_focused()
         assert len(writes) == 1
         assert not [error for error in errors if "409" not in error]
     finally:
