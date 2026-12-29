@@ -105,7 +105,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    runtime changes retain full Chromium when needed; manual recovery retains the
    full gate. The run still records
    `tested-tree-*` and `qa-checkout-*` artifacts for Office. The deploy does not read them.
-   `browser-nightly.yml` is scheduled for 19:17 UTC (02:17 local UTC+7) to avoid the top-of-hour load.
+   `browser-nightly.yml` is scheduled once a day for 18:23 UTC (01:23 local UTC+7), away from the top-of-hour load.
+   GitHub started nothing in the slots of 28 and 29 December 2026 and gives no reason; check for a run with
+   `event=schedule` after a change of the time. The cron line is changed by a commit of a GitHub account with write access.
    It runs all five of its own Chromium shards on master, independently of release and without deploying.
    The browser scope includes Dashboard files, shared modules that Dashboard
    imports, Chromium tests and their CI configuration. The import check excludes
