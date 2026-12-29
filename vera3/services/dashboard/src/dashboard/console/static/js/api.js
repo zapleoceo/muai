@@ -256,6 +256,8 @@ export const api = {
   assignAgent: payload => post("api/agents/assign", payload),
   assignments: signal => request("api/agents/assignments", {signal, cache:"no-store"}),
   assignment: (id, signal) => request("api/agents/assignments/" + enc(id), {signal, cache:"no-store"}),
+  machineLeads: signal => request("api/agents/machine-leads", {signal, cache:"no-store"}),
+  setMachineLead: (computer, session) => put("api/agents/machine-leads/" + enc(computer), {session}),
   setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),

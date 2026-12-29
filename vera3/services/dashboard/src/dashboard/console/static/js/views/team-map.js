@@ -2,6 +2,7 @@
 import { overviewData } from "../store.js";
 import { executorLabels } from "../ui.js";
 import { activity } from "./activity.js";
+import { machineLeads } from "./machine-leads.js";
 import { memoryLink } from "./roles.js";
 import { box, button, face, h, icon, sub } from "../kit.js";
 
@@ -52,6 +53,7 @@ export async function teamMap(ctx, section) {
     office.status === "rejected" && warning("Офис"),
     studio.status === "rejected" && warning("Studio"));
   if (office.value) page.append(activity(ctx, office.value, sessions, section === "disconnected"));
+  if (section === "department") page.append(machineLeads());
   // Локальная сверка доступна отдельно и не учитывается в числе живых сессий.
   const budget = studio.value?.local_agents?.find(a => a.agent_def_id === "office-budget" && a.active);
   if (section === "department" && budget) {

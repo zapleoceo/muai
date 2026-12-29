@@ -18,6 +18,7 @@ from vera_shared.room.passport_poll import is_executor
 
 from vera_mcp import office_rules
 from vera_mcp.auth import client_of
+from vera_mcp.machine_tools import duty_note
 from vera_mcp.office_passport_types import Hardware, WorkItem
 from vera_mcp.room_caller import caller_session, calling_as, collect_caller
 from vera_mcp.room_common import (
@@ -111,10 +112,11 @@ async def hello(
         cards = await own_cards(principal, instance, caller.session)
         passport = await _report_passport(ctx, instance, computer, cards)
     name = await shown(principal, caller.session, label)
+    duty = await duty_note(principal, instance, computer)
     return {"ok": True, "instance": instance, "name": name, **filled({"recovery_key": issued.get("recovery_key")}),
             "rules_version": office_rules.VERSION,
             **({} if known else {"rules": office_rules.TEXT}), "my_tasks": [card_line(card) for card in cards],
-            **passport, "next": "task_claim по своим карточкам" if cards else new_names(invited("inbox, затем task_next"))}
+            "duty": duty, **passport, "next": "task_claim по своим карточкам" if cards else new_names(invited("inbox, затем task_next"))}
 
 
 async def inbox(

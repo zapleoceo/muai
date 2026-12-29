@@ -171,7 +171,7 @@ async def test_room_token_sees_only_room_tools(room_client):
                      "room_inbox_wait", "room_closure_notice", "room_task_intake",
                      "room_instance_hello", "room_executor_register", "room_executor_report", "room_rules_ack", "office_guard_check",
                      "hello", "inbox", "post", "event_get", "task_open", "task_next", "task_claim", "task_get",
-                     "task_list", "task_update", "task_finish", "ask_owner"}
+                     "task_list", "task_update", "task_finish", "ask_owner", "machine_sessions"}
 
 
 @pytest.mark.asyncio
