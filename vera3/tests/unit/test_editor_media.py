@@ -14,7 +14,16 @@ from bot_telegram import duet_approval, own_messages
 from dashboard.console.department import editor_hub, editor_media
 from dashboard.console.studio_team import scheduler
 from dashboard.console.studio_team import state as st
-from editor_kit import CAPTION, EDITION, LINK, PLANNED, install, post, ready_cover, stored
+from editor_kit import (
+    CAPTION,
+    EDITION,
+    LINK,
+    PLANNED,
+    install,
+    post,
+    ready_cover,
+    stored,
+)
 from fastapi import HTTPException
 from test_telegram_duet_approval import OWNER
 from test_telegram_hub import APPROVAL, apps, call, payload
@@ -124,7 +133,7 @@ async def test_refusal_after_a_lost_reply_is_left_to_a_person(sqlite_db, monkeyp
 @pytest.mark.parametrize("status,state", [("unknown", "unconfirmed"), ("sent", "unconfirmed"),
                                           ("expired", "failed"), ("cancelled", "failed")])
 async def test_outcome_without_a_receipt_is_final(sqlite_db, monkeypatch, status, state) -> None:
-    async with running(monkeypatch) as hub:
+    async with running(monkeypatch):
         await post()
         await editor_media.advance()
         monkeypatch.setattr(editor_hub, "call", AsyncMock(return_value={"status": status, "message_id": None}))
@@ -157,7 +166,7 @@ async def test_post_waits_for_its_cover_and_does_not_outlive_the_week(sqlite_db,
 
 
 async def test_same_week_keeps_the_first_text(sqlite_db, monkeypatch) -> None:
-    async with running(monkeypatch) as hub:
+    async with running(monkeypatch):
         await post()
         with pytest.raises(HTTPException) as conflict:
             await post(caption=CAPTION + "b")

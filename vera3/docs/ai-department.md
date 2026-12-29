@@ -367,8 +367,8 @@ Studio к модели исключены из соответствующего 
 | Инструмент | Что делает |
 |---|---|
 | `editor.public_search` | Статьи за семь дней из официальных лент OpenAI, Google, Google DeepMind, Mistral и Hugging Face. Отдельным полем `interest` идут голоса и комментарии Hacker News к этой же статье, `null` — интерес не подтверждён. Нечитаемая лента названа в `unavailable`. У Anthropic открытой ленты нет |
-| `editor.cover` | Заказ обложки: сюжет главной новости `scene` и короткий заголовок `headline`. Рисует подписочная модель Брокера |
-| `editor.text_photo` | Единственный выпуск недели для `owner` или `@aibeernhatrang`. Видимый текст 900–1024 знака UTF-16, ссылки только скрытые: `[слова](https://адрес)` (`check_caption`, `hidden_links`) |
+| `editor.cover` | Заказ обложки: сюжет главной новости `scene` и короткий заголовок `headline` (`Order`). Рисует подписочная модель Брокера |
+| `editor.text_photo` | Единственный выпуск недели для `owner` или `@aibeernhatrang`. Видимый текст 900–1024 знака UTF-16, ссылки только скрытые: `[слова](https://адрес)` (`EditorialPost`, `check_caption`, `hidden_links`) |
 
 Обложка (`editor_cover.py`). Выбирается модель `codex-sub` с выводом `image` в каталоге Брокера, запрос
 ограничен этой моделью (`key_tier: subscription`), ключи API его не получают. Бесплатного маршрута картинок у
