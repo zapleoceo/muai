@@ -1,0 +1,119 @@
+
+==================================== ERRORS ====================================
+____________ ERROR collecting vera3/tests/unit/test_studio_team.py _____________
+ImportError while importing test module '/var/lib/aibroker/executor-workspaces/muai/vera3/tests/unit/test_studio_team.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+vera3/tests/unit/test_studio_team.py:11: in <module>
+    from dashboard.console.studio_team import api, engine, plans, scheduler
+vera3/services/dashboard/src/dashboard/console/studio_team/api.py:15: in <module>
+    from dashboard.console.department import plan_runs
+vera3/services/dashboard/src/dashboard/console/department/plan_runs.py:12: in <module>
+    from dashboard.console.department import routing, store
+vera3/services/dashboard/src/dashboard/console/department/routing.py:11: in <module>
+    from dashboard.console.department import factories, store
+vera3/services/dashboard/src/dashboard/console/department/factories.py:14: in <module>
+    from dashboard.console import studio, studio_broker
+vera3/services/dashboard/src/dashboard/console/studio.py:15: in <module>
+    from dashboard.console.studio_team import engine
+vera3/services/dashboard/src/dashboard/console/studio_team/engine.py:16: in <module>
+    from dashboard.console.studio_team import plans, seed, sources
+vera3/services/dashboard/src/dashboard/console/studio_team/plans.py:11: in <module>
+    from dashboard.console.studio_team import schedule, sources
+vera3/services/dashboard/src/dashboard/console/studio_team/schedule.py:8: in <module>
+    from croniter import croniter
+E   ModuleNotFoundError: No module named 'croniter'
+________ ERROR collecting vera3/tests/unit/test_department_plan_runs.py ________
+ImportError while importing test module '/var/lib/aibroker/executor-workspaces/muai/vera3/tests/unit/test_department_plan_runs.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+vera3/tests/unit/test_department_plan_runs.py:10: in <module>
+    from dashboard.console import overview, routes, studio_broker
+vera3/services/dashboard/src/dashboard/console/routes.py:12: in <module>
+    from dashboard.console import (
+vera3/services/dashboard/src/dashboard/console/prompt_proposals.py:14: in <module>
+    from dashboard.console import actions, prompt_catalog
+vera3/services/dashboard/src/dashboard/console/prompt_catalog.py:19: in <module>
+    from dashboard.console.studio_team import plans
+vera3/services/dashboard/src/dashboard/console/studio_team/plans.py:11: in <module>
+    from dashboard.console.studio_team import schedule, sources
+vera3/services/dashboard/src/dashboard/console/studio_team/schedule.py:8: in <module>
+    from croniter import croniter
+E   ModuleNotFoundError: No module named 'croniter'
+_________ ERROR collecting vera3/tests/unit/test_department_economy.py _________
+ImportError while importing test module '/var/lib/aibroker/executor-workspaces/muai/vera3/tests/unit/test_department_economy.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+vera3/tests/unit/test_department_economy.py:10: in <module>
+    from console_kit import client, console_app
+vera3/tests/unit/console_kit.py:11: in <module>
+    from dashboard.console.mount import mount_console
+vera3/services/dashboard/src/dashboard/console/mount.py:12: in <module>
+    from dashboard.console import (
+vera3/services/dashboard/src/dashboard/console/automation.py:29: in <module>
+    from dashboard.console.department import api as department
+vera3/services/dashboard/src/dashboard/console/department/api.py:11: in <module>
+    from dashboard.console.department import (
+vera3/services/dashboard/src/dashboard/console/department/decision.py:11: in <module>
+    from dashboard.console.department import (
+vera3/services/dashboard/src/dashboard/console/department/economy.py:16: in <module>
+    from dashboard.console.department import factories
+vera3/services/dashboard/src/dashboard/console/department/factories.py:14: in <module>
+    from dashboard.console import studio, studio_broker
+vera3/services/dashboard/src/dashboard/console/studio.py:15: in <module>
+    from dashboard.console.studio_team import engine
+vera3/services/dashboard/src/dashboard/console/studio_team/engine.py:16: in <module>
+    from dashboard.console.studio_team import plans, seed, sources
+vera3/services/dashboard/src/dashboard/console/studio_team/plans.py:11: in <module>
+    from dashboard.console.studio_team import schedule, sources
+vera3/services/dashboard/src/dashboard/console/studio_team/schedule.py:8: in <module>
+    from croniter import croniter
+E   ModuleNotFoundError: No module named 'croniter'
+__________ ERROR collecting vera3/tests/unit/test_console_browser.py ___________
+ImportError while importing test module '/var/lib/aibroker/executor-workspaces/muai/vera3/tests/unit/test_console_browser.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+vera3/tests/unit/test_console_browser.py:21: in <module>
+    from console_kit import console_app, console_token, seed_guard_hit, seed_tasks
+vera3/tests/unit/console_kit.py:11: in <module>
+    from dashboard.console.mount import mount_console
+vera3/services/dashboard/src/dashboard/console/mount.py:12: in <module>
+    from dashboard.console import (
+vera3/services/dashboard/src/dashboard/console/automation.py:29: in <module>
+    from dashboard.console.department import api as department
+vera3/services/dashboard/src/dashboard/console/department/api.py:11: in <module>
+    from dashboard.console.department import (
+vera3/services/dashboard/src/dashboard/console/department/decision.py:11: in <module>
+    from dashboard.console.department import (
+vera3/services/dashboard/src/dashboard/console/department/economy.py:16: in <module>
+    from dashboard.console.department import factories
+vera3/services/dashboard/src/dashboard/console/department/factories.py:14: in <module>
+    from dashboard.console import studio, studio_broker
+vera3/services/dashboard/src/dashboard/console/studio.py:15: in <module>
+    from dashboard.console.studio_team import engine
+vera3/services/dashboard/src/dashboard/console/studio_team/engine.py:16: in <module>
+    from dashboard.console.studio_team import plans, seed, sources
+vera3/services/dashboard/src/dashboard/console/studio_team/plans.py:11: in <module>
+    from dashboard.console.studio_team import schedule, sources
+vera3/services/dashboard/src/dashboard/console/studio_team/schedule.py:8: in <module>
+    from croniter import croniter
+E   ModuleNotFoundError: No module named 'croniter'
+=========================== short test summary info ============================
+ERROR vera3/tests/unit/test_studio_team.py
+ERROR vera3/tests/unit/test_department_plan_runs.py
+ERROR vera3/tests/unit/test_department_economy.py
+ERROR vera3/tests/unit/test_console_browser.py
+!!!!!!!!!!!!!!!!!!! Interrupted: 4 errors during collection !!!!!!!!!!!!!!!!!!!!
+4 errors in 7.80s

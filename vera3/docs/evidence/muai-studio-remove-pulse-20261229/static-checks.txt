@@ -1,0 +1,10 @@
+Static AST checks PASS: five retained roles, valid peers/steps, pixel guidance, no pulse JS preset. Python syntax PASS. This does not execute application logic or SQL.
+
+SHA256 of delivery files:
+73f38f76021f4f6ec7ba4dadd85d11dc9a3aff988b0d1b54f6ec38cf5da13003  vera3/services/dashboard/src/dashboard/console/studio_team/seed.py
+9556ffc9071c3a95167039086ff703e7e2509c55f2e9230766bbf6586d5fe30b  vera3/services/dashboard/src/dashboard/console/static/js/views/agents.js
+9aaa87e92fd17ca35d6c72c4f908818d6a3051fe39d576d088764827b994796f  vera3/infra/migrations/155_remove_staff_pulse.sql
+6fd9b9e86d9fa8a0cbdb10acb4e3f14a16b1977b3655825570a4d552eb7da9c0  vera3/infra/migrations/rollback/155_remove_staff_pulse.down.sql
+e02e7a70682ef9ab752fb06bffbcf0b8911eeda717baf280c619392720920923  vera3/tests/unit/test_studio_team.py
+ade6ecb9974af3c6f7da8e1e7bb254b28498fe7ce11750bbf4978c64031bf873  vera3/tests/integration/test_studio_items_pg.py
+753232ec3664eb71308b60cd7031213f5c724b2666957302ff63caed9b0566a4  vera3/docs/vera-studio.md

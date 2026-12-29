@@ -39,6 +39,7 @@ UPDATE console_studio_items
    SET body = jsonb_set(body, '{steps,0,prompt}',
                         to_jsonb('Проверь очередь по статистике и предложи приоритеты.'::text))
  WHERE kind = 'plan' AND id = 'morning'
+   AND NOT coalesce((body->>'enabled')::boolean, false)
    AND body#>>'{steps,0,prompt}' = 'Проверь выводы диспетчера по статистике и предложи приоритеты.';
 
 DELETE FROM agent_assignments WHERE agent_def_id = 'staff-pulse';

@@ -70,6 +70,20 @@ async def test_launched_template_remains_visible_even_after_leaving_recent_histo
     assert {"staff-prism", "staff-iris", "staff-atlas"}.isdisjoint(data["templates"]["agents"])
 
 
+async def test_starter_team_has_only_retained_staff(broker):
+    data = await api.team()
+    expected = {"staff-atlas", "staff-iris", "staff-prism", "staff-pixel", "staff-luna"}
+    assert {agent["agent_def_id"] for agent in data["agents"]} == expected
+    assert set(data["templates"]["agents"]) == expected
+    for agent in data["agents"]:
+        assert set(agent["policy"]["peers"]) <= expected
+    steps = {plan["id"]: [step["agent"] for step in plan["steps"]]
+             for plan in data["plans"]}
+    assert steps["morning"] == ["staff-iris", "staff-atlas"]
+    assert steps["health"] == ["staff-pixel"]
+    assert steps["report"] == ["staff-prism", "staff-atlas"]
+
+
 async def test_pipeline(broker):
     data = await api.team()
     assert len(data["agents"]) == 5 and len(data["plans"]) == 3

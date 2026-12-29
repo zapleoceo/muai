@@ -68,7 +68,8 @@ async def test_items_lock_fields_and_job_index(monkeypatch):
         await admin.close()
 
 
-async def test_staff_pulse_removal_keeps_journal_and_enabled_plans():
+@pytest.mark.parametrize("morning_enabled", [False, True])
+async def test_staff_pulse_removal_keeps_journal_and_enabled_plans(morning_enabled):
     schema = "studio_" + uuid.uuid4().hex
     admin = await asyncpg.connect(URL.replace("postgresql+asyncpg:", "postgresql:", 1))
     await admin.execute(f"CREATE SCHEMA {schema}; SET search_path TO {schema}")
@@ -96,15 +97,20 @@ async def test_staff_pulse_removal_keeps_journal_and_enabled_plans():
         await admin.execute("INSERT INTO agent_connectors (agent_def_id, version, connector) "
                             "VALUES ('staff-pulse',1,'c')")
         await put("policy", "staff-pulse", {"rev": 1, "peers": ["staff-iris"]})
-        await put("policy", "staff-atlas", {"rev": 1, "peers": ["staff-iris", "staff-pulse", "staff-luna"]})
+        retained = ("staff-atlas", "staff-iris", "staff-pixel", "staff-prism")
+        for agent in retained:
+            await put("policy", agent, {"rev": 1, "peers": ["staff-luna", "staff-pulse"]})
         await put("dep_grant", "staff-pulse", {"rev": 1})
         await put("plan", "archived", {"rev": 7, "enabled": False, "archived": True,
                                        "steps": [step("staff-pulse")]})
-        await put("plan", "morning", {"rev": 1, "enabled": False, "steps": [
+        await put("plan", "morning", {"rev": 1, "enabled": morning_enabled, "steps": [
             step("staff-pulse"), step("staff-iris", old_prompt), step("staff-atlas")]})
+        await put("plan", "health", {"rev": 1, "enabled": False,
+                                     "steps": [step("staff-pulse"), step("staff-pixel")]})
         await put("plan", "live", {"rev": 1, "enabled": True, "steps": [step("staff-pulse")]})
         journal = {"rev": 1, "agent": "staff-pulse", "steps": [step("staff-pulse")]}
-        await put("run", "r1", journal)
+        for kind in ("run", "attempt", "dep_event"):
+            await put(kind, "r1", journal)
 
         removal = MIGRATION.with_name("155_remove_staff_pulse.sql")
         assert f"pg_advisory_xact_lock({repo.LOCK_KEY})" in removal.read_text(encoding="utf-8")
@@ -113,13 +119,23 @@ async def test_staff_pulse_removal_keeps_journal_and_enabled_plans():
 
         items = {(r["kind"], r["id"]): json.loads(r["body"])
                  for r in await admin.fetch("SELECT kind, id, body::text AS body FROM console_studio_items")}
-        assert set(items) == {("policy", "staff-atlas"), ("plan", "morning"), ("plan", "live"), ("run", "r1")}
-        assert items["policy", "staff-atlas"] == {"rev": 1, "peers": ["staff-iris", "staff-luna"]}
+        assert set(items) == ({("policy", agent) for agent in retained}
+                              | {("plan", key) for key in ("morning", "health", "live")}
+                              | {(kind, "r1") for kind in ("run", "attempt", "dep_event")})
+        for agent in retained:
+            assert items["policy", agent] == {"rev": 1, "peers": ["staff-luna"]}
+        assert items["plan", "health"]["steps"] == [step("staff-pixel")]
         morning = items["plan", "morning"]
-        assert morning["rev"] == 1 and [s["agent"] for s in morning["steps"]] == ["staff-iris", "staff-atlas"]
-        assert morning["steps"][0]["prompt"] == "Проверь очередь по статистике и предложи приоритеты."
+        assert morning["rev"] == 1
+        if morning_enabled:
+            assert morning["steps"] == [
+                step("staff-pulse"), step("staff-iris", old_prompt), step("staff-atlas")]
+        else:
+            assert [s["agent"] for s in morning["steps"]] == ["staff-iris", "staff-atlas"]
+            assert morning["steps"][0]["prompt"] == "Проверь очередь по статистике и предложи приоритеты."
         assert [s["agent"] for s in items["plan", "live"]["steps"]] == ["staff-pulse"]
-        assert items["run", "r1"] == journal
+        for kind in ("run", "attempt", "dep_event"):
+            assert items[kind, "r1"] == journal
         assert [r[0] for r in await admin.fetch("SELECT agent_def_id FROM agent_defs")] == ["staff-iris"]
     finally:
         await admin.execute(f"DROP SCHEMA {schema} CASCADE")
