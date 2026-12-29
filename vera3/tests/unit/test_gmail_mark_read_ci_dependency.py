@@ -4,12 +4,13 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from ci_mail_kit import HELD, KEY, arrive, ci_env, ci_letter, journal
+from ci_mail_kit import HELD, KEY, RUN, arrive, ci_env, ci_letter, journal
 from ci_path_kit import change, pr_card, settle, world
 from dashboard.console import office_pm
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import audit
 from ingestor_gmail import hub_http
+from office_mail_fake import release_run
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import (
@@ -32,7 +33,7 @@ def env(monkeypatch):
 
 
 async def incident(monkeypatch, *, pm_hold=False):
-    google, _, calls = await world(monkeypatch, "on")
+    google, _, calls = await world(monkeypatch, "on", run=release_run(RUN))
     await arrive()
     await settle()  # the system creates a CI incident; there was no source card yet
     receipt = await st.find(repo.RECEIPT, "1")
