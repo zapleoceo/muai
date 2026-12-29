@@ -1,4 +1,4 @@
-/** Дежурные компьютеров: метка сессии, к которой идут остальные сессии этого компьютера, и порог молчания. */
+/** Дежурные компьютеров: метка сессии, к которой идут остальные сессии этого компьютера, и порог молчания. Рядом, кто ведёт личные карточки. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
@@ -7,6 +7,8 @@ import { button, input, label, sub, toast } from "../kit.js";
 const DAY_MINUTES = 1440;
 const state = item => !item.heard_at ? "Ещё не входил, выдачу ведёт серверный PM"
   : item.silent ? "Молчит с " + when(item.heard_at) + ", выдачу ведёт серверный PM" : "На связи";
+
+const names = text => text.split(",").map(name => name.trim()).filter(Boolean);
 
 // Блок открыт сразу на двух экранах, а id подсказок на странице один.
 let shown = 0;
@@ -54,6 +56,28 @@ export function machineLeads() {
       });
   }
 
+  const keepersBox = h("div", {class:"stack", "data-personal":""}, sub("Загружаем…"));
+  root.append(h("h2", {}, "Личные карточки"), sub("Их всегда берут Claude Duet и DOT. Здесь можно добавить другие сессии DOT."), keepersBox);
+
+  function keepers(data) {
+    const known = data.known.filter(name => !data.sessions.includes(name)).slice(0, 5);
+    const field = input("Например, dot-main", {value:data.sessions.join(", "), autocomplete:"off"});
+    const wait = h("input", {type:"number", value:data.minutes, min:1, max:DAY_MINUTES, step:1, required:true});
+    keepersBox.replaceChildren(
+      editor({"data-keepers":""}, label("Ещё сессии, через запятую", field,
+        known.length ? "Недавно были: " + known.join(", ") : "Нужна точная метка сессии"),
+      () => api.setPersonalKeepers(names(field.value)), (_, saved) => {
+        keepers(saved);
+        toast("Список сохранён");
+      }),
+      editor({"data-personal-wait":""}, label("Сообщить мне через, минут", wait,
+        "Если карточку никто не взял, бот напишет одной строкой, с 8:00 до 22:00"),
+      () => api.setPersonalWait(Number(wait.value)), (_, saved) => {
+        keepers(saved);
+        toast("Срок сохранён");
+      }));
+  }
+
   const draw = data => list.replaceChildren(...data.items.map(row), silence(data.silent_minutes));
 
   async function load() {
@@ -63,6 +87,15 @@ export function machineLeads() {
       list.replaceChildren(h("p", {class:"error"}, failure.message), button("Повторить", load, "plain", "refresh"));
     }
   }
+
+  async function loadKeepers() {
+    try {
+      keepers(await api.personalKeepers());
+    } catch (failure) {
+      keepersBox.replaceChildren(h("p", {class:"error"}, failure.message), button("Повторить", loadKeepers, "plain", "refresh"));
+    }
+  }
   void load();
+  void loadKeepers();
   return root;
 }

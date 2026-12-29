@@ -41,20 +41,17 @@ PASS_S = 300
 
 
 def _message(cards: list[WaitingCard], room: str, now: datetime) -> tuple[str, str]:
-    """HTML with links and the same text without them. Private cards are only counted."""
-    named = [card for card in cards if not card.private]
+    """HTML with links and the same text without them. Private cards do not come here."""
     headline = f"Никто не берёт задачи Офиса: {len(cards)}"
     html, plain = [styled(headline), ""], [headline, ""]
-    for card in named[:SHOWN]:
+    for card in cards[:SHOWN]:
         title = short(redact_view(card.title), 84)
         tail = f" (ждёт {humanize(now - card.since)}{', ' + card.reason if card.reason else ''})"
         html.append(f"• {link(title, task_link(card.task_id, room))}{escape(tail, quote=False)}")
         plain.append(f"• {title}{tail}")
     rest = []
-    if len(named) > SHOWN:
-        rest.append(f"Ещё задач: {len(named) - SHOWN}")
-    if private := len(cards) - len(named):
-        rest.append(f"Личных и семейных: {private}. Их берут только Дуэт и DOT")
+    if len(cards) > SHOWN:
+        rest.append(f"Ещё задач: {len(cards) - SHOWN}")
     rest += ["", "Офис продолжает искать исполнителя. Действий от вас не требуется."]
     return "\n".join(html + rest), "\n".join(plain + rest)
 
@@ -106,7 +103,8 @@ async def _announce(now: datetime) -> bool:
         for card in fresh:
             if card.external_wait:
                 await _remind_condition_owner(db, room, card, now)
-        fresh = [card for card in fresh if card.external_wait is None]
+        # Personal cards have their own line, see dashboard.personal_watch.
+        fresh = [card for card in fresh if card.external_wait is None and not card.private]
         if not fresh:
             if after != item.body.get(cursor, ""):
                 item.body = {**item.body, cursor: after}

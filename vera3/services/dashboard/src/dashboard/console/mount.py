@@ -32,6 +32,7 @@ from dashboard.console import (
     office_journal,
     office_telemetry,
     pages,
+    personal_keepers_api,
     prefs,
     routes,
     session_release,
@@ -92,7 +93,7 @@ def mount_console(app: FastAPI) -> None:
                    broker_models.router,
                    broker_observability.router, broker_projects.router, broker_resources.router,
                    department.router, documents.router, automation.router, inbox.router, connectors.router, office_journal.router, office_telemetry.router,
-                   session_release.router, machine_leads_api.router, listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,
+                   session_release.router, machine_leads_api.router, personal_keepers_api.router, listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,
                    prefs.router, family_api.router, family_public.router, hub_api.router, sniffer.router, sniffer_connectors.router,
                    library.router, *vera_routers):
         app.include_router(router)
