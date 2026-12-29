@@ -1,5 +1,7 @@
 """The hub's view of the owner's Telegram: tools for Duet and DOT, nothing else.
 
+The BEER AI editor may call only the three of `duet.EDITOR_OPERATIONS`, the userbot limits their arguments.
+
 No direct send, no rules, no `as_owner`. A message tied to an Office card the owner set goes
 out after the other coordinator checks it; any other one only after the owner presses Send in
 Vera's bot. `telegram_send_prepare` needs a request_id, so a retry returns the
@@ -61,7 +63,7 @@ _REASONS = frozenset("""
     owner_answer_not_found owner_confirmation_required send_not_started send_outcome_unknown_check_history
     expired_before_send revoked_before_send invalid_attachment invalid_part_or_size attachment_invalid
     attachment_in_use part_conflict part_out_of_order upload_storage_full attachment_incomplete
-    attachment_hash_mismatch use_document_for_this_format
+    attachment_hash_mismatch use_document_for_this_format edition_mismatch
 """.split())
 
 
@@ -76,8 +78,8 @@ def _reason(result: httpx.Response) -> str:
 async def _call(ctx: Context, operation: str, **body: Any) -> dict[str, Any]:
     scope = ctx.request_context.request.scope
     agent = client_of(ctx).removeprefix("hub/")
-    if (scope.get(REALM_SCOPE_KEY) != duet.HUB_REALM or agent not in duet.HUB_AGENTS
-            or operation not in duet.HUB_OPERATIONS):
+    if (scope.get(REALM_SCOPE_KEY) != duet.HUB_REALM
+            or operation not in duet.hub_operations(agent)):
         raise PermissionError("Telegram permission required")
     try:
         async with userbot_client() as client:

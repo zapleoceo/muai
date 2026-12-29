@@ -1,4 +1,4 @@
-"""Hub rights to the personal Telegram connector: Duet and DOT only, read on every call.
+"""Hub rights to the personal Telegram connector: Duet, DOT and the BEER AI editor, read on every call.
 
 A prepared send lives in the family `hub:<agent>:<connector generation>:<agent generation>`.
 The generations are the `access_generation` of the connector row and of the agent's row
@@ -46,7 +46,7 @@ async def connector_on(db: AsyncSession) -> bool:
 
 async def agent_generation(db: AsyncSession, agent: str) -> int | None:
     """Generation of the hub agent while it is enabled and may use the connector, else None."""
-    if agent not in duet.HUB_AGENTS or not await connector_on(db):
+    if not duet.hub_operations(agent) or not await connector_on(db):
         return None
     row = await db.scalar(select(HubAgentRow).where(HubAgentRow.name == agent,
                                                     HubAgentRow.enabled.is_(True)))
@@ -56,7 +56,7 @@ async def agent_generation(db: AsyncSession, agent: str) -> int | None:
 
 
 async def hub_agent_may(db: AsyncSession, agent: str) -> bool:
-    """True while the connector is on and the agent is enabled, is Duet or DOT, and may use it."""
+    """True while the connector is on and the agent is enabled, known here (`hub_operations`), and may use it."""
     return await agent_generation(db, agent) is not None
 
 

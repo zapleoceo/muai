@@ -6,14 +6,15 @@ import httpx
 import pytest
 from dashboard.console.department import public_news as news
 from fastapi import HTTPException
+from vera_shared.beer_ai import edition_of
 
 PLANNED = datetime(2026, 12, 26, 11, tzinfo=news.ICT)
 
 
 def test_edition_belongs_to_the_planned_moment() -> None:
-    assert news.edition_of(PLANNED) == "2026-12-26"
-    assert news.edition_of(PLANNED.replace(hour=10, minute=59)) == "2026-12-19"
-    assert news.edition_of(PLANNED.replace(year=2027, month=1, day=1)) == "2026-12-26"
+    assert edition_of(PLANNED) == "2026-12-26"
+    assert edition_of(PLANNED.replace(hour=10, minute=59)) == "2026-12-19"
+    assert edition_of(PLANNED.replace(year=2027, month=1, day=1)) == "2026-12-26"
 
 
 def item(title: str, link: str, date: str) -> str:

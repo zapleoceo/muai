@@ -22,7 +22,7 @@ SCOPES = [READ, SEARCH, SEND, DIRECT, RULES]
 OPERATIONS = {"chats": READ, "history": READ, "search": SEARCH, "prepare": SEND, "status": SEND,
               "upload_part": SEND, "check": SEND, "send_direct": DIRECT, "file": READ}
 
-# The MCP hub reaches the same connector for exactly these agents through the trusted
+# The MCP hub reaches the same connector for these agents through the trusted
 # internal path (/mcp/telegram-hub -> /hub/{operation}). Never direct send, never rules.
 HUB_REALM = "telegram_hub"
 HUB_PATH = "/mcp/telegram-hub"
@@ -30,6 +30,17 @@ HUB_FAMILY = "hub:"
 HUB_AGENTS = frozenset({ACTOR, "dot"})
 HUB_OPERATIONS = ("chats", "history", "search", "prepare", "status", "check", "file", "upload_part")
 HUB_SCOPES = (READ, SEARCH, SEND)
+# The weekly BEER AI post: its own agent, only a photo post and the status of it. The userbot
+# (duet_standing) also limits the chats and the arguments. Not in HUB_AGENTS on purpose.
+EDITOR = "beer-ai-editor"
+EDITOR_OPERATIONS = ("upload_part", "prepare", "status")
+
+
+def hub_operations(agent: str) -> tuple[str, ...]:
+    """What this hub agent may do with Telegram, nothing for a stranger."""
+    if agent in HUB_AGENTS:
+        return HUB_OPERATIONS
+    return EDITOR_OPERATIONS if agent == EDITOR else ()
 
 
 def pinned_client() -> str:

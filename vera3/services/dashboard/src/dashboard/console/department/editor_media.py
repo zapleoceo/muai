@@ -9,37 +9,35 @@ import base64
 import hashlib
 import logging
 import os
-import re
 from datetime import datetime
 from typing import Literal
 
 import httpx
 from fastapi import HTTPException
+from vera_shared.beer_ai import (
+    POST_KIND,
+    caption_problem,
+    edition_of,
+    photo_name,
+    post_key,
+    post_request_id,
+)
 from vera_shared.db.duet_media import CHUNK
-from vera_shared.telegram_text import hidden_links, utf16_len
 
 from dashboard.console.department import editor_cover, editor_hub
 from dashboard.console.department.editor_cover import POLL, WAIT, after
-from dashboard.console.department.public_news import edition_of
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 Target = Literal["owner", "@aibeernhatrang"]
-KIND = "editor_post"
+KIND = POST_KIND
 OPEN = ("queued", "preparing", "prepared")
-CAPTION = (900, 1024)  # visible UTF-16 units, the upper bound is Telegram's
-SOURCE_UNITS = 3500  # with the addresses of hidden links, as the Hub accepts
 NOT_SENT = ("cancelled", "expired", "rejected", "failed", "revoked")
-_OPEN_ADDRESS = re.compile(r"https?://|www\.|\]\(", re.I)
 
 
 def check_caption(caption: str) -> None:
-    text, links = hidden_links(caption)
-    if not CAPTION[0] <= utf16_len(text) <= CAPTION[1] or utf16_len(caption) > SOURCE_UNITS:
-        raise HTTPException(422, f"Подпись должна занимать от {CAPTION[0]} до {CAPTION[1]} знаков UTF-16 без адресов, "
-                                 f"сейчас {utf16_len(text)}")
-    if not links or _OPEN_ADDRESS.search(text):
-        raise HTTPException(422, "Спрячьте каждую ссылку под словами в виде [текст](https://адрес)")
+    if problem := caption_problem(caption):
+        raise HTTPException(422, problem)
 
 
 def _view(row: st.Row) -> st.Row:
@@ -49,7 +47,7 @@ def _view(row: st.Row) -> st.Row:
 async def queue(target: Target, caption: str, scheduled_at: datetime, request_id: str) -> st.Row:
     """Reserve the only post of the planned edition for this destination. A repeat returns its state."""
     edition = edition_of(scheduled_at)
-    key = f"{edition}:{target}"
+    key = post_key(edition, target)
     async with st.atomic():
         row = await st.find(KIND, key)
         if row is None:
@@ -90,7 +88,7 @@ async def _upload(chat: int, edition: str, cover: bytes) -> str:
     parts = -(-len(cover) // CHUNK)
     for part in range(parts):
         staged = await editor_hub.call(
-            "telegram_upload_part", chat_id=chat, filename=f"beer-ai-{edition}.jpg", mode="photo",
+            "telegram_upload_part", chat_id=chat, filename=photo_name(edition), mode="photo",
             sha256=hashlib.sha256(cover).hexdigest(), part=part, parts=parts,
             content_base64=base64.b64encode(cover[part * CHUNK:(part + 1) * CHUNK]).decode())
     return staged["attachment_id"]
@@ -109,7 +107,7 @@ async def _prepare(row: st.Row) -> None:
             return
     try:
         sent = await editor_hub.call("telegram_send_prepare", chat_id=chat, text=row["caption"],
-                                     attachment_id=row["attachment"], request_id=f"beer-ai:{row['edition']}:{chat}")
+                                     attachment_id=row["attachment"], request_id=post_request_id(row["edition"], chat))
     except editor_hub.Refused as exc:
         # After a lost reply a refusal does not tell whether the first request had been accepted.
         await _move(row, "queued" if fresh else "unconfirmed", error=str(exc.detail), due=after(WAIT))
