@@ -1,0 +1,220 @@
+"""PM reads the reason of a block that nobody works on: a known rule lifts it, a new case is one question.
+
+The model only matches the reason with the rules and words the question. The card, its guards and the return to the
+queue are checked in code, again in the transaction that writes the result.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any, NamedTuple
+
+from sqlalchemy import exists, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_department import DepartmentRunRow as Run
+from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import block_rules, pm_engine
+from vera_shared.office.block_rules import Rule
+from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_consent import names_owner_matter
+from vera_shared.office.pm_recovery import _dependency_block, ready_for_event
+from vera_shared.office.question_route import jira_only
+from vera_shared.redact_view import redact_view
+from vera_shared.room.messages import add_message
+from vera_shared.room.personal import is_personal
+from vera_shared.room.questions import question_message_id
+from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_attention import attention_map
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_store import _locked
+from vera_shared.timeutil import utc_naive_now
+
+from dashboard import pm_blockers
+from dashboard.console import office_pm, pm_role
+from dashboard.console.department import roles
+from dashboard.console.pm_brief_role import SOURCE
+from dashboard.console.studio_team import state as st
+
+log = logging.getLogger(__name__)
+BLOCK = "block"
+FAILURES = 3
+WAIT_S = 600
+GONE = "Карточка уже не ждёт PM"
+Row = dict[str, Any]
+
+
+class Held(RuntimeError):
+    """The block is the same, but something holds the card for a while. The answer is kept and applied later."""
+
+
+class Found(NamedTuple):
+    task: Task
+    reason: str
+    used: set[str]  # rules that have already returned this card and did not help
+
+
+async def _last_block(db: AsyncSession, task: Task) -> Event | None:
+    return await db.scalar(select(Event).where(
+        Event.room == task.room, Event.task_id == task.task_id, Event.kind == "blocked",
+        Event.fencing_token == task.fencing_token).order_by(Event.id.desc()).limit(1))
+
+
+async def _find(db: AsyncSession, key: str, block: int, *, lock: bool = False) -> Found | None:
+    """The card while its block is the same one and nothing but the reason keeps it from the queue."""
+    now = utc_naive_now()
+    task = await (_locked(db, office_room(), key) if lock else db.get(Task, (office_room(), key), populate_existing=True))
+    if (not task or task.status != "blocked" or not task.auto_pickup or task.pending_handoff_to or jira_only(task)
+            or task.waiting_decision_owner or task.waiting_until and task.waiting_until > now):
+        return None
+    event = await _last_block(db, task)
+    if not event or event.id != block or not (event.text or "").strip() or await _dependency_block(db, task):
+        return None
+    if await db.scalar(select(Question.qid).where(
+            Question.room == task.room, Question.task_id == key, Question.status.in_(("open", "answered"))).limit(1)):
+        return None
+    label = (await attention_map(db, [task], now))[task.room, key]
+    if not await ready_for_event(db, task, label, now):
+        return None
+    used = set(await db.scalars(select(Event.data["rule"].as_string()).where(
+        Event.room == task.room, Event.task_id == key, Event.kind == "watchdog_action",
+        Event.data["rule"].as_string().is_not(None))))
+    return Found(task, event.text, used)
+
+
+async def _same_block(db: AsyncSession, key: str, block: int) -> bool:
+    task = await db.get(Task, (office_room(), key), populate_existing=True)
+    last = await _last_block(db, task) if task and task.status == "blocked" else None
+    return bool(last and last.id == block)
+
+
+async def _not_now(db: AsyncSession, key: str, block: int) -> roles.Done | roles.Wait:
+    """A temporary hold must not end the event: the same block is never taken twice."""
+    return roles.Wait("Карточку пока держит другое условие", WAIT_S) if await _same_block(db, key, block) else roles.Done(GONE)
+
+
+async def _locked_find(db: AsyncSession, key: str, block: int) -> Found | None:
+    if (found := await _find(db, key, block, lock=True)) is None and await _same_block(db, key, block):
+        raise Held(key)
+    return found
+
+
+async def intake() -> None:
+    """Every new block without a holder becomes one event of PM. An old event is not repeated."""
+    if not pm_engine.takes_new():
+        return
+    now, later = utc_naive_now(), Event.__table__.alias()
+    async with st._use() as db:
+        rows = list(await db.execute(select(Task.task_id, Event.id, Task.priority).join(Event, (
+            Event.room == Task.room) & (Event.task_id == Task.task_id) & (Event.fencing_token == Task.fencing_token)).where(
+            Task.room == office_room(), Task.status == "blocked", Task.auto_pickup.is_(True),
+            Task.pending_handoff_to.is_(None), Task.waiting_decision_owner.is_(None),
+            or_(Task.lease_holder.is_(None), Task.lease_until <= now),
+            Event.kind == "blocked", ~exists().where(
+                later.c.room == Task.room, later.c.task_id == Task.task_id, later.c.kind == "blocked",
+                later.c.fencing_token == Task.fencing_token, later.c.id > Event.id)).order_by(Event.id)))
+        taken = set(await db.scalars(select(Run.external_id).where(
+            Run.source == SOURCE, Run.kind == BLOCK, Run.external_id.in_([f"{row.task_id}:{row.id}" for row in rows]))))
+        ready = [row for row in rows if f"{row.task_id}:{row.id}" not in taken and await _find(db, row.task_id, row.id)]
+    for row in ready:
+        try:
+            await roles.enqueue(pm_engine.PM, SOURCE, BLOCK, f"{row.task_id}:{row.id}",
+                                {"task_id": row.task_id, "block": row.id}, rank=row.priority)
+        except Exception as exc:  # one card must not hold the others
+            log.warning("Block of %s was not taken: %s", row.task_id, type(exc).__name__)
+
+
+def _of(event: Row) -> tuple[str, int]:
+    payload = event["data"]["payload"]
+    return payload["task_id"], payload["block"]
+
+
+async def _rules(db: AsyncSession, found: Found, project_rules: str) -> dict[str, Rule]:
+    if names_owner_matter(found.reason):
+        return {}  # money, rights and other steps of the owner: a question every time
+    known = {**block_rules.of_rules(project_rules), **await block_rules.of_cases(db, found.task)}
+    return {key: rule for key, rule in known.items() if key not in found.used}
+
+
+async def _asked(db: AsyncSession, project: str | None) -> dict[int, str]:
+    """Open questions of PM on the same project: a second card with the same case waits for the same answer."""
+    rows = await db.execute(select(Question.qid, Question.question, Task).join(Task, (
+        Task.room == Question.room) & (Task.task_id == Question.task_id)).where(
+        Question.room == office_room(), Question.status == "open", Question.asked_by == pm_engine.PM,
+        Task.project == project).order_by(Question.qid))
+    return {qid: text for qid, text, task in rows.all() if not is_personal(task)}
+
+
+async def on_quota(_event: Row, _message: str) -> roles.Wait:
+    return roles.Wait("PM ждёт лимита подписки", WAIT_S)
+
+
+async def prepare(event: Row) -> roles.Request | roles.Done | roles.Wait:
+    key, block = _of(event)
+    async with st._use() as db:
+        if not (found := await _find(db, key, block)):
+            return await _not_now(db, key, block)
+        if event.get("failures", 0) >= FAILURES:
+            return _question(key, block, "")
+        policy = await office_pm._policy(found.task.project, db)
+        rules = await _rules(db, found, policy.project_rules)
+        return pm_role.block_request(
+            {k: getattr(found.task, k) for k in ("project", "task_id", "title")}, redact_view(found.reason),
+            policy.prompt if policy.allowed else "", rules, await _asked(db, found.task.project),
+            correction=event.get("correction"))
+
+
+async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | roles.Wait:
+    key, block = _of(event)
+    async with st._use() as db:
+        if not (found := await _find(db, key, block)):
+            return await _not_now(db, key, block)
+        policy = await office_pm._policy(found.task.project, db)
+        rules, open_ = await _rules(db, found, policy.project_rules), await _asked(db, found.task.project)
+    verdict = pm_role.block_verdict(answer.text)
+    if verdict is None:
+        return roles.Again("Ответ не по форме")
+    if verdict.kind == "rule":
+        if not (rule := rules.get(verdict.ref)):
+            return roles.Again("Такого правила нет в списке")
+        return _lift(key, block, verdict.ref, rule)
+    if verdict.kind == "same":
+        if verdict.ref.isdecimal() and int(verdict.ref) in open_:
+            return roles.Wait(f"Такой же вопрос №{verdict.ref} уже задан, PM ждёт ответа", WAIT_S)
+        return roles.Again("На такой же вопрос уже ответили", memo={"answered": verdict.ref})
+    return _question(key, block, verdict.text)
+
+
+def _lift(key: str, block: int, ident: str, rule: Rule) -> roles.Done:
+    async def effect() -> None:
+        async with st._use() as db:
+            if found := await _locked_find(db, key, block):
+                await pm_blockers.give_back(
+                    db, found.task, utc_naive_now(),
+                    f"PM снял блокировку по правилу: {rule.text}. Источник: {rule.source}, версия {rule.version}.",
+                    {"from": "blocked", "block": "rule", "rule": ident, "version": rule.version})
+
+    return roles.Done("Блокировка снята по правилу", effect)
+
+
+def _question(key: str, block: int, text: str) -> roles.Done:
+    async def effect() -> None:
+        async with st._use() as db:
+            if found := await _locked_find(db, key, block):
+                await _ask(db, found, redact_view(text) or
+                           f"Работа остановлена: {redact_view(found.reason)[:1500]} Как снять эту блокировку?")
+
+    return roles.Done("Правила нет, PM задал вопрос", effect)
+
+
+async def _ask(db: AsyncSession, found: Found, text: str) -> None:
+    """The usual route of a question: Duet and DOT, then the owner. PM has no lease, so `questions.ask` does not fit."""
+    task = found.task
+    question = Question(room=task.room, task_id=task.task_id, asked_by=pm_engine.PM, question=text, status="open")
+    db.add(question)
+    await db.flush()
+    await record_event(db, room=task.room, task_id=task.task_id, kind="question", agent=pm_engine.PM,
+                       source_kind=SERVICE, fencing_token=task.fencing_token, text=text, data={"qid": question.qid})
+    await add_message(db, room=task.room, message_id=question_message_id(question.qid), from_agent=pm_engine.PM,
+                      task_id=task.task_id, status="question", body=f"[вопрос #{question.qid} по {task.task_id}] {text}")
+    block_rules.asked(db, task, question.qid, found.reason)
