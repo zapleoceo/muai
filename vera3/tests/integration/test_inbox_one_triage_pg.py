@@ -140,7 +140,7 @@ async def test_mark_read_permit_after_a_checked_ci_failure(one_triage, monkeypat
     monkeypatch.setenv("OFFICE_MAIL_INTAKE", "on")
     monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", CI_MAILBOX)
     github, bound = FakeGithub(), []
-    github.runs[RUN] = run_body(RUN)
+    github.runs[RUN] = {**run_body(RUN), "event": "push", "head_branch": "master"}
     await ci_service.run_once(github.transport())
     row, _ = ci_letter()
     ident = await _event(event_key(CI_MAILBOX, "abc123"), source="gmail", account=CI_MAILBOX,

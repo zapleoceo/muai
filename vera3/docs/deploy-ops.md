@@ -171,6 +171,22 @@ the pinned constraints, verify installed versions and use the shared pip cache.
 Compare the last finishing shard, overall elapsed time and runner minutes
 across comparable full runs after the first timing reports are available.
 
+### Проверка стабилизации CI от 29.12.2026
+
+В `test_pm_waiting.py` память пауз изолируется для каждой новой тестовой БД.
+В проверке обновления доски `test_console_live_store_browser.py` допустим
+только CLS < 0.0001 (наблюдавшийся шум Chromium до 0.000079); фокус,
+сохранность элемента и отсутствие посторонних изменений DOM проверяются точно.
+Это адресный допуск для этого сценария, не общий порог браузерных тестов.
+
+В текущем workflow уже шесть серверных частей с лимитом 35 минут и раскладкой
+по времени. Старый случай остановки за 21 минуту на 74% не требует повторного
+увеличения лимита без новых измерений. После применения исправлений нужен
+полный CI, независимое ревью и пять последовательных полных прогонов master
+без утечки состояния PM, превышения указанного CLS и таймаута test-shard.
+Зафиксировать SHA, ссылки, время каждой части и результат выпуска; локальные
+проверки сами по себе этот критерий не закрывают.
+
 ### Release batch
 
 Owner's decision of 29.12.2026: a pull request is merged on its own green quick check, and a

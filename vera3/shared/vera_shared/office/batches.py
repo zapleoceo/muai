@@ -10,7 +10,6 @@ from datetime import datetime
 from typing import Any, Literal
 
 from vera_shared import flags
-from vera_shared.office.dispatch.canary import accepts_offers
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.jira_only import is_jira_only
@@ -44,13 +43,10 @@ def clean_files(paths: Iterable[Any] | None) -> frozenset[str]:
     return frozenset(filter(None, map(clean_path, paths or ())))
 
 
-def _area(row: Any, files: Collection[str]) -> str | None:
+def _area(row: Any) -> str | None:
     """Cards of one access area may share a batch. None: the card always stays alone.
-    Cards of a project are either taken by the sessions themselves or offered to them. An offered card
-    that names no files is left alone: often it is not about code, and a common queue would stop it for nothing."""
-    common = is_self_pickup(row.project) or files and accepts_offers(row.project)
-    if (not common or is_personal(row) or is_jira_only(row.project, row.task_id)
-            or jira_tracked(row.task_id, row.refs)):
+    How the project hands out its cards does not matter: who may take one is checked at its lease."""
+    if is_personal(row) or is_jira_only(row.project, row.task_id) or jira_tracked(row.task_id, row.refs):
         return None
     return project_key_or_none(row.project)
 
@@ -64,6 +60,7 @@ class Card:
     files: frozenset[str] = frozenset()
     links: frozenset[str] = frozenset()
     project: str | None = None  # files collide inside one project, whoever may see the card
+    self_pickup: bool = False
 
     @classmethod
     def of(cls, row: Any) -> Card:
@@ -71,9 +68,8 @@ class Card:
         urls = {f"url:{ref['ref'].rstrip('/')}" for ref in row.refs or ()
                 if isinstance(ref, dict) and ref.get("kind") == "url" and isinstance(ref.get("ref"), str)}
         cards = {f"card:{key}" for key in (row.task_id, *(row.depends_on or ()))}
-        files = clean_files(row.paths)
-        return cls(row.task_id, _area(row, files), row.priority, row.created_at,
-                   files, frozenset(urls | cards), project_key_or_none(row.project))
+        return cls(row.task_id, _area(row), row.priority, row.created_at, clean_files(row.paths),
+                   frozenset(urls | cards), project_key_or_none(row.project), is_self_pickup(row.project))
 
     @property
     def queue_key(self) -> tuple[int, datetime, str]:
@@ -85,8 +81,9 @@ class Card:
 
     @property
     def in_unknown_group(self) -> bool:
-        """Nobody said what the card changes. Only where cards are taken by themselves, so not personal or Jira ones."""
-        return self.area is not None and not self.files
+        """Nobody said what the card changes. Not personal or Jira ones, and only where cards are taken by themselves:
+        in other projects such a card is often not about code, and a common queue would stop it for nothing."""
+        return self.self_pickup and self.area is not None and not self.files
 
     @property
     def may_wait(self) -> bool:

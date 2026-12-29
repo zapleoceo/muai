@@ -54,17 +54,20 @@ const BACKLOG_WHY = {new:"ещё не разбирались", error:"повто
   explained:"появилось объяснение", undone:"вы отменили запись", owner_rule:"новое правило", receipt:"подтверждён чек", document:"новый документ", rules:"сменились правила"};
 const BACKLOG_RESULT = {reviewed:"разобрано моделью", undone:"спрошены после отмены", by_code:"объяснены кодом", known_group:"по известной группе", group_answer:"предложены по вашему ответу", no_data:"нет данных для вывода", explained:"объяснены",
   unchanged:"без изменений", pending:"ждут ответа модели", wait:"отложены до следующего прохода", failed:"сбой"};
+const EVENT_LEFT_WHY = {unreviewed:"ещё не разобраны", changed:"решение устарело", media_pending:"ждут распознавания",
+  question_mismatch:"решение и вопрос не совпадают", question_unavailable:"вопрос недоступен во Входящих"};
 const counts = (names, values) => Object.entries(values || {}).map(([k, n]) => `${names[k] || k}: ${n}`).join(", ");
 
 export function backlogFacts(b) {
   const failure = b?.failed_at ? [["Сбой очереди", `${when(b.failed_at)} · ${b.error_kind}`]] : [];
   if (!b?.at) return failure;
+  const eventReasons = counts(EVENT_LEFT_WHY, b.events?.left_reasons);
   return [["Объяснено операций", `${b.done} из ${b.total}`],
     ["Проверено, объяснения нет", b.asked == null ? String(b.unknown ?? 0)
       : `${b.unknown} · ждут вашего решения: ${b.asked} · пока ничего: ${b.unknown - b.asked}`],
     ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
     ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
-    ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут ответа во Входящих ${b.events.waiting_owner} · осталось ${b.events.left}`]] : []),
+    ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут ответа во Входящих ${b.events.waiting_owner} · осталось ${b.events.left}${eventReasons ? ` (${eventReasons})` : ""}`]] : []),
     ...(b.events?.closed_reports ? [["Вопросы закрыты как отчёты проекта", String(b.events.closed_reports)]] : []),
     ...(b.events?.no_operation ? [["Нет связанной операции, вопрос не задан", `${b.events.no_operation} · из них закрыто старых вопросов ${b.events.closed_no_operation}`]] : []),
     ...(b.events?.waiting_recognition ? [["Фото сотрудников ждут распознавания", String(b.events.waiting_recognition)]] : []),
