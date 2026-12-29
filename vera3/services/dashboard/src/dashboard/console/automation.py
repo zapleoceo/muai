@@ -28,15 +28,13 @@ from dashboard.console.department import api as department
 from dashboard.console.department import listener, routing, store
 from dashboard.console.finance import bybit_worker, mono_sync
 from dashboard.console.studio_team import api as studio
-from dashboard.console.studio_team import engine, plans, scheduler
+from dashboard.console.studio_team import engine, plans, schedule, scheduler
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/automation", dependencies=[Depends(session.require_console)])
 WRITE = [Depends(require_same_origin)]
 Key = Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,128}$")]
 Row = dict[str, Any]
-#: Виды расписания обязанности. Cron и интервал в минутах ядро не умеет: их нет и в форме.
-TIME_KINDS = ("hourly", "daily", "workdays", "weekly")
 LOOPS = {  # имя цикла в `background.specs` → (название, где взять частоту)
     "room-watchdog": ("Сторож задач Room", watchdog_loop.INTERVAL_S),
     "prompt-nightly": ("Ночной разбор правил агентов", None),
@@ -91,12 +89,13 @@ def _last(row: Row | None) -> Row | None:
 
 
 def _schedule(data: Row) -> Row:
-    return {"kind": data["kind"], "time": data.get("time"), "weekday": data.get("weekday"), "tz": "UTC+7"}
+    return {"kind": data.get("trigger") or data["kind"], **{k: data.get(k) for k in schedule.FIELDS},
+            "tz": data.get("tz") or "UTC+7"}
 
 
 def _duty_rule(duty: Row, names: dict[str, str], last: dict[str, Row], enabled_scheduler: bool) -> Row:
     timed = duty["source"] == "schedule"
-    source = "Время · Хошимин, UTC+7" if timed else f"{duty['source']} · {duty['kind']}"
+    source = f"Время · {duty.get('tz') or 'UTC+7'}" if timed else f"{duty['source']} · {duty['kind']}"
     return {
         "id": f"duty:{duty['id']}", "origin": "duty", "key": duty["id"], "rev": duty["rev"],
         "title": duty["title"], "agent": duty["agent"], "agent_name": names.get(duty["agent"], duty["agent"]),
@@ -121,8 +120,8 @@ def _plan_rule(plan: Row, names: dict[str, str], last: dict[str, Row], enabled_s
         "title": plan["title"], "agent": steps[0]["agent"],
         "agent_name": " → ".join(names.get(s["agent"], s["agent"]) for s in steps),
         "kind": "time", "enabled": plan["enabled"], "state": "on" if plan["enabled"] else "paused",
-        "schedule": {"kind": plan["trigger"], "time": plan["time"], "weekday": plan["weekday"], "tz": "UTC+7"},
-        "event": None, "source": "Процесс Студии · время, UTC+7",
+        "schedule": _schedule(plan),
+        "event": None, "source": f"Процесс Студии · {plan.get('tz') or 'UTC+7'}",
         "instruction": "\n\n".join(s["prompt"] for s in steps), "priority": plan["priority"], "audience": "shared",
         "last": _last(last.get(f"plan:{plan['id']}")),
         "next": plan.get("next") if plan["enabled"] and enabled_scheduler else None,
@@ -240,7 +239,7 @@ async def overview() -> Row:
     members = [{"id": a["agent_def_id"], "name": a["name"], "active": a["active"]} for a in team["agents"]
                if a["agent_def_id"] not in team["templates"]["agents"]]
     return {"rules": rules, "counts": _counts(rules), "agents": members, "events": listener.events(),
-            "time_kinds": list(TIME_KINDS), "scheduler_enabled": scheduler.schedule_enabled(),
+            "time_kinds": list(schedule.TIME_KINDS), "scheduler_enabled": scheduler.schedule_enabled(),
             "loops_mode": flags.mode("PULT_LOOPS"), "now": st.clock()}
 
 
@@ -258,7 +257,7 @@ async def switch(origin: Literal["duty", "plan"], key: Key, body: Switch) -> Row
             raise HTTPException(409, "Запись изменилась. Обновите страницу")
         fields = {k: duty[k] for k in ("title", "agent", "source", "kind", "priority", "prompt")}
         fields["match"] = duty.get("match", {})
-        extra = {k: duty[k] for k in ("audience", "time", "weekday") if duty.get(k) is not None}
+        extra = {k: duty[k] for k in ("audience", *schedule.FIELDS) if duty.get(k) is not None}
         return await department.save_duty(key, department.Duty(rev=body.rev, enabled=body.enabled, **fields, **extra))
     async with st.atomic():
         plan = await st.require("plan", key)
@@ -267,7 +266,8 @@ async def switch(origin: Literal["duty", "plan"], key: Key, body: Switch) -> Row
         plan = {**plan, "enabled": body.enabled}
         if body.enabled:
             await plans.validate(plan, await plans.roster())
-        return await st.edit("plan", key, body.rev, {**plan, "next": plans.next_time(plan)})
+        plan["next"] = plans.prepare_schedule(plan)
+        return await st.edit("plan", key, body.rev, plan)
 
 
 @router.post("/rules/{origin}/{key}/test", dependencies=WRITE)

@@ -19,7 +19,7 @@ from dashboard.console.department import (
     worker,
 )
 from dashboard.console.studio_team import api as studio
-from dashboard.console.studio_team import plans, scheduler
+from dashboard.console.studio_team import plans, schedule, scheduler
 from dashboard.console.studio_team import state as st
 
 router = APIRouter(prefix="/console/api/department", dependencies=[Depends(session.require_console)])
@@ -30,7 +30,7 @@ Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Prompt = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
 
 
-class Duty(plans.Form):
+class Duty(plans.ScheduleFields):
     rev: int = Field(ge=0)
     title: Title
     agent: plans.Key
@@ -41,8 +41,6 @@ class Duty(plans.Form):
     match: st.Row = Field(default_factory=dict)
     priority: int = Field(ge=0, le=1000)
     prompt: Prompt
-    time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    weekday: int | None = Field(default=None, ge=0, le=6)  # только для kind="weekly"
 
 
 class Grants(plans.Form):
@@ -101,23 +99,23 @@ async def save_duty(key: Key, body: Duty) -> st.Row:
     if body.source == "schedule":
         if body.match:
             raise HTTPException(422, "Фильтр данных применим только к входящим событиям")
-        if body.kind not in routing.TIME_KINDS or not body.time:
-            raise HTTPException(422, "Укажите вид расписания и время запуска")
+        if body.kind not in schedule.TIME_KINDS:
+            raise HTTPException(422, "Укажите вид расписания")
         if (body.kind == "weekly") != (body.weekday is not None):
             raise HTTPException(422, "День недели нужен только для еженедельного запуска")
     else:
         _factory(body.source)
-        data.update(time=None, next=None, weekday=None)
+        data.update(dict.fromkeys(schedule.FIELDS), next=None)
     async with st.atomic():
         await plans.current(body.agent)
         previous = await st.find(routing.DUTY, key)
         if body.audience is None:
             data["audience"] = previous.get("audience", "shared") if previous else "shared"
         if body.source == "schedule":
+            following = plans.prepare_schedule(data, body.kind)
             same_schedule = previous and all(
-                previous.get(k) == data[k] for k in ("source", "kind", "time", "weekday", "enabled"))
-            data["next"] = previous.get("next") if same_schedule else plans.next_time(
-                {**data, "trigger": body.kind, "weekday": body.weekday or 0})
+                previous.get(k) == data[k] for k in ("source", "kind", "enabled", *schedule.FIELDS))
+            data["next"] = previous.get("next") if same_schedule else following
         if body.enabled and body.kind in listener.events().get(body.source, []) and not any(
             d["enabled"] and (d["source"], d["kind"]) == (body.source, body.kind)
             for d in await st.rows(routing.DUTY)

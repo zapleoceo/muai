@@ -15,7 +15,6 @@ from dashboard.console.studio_team import state as st
 DUTY = "dep_duty"
 GRANT = "dep_grant"
 FINAL = ("done", "failed", "cancelled")
-TIME_KINDS = ("daily", "workdays", "weekly", "hourly")  # виды расписания обязанности; `daily` был единственным
 STOPPABLE = ("queued", "sending", "running")  # a tool call in progress is not interrupted
 _TEXTS = ("memo", "correction")
 
