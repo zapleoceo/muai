@@ -108,18 +108,18 @@ async def test_a_card_of_every_complexity_gets_an_executor(sqlite_db, models, fi
     lacking = Counter()
     routes = await _routes(sqlite_db, models=models, lacking=lacking)
     # The model first, then a known quota: the unusual name is read, the recommended family without a
-    # measurement goes before a stronger reserve with one. Nobody with access and a connection is left out but Low.
+    # measurement goes before a stronger reserve with one. Nobody with access and a connection is left out.
     assert list(routes)[0] == first and routes["Odd"].quota == 70.0
-    assert set(routes) == {"Odd", "NoMeasure", "Stale", "Plain"}
+    assert set(routes) == {"Odd", "NoMeasure", "Stale", "Plain", "Low"}
     assert list(routes)[-1] == "Plain" and routes["Plain"].model is None
-    assert lacking == Counter({pm_model_fit.QUOTA_LOW: 1})
+    assert not lacking
 
 
 @pytest.mark.asyncio
 async def test_a_complex_card_prefers_its_family_and_a_known_quota(sqlite_db):
     await _as_in_life(sqlite_db)
     routes = await _routes(sqlite_db)
-    assert list(routes) == ["Odd", "Stale", "NoMeasure", "Plain"]
+    assert list(routes) == ["Odd", "Stale", "Low", "NoMeasure", "Plain"]
     why = selection.route_reason(routes["NoMeasure"])
     assert "ниже рекомендованной" in why and "ОТК" in why and "не подтверждён" in why
     assert "acer" not in why.casefold()
@@ -179,8 +179,8 @@ async def test_one_account_of_several_sessions_is_counted_with_its_cards(sqlite_
                               lease_until=now + timedelta(hours=1)))
     lacking = Counter()
     routes = await _routes(sqlite_db, lacking=lacking)
-    assert list(routes) == ["Other"] and routes["Other"].quota == 14.0
-    assert lacking[pm_model_fit.QUOTA_LOW] == 2
+    assert list(routes)[0] == "Other" and routes["Other"].quota == 14.0
+    assert {routes[name].quota for name in ("First", "Second")} == {4.0} and not lacking[pm_model_fit.QUOTA_LOW]
 
 
 @pytest.mark.asyncio
@@ -285,8 +285,8 @@ async def test_a_self_pickup_follows_the_same_order(sqlite_db):
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
     await _session(sqlite_db, "Low", ASTRA, quota("Low", used=86))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
-    refused, offered = await _refusal(sqlite_db, "brief", "Low")
-    assert refused.startswith("pm_requirements") and "меньше 5%" in refused and not offered
+    # The low rest of a session puts it lower in the offers and does not stop its own claim.
+    assert await _refusal(sqlite_db, "brief", "Low", offered=("Low", "Strong")) == (None, ("Strong", "Low"))
     # A weaker session leaves a fresh card to the better free one, it is offered after it.
     refused, offered = await _refusal(sqlite_db, "brief", "Weak", offered=("Weak", "Strong"))
     assert refused.startswith("pm_requirements") and "лучше подходит" in refused
@@ -477,16 +477,13 @@ async def test_a_better_session_of_the_common_pool_is_waited_for(sqlite_db):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["off", "on"])
-async def test_with_the_batches_on_nobody_waits_for_a_session_without_a_proven_quota(sqlite_db, monkeypatch, mode):
-    """The queue gives nothing to a session whose measurement is old, so the card would wait for no one."""
+async def test_a_better_session_with_an_old_measurement_is_waited_for_in_any_mode(sqlite_db, monkeypatch, mode):
+    """The queue gives a card to a session whose measurement is old, so the weaker one leaves it."""
     monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
     weak = await _live(sqlite_db, "Weak", SOL)
     strong = await _live(sqlite_db, "Strong", ASTRA, age=45, provider="openai")
     await add(sqlite_db, _grant(1, "dot"), *_card("c"))
-    if mode == "on":
-        assert await _taken(sqlite_db, strong) is None and await _taken(sqlite_db, weak) == "c"
-    else:
-        assert await _taken(sqlite_db, weak) is None and await _taken(sqlite_db, strong) == "c"
+    assert await _taken(sqlite_db, weak) is None and await _taken(sqlite_db, strong) == "c"
 
 
 @pytest.mark.asyncio
@@ -505,7 +502,6 @@ async def test_of_two_weaker_models_the_nearer_one_is_first(sqlite_db):
 async def test_return_after_pin_cleanup_uses_the_normal_pickup_gates(sqlite_db, ticket_state):
     haiku = await _live(sqlite_db, "Haiku", HAIKU)
     sonnet = await _live(sqlite_db, "Sonnet", SONNET, provider="openai")
-    low = await _live(sqlite_db, "Low", OPUS, used=86)
     server = await _live(sqlite_db, "Server", OPUS, principal="broker-claude")
     parked = await register_instance(principal="dot", label="Parked", session="Parked")
     now = utc_naive_now()
@@ -548,7 +544,6 @@ async def test_return_after_pin_cleanup_uses_the_normal_pickup_gates(sqlite_db, 
             row = await db.get(Task, ("main", "c"))
             assert row.responsible == "Sonnet" and ticket.body["state"] == "sent"
     assert await _taken(sqlite_db, server, "broker-claude") is None
-    assert await _taken(sqlite_db, low) is None
     assert await _taken(sqlite_db, haiku) is None
     assert await _taken(sqlite_db, sonnet) == "c"
 

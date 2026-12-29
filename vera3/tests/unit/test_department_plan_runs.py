@@ -17,6 +17,7 @@ from dashboard.console.department import (
     listener_repo,
     plan_runs,
     store,
+    worker,
 )
 from dashboard.console.department.adapters import TASK_PREFIX
 from dashboard.console.overview_contracts import Overview
@@ -251,6 +252,13 @@ async def test_the_same_hour_never_runs_twice(broker):
     await st.put("plan", "control", {**await st.require("plan", "control"), "next": when})
     await drive()
     assert len(await st.rows("run")) == len(await store.rows()) == len(fake.calls) == 1
+
+
+async def test_event_keeps_the_planned_time_of_a_late_start(broker):
+    when = await plant(minutes=9)
+    await scheduler.tick(schedule=True)
+    [event] = await store.rows()
+    assert worker.planned(event) == datetime.fromisoformat(when)
 
 
 async def test_used_up_limit_ends_the_run_and_keeps_the_plan_on(broker):

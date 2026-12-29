@@ -143,3 +143,10 @@ async def test_unexpected_adapter_errors_do_not_leak(monkeypatch):
     with pytest.raises(HTTPException) as failure:
         await mcp.call("knowledge.read", {"id": "guide"}, "test", **SCOPE)
     assert failure.value.status_code == 502 and "private" not in str(failure.value)
+
+
+@pytest.mark.parametrize("tool", ["editor.public_search", "editor.cover", "editor.text_photo"])
+async def test_new_editor_tools_require_separate_grants(tool: str) -> None:
+    with pytest.raises(HTTPException) as denied:
+        await mcp.call(tool, {}, "weekly", allowed=["editor.release_notes"], document_ids=[])
+    assert denied.value.status_code == 403

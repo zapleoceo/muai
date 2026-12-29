@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import re
+from base64 import b64encode
+from io import BytesIO
 
 import pytest
+from dashboard.auth import OWNER_ID
+from PIL import Image
+from sqlalchemy import update
 from test_console_browser import (  # noqa: F401
     chromium,
     go,
@@ -16,6 +21,10 @@ from test_console_browser import (  # noqa: F401
     window,
 )
 from test_console_vera_browser import no_stray_words, pane
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
+from vera_shared.graph.repo import upsert_entity
+from vera_shared.knowledge.attachments import PHOTO_SECTION
 from vera_shared.knowledge.entity_keys import entity_key
 from wiki_kit import add_entity, add_event, add_fact, add_relation, knowledge_tables
 
@@ -215,3 +224,42 @@ async def test_the_next_page_button_goes_away_with_the_old_query(served, chromiu
     assert await more.count() == 0
     await view.get_by_text("2 темы", exact=True).wait_for()
     assert await view.locator(".wiki-topics > li").count() == 2
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_photo_section_on_the_owner_page(served, chromium, monkeypatch, width):
+    """С «Про меня»: создать раздел, прикрепить файл и ссылку события, увидеть и отвязать."""
+    await knowledge_tables()
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER_ID))
+    await upsert_entity(type="person", name="Анна Примерова", source="telegram", identifier=f"user:{OWNER_ID}")
+    event = await add_event("photo", "Образец https://example.invalid/look")
+    picture = BytesIO()
+    Image.new("RGB", (8, 8), "teal").save(picture, "PNG")
+    async with get_session() as s:
+        await s.execute(update(EventRow).where(EventRow.id == event).values(content_extra={"attachments": [
+            {"name": "образец.png", "mime": "image/png", "b64": b64encode(picture.getvalue()).decode()}]}))
+    page, problems = await open_console(chromium, served, width, "#family-tree")
+    view = pane(page, "vera-wiki")
+    create = view.get_by_role("button", name=f"Создать раздел «{PHOTO_SECTION}»")
+    await create.click()
+    await view.get_by_role("heading", name=PHOTO_SECTION).wait_for()
+    assert await create.count() == 0
+    dialog, rows = page.locator("dialog[open]"), view.locator(".wiki-files > li")
+    for count, what in ((1, ""), (2, "link:")):
+        await view.get_by_role("button", name="Прикрепить", exact=True).click()
+        await dialog.get_by_label("Номер события").fill(str(event))
+        await dialog.locator("select").select_option(what)
+        await dialog.get_by_label("Подпись").fill("Для примера")
+        await dialog.get_by_role("button", name="Прикрепить", exact=True).click()
+        await rows.nth(count - 1).wait_for()
+    image = rows.first.locator("img")
+    await image.scroll_into_view_if_needed()
+    await image.evaluate("img => img.decode()")
+    assert await image.evaluate("img => img.naturalWidth") == 8
+    link = rows.nth(1).get_by_role("link", name="example.invalid")
+    assert await link.get_attribute("target") == "_blank"
+    assert await no_sideways_scroll(page) and await no_stray_words(page)
+    await shot(page, f"wiki-photo-section-{width}")
+    await rows.first.get_by_role("button", name="Отвязать").click()
+    await rows.nth(1).wait_for(state="detached")
+    assert await view.locator(".wiki-files img").count() == 0 and problems == []

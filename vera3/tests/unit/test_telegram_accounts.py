@@ -10,7 +10,6 @@ import httpx
 import pytest
 from console_kit import BASE, client, console_app
 from dashboard import auth, source_actions, source_state, telegram_login
-from dashboard.console.inbox import media_source
 from sqlalchemy import select
 from telethon.errors import SessionPasswordNeededError
 from test_inbox_dispatch import add, event
@@ -20,6 +19,7 @@ from vera_shared.crypto import decrypt, encrypt
 from vera_shared.db import react_context
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_sources import TelegramSessionRow as Session
+from vera_shared.inbox import media_source
 from vera_shared.telegram_react.match import incoming_from_event
 
 pytestmark = pytest.mark.asyncio

@@ -247,9 +247,11 @@ async def _reconcile_hold(http: httpx.AsyncClient, incident: Incident) -> str:
     return result
 
 
-def _preissue_note(event: RoomTaskEventRow, qa_id: int) -> bool:
+def _pm_note(event: RoomTaskEventRow, qa_id: int, repo_name: str) -> bool:
     data = event.data
-    if not (event.id < qa_id and event.source_kind == AGENT and event.kind == "metadata_updated"
+    if event.id >= qa_id and (repo_name != ci_resolve.MUAI or event.agent != "dot"):
+        return False
+    if not (event.source_kind == AGENT and event.kind == "metadata_updated"
             and event.agent and event.agent not in ("owner", "dima")
             and isinstance(data, dict) and data.keys() == {"before", "after"}):
         return False
@@ -259,7 +261,7 @@ def _preissue_note(event: RoomTaskEventRow, qa_id: int) -> bool:
 
 
 async def _untouched_pm_issue(s: AsyncSession, row: RoomTaskRow, doc: dict,
-                              event: RoomTaskEventRow | None) -> bool:
+                              event: RoomTaskEventRow | None, repo_name: str) -> bool:
     if not (event and _pm_preclaim_qa(row, event) and event.data["ci_event_id"] == doc["ci_event_id"]
             and event.data.get("qa_required") is True and not event.data.get("pr")
             and not event.data.get("no_code") and row.estimate_hours is None and not row.waiting_reason
@@ -275,7 +277,7 @@ async def _untouched_pm_issue(s: AsyncSession, row: RoomTaskRow, doc: dict,
         or_(RoomTaskEventRow.source_kind.is_distinct_from(SERVICE),
             RoomTaskEventRow.kind.in_((*QA_KINDS, "review", "offer_sent")),
         )))
-    return all(_preissue_note(change, event.id) for change in prior_work)
+    return all(_pm_note(change, event.id, repo_name) for change in prior_work)
 
 
 async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> str:
@@ -300,7 +302,7 @@ async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> s
             return "unresolved"
         event = await latest(s, row)
         if row.auto_pickup:
-            if not await _untouched_pm_issue(s, row, doc, event):
+            if not await _untouched_pm_issue(s, row, doc, event, incident.repo):
                 return "unresolved"
         elif (event or row.waiting_reason != MISSING_ESTIMATE or doc.get("work_estimate")
               or doc.get("estimate_pending") is not True or doc.get("state") not in ("queued", "retry", "failed", "ready")):

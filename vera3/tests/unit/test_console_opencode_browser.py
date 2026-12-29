@@ -104,8 +104,12 @@ async def test_waiting_for_the_code_keeps_focus_selection_and_the_link(served, c
     polls, broken = [], []
 
     async def data(route):
-        if urlsplit(route.request.url).path.endswith("/subscriptions"):
+        path = urlsplit(route.request.url).path
+        if path.endswith("/subscriptions"):
             await route.fulfill(json={"accounts": [account]})
+            return
+        if path.endswith("/providers"):
+            await route.fulfill(json={})
             return
         polls.append(1)
         await (route.fulfill(status=503, json={"detail": "x"}) if broken else route.fulfill(json=WAITING))

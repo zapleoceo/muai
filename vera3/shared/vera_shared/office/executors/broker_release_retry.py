@@ -21,7 +21,7 @@ from vera_shared.office.executors.broker_release import (
     release_body,
     release_owner,
 )
-from vera_shared.office.executors.broker_release_queue import QUEUED
+from vera_shared.office.executors.broker_release_queue import QUEUED, needs_rework
 from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import project_key
 from vera_shared.room import release_queue
@@ -93,6 +93,8 @@ async def _deliver(candidate: _Release, owner: str) -> None:
         if (row is None or await _pending(s, row) != candidate or release_owner() != owner
                 or not await owner_allowed(s, owner, candidate.hand_in.project) or not await owner_live(s, owner)):
             return
+        if await needs_rework(s, row):
+            return  # RemarkWatch returns the card on its next pass
         message_id = f"office-release:{candidate.hand_in.run_id}"
         notice = ". ".join(filter(None, (
             RELEASE_CI if candidate.check.repo == "muai" else None, candidate.hand_in.notice))) or None

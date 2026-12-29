@@ -236,6 +236,8 @@ Success resets the counter. An exception (`error`) is counted the same way by `r
 a trap: `dead_until` gives one more try a day, exactly 3 times, 9 calls in all
 (`release_dead`, events received within 14 days), then it is final with the reason in `triage_error`. Editing the text
 (`events/edit.py`) requeues a dead event with a clean counter. Events that were dead before this change stay dead.
+An event that carried the IT STEP guidance goes to `dead` when its broker job cannot give a usable answer or the first
+attempt runs into the 180 s limit. A refused or unreachable broker is retried like for any other event.
 
 **Empty events (2026-12-25)**: the claim never takes an event without text. `close_empty` (`retry_loop.py`) closes such an
 event 10 minutes after it arrived: `done`, importance 0, `triage_metadata.empty = true`, and wakes the waiting inbox job.

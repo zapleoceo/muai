@@ -1,6 +1,7 @@
 import { api, box, button, empty, errorPanel, h, input, label, select, stamp, sub, tool } from "../kit.js";
 import { exchange, sessionError } from "../api.js";
 import { accountModels } from "./broker-account-models.js";
+import { openCodeStats } from "./broker-opencode-stats.js";
 
 const base = "studio/broker/";
 const SIGN_OUT_MS = 75000;  // сервер сам ждёт отзыва входа до 60 с, общего срока мало
@@ -204,17 +205,23 @@ function accountDetails(slot, accounts, refresh) {
 }
 
 export function brokerSubscriptions(root) {
-  let revision = 0, selected, detailsController, groups = [];
+  let revision = 0, selected, detailsController, statistics, groups = [];
   const list = box("bs-grid");
   const drawer = h("aside", { class: "bs-details", "aria-label": "Настройки подписки", hidden: true });
   const layout = box("bs-layout", list, drawer);
   root.replaceChildren(box("br pad stack", box("row between wrap", h("h1", {}, "Подписки"),
-    tool("Обновить", "refresh", () => load())), layout));
+    tool("Обновить", "refresh", reload)), layout));
+
+  function stopDetails() {
+    detailsController?.stop();
+    statistics?.stop();
+    detailsController = statistics = null;
+  }
 
   function close() {
     const last = selected;
-    detailsController?.stop();
-    detailsController = selected = null;
+    stopDetails();
+    selected = null;
     drawer.hidden = true;
     drawer.replaceChildren();
     layout.classList.remove("bs-has-details");
@@ -224,7 +231,7 @@ export function brokerSubscriptions(root) {
 
   function open(group) {
     if (group.key === selected) return;
-    detailsController?.stop();
+    stopDetails();
     selected = group.key;
     const title = h("h2", { tabIndex: -1 }, accountLabel(group.accounts[0]));
     const slot = box("bs-settings");
@@ -234,6 +241,11 @@ export function brokerSubscriptions(root) {
     render();
     title.focus();
     detailsController = accountDetails(slot, group.accounts, load);
+    if (group.accounts[0].provider === "opencode-sub") {
+      const quota = h("section", { class: "bs-quota stack", "aria-label": "Подписка OpenCode Go" });
+      drawer.append(quota);
+      statistics = openCodeStats(quota);
+    }
   }
 
   function render() {
@@ -265,8 +277,16 @@ export function brokerSubscriptions(root) {
     }
   }
   load();
-  return { refresh: ({ keepInput } = {}) => {
-    detailsController?.resume();
-    if (!keepInput) return load();
-  } };
+
+  function reload() {
+    return Promise.all([load(), statistics?.refresh()]);
+  }
+
+  return {
+    dispose: () => { ++revision; stopDetails(); },
+    refresh: ({ keepInput } = {}) => {
+      detailsController?.resume();
+      if (!keepInput) return reload();
+    },
+  };
 }
