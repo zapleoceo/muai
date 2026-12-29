@@ -65,12 +65,18 @@ async def changed_files(client: httpx.AsyncClient, repo: str, number: int) -> As
             break
 
 
-async def skips_ci(client: httpx.AsyncClient, repo: str, number: int) -> bool:
+async def skips_deploy(client: httpx.AsyncClient, repo: str, number: int) -> bool:
     rule = RULES.get(repo)
     if rule is None or rule.paths is None:
         return False
     names = [name async for name in changed_files(client, repo, number)]
-    return bool(names) and rule.skips_ci(names)
+    return bool(names) and rule.skips_deploy(names)
+
+
+async def skips_ci(client: httpx.AsyncClient, repo: str, number: int) -> bool:
+    """CI у этого PR не будет: файлы, которые запускают выкладку, запускают и его."""
+    rule = RULES.get(repo)
+    return bool(rule and rule.ci_paths) and await skips_deploy(client, repo, number)
 
 
 async def ci_state(client: httpx.AsyncClient, on: CiCheck, *, exact_pr: bool = False) -> CiState:
