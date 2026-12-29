@@ -94,6 +94,13 @@ jobs:
           name: qa-checkout-${{ steps.qa_checkout.outputs.receipt }}
           path: ${{ runner.temp }}/qa-checkout
           retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: steps.qa_checkout.outputs.receipt && github.base_ref == 'master'
+        with:
+          name: qa-source-pr-${{ github.run_attempt }}-${{ github.event.number }}-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/qa-checkout
+          if-no-files-found: error
+          retention-days: 7
       - name: Plan checks for this revision
         id: scope
         shell: bash
