@@ -1,6 +1,7 @@
 import { api, box, button, empty, errorPanel, form, h, input, label, modal, number,
   select, span, stamp, sub, tabs, toast, usd, tool } from "../kit.js";
 import { capabilityName as capName } from "./broker-labels.js";
+import { poolRow, poolTable } from "./broker-pool-table.js";
 
 const base = "studio/broker/";
 const providerName = name => ({ vivix: "VivixAI", elevenlabs: "ElevenLabs" })[name] ?? name;
@@ -111,23 +112,6 @@ function keyDetails(catalogue, key, refresh) {
       }, sub(key.label + " · " + providerName(key.provider)))), "plain danger")), result, entitled));
 }
 
-function poolTable(title, columns, rows) {
-  for (const row of rows) {
-    if (row.cells.length !== columns.length) continue;
-    columns.forEach((name, i) => { row.cells[i].dataset.label = name; });
-  }
-  return h("div", { class: "bp-scroll", tabIndex: 0, role: "region", "aria-label": title },
-    h("table", { class: "bp-table", "aria-label": title },
-      h("thead", {}, h("tr", {}, ...columns.map((name, i) =>
-        h("th", { scope: "col", class: i === 0 ? "bp-first" : "" }, name)))),
-      h("tbody", {}, ...rows)));
-}
-
-function poolRow(...cells) {
-  return h("tr", {}, h("th", { scope: "row", class: "bp-first" }, cells[0]),
-    ...cells.slice(1).map(cell => h("td", {}, cell)));
-}
-
 function keyUsage(key) {
   return box("bp-lines",
     h("span", {}, number(key.daily_used), " запросов"),
@@ -171,55 +155,8 @@ function modelRow(model) {
       sub(number(model.calls) + " вызовов")));
 }
 
-const goWindowNames = { "5h": "5 часов", week: "Неделя", month: "Месяц" };
-const goWindowStates = {
-  unavailable: "Нет актуального статуса", stale: "Устарело", available: "Доступно", limited: "Лимит исчерпан",
-};
-const recordedNumber = value => value == null ? "Нет данных" : number(value);
-const recordedMoney = value => value == null ? "Нет данных" : money(value);
-
-function openCodePanel(data, selectedPeriod) {
-  const periods = data.periods ?? [];
-  const usage = box("stack");
-  const period = select(periods.map(item => [String(item.hours), item.hours === 24 ? "24 часа" : "7 дней"]));
-  if (periods.some(item => String(item.hours) === selectedPeriod)) period.value = selectedPeriod;
-  function showUsage() {
-    const chosen = periods.find(item => String(item.hours) === period.value);
-    const rows = (chosen?.models ?? []).map(item => poolRow(
-      item.model ? h("code", {}, item.model) : "Модель не подтверждена",
-      number(item.runs), recordedNumber(item.calls), recordedNumber(item.input_tokens),
-      recordedNumber(item.output_tokens), recordedNumber(item.cache_read_tokens),
-      recordedNumber(item.cache_write_tokens),
-      number(item.runs_with_usage) + " из " + number(item.runs)));
-    usage.replaceChildren(rows.length ? poolTable("OpenCode Go · журнал Брокера",
-      ["Фактическая модель", "Запуски", "Вызовы модели", "Входные", "Выходные",
-        "Из кэша", "В кэш", "Запуски с журналом"], rows) : empty("За этот период в журнале нет завершённых запусков."));
-  }
-  period.onchange = showUsage;
-  showUsage();
-  return h("section", { class: "bp-detail stack", "aria-label": "Подписка OpenCode Go" },
-    box("row between wrap", h("h2", {}, "OpenCode Go"), sub("Источник квоты · OpenCode Go")),
-    data.refresh_failed && h("p", { role: "status", class: "muted" },
-      "Не удалось обновить квоту. Показаны последние данные."),
-    sub(data.last_success_at ? "Последнее успешное чтение · " + stamp(data.last_success_at) : "Данные квоты недоступны"),
-    box("row wrap", ...(data.windows ?? []).map(window => box("bp-lines",
-      h("strong", {}, goWindowNames[window.window] ?? window.window),
-      sub(goWindowStates[window.state] ?? goWindowStates.unavailable),
-      window.percent_used != null && h("progress", { value: window.percent_used, max: 100,
-        "aria-label": "Использовано за период «" + (goWindowNames[window.window] ?? window.window) + "»" }),
-      window.percent_used != null && sub("Использовано " + number(window.percent_used) + " % · осталось " +
-        number(window.percent_remaining) + " %"),
-      window.resets_at && sub("Сброс · " + stamp(window.resets_at))))),
-    box("row wrap", h("span", {}, "Подписка · " + recordedMoney(data.subscription_cost_usd)),
-      h("span", {}, "Доплата · " + recordedMoney(data.overage_cost_usd)),
-      h("span", {}, "Расчётная стоимость токенов · " + recordedMoney(data.estimated_token_cost_usd))),
-    label("Период журнала", period), usage,
-    sub("Журнал Брокера показывает только сохранённые запуски. Если часть показаний отсутствует, общий итог не выводится."));
-}
-
 export function brokerProviders(root, ctx) {
   let revision = 0;
-  let subscriptionSnapshot, currentSubscription;
   let catalogue = null, archived = new Set();
   let requested = ctx?.params?.addKey ? ctx.params.provider : null;
   let listed = [], selected = null, selectedTab = null, archiveOpen = false;
@@ -230,11 +167,10 @@ export function brokerProviders(root, ctx) {
   const filters = box("bp-filters", label("Поиск", search), label("Возможность", capability),
     h("label", { class: "row start" }, live, "Только с живыми ключами"));
   const list = box("stack");
-  const subscription = box("stack");
   const add = button("Добавить ключ", null, "plain", "plus");
   add.disabled = true;
   root.replaceChildren(box("br bp-pool pad stack", box("row between wrap", h("h1", {}, "Провайдеры"),
-    box("row wrap", add, tool("Обновить", "refresh", () => load()))), subscription, filters, list));
+    box("row wrap", add, tool("Обновить", "refresh", () => load()))), filters, list));
 
   function openKeyForm(provider) {
     const choices = catalogue.filter(row => !archived.has(row.provider) || row.provider === provider);
@@ -321,30 +257,13 @@ export function brokerProviders(root, ctx) {
       empty("По этим фильтрам нет действующих провайдеров."), ...(archive ? [archive] : []));
   }
 
-  function showSubscription(data) {
-    const snapshot = JSON.stringify(data);
-    if (snapshot === subscriptionSnapshot) return;
-    subscriptionSnapshot = snapshot;
-    currentSubscription = data;
-    const period = subscription.querySelector("select")?.value;
-    subscription.replaceChildren(...(data ? [openCodePanel(data, period)] : []));
-  }
-
-  function markSubscriptionStale() {
-    if (!currentSubscription || currentSubscription.refresh_failed) return;
-    showSubscription({ ...currentSubscription, refresh_failed: true,
-      windows: (currentSubscription.windows ?? []).map(window => window.percent_used == null
-        ? window : { ...window, state: "stale" }) });
-  }
-
   async function load() {
     const current = ++revision;
     add.disabled = true;
     list.replaceChildren(sub("Загрузка…"));
     try {
-      const { catalogue: models, providers, opencode_go } = await api(base + "providers");
+      const { catalogue: models, providers } = await api(base + "providers");
       if (current !== revision) return;
-      showSubscription(opencode_go);
       const installed = new Map(providers.map(row => [row.provider, row]));
       catalogue = models.map(row => ({ ...row, default_tier: row.default_tier ??
         (installed.get(row.provider)?.paid ? "paid" : "free") }));
@@ -372,35 +291,12 @@ export function brokerProviders(root, ctx) {
       openRequested();
     } catch (err) {
       if (current !== revision) return;
-      markSubscriptionStale();
       list.replaceChildren(errorPanel(err, load));
     }
   }
-
-  async function refreshSubscription() {
-    const current = revision;
-    try {
-      const { opencode_go } = await api(base + "providers");
-      if (root.isConnected && current === revision) showSubscription(opencode_go);
-    } catch {
-      if (root.isConnected && current === revision) markSubscriptionStale();
-    }
-  }
-
-  function dispose() {
-    clearInterval(timer);
-    ++revision;
-  }
-
-  const timer = setInterval(() => {
-    if (!root.isConnected) dispose();
-    else if (!document.hidden && root.closest(".win.front:not([hidden])") && root.getClientRects().length) {
-      void refreshSubscription();
-    }
-  }, 300_000);
   load();
   return {
-    dispose,
+    dispose: () => { ++revision; },
     refresh: ({ keepInput } = {}) => { if (!keepInput) return load(); },
     aim: ({ provider, addKey } = {}) => {
       if (addKey && provider) {
