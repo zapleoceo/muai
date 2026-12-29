@@ -165,4 +165,5 @@ def brief(row: dict, answer: str) -> dict:
     if row.get("ci_event_id") and row.get("ci_deploy_review"):
         # Retain the PM decision and estimate, but never issue implementation instructions for a review.
         text = f"PM · {families}\n{header}\n{row['goal']}"
-    return {"brief": text, **chosen, "work_estimate": valid_estimate(data.get("work_estimate"))}
+    return {"brief": text, "brief_complete": not missing, **chosen,
+            "work_estimate": valid_estimate(data.get("work_estimate"))}

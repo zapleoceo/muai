@@ -177,13 +177,15 @@ async def test_pause_during_turn_reuses_accepted_brief(broker):
     assert (await st.require(office_pm.KIND, "a"))["state"] == "ready"
 
 
-@pytest.mark.parametrize("ticket", [None, "waiting_executor", "queued", "self"])
-async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, ticket):
+@pytest.mark.parametrize(("ticket", "has_estimate"), [
+    (None, True), ("waiting_executor", True), ("queued", True), ("self", True), ("self", False),
+])
+async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, ticket, has_estimate):
     async def routes(db, *args, **kwargs):
         return {"Panel": await pm_test_route(db, "Panel")}
 
     monkeypatch.setattr(selection, "pm_routes", routes)
-    broker.replies = [BRIEF]
+    broker.replies = [BRIEF if has_estimate else json.dumps({**json.loads(BRIEF), "work_estimate": None})]
     await configure()
     project = "muai" if ticket == "self" else "aibroker"
     async with get_session() as db:
@@ -197,7 +199,8 @@ async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, tic
     for _ in range(2):
         await worker.tick(schedule=False)
     live = await st.require(office_pm.KIND, "a")
-    assert live["state"] == "retry" and live["brief"] and live["work_estimate"] and live["estimate_pending"]
+    assert live["state"] == "retry" and live["brief"] and live["estimate_pending"]
+    assert bool(live["work_estimate"]) is has_estimate
     assert not await delivery_recovery.recheck_delivery("main", "a", dispatch=True)
     async with get_session() as db:
         task = await db.get(Task, ("main", "a"))
