@@ -1,35 +1,29 @@
-/** Карточка задачи: суть сверху, решения владельца, вопросы, ход работы; служебное — в раскрытии. */
+/** Карточка задачи: состояние, вопросы владельцу, главное, действия; остальное — в «Подробностях». */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { duration } from "../format.js";
-import { invalidate, taskData } from "../store.js";
-import { agentName } from "../ui.js";
+import { invalidate, store, taskData } from "../store.js";
 import { liveView } from "../view.js";
 import { personalMark } from "./personal-mark.js";
 import { watchRevisions } from "./revision.js";
-import { taskAccounting } from "./task-accounting.js";
 import { actions } from "./task-actions.js";
-import { estimateHistory } from "./task-estimate.js";
+import { taskDetails } from "./task-details.js";
 import { handoff } from "./task-handoff.js";
+import { linkedCards } from "./task-linked.js";
 import { noteForm } from "./task-note.js";
 import { ANSWERABLE, otherwise, question } from "./task-question.js";
 import { newest } from "./task-reread.js";
-import { taskSource } from "./task-source.js";
-import { story } from "./task-story.js";
-import { serviceFacts, stateLine, taskSummary } from "./task-summary.js";
-
-function service(card, item) {
-  const pairs = [["ID", item.task_id], ["Комната", item.room], ["Создал", agentName(card.created_by)],
-    ["Сессия", item.holder?.session], ["Аккаунт", item.holder?.account], ["Заметка", card.note],
-    ["Поручение целиком", card.full_brief || item.next_step], ...serviceFacts(card, item)];
-  return h("details", {"data-key": "service"}, h("summary", {}, "Служебное"),
-    h("dl", { class: "facts", style: "margin-top:10px" },
-      ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: "faint" }, v)])),
-    estimateHistory(card), taskAccounting(item));
-}
+import { stateLine, taskSummary } from "./task-summary.js";
 
 export function taskView(root, { params }) {
-  const view = liveView(root, () => taskData(params.room, params.taskId), (card, reload) => {
+  let asked = false;
+  const view = liveView(root, async () => {
+    const card = await taskData(params.room, params.taskId);
+    // Карточку открыли по ссылке, доска ещё не прочитана: пачка и общий PR появятся, когда она придёт.
+    if (!asked && !store.get("tasks").ready) void store.current("tasks").then(() => view.refresh({keepInput: true}));
+    asked = true;
+    return {...card, near: linkedCards(card)};
+  }, (card, reload) => {
     const item = card.item.waiting_until === undefined && ["waiting", "stale_progress"].includes(card.item.state)
       ? {...card.item, waiting_until:card.waiting_until} : card.item;
     newest.set(item.room + "\n" + item.task_id, Math.max(0, ...card.events.map((event) => event.id)));
@@ -49,10 +43,10 @@ export function taskView(root, { params }) {
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
       instead.length ? h("ul", { class: "bare" }, ...instead.map((q) => otherwise(card, q, reload))) : null,
       taskSummary(card, item),
-      taskSource(card),
-      handoff(card, reload),
       actions(card, reload),
-      personalMark(card.personal, async (personal) => {
+      noteForm(item, reload),
+      handoff(card, reload),
+      taskDetails(card, item, personalMark(card.personal, async (personal) => {
         try {
           await api.personalTask(item.room, item.task_id, personal);
         } catch (failure) {
@@ -61,10 +55,7 @@ export function taskView(root, { params }) {
         }
         invalidate();
         await reload(true);
-      }),
-      noteForm(item, reload),
-      h("section", {}, h("h2", {}, "Ход работы"), story(card.events)),
-      service(card, item))];
+      })))];
   });
   return {...view, destroy: watchRevisions(root, () => view.refresh({keepInput: true}))};
 }

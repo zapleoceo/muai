@@ -35,7 +35,7 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 SAME = {"paths": ["src/one.py"]}
 # queries of one request without the stages; they include the passports and the review marks
-BOARD, DELTA, CARD = 15, 13, 18
+BOARD, DELTA, CARD = 15, 13, 19
 PLAIN_BOARD = 13  # nobody has reported yet
 
 
@@ -260,7 +260,7 @@ async def test_query_count_does_not_grow_with_batches(sqlite_db, on) -> None:  #
     for n in range(6):
         link = [{"kind": "url", "ref": f"https://github.com/o/r/pull/{n + 10}"}]
         await _taken(sqlite_db, *(_card(f"c{n}{k}", refs=link, paths=[f"c{n}.py"]) for k in range(4)), who=f"S{n}")
-    assert small == PLAIN_BOARD + 2 and await count() == small
+    assert small == PLAIN_BOARD + 3 and await count() == small
 
 
 async def test_stages_are_asked_for_named_cards_only(sqlite_db, on) -> None:  # noqa: F811

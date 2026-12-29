@@ -17,7 +17,7 @@ async def test_owner_note_in_card_history(served, chromium):  # noqa: F811
     await card.get_by_label("Замечание", exact=True).fill(text)
     await card.get_by_role("button", name="Сохранить замечание").click()
     note = card.locator(".story-text").filter(has_text="Проверить экран")
-    await note.wait_for()
+    await note.wait_for(state="attached")
     await page.reload()
     assert await note.text_content() == text
     assert not await note.locator("b").count()

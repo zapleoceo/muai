@@ -16,7 +16,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.inbox.runtime_rapid.owner_names import OWNER_NAMES as OWNER_NAMES
 from vera_shared.office.batch_claims import BATCH, HIDDEN
-from vera_shared.office.batch_stages import Stage, batch_stages
+from vera_shared.office.batch_stages import Stage, batch_now, batch_stages
 from vera_shared.pult_bridge import ACTOR, SEAT
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import (
@@ -58,6 +58,8 @@ class Waits:
     held_since: dict[Key, datetime] = field(default_factory=dict)
     batch: dict[Key, BatchStage] = field(default_factory=dict)
     review: dict[Key, ReviewPlace] = field(default_factory=dict)
+    batch_id: dict[Key, str] = field(default_factory=dict)
+    depends_on: dict[Key, list[str]] = field(default_factory=dict)
 
 
 def asks_owner(item: TaskItem) -> bool:
@@ -113,6 +115,16 @@ async def _open_dependencies(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[K
                  .where(tuple_(t.room, t.task_id).in_(part), t.status.notin_(FINAL)))
         found.update({_key(row): (row, public_number) for row, public_number in await s.execute(query)})
     return found
+
+
+async def _held_batches(s: AsyncSession, keys: set[Key]) -> dict[Key, str]:
+    """Пачка нынешней аренды: по ней доска связывает карточки. Без выданных вместе запроса нет."""
+    if not keys:
+        return {}
+    t = RoomTaskRow
+    found = await s.execute(select(t.room, t.task_id, batch_now(t)).where(
+        t.room.in_({r for r, _ in keys}), t.task_id.in_({k for _, k in keys})))
+    return {(room, task_id): batch for room, task_id, batch in found if batch and (room, task_id) in keys}
 
 
 async def _reviews(s: AsyncSession, rows: list[RoomTaskRow]) -> dict[Key, ReviewPlace]:
@@ -184,6 +196,16 @@ def reader_may_name(card: RoomTaskRow | Row) -> bool:
     return may_name(card) and (reads_personal() or not is_personal(card))
 
 
+def may_show(row: RoomTaskRow, other: RoomTaskRow, rules: AreaRules) -> bool:
+    return bool(area_of(other, rules) == area_of(row, rules) and _name(other.task_id) and reader_may_name(other))
+
+
+def _named(row: RoomTaskRow, found: dict[Key, Dependency], rules: AreaRules) -> list[str]:
+    """Незаконченные зависимости, которые можно назвать читателю."""
+    return [str(d) for d in row.depends_on or [] if str(d) != row.task_id
+            and (other := found.get((row.room, str(d)))) and may_show(row, other[0], rules)]
+
+
 def _dependency(row: RoomTaskRow, keys: Collection[str], found: dict[Key, Dependency], rules: AreaRules,
                 now: datetime, since: datetime | None = None) -> WaitsFor | None:
     """Карточку другой области, с номером-секретом или невидимую читателю не называем: только факт ожидания."""
@@ -191,9 +213,7 @@ def _dependency(row: RoomTaskRow, keys: Collection[str], found: dict[Key, Depend
              if str(d) != row.task_id and (row.room, str(d)) in found]
     if not cards:
         return None
-    area = area_of(row, rules)
-    named = next(((c, number) for c, number in cards
-                  if number is not None and area_of(c, rules) == area and _name(c.task_id) and reader_may_name(c)), None)
+    named = next(((c, number) for c, number in cards if number is not None and may_show(row, c, rules)), None)
     if named is None:
         return WaitsFor(kind="task", since=since)
     shown, number = named
@@ -277,7 +297,7 @@ async def card_batch(row: RoomTaskRow, events: list[RoomTaskEventRow], now: date
 
 async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) -> Waits:
     """Ожидания и время взятия для открытых карточек: не больше пяти запросов на весь набор,
-    ещё два, если среди карточек есть выданные вместе с другими."""
+    ещё три, если среди карточек есть выданные вместе с другими."""
     opened = [item for item in items if item.row.status not in FINAL]
     if not opened:
         return Waits()
@@ -289,6 +309,8 @@ async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) ->
         review = await _reviews(s, rows)
         batch = {_key(item.row): _batch(item.attention.batch_stage) for item in opened if item.attention.batch_stage}
         batch.update(await _stages(s, batched - batch.keys(), now))
+        batch_id = await _held_batches(s, batched)
+    depends_on = {_key(row): names for row in rows if (names := _named(row, found, rules))}
     waits: dict[Key, WaitsFor] = {}
     held: dict[Key, datetime] = {}
     for item in opened:
@@ -299,4 +321,4 @@ async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) ->
         taken = [at for kind in _HELD if (at := marks.get((*key, kind))) is not None]
         if taken and _live(item.row, now):
             held[key] = max(taken)
-    return Waits(waits, held, batch, review)
+    return Waits(waits, held, batch, review, batch_id, depends_on)

@@ -46,14 +46,13 @@ async def test_scheduled_wait_has_its_own_column(served, chromium, sqlite_db):
     page, errors = await browser.open_console(chromium, served, 1280, "#tasks")
     try:
         table = browser.view(page, "tasks").locator(".board")
-        await expect(table.locator("[data-column=waiting] [data-task=wait-time]")).to_contain_text("Ждёт до срока")
+        await expect(table.locator("[data-column=waiting] [data-task=wait-time] .ktime")).to_contain_text("до ")
         await expect(table.locator("[data-column=stuck] [data-task=wait-blocker]")).to_contain_text("Сбой доступа")
         await expect(table.locator("[data-column=stuck] [data-task=wait-elapsed]")).to_contain_text("Окно прошло")
         await expect(table.locator("[data-column=waiting] [data-task=scheduled]")).to_contain_text(
             "Ожидаем согласованное окно")
-        missing = table.locator("[data-column=waiting] [data-task=wait-time] .kwait[data-wait=missing]")
-        await expect(missing.locator("[data-wait-what]")).to_have_text("Ждёт: Причина не указана")
-        await expect(missing.locator(".kwait-review")).to_contain_text("Нужен разбор")
+        missing = table.locator("[data-column=waiting] [data-task=wait-time] .klast[data-kind=missing]")
+        await expect(missing).to_contain_text("Ждёт: Причина не указана")
         await expect(table.locator("[data-column=new] [data-task=planned]")).to_be_visible()
         await expect(table.locator("[data-task=scheduled]")).not_to_contain_text("Исполнителя подбирает Диспетчер")
         await expect(table.locator(".janitor")).to_have_count(0)
@@ -63,7 +62,8 @@ async def test_scheduled_wait_has_its_own_column(served, chromium, sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_open_reason_holds_the_card_and_counts_until_the_move_can_finish(served, chromium):
+async def test_open_part_holds_the_card_and_counts_until_the_move_can_finish(served, chromium):
+    """Раскрытий на доске больше нет, но правило прежнее: карточку, с которой работают, не переносят из-под рук."""
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
         await page.evaluate("""async () => {
@@ -75,13 +75,19 @@ async def test_open_reason_holds_the_card_and_counts_until_the_move_can_finish(s
           board.root.id = "held-move-board";
           document.body.append(board.root);
           board.update({waiting:[item]});
+          const summary = document.createElement("summary"), part = document.createElement("details");
+          summary.textContent = "Раскрытие";
+          summary.setAttribute("aria-expanded", "false");
+          part.ontoggle = () => summary.setAttribute("aria-expanded", String(part.open));
+          part.append(summary, "текст");
+          board.root.querySelector("[data-task=held-move]").after(part);
           window.moveHeldCard = () => board.update({work:[{...item, state:"in_progress",
             waiting_until:null, attention_reason:null}]});
         }""")
         board = page.locator("#held-move-board")
         old_column = board.locator("[data-column=waiting]")
         new_column = board.locator("[data-column=work]")
-        summary = old_column.get_by_text("Полная причина", exact=True)
+        summary = old_column.get_by_text("Раскрытие", exact=True)
         await summary.press("Enter")
         await expect(summary).to_have_attribute("aria-expanded", "true")
         assert await page.evaluate("window.moveHeldCard()") is True
