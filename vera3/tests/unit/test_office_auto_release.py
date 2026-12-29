@@ -33,6 +33,7 @@ from vera_shared.office.executors import broker_pr
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
 from vera_shared.room.task_events import record_event
+from vera_shared.room.task_refs import validate_refs
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -185,11 +186,12 @@ async def _handed(db, task_id: str = "t1", *, repo: str = "muai", holder: str | 
                   progress: str | None = None, refs: list[dict] | None = None, project: str = "muai") -> None:
     """Исполнитель указал PR в карточке и сдал её: state=review."""
     now = utc_naive_now()
+    refs = validate_refs(refs or [{"kind": "url", "ref": f"https://github.com/zapleoceo/{repo}/pull/7"}])
     async with db() as s:
         s.add(RoomTaskRow(room="main", task_id=task_id, title="Правка меню", created_by="dima",
                           status="in_progress" if holder else "open", fencing_token=1, paths=[], project=project,
                           auto_pickup=True, lease_holder=holder, lease_until=now + timedelta(hours=1), created_at=now,
-                          refs=refs or [{"kind": "pr", "ref": f"https://github.com/zapleoceo/{repo}/pull/7"}]))
+                          refs=refs))
         await s.commit()
     if progress:
         await _record(db, "progress", task_id, text=progress)
@@ -506,7 +508,7 @@ async def test_owner_pause_stops_the_merge(sqlite_db, hub) -> None:
                                   "personal"])
 async def test_what_the_server_does_not_release(sqlite_db, hub, monkeypatch, case) -> None:
     url = "https://github.com/zapleoceo/{}/pull/7"
-    refs = [{"kind": "pr", "ref": url.format("muai")}, {"kind": "pr", "ref": url.format("AIbroker")}]
+    refs = [{"kind": "url", "ref": url.format("muai")}, {"kind": "url", "ref": url.format("AIbroker")}]
     await _handed(sqlite_db, refs=refs if case == "older_ref" else None,
                   project="personal" if case == "personal" else "muai")
     hub.run("success")
