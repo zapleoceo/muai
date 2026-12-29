@@ -67,23 +67,51 @@ def test_sourcing_deploy_does_not_run_main(tmp_path):
     assert done.stdout.strip() == "sourced"
 
 
-@pytest.mark.parametrize(("gib", "pressure_cleanup"), [(15, False), (12, True)])
-def test_deploy_only_prunes_younger_unused_build_cache_under_disk_pressure(tmp_path, gib, pressure_cleanup):
-    commands = tmp_path / "docker.txt"
+def _cleanup(tmp_path, gib: int, call: str = "collect_garbage", **env: str) -> tuple[list[str], str]:
+    """`freed` — сколько ГБ освобождает уборка с этим сроком, `BUSY` — замок держит Брокер."""
+    commands, broker = tmp_path / "docker.txt", tmp_path / "broker"
+    broker.mkdir()
     script = r'''
 source "$1"
 commands=$2
-available=$3
-df() { printf 'Avail\n %s\n' "$available"; }
-docker() { printf '%s\n' "$*" >> "$commands"; }
-flock() { shift 2; "$@"; }
-collect_garbage
-'''
-    done = subprocess.run(["bash", "-c", script, "deploy-cleanup", DEPLOY.as_posix(),
-                           commands.as_posix(), str(gib * 1024**3)],
-                          capture_output=True, text=True, encoding="utf-8", timeout=20)
+echo "$3" > "$2.gib"
+df() { printf 'Avail\n %s\n' "$(($(cat "$commands.gib") * 1024 ** 3))"; }
+docker() {
+    printf '%s\n' "$*" >> "$commands"
+    [ -z "${FAIL:-}" ] || { echo "no space left"; return 1; }
+    [[ "$*" != *until=20m* ]] || echo 13 > "$commands.gib"
+    echo "Total reclaimed space: 1GB"
+}
+flock() { echo "lock wait $4" >> "$commands"; [ -z "${BUSY:-}" ] || return 75; shift 5; "$@"; }
+''' + call
+    done = subprocess.run(["bash", "-c", script, "deploy-cleanup", DEPLOY.as_posix(), commands.as_posix(), str(gib)],
+                          capture_output=True, text=True, encoding="utf-8", timeout=20,
+                          env={**os.environ, "BROKER_LOCK": (broker / "lock").as_posix(), **env})
     assert done.returncode == 0, done.stdout + done.stderr
-    expected = ["image prune -f", "builder prune -f --filter until=24h"]
-    if pressure_cleanup:
-        expected.append("builder prune --all --filter until=2h --keep-storage 4GB --force")
-    assert commands.read_text(encoding="utf-8").splitlines() == expected
+    return commands.read_text(encoding="utf-8").splitlines(), done.stdout
+
+
+_ALWAYS = ["image prune -f", "builder prune -f --filter until=24h"]
+_OLD = "builder prune --all --filter until=2h --keep-storage 4GB --force"
+_YOUNG = "builder prune --all --filter until=20m --keep-storage 4GB --force"
+
+
+@pytest.mark.parametrize(("gib", "expected"), [
+    (15, _ALWAYS), (12, [*_ALWAYS, "lock wait 0", _OLD]),
+    (8, [*_ALWAYS, "lock wait 0", _OLD, "lock wait 0", _YOUNG])])
+def test_the_less_space_is_left_the_younger_cache_is_removed(tmp_path, gib, expected):
+    calls, out = _cleanup(tmp_path, gib)
+    assert calls == expected
+    assert "кэш сборки старше 24h: Total reclaimed space: 1GB" in out
+
+
+def test_a_build_goes_on_when_the_young_cache_gave_enough_space(tmp_path):
+    calls, out = _cleanup(tmp_path, 8, "enough_space")
+    assert "lock wait 180" in calls and "свободно 13.00 ГБ" in out
+
+
+@pytest.mark.parametrize(("fault", "said"), [
+    ("BUSY", "не чищен, замок держит выкладка Брокера"), ("FAIL", "не чищен, код 1: no space left")])
+def test_the_log_says_why_the_cache_was_not_removed(tmp_path, fault, said):
+    _, out = _cleanup(tmp_path, 8, **{fault: "1"})
+    assert f"кэш сборки старше 20m: {said}" in out
