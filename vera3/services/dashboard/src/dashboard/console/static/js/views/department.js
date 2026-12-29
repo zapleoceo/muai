@@ -108,7 +108,7 @@ function editDuty(ctx, data, fixed, row = {}) {
   source.addEventListener("change", showFilters);
   showFilters();
   const openEditor = fixed ? modal : dialogSheet;
-  openEditor(row.id ? "Изменить обязанность" : "Новая обязанность", form("Сохранить обязанность", async close => {
+  const editor = openEditor(row.id ? "Изменить обязанность" : "Новая обязанность", form("Сохранить обязанность", async close => {
     if (!title.value.trim() || !prompt.value.trim()) throw Error("Укажите название и инструкцию.");
     let conditions;
     try { conditions = filters.hidden ? {} : JSON.parse(match.value || "{}"); }
@@ -124,6 +124,12 @@ function editDuty(ctx, data, fixed, row = {}) {
   box("cols", fixed ? label("Агент", span(person(data, fixed)?.name || fixed)) : label("Агент", agent),
     label("Приоритет", priority, "От 0 до 1000. Сначала проверяются меньшие числа.")),
   label("Инструкция", prompt), filters, h("label", {class:"check"}, enabled, "Включить обязанность")));
+  if (!fixed) {
+    const dialog = editor.closest("dialog");
+    const closeOnRoute = () => dialog.close();
+    window.addEventListener("hashchange", closeOnRoute, {once:true});
+    dialog.addEventListener("close", () => window.removeEventListener("hashchange", closeOnRoute), {once:true});
+  }
 }
 
 function sendEvent(ctx, data) {
