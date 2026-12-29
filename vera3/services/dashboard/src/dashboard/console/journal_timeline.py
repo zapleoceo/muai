@@ -4,9 +4,9 @@ from __future__ import annotations
 from bisect import bisect_right
 from datetime import UTC, datetime, time, timedelta
 from typing import Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 Period = Literal["24h", "7d", "30d"]
 Bucket = dict[str, int | str]
