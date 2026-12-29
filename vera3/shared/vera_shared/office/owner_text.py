@@ -37,9 +37,9 @@ def pm_writes(question: Question, task: Any) -> bool:
     return pm_engine.takes_new() and question.asked_by != VOICE and not is_personal(task)
 
 
-def wanted(question: Question, now: datetime) -> Item:
-    return Item(kind=KIND, id=str(question.qid), body={
-        "id": str(question.qid), "qid": question.qid, "task_id": question.task_id, "state": WANTED, "at": now.isoformat()})
+def wanted(question: Question, now: datetime) -> dict[str, Any]:
+    """The request to PM, one document per question."""
+    return {"id": str(question.qid), "qid": question.qid, "task_id": question.task_id, "state": WANTED, "at": now.isoformat()}
 
 
 def ready(item: Item | None) -> tuple[str, str] | None:

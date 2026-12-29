@@ -5,6 +5,7 @@ import asyncio
 import logging
 from datetime import timedelta
 from html import escape
+from typing import Any
 
 from aiogram.types import Message
 from sqlalchemy import String, and_, cast, or_, select
@@ -54,12 +55,12 @@ REMIND_AFTER = timedelta(days=1)
 ROUTED_PER_PASS = 20
 
 
-async def _new_receipt(db: AsyncSession, qid: int) -> Item | None:
+async def _new_receipt(db: AsyncSession, qid: int, kind: str = KIND, body: dict[str, Any] | None = None) -> Item | None:
     """None: another bot has claimed this question since our read."""
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
-    made = await db.scalar(insert(Item).values(kind=KIND, id=str(qid), body={})
+    made = await db.scalar(insert(Item).values(kind=kind, id=str(qid), body=body or {})
                            .on_conflict_do_nothing(index_elements=["kind", "id"]).returning(Item.id))
-    return await db.get(Item, (KIND, made)) if made is not None else None
+    return await db.get(Item, (kind, made)) if made is not None else None
 
 
 async def _unchanged(db: AsyncSession, receipt: Item) -> bool:
@@ -91,7 +92,7 @@ async def _claim() -> Delivery | None:
             return await _claim_reminder(db, jira) or await claim_incoming(db, now)
         question, task, claim, reply_id, text = found
         if text is None and claim is None and owner_text.pm_writes(question, task):
-            db.add(owner_text.wanted(question, moment))
+            await _new_receipt(db, question.qid, owner_text.KIND, owner_text.wanted(question, moment))
             return None
         if claim is None:
             claim = await _new_receipt(db, question.qid)
