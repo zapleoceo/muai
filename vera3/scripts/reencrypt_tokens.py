@@ -68,7 +68,7 @@ class Place:
 
 
 _name = ConsoleSecretRow.name
-_other_key = (_name == "duet_wake") | _name.startswith("hub_oauth:", autoescape=True)
+_other_key = _name.in_(("duet_wake", "office_cloud_claude")) | _name.startswith("hub_oauth:", autoescape=True)
 
 PLACES = (
     Place(GmailAccountRow, "refresh_token_enc"),
