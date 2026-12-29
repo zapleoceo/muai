@@ -128,7 +128,8 @@ def github(monkeypatch) -> Github:
 
 
 async def fail(db, github: Github, run_id: int, **changes) -> dict:
-    github.runs[run_id] = {**run_body(run_id), **changes}
+    # These scenarios start from a release incident. A branch alone no longer opens one.
+    github.runs[run_id] = {**run_body(run_id), "event": "push", "head_branch": "master", **changes}
     await add_mail(db, run_id, f"g{run_id}")
     return await ci_service.run_once(github.transport())
 
