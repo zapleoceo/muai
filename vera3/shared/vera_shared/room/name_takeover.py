@@ -14,7 +14,7 @@ from vera_shared.office.absence import ABSENT_AFTER
 from vera_shared.room.lease_keys import RECOVERY_KEY, SESSION_KEY
 from vera_shared.room.lease_names import NAME_FREED
 from vera_shared.room.personal import rights_names
-from vera_shared.room.session_forget import _allowed, _quiet_since
+from vera_shared.room.session_silence import _allowed, _quiet_since
 from vera_shared.timeutil import utc_naive_now
 
 

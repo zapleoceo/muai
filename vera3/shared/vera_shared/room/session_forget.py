@@ -33,15 +33,13 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import personal_keepers
-from vera_shared.office.absence import not_writing_since
 from vera_shared.office.executors.broker_account_store import ACCOUNT_KEY
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
-from vera_shared.office.live_signal import beat_column
 from vera_shared.office.pm_presence import PULSE_TTL_S
-from vera_shared.room.forgotten_cards import FINAL, count_cards, held_by, return_cards
+from vera_shared.room.forgotten_cards import FINAL, count_cards, return_cards
 from vera_shared.room.lease_keys import SESSION_KEY
 from vera_shared.room.lease_names import lock_names
-from vera_shared.room.personal import rights_names
+from vera_shared.room.session_silence import _allowed, _quiet_since
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -62,20 +60,6 @@ def forget_mode() -> Literal["off", "dry_run", "on"]:
     return flags.mode(ENV)  # type: ignore[return-value]
 
 
-def _held() -> Any:
-    return held_by(Instance.instance_id, Instance.principal,
-                   func.lower(Instance.client_info[SESSION_KEY].as_string()))
-
-
-def _quiet_since(cut: datetime) -> Any:
-    return and_(
-        Instance.last_seen_at < cut,
-        beat_column() < cut.isoformat(),  # программа жива: долгая работа без вызовов Офиса не молчание
-        ~exists().where(Reg.executor_id == Instance.instance_id, Reg.last_seen_at >= cut),
-        ~exists().where(_held(), Task.lease_until >= cut),
-        not_writing_since(cut))  # старый клиент пишет в Room без instance, и время его записи не двигается
-
-
 def _replaced(now: datetime) -> Any:
     """Прежний запуск серверного исполнителя. По оферам незакрытой карточки считаются его повторы, поэтому
     с ними запись ждёт общего срока. Время замеров учётки сначала должна перенять новая запись."""
@@ -88,16 +72,6 @@ def _replaced(now: datetime) -> Any:
                 exists().where(newer.principal == Instance.principal, newer.created_at > Instance.created_at,
                                or_(measured.is_(None), newer.client_info[ACCOUNT_KEY].as_string().is_not(None))),
                 ~select(Task.task_id).where(card).correlate(Instance).exists())
-
-
-def _allowed(now: datetime) -> Any:
-    """Живой офер и предложенная другому карточка держат запись, пока на них не ответят."""
-    name = func.lower(func.coalesce(Instance.client_info[SESSION_KEY].as_string(), ""))
-    return and_(
-        name.not_in(sorted(rights_names())),
-        ~exists().where(Reg.executor_id == Instance.instance_id, Reg.status == "disabled"),
-        ~exists().where(Offer.executor_id == Instance.instance_id, Offer.state == "sent", Offer.expires_at > now),
-        ~exists().where(Task.pending_handoff_to.is_not(None), Task.status.not_in(FINAL), _held()))
 
 
 def forgettable(now: datetime) -> Any:
