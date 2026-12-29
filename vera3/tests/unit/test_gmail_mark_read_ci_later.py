@@ -13,7 +13,7 @@ from dashboard.pm_supervision import reconcile_office
 from fastapi import HTTPException
 from gmail_mark_read_kit import audit
 from ingestor_gmail import hub_http
-from office_mail_fake import mail_meta, run_body
+from office_mail_fake import mail_meta, release_run, run_body
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -82,16 +82,16 @@ async def test_green_rerun_does_not_replace_a_taken_card(sqlite_db, monkeypatch)
     (True, RUN + 2, 1)])  # the next run of the branch
 async def test_settled_letter_does_not_hide_a_later_failure(sqlite_db, monkeypatch, superseded, run, attempt):
     """The answer belongs to one attempt: the next failure has its own letter, key and card."""
-    first = run_body(RUN, "failure" if superseded else "success")
+    first = release_run(RUN, "failure" if superseded else "success")
     _, github, calls = await world(monkeypatch, "dry_run", run=first)
     if superseded:
-        github.newest = run_body(RUN + 1, "success")
+        github.newest = release_run(RUN + 1, "success")
     await arrive()
     await settle()
     old = await st.find(repo.RECEIPT, "1")
     assert (old["decision"], old["ci_key"]) == ("memory", KEY) and await results() == ["would_mark"]
 
-    github.runs[run] = github.newest = run_body(run, attempt=attempt)
+    github.runs[run] = github.newest = release_run(run, attempt=attempt)
     await arrive(2, "def456")
     await change(EventRow, 2, content_text=mail_meta(run)[1])
     await settle()

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -26,33 +25,36 @@ from editor_kit import (
 )
 from fastapi import HTTPException
 from ingestor_telegram import duet_standing
+from sqlalchemy import update
 from test_telegram_duet_approval import OWNER
-from test_telegram_hub import APPROVAL, add_agent, apps, call, payload
+from test_telegram_hub import APPROVAL, add_agent, apps
 from test_telegram_upload import Files, parts
+from vera_mcp import telegram_hub_tools
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_pending as pending
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_hub import HubUpstreamRow
 
 pytestmark = pytest.mark.asyncio
 CHANNEL = "@aibeernhatrang"
+REAL_CALL = editor_hub.call
 VISIBLE = CAPTION.replace(LINK, "OpenAI")
 
 
 class Hub:
-    """The Hub client of the editor over the in-process Hub. `lose` drops the reply after the work is done."""
+    """The editor's client over the in-process userbot. `lose` drops the reply after the work is done."""
 
-    def __init__(self, a: SimpleNamespace) -> None:
+    def __init__(self, a: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
         self.a, self.calls, self.lose = a, [], None
+        monkeypatch.setattr(editor_hub, "userbot_client", telegram_hub_tools.userbot_client)
 
     async def call(self, tool: str, **args: object) -> dict:
         self.calls.append(tool)
-        reply = await call(self.a, tool, agent=duet.EDITOR, **args)
-        result = reply.json()["result"]
+        result = await REAL_CALL(tool, **args)
         if self.lose == tool:
             self.lose = None
             raise httpx.ReadTimeout("lost")
-        if reason := editor_hub._refusal(reply.json(), result):
-            raise editor_hub.Refused(reason)
-        return payload(reply)
+        return result
 
 
 @asynccontextmanager
@@ -60,8 +62,8 @@ async def running(monkeypatch):
     install(monkeypatch)
     async with apps(monkeypatch) as a:
         monkeypatch.setattr(duet_standing, "_now", lambda: PLANNED)
-        await add_agent(duet.EDITOR, allow=("personal/telegram",))
-        double = Hub(a)
+        await add_agent("dot")  # and the row of the connector. The editor itself has no row and no key
+        double = Hub(a, monkeypatch)
         monkeypatch.setattr(editor_hub, "call", double.call)
         await ready_cover()
         yield double
@@ -202,34 +204,32 @@ async def test_studio_loop_runs_the_handler(sqlite_db, monkeypatch) -> None:
     handler.assert_awaited_once()
 
 
-async def test_without_a_key_nothing_leaves_the_server(sqlite_db, monkeypatch) -> None:
-    install(monkeypatch)
-    monkeypatch.delenv("EDITOR_HUB_TOKEN", raising=False)
-    monkeypatch.setattr(editor_hub.httpx, "AsyncClient", lambda **_: pytest.fail("network"))
-    await ready_cover()
-    await post()
-    await editor_media.advance()
-    assert (await stored())["state"] == "queued" and "ключ редактора" in (await stored())["error"]
+async def test_switched_off_connector_stops_the_editor(sqlite_db, monkeypatch) -> None:
+    async with running(monkeypatch) as hub:
+        async with get_session() as db:
+            await db.execute(update(HubUpstreamRow).values(enabled=False))
+        await post()
+        await editor_media.advance()
+        assert (await stored())["state"] == "queued" and "invalid_grant" in (await stored())["error"]
+        assert not hub.a.telegram.sends
 
 
 @pytest.mark.parametrize("status,body,refused", [
-    (401, {}, True), (500, {}, False), (200, {"error": {"code": -32602, "message": "unknown tool"}}, True),
-    (200, {"error": {"code": -32000}}, False),
-    (200, {"result": {"isError": True, "content": [{"text": "x Telegram operation declined: rate_limited (HTTP 429)"}]}}, True),
-    (200, {"result": {"isError": True, "content": [{"text": "Telegram unavailable; check history"}]}}, False)])
-async def test_hub_client_tells_a_refusal_from_an_unknown_outcome(monkeypatch, status, body, refused) -> None:
-    monkeypatch.setenv("EDITOR_HUB_TOKEN", "synthetic")
-    client, seen = httpx.AsyncClient, []
+    (401, {"detail": "invalid_grant"}, True), (429, {"detail": "rate_limited"}, True), (500, None, False),
+    (502, {}, False), (200, [], False)])
+async def test_client_tells_a_refusal_from_an_unknown_outcome(monkeypatch, status, body, refused) -> None:
+    monkeypatch.setenv("INTERNAL_SECRET", "synthetic")
+    seen = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        seen.append(json.loads(request.content)["params"]["name"])
-        return httpx.Response(status, json=body)
-    monkeypatch.setattr(editor_hub.httpx, "AsyncClient",
-                        lambda **kw: client(**kw, transport=httpx.MockTransport(respond)))
+        seen.append((request.url.path, request.headers["x-internal-secret"], request.headers["x-vera-hub-agent"]))
+        return httpx.Response(status, text="oops") if body is None else httpx.Response(status, json=body)
+    monkeypatch.setattr(editor_hub, "userbot_client", lambda: httpx.AsyncClient(
+        base_url="http://test", transport=httpx.MockTransport(respond)))
     with pytest.raises(HTTPException) as error:
         await editor_hub.call("telegram_send_status", pending_id="x")
     assert isinstance(error.value, editor_hub.Refused) is refused
-    assert seen == ["personal__telegram__telegram_send_status"]
+    assert seen == [("/hub/status", "synthetic", duet.EDITOR)]
 
 
 async def test_late_retry_keeps_the_planned_edition(sqlite_db, monkeypatch) -> None:
