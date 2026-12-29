@@ -17,9 +17,12 @@ from vera_shared.room import (
 )
 from vera_shared.room.qa import Repository
 from vera_shared.room.qa_broker import check
+from vera_shared.room.qa_inventory import package_branch
+from vera_shared.room.task_errors import TaskBusy
 
 from vera_mcp.auth import client_of
-from vera_mcp.qa_worker import last_sha, manual_proof, wake_review
+from vera_mcp.qa_worker import manual_proof, wake_review
+from vera_mcp.qa_worker import submission_head as last_sha
 from vera_mcp.room_common import Ident, Instance, Room, _room
 
 Sha = Annotated[str, Field(pattern="^[a-f0-9]{40}$")]
@@ -28,12 +31,16 @@ Positive = Annotated[int, Field(gt=0)]
 
 async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Repository,
                               pr: Positive, sha: Sha, ctx: Context, room: Room = "main",
-                              instance: Instance = None) -> dict[str, Any]:
-    """Отдать код на независимый ОТК по номеру PR и полному SHA, сохранив аренду. Проверяется последний SHA PR."""
+                              instance: Instance = None, source_pr: Positive | None = None,
+                              source_sha: Sha | None = None) -> dict[str, Any]:
+    """Отдать код на независимый ОТК, сохранив аренду. Для пакета укажите исходные source_pr и source_sha карточки."""
     lease: dict[str, Any] = {"room": _room(room), "task_id": task_id, "agent": client_of(ctx),
                             "fencing_token": fencing_token, "repo": repo, "instance": instance}
-    head, draft = await last_sha(repo, pr, sha) if await qa_submit.may_read_pr(**lease) else (sha, False)
-    result = await qa_submit.submit(**lease, pr=pr, sha=head)
+    head, draft, *branch = await last_sha(repo, pr, sha) if await qa_submit.may_read_pr(**lease) else (sha, False)
+    if repo == "muai" and branch and not branch[0]:
+        raise TaskBusy("GitHub не подтвердил ветку PR. Сдача отложена.")
+    batch = repo == "muai" and bool(branch and package_branch(branch[0]))
+    result = await qa_submit.submit(**lease, pr=pr, sha=head, batch=batch, source_pr=source_pr, source_sha=source_sha)
     if head != sha:
         result |= {"sha": head, "note": "Сдан последний SHA этого PR на GitHub."}
     if draft:
@@ -67,6 +74,8 @@ async def room_task_qa_verdict(task_id: Ident, revision: Positive, sha: Sha, ci:
     reviewer = client_of(ctx)
     room = _room(room)
     item = await qa_take.assignment(room, task_id, revision, reviewer, sha, instance)
+    if item.get("status") == "stale":
+        return item
     evidence = await manual_proof(item, ci, approved)
     return await qa_verdict.finish(room, task_id, revision, approved, reason, reviewer=reviewer, instance=instance,
                                    evidence=evidence)

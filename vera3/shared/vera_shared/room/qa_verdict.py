@@ -6,6 +6,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.redact_view import redact_view
+from vera_shared.room import qa_batch
 from vera_shared.room.qa import SHA, WORKER, _current, _server, _session, _write
 from vera_shared.room.qa_take import _assigned, requires_checkout_receipt
 from vera_shared.room.task_errors import TaskBusy
@@ -47,6 +48,8 @@ async def reject_source(room, task_id, revision, reason, *, session=None):
         row, old = await _server(db, room, task_id, revision)
         if old.data.get("job"):
             raise TaskBusy("ОТК уже проверяет версию")
+        if result := await qa_batch.check(db, row, old):
+            return result
         event = await _write(db, row, "qa_rejected", old.data, f"ОТК не прочитал код. {reason}",
                              to=row.lease_holder)
         return {"status": event.kind, "revision": event.id}
@@ -78,7 +81,12 @@ async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, 
             data.update({k: proof[k] for k in ("ci", "ci_status", "base")})
             if proof.get("tree"):
                 data["tree"] = proof["tree"]
-        elif evidence:
+        if result := await qa_batch.check(db, row, old):
+            return result
+        if reviewer == WORKER and evidence:
+            if any(key in evidence and evidence[key] != data.get(key) for key in (
+                    "package", "package_fence", "repo", "pr", "sha", "project")):
+                raise TaskBusy(qa_batch.DEFER)
             data.update(evidence)
         data["reviewer"] = reviewer
         ref = f"https://github.com/zapleoceo/{data['repo']}/pull/{data['pr']} {data['sha']}"

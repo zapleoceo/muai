@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from vera_shared.room import qa_batch
 from vera_shared.room.qa import SHA, _current, _server, _session, _write
 from vera_shared.room.qa_independence import LEASE
+from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
 _VERSION = ("repo", "pr", "sha", "developer", "developer_instance", "project")
@@ -20,7 +22,16 @@ async def again(room: str, task_id: str, revision: int, reason: str, *, sha: str
     async with _session(session) as db:
         # A checkout fallback is a technical stop of the server itself, so the server may lift it.
         row, old = await _server(db, room, task_id, revision, recovered=("again", sha))
+        if result := await qa_batch.check(db, row, old):
+            return result["revision"]
         data = {key: old.data.get(key) for key in _VERSION} | ({"sha": sha} if sha else {})
+        if "package" in old.data:
+            if sha and sha != old.data["sha"]:
+                raise TaskBusy(qa_batch.DEFER)
+            data["package"] = old.data["package"]
+            data["package_fence"] = old.data["package_fence"]
+        elif old.data.get("single_pr"):
+            data["single_pr"] = True
         row.lease_until = max(row.lease_until, utc_naive_now() + LEASE)
         event = await _write(db, row, "qa_submitted", data,
                              f"ОТК {data['repo']} #{data['pr']} {data['sha']}. {reason}",

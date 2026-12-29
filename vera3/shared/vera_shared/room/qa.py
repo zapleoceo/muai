@@ -102,6 +102,10 @@ async def _current(db, room, task_id, revision, kinds):
                        "когда исполнитель продлит карточку или её возьмёт другой")
     if row.project != event.data["project"]:
         raise TaskBusy("У карточки сменился проект, работу нужно сдать заново")
+    if "package" in event.data:
+        from vera_shared.room.qa_batch import active
+
+        active(row, event.data.get("package_fence"))
     await _guard(db, row)
     return row, event
 

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.office.full_brief import whole_step
+from vera_shared.room import qa_batch
 from vera_shared.room.qa import (
     KINDS,
     SHA,
@@ -79,6 +80,11 @@ async def take(room, task_id, revision, sha, reviewer, instance=None):
                 "developer_instance": old.data.get("developer_instance"),
                 "manual": True, "recipient": reviewer, "recipient_instance": who[1],
                 "submission": old.data.get("submission", old.id), "ci": None, "tree": None, "base": None}
+        if "package" in old.data:
+            data["package"] = old.data["package"]
+            data["package_fence"] = old.data.get("package_fence")
+        elif old.data.get("single_pr"):
+            data["single_pr"] = True
         if await requires_checkout_receipt(db, old):
             data["checkout_fallback"] = True
         event = await _write(db, row, "qa_fallback", data, "Ручная проверка на 20 минут", reviewer)
@@ -101,6 +107,8 @@ async def assignment(room, task_id, revision, reviewer, sha, instance=None):
     async with get_session() as db:
         row, old = await _current(db, room, task_id, revision, ("qa_fallback",))
         await _assigned(db, row, old, reviewer, instance, sha)
+        if "package" in old.data and (response := await qa_batch.check(db, row, old)):
+            return response
         data = dict(old.data)
         if await requires_checkout_receipt(db, old):
             data["checkout_fallback"] = True

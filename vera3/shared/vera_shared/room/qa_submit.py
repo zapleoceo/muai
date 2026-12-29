@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room import qa_batch
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import REPOS, SHA, _guard, _write, latest, system_repo
 from vera_shared.room.qa_independence import LEASE, reserve_over, reserved_until
+from vera_shared.room.qa_membership import Source
 from vera_shared.room.qa_release import _back_for_rework, _own_verdict
 from vera_shared.room.qa_switch import engine_owns
 from vera_shared.room.task_errors import TaskBusy
@@ -46,7 +48,8 @@ async def may_read_pr(*, room: str, task_id: str, agent: str, fencing_token: int
         return allowed
 
 
-async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance=None):
+async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance=None,
+                 source_pr=None, source_sha=None, batch=False):
     if repo not in REPOS or not SHA.fullmatch(sha) or type(pr) is not int or pr < 1:
         raise ValueError("Нужны репозиторий, номер PR и полный SHA")
     async with get_session() as db:
@@ -63,9 +66,22 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
         await _guard(db, row)
         data = {"repo": repo, "pr": pr, "sha": sha, "developer": agent, "project": row.project,
                 "developer_instance": row.holder_instance}
+        declared = Source(task_id, source_pr, source_sha) if source_pr is not None or source_sha is not None else None
+        proof = await qa_batch.inspect(db, row, data, batch=batch, declared=declared)
+        if proof:
+            if proof.head != sha:
+                raise TaskBusy("Версия пакета изменилась. Сдайте актуальный SHA.")
+            if not proof.included:
+                marker = await qa_batch.stale(db, row, previous, proof)
+                return {"status": "stale", "revision": marker.id}
+            data["package"] = proof.record()
+            data["package_fence"] = row.fencing_token
+        elif repo == "muai":
+            data["single_pr"] = True
         # Terminal engine verdicts need fresh GitHub evidence. The queue reuses an identical tested diff.
         verify = previous.kind in ("qa_passed", "qa_deployed", "qa_rejected") and engine_owns(task_id, sha)
-        if not verify and _same_version(previous, data) and not await _own_verdict(db, previous, row):
+        if (not verify and _same_version(previous, data) and previous.data.get("package") == data.get("package")
+                and not await _own_verdict(db, previous, row)):
             if previous.kind in ("qa_passed", "qa_deployed") and await _back_for_rework(db, row, previous):
                 previous = await _write(db, row, previous.kind, {**previous.data, "carried_from": previous.id},
                                         f"ОТК: SHA {sha} не менялся, прежнее заключение действует")

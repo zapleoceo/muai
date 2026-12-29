@@ -63,7 +63,7 @@ async def current_pull(http: httpx.AsyncClient, item: dict) -> dict:
     return pull
 
 
-async def last_sha(repo: str, pr: int, sha: str) -> tuple[str, bool]:
+async def submission_head(repo: str, pr: int, sha: str) -> tuple[str, bool, str | None]:
     """(the last SHA of the pull request on GitHub, is it a draft). One request.
 
     The submitted SHA when GitHub does not answer: the review itself follows the pull request later."""
@@ -72,10 +72,15 @@ async def last_sha(repo: str, pr: int, sha: str) -> tuple[str, bool]:
             response = await http.get(f"/repos/zapleoceo/{repo}/pulls/{pr}")
             pull = response.raise_for_status().json()
         head, draft = pull["head"]["sha"], pull["draft"] is True
-        return (head if qa.SHA.fullmatch(head) else sha), draft
+        return (head if qa.SHA.fullmatch(head) else sha), draft, pull["head"].get("ref")
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
         log.warning("hand-in of %s#%s not checked: %s", repo, pr, type(exc).__name__)
-        return sha, False
+        return sha, False, None
+
+
+async def last_sha(repo: str, pr: int, sha: str) -> tuple[str, bool]:
+    head, draft, _ = await submission_head(repo, pr, sha)
+    return head, draft
 
 
 async def _dropped_proposal(http: httpx.AsyncClient, item: dict, pull: dict) -> str | None:

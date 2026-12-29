@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -41,7 +42,7 @@ async def step(gh: GitHub, release: Release) -> None:
             return
     elif pull["state"] != "open" or pull["draft"]:
         return  # черновик не сдан, а слитое человеком он и закрывает
-    if any([await take(card) for card in release.cards if not card.ours]) or not release.ours:
+    if any([await take(card, pull) for card in release.cards if not card.ours]) or not release.ours:
         return  # карточки сменили аренду, продолжит следующий такт
     if pull["base"]["ref"] != rule.branch:
         await back(release, f"направлен в {pull['base']['ref']}, а выкладка идёт из {rule.branch}. Верните ветку "
@@ -53,6 +54,11 @@ async def step(gh: GitHub, release: Release) -> None:
     elif pull.get("mergeable") is False:
         await back(release, f"конфликт с {rule.branch}. Влейте {rule.branch} в ветку и сдайте PR снова.")
     elif await ci_ready(gh, release, pull, CI) and pull.get("mergeable"):
+        if rule.repo == "muai":
+            ready = [card for card in release.ours if await cards.current(card, pull)]
+            if not ready:
+                return
+            release = replace(release, cards=tuple(ready))
         await _merge(gh, release, pull["head"]["sha"])
 
 
@@ -84,7 +90,7 @@ async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
         return
     if said := await gh.why_no_deploy(rule, release.pr):
         for card in release.ours:
-            await finish(card, merge=merge, said=said, pull_body=pull.get("body"))
+            await finish(card, merge=merge, said=said, pull_body=pull.get("body"), pull=pull)
         return
     out = await gh.deployed(rule, merge)
     if out.state == "running":
@@ -121,7 +127,7 @@ async def _deployed(gh: GitHub, release: Release, pull: Row, deploy: Row) -> Non
         said += f". Полный прогон: {full.run['html_url']}"
     for card in release.ours:
         await finish(card, merge=pull["merge_commit_sha"], deploy=deploy["id"], said=said,
-                     pull_body=pull.get("body"))
+                     pull_body=pull.get("body"), pull=pull, deployed_sha=deploy["head_sha"])
 
 
 async def advance(gh: GitHub) -> None:

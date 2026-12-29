@@ -19,7 +19,7 @@ from vera_shared.office.auto_release.config import Pull, Rule, known, pull_of, r
 from vera_shared.office.auto_release.words import RETURN, owner_text
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
-from vera_shared.room import qa
+from vera_shared.room import qa, qa_batch, qa_inventory
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
 from vera_shared.room.source_kind import SERVICE
@@ -164,15 +164,54 @@ async def lease(s: AsyncSession, row: Task, pull: Pull, text: str) -> None:
                              "from_instance": before[1]})
 
 
-async def take(card: Card) -> bool:
+async def _package(s: AsyncSession, row: Task, card: Card, pull: dict, delivered: str | None = None,
+                   ) -> qa_inventory.Snapshot | None:
+    if card.repo != "muai":
+        return None
+    data: dict[str, Any] = {"repo": card.repo, "pr": card.pr}
+    if prior := card.last("package"):
+        data["package"] = prior.data["package"]
+    batch = qa_inventory.package_branch(pull["head"]["ref"])
+    proof = await qa_batch.inspect(s, row, data, batch=batch, delivered=delivered,
+                                   unheld=not card.ours and row.status == OPEN and not row.lease_holder)
+    if proof and (proof.head != pull["head"]["sha"] or row.waiting_decision_owner
+                  or row.waiting_until and row.waiting_until > utc_naive_now()):
+        raise TaskBusy(qa_batch.DEFER)
+    return proof
+
+
+async def _record_package(s: AsyncSession, row: Task, card: Card, proof: qa_inventory.Snapshot) -> bool:
+    if not proof.included:
+        await _return(s, row, f"{RETURN} {qa_batch.reason(proof)}")
+        return False
+    if not (prior := card.last("package")) or prior.data["package"] != proof.record():
+        await _journal(s, row, card, "package", f"Состав #{card.pr} на {proof.head}: PR #{proof.source.pr}",
+                       utc_naive_now(), {"package": proof.record()})
+    return True
+
+
+async def current(card: Card, pull: dict) -> bool:
+    """Each member can independently leave the package before merge."""
+    try:
+        async with held(card) as (s, row):
+            proof = await _package(s, row, card, pull)
+            return not proof or await _record_package(s, row, card, proof)
+    except TaskBusy:
+        return False
+
+
+async def take(card: Card, pull: dict) -> bool:
     try:
         async with held(card) as (s, row):
             if not await s.scalar(_handed(row.room).where(Task.task_id == row.task_id).with_only_columns(Task.task_id)) \
                     or handed_pull(row) != (card.repo, card.pr):
                 raise TaskBusy("сдачу отменили")
             holder = row.lease_holder
+            proof = await _package(s, row, card, pull)
             text = f"Выпуск PR #{card.pr} ведёт сервер"
             await lease(s, row, (card.repo, card.pr), text)
+            if proof and not await _record_package(s, row, card, proof):
+                return False
             if holder:
                 await add_message(s, room=row.room, task_id=row.task_id,
                                   message_id=f"auto-release-{row.task_id[:80]}-{row.fencing_token}",
@@ -214,10 +253,16 @@ async def renew(cards: Iterable[Card]) -> None:
                 row.lease_until = utc_naive_now() + LEASE
 
 
-async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, deploy: int | None = None) -> bool:
+async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, pull: dict | None = None,
+                 deploy: int | None = None, deployed_sha: str | None = None) -> bool:
     """Правка вышла: записать её и закрыть карточку. False: закрыть пока нельзя, повторит следующий такт."""
     try:
         async with held(card) as (s, row):
+            if card.repo == "muai" and not pull:
+                raise TaskBusy(qa_batch.DEFER)
+            proof = await _package(s, row, card, pull or {}, deployed_sha or merge)
+            if proof and not await _record_package(s, row, card, proof):
+                return False
             text = f"Слито {merge}, {said}"
             await _journal(s, row, card, DEPLOYED, text, utc_naive_now(), {"merge": merge, "deploy": deploy})
             result, rest = await owner_text(s, row, pull_body)

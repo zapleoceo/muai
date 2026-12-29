@@ -5,6 +5,7 @@ from sqlalchemy import and_, or_, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.room import qa_batch
 from vera_shared.room.owner_block import owner_continue_event
 from vera_shared.room.qa import SHA, _current, _write, latest, no_code
 from vera_shared.room.qa_independence import authors_of, is_author, same_worker, verdict_by
@@ -54,6 +55,8 @@ async def delivery(room, task_id, revision, sha, merge, tree, ci, deploy, probe)
                 or not SHA.fullmatch(merge) or probe != 200):
             raise TaskBusy("Выпуск не совпадает с проверенной версией")
         url = "https://github.com/zapleoceo/" + data["repo"]
+        if response := await qa_batch.check(db, row, old, delivered=merge):
+            return response
         text = (f"{url}/pull/{data['pr']} · ОТК {sha} · CI {url}/actions/runs/{ci} · "
                 f"Прод {merge} · {url}/actions/runs/{deploy} · HTTP 200")
         event = await _write(db, row, "qa_deployed", {**data, "merge": merge, "deploy": deploy,
