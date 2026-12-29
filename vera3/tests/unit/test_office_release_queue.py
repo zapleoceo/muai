@@ -38,6 +38,7 @@ from vera_shared.room import release_queue
 from vera_shared.room.attention import attention
 from vera_shared.room.messages import post_message
 from vera_shared.room.owner_actions import pause_by_owner
+from vera_shared.room.owner_block import SNOOZE_ACTION
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -213,6 +214,7 @@ async def test_the_office_loop_returns_remarks_through_the_ci_pass(sqlite_db, pi
 # ── решение проверяющего на GitHub ─────────────────────────────────────
 
 
+PULL = "/repos/zapleoceo/muai/pulls/833"
 BLOCKED = "VERDICT: BLOCK\nНет реализации, только описание"
 
 
@@ -228,11 +230,16 @@ async def _snapshot(db, review: str, sha: str = SHA, state: str = "open") -> Non
         await s.commit()
 
 
-async def _poke(*reviews: dict, status: int = 200) -> list[str]:
+async def _poke(*reviews: dict, status: int = 200, head: str = SHA, state: str = "open", during=None) -> list[str]:
+    """Проход с ответами GitHub. `during` выполняется, пока GitHub «отвечает» про отзывы."""
     asked: list[str] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    async def answer(request: httpx.Request) -> httpx.Response:
         asked.append(request.url.path)
+        if not request.url.path.endswith("/reviews"):
+            return httpx.Response(status, json={"state": state, "head": {"sha": head}})
+        if during:
+            await during()
         return httpx.Response(status, json=list(reviews))
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
@@ -255,7 +262,7 @@ async def test_a_block_on_github_returns_the_card_with_its_text(sqlite_db, picku
     if stranded:
         await _strand(sqlite_db)
     await _snapshot(sqlite_db, "block")
-    assert await _poke(_review()) == ["/repos/zapleoceo/muai/pulls/833/reviews"]
+    assert await _poke(_review()) == [PULL, f"{PULL}/reviews"]
     card = await _card(sqlite_db)
     assert card.status == "open" and "остановил PR на GitHub" in card.note
     past = await _past(sqlite_db)
@@ -270,8 +277,9 @@ async def test_a_block_on_github_returns_the_card_with_its_text(sqlite_db, picku
     ("block", "e" * 40, [_review()], 200),  # снимок другой версии
     ("block", SHA, [_review(), _review("VERDICT: PASS")], 200),  # решение уже изменили
     ("block", SHA, [_review(author_association="NONE")], 200),  # посторонний
+    ("block", SHA, [_review("Прежний BLOCK снят, смотрю дальше")], 200),  # слово в тексте не решение
     ("block", SHA, [], 502),
-], ids=["pass", "other_sha", "changed", "outsider", "no_answer"])
+], ids=["pass", "other_sha", "changed", "outsider", "a_word", "no_answer"])
 async def test_other_github_answers_leave_the_card(
         sqlite_db, pickup, github, review, sha, reviews, status) -> None:  # noqa: F811
     await _queued(sqlite_db, github)
@@ -285,6 +293,47 @@ async def test_a_finished_pull_request_is_not_reworked(sqlite_db, pickup, github
     await _queued(sqlite_db, github)
     await _strand(sqlite_db)
     await _snapshot(sqlite_db, "block", state=state)
+    assert await _poke(_review()) == []
+    assert (await _card(sqlite_db)).status == "blocked"
+
+
+@pytest.mark.parametrize("live", [{"head": "f" * 40}, {"state": "closed"}], ids=["moved", "closed"])
+async def test_github_itself_decides_and_not_the_old_snapshot(sqlite_db, pickup, github, live) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _snapshot(sqlite_db, "block")
+    assert await _poke(_review(), **live) == [PULL]
+    assert release_queue.queued(await _card(sqlite_db))
+
+
+async def test_a_new_hand_in_during_the_reading_is_not_returned(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _snapshot(sqlite_db, "block")
+
+    async def handed_in_again() -> None:
+        async with sqlite_db() as s:
+            await record_event(s, room="main", task_id="t1", kind="released", agent=PRINCIPAL, text="сдано",
+                               data={"status": "blocked"})
+            await s.commit()
+
+    await _poke(_review(), during=handed_in_again)
+    assert (await _card(sqlite_db)).status == "blocked"
+
+
+@pytest.mark.parametrize("held", ["snooze", "recovery", "handoff"])
+async def test_a_card_held_back_stays(sqlite_db, pickup, github, held) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _snapshot(sqlite_db, "block")
+    await _remark(OWNER)
+    async with sqlite_db() as s:
+        if held == "snooze":
+            await record_event(s, room="main", task_id="t1", kind="watchdog_action", agent="owner", text="позже",
+                               data={"action": SNOOZE_ACTION,
+                                     "until": (utc_naive_now() + timedelta(hours=1)).isoformat()})
+        else:
+            await s.execute(update(RoomTaskRow).values(
+                {"recovery_hold": True} if held == "recovery" else {"pending_handoff_to": OWNER}))
+        await s.commit()
     assert await _poke(_review()) == []
     assert (await _card(sqlite_db)).status == "blocked"
 

@@ -24,15 +24,26 @@ def _same_version(event, data):
             and all(old.get(k) == data[k] for k in ("repo", "pr", "sha", "project")))
 
 
+def _check_repo(row, repo):
+    expected = system_repo(row.project)
+    if row.room == "main" and expected and expected != repo:
+        raise ValueError("Репозиторий PR не соответствует проекту карточки")
+    return expected
+
+
+async def check_holder(*, room, task_id, agent, fencing_token, repo, instance=None) -> None:
+    """The same right to hand in as `submit`, checked before anything is asked outside. Writes nothing."""
+    async with get_session() as db:
+        _check_repo(await held_row(db, room, task_id, agent, fencing_token, instance), repo)
+
+
 async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance=None):
     if repo not in REPOS or not SHA.fullmatch(sha) or type(pr) is not int or pr < 1:
         raise ValueError("Нужны репозиторий, номер PR и полный SHA")
     async with get_session() as db:
         row = await held_row(db, room, task_id, agent, fencing_token, instance)
         previous = await latest(db, row)
-        expected = system_repo(row.project)
-        if room == "main" and expected and expected != repo:
-            raise ValueError("Репозиторий PR не соответствует проекту карточки")
+        expected = _check_repo(row, repo)
         if (not previous or (previous.data or {}).get("qa_required") is False) and room == "main" and expected and not is_personal(row):
             # An explicit code submission by the lease holder also covers cards created outside PM.
             await _guard(db, row)

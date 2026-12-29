@@ -32,7 +32,7 @@ from vera_shared.office.revision_snapshot import read_snapshots
 from vera_shared.office.routing import policy_repo
 from vera_shared.redact_view import redact_view
 from vera_shared.room import messages, release_queue
-from vera_shared.room.owner_block import owner_block
+from vera_shared.room.owner_block import owner_block, snooze_until
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait
@@ -123,14 +123,23 @@ def _waits(row: RoomTaskRow) -> bool:
                                              and not row.waiting_until and not row.waiting_reason)
 
 
-async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | None) -> tuple[str, str] | None:
-    """(SHA, текст отзыва), если PR карточки остановлен на GitHub. Читается до блокировки карточки."""
+async def _held_back(s, row: RoomTaskRow) -> bool:
+    """Карточку придержал владелец (пауза, вопрос, отсрочка), восстановление или идущая передача."""
+    if row.recovery_hold or row.pending_handoff_to or (await owner_block(s, row)).active:
+        return True
+    until = await snooze_until(s, row.room, row.task_id)
+    return until is not None and until > utc_naive_now()
+
+
+async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | None) -> tuple[int, str] | None:
+    """(сдача, текст отзыва), если PR карточки остановлен на GitHub. Читается до блокировки карточки."""
     if client is None:
         return None
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (room, task_id))
         past = await pickup_returns(s, room, task_id)
-        if row is None or await _hand_in(s, room, task_id) is None or (await owner_block(s, row)).active:
+        hand_in = await _hand_in(s, room, task_id)
+        if row is None or hand_in is None or await _held_back(s, row):
             return None  # вернуть её всё равно нельзя: GitHub не спрашиваем
         handed: Handed | None = past.handed
         found = _PULL.fullmatch(handed.pr or "") if handed else None
@@ -139,8 +148,7 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
         pair = (found[1], int(found[2]))
         snap = (await read_snapshots(s, [pair])).get(pair)
         facts = (snap.facts or {}) if snap else {}
-    # Снимок обновляет Пульт. Текст читается, только если решение по этому SHA уже BLOCK.
-    # Слитый или закрытый PR не переделывают.
+    # Снимок Пульта лишь бережёт запросы: состояние PR, SHA и решение перечитываются в GitHub.
     if (facts.get("review") != "block" or facts.get("sha") != handed.sha
             or facts.get("state") not in ("open", "draft")):
         return None
@@ -149,7 +157,7 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
         log.warning("review of card %s not read: %s", task_id, type(exc).__name__)
         return None
-    return (handed.sha, text) if text else None
+    return (hand_in.id, text) if text else None
 
 
 async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = None) -> None:
@@ -159,15 +167,15 @@ async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = N
         row = await _locked(s, room, task_id)
         if row is None or not _waits(row):
             return
-        if (await owner_block(s, row)).active:
-            return  # блок владельца снимает только владелец: ничего не меняем
+        if await _held_back(s, row):
+            return  # снимет тот, кто придержал: ничего не меняем
         past = await pickup_returns(s, room, task_id)
         hand_in = await _hand_in(s, room, task_id)
         if not (past.submitted and past.by_broker) or hand_in is None:
             return  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
         developer = hand_in.agent
         found = await _remarks(s, row, hand_in)
-        stopped = block is not None and past.handed is not None and past.handed.sha == block[0]
+        stopped = block is not None and block[0] == hand_in.id  # пока читали GitHub, могли сдать заново
         if not found and not stopped:
             return
         if past.reworks >= REWORK_LIMIT:

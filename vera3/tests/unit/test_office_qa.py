@@ -19,6 +19,7 @@ from vera_shared.room import (
     task_wait,
     tasks,
 )
+from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_events import record_event
 
 pytestmark = pytest.mark.asyncio
@@ -197,6 +198,21 @@ async def test_served_in_names_an_opencode_model(fields, ok):
 
 async def test_opencode_is_a_subscription_for_billing():
     assert usage_receipts.billing_evidence({}, "opencode-sub") == ("subscription", None)
+
+
+@pytest.mark.parametrize("wrong", [{"fencing_token": 9}, {"repo": "AIbroker"}, {"agent": "stranger"}])
+async def test_github_is_not_asked_for_someone_without_the_right(sqlite_db, monkeypatch, wrong):
+    from vera_mcp import qa_tools
+
+    async def asked(*_):
+        raise AssertionError("GitHub must not be asked")
+
+    monkeypatch.setattr(qa_tools, "client_of", lambda ctx: wrong.get("agent", "dot"))
+    monkeypatch.setattr(qa_tools, "hand_in_problem", asked)
+    await setup_dev(sqlite_db)
+    args = {**KEY, "ctx": None, "repo": "muai", "pr": 12, "sha": SHA, "fencing_token": 1}
+    with pytest.raises((ValueError, StaleLease)):
+        await qa_tools.room_task_qa_submit(**(args | {k: v for k, v in wrong.items() if k != "agent"}))
 
 
 async def test_hourly_filter_and_only_first_urgent_wakes(sqlite_db, monkeypatch):

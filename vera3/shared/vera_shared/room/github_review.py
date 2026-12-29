@@ -7,6 +7,11 @@ Row = dict[str, Any]
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 
 
+def _counts(review: Row, sha: str) -> bool:
+    return (review.get("commit_id") == sha and review.get("state") != "DISMISSED"
+            and review.get("author_association") in TRUSTED)
+
+
 def _decision(review: Row) -> str | None:
     text = review.get("body") or ""
     lines = set(text.splitlines())
@@ -17,18 +22,26 @@ def _decision(review: Row) -> str | None:
     return "block" if "BLOCK" in text else None
 
 
-def last_decision(reviews: list[Row], sha: str) -> tuple[str, str]:
-    """(pending, pass or block; the text of the review that decided it). The last decision on this SHA counts."""
-    result = ("pending", "")
+def verdict(reviews: list[Row], sha: str) -> str:
+    """pending, pass or block. The release train requires a whole verdict line on this exact revision."""
+    result = "pending"
     for review in reviews:
-        if (review.get("commit_id") != sha or review.get("state") == "DISMISSED"
-                or review.get("author_association") not in TRUSTED):
-            continue
-        if decided := _decision(review):
-            result = (decided, (review.get("body") or "").strip())
+        if _counts(review, sha):
+            result = _decision(review) or result
     return result
 
 
-def verdict(reviews: list[Row], sha: str) -> str:
-    """The release train requires a whole verdict line on this exact revision."""
-    return last_decision(reviews, sha)[0]
+def stopped_by(reviews: list[Row], sha: str) -> str | None:
+    """The text of the review that stops this SHA, None while nothing does. Only a whole verdict line or requested
+    changes decide here: the word BLOCK inside a text holds a release, but sends nobody back to work."""
+    text: str | None = None
+    for review in reviews:
+        if not _counts(review, sha):
+            continue
+        body = review.get("body") or ""
+        lines = {line.strip() for line in body.splitlines()}
+        if review.get("state") == "CHANGES_REQUESTED" or "VERDICT: BLOCK" in lines:
+            text = body.strip()
+        elif "VERDICT: PASS" in lines:
+            text = None
+    return text

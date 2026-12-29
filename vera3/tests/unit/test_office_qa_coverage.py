@@ -280,6 +280,11 @@ async def test_a_refused_hand_in_writes_nothing(monkeypatch):
     async def submit(**_):
         raise AssertionError("must not be recorded")
 
+    async def holder(**_):
+        return None
+
+    monkeypatch.setattr(qa_tools, "client_of", lambda _ctx: "dot")
+    monkeypatch.setattr(qa_tools.qa_submit, "check_holder", holder)
     monkeypatch.setattr(qa_tools, "hand_in_problem", draft)
     monkeypatch.setattr(qa_tools.qa_submit, "submit", submit)
     with pytest.raises(TaskBusy, match="черновик"):
