@@ -787,11 +787,29 @@ jobs:
       contents: read
     steps:
       - name: Start the full tests of master
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         # Свежий master, а не SHA выкладки: слитая следом документация прогон не запускает, а чужой SHA его пропустил бы.
         run: |
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)"
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            # Match the push paths above, including the old path of a renamed file.
+            scope="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$head" | python3 -c '
+          import json, sys
+          diff = json.load(sys.stdin)
+          files = diff["files"]
+          def triggers(path):
+              return path == ".github/workflows/deploy.yml" or (
+                  path.startswith("vera3/") and not (path.startswith("vera3/docs/") and path.endswith(".md")))
+          changed = any(triggers(f["filename"]) or triggers(f.get("previous_filename", "")) for f in files)
+          print("wait" if changed or len(files) >= 300 or diff["status"] != "ahead" else "same")
+          ')"
+            if [ "$scope" != same ]; then
+              echo "Newer deployment required for $head. Leave its full checks to that deployment."
+              exit 0
+            fi
+          fi
           gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true -f receipt_sha="$head"
 
   # ─── 5. Deploy ───────────────────────────────────────────────────────────

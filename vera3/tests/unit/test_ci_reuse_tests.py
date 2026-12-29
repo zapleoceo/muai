@@ -337,6 +337,26 @@ def test_browser_base_covers_coalesced_merges_and_rejects_partial_proof(repo):
     assert module["_browser_base"](REPO, head, fetch) == base
 
 
+@pytest.mark.parametrize(("status", "files", "result"), [
+    ("ahead", [{"filename": "vera3/docs/ops.md"}], "same"),
+    ("ahead", [{"filename": "vera3/shared/example.py"}], "wait"),
+    ("ahead", [{"filename": ".github/workflows/deploy.yml"}], "wait"),
+    ("ahead", [{"filename": "vera3/docs/help.md", "previous_filename": "vera3/app.py"}], "wait"),
+    ("ahead", [{"filename": "README.md"}] * 300, "wait"),
+    ("diverged", [], "wait"),
+])
+def test_background_dispatch_waits_for_newer_code(status, files, result):
+    workflow = yaml.safe_load(
+        (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    step = workflow["jobs"]["full-after-merge"]["steps"][0]
+    script = step["run"].split("python3 -c '", 1)[1].split("'", 1)[0]
+    response = subprocess.run(
+        [sys.executable, "-c", script], input=json.dumps({"status": status, "files": files}),
+        capture_output=True, text=True, check=True)
+    assert response.stdout.strip() == result
+    assert step["run"].index("exit 0") < step["run"].index("gh workflow run")
+
+
 def test_deploy_needs_the_proof_or_every_green_test():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
