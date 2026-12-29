@@ -52,7 +52,7 @@ class GitHub:
 
     def __init__(self) -> None:
         self.head, self.state, self.runs, self.merge, self.merges = SHA, "open", [], 422, 0
-        self.draft = False
+        self.draft, self.files = False, [{"filename": "vera3/shared/a.py"}]
         self.headers: dict[str, str] = {}
         self.said = "There are no new commits on the base branch."
 
@@ -76,6 +76,8 @@ class GitHub:
         if path == "pulls/833":
             return httpx.Response(200, json={"state": self.state, "head": {"sha": self.head}, "draft": self.draft,
                                              "base": {"sha": BASE}})
+        if path == "pulls/833/files":
+            return httpx.Response(200, json=self.files)
         if path == "actions/runs":
             sha = request.url.params["head_sha"]
             return httpx.Response(200, json={"workflow_runs": [r for r in self.runs if r["head_sha"] == sha]})
@@ -171,6 +173,17 @@ async def test_release_is_asked_only_after_a_green_ci(sqlite_db, pickup, github)
     assert release_queue.queued(card) and release_queue.who(card) == OWNER  # CI-ожидание сменила очередь выпуска
     assert sum(link.get("ref") == PR for link in card.refs) == 1
     assert card.responsible != OWNER  # просьба о выпуске не меняет поле, дающее права
+
+
+@pytest.mark.parametrize("before, asked", [(None, True), ("vera3/shared/a.py", False)])
+async def test_docs_only_pr_is_released_without_waiting_for_a_run(
+        sqlite_db, pickup, github, before, asked) -> None:  # noqa: F811
+    github.files = [{"filename": "vera3/docs/office-dispatch.md", **({"previous_filename": before} if before else {})}]
+    await _handed_in(sqlite_db)
+    await _look(github)
+    async with sqlite_db() as s:
+        row = await s.scalar(select(RoomTaskRow))
+    assert ("CI не нужен" in (row.note or "")) is asked
 
 
 async def test_a_red_ci_returns_the_card_to_the_same_session_and_branch(sqlite_db, pickup, github) -> None:  # noqa: F811

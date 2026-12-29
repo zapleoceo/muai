@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import httpx
 
+from vera_shared.office.auto_release.config import RULES
 from vera_shared.office.executors.broker_pr import API, _number, github_repos
 from vera_shared.redact_view import redact_view
 from vera_shared.room import qa_source
@@ -32,7 +33,7 @@ _SUMMARY, _END = "short test summary info", "##[error]Process completed"
 
 @dataclass(frozen=True)
 class CiState:
-    """pending — судить не по чему: прогона нет, он идёт или снят."""
+    """pending — судить не по чему: прогона нет, он идёт или снят. green без run — файлы PR не запускают CI."""
     outcome: Literal["green", "red", "pending", "moved", "closed", "draft"]
     head_sha: str
     run: Row | None = None
@@ -52,6 +53,26 @@ async def _json(client: httpx.AsyncClient, path: str, **params: Any) -> Any:
     return (await client.get(f"{API}/repos/{OWNER}/{path}", params=params)).raise_for_status().json()
 
 
+async def changed_files(client: httpx.AsyncClient, repo: str, number: int) -> AsyncIterator[str]:
+    """Файлы PR. У переименованного важно и прежнее имя: оно тоже запускает CI."""
+    for page in range(1, 31):  # GitHub отдаёт не больше 3000 файлов
+        files = await _json(client, f"{repo}/pulls/{number}/files", per_page=100, page=page)
+        for file in files:
+            yield file["filename"]
+            if before := file.get("previous_filename"):
+                yield before
+        if len(files) < 100:
+            break
+
+
+async def skips_ci(client: httpx.AsyncClient, repo: str, number: int) -> bool:
+    rule = RULES.get(repo)
+    if rule is None or rule.paths is None:
+        return False
+    names = [name async for name in changed_files(client, repo, number)]
+    return bool(names) and rule.skips_ci(names)
+
+
 async def ci_state(client: httpx.AsyncClient, on: CiCheck, *, exact_pr: bool = False) -> CiState:
     pull = await _json(client, f"{on.repo}/pulls/{on.pr}")
     head = str(pull["head"]["sha"])
@@ -64,6 +85,8 @@ async def ci_state(client: httpx.AsyncClient, on: CiCheck, *, exact_pr: bool = F
     item = {"repo": on.repo, "sha": head}
     runs = [run for run in (await _json(client, f"{on.repo}/actions/runs", event="pull_request", head_sha=head,
                                         per_page=100))["workflow_runs"] if qa_source.own_run(item, run)]
+    if not runs and await skips_ci(client, on.repo, on.pr):
+        return CiState("green", head)
     if exact_pr:
         submitted = {**item, "pr": on.pr}
         base = (pull.get("base") or {}).get("sha")

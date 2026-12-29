@@ -1,4 +1,6 @@
 name: Deploy vera3 to Hetzner
+# По этому названию автовыпуск отличает фоновый прогон от выкладки (Rule.after в office/auto_release/config.py).
+run-name: ${{ inputs.background && 'Full tests of master' || '' }}
 
 # Единый воркфлоу Vera 3: быстрые проверки PR, полный прогон перед слиянием и выпуск.
 # Предслияние проверяет затронутые образы. VPS собирает production-образы

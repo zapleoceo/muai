@@ -41,7 +41,7 @@ FLAGS = (
     Flag("OFFICE_BROKER_GITHUB_REPOS", "text", "", "Репозитории проектов для PR, `проект=владелец/имя`", _BOT),
     Flag("OFFICE_BROKER_RELEASE_OWNER", "text", "", "Кто получает просьбу выпустить PR исполнителя", _BOT),
     Flag("OFFICE_AUTO_RELEASE", "text", "",
-         "Где сервер сам выпускает PR после ОТК: репозитории или `репозиторий#PR` через запятую", _BOT),
+         "Где сервер сам выпускает PR по зелёному CI: репозитории или `репозиторий#PR` через запятую", _BOT),
     Flag("OFFICE_NOTICE_CUTOVER_UTC", "text", "", "С какого времени бот шлёт отчёты о закрытии; пусто — не шлёт",
          ("mcp", "bot-telegram")),
     Flag("OFFICE_NOTICE_ROOM_PERMITS", "toggle", "off", "Разрешение на личный отчёт о закрытии из комнаты", ("mcp",)),
