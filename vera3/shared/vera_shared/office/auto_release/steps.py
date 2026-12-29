@@ -20,10 +20,10 @@ MAX_RUNS = 4
 APPEARS = timedelta(minutes=10)
 
 
-async def back(release: Release, reason: str) -> None:
+async def back(release: Release, reason: str, *, urgent: bool = False) -> None:
     log.warning("release of %s#%s stopped: %s", release.rule.repo, release.pr, reason.partition("\n")[0])
     for card in release.ours:
-        await give_back(card, f"PR #{release.pr}: {reason}")
+        await give_back(card, f"PR #{release.pr}: {reason}", urgent=urgent)
 
 
 async def no_right(rule: Rule, what: str, why: str, right: str) -> None:

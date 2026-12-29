@@ -242,10 +242,12 @@ async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, de
         return False
 
 
-async def give_back(card: Card, reason: str) -> bool:
-    """Карточка снова в очереди с причиной. Тот же PR можно сдать ещё раз."""
+async def give_back(card: Card, reason: str, *, urgent: bool = False) -> bool:
+    """Карточка снова в очереди с причиной. Тот же PR можно сдать ещё раз. urgent: первой и любому исполнителю."""
     try:
         async with held(card) as (s, row):
+            if urgent:
+                row.priority, row.auto_pickup = 0, True
             await _return(s, row, f"{RETURN} {reason}")
             return True
     except TaskBusy as exc:

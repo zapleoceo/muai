@@ -23,16 +23,19 @@ _DRAFT = "mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id})
 _READY = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}"
 _REVERT = ("mutation($id:ID!,$title:String!,$body:String!){revertPullRequest(input:{pullRequestId:$id,"
            "title:$title,body:$body}){revertPullRequest{number}}}")
+_MERGE = re.compile(r"Merge pull request #(\d+) from \S+\s*(.*)")
 _MIGRATION = re.compile(r"(^|/)migrations/")
 
 
 @dataclass(frozen=True)
 class Outcome:
-    """none: прогона нет. first: упавший прогон или выкладка первые после последних успешных,
-    значит, сломал её именно этот PR, а не соседний."""
+    """none: прогона нет. first: после последнего зелёного первым упал прогон этого слияния.
+    alone: других слияний в нём не было, значит, сломало именно это. green: SHA последнего зелёного прогона."""
     state: Literal["none", "running", "green", "red", "over"]
     run: Row | None = None
     first: bool = False
+    alone: bool = False
+    green: str | None = None
 
 
 @dataclass(frozen=True)
@@ -118,7 +121,7 @@ class GitHub:
 
     async def checked(self, rule: Rule, sha: str) -> Outcome:
         """Полный прогон основной ветки после слияния. Один прогон может проверять несколько слияний,
-        поэтому виновник известен, только если зелёным было состояние прямо перед этим слиянием."""
+        поэтому виновник известен, только если зелёным был прямой родитель этого слияния."""
         async def passed(_rule: Rule, _run: Row) -> bool:
             return True
 
@@ -126,7 +129,13 @@ class GitHub:
         if not out.first:
             return out
         parent = (await self._get(rule, f"commits/{sha}"))["parents"][0]["sha"]
-        return replace(out, first=base is not None and base["head_sha"] == parent)
+        return replace(out, alone=base is not None and base["head_sha"] == parent)
+
+    async def merged_since(self, rule: Rule, green: str, sha: str) -> list[str]:
+        """Слияния PR после зелёного прогона, старые первыми."""
+        since = await self._get(rule, f"compare/{green}...{sha}", per_page=250)
+        found = (_MERGE.match(c["commit"]["message"]) for c in since["commits"])
+        return [f"#{m[1]} {m[2]}".strip() for m in found if m]
 
     @staticmethod
     def _full(rule: Rule, run: Row) -> bool:
@@ -164,7 +173,12 @@ class GitHub:
         own = next((r for r in failed if r["head_sha"] == sha), None)
         if own is None and not (failed and await self._contains(rule, failed[0], sha)):
             return Outcome("none"), base
-        return Outcome("red", failed[0], first=failed[-1] is own and own["conclusion"] in RED), base
+        # по номеру, а не по времени: повтор старого прогона стартует позже соседнего, номер у него прежний
+        by_number = sorted(failed, key=lambda r: r["run_number"])
+        red = next((r for r in by_number if r["conclusion"] in RED), None)
+        first = own is not None and red is not None and red["head_sha"] == sha
+        return Outcome("red", own if first else failed[0], first=first, alone=by_number[0]["head_sha"] == sha,
+                       green=base and base["head_sha"]), base
 
     async def _contains(self, rule: Rule, run: Row, sha: str) -> bool:
         return (await self._get(rule, f"compare/{sha}...{run['head_sha']}", per_page=1))["status"] == "ahead"

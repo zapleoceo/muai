@@ -150,6 +150,10 @@ class Hub:
             rows = [r for r in self.runs if (r["event"] == "pull_request" and r["head_sha"] == asked["head_sha"]
                                              if "head_sha" in asked else r["event"] != "pull_request")]
             return httpx.Response(200, json={"workflow_runs": rows})
+        if path == f"compare/{OLD}...{MERGE}":
+            return httpx.Response(200, json={"status": "ahead", "commits": [{"commit": {"message": said}} for said in (
+                "Merge pull request #5 from zapleoceo/other\n\nСчётчик", "правка внутри PR",
+                "Merge pull request #7 from zapleoceo/topic\n\nПравка меню")]})
         if path.startswith("compare/"):
             assert path.startswith(f"compare/{MERGE}...")
             status = "behind" if path.endswith(OLD) else "ahead"
@@ -161,7 +165,8 @@ class Hub:
         if path.endswith("/rerun-failed-jobs"):
             self.calls.append("retry")
             if self.retry_answer == 201:
-                self.runs[number - 1].update(status="queued", conclusion=None, run_attempt=2)
+                self.runs[number - 1].update(status="queued", conclusion=None, run_attempt=2,
+                                             run_started_at=_iso(100))
             return httpx.Response(self.retry_answer, json={"message": "Resource not accessible by token"})
         assert path.endswith("/jobs"), path
         return httpx.Response(200, json={"jobs": self._jobs(number)})
@@ -352,7 +357,7 @@ async def test_fresh_red_check_beats_an_older_green_one(sqlite_db, quick) -> Non
     assert quick.calls == [] and card.status == "open" and "CI красный" in card.note
 
 
-@pytest.mark.parametrize("case", ["earlier_red", "shared_run", "no_own_run"])
+@pytest.mark.parametrize("case", ["earlier_red", "no_own_run"])
 async def test_merge_is_not_reverted_when_the_culprit_is_unknown(sqlite_db, quick, case) -> None:
     await _handed(sqlite_db)
     quick.run("success", full=False)
@@ -360,12 +365,38 @@ async def test_merge_is_not_reverted_when_the_culprit_is_unknown(sqlite_db, quic
     quick.after("success", OLD)
     if case == "earlier_red":
         quick.after("failure", UNDO)
-    elif case == "shared_run":
-        quick.before = UNDO  # между зелёным прогоном и этим слиянием было ещё одно
     quick.deploy("success")
     quick.after("failure", LATER if case == "no_own_run" else MERGE)
     await _ticks(quick, 3)
     assert quick.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+
+
+async def test_red_run_of_several_merges_goes_to_the_agents_first_in_the_queue(sqlite_db, quick) -> None:
+    await _handed(sqlite_db)
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.after("success", OLD)
+    quick.before = UNDO  # между зелёным прогоном и этим слиянием было ещё одно, его прогон снят
+    quick.after("cancelled", UNDO)
+    quick.deploy("success")
+    run = quick.after("failure")
+    await quick.tick()
+    assert quick.calls == ["merge", "retry"]
+    run.update(status="completed", conclusion="failure")
+    await quick.tick()
+    card = await _card(sqlite_db)
+    assert quick.calls == ["merge", "retry"] and card.status == "open" and card.lease_holder is None
+    assert (card.priority, card.auto_pickup) == (0, True)
+    assert "#5 Счётчик; #7 Правка меню" in card.note and "test_opens" in card.note
+
+
+async def test_retry_does_not_move_the_blame_to_the_next_merge(sqlite_db, hub) -> None:
+    run = await _merged(sqlite_db, hub)
+    hub.deploy("failure", LATER)
+    await hub.tick()
+    run.update(status="completed", conclusion="failure")
+    await hub.tick()
+    assert hub.calls == ["merge", "retry", "revert"]
 
 
 async def test_red_full_run_is_not_a_failed_deploy(sqlite_db, quick) -> None:

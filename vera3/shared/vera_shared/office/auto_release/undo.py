@@ -76,10 +76,23 @@ async def failed(gh: GitHub, release: Release, pull: Row, out: Outcome, what: Fa
         return
     if _attempt(out.run) != retried.data["run"]:
         why = f"{what.said} дважды: {link}"
+        if not out.alone:
+            await _shared(gh, release, out, why)
+            return
         await note(release.ours, REVERT, f"Отменяю PR #{release.pr}: {why}", why=why)
         await _open(gh, release, pull, why)
     elif utc_naive_now() - retried.at > APPEARS:
         await _stop(gh, release, f"{what.said}, а повтор не начался: {link}. {_by_hand(pull)}")
+
+
+async def _shared(gh: GitHub, release: Release, out: Outcome, why: str) -> None:
+    """Прогон проверял несколько слияний. Вслепую ничего не отменяем, виновника ищет исполнитель."""
+    rule, run = release.rule, out.run
+    merged = await gh.merged_since(rule, out.green, run["head_sha"]) if out.green else []
+    listed = "; ".join(merged) or "список не собрать, зелёного прогона среди последних нет"
+    tests = await gh.why_red(rule, release.pr, run)
+    await back(release, f"слит, но {why}. Проверялось сразу несколько слияний: {listed}. Ничего не отменено. "
+                        f"Найдите виновную правку и почините новым PR.\n{tests}", urgent=True)
 
 
 async def _open(gh: GitHub, release: Release, pull: Row, why: str) -> None:
