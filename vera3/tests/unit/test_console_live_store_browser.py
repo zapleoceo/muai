@@ -112,6 +112,7 @@ async def test_board_first_paint_delta_focus_scroll_and_no_shift(served, chromiu
     content = page.locator(".win[data-win='office'] .content")
     await content.evaluate("el => { el.scrollTop = Math.min(200, el.scrollHeight - el.clientHeight); }")
     scroll = await content.evaluate("el => el.scrollTop")
+    await page.wait_for_load_state("networkidle")  # счётчик в меню приходит отдельным ответом и сдвигает пункты на 4 px
     await page.evaluate("""async () => {
       await document.fonts.ready;
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
