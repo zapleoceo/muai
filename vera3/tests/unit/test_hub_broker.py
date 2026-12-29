@@ -410,12 +410,16 @@ async def test_the_catalog_mode_keeps_the_same_rights(monkeypatch):
     assert len(hub.broker.requests) == 1
 
 
-def test_agents_of_the_pult_get_no_writes_whatever_the_description_says():
-    up = upstreams.Upstream.of(row(1, "aib", "broker", "", transport="stdio", command=["x"]))
+@pytest.mark.parametrize(("project", "slug", "read", "unknown"), [
+    ("aib", "broker", "read", "read_and_change"),
+    ("personal", "veranda", "order_staff_status", "future_status"),
+])
+def test_agents_of_the_pult_get_no_writes_whatever_the_description_says(project, slug, read, unknown):
+    up = upstreams.Upstream.of(row(1, project, slug, "", transport="stdio", command=["x"]))
     harmless = {"description": "", "inputSchema": {"type": "object", "properties": {}},
                 "annotations": {"readOnlyHint": True}}
-    assert agent_tools._spec(up, {**harmless, "name": "read"}, "") is not None
-    assert agent_tools._spec(up, {**harmless, "name": "read_and_change"}, "") is None
+    assert agent_tools._spec(up, {**harmless, "name": read}, "") is not None
+    assert agent_tools._spec(up, {**harmless, "name": unknown}, "") is None
 
 
 def test_the_write_grant_is_kept_apart():

@@ -56,4 +56,4 @@ class MetaTools:
             return None
         tools = await self.catalog.ensure(up)
         return tool_result({"connector": f"{project}/{slug}",
-                            "tools": visible(up, tools, agent.allow)})
+                            "tools": visible(up, tools, agent.allow, actor=agent.name)})
