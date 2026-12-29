@@ -1,6 +1,6 @@
 """Очередь выпуска для PR серверного разработчика и возврат замечаний, присланных сообщением.
 
-`enter` ставит свободную сданную карточку в очередь: получатель выпуска и срок видны в причине ожидания
+`queue` ставит свободную сданную карточку в очередь: получатель выпуска и срок видны в причине ожидания
 (vera_shared.room.release_queue), а просроченная карточка попадает в «застряли». `RemarkWatch.poke` раз в минуту
 смотрит карточки очереди и сданные карточки без ожидания. Замечание сообщением или BLOCK на GitHub возвращает карточку
 тому, кто сдал работу, с текстом замечания. Новых прав ни то, ни другое не даёт: отправитель обязан уже иметь
@@ -65,24 +65,10 @@ class _ReviewBlock:
     text: str
 
 
-async def enter(*, room: str, task_id: str, owner: str | None, pr_url: str, why: str | None = None) -> bool:
-    """Свободная сданная карточка без другого ожидания встаёт в очередь выпуска. False — не встала."""
-    try:
-        async with get_session() as s:
-            row = await _locked(s, room, task_id)
-            if row is None or not await queue(s, row, owner, pr_url, why):
-                return False
-            await s.commit()
-            return True
-    except Exception as exc:  # очередь не должна терять уже сданный прогон
-        log.warning("release queue of %s not written: %s", task_id, type(exc).__name__)
-        return False
-
-
 async def queue(s: AsyncSession, row: RoomTaskRow, owner: str | None, pr_url: str, why: str | None = None) -> bool:
-    """То же для строки под блокировкой вызывающего, он и фиксирует запись."""
-    if (row.status != "blocked" or row.lease_holder is not None or row.waiting_until is not None
-            or (await owner_block(s, row)).active):
+    """Свободная сданная карточка без другого ожидания встаёт в очередь выпуска. False — не встала.
+    Строку блокирует и запись фиксирует вызывающий."""
+    if row.status != "blocked" or row.waiting_until is not None or not await releasable(s, row):
         return False  # пауза, ожидание или вопрос владельца: очередь их не снимает
     now = utc_naive_now()
     row.waiting_until = release_queue.due_at(owner, now)
@@ -132,11 +118,16 @@ def _waits(row: RoomTaskRow) -> bool:
                                              and not row.waiting_until and not row.waiting_reason)
 
 
-async def _returnable(s: AsyncSession, row: RoomTaskRow) -> bool:
-    if row.lease_holder is not None or row.pending_handoff_to or row.recovery_hold or not _waits(row):
+async def releasable(s: AsyncSession, row: RoomTaskRow) -> bool:
+    """Карточку никто не ведёт и не передаёт, владелец её не откладывал и вопроса к нему нет."""
+    if row.lease_holder is not None or row.pending_handoff_to or row.recovery_hold:
         return False
     until = await snooze_until(s, row.room, row.task_id)
     return (until is None or until <= utc_naive_now()) and not (await owner_block(s, row)).active
+
+
+async def _returnable(s: AsyncSession, row: RoomTaskRow) -> bool:
+    return _waits(row) and await releasable(s, row)
 
 
 async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | None) -> _ReviewBlock | None:

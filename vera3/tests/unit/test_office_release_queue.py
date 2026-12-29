@@ -195,14 +195,55 @@ async def _hold(sqlite_db, kind: str) -> None:
         await s.commit()
 
 
-@pytest.mark.parametrize("kind", ["pause", "question"])
-async def test_an_owner_block_before_entry_keeps_the_card_out_of_the_queue(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
+async def _handoff(sqlite_db, kind: str) -> None:
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(
+            **({"recovery_hold": True} if kind == "recovery" else {"pending_handoff_to": OWNER})))
+        await s.commit()
+
+
+@pytest.mark.parametrize("receiver", [True, False])
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("kind", ["pause", "question", "snooze", "recovery", "handoff"])
+async def test_a_held_card_keeps_its_ci_wait_and_asks_nobody(
+        sqlite_db, pickup, github, monkeypatch, kind, late, receiver) -> None:  # noqa: F811
     await _handed_in(sqlite_db)
-    await _hold(sqlite_db, kind)
+    hold = _handoff if kind in ("recovery", "handoff") else _hold
+
+    async def nobody(_project) -> tuple[None, str]:
+        return None, "Выпуск никому не передан"
+
+    target = broker_ci.release_target if receiver else nobody
+    monkeypatch.setattr(broker_ci, "release_target", target)
+
+    async def held_meanwhile(project):
+        await hold(sqlite_db, kind)
+        return await target(project)
+
+    if late:
+        monkeypatch.setattr(broker_ci, "release_target", held_meanwhile)
+    else:
+        await hold(sqlite_db, kind)
+    before = await _card(sqlite_db)
     github.ci("success")
     await _look(github)
     card = await _card(sqlite_db)
-    assert not release_queue.queued(card) and card.waiting_until is None
+    assert not release_queue.queued(card) and not await _requests(sqlite_db)
+    assert (card.status, card.waiting_until, card.note) == ("blocked", before.waiting_until, before.note)
+    assert card.waiting_until is not None
+
+
+async def test_an_answered_question_lets_the_green_pr_into_the_queue(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    await _hold(sqlite_db, "question")
+    github.ci("success")
+    await _look(github)
+    assert not await _requests(sqlite_db)
+    async with sqlite_db() as s:
+        await s.execute(delete(RoomTaskQuestionRow))
+        await s.commit()
+    await _look(github)
+    assert release_queue.queued(await _card(sqlite_db)) and len(await _requests(sqlite_db)) == 1
 
 
 @pytest.mark.parametrize("kind", ["pause", "question", "snooze"])

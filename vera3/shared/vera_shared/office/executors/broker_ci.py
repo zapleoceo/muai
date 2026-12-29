@@ -38,9 +38,9 @@ from vera_shared.office.executors.broker_release import (
 )
 from vera_shared.office.executors.broker_release_queue import (
     RemarkWatch,
-    enter,
     needs_rework,
     queue,
+    releasable,
     remarks_since,
     return_remarked,
 )
@@ -136,18 +136,22 @@ async def _request(card: _Card, line: str, notice: str | None, *, verified_green
     раньше, отменяет запрос и возвращает карточку. Номер сообщения постоянный, повтор второго не пишет."""
     if verified_green:
         async with _still(card) as held:
-            if held is None or await return_remarked(*held):
-                return
+            if held is None or await return_remarked(*held) or not await releasable(*held):
+                return  # на паузе и при вопросе владельцу карточка дальше ждёт с тем же зелёным CI
     owner, said = await release_target(card.hand_in.project)
     reached, settled = None, False
 
-    async def settle(s: AsyncSession) -> None:
-        nonlocal settled
+    async def to_queue(s: AsyncSession, said: str, to: str | None, why: str | None = None) -> None:
         row = await _held(s, card)
         if row is None or await needs_rework(s, row):
             raise Superseded
-        await _checked(s, row, f"{line}. Запрос на выпуск отправлен {owner}")
-        await queue(s, row, owner, card.url)
+        await _checked(s, row, f"{line}. {said}")
+        if not await queue(s, row, to, card.url, why):
+            raise Superseded  # владелец успел раньше: ни запроса, ни снятого ожидания
+
+    async def settle(s: AsyncSession) -> None:
+        nonlocal settled
+        await to_queue(s, f"Запрос на выпуск отправлен {owner}", owner)
         settled = True
 
     if owner is not None:
@@ -159,8 +163,12 @@ async def _request(card: _Card, line: str, notice: str | None, *, verified_green
         if sent and settled:
             return
         reached = owner if sent else None
-    if await _finish(card, f"{line}. {said}") and verified_green:
-        await enter(room=card.room, task_id=card.task_id, owner=reached, pr_url=card.url, why=said)
+    if not verified_green:
+        await _finish(card, f"{line}. {said}")
+        return
+    async with get_session() as s:
+        await to_queue(s, said, reached, said)
+        await s.commit()
 
 
 async def _give_back(card: _Card, remarks: str, *, from_base: bool = False) -> None:
