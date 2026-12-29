@@ -1,6 +1,7 @@
 """Выпуск после ОТК без человека: слияние, выкладка, закрытие карточки и возврат на каждом отказе."""
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -342,6 +343,34 @@ async def test_server_developer_card_goes_to_qa_without_a_person(
     async with sqlite_db() as s:
         past = await pickup_returns(s, "main", "t1")
     assert past.rework and past.reworks == 1 and past.remarks == ("Добавьте тест",)
+
+
+@pytest.mark.parametrize("value", ["", None])
+async def test_empty_switch_touches_neither_the_base_nor_github(monkeypatch, value) -> None:
+    monkeypatch.delenv(ENV, raising=False)
+    if value is not None:
+        monkeypatch.setenv(ENV, value)
+    touched = []
+
+    async def slept(_: float) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(loop, "get_engine", lambda: touched.append("base"))
+    monkeypatch.setattr(loop, "_token", lambda: touched.append("token"))
+    monkeypatch.setattr(loop.asyncio, "sleep", slept)
+    with pytest.raises(asyncio.CancelledError):
+        await loop.run_forever()
+    await loop.tick()
+    assert touched == []
+
+
+@pytest.mark.parametrize("holder", [None, "claude", "broker-claude"])
+async def test_every_other_lease_keeps_its_files_as_before(sqlite_db, holder) -> None:
+    await _passed(sqlite_db)
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(lease_holder=holder))
+        await s.commit()
+        assert [row.task_id for row in await in_work(s, "main", utc_naive_now(), "muai")] == ["t1"]
 
 
 async def test_switch_names_repositories_and_single_prs(monkeypatch) -> None:

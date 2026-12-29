@@ -52,7 +52,7 @@ async def in_work(s: AsyncSession, room: str, now: datetime, project: str | None
     return list((await s.execute(select(
         *FIELDS, task.lease_holder, task.holder_instance, task.holder_session, running.label("running"),
     ).where(task.room == room, _in_project(project), task.status.not_in(FINAL_STATUSES),
-            or_(and_(task.lease_until > now, task.lease_holder != RELEASE), running)))).all())
+            or_(and_(task.lease_until > now, task.lease_holder.is_distinct_from(RELEASE)), running)))).all())
 
 
 class Waiting:

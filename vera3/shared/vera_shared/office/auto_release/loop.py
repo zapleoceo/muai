@@ -1,4 +1,4 @@
-"""Такт выпуска раз в минуту. Пустой OFFICE_AUTO_RELEASE: ни запросов к GitHub, ни правок карточек."""
+"""Такт выпуска раз в минуту. Пустой OFFICE_AUTO_RELEASE: ни базы, ни GitHub, ни правок карточек."""
 from __future__ import annotations
 
 import asyncio
@@ -45,7 +45,8 @@ async def _alone() -> None:
 async def run_forever() -> None:
     while True:
         try:
-            await _alone()
+            if switched_on():
+                await _alone()
         except Exception as exc:
             log.warning("auto release: %s", type(exc).__name__)
         await asyncio.sleep(EVERY_S)
