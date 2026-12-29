@@ -358,6 +358,25 @@ def _item(key: str, **more) -> dict:
             "wait_elapsed": False, **more}
 
 
+#: Блоки ожидания всех карточек сразу, из тех же «Подробностей», что в открытой карточке.
+DETAILS = """async (items) => {
+  const {taskDetails} = await import(`./static/${window.build}/js/views/task-details.js`);
+  let host = document.querySelector('#wait-details');
+  if (!host) {
+    host = Object.assign(document.createElement('div'), {id: 'wait-details', className: 'page'});
+    document.querySelector('[data-view=tasks]').append(host);
+  }
+  host.replaceChildren(...items.map(item => {
+    const card = {item, events: [], performed: [], performers: [], questions: [], actions: [], estimate: null, holding: null};
+    const row = document.createElement('div'), details = taskDetails(card, item, null);
+    row.dataset.waits = item.task_id;
+    details.open = true;
+    row.append(details);
+    return row;
+  }));
+}"""
+
+
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_board_shows_why_each_card_waits(served, chromium, width):
     page, errors = await browser.open_console(chromium, served, width)
@@ -399,6 +418,7 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
         data["items"] = [*changed, *[i for i in data["items"] if i["task_id"] not in {c["task_id"] for c in changed}]]
         await page.evaluate(
             f"async () => (await import('/console/static/{STATIC_VERSION}/js/store.js')).store.refresh('tasks')")
+        await page.evaluate(DETAILS, data["items"])
 
     try:
         await page.clock.install(time=NOW)
@@ -406,21 +426,32 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
         await page.route("**/api/office-projects", lambda route: route.fulfill(json={"projects": []}))
         await page.goto(f"{served}/console/#tasks")
         await page.reload()
-        root = browser.view(page, "tasks")
+        root = browser.view(page, "tasks").locator(".board")
+        await root.locator("[data-task=w-long]").wait_for()
+        await page.evaluate("build => { window.build = build; }", STATIC_VERSION)
+        await page.evaluate(DETAILS, items)
 
         def block(key: str):
-            return root.locator(f"[data-task={key}] .kwait")
+            return page.locator(f"[data-waits={key}] .kwait")
+
+        def last(key: str):
+            return root.locator(f"[data-task={key}] .klast > p").first
+
+        # на доске блока нет: одна строка с причиной, у вышедшего срока с помехой
+        await expect(root.locator(".kwait, details")).to_have_count(0)
+        await expect(last("w-long")).to_have_text("Ждёт: замер Codex после сброса лимита 27.12")
+        await expect(last("w-release")).to_have_text("Ждёт выпуска #948")
+        await expect(last("w-none")).to_have_text("Ждёт: Причина не указана")
+        await expect(last("o-stated")).to_have_text("Мешает: " + OBSTACLE)
 
         for key in ("w-real-released", "o-external"):
             released = root.locator(f"[data-task={key}]")
-            await expect(released).not_to_contain_text("Исполнитель не назначен")
+            await expect(released.locator(".kwho")).to_have_text("Дот")
             await expect(block(key).locator("[data-wait-what]")).to_contain_text("обычный кадр")
             await expect(block(key).locator("[data-wait-by]")).to_contain_text("Условие подтверждает")
         source_hold = root.locator("[data-task=w-source-hold]")
-        await expect(source_hold.locator(".status")).to_have_text("Ждёт внешнего условия")
-        await expect(source_hold).not_to_contain_text("Исполнитель не назначен")
-        await expect(root.locator("[data-task=w-none]")).to_contain_text("Исполнитель не назначен")
-        await expect(root.locator("[data-task=o-external]")).to_contain_text("Срок проверки вышел")
+        await expect(source_hold).not_to_contain_text("Не назначен")
+        await expect(root.locator("[data-task=w-none] .kwho")).to_have_text("Не назначен")
         await expect(block("o-external").locator("[data-wait-next]")).to_contain_text("Контроль был")
 
         long = block("w-long")
@@ -463,11 +494,9 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
         await expect(block("w-long").locator("[data-wait-now]")).to_have_count(0)
         await expect(block("o-question").locator(".kwait-text")).to_have_text("question=812")
 
-        # Полная причина раскрывается на месте и карточку не открывает; открытое раскрытие переживает обновление.
+        # Полная причина раскрывается на месте.
         await long.locator("summary").click()
         await expect(long.locator(".kwait-text")).to_be_visible()
-        await expect(long.locator("summary")).to_have_attribute("aria-expanded", "true")
-        assert page.url.endswith("#tasks")  # карточка задачи не открылась
         if width == 375:
             assert await long.locator("summary").evaluate("el => el.getBoundingClientRect().height") >= 40
         await expect(block("w-task").locator(".kwait-full")).to_have_count(0)

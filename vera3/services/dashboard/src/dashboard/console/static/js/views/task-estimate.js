@@ -29,7 +29,7 @@ function share(card) {
 }
 
 /** Одно число: сколько осталось, а если сравнить не с чем, сама оценка. Остальное даёт `estimateFacts` в служебном. */
-function plan(card) {
+export function plan(card) {
   const {estimate, estimate_hours: hours} = card;
   if (!estimate || (estimate.closed ? estimate.first_hours : hours) == null) return null;
   if (estimate.closed) return ["Оценка", hoursLabel(estimate.first_hours)];
@@ -41,7 +41,6 @@ export function timeBlock(card) {
   const known = card.holding || card.work_seconds != null, parts = share(card), bar = parts.filter(([, , , seconds]) => seconds > 0);
   const totals = [
     known && ["Потрачено времени", card.work_seconds == null ? "нет данных" : work(card)],
-    plan(card),
     card.tokens != null && ["Токены", amount(card.tokens, card.tokens_uncertain, card.tokens_partial)],
   ].filter(Boolean);
   if (!totals.length) return null;

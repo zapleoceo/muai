@@ -853,19 +853,19 @@ async def test_board_live_titles_age_and_reorder_keep_the_right_action(served, c
       const root = document.createElement("div");
       const items = Array.from({length:200}, (_, i) => ({
         task_id:String(i), room:"main", title:"Задача " + i, area:"personal",
-        state:"in_progress", age_s:30, responsible:"Acer"
+        state:"in_progress", age_s:30, responsible:"Acer", progress_text:"Начали проверку"
       }));
       items.forEach((item, i) => { item.created_at = new Date(1700000000000 + i).toISOString(); });
       root.append(kanban.root);
       kanban.update({work:items});
       const first = root.querySelector(".kcard");
       const refresh = () => kanban.update({work:items});
-      items.forEach(item => { item.title += " готова"; item.age_s = 120; });
+      items.forEach(item => { item.title += " готова"; item.progress_text = "Проверили версию"; });
       refresh();
       first.click();
       const count = [...root.querySelectorAll(".kcard")].filter(el =>
         el.querySelector(".title").textContent.endsWith(" готова") &&
-        el.querySelector(".age").textContent === "2\\u00a0мин").length;
+        el.querySelector(".klast").textContent === "Проверили версию").length;
       items.reverse();
       items[0].responsible = "Cloud";
       items[0].created_at = new Date(1699999999000).toISOString();
@@ -1414,8 +1414,7 @@ async def test_phone_lands_on_real_cards_and_labels_blockers(served, chromium):
     assert await board.locator("[data-task='T-0']").evaluate("e=>e.getBoundingClientRect().width > 300")
     await shot(page, "390-queue")
     work = board.locator("[data-column='work']")
-    await playwright.expect(work.locator(".executor-line")).to_have_text(
-        ["Исполнитель Codex модель неизвестна"])
+    await playwright.expect(work.locator(".kwho")).to_have_text(["Codex"])
     blocked = board.locator("[data-column='stuck']")
     assert await blocked.get_by_text("заблокирована", exact=True).count() == 9
     assert await no_sideways_scroll(page)
