@@ -162,6 +162,12 @@ jobs:
               quick="$(cat "$RUNNER_TEMP/browser-plan")"
             fi
           fi
+          # По коду не видно, какие тесты открывают изменённый экран: привязка по именам пропустила три
+          # файла из #1307. Правка статики Пульта гонит весь браузерный набор теми же восемью группами.
+          if [ "$CI_EVENT" = pull_request ] && ! git diff --quiet "$BASE" "$CI_HEAD" -- vera3/services/dashboard/src/dashboard/console/static; then
+            browser=true
+            full_browser=true
+          fi
           echo "profile=$profile" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
@@ -495,7 +501,7 @@ jobs:
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
       && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     # Затронутым тестам на Postgres нужна база; образ тот же, что у частей полного прогона.
     services:
       postgres:
