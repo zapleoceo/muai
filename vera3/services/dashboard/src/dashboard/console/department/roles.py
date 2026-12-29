@@ -22,11 +22,13 @@ class Request:
     The engine puts the agent instruction (saved text and version from the registry) before the first system
     message. The role supplies only project rules, protocol and data; a copy of the instruction is refused.
     `memo` replaces `row["memo"]`, an empty one keeps what is there.
+    `models` limits this turn to these subscription models of the role's queue.
     """
 
     messages: list[Row]
     options: Row = field(default_factory=dict)  # Broker fields: max_tokens, temperature, response_format, no_shell
     memo: Row = field(default_factory=dict)
+    models: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
