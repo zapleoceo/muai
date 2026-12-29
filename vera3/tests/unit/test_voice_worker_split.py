@@ -26,11 +26,13 @@ FUNCTIONS = {
         "say": ["send", "text"],
         "ack_text": ["instruction"],
         "failed_text": ["instruction"],
+        "request_line": ["row"],
     },
 }
 PRIVATE = {
     "voice_step": {"_resolve", "_reason"},
     "voice_open": {"_ms"},
+    "voice_texts": {"_short"},
 }
 CONSTANTS = {
     "voice_worker": {"POLL_S", "REVIVE_EVERY_S"},
@@ -58,14 +60,13 @@ def test_every_external_function_kept_its_place_and_parameters():
     for name, expected in FUNCTIONS.items():
         assert _own(_module(name)) == expected, name
     names = [function for functions in FUNCTIONS.values() for function in functions]
-    assert len(names) == len(set(names)) == 8  # каждая функция ровно в одном модуле
+    assert len(names) == len(set(names)) == 9  # каждая функция ровно в одном модуле
 
 
 def test_private_helpers_moved_with_their_callers():
     for name, expected in PRIVATE.items():
         assert set(_own(_module(name), private=True)) == expected, name
     assert _own(_module("voice_worker"), private=True) == {}
-    assert _own(_module("voice_texts"), private=True) == {}
     assert _own(_module("voice_failures"), private=True) == {}
 
 
