@@ -1,7 +1,7 @@
 """An executor lacks what he should have: PM opens the card that fixes it, and the stopped card waits for that one."""
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
@@ -11,6 +11,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.redact_view import redact_view
 from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_cancel import apply_cancel
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import MAX_DEPENDS_ON
 from vera_shared.room.task_open import open_in_session
@@ -19,6 +20,7 @@ from vera_shared.timeutil import utc_naive_now
 
 PREFIX = "pm-lack-"
 MAX_LACK = 1000
+_SOURCE = "room_task:"
 _RIGHTS = ("Выдачу прав, деньги и сообщения людям решает владелец: если без этого нельзя, задайте ему один вопрос "
            "в этой карточке.")
 
@@ -52,7 +54,7 @@ async def link(db: AsyncSession, task: Task, block: int, ref: str, lack: str, re
             db, room=task.room, task_id=key, agent=pm_engine.PM, title=f"Доработка: {lack}"[:200],
             project=task.project, priority=task.priority, auto_pickup=True, responsible=PM_WAITING_ASSIGNEE,
             next_action=_step(task.task_id, lack, redact_view(reason)),
-            refs=[{"kind": "source", "ref": f"room_task:{task.task_id}"}])
+            refs=[{"kind": "source", "ref": f"{_SOURCE}{task.task_id}"}])
     now = utc_naive_now()
     task.depends_on = [*(task.depends_on or ()), *([] if key in (task.depends_on or ()) else [key])]
     task.updated_at = now
@@ -65,6 +67,21 @@ async def link(db: AsyncSession, task: Task, block: int, ref: str, lack: str, re
     await record_event(db, room=task.room, task_id=task.task_id, kind="blocked", agent=pm_engine.PM,
                        source_kind=SERVICE, fencing_token=task.fencing_token, text=f"depends_on={key}", at=now)
     return key
+
+
+async def withdraw_unneeded(db: AsyncSession) -> None:
+    """An improvement goes with the cards that needed it. Its running executor stops when the lease is gone."""
+    for lack in list(await db.scalars(select(Task).where(
+            Task.room == office_room(), Task.task_id.startswith(PREFIX, autoescape=True),
+            Task.status.not_in(FINAL_STATUSES)).order_by(Task.task_id).with_for_update())):
+        source = next((ref["ref"].removeprefix(_SOURCE) for ref in lack.refs or ()
+                       if str(ref.get("ref")).startswith(_SOURCE)), "")
+        needed = [card for card in await db.scalars(select(Task).where(Task.room == lack.room, or_(
+            Task.task_id == source, cast(Task.depends_on, String).contains(lack.task_id, autoescape=True))))
+            if card.task_id == source or lack.task_id in card.depends_on]
+        if needed and all(card.status in FINAL_STATUSES for card in needed):
+            await apply_cancel(db, lack, agent=pm_engine.PM, fencing_token=lack.fencing_token,
+                               reason=f"Доработка больше не нужна: {', '.join(card.task_id for card in needed)} уже закрыты.")
 
 
 async def cancelled(db: AsyncSession, task: Task, last: Event) -> Task | None:

@@ -37,11 +37,14 @@ _QUESTION = (
 _BLOCK = (
     "Карточка заблокирована, исполнителя у неё нет. Сними блокировку по известному правилу или задай один вопрос.\n"
     "Верни объект JSON с полями kind, ref, text.\n"
-    "kind: rule — причина та же, что в одном из rules, и его способ здесь применим, ref — id этого правила; "
+    "Сначала сверь reason с заданием карточки task: что просили и что уже есть в отчёте.\n"
+    "kind: finished — просили именно этот отчёт, замер или проверку, и они есть в reason, либо в task сказано, что карточку "
+    "ведёт или закроет другой. Отказ, который задание просило записать, это тоже результат. text — что сделано, одним "
+    "предложением; rule — причина та же, что в одном из rules, и его способ здесь применим, ref — id этого правила; "
     "same — то же самое уже спрошено в open_questions, ref — номер вопроса; question — случай новый.\n"
     "Если в данных есть improvements, доступен ещё kind lack: исполнителю не хватает доступа, инструмента, данных или "
-    "инструкции, которые по его работе у него должны быть, и это устраняется доработкой. Тогда ref — id такой же "
-    "доработки из improvements или пусто, text — чего не хватает и как проверить, что появилось. Порядок выбора: rule, same, lack, question.\n"
+    "инструкции, без которых задание из task не выполнить, и это устраняется доработкой. Чего задание не просит, то не нехватка. Тогда ref — id такой же "
+    "доработки из improvements или пусто, text — чего не хватает и как проверить, что появилось. Порядок выбора: finished, rule, same, lack, question.\n"
     "text при question: один понятный вопрос, что мешает, что уже пробовали и какое решение нужно. "
     "Ответ станет правилом, поэтому спрашивай о способе, а не о разовом разрешении.\n"
     "Не спрашивай об общем порядке и о том, кого назначить: назови конкретный шаг и чего именно для него нет. "
@@ -56,7 +59,7 @@ _PR = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d{1,9})(?:[/?#].*)
 
 
 class BlockVerdict(NamedTuple):
-    kind: str  # rule, same, lack or question
+    kind: str  # finished, rule, same, lack or question
     ref: str
     text: str
 
@@ -159,6 +162,6 @@ def block_verdict(answer: str) -> BlockVerdict | None:
     if not isinstance(data, dict):
         return None
     kind, ref, text = (str(data.get(key) or "").strip() for key in ("kind", "ref", "text"))
-    if kind not in ("rule", "same", "lack", "question") or not (text if kind in ("lack", "question") else ref):
+    if kind not in ("finished", "rule", "same", "lack", "question") or not (ref if kind in ("rule", "same") else text):
         return None
     return BlockVerdict(kind, ref, text[:MAX_QUESTION_CHARS])
