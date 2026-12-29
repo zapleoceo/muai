@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import or_, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.delivered import DEPLOYED
 from vera_shared.office.janitor.github import get_cache, pr_statuses
 from vera_shared.office.janitor.prs import PrRef, PrStatus
 from vera_shared.room.release_wait import CLOSED_UNMERGED, release_reason, release_ref
@@ -50,7 +51,7 @@ async def _check(room: str, refs: list[PrRef]) -> dict[PrRef, PrStatus | None]:
 
 def _stage(status: PrStatus) -> str | None:
     if status.deployed:
-        return "выкладка подтверждена, ждёт приёмки"
+        return DEPLOYED
     if status.merged:
         return "влит, ждёт подтверждённой выкладки"
     if status.state == "closed":

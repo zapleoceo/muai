@@ -15,6 +15,7 @@ import time
 from datetime import UTC, datetime
 
 from vera_shared.llm.usage_receipts import save_receipt
+from vera_shared.office.auto_release.config import pull_of
 from vera_shared.office.executors.broker_alerts import alert_quota_cycle, alert_stopped
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_check import answered, locate, too_early, unclear
@@ -28,7 +29,7 @@ from vera_shared.office.executors.broker_faults import (
     temporary_return,
 )
 from vera_shared.office.executors.broker_guard import handover_problem
-from vera_shared.office.executors.broker_instructions import UNCHECKED
+from vera_shared.office.executors.broker_instructions import PROPOSED, UNCHECKED
 from vera_shared.office.executors.broker_journal import journal, read_rest
 from vera_shared.office.executors.broker_lease import lease_held, release_run, report
 from vera_shared.office.executors.broker_marks import UNREAD_MAX_S
@@ -111,6 +112,9 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict, outcome:
         run.ci = full_ci(run.project_key, run.pr.url, full_sha(published))
         if run.ci is not None:
             run.release_request = "Запрос на выпуск уйдёт после проверки CI исходного PR"
+            return
+        if pull_of(run.pr.url) and PROPOSED not in (run.pr.notice or ""):
+            run.release_request = "Выпуск ведёт сервер"
             return
         run.release_to, run.release_request = await release_target(run.project_key)
 

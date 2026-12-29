@@ -110,6 +110,9 @@ SERVICES = [
      "vera3/services/bot-telegram/src/bot_telegram/office_closures.py", "при настроенном владельце"),
     ("service:office-closure-notices", "Доставка итогов задач Офиса", 10,
      "vera3/services/bot-telegram/src/bot_telegram/office_notice_worker.py", "при включённом новом пути доставки"),
+    ("service:broker-catalog", "Брокер: ночное обновление каталога моделей", 86400,
+     "AIbroker/src/aibroker/services/nightly_catalog.py",
+     "раз в сутки после CATALOG_REFRESH_HOUR_ICT, в проде 03:00; до трёх попыток за ночь; итог в журнале Брокера, catalog.nightly"),
 ]
 MEDIA_UPKEEP_ID = "service:media-upkeep"
 MEDIA_UPKEEP_TITLE = "Обслуживание очереди медиа"
