@@ -63,7 +63,7 @@ async def test_a_bot_with_an_old_snapshot_sends_nothing(pg, monkeypatch, state):
             (await db.get(RoomTaskRow, ("main", "t"))).project = "muai"
             if state == "reminder":
                 claim.body = {**claim.body, "at": "2000-01-01T00:00:00"}
-    query_width = 4 if state == "reminder" else 5  # the columns of the query to stop: a reminder, a claim
+    query_width = 5 if state == "reminder" else 6  # the columns of the query to stop: a reminder, a claim
     execute = AsyncSession.execute
 
     async def gated(self, statement, *args, **kwargs):

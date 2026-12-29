@@ -148,7 +148,8 @@ async def _dispatcher_ready(db: AsyncSession, now: datetime) -> bool:
         return False
 
 
-def _not_paused_by_owner() -> ColumnElement[bool]:
+def not_paused_by_owner() -> ColumnElement[bool]:
+    """A condition on the card of the query."""
     pause = (select(Event.kind).where(Event.room == Task.room, Event.task_id == Task.task_id, pause_slots()[OWNER_PAUSE])
              .order_by(Event.id.desc()).limit(1).correlate(Task).scalar_subquery())
     return func.coalesce(pause, "") != "paused"
@@ -158,7 +159,7 @@ def _dispatcher_mark(mark: AliasedClass[Item]) -> ColumnElement[bool]:
     body = mark.body
     return and_(body["state"].as_string() == pm_engine.WITH_DISPATCHER, body["version"].as_integer() == _VERSION,
                 body["room"].as_string() == Question.room, body["task_id"].as_string() == Question.task_id,
-                body["qid"].as_integer() == Question.qid, _not_paused_by_owner())
+                body["qid"].as_integer() == Question.qid, not_paused_by_owner())
 
 
 def _dispatcher_scope() -> ColumnElement[bool]:
@@ -219,6 +220,7 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
     With PM switched off a new question is routed at once, otherwise PM has its time first. The owner gets it by the
     rule of `first_responder`, or when the time after the repeat is over: both laptops may be off, and an open question
     locks the card. A question of a personal card stays with Duet and DOT, one of a card paused by the owner waits.
+    A reply of Duet or DOT gives them one more window.
 
     failed: questions that raised an error in this pass. They are left out, the others go on.
     """
@@ -235,7 +237,7 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
         repeated_at = mark.body[pm_engine.REPEATED].as_string()
         # Counted from the repeat itself: `until` is the deadline of the first request.
         unanswered = and_(repeated_at <= (now - pm_engine.PRIVATE_WINDOW).isoformat(timespec="seconds"),
-                          ~personal_card(Task), _not_paused_by_owner())
+                          ~personal_card(Task), not_paused_by_owner(), ~pm_engine.taken_up(now))
         silent = and_(state == pm_engine.WITH_PRIVATE, or_(and_(repeated_at.is_(None), due), unanswered))
         query = _open_questions(mark, delivery).where(or_(left, offered, silent))
         if (qid := await _lock_candidate(db, query.where(Question.qid.not_in([*await in_jira(db), *failed])))) is None:
@@ -250,7 +252,8 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
                     if is_personal(task):  # lower() of a database may miss a Cyrillic name in capitals
                         failed.add(qid)
                         return True
-                    held.body = {**held.body, "state": pm_engine.WITH_OWNER, "at": now.isoformat(timespec="seconds")}
+                    held.body = {**held.body, "state": pm_engine.WITH_OWNER, pm_engine.AUTOMATIC: True,
+                                 "at": now.isoformat(timespec="seconds")}
                 elif held and held.body["state"] == pm_engine.WITH_PRIVATE:
                     held.body = {**held.body, pm_engine.REPEATED: now.isoformat(timespec="seconds")}
                     await _request(db, question, repeat=True)

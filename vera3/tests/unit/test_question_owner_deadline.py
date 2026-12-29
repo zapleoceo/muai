@@ -12,7 +12,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office import pm_engine, question_handoff
-from vera_shared.room import owner_actions, questions, tasks
+from vera_shared.room import messages, owner_actions, questions, tasks
+from vera_shared.room.office_report import task_link
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
@@ -60,6 +61,8 @@ async def test_the_owner_gets_the_question_once_and_his_reply_unlocks_the_card(s
         assert not await _pass(monkeypatch, send, start + 2 * WINDOW + later)
     send.assert_awaited_once()
     assert len(await _requests()) == 4
+    for text in send.await_args.args:  # the number and the link, the text stays in the dashboard
+        assert "Какой формат" not in text and "Исходное" not in text and task_link(T, R) in text
 
     chat = NS(id=OWNER, type="private")
     sent = NS(chat=chat, message_id=101, from_user=NS(id=BOT), text=send.await_args.args[1])
@@ -114,7 +117,7 @@ async def test_an_old_question_is_reminded_a_day_after_it_reached_the_owner(sqli
     assert await _pass(monkeypatch, send, sent)
     assert not await _pass(monkeypatch, send, sent + bot.REMIND_AFTER - timedelta(minutes=1))
     assert await _pass(monkeypatch, send, sent + bot.REMIND_AFTER)
-    assert "Напоминание" in send.await_args.args[1]
+    assert "Напоминание" in send.await_args.args[1] and "Какой формат" not in send.await_args.args[1]
 
 
 async def test_a_card_paused_by_the_owner_waits_until_he_resumes_it(sqlite_db, monkeypatch):
@@ -127,3 +130,56 @@ async def test_a_card_paused_by_the_owner_waits_until_he_resumes_it(sqlite_db, m
     assert not await _pass(monkeypatch, send, start + 3 * WINDOW)
     await owner_actions._set_owner_pause(R, T, "Дальше", paused=False, actor="owner")
     assert await _pass(monkeypatch, send, start + 3 * WINDOW)
+
+
+async def _to_the_owner(monkeypatch: pytest.MonkeyPatch, send: AsyncMock, start: datetime) -> datetime:
+    """Both requests are over. Returns the moment when the question is for the owner."""
+    for passed in range(2):
+        assert not await _pass(monkeypatch, send, start + passed * WINDOW)
+    return start + 2 * WINDOW
+
+
+@pytest.mark.parametrize("step", ["claim", "retry", "reminder"])
+async def test_a_pause_after_the_handover_stops_every_message(sqlite_db, monkeypatch, step):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    await _ask(project="muai")
+    send = AsyncMock(side_effect=[ConnectionRefusedError(), 102] if step == "retry" else [101, 102])
+    at = await _to_the_owner(monkeypatch, send, utc_naive_now())
+    if step == "claim":
+        assert await question_handoff.route_next(at, set())  # the pause comes between the two transactions
+    else:
+        assert await _pass(monkeypatch, send, at)
+        at += bot.REMIND_AFTER if step == "reminder" else timedelta(hours=1)
+    before = send.await_count
+    await owner_actions._set_owner_pause(R, T, "Пауза", paused=True, actor="owner")
+    assert not await _pass(monkeypatch, send, at) and send.await_count == before
+    await owner_actions._set_owner_pause(R, T, "Дальше", paused=False, actor="owner")
+    assert await _pass(monkeypatch, send, at) and send.await_count == before + 1
+
+
+@pytest.mark.parametrize("agent,session,waits", [("claude-duet", None, True), ("dot", "DOT", True), ("dot", "dev", False)])
+@pytest.mark.parametrize("to_question", [True, False])
+async def test_a_fresh_reply_of_a_curator_gives_one_more_window(sqlite_db, monkeypatch, agent, session, waits, to_question):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    qid, send = await _ask(), AsyncMock(return_value=101)
+    at = await _to_the_owner(monkeypatch, send, utc_naive_now())
+    reply_to = questions.question_message_id(qid) if to_question else pm_engine.request_id(qid, agent, repeat=True)
+    posted, _ = await messages.post_message(room=R, message_id="busy", from_agent=agent, from_session=session, task_id=T,
+                                            status="ack", body="Разбираюсь", in_reply_to=reply_to)
+    async with get_session() as db:
+        (await db.get(RoomMessageRow, posted["id"])).created_at = at - timedelta(minutes=1)
+    assert await _pass(monkeypatch, send, at) != waits
+    if waits:
+        assert await _pass(monkeypatch, send, at + WINDOW)
+    send.assert_awaited_once()
+
+
+async def test_a_confirmed_need_keeps_the_text_and_the_reason(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    qid, send = await _ask(), AsyncMock(return_value=101)
+    at = await _to_the_owner(monkeypatch, send, utc_naive_now())
+    assert await question_handoff.route_next(at, set())
+    await messages.post_message(room=R, message_id="need", from_agent="claude-duet", task_id=T, status=pm_engine.CONFIRMS,
+                                body="Решает только Дима", in_reply_to=pm_engine.request_id(qid, "claude-duet"))
+    assert await _pass(monkeypatch, send, at)
+    assert "Какой формат даты?" in send.await_args.args[1] and "Решает только Дима" in send.await_args.args[1]
