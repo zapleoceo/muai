@@ -163,6 +163,7 @@ async def test_opencode_quota_loads_in_its_subscription_drawer(served, chromium,
     monkeypatch.setitem(shared.WIDTHS, 320, 700)
     page, errors = await shared.open_console(chromium, served, width, "#broker-subscriptions")
     quota_reads = 0
+    quota_data = GO_QUOTA
     broker_unreachable = False
 
     async def data(route):
@@ -174,7 +175,7 @@ async def test_opencode_quota_loads_in_its_subscription_drawer(served, chromium,
                 await route.fulfill(status=503, json={"detail": "Unavailable"})
                 return
         result = {"subscriptions": {"accounts": [ACCOUNT, GO_ACCOUNT]},
-                  "providers": {"opencode_go": GO_QUOTA}}.get(path, {})
+                  "providers": {"opencode_go": quota_data}}.get(path, {})
         await route.fulfill(json=result)
 
     await page.route("**/console/api/studio/broker/**", data)
@@ -214,15 +215,32 @@ async def test_opencode_quota_loads_in_its_subscription_drawer(served, chromium,
     assert await quota.get_by_text("Последнее успешное чтение", exact=False).text_content() == last_reading
     assert await period.input_value() == "168"
     assert quota_reads == 2
-    errors.remove("Failed to load resource: the server responded with a status of 503 (Service Unavailable)")
+    unavailable = "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+    errors.remove(unavailable)
     broker_unreachable = False
-    await page.locator("button.tool[title=Обновить]").click()
+    refresh = page.locator("button.tool[title=Обновить]")
+    await refresh.click()
     await quota.get_by_text("Доступно", exact=True).wait_for()
     assert await period.input_value() == "168"
     assert quota_reads == 3
+
+    quota_data = None
+    await refresh.click()
+    blank = quota.get_by_text("Данные квоты недоступны", exact=True)
+    await blank.wait_for()
+    broker_unreachable = True
+    await refresh.click()
+    retry = quota.get_by_role("button", name="Повторить", exact=True)
+    await retry.wait_for()
+    errors.remove(unavailable)
+    broker_unreachable = False
+    await retry.click()
+    await blank.wait_for()
+    assert await retry.count() == 0 and quota_reads == 6
+
     await close.click()
     await page.clock.fast_forward(300_000)
-    assert await quota.count() == 0 and quota_reads == 3
+    assert await quota.count() == 0 and quota_reads == 6
     assert not errors
     await page.context.close()
 

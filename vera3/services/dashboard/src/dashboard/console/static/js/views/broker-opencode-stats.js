@@ -73,7 +73,10 @@ export function openCodeStats(slot) {
       if (stopped || !slot.isConnected) return;
       if (current) show({ ...current, refresh_failed: true, windows: (current.windows ?? []).map(window =>
         window.percent_used == null ? window : { ...window, state: "stale" }) });
-      else body.replaceChildren(errorPanel(err, refresh));
+      else {
+        snapshot = undefined;
+        body.replaceChildren(errorPanel(err, refresh));
+      }
     } finally {
       reading = false;
     }
