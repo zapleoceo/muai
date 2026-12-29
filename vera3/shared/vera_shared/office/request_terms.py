@@ -33,8 +33,10 @@ def from_owner(source: str | None, meta: dict[str, Any] | None) -> bool:
     return source == VOICE_COMMAND and meta.get("author_role") == "self"
 
 
-def terms(*, owner: bool) -> str:
+def terms(*, owner: bool | None) -> str:
     """Условия работы по входящему для карточки и для PM."""
+    if owner is None:
+        return " ".join(("Карточка Офиса.", OWNER_WAITS, _DO))
     whose = ("Поручение владельца.", OWNER_WAITS, _SEND) if owner else ("Просьба не от владельца.", OWNER_WAITS)
     return " ".join((*whose, _DO))
 
@@ -49,6 +51,6 @@ def kind_note(kind: str) -> str:
 
 def without_terms(text: str | None) -> str | None:
     """Слова самих условий («платёж», «доступ») не делают каждый вопрос по карточке вопросом владельцу."""
-    for known in (terms(owner=True), terms(owner=False), *map(kind_note, KINDS)):
+    for known in (terms(owner=True), terms(owner=False), terms(owner=None), *map(kind_note, KINDS)):
         text = text.replace(known, "") if text else text
     return text
