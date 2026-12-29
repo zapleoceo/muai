@@ -155,8 +155,12 @@ eight groups: which tests open a screen cannot be read from the code (#1307, #13
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After deployment, `full-after-merge` starts `deploy.yml` with `background=true` and the verified
-revision. The background workflow cannot deploy. Manual runs without a receipt use their own queue.
+After a confirmed deployment, the `full-after-merge` job starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
+server groups on `master` and includes Chromium when the selected revision affects the interface.
+It compares against the last verified full Chromium ancestor, covering all merges since that run.
+If there is no usable evidence, it runs Chromium.
+The full Chromium suite also runs nightly, and a manually started background run keeps the full suite by default.
+The background workflow cannot deploy. Manual runs without a receipt use their own queue.
 `sqlite_db` creates the tables once per process and hands every test a copy of that file:
 creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
 Images are built early only when a Dockerfile or a dependency list changed; otherwise the deploy builds
@@ -167,8 +171,8 @@ them and returns the previous ones if they fail. Migrations are never rolled bac
 Decision of the owner, 29.12.2026. A pull request that touches only documentation, `vera3/tests/` or the
 settings listed in `ci_static_scope.py` runs the `docs` and `quality` gates, without pytest, Chromium and image
 builds. One other file in the diff brings the affected tests back; scripts, migrations and dependency lists
-are not settings. An empty or unreadable diff waives nothing. The full run on `master` and a manual recovery
-always run every test, so a test broken in such a pull request shows up there.
+are not settings. An empty or unreadable diff waives nothing. Full server runs cover the server tests.
+The nightly Chromium workflow covers the entire browser suite.
 
 Edits of `vera3/docs/**/*.md` alone still start nothing at all. Starting CI for them would also deploy and
 run the full suite after every merge of a page.

@@ -207,6 +207,9 @@ def test_workflow_requires_premerge_and_browser_scope():
     jobs = workflow["jobs"]
     assert "ready_for_review" in triggers
     assert workflow["env"]["CI_BACKGROUND"] == "${{ inputs.background == true }}"
+    run = jobs["full-after-merge"]["steps"][0]["run"]
+    assert "-f background=true -f affected_browser_only=true" in run
+    assert workflow[True]["workflow_dispatch"]["inputs"]["affected_browser_only"]["default"] is False
     assert "CI_PREMERGE" not in workflow["env"]  # no pull request runs the full suite
     assert "postgres" in jobs["test"]["services"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
