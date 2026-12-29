@@ -6,7 +6,7 @@ from functools import partial
 
 from vera_shared import flags
 
-from dashboard import watchdog_loop
+from dashboard import dependency_ready, watchdog_loop
 from dashboard.console import (
     office_qa_role,
     office_telemetry,
@@ -38,6 +38,7 @@ def runs_in_console() -> bool:
 def specs(bybit_wake: asyncio.Event) -> list[Spec]:
     found = [
         Spec("room-watchdog", watchdog_loop.watchdog_loop),
+        Spec("office-dependency-ready", dependency_ready.loop),
         Spec("prompt-nightly", prompt_nightly.loop, LONG_S),
         Spec("office-telemetry", office_telemetry.office_telemetry_loop),
         Spec("inbox-worker", inbox_worker.loop),
