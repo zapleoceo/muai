@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_office_broker_ci import (  # noqa: F401
+    BASE,
     OWNER,
     PRINCIPAL,
     _card,
@@ -93,6 +94,19 @@ async def test_green_draft_is_not_handed_over(sqlite_db, pickup, github) -> None
     github.draft = False
     await _look(github)
     assert release_queue.who(await _card(sqlite_db)) == OWNER
+
+
+@pytest.mark.parametrize(("pr", "base"), [(834, BASE), (833, "d" * 40)], ids=["different-pr", "different-base"])
+async def test_retry_requires_ci_linked_to_original_pr_and_base(
+        sqlite_db, pickup, github, monkeypatch, pr, base) -> None:  # noqa: F811
+    await _offline(sqlite_db, github, monkeypatch)
+    await _grant(OWNER, PRINCIPAL)
+    monkeypatch.setattr(broker_release_retry, "owner_live", _live)
+    github.runs.clear()
+    github.ci("success", pr=pr, base=base)
+    await _look(github)
+    assert await _messages(sqlite_db) == []
+    assert release_queue.who(await _card(sqlite_db)).startswith(release_queue.NOBODY)
 
 
 async def test_review_returns_work_before_release_is_retried(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811

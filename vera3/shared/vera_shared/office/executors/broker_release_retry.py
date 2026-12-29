@@ -136,7 +136,7 @@ async def retry_releases(client: httpx.AsyncClient) -> None:
                 candidate = await _pending(s, row) if row is not None else None
                 if candidate is None or not await owner_allowed(s, owner, candidate.hand_in.project):
                     continue
-            if (await ci_state(client, candidate.check)).outcome == "green":
+            if (await ci_state(client, candidate.check, exact_pr=True)).outcome == "green":
                 await _deliver(candidate, owner)
         except Exception as exc:  # A failed lookup must not stall the CI watch or another card.
             log.warning("retry of release for %s: %s", key, type(exc).__name__)

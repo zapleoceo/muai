@@ -52,7 +52,7 @@ async def _json(client: httpx.AsyncClient, path: str, **params: Any) -> Any:
     return (await client.get(f"{API}/repos/{OWNER}/{path}", params=params)).raise_for_status().json()
 
 
-async def ci_state(client: httpx.AsyncClient, on: CiCheck) -> CiState:
+async def ci_state(client: httpx.AsyncClient, on: CiCheck, *, exact_pr: bool = False) -> CiState:
     pull = await _json(client, f"{on.repo}/pulls/{on.pr}")
     head = str(pull["head"]["sha"])
     if pull["state"] != "open":
@@ -64,6 +64,13 @@ async def ci_state(client: httpx.AsyncClient, on: CiCheck) -> CiState:
     item = {"repo": on.repo, "sha": head}
     runs = [run for run in (await _json(client, f"{on.repo}/actions/runs", event="pull_request", head_sha=head,
                                         per_page=100))["workflow_runs"] if qa_source.own_run(item, run)]
+    if exact_pr:
+        submitted = {**item, "pr": on.pr}
+        base = (pull.get("base") or {}).get("sha")
+        linked = qa_source.latest_linked_run(submitted, runs)
+        if not base or linked is None or not qa_source.own_run({**submitted, "review_base": base}, linked):
+            return CiState("pending", head)
+        runs = [linked]
     judged = [run for run in runs if run["conclusion"] not in NO_VERDICT]
     if any(run["status"] != "completed" for run in runs) or not judged:
         return CiState("pending", head)
