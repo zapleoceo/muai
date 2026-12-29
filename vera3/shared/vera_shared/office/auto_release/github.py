@@ -156,12 +156,12 @@ class GitHub:
         """Подходит успешный прогон этого слияния или более новый, который его содержит. Второе значение:
         последний успешный прогон без него.
         over: слияние отменили коммитом или вернули версию без него."""
-        going, base, failed = None, None, []
+        going, base, unpassed = None, None, []
         for run in runs:
             if run["status"] != "completed":
                 going = going or run
             elif run["conclusion"] != "success":
-                failed.append(run)
+                unpassed.append(run)
             elif await good(rule, run):
                 if run["head_sha"] == sha:
                     return Outcome("green", run), None
@@ -175,14 +175,17 @@ class GitHub:
                 break
         if going:
             return Outcome("running", going), base
-        own = next((r for r in failed if r["head_sha"] == sha), None)
-        if own is None and not (failed and await self._contains(rule, failed[0], sha)):
-            return Outcome("none"), base
-        # по номеру, а не по времени: повтор старого прогона стартует позже соседнего, номер у него прежний
-        by_number = sorted(failed, key=lambda r: r["run_number"])
-        red = next((r for r in by_number if r["conclusion"] in RED), None)
-        first = own is not None and red is not None and red["head_sha"] == sha
-        return Outcome("red", own if first else failed[0], first=first, alone=by_number[0]["head_sha"] == sha,
+        # Отмена не доказывает сбой. Но снятая проверка предыдущего слияния
+        # по-прежнему мешает считать следующее слияние единственным виновником.
+        failed = [r for r in unpassed if r["conclusion"] in RED]
+        if not any(r["head_sha"] == sha for r in failed) and not (
+                failed and await self._contains(rule, failed[0], sha)):
+            return Outcome("none", next((r for r in unpassed if r["head_sha"] == sha), None)), base
+        # Повтор старого прогона стартует позже соседнего, номер у него прежний.
+        red = min(failed, key=lambda r: r["run_number"])
+        first = red["head_sha"] == sha
+        alone = min(unpassed, key=lambda r: r["run_number"])["head_sha"] == sha
+        return Outcome("red", red if first else failed[0], first=first, alone=alone,
                        green=base and base["head_sha"]), base
 
     async def _contains(self, rule: Rule, run: Row, sha: str) -> bool:
