@@ -13,6 +13,7 @@ from vera_shared.office.executors.broker_pr import API, _number, github_repos
 from vera_shared.redact_view import redact_view
 from vera_shared.room import qa_source
 from vera_shared.room.ci_wait import OWNER, CiCheck
+from vera_shared.room.github_review import last_decision
 
 log = logging.getLogger(__name__)
 Row = dict[str, Any]
@@ -103,6 +104,18 @@ async def failures(client: httpx.AsyncClient, on: CiCheck, run: Row) -> str:
     red = [job for job in jobs if job["conclusion"] in _FAILED]
     logs = {str(job["name"]): await _log(client, on.repo, job) for job in red[:LOGS]}
     return _report([str(job["name"]) for job in red] or ["не названы"], logs)
+
+
+async def block_remarks(client: httpx.AsyncClient, repo: str, number: int, sha: str) -> str | None:
+    """Текст отзыва GitHub, который остановил этот SHA. None: последнее решение не BLOCK. Секреты скрыты."""
+    reviews: list[Row] = []
+    for page in range(1, 6):
+        rows = await _json(client, f"{repo}/pulls/{number}/reviews", per_page=100, page=page)
+        reviews.extend(rows)
+        if len(rows) < 100:
+            break
+    decision, text = last_decision(reviews, sha)
+    return redact_view(text) or "Причина в отзыве не указана" if decision == "block" else None
 
 
 def _passing(r: httpx.Response) -> bool:

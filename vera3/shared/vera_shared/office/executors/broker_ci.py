@@ -210,13 +210,13 @@ class CiWatch:
         if time.monotonic() < self._at:
             return
         self._at = time.monotonic() + EVERY_S
-        try:  # замечания сообщением не зависят от GitHub
-            await self._remarks.poke()
-        except Exception as exc:
-            log.warning("remarks of released cards: %s", type(exc).__name__)
         token = _token()
         async with httpx.AsyncClient(timeout=TIMEOUT_S, transport=self._transport,
                                      headers=github_headers(token) if token else None) as client:
+            try:  # сбой GitHub не мешает замечаниям, пришедшим сообщением
+                await self._remarks.poke(client)
+            except Exception as exc:
+                log.warning("remarks of released cards: %s", type(exc).__name__)
             for card in await _cards():
                 try:
                     await _look(client, card)
