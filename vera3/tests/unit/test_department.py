@@ -12,7 +12,9 @@ from dashboard.console import studio_broker
 from dashboard.console.department import (
     api,
     documents,
+    factories,
     routing,
+    sending,
     store,
     worker,
 )
@@ -313,3 +315,34 @@ async def test_broker_failure_shows_reason(broker, monkeypatch, code, shown):
     await worker.tick(schedule=False)
     result = await api.event_detail(event["id"])
     assert result["state"] == "failed" and shown in result["error"]
+
+
+@pytest.mark.parametrize(("crashes", "state", "code"), [
+    (1, "done", "cli_error"), (1, "done", "sandbox_unavailable"), (worker.REPAIRS + 1, "failed", "cli_error")])
+async def test_crashed_model_process_repeats_only_the_turn(broker, monkeypatch, crashes, state, code):
+    fake, answers = broker
+    await api.save_grants(DUTY["agent"], api.Grants(rev=0, tools=["knowledge.save"], documents=[]))
+    await api.save_duty("duty", api.Duty(**DUTY))
+    event = await api.receive(api.Incoming(**EVENT))
+    answers[1] = {"actions": [{"tool": "knowledge.save",
+                               "args": {"id": "new", "rev": 0, "title": "Итог", "text": "Текст"}}]}
+    detail, lost = studio_broker.job_detail, []
+
+    async def crashed(job, *, cancel=False):
+        if len(fake.calls) > 1 and len(lost) < crashes:
+            lost.append(job)
+            return {"agent": "staff-iris", "status": "error", "error_code": code}
+        return await detail(job, cancel=cancel)
+    monkeypatch.setattr(studio_broker, "job_detail", crashed)
+    monkeypatch.setattr(sending, "PAUSE", -1)
+    for _ in range(12):
+        await worker.tick(schedule=False)
+    result = await api.event_detail(event["id"])
+    assert result["state"] == state and len(fake.calls) == 1 + min(crashes + 1, 1 + worker.REPAIRS)
+    assert [d["rev"] for d in await st.rows("document")] == [1]
+
+
+async def test_wrong_caption_is_corrected_before_anything_is_ordered():
+    with pytest.raises(HTTPException) as error:
+        factories.validate("editor.text_photo", {"target": "owner", "caption": "[a](https://openai.com/a) коротко"})
+    assert error.value.status_code == 422 and "сейчас 9" in error.value.detail

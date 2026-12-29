@@ -27,15 +27,12 @@ function confirmedStage(r) {
   if (r.state === "other") return "Проверить целевую ветку";
   if (r.state === "draft") return "Черновик";
   if (r.state === "merged") {
-    const conflict = r.changed ? " · другая версия" : r.qa && !["qa_passed", "qa_deployed"].includes(r.qa)
-      ? " · сверить с ОТК" : "";
+    const conflict = r.changed ? " · другая версия" : "";
     return RELEASE[r.release] && RELEASE[r.release] + conflict;
   }
   if (r.changed) return "Новый коммит · сверить версию";
-  if (r.review === "block" || r.qa === "qa_rejected") return "Нужны исправления";
+  if (r.review === "block") return "Нужны исправления";
   if (r.ci !== "success") return CI[r.ci] && "CI · " + CI[r.ci];
-  if (r.review !== "pass") return "Нужно ревью текущей версии";
-  if (r.qa && !["qa_passed", "qa_deployed"].includes(r.qa)) return "Ревью пройдено · ждём ОТК";
   return "Проверки пройдены · ждём слияния";
 }
 

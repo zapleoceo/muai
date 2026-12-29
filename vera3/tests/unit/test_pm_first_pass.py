@@ -42,14 +42,15 @@ def card(key: str, **fields) -> Task:
                    "next_action": "Добавить поле", **fields})
 
 
-async def test_concurrent_intake_research_and_issue(broker, monkeypatch):
+@pytest.mark.parametrize("creator", ["owner", "dot", "codex"])
+async def test_concurrent_intake_research_and_issue(broker, monkeypatch, creator):
     monkeypatch.setenv("OFFICE_BROKER_GITHUB_REPOS", "muai=zapleoceo/muai")
     monkeypatch.setenv("OFFICE_JANITOR_REPOS", "zapleoceo/muai,zapleoceo/sim")
     monkeypatch.setattr(release_github, "_cache", release_github.PrStatusCache())
     release_github.get_cache().put(PrRef("zapleoceo/muai", 99), PrStatus(True, True), time.monotonic())
     broker.replies = [BRIEF]
     async with get_session() as db:
-        db.add_all([card("a", depends_on=["secret-old", "hidden"], paths=["private/test.py"], refs=[
+        db.add_all([card("a", created_by=creator, depends_on=["secret-old", "hidden"], paths=["private/test.py"], refs=[
             {"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/99", "excerpt": "private excerpt"},
             {"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/100"},
             {"kind": "url", "ref": "https://github.com/zapleoceo/sim/pull/101"},
@@ -73,7 +74,7 @@ async def test_concurrent_intake_research_and_issue(broker, monkeypatch):
     assert "Связанный PR может быть аналогом" in broker.bodies[0]["messages"][0]["content"]
     async with get_session() as db:
         item = await db.get(Task, ("main", "a"))
-        assert item.created_by == "codex" and item.auto_pickup and "Проверить пульт" in item.next_action
+        assert item.created_by == creator and item.auto_pickup and "Проверить пульт" in item.next_action
         policy = await pm_owner_choice.policy_for(db, item)
         assert policy["access_required"] and not policy["trusted"] and policy["qa_required"]
         assert not policy["estimate_pending"]

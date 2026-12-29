@@ -33,7 +33,7 @@ from vera_shared.room.owner_block import (
     snooze_event,
     snooze_until,
 )
-from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS
+from vera_shared.room.review_guard import REVIEW_END
 from vera_shared.room.stall import facts_map, last_activity, stalled_tasks
 from vera_shared.room.stall_rules import ACTIVE_STATUSES, StallFacts, is_stalled
 from vera_shared.room.stall_scope import excluded_projects, off_board
@@ -117,7 +117,7 @@ def _old_handed_in():
     return and_(RoomTaskEventRow.kind == "review", ~exists().where(
         later.room == RoomTaskEventRow.room, later.task_id == RoomTaskEventRow.task_id,
         later.id > RoomTaskEventRow.id,
-        later.kind.in_(("review", "blocked", "released", *SUBMISSIONS, *REVIEW_END))))
+        later.kind.in_(("review", "blocked", "released", "qa_rejected", "qa_deployed", *REVIEW_END))))
 
 
 async def _old_attention_map(s, rows: list[RoomTaskRow], now: datetime) -> dict:
@@ -243,8 +243,9 @@ async def test_group_reads_match_the_per_card_reads(sqlite_db, monkeypatch, seed
 @pytest.mark.parametrize(("kinds", "handed"), [
     (("released", "review"), True), (("review", "heartbeat", "question", "watchdog_action"), True),
     (("review", "progress", "review"), True), (("review", "paused"), True),
+    (("review", "qa_submitted"), True), (("review", "qa_passed"), True),
     *(((("review", kind)), False) for kind in ("blocked", "released", "claimed", "progress", "resumed", "unblocked",
-                                             "handoff_accept", "qa_submitted", "qa_rejected", "qa_passed"))])
+                                             "handoff_accept", "qa_rejected", "qa_deployed"))])
 async def test_the_last_news_by_id_decides_the_hand_in(sqlite_db, kinds, handed):
     """Время у событий одно и то же или идёт назад: порядок решает только id."""
     async with get_session() as s:

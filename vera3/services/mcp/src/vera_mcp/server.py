@@ -28,6 +28,7 @@ from vera_mcp.auth import (
     BearerAuthMiddleware,
     validate_office_tokens,
 )
+from vera_mcp.cloud_pickup_loop import cloud_pickup_running
 from vera_mcp.events_catalog import AdvertiseEvents
 from vera_mcp.events_loop import delivery_running
 from vera_mcp.events_register import register_events
@@ -257,7 +258,7 @@ def build_app(*, wiki_media: PrivateMedia | None = None) -> Starlette:
         async with (vera.session_manager.run(), room.session_manager.run(),
                     telegram.session_manager.run(), telegram_hub.session_manager.run(),
                     google.session_manager.run(), wiki.session_manager.run(), qa.session_manager.run(),
-                    delivery_running(), review_running()):
+                    delivery_running(), cloud_pickup_running(), review_running()):
             yield
 
     app = Starlette(routes=[Mount("/office/v1", app=office_app()),

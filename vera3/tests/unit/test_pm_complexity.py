@@ -91,6 +91,13 @@ def test_risk_in_verification_requires_qa_without_changing_work_complexity():
     assert pm_brief.decision(row, reply)["complexity"] == "complex"
 
 
+def test_cosmetic_change_can_require_independent_review():
+    row = {"trusted": True, "title": "Цвет иконки", "goal": "Изменить цвет иконки"}
+    result = pm_brief.decision(row, dict(SIMPLE, qa_required=True))
+    assert result["complexity"] == "simple" and result["qa_required"]
+    assert result["models"][0] == "terra"
+
+
 def test_ordinary_and_ambiguous():
     row = {"trusted": True, "title": "Пульт", "goal": "добавить поле"}
     normal = pm_brief.decision(row, dict(SIMPLE, complexity="standard", model="sol"))

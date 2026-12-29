@@ -334,8 +334,8 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
         rows = [await db.get(RoomTaskRow, ("main", task_id)) for task_id in keys]
         displayed = await attention_map(db, rows, now, for_display=True)
         cards = await tasks_with_attention(db, rows, now)
-        stages = {"published": "waiting", "receipt_only": "waiting", "merged": "release",
-                  "new_head": "check", "stale": "release", "owner": "me", "missing_dependency": "stuck",
+        stages = {"published": "waiting", "receipt_only": "waiting", "merged": "waiting",
+                  "new_head": "waiting", "stale": "waiting", "owner": "me", "missing_dependency": "stuck",
                   "next_release": "release"}
         assert {r["task_id"]: r["attention"]["board_stage"] for r in cards} == stages
         after_snapshot_expiry = now + timedelta(minutes=20)
@@ -393,8 +393,8 @@ async def test_fresh_future_wait_takes_precedence_over_old_qa_but_not_live_pipel
     until = now + timedelta(hours=4)
     reason = "Проверка завершена. Ждём подтверждения внешнего условия."
     update = (now - timedelta(minutes=2)).isoformat() + "Z"
-    cases = {"released": "waiting", "review": "waiting", "later_qa": "check",
-             "pinned_ci": "check", "explicit_release": "release",
+    cases = {"released": "waiting", "review": "waiting", "later_qa": "waiting",
+             "pinned_ci": "waiting", "explicit_release": "check",
              "active_ci": "check", "failed_ci": "stuck"}
     async with get_session() as db:
         for number, task_id in enumerate(cases, 1):
@@ -460,11 +460,11 @@ async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_d
                        "deploy_activity": {"status": "completed", "conclusion": "failure", "updated_at": update}},
                       "stuck", "Разбор проверки"),
         "old_snapshot": ({"state": "open", "ci": "running", "ci_run": 55,
-                          "ci_activity": {"status": "in_progress", "updated_at": update}}, "release", None),
+                          "ci_activity": {"status": "in_progress", "updated_at": update}}, "stuck", None),
         "failed_refresh": ({"state": "open", "ci": "running", "ci_run": 59,
-                            "ci_activity": {"status": "in_progress", "updated_at": update}}, "release", None),
+                            "ci_activity": {"status": "in_progress", "updated_at": update}}, "stuck", None),
         "new_head": ({"state": "open", "ci": "running", "ci_run": 56, "sha": "c" * 40,
-                      "ci_activity": {"status": "in_progress", "updated_at": update}}, "check", None),
+                      "ci_activity": {"status": "in_progress", "updated_at": update}}, "stuck", None),
         "paused": ({"state": "open", "ci": "failed", "ci_run": 57,
                     "ci_activity": {"status": "completed", "conclusion": "timed_out", "updated_at": update}},
                    "paused", None),

@@ -26,6 +26,7 @@ import { brokerChain, roster } from "./agents-screen-data.js";
 import { financierCard } from "./agents-financier-card.js";
 import { agentFlow } from "./agents-flow.js";
 import { developerInfo, selectedPassport } from "./agents-passport.js";
+import { serverDevelopers } from "./server-developers.js";
 
 const POLL_MS = 15000;
 const CHAIN_TTL_MS = 60000;
@@ -53,6 +54,7 @@ export function agentsView(root, ctx) {
   const rightsHost=h("div",{class:"ag-rights-host","data-key":"rights-host"});
   const sourcesHost=h("div",{class:"ag-sources-host","data-key":"sources-host"});
   const leads=machineLeads();
+  const developers=serverDevelopers();
   const rights=agentAccessView(rightsHost,{...ctx,params:{}},{matrix:true});
   const sources=studioSourceMatrix(sourcesHost,ctx);
   let pending = ctx.params, rightsReadAt=Date.now();
@@ -170,6 +172,8 @@ export function agentsView(root, ctx) {
       if(slot && !slot.contains(route.root))slot.append(route.root);
       const matrix=root.querySelector(".ag-access-matrices");
       if(matrix && !matrix.contains(rightsHost))matrix.append(leads,rightsHost,sourcesHost);
+      const staffSlot=root.querySelector(".ag-developers");
+      if(staffSlot && !staffSlot.contains(developers.root)) {staffSlot.append(developers.root); void developers.refresh();}
     });
     return [h("div", { class: "page ag-screen" },
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
@@ -198,7 +202,9 @@ export function agentsView(root, ctx) {
               t.id === (service.id === "session-parser" ? "claude-session" : service.id)) &&
               (!service.project || service.project===actor.role.project));
             const controls = connectedAgents({...data,managed:related,profiles:[]},ctx,refreshAgents,saved,mounted,finance,registry);
-            return staff.panel(actor.role,flow.querySelector(".ag-dispatch"),controls,saved,actor.kind==="group",access);
+            const panel = staff.panel(actor.role,flow.querySelector(".ag-dispatch"),controls,saved,actor.kind==="group",access);
+            if (actor.role.id === "developer") panel.prepend(h("div",{class:"ag-developers","data-draft":"","data-key":"developers"}));
+            return panel;
           }
           const managed = directory.managed.filter(service=>!directory.roles.some(role=>
             role.project === (service.project || "vera") && role.tools.some(t=>

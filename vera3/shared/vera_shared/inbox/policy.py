@@ -18,7 +18,7 @@ from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_console import ConsolePrefRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
 from vera_shared.inbox.project_prompts import default_project_prompt
-from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key
+from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key, same_project
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.projects.rules import PROJECTS, chat_key
 from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
@@ -88,7 +88,7 @@ class Policy:
     def prompt(self) -> str:
         if not self.allowed:
             return "Уточни проект и исполнителя до любого действия."
-        return (f"{BOTH}\nПравила проекта {self.project}:\n{self.project_rules}\n"
+        return (f"{BOTH}\nПравила проекта {self.project}{same_project(self.project or "")}:\n{self.project_rules}\n"
                 f"Правила агента {self.agent}:\n{self.agent_rules}")
 
     @property

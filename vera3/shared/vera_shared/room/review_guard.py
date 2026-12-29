@@ -57,8 +57,8 @@ def review_condition(room: Any = Task.room, task_id: Any = Task.task_id) -> Any:
     return func.coalesce(last, REJECTED) == "review"
 
 
-#: A hand-in and everything that is newer news than it: a later block, release, QA verdict or activity.
-_HAND_IN_NEWS = ("review", "blocked", "released", *SUBMISSIONS, *REVIEW_END)
+#: A hand-in and everything that ends it: a later block, return, release or activity. Asking for advice does not.
+_HAND_IN_NEWS = ("review", "blocked", "released", REJECTED, "qa_deployed", *REVIEW_END)
 
 
 def hand_in_news() -> Any:

@@ -40,7 +40,7 @@ DAY = datetime(2026, 12, 25, 5)  # noon for the owner
 NIGHT = datetime(2026, 12, 25, 16)  # 23:00 for the owner
 LATE_NIGHT = datetime(2026, 12, 25, 19)  # 02:00 for the owner
 MORNING = datetime(2026, 12, 26, 1)  # 08:00 for the owner
-DIGESTS = [Topic.CLOSURE, Topic.WAITING_CARDS, Topic.INCOMING_DIGEST]
+DIGESTS = [Topic.CLOSURE, Topic.WAITING_CARDS, Topic.PERSONAL_WAIT, Topic.INCOMING_DIGEST]
 
 
 async def post(key, topic=Topic.ORDER_DONE, now=DAY, **extra):
@@ -261,8 +261,10 @@ def test_title_without_inner_labels(title, words):
     assert plain_title(RoomTaskRow(task_id="t", title=title, project="Vera", refs=[])) == words
 
 
-def test_private_card_keeps_its_title_in_office():
-    assert plain_title(RoomTaskRow(task_id="t", title="Подарок", project="family", refs=[])) == "Личная задача"
+def test_private_card_is_named_to_the_owner_without_codes():
+    assert plain_title(RoomTaskRow(task_id="t", title="Подарок", project="family", refs=[])) == "Подарок"
+    card = RoomTaskRow(task_id="t", title="Код входа 483920", project="family", refs=[])
+    assert "483920" not in plain_title(card)
 
 
 def test_digest_is_one_linked_line_per_card():

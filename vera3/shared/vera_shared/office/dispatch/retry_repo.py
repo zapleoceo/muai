@@ -98,13 +98,18 @@ async def has_broker_executors(s: AsyncSession) -> bool:
         OfficeExecutorRow.principal.startswith(BROKER_PREFIX)))))
 
 
-async def has_free_broker(s: AsyncSession, project: str | None, now: datetime) -> bool:
-    """Дешёвая проверка до Router: готов ли хоть один исполнитель брокера с этим проектом."""
+async def free_brokers(s: AsyncSession, project: str | None, now: datetime) -> list[str]:
+    """Готовые исполнители брокера, у которых этот проект свободен."""
     ex, key = OfficeExecutorRow, access_key_or_none(project)
-    claims = await s.scalars(select(ex.projects_available).where(
+    claims = await s.execute(select(ex.executor_id, ex.projects_available).where(
         ex.principal.startswith(BROKER_PREFIX), ex.status == "ready", ex.ready_until > now,
         or_(ex.paused_until.is_(None), ex.paused_until <= now)))
-    return any(key in map(access_key_or_none, claimed or ()) for claimed in claims)
+    return [ident for ident, claimed in claims if key in map(access_key_or_none, claimed or ())]
+
+
+async def has_free_broker(s: AsyncSession, project: str | None, now: datetime) -> bool:
+    """Дешёвая проверка до Router: готов ли хоть один исполнитель брокера с этим проектом."""
+    return bool(await free_brokers(s, project, now))
 
 
 async def split_busy(s: AsyncSession, project: str | None, ranked: tuple[str, ...]

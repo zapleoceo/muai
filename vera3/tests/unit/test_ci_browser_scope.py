@@ -207,6 +207,9 @@ def test_workflow_requires_premerge_and_browser_scope():
     jobs = workflow["jobs"]
     assert "ready_for_review" in triggers
     assert workflow["env"]["CI_BACKGROUND"] == "${{ inputs.background == true }}"
+    run = jobs["full-after-merge"]["steps"][0]["run"]
+    assert "-f background=true -f affected_browser_only=true" in run
+    assert workflow[True]["workflow_dispatch"]["inputs"]["affected_browser_only"]["default"] is False
     assert "CI_PREMERGE" not in workflow["env"]  # no pull request runs the full suite
     assert "postgres" in jobs["test"]["services"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
@@ -381,10 +384,59 @@ def test_quick_check_reaches_tests_through_imports_and_takes_the_guards(tmp_path
         "vera3/tests/unit/test_far.py", "vera3/tests/unit/test_docs_index.py"]
 
 
-def test_a_console_static_change_runs_every_browser_group():
-    workflow = (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
-    step = workflow.split("vera3/services/dashboard/src/dashboard/console/static; then")[1]
-    assert step.split("fi", 1)[0].split() == ["browser=true", "full_browser=true"]
+def test_a_console_change_runs_the_tests_of_its_screen(tmp_path, monkeypatch):
+    static = tmp_path / "static"
+    files = {
+        "index.html": '<link href="css/tokens.css">',
+        "js/apps.js": 'const flowsView = lazy(() => import("./views/flows.js"), "flowsView", "flows");\n'
+                      'const APPS = [["flows", "Процессы", "links", flowsView]];\n',
+        "js/main.js": 'import "./api.js";\nimport "./dom.js";\n',
+        "js/api.js": "export const api = {\n};\n",
+        "js/dom.js": "",
+        "js/views/flows.js": 'import "./flow-part.js";\nimport "../dom.js";\n',
+        "js/views/flow-part.js": "",
+        "css/flows.css": "",
+        "css/tokens.css": "",
+    }
+    for name, text in files.items():
+        (static / name).parent.mkdir(parents=True, exist_ok=True)
+        (static / name).write_text(text, encoding="utf-8")
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "CI test")
+    git("config", "user.email", "ci@example.invalid")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (static / "js/api.js").write_text("export const api = {\n  flows: 1,\n};\n", encoding="utf-8")
+    git("commit", "-qam", "new request")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(VERA / "scripts"))
+    from ci_screen_tests import screen_tests
+
+    tests = {"test_flows.py": 'page.goto(url + "#flows")', "test_other.py": 'page.goto(url + "#other")'}
+
+    def select(*names: str, explicit=lambda path: None) -> list[str] | None:
+        return screen_tests(base, "HEAD", ["static/" + name for name in names], "static/", tests, explicit)
+
+    for asset in ("js/views/flows.js", "js/views/flow-part.js", "css/flows.css"):
+        assert select(asset) == ["test_flows.py"], asset
+    assert select("js/api.js", "js/views/flows.js") == ["test_flows.py"]
+    for shared in ("js/api.js", "js/dom.js", "css/tokens.css", "js/views/unknown.js"):
+        assert select(shared) is None, shared
+    assert select("js/dom.js", explicit=lambda path: ("test_dom.py",)) == ["vera3/tests/unit/test_dom.py"]
+
+
+def test_the_workflow_takes_the_browser_width_from_the_selection():
+    jobs = yaml.safe_load((VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))["jobs"]
+    scope = next(step["run"] for step in jobs["docs"]["steps"] if step.get("id") == "scope")
+    assert "full_browser" in scope and "console/static" not in scope
+    assert "needs.docs.outputs.browser_parts" in jobs["console-e2e"]["strategy"]["matrix"]["shard"]
+    run = next(step for step in jobs["console-e2e"]["steps"] if step.get("name") == "Run affected Chromium tests")
+    assert "strategy.job-total" in run["env"]["PYTEST_SHARD"]
 
 
 def test_a_large_quick_selection_is_split_between_two_machines():

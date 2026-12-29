@@ -19,6 +19,7 @@ from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE
 from vera_shared.llm.redact_boundary import MaskedText
 from vera_shared.llm.templates_core import TEMPLATES as CORE
 from vera_shared.llm.templates_dashboard import TEMPLATES as DASHBOARD
+from vera_shared.llm.templates_executor import RULES
 from vera_shared.llm.templates_graph import TEMPLATES as GRAPH
 from vera_shared.llm.templates_search import TEMPLATES as SEARCH
 from vera_shared.redact_view import redact_view
@@ -96,7 +97,9 @@ def _fields(template: str) -> list[str]:
 
 def template_of(kind: str, key: str) -> str:
     """The text in the code that a saved prompt replaces."""
-    return ROLES[key][1] if kind == ROLE_KIND else TEMPLATES[key]
+    if kind == ROLE_KIND:
+        return ROLES[key][1]
+    return RULES[key][1] if key in RULES else TEMPLATES[key]
 
 
 def _origin(body: dict | None, template: str) -> dict:
@@ -105,8 +108,8 @@ def _origin(body: dict | None, template: str) -> dict:
 
 
 def _entry(agent: str, body: dict | None) -> dict:
-    name, workflow, queue = CATALOG[agent]
-    default = TEMPLATES[agent]
+    name, workflow, queue = (RULES[agent][0], "office_executor", None) if agent in RULES else CATALOG[agent]
+    default = template_of(KIND, agent)
     return {"id": agent, "name": name, "workflow": workflow, "queue": queue,
             "prompt": body["prompt"] if body else default, "version": body["version"] if body else 0,
             "fields": _fields(default) if agent in DYNAMIC else [], **_origin(body, default)}
@@ -117,6 +120,15 @@ async def list_agents() -> list[dict]:
         rows = await db.execute(select(Document.id, Document.body).where(Document.kind == KIND))
         overrides = dict(rows.all())
     return [_entry(key, overrides.get(key)) for key in CATALOG]
+
+
+async def list_rules() -> list[dict]:
+    """Правила серверных разработчиков: не агенты, а части их задания. Всегда из базы."""
+    async with get_session() as db:
+        rows = await db.execute(select(Document.id, Document.body).where(
+            Document.kind == KIND, Document.id.in_(tuple(RULES))))
+        saved = dict(rows.all())
+    return [_entry(key, saved.get(key)) for key in RULES]
 
 
 def _role(key: str, body: dict | None) -> dict:
@@ -227,7 +239,7 @@ def check_fields(agent: str, prompt: str) -> None:
 async def save_prompt(agent: str, prompt: str, expected_version: int, *, session: AsyncSession | None = None,
                       from_current: bool = False) -> dict:
     """from_current: the text was rebuilt on the template that is in the code now."""
-    template = TEMPLATES[agent]
+    template = template_of(KIND, agent)
     check_fields(agent, prompt)
     origin = {"base": history.fingerprint(template)} if from_current else {}
     return _entry(agent, await _save(KIND, agent, prompt, expected_version, session, **origin))

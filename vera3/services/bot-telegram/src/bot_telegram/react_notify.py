@@ -10,6 +10,7 @@ from vera_shared.db import react_feed, react_log
 from vera_shared.db.models import EventRow
 from vera_shared.db.react_rules import Rule
 from vera_shared.owner_mail.box import Letter, posted
+from vera_shared.owner_mail.plain import told
 from vera_shared.owner_mail.policy import Topic, digest_time
 from vera_shared.telegram_react import settings, urgent
 from vera_shared.telegram_react.match import Incoming, incoming_from_event
@@ -23,8 +24,7 @@ DIGEST_LINE_CHARS = 100
 DIGEST_CHATS = 20
 NOTIFIED = react_feed.NOTIFIED
 RATE_LIMITED = react_feed.RATE_LIMITED
-LIMIT_NOTE = ("Лимит уведомлений о новых сообщениях на этот час исчерпан — остальные "
-              "пропускаю молча. Сами сообщения сохранены. Действий не требуется; "
+LIMIT_NOTE = ("О следующих сообщениях до конца часа не пишу. Они сохранены. Действий не требуется; "
               "прочитать их можно во «Входящих»: https://my.zapleo.com/#inbox")
 NO_ACTION = "Что сделать: если нужен ответ, откройте сообщение."
 
@@ -48,11 +48,17 @@ def notice_html(item: Incoming, rule: Rule, action: str = NO_ACTION) -> str:
                 [Quote(excerpt(item.text))], note=action) + event_link(item.event_id)
 
 
+def limit_html(item: Incoming, limit: int) -> str:
+    """The message that did not fit is shown: otherwise it is unclear what is being skipped."""
+    return card(f"Сообщений по правилам за час больше {limit}", incoming_fields(item),
+                [Quote(excerpt(item.text))], note=LIMIT_NOTE)
+
+
 def urgent_html(item: Incoming, answer: str | None) -> str:
     """The lines are recognised by the inbox (`own_service_notice`): keep them in step."""
     html = card(settings.QUESTION_ANSWER_TITLE if answer else settings.URGENT_TITLE,
                 [("От кого", " ".join(item.sender_name.split())[:80] or "Собеседник")],
-                [*([answer] if answer else ["Срочная просьба в личном чате."]),
+                [*([answer] if answer else ["Срочная просьба в личном чате.", Quote(told(item.text, EXCERPT_CHARS), "Сообщение")]),
                  Quote("Спасибо, время увидел." if answer else urgent.suggestion(item.text), "Вариант ответа"),
                  "Что сделать: откройте сообщение и ответьте, если нужно."])
     # The final line is a stable service-notice marker.
@@ -65,7 +71,7 @@ async def notify(item: Incoming, rule: Rule, *, answer: str | None = None) -> tu
     An urgent private message has no limit, only the same words from the same chat come once a clock hour."""
     now = utc_naive_now()
     if rule.instructions == settings.URGENT_PRIVATE:
-        # The notice does not quote the message, so the words are compared, not the notices.
+        # The notice hides codes and links, so the words are compared, not the notices.
         words = " ".join(f"{item.text} {answer or ''}".casefold().split())
         key = f"react-urgent:{item.chat_id}:{sha256(words.encode()).hexdigest()[:16]}:{now:%Y-%m-%dT%H}"
         return (react_feed.GROUPED, []) if await posted(key) else (
@@ -74,7 +80,7 @@ async def notify(item: Incoming, rule: Rule, *, answer: str | None = None) -> tu
     if await react_log.count_since("notify", since, (NOTIFIED,)) >= settings.notify_per_hour():
         silent = await react_feed.outcomes_since(RATE_LIMITED, since)
         return RATE_LIMITED, [] if silent else [
-            Letter(f"react-limit:{now:%Y-%m-%dT%H}", Topic.INCOMING, LIMIT_NOTE)]
+            Letter(f"react-limit:{now:%Y-%m-%dT%H}", Topic.INCOMING, limit_html(item, settings.notify_per_hour()))]
     return NOTIFIED, [Letter(f"react:{item.event_id}", Topic.INCOMING, notice_html(item, rule))]
 
 

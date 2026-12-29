@@ -1,6 +1,6 @@
 name: Deploy vera3 to Hetzner
 # По этому названию автовыпуск отличает фоновый прогон от выкладки (Rule.after в office/auto_release/config.py).
-run-name: ${{ inputs.background && 'Full tests of master' || '' }}
+run-name: ${{ inputs.background && inputs.receipt_sha && inputs.receipt_sha != github.sha && 'Superseded background dispatch' || inputs.background && 'Full tests of master' || '' }}
 
 # Единый воркфлоу Vera 3: короткие проверки PR, выпуск и полный прогон в фоне.
 # Предслияние проверяет затронутые образы. VPS собирает production-образы
@@ -31,8 +31,16 @@ on:
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
     inputs:
+      receipt_sha:
+        description: Exact production revision for automatic background checks
+        type: string
+        required: false
       background:
         description: Full tests of master without deploying; the deploy of a merge starts this itself
+        type: boolean
+        default: false
+      affected_browser_only:
+        description: Limit browser checks in the automatic background run to interface changes
         type: boolean
         default: false
       recovery_base:
@@ -45,9 +53,9 @@ on:
 # НИКОГДА не отменяется: отмена посреди deploy оставила бы сервер на
 # полпути между rsync и compose up.
 concurrency:
-  # Фоновые полные прогоны стоят своей очередью: идущий доходит до конца, ждёт только самый свежий.
-  group: ${{ inputs.background && format('ci-full-{0}', github.ref) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # An outdated dispatch must not cancel checks for a newer deployed revision.
+  group: ${{ inputs.background && inputs.receipt_sha != github.sha && format('ci-manual-{0}', github.run_id) || inputs.background && format('ci-full-{0}', github.ref) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (inputs.background == true && inputs.receipt_sha == github.sha) }}
 
 env:
   # Вход для vera3/scripts/ci_diff_base.sh: без ${{ }} внутри shell-кода.
@@ -58,6 +66,7 @@ env:
   CI_HEAD: ${{ github.sha }}
   # Полный прогон идёт после слияния и никого не держит; PR получает только короткую проверку.
   CI_BACKGROUND: ${{ inputs.background == true }}
+  CI_BACKGROUND_BROWSER_SCOPE: ${{ inputs.affected_browser_only == true }}
   CI_MANUAL: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.background != true }}
 
 jobs:
@@ -66,6 +75,7 @@ jobs:
   # vera3/docs being updated. Opt-out per commit: `docs-not-needed`.
   # A pull request gets the quick checks; the full suite runs on master after the merge.
   docs:
+    if: inputs.background != true || inputs.receipt_sha == '' || inputs.receipt_sha == github.sha
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'push' && 15 || 10 }}
     permissions:
@@ -80,6 +90,7 @@ jobs:
       base: ${{ steps.scope.outputs.base }}
       quick: ${{ steps.scope.outputs.quick }}
       quick_parts: ${{ steps.scope.outputs.quick_parts }}
+      browser_parts: ${{ steps.scope.outputs.browser_parts }}
       static_only: ${{ steps.scope.outputs.static_only }}
     steps:
       - uses: actions/checkout@v7
@@ -128,18 +139,24 @@ jobs:
           fi
           static_only="$(python3 vera3/scripts/ci_static_scope.py "$BASE" "$CI_HEAD")"
           browser_unknown=false
-          if ! browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"; then
+          browser_base="$BASE"
+          if [ "$CI_BACKGROUND" = true ] && [ "$CI_BACKGROUND_BROWSER_SCOPE" = true ]; then
+            browser_base="$(python3 vera3/scripts/ci_reuse_tests.py --browser-base)" || browser_unknown=true
+          fi
+          if [ "$browser_unknown" = true ] || ! browser="$(python3 vera3/scripts/ci_browser_scope.py "$browser_base" "$CI_HEAD")"; then
             echo '::warning::Browser scope could not be determined; include Chromium.'
             browser=true
             browser_unknown=true
           fi
           full=false
           if [ "$CI_BACKGROUND" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
-          if [ "$CI_BACKGROUND" = true ]; then browser=true; fi
+          if [ "$CI_BACKGROUND" = true ] && [ "$CI_BACKGROUND_BROWSER_SCOPE" != true ]; then browser=true; fi
           full_browser=false
           profile=no-browser
           if [ "$browser" = true ]; then profile=browser; fi
-          if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ] || [ "$CI_BACKGROUND" = true ]; then full_browser=true; fi
+          if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ] || { [ "$CI_BACKGROUND" = true ] && [ "$browser" = true ]; }; then
+            full_browser=true
+          fi
           quick='{"unit":[],"browser":[]}'
           if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ] && [ "$static_only" != true ]; then
             if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
@@ -166,12 +183,14 @@ jobs:
               quick="$(cat "$RUNNER_TEMP/browser-plan")"
             fi
           fi
-          # По коду не видно, какие тесты открывают изменённый экран: привязка по именам пропустила три
-          # файла из #1307. Правка статики Пульта гонит весь браузерный набор теми же восемью группами.
-          if [ "$CI_EVENT" = pull_request ] && ! git diff --quiet "$BASE" "$CI_HEAD" -- vera3/services/dashboard/src/dashboard/console/static; then
+          # Правка одного экрана берёт его тесты, правка общего кода Пульта весь набор теми же восемью
+          # группами (ci_screen_tests.py). Весь набор после слияния идёт фоном в любом случае.
+          if [ "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("full_browser", False))' "$quick")" = True ]; then
             browser=true
             full_browser=true
           fi
+          browser_parts="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]).get("browser_parts", [1])))' "$quick")"
+          echo "browser_parts=$browser_parts" >> "$GITHUB_OUTPUT"
           if [ "$static_only" = true ] && [ "$full" = false ]; then
             browser=false
             full_browser=false
@@ -296,11 +315,11 @@ jobs:
           bash vera3/scripts/ci_gate_vulture.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
       - name: Install monitor test runner
-        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
+        if: steps.base.outputs.monitor == 'true' && (steps.scope.outputs.static_only != 'true' || steps.scope.outputs.full == 'true')
         run: bash vera3/scripts/ci_install.sh monitor
 
       - name: Monitor smoke (OOM and alert flapping)
-        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
+        if: steps.base.outputs.monitor == 'true' && (steps.scope.outputs.static_only != 'true' || steps.scope.outputs.full == 'true')
         working-directory: vera3
         # Эти тесты проверяют shell-скрипт с заглушками, им не нужны общие фикстуры БД.
         run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
@@ -386,7 +405,7 @@ jobs:
       fail-fast: false          # видеть все упавшие шарды за один прогон
       # У аккаунта 20 мест на все репозитории. Фоновый прогон никого не держит, поэтому идёт
       # медленнее и оставляет места проверкам PR.
-      max-parallel: ${{ inputs.background && 3 || 6 }}
+      max-parallel: ${{ inputs.background && 1 || 6 }}
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
@@ -633,9 +652,9 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.background && 4 || 8 }}
+      max-parallel: ${{ inputs.background && 1 || 8 }}
       matrix:
-        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || '[1]') }}
+        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || needs.docs.outputs.browser_parts || '[1]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/qa-checkout-proof
@@ -686,6 +705,7 @@ jobs:
         env:
           CONSOLE_E2E: "1"
           TEST_FILES: ${{ toJSON(fromJSON(needs.docs.outputs.quick).browser) }}
+          PYTEST_SHARD: ${{ strategy.job-total > 1 && format('{0}/{1}', matrix.shard, strategy.job-total) || '' }}
         run: |
           python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
       - name: Verify affected tests were selected
@@ -755,8 +775,10 @@ jobs:
 
   # Выкладка этот прогон не ждёт. Красный виден в Actions и приходит владельцу сообщением notify.
   full-after-merge:
-    needs: docs
-    if: github.event_name == 'push' && needs.docs.outputs.tested == 'true'
+    needs: [docs, deploy]
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.docs.outputs.tested == 'true'
+      && needs.deploy.result == 'success' && needs.deploy.outputs.code == '0'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -765,7 +787,7 @@ jobs:
       - name: Start the full tests of master
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true
+        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true -f receipt_sha="$GITHUB_SHA"
 
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
@@ -899,7 +921,8 @@ jobs:
     # Ровно так 27.08 и потеряли мёртвый bot-telegram среди ложных тревог.
     if: >-
       always() && github.event_name != 'pull_request'
-      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+      && (contains(needs.*.result, 'failure') || (contains(needs.*.result, 'cancelled')
+      && !(inputs.background && inputs.receipt_sha == github.sha && cancelled())))
     runs-on: ubuntu-latest
     steps:
       - name: Назвать упавшее и команду отмены в журнале
