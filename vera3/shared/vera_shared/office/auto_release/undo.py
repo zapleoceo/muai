@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from vera_shared.office.auto_release.cards import (
@@ -14,6 +14,7 @@ from vera_shared.office.auto_release.cards import (
     REVERT,
     REVERT_CI,
     UNDOING,
+    WAITING,
     Release,
     note,
 )
@@ -25,6 +26,8 @@ Row = dict[str, Any]
 
 #: сколько ждать, пока починят чужую правку, на которой падают выкладки
 OTHERS = timedelta(hours=3)
+#: выкладка остановилась не из-за правки: как часто повторять и сколько ждать
+AGAIN, WAITS = timedelta(minutes=15), timedelta(hours=2)
 #: попыток слить отмену
 MAX_UNDOING = 5
 MIGRATED = " В правке была миграция: базу назад никто не откатывал, проверьте её отдельно."
@@ -55,7 +58,7 @@ FULL_RUN = Failure("полный прогон после слияния крас
 
 
 async def failed(gh: GitHub, release: Release, pull: Row, out: Outcome, what: Failure) -> None:
-    rule, link = release.rule, out.run["html_url"]
+    link = out.run["html_url"]
     ours = release.step(MERGED)
     if ours is None or ours.data["merge"] != pull["merge_commit_sha"]:  # слил человек, он и решает, отменять ли
         await _stop(gh, release, f"слияние сделал не сервер, {what.said}: {link}. {_by_hand(pull)}")
@@ -68,15 +71,13 @@ async def failed(gh: GitHub, release: Release, pull: Row, out: Outcome, what: Fa
     retried = release.step(what.mark)
     if retried is None:
         await note(release.ours, what.mark, f"{what.again} один раз: {link}", run=_attempt(out.run))
-        answer = await gh.retry(rule, out.run)
-        if answer.state == "denied":
-            await no_right(rule, "повторить упавший прогон", answer.why, "Actions: Read and write")
-        if answer.state != "done":
-            await _stop(gh, release, f"{what.said}: {link}. Повторить GitHub не дал: {answer.why}. {_by_hand(pull)}")
+        if why := await _refused(gh, release, out.run):
+            await _stop(gh, release, f"{what.said}: {link}. Повторить GitHub не дал: {why}. {_by_hand(pull)}")
         return
     # rerun-failed-jobs сохраняет ID. Другой запуск того же SHA не подтверждает результат повтора.
     attempt = out.run["run_attempt"]
-    if type(attempt) is int and attempt > 1 and retried.data["run"] == f"{out.run['id']}/{attempt - 1}":
+    run_id, _, before = retried.data["run"].partition("/")
+    if run_id == str(out.run["id"]) and type(attempt) is int and attempt > int(before):
         why = f"{what.said} дважды: {link}"
         if not out.alone:
             await _shared(gh, release, out, why)
@@ -85,6 +86,32 @@ async def failed(gh: GitHub, release: Release, pull: Row, out: Outcome, what: Fa
         await _open(gh, release, pull, why)
     elif utc_naive_now() - retried.at > APPEARS:
         await _stop(gh, release, f"{what.said}, результат повтора не подтверждён: {link}. {_by_hand(pull)}")
+
+
+async def _refused(gh: GitHub, release: Release, run: Row) -> str | None:
+    """Повторить упавшие задания. Ответ: почему GitHub отказал."""
+    answer = await gh.retry(release.rule, run)
+    if answer.state == "denied":
+        await no_right(release.rule, "повторить упавший прогон", answer.why, "Actions: Read and write")
+    return None if answer.state == "done" else answer.why
+
+
+async def outside(gh: GitHub, release: Release, pull: Row, out: Outcome) -> None:
+    """Выкладка остановилась не из-за правки, например мало места: ждём и повторяем, слияние не отменяем."""
+    now, link = utc_naive_now(), out.run["html_url"]
+    asked = release.step(WAITING)
+    since = datetime.fromisoformat(asked.data["since"]) if asked else now
+    said = f"выкладка остановилась, правка ни при чём: {out.why}. {link}"
+    todo = "Чинить и отменять правку не нужно. Устраните причину, повторите упавшее задание и сдайте карточку снова."
+    if asked is None:
+        await note(release.ours, WAITING, f"PR #{release.pr} слит, {said}. Повторяю каждые 15 минут",
+                   since=since.isoformat(), run=_attempt(out.run))
+    elif now - since > WAITS:
+        await back(release, f"слит ({pull['merge_commit_sha']}), но за 2 часа не выложен: {said}. {todo}")
+    elif now - at(out.run["updated_at"]) >= AGAIN:
+        await note(release.ours, WAITING, f"Повторяю выкладку: {link}", since=since.isoformat(), run=_attempt(out.run))
+        if why := await _refused(gh, release, out.run):
+            await back(release, f"слит ({pull['merge_commit_sha']}), {said}. Повторить GitHub не дал: {why}. {todo}")
 
 
 async def _shared(gh: GitHub, release: Release, out: Outcome, why: str) -> None:

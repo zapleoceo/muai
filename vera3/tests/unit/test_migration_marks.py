@@ -77,5 +77,5 @@ def test_nothing_pending_and_empty_ledger(tmp_path):
     (tmp_path / "b").mkdir()
     assert _apply(tmp_path / "a", {"001_base": "SELECT 1;"}) == (0, "ненакатанных миграций нет\n")
     code, out = _apply(tmp_path / "b", {"001_base": "SELECT 1;"}, ledger="")
-    assert code == 1
+    assert code == 4
     assert "учёт миграций пуст" in out

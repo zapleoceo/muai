@@ -12,6 +12,8 @@ log = logging.getLogger(__name__)
 
 ENV = "OFFICE_AUTO_RELEASE"
 GITHUB_OWNER = "zapleoceo"
+#: начало названия шага, которым выкладка сообщает: остановилась не из-за правки. Дальше идёт причина
+OUTSIDE = "Правка ни при чём"
 _PULL = re.compile(rf"https://github\.com/{GITHUB_OWNER}/([\w.-]+)/pull/([1-9]\d*)/?")
 Pull = tuple[str, int]
 

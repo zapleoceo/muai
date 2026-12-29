@@ -93,6 +93,8 @@ async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
         await _deployed(gh, release, pull, out.run)
     elif out.state == "red" and out.run:
         await undo.failed(gh, release, pull, out, undo.DEPLOY)
+    elif out.state == "outside" and out.run:
+        await undo.outside(gh, release, pull, out)
     elif out.state == "over" and out.run:
         await back(release, f"слит ({merge}), но на проде уже версия без этой правки: {out.run['html_url']}. "
                             "Её отменили или вернули прежнюю версию.")

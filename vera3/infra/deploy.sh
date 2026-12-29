@@ -35,6 +35,7 @@
 # теги образов возвращаются к ней. После подмены на прошлые образы возвращается весь стек.
 # Миграции назад не катятся. Коды: 12 — не принято, работает прошлая версия (или снимка не
 # было, см. текст); 21 — возврат не удался, нужен человек; 22 — остановлено до подмены;
+# 24 — тоже до подмены, но правка ни при чём: мало места, не скопировались файлы, не снята копия базы;
 # 23 — работа прервана: вышел общий срок (deploy_detached.sh) или её убили.
 set -euo pipefail
 
@@ -131,24 +132,28 @@ start_stack() {
 stop_before_swap() {
     echo "ВЫКЛАДКА ОСТАНОВЛЕНА: $1. Контейнеры не тронуты, работает прошлая версия."
     restore_release_files "$2" || echo "ВНИМАНИЕ: дерево и теги образов остались от новой версии"
-    exit 22
+    exit "${3:-22}"
 }
 
 
 deploy_release() {
-    local plan healthy
+    local plan healthy rc
     healthy=$(healthy_release)
     if ! plan=$(build_plan); then
         echo "Не удалось определить список образов. Собираем всё."
         plan='*'
     fi
     snapshot_release "$healthy"
-    enough_space || stop_before_swap "мало места на диске" "$healthy"
+    enough_space || stop_before_swap "мало места на диске" "$healthy" 24
     echo "--- rsync vera3 → $TARGET_DIR ---"
     git -C "$CHECKOUT_DIR" log --oneline -1
-    sync_tree "$CHECKOUT_DIR/vera3" || stop_before_swap "дерево не скопировалось" "$healthy"
+    sync_tree "$CHECKOUT_DIR/vera3" || stop_before_swap "дерево не скопировалось" "$healthy" 24
     build_images "$plan" || stop_before_swap "образы не собрались" "$healthy"
-    apply_migrations || stop_before_swap "миграции не накатаны" "$healthy"
+    apply_migrations || {
+        rc=$?
+        [ "$rc" -ne 4 ] || stop_before_swap "база не готова к миграциям" "$healthy" 24
+        stop_before_swap "миграции не накатаны" "$healthy"
+    }
 
     if start_stack && verify_stack; then
         remember_previous_release "$healthy"

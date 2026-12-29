@@ -7,8 +7,8 @@
 # базы (pre_migration_backup.sh): без неё не катит. Нечего накатывать — копию не делает.
 # После удачного наката остаются две свежие копии (pre_migration_prune.sh).
 #
-# Коды: 0 — накатано или нечего; 1 — ошибка наката или нечитаемый учёт; 3 — опасная без метки;
-# 15 — идёт выкладка; 17 — замок не открывается.
+# Коды: 0 — накатано или нечего; 1 — ошибка наката; 3 — опасная без метки;
+# 4 — база не готова: учёт не читается или нет копии, миграции ни при чём; 15 — идёт выкладка; 17 — замок не открывается.
 set -euo pipefail
 export LC_ALL=C   # порядок файлов не зависит от локали сервера
 
@@ -30,12 +30,12 @@ main() {
     local blocked=0
     if ! applied=$(applied_versions); then
         echo "ПЛОХО: учёт миграций не читается (postgres недоступен или нет schema_migrations)"
-        return 1
+        return 4
     fi
     # Пустой учёт на живой базе — потеря таблицы, а не «ничего не накатано»: не катить всё заново.
     if [ -z "${applied//[[:space:]]/}" ]; then
         echo "ПЛОХО: учёт миграций пуст, накат с нуля выкладка не делает"
-        return 1
+        return 4
     fi
     for file in "$MIGRATIONS_DIR"/*.sql; do
         [ -f "$file" ] || continue
@@ -70,7 +70,7 @@ main() {
     # Свой срок: копия не должна съесть 25 минут job в CI вместе с временем на подмену и возврат.
     if ! timeout -k 10 "${PRE_MIGRATION_TIMEOUT_S:-600}" bash "$HERE/pre_migration_backup.sh" "${pending[@]}" < /dev/null; then
         echo "ПЛОХО: проверенной копии базы нет, ни одна миграция не запущена (срок копии ${PRE_MIGRATION_TIMEOUT_S:-600}с)"
-        return 1
+        return 4
     fi
     for file in "${pending[@]}"; do
         if ! bash "$HERE/apply_migration.sh" "$file" < /dev/null; then

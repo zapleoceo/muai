@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import httpx
 
-from vera_shared.office.auto_release.config import GITHUB_OWNER, Rule
+from vera_shared.office.auto_release.config import GITHUB_OWNER, OUTSIDE, Rule
 from vera_shared.office.executors.broker_ci_github import (
     changed_files,
     failures,
@@ -23,6 +23,7 @@ from vera_shared.room.ci_wait import CiCheck
 log = logging.getLogger(__name__)
 Row = dict[str, Any]
 Good = Callable[[Rule, Row], Awaitable[bool]]
+Why = Callable[[Rule, Row], Awaitable[str | None]]
 RED = ("failure", "timed_out", "startup_failure")
 _DRAFT = "mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id}){pullRequest{id}}}"
 _READY = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}"
@@ -35,12 +36,14 @@ _MIGRATION = re.compile(r"(^|/)migrations/")
 @dataclass(frozen=True)
 class Outcome:
     """none: прогона нет. first: после последнего зелёного первым упал прогон этого слияния.
-    alone: других слияний в нём не было, значит, сломало именно это. green: SHA последнего зелёного прогона."""
-    state: Literal["none", "running", "green", "red", "over"]
+    alone: других слияний в нём не было, значит, сломало именно это. green: SHA последнего зелёного прогона.
+    outside: выкладка остановилась не из-за правки, why: по какой причине."""
+    state: Literal["none", "running", "green", "red", "over", "outside"]
     run: Row | None = None
     first: bool = False
     alone: bool = False
     green: str | None = None
+    why: str = ""
 
 
 @dataclass(frozen=True)
@@ -122,7 +125,7 @@ class GitHub:
         """Слияние на проде, если последняя успешная выкладка его содержит."""
         runs = [r for r in await self._master(rule) if r["path"] == f".github/workflows/{rule.deploy}.yml"
                 and not self._full(rule, r)]
-        return (await self._landed(rule, sha, runs, self._on_prod))[0]
+        return (await self._landed(rule, sha, runs, self._on_prod, self._outside))[0]
 
     async def checked(self, rule: Rule, sha: str) -> Outcome:
         """Полный прогон основной ветки после слияния. Один прогон может проверять несколько слияний,
@@ -152,7 +155,8 @@ class GitHub:
         return sorted((r for r in rows if r["event"] in ("push", "workflow_dispatch")),
                       key=lambda r: at(r["run_started_at"]), reverse=True)
 
-    async def _landed(self, rule: Rule, sha: str, runs: list[Row], good: Good) -> tuple[Outcome, Row | None]:
+    async def _landed(self, rule: Rule, sha: str, runs: list[Row], good: Good,
+                      outside: Why | None = None) -> tuple[Outcome, Row | None]:
         """Подходит успешный прогон этого слияния или более новый, который его содержит. Второе значение:
         последний успешный прогон без него.
         over: слияние отменили коммитом или вернули версию без него."""
@@ -178,8 +182,12 @@ class GitHub:
         # Отмена не доказывает сбой. Но снятая проверка предыдущего слияния
         # по-прежнему мешает считать следующее слияние единственным виновником.
         failed = [r for r in unpassed if r["conclusion"] in RED]
-        if not any(r["head_sha"] == sha for r in failed) and not (
-                failed and await self._contains(rule, failed[0], sha)):
+        stopped = {r["id"]: why for r in failed if outside and (why := await outside(rule, r)) is not None}
+        halted = [r for r in failed if r["id"] in stopped]
+        failed = [r for r in failed if r["id"] not in stopped]
+        if not await self._covers(rule, failed, sha):
+            if await self._covers(rule, halted, sha):
+                return Outcome("outside", halted[0], why=stopped[halted[0]["id"]]), base
             return Outcome("none", next((r for r in unpassed if r["head_sha"] == sha), None)), base
         # Повтор старого прогона стартует позже соседнего, номер у него прежний.
         red = min(failed, key=lambda r: r["run_number"])
@@ -187,6 +195,15 @@ class GitHub:
         alone = min(unpassed, key=lambda r: r["run_number"])["head_sha"] == sha
         return Outcome("red", red if first else failed[0], first=first, alone=alone,
                        green=base and base["head_sha"]), base
+
+    async def _covers(self, rule: Rule, runs: list[Row], sha: str) -> bool:
+        return any(r["head_sha"] == sha for r in runs) or bool(runs) and await self._contains(rule, runs[0], sha)
+
+    async def _outside(self, rule: Rule, run: Row) -> str | None:
+        """Причина остановки, в которой правка не виновата. None: выкладка её не назвала."""
+        names = (step["name"] for job in await self._jobs(rule, run) for step in job.get("steps", ())
+                 if step["conclusion"] == "success")
+        return next((name.removeprefix(OUTSIDE).lstrip(": ") for name in names if name.startswith(OUTSIDE)), None)
 
     async def _contains(self, rule: Rule, run: Row, sha: str) -> bool:
         return (await self._get(rule, f"compare/{sha}...{run['head_sha']}", per_page=1))["status"] == "ahead"
