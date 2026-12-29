@@ -100,8 +100,8 @@ class Gate:
             return True
         if self.shut:  # nothing gets better during one request, but a run that already exists is finished
             return await _finishes_run(s, await _principal(s, self._me), card)
-        self._stops = await stops(s, self._me)
         self.left = await cards_left(s, self._me, card) if self._me else UNKNOWN
+        self._stops = not self.left.cards and await stops(s, self._me)
         if self.shut:
             log.info("no card for %s: %s", self._me, self.shut)
         return not self.shut

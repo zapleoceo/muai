@@ -444,11 +444,13 @@ async def test_a_day_without_quota_does_not_end_the_offers(pg_db, monkeypatch): 
         assert await s.scalar(select(func.count()).select_from(offer).where(offer.task_id == "t1")) == 1
 
 
-@pytest.mark.parametrize(("minutes", "refused"), [(0, True), (-10, False)])
-async def test_a_return_by_the_watchdog_is_the_end_of_the_work(pg_db, monkeypatch, minutes, refused):  # noqa: F811
+@pytest.mark.parametrize(("minutes", "spent"), [(0, True), (-10, False)])
+async def test_a_return_by_the_watchdog_is_the_end_of_the_work(pg_db, monkeypatch, minutes, spent):  # noqa: F811
     """Before the measurement the card costs nothing any more, after it the card is still not in the numbers."""
     from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.office import batch_quota
     from vera_shared.room import tasks
+    from vera_shared.room.lease_check import SEPARATOR
 
     one, other = await _ready(pg_db, monkeypatch, _cards("a", 2), 2, 80)
     await _report("dot", other, 0, provider="openai")
@@ -462,5 +464,6 @@ async def test_a_return_by_the_watchdog_is_the_end_of_the_work(pg_db, monkeypatc
         await s.flush()
         await s.execute(update(RoomTaskEventRow).values(at=RoomTaskEventRow.at + timedelta(minutes=minutes)))
     await tasks.claim(room="main", task_id="a0", agent="dot", lease_seconds=60, instance=other)
-    got = await outcome(tasks.claim(room="main", task_id="a1", agent="dot", lease_seconds=60, instance=one))
-    assert isinstance(got, tasks.TaskBusy) if refused else got["lease_holder"] == "dot"
+    async with pg_db() as s:
+        left = await batch_quota.cards_left(s, one.partition(SEPARATOR)[0], ("main", "a1"))
+    assert (left.cards == 0) is spent
