@@ -1,9 +1,13 @@
 """Задание прогону брокера: правила каталога, справочник доступов и текст карточки."""
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from hashlib import sha256
 
+from vera_shared.llm.agent_registry import list_rules
 from vera_shared.llm.redact_boundary import masked_json
+from vera_shared.llm.templates_executor import BY_REPO, COMMON, RULES
 from vera_shared.office.access_library import access_guide
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.redact_view import redact_view
@@ -26,21 +30,24 @@ WORKSPACE_RULES = (
     "отправлена ни одна правка. Если задача этого требует, не начинай правки и "
     "напиши об этом в итоге.")
 
-#: проверяем поведенческие документы и порядок импортов
-CI_RULES = (
-    "Соблюдай правила проекта для тестов, документации и импортов. "
-    "Есть командная оболочка и pytest — прогони тесты затронутого поведения "
-    "(исходники рабочего каталога в PYTHONPATH, -p no:cacheprovider). "
-    "Чего нет в окружении, не ставь, а назови в итоге. "
-    "Отчёт передаст исполнитель Офиса. Если инструменты Офиса недоступны, используй данные "
-    "из задания для разрешённой работы в проекте. При нехватке обязательных сведений или прав "
-    "укажи препятствие в результате. Не обходи ограничения.")
-_PROJECT_RULES = {
-    "muai": "При изменении поведения, контракта или эксплуатации обнови vera3/docs. "
-            "Внутренние имена функций перечислять не нужно. Соблюдай ruff I001. "
-            "Длинные импорты разбей по одному имени на строке (88 знаков, в vera3/shared 100).",
-    "AIbroker": "При изменении поведения обнови тесты и docs/ в этом же проекте. См. docs/conventions.md.",
-}
+@dataclass(frozen=True)
+class ExecutorRules:
+    """Общие правила и правила проекта: из Студии, а без правок из кода."""
+    common: str
+    project: str
+    #: на сколько правки длиннее текстов из кода: на столько растёт задание, чтобы не вытеснить карточку
+    longer: int = 0
+
+
+def _rules(project: str | None, texts: Mapping[str, str]) -> ExecutorRules:
+    keys = [COMMON, *filter(None, [BY_REPO.get(system_repo(project) or "")])]
+    longer = sum(len(texts[key]) - len(RULES[key][1]) for key in keys)
+    return ExecutorRules(texts[COMMON], texts[keys[1]] if len(keys) > 1 else "", max(0, longer))
+
+
+async def current_rules(project: str | None) -> ExecutorRules:
+    return _rules(project, {row["id"]: row["prompt"] for row in await list_rules()})
+
 
 #: меняет и текст задания: прежний прогон с тем же ключом брокер так не вернёт, а откажет 409
 RETAKEN = ("После прежней постановки карточку брал другой исполнитель. Сначала сверь, что уже "
@@ -64,21 +71,29 @@ def _data_block(remarks: tuple[str, ...], note: str) -> str:
     return f"{DATA_RULE}\n<<<{tag}\n{body}\n{tag}>>>"
 
 
-def task_prompt(task: OfferedTask) -> str:
+def run_text(instruction: str, project_key: str, task_id: str, prompt: str) -> str:
+    """Весь текст, который получает модель: инструкция Разработчика, затем задание."""
+    return f"{instruction}\nКонтекст — проект {project_key}, карточка {task_id}.\nЗадание\n{prompt}"
+
+
+def task_prompt(task: OfferedTask, rules: ExecutorRules | None = None) -> str:
+    """rules нет — тексты из кода."""
+    rules = rules or _rules(task.project, {key: text for key, (_, text) in RULES.items()})
+    limit = PROMPT_MAX + rules.longer
     guide = access_guide(task.project)
     parts = [f"Office task {task.task_id} (project {task.project})",
-             f"Справочник доступов — {guide['url']}\n{guide['request']}", WORKSPACE_RULES, CI_RULES,
-             _PROJECT_RULES.get(system_repo(task.project) or "", ""), redact_view(task.title or "")]
+             f"Справочник доступов — {guide['url']}\n{guide['request']}", WORKSPACE_RULES, rules.common,
+             rules.project, redact_view(task.title or "")]
     remarks = task.rework.remarks if task.rework else ()
     if task.rework:
         parts += [redact_view(task.rework.brief), REWORK_RULE if remarks else ""]
     parts.append(redact_view(task.next_action or ""))
     text, note = "\n\n".join(p for p in parts if p), redact_view(task.note or "")
     if not remarks and not note:
-        return text[:PROMPT_MAX]
+        return text[:limit]
     # длинное задание не вытесняет замечания, а длинная заметка — задание
-    text = text[:PROMPT_MAX - len(_data_block(remarks, "-")) - 2]
-    over = len(text) + 2 + len(_data_block(remarks, note)) - PROMPT_MAX
+    text = text[:limit - len(_data_block(remarks, "-")) - 2]
+    over = len(text) + 2 + len(_data_block(remarks, note)) - limit
     if over > 0:
         note = note[:max(0, len(note) - over)]
     return f"{text}\n\n{_data_block(remarks, note)}"

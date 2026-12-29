@@ -149,8 +149,6 @@ def read_whole_history(monkeypatch: Any) -> None:
     def signals(room: str, keys: list[str]) -> Any:
         kinds = (*pm.SUBMISSIONS, *pm.REVIEW_END, "watchdog_action", "blocked", "released", "answered", "review",
                  "waiting", "question", "ack_answer", "handoff_offer", "rebind", "lease_expired")
-        if pm.pm_review_wait.engine_on():
-            kinds = (*kinds, "ci_failed")
         return select(row.task_id, row.id, row.kind, row.data, row.at, row.agent, row.fencing_token).where(
             row.room == room, row.task_id.in_(keys), row.kind.in_(kinds)).order_by(row.id.desc())
 

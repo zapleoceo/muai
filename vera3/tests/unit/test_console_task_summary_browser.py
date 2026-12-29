@@ -123,12 +123,12 @@ async def test_revision_summary(served, chromium, width):
     try:
         links = card.locator(".task-links")
         await expect(links.locator("a").first).to_have_attribute("href", "https://github.com/zapleoceo/muai/pull/1033")
-        await expect(links).to_contain_text("Выпущено · сверить с ОТК")
+        await expect(links).to_contain_text("Выпущено")
         await expect(links).not_to_contain_text("bbbbbbb")  # версия и номера прогонов ниже
         facts = card.locator("[data-key=revisions]")
         await expect(facts).to_be_hidden()
         await card.locator("[data-key=details] > summary").click()
-        await expect(facts).to_contain_text("Выпущено · сверить с ОТК")
+        await expect(facts).to_contain_text("Выпущено")
         await expect(facts.locator("a")).to_have_attribute("href", "https://github.com/zapleoceo/muai/pull/1033")
         await expect(facts).to_contain_text("Ревью PASS")
         assert await browser.no_sideways_scroll(page)

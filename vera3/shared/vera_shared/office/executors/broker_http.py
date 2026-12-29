@@ -30,6 +30,7 @@ from vera_shared.office.executors.broker_port import (
     RefusalCode,
     WorkspaceCheck,
 )
+from vera_shared.office.executors.broker_prompt import run_text
 from vera_shared.timeutil import parse_iso_naive
 
 log = logging.getLogger(__name__)
@@ -228,8 +229,7 @@ class HttpBrokerJobs:
         entry = await get_agent("office_executor", runtime=True)
         if not req.prompt.strip() or not req.task_id or not req.project_key:
             raise ValueError("Executor requires a project, task and instructions")
-        body["prompt"] = (f"{entry['prompt']}\nКонтекст — проект {req.project_key}, карточка {req.task_id}."
-                          f"\nЗадание\n{req.prompt}")
+        body["prompt"] = run_text(entry["prompt"], req.project_key, req.task_id, req.prompt)
         headers = {"X-Agent-Id": entry["id"], "X-Prompt-Version": str(entry["version"])}
         return int((await self._call("POST", "/v1/agent/runs", json=body, headers=headers))["run_id"])
 

@@ -157,13 +157,16 @@
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда по экземплярам: principal × instance × epoch |
 | [room-task-queue.md](./room-task-queue.md) | Очередь карточек комнаты: модули подбора, допуска, адресности и списков (`vera_shared/room/task_queue.py` и `queue_*.py`) |
 | [office-self-pickup.md](./office-self-pickup.md) | Исполнители берут карточки сами |
+| [office-cloud-pickup.md](./office-cloud-pickup.md) | Облачный запуск Claude, когда карточку на сервере взять некому |
 | [office-reliable-pickup.md](./office-reliable-pickup.md) | Возврат в очередь и приём задачи |
 | [office-batches.md](./office-batches.md) | Смежные карточки берутся пачкой |
 | [office-broker-executors.md](./office-broker-executors.md) | Исполнители брокера на сервере (вариант D) |
+| [server-developers.md](./server-developers.md) | Настройки серверных разработчиков в Студии |
 | [office-workspace-access.md](./office-workspace-access.md) | Проверка доступа к проекту самим исполнителем |
 | [office-access-library.md](./office-access-library.md) | Справочник доступов: роли по проектам, запрос доступа |
 | [pm-project-access.md](./pm-project-access.md) | Допуск проекта при приёме задач |
 | [office-machine-leads.md](./office-machine-leads.md) | Дежурный каждого компьютера, обзор его сессий, выдача при молчании |
+| [office-personal-contour.md](./office-personal-contour.md) | Кто берёт личные карточки и когда владелец узнаёт, что их никто не взял |
 | [pm-presence.md](./pm-presence.md) | Связь с исполнителями и возврат работы PM |
 | [office-pm-first-pass.md](./office-pm-first-pass.md) | Первый разбор разработки, подготовка ТЗ и повторная выдача |
 | [office-pm-blocks.md](./office-pm-blocks.md) | Как PM снимает блокировки по правилам |

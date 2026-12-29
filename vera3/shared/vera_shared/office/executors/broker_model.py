@@ -2,7 +2,7 @@
 
 PM называет семейства по порядку предпочтения (`astra`, `opus`). Берётся первое, которое
 исполнитель может запустить: своё семейство — с моделью из его настройки, другое — самая новая
-модель семейства из каталога брокера по подписке исполнителя. Для архитектуры и класса complex на Codex
+модель семейства из каталога брокера по подписке исполнителя. Обе — только из моделей, отмеченных в Студии. Для архитектуры и класса complex на Codex
 нужна подтверждённая каталогом Astra. В остальных случаях возможен резерв из настройки."""
 from __future__ import annotations
 
@@ -61,7 +61,9 @@ def _newest(w: BrokerWorker, catalog: tuple[str, ...], chosen: str) -> tuple[str
     offered = [m for m in catalog if family(m) == chosen]
     own = f"{w.capability.removeprefix('agent:')}-sub/"
     if mine := [m.removeprefix(own) for m in offered if m.startswith(own)]:
-        return max(mine, key=_version), ""
+        if allowed := [m for m in mine if w.may_run(m)]:
+            return max(allowed, key=_version), ""
+        return None, f"{chosen} не отмечена в настройках разработчика"
     return None, (f"{chosen} работает по другой подписке" if offered else
                   f"{chosen} сейчас недоступна в каталоге Брокера")
 

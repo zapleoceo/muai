@@ -15,6 +15,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
 from vera_shared.room.jira_only import JIRA_NOTICE
+from vera_shared.room.office_report import task_link
 from vera_shared.room.task_number import task_number
 from vera_shared.telegram_send import Send, classify_send_error
 from vera_shared.timeutil import utc_naive_now
@@ -57,6 +58,7 @@ from vera_shared.voice_help.send_policy import (
 from vera_shared.voice_help.sent_echo import remember_sent, seen_sent
 
 from bot_telegram.formatting import TELEGRAM_MAX_CHARS
+from bot_telegram.message_style import moment
 from bot_telegram.office_links import numbered_message
 
 log = logging.getLogger(__name__)
@@ -66,6 +68,11 @@ DONE = "✅ "
 NOT_FRESH = "Свежесть данных не подтверждена."
 UNTRUSTED_TEXT = ("Просьбу выполнили, но я не уверена, что её сказал ты, поэтому итог не показываю. "
                   "Он в карточке. Если просьба твоя, повтори её.")
+
+
+def untrusted_text(row: VoiceCommandRow) -> str:
+    """Слова просьбы не повторяются: сказать её мог не владелец. Узнать её можно по времени и карточке."""
+    return f"{UNTRUSTED_TEXT}\nСказано {moment(row.spoken_at)}: {task_link(row.task_id or '', help_room())}"
 
 
 def result_text(text: str, limit: int = TELEGRAM_MAX_CHARS) -> str:
@@ -136,7 +143,7 @@ async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> boo
         async with get_session() as session:
             task = await session.get(RoomTaskRow, (help_room(), row.task_id))
         if task is None or not is_confirmed(task.refs):
-            await queue_notice(row.command_id, UNTRUSTED_TEXT, now)
+            await queue_notice(row.command_id, untrusted_text(row), now)
             await review_result(row.command_id, "source_unverified", now)
             return False
     composed = await _compose(row)

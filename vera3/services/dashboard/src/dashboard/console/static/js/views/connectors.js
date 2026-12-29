@@ -13,7 +13,7 @@ export function connectorsView(host, ctx) {
   const root = h("div", {});
   // Отдельно от списка: его фоновая перерисовка не должна сбивать ввод ключа и токена.
   const sites = sitesSection();
-  const wake = h("div", {class:"connector-page"}, duetWakeSection());
+  const wake = h("div", {class:"connector-page"}, duetWakeSection(), duetWakeSection(true));
   host.replaceChildren(root);
   const view = {
     key:ctx.params?.key, pending:null, confirming:null, busy:false, editing:null,

@@ -385,7 +385,8 @@ async def test_paths_that_start_ci_match_the_workflow() -> None:
     assert not any(rule.skips_deploy(["vera3/docs/a.md", name]) for name in (
         "vera3/docs/a.png", "vera3/shared/a.md", ".github/workflows/deploy.yml"))
     assert not RULES["sim"].skips_deploy(["README.md"])
-    assert f"run-name: ${{{{ inputs.background && '{rule.after}' || '' }}}}" in text
+    assert ("run-name: ${{ inputs.background && inputs.receipt_sha && inputs.receipt_sha != github.sha "
+            f"&& 'Superseded background dispatch' || inputs.background && '{rule.after}' || '' }}}}") in text
 
 
 async def test_fresh_red_check_beats_an_older_green_one(sqlite_db, quick) -> None:
