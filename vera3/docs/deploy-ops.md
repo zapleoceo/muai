@@ -1,10 +1,10 @@
 # Deploy & ops
 
 Automatic background checks start after a successful deployment receipt.
-The dispatch uses the deployed head or a descendant that only changes paths outside
-the deployment scope, such as documentation. A newer code change waits for its own
-receipt. Renames count both paths. A comparison at the 300-file API limit cannot
-prove equivalence. If master
+The dispatch targets the current master, which may already include a later merge.
+Skip it only when the same master SHA already has a pending, running or successful
+full run. Failed, skipped and cancelled checks do not qualify. If lookup fails,
+run the checks. Each release still requires its own deployment evidence. If master
 moves between the two calls, the run skips planning; the next deployment starts another.
 A running full run is never cancelled: releases come every 10-15 minutes, so none would
 finish. The newest one waits and covers every merge before it. The run takes up to three
