@@ -28,6 +28,7 @@ function condition(rule) {
 
 function nextText(rule) {
   if (rule.state === "expired") return "Срок истёк";
+  if (rule.state === "system" && rule.kind === "event") return "—";
   if (rule.kind === "event") return rule.enabled === false ? "На паузе" : "по событию";
   if (rule.enabled === false) return "На паузе";
   if (rule.next) return when(rule.next);
@@ -35,7 +36,7 @@ function nextText(rule) {
 }
 
 function lastText(rule) {
-  return rule.last ? when(rule.last.at) : "Запусков не было";
+  return rule.last ? when(rule.last.at) : rule.state === "system" ? "—" : "Запусков не было";
 }
 
 export function automationView(root, ctx) {

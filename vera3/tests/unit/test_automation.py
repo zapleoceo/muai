@@ -13,9 +13,11 @@ from dashboard.console.department import routing, store, worker
 from dashboard.console.studio_team import plans, scheduler
 from dashboard.console.studio_team import state as st
 from studio_kit import FakeBroker, install_staff, patch_broker, policy
+from vera_shared.inbox import live_dispatcher
 from vera_shared.office.agents import builder
 from vera_shared.office.agents.draft import AgentDraft
 from vera_shared.office.ports.model_gateway import ModelInfo
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 BASE = "/console/api/automation"
@@ -81,6 +83,39 @@ async def test_registry_lists_every_kind_and_marks_read_only(broker):
     counts = data["counts"]
     assert counts["on"] >= 3 and counts["paused"] >= 1 and counts["time"] >= 2 and counts["event"] >= 2
     assert counts["on"] + counts["paused"] <= counts["all"] and counts["time"] + counts["event"] == counts["all"]
+
+
+async def test_registry_reports_dispatcher_result_separately_from_pulse(broker, monkeypatch):
+    monkeypatch.setenv("DISPATCHER_MODE", "live")
+    now = utc_naive_now()
+    result_at = now - timedelta(minutes=5)
+    runtime = {"mode": "live", "status": "ok", "control_version": live_dispatcher.CONTROL_VERSION,
+               "checked_at": now.isoformat(), "last_result_at": result_at.isoformat()}
+    await st.put(live_dispatcher.KIND, live_dispatcher.KEY, runtime)
+    await st.put("inbox", "config", {"enabled": True, "checked": now.isoformat()})
+
+    async with client(console_app()) as c:
+        actual = rule((await c.get(BASE)).json(), "service:inbox-dispatcher")
+        assert actual["kind"] == "event" and not actual["can_toggle"]
+        assert actual["last"]["at"] == result_at.replace(tzinfo=UTC).isoformat()
+        assert actual["note"] == "Рабочий сигнал серверного диспетчера подтверждён."
+
+        stale = (now - timedelta(seconds=live_dispatcher.FRESH_SECONDS + 1)).isoformat()
+        await st.put(live_dispatcher.KIND, live_dispatcher.KEY, {**runtime, "checked_at": stale})
+        fallback = rule((await c.get(BASE)).json(), "service:inbox-dispatcher")
+        assert fallback["last"] == actual["last"]
+        assert fallback["note"] == "Нет свежего сигнала сервера. Входящие разбирает Пульт."
+
+        await st.put(live_dispatcher.KIND, live_dispatcher.KEY, runtime)
+        changed = utc_naive_now().isoformat()
+        await st.put(live_dispatcher.CONTROL_KIND, live_dispatcher.KEY, {"mode": "paused", "changed_at": changed})
+        pending = rule((await c.get(BASE)).json(), "service:inbox-dispatcher")
+        assert pending["note"] == "Владелец запросил паузу. Подтверждения от сервера нет."
+
+        await st.put(live_dispatcher.KIND, live_dispatcher.KEY,
+                     {**runtime, "checked_at": utc_naive_now().isoformat(), "status": "paused"})
+        paused = rule((await c.get(BASE)).json(), "service:inbox-dispatcher")
+        assert paused["note"] == "Серверный диспетчер приостановлен владельцем."
 
 
 async def test_pause_keeps_rights_and_resume_keeps_schedule(broker):
