@@ -143,7 +143,8 @@ PR из общего выпуска `release/*` GitHub сам помечает �
 последний SHA PR.
 Тесты: `test_office_qa_landing.py`.
 
-Черновик и не последний SHA `room_task_qa_submit` отклоняет сразу (`qa_worker.hand_in_problem`, один запрос к GitHub):
+Черновик и не последний SHA `room_task_qa_submit` отклоняет сразу (`qa_worker.hand_in_problem`, один запрос к GitHub,
+после проверки аренды и репозитория в `qa_submit.check_holder`):
 сдача не записывается, аренда остаётся. Если GitHub не ответил, сдача принимается, а версию сверит ОТК.
 
 После ОТК, подтверждённого выпуска и проверки прода карточка закрывается (`pm_completion.CLOSE`). Случай, который
