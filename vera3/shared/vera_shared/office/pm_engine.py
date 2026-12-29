@@ -7,7 +7,18 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, ScalarSelect, String, and_, cast, func, literal, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    ScalarSelect,
+    String,
+    and_,
+    cast,
+    false,
+    func,
+    literal,
+    or_,
+    select,
+)
 
 from vera_shared import flags
 from vera_shared.db.models_room import RoomMessageRow as Reply
@@ -32,9 +43,10 @@ CONFIRMS, CLOSES = "blocked", "done"
 _REQUEST, _REPEAT = "pm-question-", "-2"
 _BLANK = " \t\r\n\u00a0\u200b\ufeff"
 REPEATED = "repeated_at"  # in the mark: Duet and DOT were asked for the second time
+AUTOMATIC = "automatic"  # in the mark: the owner gets the question because they stayed silent
 #: PM passes the question on in this time, or the bot gives it to Duet and DOT. A stopped dashboard cannot hide it.
 WINDOW = timedelta(minutes=3)
-#: Duet and DOT are asked once more after this time.
+#: Duet and DOT are asked once more after this time. After the same time again the owner gets the question.
 PRIVATE_WINDOW = timedelta(minutes=10)
 
 
@@ -99,18 +111,35 @@ def confirmation() -> ScalarSelect[Any]:
 
     Only of Duet or DOT, not of the author of the question. Developers share the account of DOT, so `room_post` writes
     the verified session into a reply to a request and refuses the others."""
-    own = literal(_REQUEST) + cast(Question.qid, String) + "-" + Reply.from_agent
     return (select(Reply.id).where(
-        Reply.room == Question.room, Reply.task_id == Question.task_id,
-        Reply.status == CONFIRMS, func.trim(Reply.body, _BLANK) != "",
-        Reply.from_agent.in_(PRIVATE_RECIPIENTS), Reply.from_agent != Question.asked_by,
-        or_(Reply.from_agent != "dot", Reply.from_session == "DOT"),
-        or_(Reply.in_reply_to == own, Reply.in_reply_to == own + _REPEAT),
+        _from_curator(), Reply.status == CONFIRMS, func.trim(Reply.body, _BLANK) != "", _to_request(),
     ).order_by(Reply.id).limit(1).correlate(Question).scalar_subquery())
 
 
+def _from_curator() -> ColumnElement[bool]:
+    return and_(Reply.room == Question.room, Reply.task_id == Question.task_id,
+                Reply.from_agent.in_(PRIVATE_RECIPIENTS), Reply.from_agent != Question.asked_by,
+                or_(Reply.from_agent != "dot", Reply.from_session == "DOT"))
+
+
+def _to_request() -> ColumnElement[bool]:
+    own = literal(_REQUEST) + cast(Question.qid, String) + "-" + Reply.from_agent
+    return or_(Reply.in_reply_to == own, Reply.in_reply_to == own + _REPEAT)
+
+
+def taken_up(now: datetime) -> ColumnElement[bool]:
+    """Duet or DOT has replied to the request within the last window, so they are at it."""
+    return (select(Reply.id).where(_from_curator(), Reply.created_at > now - PRIVATE_WINDOW,
+                                   _to_request()).correlate(Question).exists())
+
+
+def automatic(mark: Any) -> ColumnElement[bool]:
+    """The owner has the question only because Duet and DOT were silent: nobody confirmed that it is for him."""
+    return and_(func.coalesce(mark.body[AUTOMATIC].as_boolean(), false()), confirmation().is_(None))
+
+
 def owner_turn(mark: Any) -> ColumnElement[bool]:
-    """The question goes to the owner now. Neither time nor a switched off PM is a reason."""
+    """The question goes to the owner now. When Duet and DOT stay silent, `route_next` writes his mark."""
     # Never NULL: a question without a mark must also match the negation.
     return or_(func.coalesce(mark.body["state"].as_string(), "") == WITH_OWNER, Question.asked_by == VOICE,
                confirmation().is_not(None))
