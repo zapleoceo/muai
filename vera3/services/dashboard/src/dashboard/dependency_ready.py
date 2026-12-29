@@ -7,7 +7,8 @@ import logging
 from datetime import datetime
 
 import asyncpg
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_engine, get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
@@ -18,6 +19,7 @@ from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.offers_repo import (
     DEPENDENCY_READY,
     can_receive_offer,
+    has_auto_release_receipt,
 )
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.janitor.prs import known_repos
@@ -54,7 +56,7 @@ async def _parents(room: str, child: str) -> list[str]:
 
 async def _release_needs_coordination(db: AsyncSession, row: Task) -> bool:
     # A link alone proves nothing. Leave ambiguous submissions to the normal release path.
-    if exact_release_report(row) or pr_refs_of(row, known_repos()):
+    if exact_release_report(row) or pr_refs_of(row, known_repos()) or await has_auto_release_receipt(db, row):
         return True
     data = Event.data
     return bool(await db.scalar(select(Event.id).where(
@@ -84,7 +86,9 @@ async def _wake_open(db: AsyncSession, row: Task, now: datetime) -> bool:
 
 async def _recheck(room: str, parent: str, child: str) -> bool:
     async with get_session() as db:
-        row = await db.get(Task, (room, parent), with_for_update={"skip_locked": True})
+        if db.get_bind().dialect.name == "postgresql":
+            await db.execute(text("SET LOCAL lock_timeout = '1500ms'"))
+        row = await db.get(Task, (room, parent), with_for_update=True)
         if (not row or row.status not in (BLOCKED, OPEN) or child not in (row.depends_on or ())
                 or not row.auto_pickup or row.pending_handoff_to or row.priority >= PAUSE_PRIORITY
                 or is_personal(row)):
@@ -107,7 +111,7 @@ async def _recheck(room: str, parent: str, child: str) -> bool:
         return bool(await recover(db, row, label, now))
 
 
-async def recheck_parents(room: str, child: str) -> list[str]:
+async def recheck_parents(room: str, child: str, *, retry: set[str] | None = None) -> list[str]:
     if room != office_room():
         return []
     async with get_session() as db:
@@ -118,6 +122,11 @@ async def recheck_parents(room: str, child: str) -> list[str]:
         try:
             if await _recheck(room, parent, child):
                 ready.append(parent)
+        except DBAPIError as exc:
+            if retry is not None and getattr(exc.orig, "sqlstate", None) == "55P03":
+                retry.add(parent)
+            else:
+                log.warning("Dependency recovery deferred: %s", type(exc.orig).__name__)
         except Exception as exc:  # noqa: BLE001 - the watchdog can retry this parent independently
             log.warning("Dependency recovery deferred: %s", type(exc).__name__)
     return ready
@@ -147,7 +156,13 @@ async def _listen() -> None:
             wake.clear()
             for room, child in tuple(pending):
                 del pending[(room, child)]
-                await recheck_parents(room, child)
+                deferred: set[str] = set()
+                await recheck_parents(room, child, retry=deferred)
+                for parent in deferred:
+                    try:
+                        await _recheck(room, parent, child)
+                    except DBAPIError as exc:
+                        log.warning("Dependency recovery still deferred: %s", type(exc.orig).__name__)
     finally:
         conn.terminate()
 

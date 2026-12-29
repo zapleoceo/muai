@@ -13,6 +13,7 @@ from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_executor_selection, pm_owner_choice
+from vera_shared.office.auto_release import NAME as RELEASE_AGENT
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import open_mark, submitter_of
@@ -145,6 +146,18 @@ def _starts_first_window() -> ColumnElement[bool]:
     ))
 
 
+async def has_auto_release_receipt(s: AsyncSession, task: RoomTaskRow) -> bool:
+    event = RoomTaskEventRow
+    return bool(await s.scalar(select(exists().where(
+        event.room == task.room, event.task_id == task.task_id, event.kind == "metadata_updated",
+        event.agent == RELEASE_AGENT, event.source_kind == SERVICE,
+        event.data["action"].as_string() == "auto_release",
+        event.data["step"].as_string() == "deployed",
+        func.length(event.data["merge"].as_string()) == 40,
+        event.data["deploy"].as_string().is_not(None),
+    ))))
+
+
 async def first_offer_start(s: AsyncSession, task: RoomTaskRow, now: datetime) -> datetime:
     """Under the card lock, extend the first offer window only with proven readiness on this fence."""
     if task.lease_holder and task.lease_until is None:
@@ -154,7 +167,8 @@ async def first_offer_start(s: AsyncSession, task: RoomTaskRow, now: datetime) -
         event.room == task.room, event.task_id == task.task_id, event.fencing_token == task.fencing_token,
         event.at > task.created_at, event.at <= now, _starts_first_window(),
     ))
-    if at is None or exact_release_report(task) or pr_refs_of(task, known_repos()):
+    if (at is None or exact_release_report(task) or pr_refs_of(task, known_repos())
+            or await has_auto_release_receipt(s, task)):
         return task.created_at
     if await s.scalar(select(event.id).where(
             event.room == task.room, event.task_id == task.task_id, or_(
