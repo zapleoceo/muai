@@ -177,10 +177,11 @@ them and returns the previous ones if they fail. Migrations are never rolled bac
 
 ### Changes without tests
 
-Decision of the owner, 29.12.2026. A pull request that touches only documentation, `vera3/tests/` or the
+Decision of the owner, 29.12.2026. A pull request that touches only documentation or the
 settings listed in `ci_static_scope.py` runs the `docs` and `quality` gates, without pytest, Chromium and image
 builds. One other file in the diff brings the affected tests back; scripts, migrations and dependency lists
-are not settings. An empty or unreadable diff waives nothing. Full server runs cover the server tests.
+are not settings. A changed test is not one either: it runs in its own pull request (#1376 was merged without
+running the only file it changed). An empty or unreadable diff waives nothing. Full server runs cover the server tests.
 The nightly Chromium workflow covers the entire browser suite.
 
 Edits of `vera3/docs/**/*.md` alone still start nothing at all. Starting CI for them would also deploy and
