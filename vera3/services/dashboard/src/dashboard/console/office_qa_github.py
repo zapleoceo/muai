@@ -58,9 +58,9 @@ async def _get(path: str, params: Row | None = None, accept: str | None = None) 
 
 
 async def recent_runs(repo: str) -> list[Row]:
-    """The last hundred pull request runs of the project CI: one request covers every waiting card."""
+    """Recent CI runs with the PR links GitHub supplies in the bulk response."""
     path = f"/repos/zapleoceo/{repo}/actions/workflows/{qa_source.WORKFLOWS[repo]}.yml/runs"
-    body = (await _get(path, {"event": "pull_request", "per_page": 100, "exclude_pull_requests": "true"})).json()
+    body = (await _get(path, {"event": "pull_request", "per_page": 100})).json()
     return list(body["workflow_runs"])
 
 

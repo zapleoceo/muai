@@ -24,6 +24,7 @@ from vera_shared.room import (
     qa,
     qa_broker,
     qa_queue,
+    qa_source,
     qa_submit,
     qa_switch,
     qa_take,
@@ -39,6 +40,7 @@ KEY = {"room": "main", "task_id": "code"}
 class GitHub:
     def __init__(self):
         self.pull, self.runs, self.diff, self.refuse, self.calls = pull(), [run()], file("a.py"), None, []
+        self.bulk_without_links = set()
 
     def __call__(self, request):
         path = request.url.path.removeprefix("/repos/zapleoceo/muai")
@@ -93,6 +95,12 @@ class GitHub:
             return httpx.Response(200, json=[{"filename": name} for name in names])
         if path.startswith("/pulls/"):
             return httpx.Response(200, json=self.pull)
+        if path.startswith("/actions/workflows/"):
+            exclude_links = request.url.params.get("exclude_pull_requests") == "true"
+            return httpx.Response(200, json={"workflow_runs": [
+                {**r, "pull_requests": []} if exclude_links or r["head_sha"] in self.bulk_without_links else r
+                for r in self.runs
+            ]})
         sha = request.url.params.get("head_sha")
         return httpx.Response(200, json={"workflow_runs": [r for r in self.runs if sha in (None, r["head_sha"])]})
 
@@ -380,6 +388,27 @@ async def test_run_missing_from_the_list_is_read_by_sha(engine, github, monkeypa
     monkeypatch.setattr(office_qa_github, "recent_runs", newest)
     await poll()
     assert await state() == "qa_running"
+
+
+async def test_bulk_run_links_process_multiple_cards_with_one_targeted_lookup(github, monkeypatch):
+    items = [{"repo": "muai", "pr": number, "sha": char * 40}
+             for number, char in enumerate("abcd", start=7)]
+    github.runs = [run(id=item["pr"], head_sha=item["sha"], pull_requests=[
+        {"number": item["pr"], "head": {"sha": item["sha"]}, "base": {"sha": BASE}},
+    ]) for item in items]
+    github.bulk_without_links = {item["sha"] for item in items[2:]}
+    checks = []
+
+    async def take(item, runs):
+        linked = qa_source.latest_linked_run(item, runs)
+        assert linked["id"] == item["pr"]
+        checks.append(item["pr"])
+
+    monkeypatch.setattr(office_qa_role, "_take", take)
+    await office_qa_role._poll("muai", items)
+    assert set(checks) & {7, 8} == {7, 8}
+    assert len(set(checks) & {9, 10}) == 1 and len(checks) == 3
+    assert github.calls == ["/actions/workflows/deploy.yml/runs", "/actions/runs"]
 
 
 async def test_unrelated_red_run_does_not_hide_green(engine, github):
