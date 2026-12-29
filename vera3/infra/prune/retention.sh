@@ -4,4 +4,4 @@ IMAGE_ROLLBACK_KEEP="${IMAGE_ROLLBACK_KEEP:-2}"
 # Манифест чужих для выкладки Веры репозиториев, где часовая уборка снимает лишние копии.
 # Демон общий: репозиторий вписывают сюда только после подтверждения тех, кто выкладывает этот
 # проект. Пусто — чужие образы не трогаются.
-IMAGE_PRUNE_REPOS="${IMAGE_PRUNE_REPOS:-}"
+IMAGE_PRUNE_REPOS="${IMAGE_PRUNE_REPOS-academy-api aibroker-api aibroker-agent-worker aibroker-agent-opencode}"
