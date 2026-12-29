@@ -46,6 +46,7 @@ async def test_separate_encrypted_setting_and_no_duet_fallback(sqlite_db, monkey
         checked = await c.post(PATH + "/check")
         assert checked.json() == {"ok": True}
     target, text = fire.await_args.args
+    assert target.agent == "claude-cloud"
     assert target.routine == "trig_CLOUD" and text == "проверка"
     async with sqlite_db() as s:
         row = await s.get(ConsoleSecretRow, SECRET)

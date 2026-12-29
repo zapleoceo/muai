@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from vera_shared.office.cloud_pickup_repo import CLOUD
 from vera_shared.office.cloud_pickup_repo import SECRET as CLOUD_SECRET
 from vera_shared.pult_bridge import VIA_MCP
 
@@ -74,7 +75,7 @@ async def cloud_pickup_save(request: Request) -> WakeStatus:
     fields = await _fields(request)
     try:
         return await duet_wake_setup.save(fields.get("address"), fields.get("token"),
-                                          secret=CLOUD_SECRET)
+                                          secret=CLOUD_SECRET, agent=CLOUD)
     except duet_wake_setup.WakeRefused as refused:
         raise HTTPException(refused.status, refused.message) from None
 

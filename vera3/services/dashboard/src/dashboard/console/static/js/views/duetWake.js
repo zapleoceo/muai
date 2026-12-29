@@ -68,6 +68,6 @@ export function duetWakeSection(cloud = false) {
   }));
   load().then(show).catch((failure) => { state.textContent = failure.message; });
   return h("section", { "data-section": cloud ? "cloud-pickup" : "duet-wake" }, h("h2", {}, cloud ? "Облачный исполнитель Claude" : "Будильник Duet"),
-    h("p", { class: "faint" }, cloud ? "Запускает готовую карточку PM в Claude, когда серверные исполнители заняты. Ключ после сохранения не показывается." : "Запускает чат Duet, когда DOT ждёт ответа. Ключ после сохранения не показывается."),
+    h("p", { class: "faint" }, cloud ? "Запускает готовую карточку PM в Claude, когда на сервере её взять некому. Подходит любая подписка Claude: работа идёт от аккаунта, в котором создана задача. Ключ после сохранения не показывается." : "Запускает чат Duet, когда DOT ждёт ответа. Ключ после сохранения не показывается."),
     state, form, result, ...(cloud ? [] : [h("h3", {}, "Сообщения Duet → DOT"), dot]));
 }

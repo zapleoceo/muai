@@ -24,7 +24,7 @@ REFUSALS: dict[str, tuple[int, str]] = {
     "address": (422, "Это не похоже на адрес вызова: скопируй его целиком со страницы задачи."),
     "token": (422, "Это не похоже на ключ: вставь его целиком, без пробелов и кавычек."),
     "no_key": (503, "На сервере не задан PULT_MCP_KEY, поэтому ключ не сохранён."),
-    "conflict": (409, "Пока сохраняли, будильник изменили в другом окне. Обнови страницу и повтори."),
+    "conflict": (409, "Пока сохраняли, настройку изменили в другом окне. Обнови страницу и повтори."),
     "empty": (409, "Сначала сохрани адрес и ключ."),
     "denied": (422, "Ключ не подошёл: он неверный или отозван. Создай новый и сохрани."),
     "missing": (422, "Задача по этому адресу не найдена. Проверь адрес."),
@@ -62,10 +62,10 @@ def _matched(pattern: re.Pattern[str], raw: Any, refusal: str) -> re.Match[str]:
     return found
 
 
-async def save(address: Any, token: Any, *,
-               secret: str = duet_wake.SECRET) -> WakeStatus:
+async def save(address: Any, token: Any, *, secret: str = duet_wake.SECRET,
+               agent: str = duet_wake.AGENT) -> WakeStatus:
     target = duet_wake.WakeTarget(
-        duet_wake.AGENT, _matched(_ADDRESS, address, "address")[1], _matched(_TOKEN, token, "token")[0])
+        agent, _matched(_ADDRESS, address, "address")[1], _matched(_TOKEN, token, "token")[0])
     try:
         sealed = duet_wake.seal_target(target)
     except duet_wake.WakeKeyMissing:
