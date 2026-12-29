@@ -201,10 +201,11 @@ async def test_every_loop_of_the_console_marks_its_rest(monkeypatch):
     monkeypatch.setenv("FINANCE_BYBIT_LEDGER", "on")
     monkeypatch.setenv("FINANCIER", "on")
     names = {spec.name for spec in background.specs(asyncio.Event())}
-    assert len(names) == 12
+    assert len(names) == 13
+    assert "office-dependency-ready" in names
     assert "office-pm" not in names
     folder = Path(loops.__file__).parent
-    for file in ("watchdog_loop", "console/prompt_nightly", "console/office_telemetry",
+    for file in ("watchdog_loop", "dependency_ready", "console/prompt_nightly", "console/office_telemetry",
                  "console/inbox/worker", "console/inbox/catchup", "console/inbox/finance_worker",
                  "console/studio_team/scheduler", "console/finance/bybit_worker", "console/finance/mono_sync",
                  "console/finance/fx_worker", "console/finance/poster_sync", "console/financier/service"):
