@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,10 +12,10 @@ from vera_shared.office import pm_engine, pm_intake, pm_owner_choice
 from vera_shared.office.intake_common import auto_pickup, office_room
 from vera_shared.office.pm_admission import (
     architecture_order,
+    available,
     new_order,
     requires_brief,
 )
-from vera_shared.office.pm_admission import available as available
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -33,7 +33,7 @@ async def pending_admission(db: AsyncSession, card: Task, now: datetime) -> bool
                     and not await db.scalar(select(Item.id).where(
                         Item.kind == pm_intake.KIND, Item.id == card.task_id))
                     and await requires_brief(card) and await available(db, card, now, pending=False))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - defer a transient read failure without mutating the order
         log.warning("Room PM admission check deferred (%s)", type(exc).__name__)
         return True
 
@@ -81,18 +81,21 @@ async def _start(key: str, now: datetime) -> bool:
         return True
 
 
-async def start(now: datetime) -> list[str]:
+async def start(now: datetime, *, recent: bool = False) -> list[str]:
     """No model calls. Each eligible id commits independently, with a locked recheck."""
     if not pm_engine.takes_new() or not auto_pickup():
         return []
     async with st._use() as db:
-        keys = list(await db.scalars(select(Task.task_id).where(
+        query = select(Task.task_id).where(
             Task.room == office_room(), Task.status == "open", Task.auto_pickup.is_(True),
             Task.fencing_token == 0, Task.lease_holder.is_(None), Task.personal.is_not(True),
             ~exists().where(Item.kind == pm_intake.KIND, Item.id == Task.task_id),
-        ).order_by(Task.created_at, Task.task_id)))
+        ).order_by(Task.created_at, Task.task_id)
+        if recent:
+            query = query.where(Task.created_at >= now - timedelta(minutes=1)).limit(16)
+        keys = list(await db.scalars(query))
     started = []
-    for key in pm_sweep.rotate("first_pass", keys):
+    for key in pm_sweep.rotate("recent_orders" if recent else "first_pass", keys):
         try:
             if await _start(key, now):
                 started.append(key)
