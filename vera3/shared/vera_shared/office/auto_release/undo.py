@@ -56,21 +56,34 @@ FULL_RUN = Failure("полный прогон после слияния крас
 
 async def failed(gh: GitHub, release: Release, pull: Row, out: Outcome, what: Failure) -> None:
     rule, link = release.rule, out.run["html_url"]
+    stopped = await gh.stopped_before_deploy(rule, out.run) if what == DEPLOY else None
     ours = release.step(MERGED)
     if ours is None or ours.data["merge"] != pull["merge_commit_sha"]:  # слил человек, он и решает, отменять ли
         await _stop(gh, release, f"слияние сделал не сервер, {what.said}: {link}. {_by_hand(pull)}")
         return
-    if not out.first:
+    if stopped:
+        retried = release.step(what.mark)
+        if retried is not None and (retried.data["run"] != _attempt(out.run)
+                                    or utc_naive_now() - retried.at > APPEARS):
+            await back(release, f"{stopped}: {link}. Слияние сохранено. "
+                                "Проверьте место на диске и замок, затем повторите выкладку.")
+            return
+    if not out.first and not stopped:
         if utc_naive_now() - at(pull["merged_at"]) > OTHERS:
             await _stop(gh, release, f"{what.said} с более ранней правки, чья она, сервер не определил: {link}. "
                                      f"{_by_hand(pull)}")
         return
     retried = release.step(what.mark)
     if retried is None:
-        await note(release.ours, what.mark, f"{what.again} один раз: {link}", run=_attempt(out.run))
+        await note(release.ours, what.mark, f"{what.again} один раз: {link}" + (f". {stopped}" if stopped else ""),
+                   run=_attempt(out.run))
         answer = await gh.retry(rule, out.run)
         if answer.state == "denied":
             await no_right(rule, "повторить упавший прогон", answer.why, "Actions: Read and write")
+        if answer.state != "done" and stopped:
+            await back(release, f"{stopped}: {link}. Слияние сохранено. "
+                                f"Повторить GitHub не дал: {answer.why}. Повторите выкладку после устранения причины.")
+            return
         if answer.state != "done":
             await _stop(gh, release, f"{what.said}: {link}. Повторить GitHub не дал: {answer.why}. {_by_hand(pull)}")
         return

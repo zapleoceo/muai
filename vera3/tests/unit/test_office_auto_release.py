@@ -68,6 +68,7 @@ class Hub:
         self.short: set[int] = set()
         self.before = OLD
         self.calls: list[str] = []
+        self.deploy_code: int | None = None
         self.next_run: str | None = "success"
 
     def run(self, conclusion: str | None, *, event: str = "pull_request", sha: str = SHA, full: bool = True) -> dict:
@@ -118,7 +119,9 @@ class Hub:
     def _jobs(self, number: int) -> list[dict]:
         run = self.runs[number - 1]
         if run["event"] != "pull_request":
-            return [{"id": 1, "name": "Deploy production", "conclusion": run["conclusion"]}]
+            return [{"id": 1, "name": "Deploy production", "conclusion": run["conclusion"],
+                     "steps": [{"name": "Trigger restricted deploy", "conclusion": "failure"}]
+                     if self.deploy_code is not None else []}]
         full = "skipped" if number in self.short else run["conclusion"]
         if self.rule.full is None:
             return [{"id": 1, "name": "docs", "conclusion": run["conclusion"]}]
@@ -160,7 +163,8 @@ class Hub:
             return httpx.Response(200, json={"status": status, "commits": [
                 {"commit": {"message": said}} for said in self.since]})
         if path.endswith("/logs"):
-            return httpx.Response(200, text="FAILED tests/unit/test_menu.py::test_opens")
+            return httpx.Response(200, text=f"##[error]Process completed with exit code {self.deploy_code}."
+                                  if self.deploy_code is not None else "FAILED tests/unit/test_menu.py::test_opens")
         number = int(path.split("/")[2])
         if path.endswith("/rerun-failed-jobs"):
             self.calls.append("retry")

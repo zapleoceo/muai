@@ -199,6 +199,21 @@ class GitHub:
         return any("deploy" in job["name"].lower() and job["conclusion"] == "success"
                    for job in await self._jobs(rule, run))
 
+    async def stopped_before_deploy(self, rule: Rule, run: Row) -> str | None:
+        """Только известные коды muai подтверждают остановку до смены версии."""
+        if rule.repo != "muai":
+            return None
+        for job in await self._jobs(rule, run):
+            if not any(step["name"] == "Trigger restricted deploy" and step["conclusion"] == "failure"
+                       for step in job.get("steps", [])):
+                continue
+            response = await self._http.get(_path(rule, f"actions/jobs/{job['id']}/logs"), follow_redirects=True)
+            codes = re.findall(r"##\[error\]Process completed with exit code (\d+)\.",
+                               response.raise_for_status().text)
+            if len(codes) == 1 and codes[0] in {"15", "17", "22"}:
+                return f"код {codes[0]}: установка остановлена до смены версии"
+        return None
+
     async def retry(self, rule: Rule, run: Row) -> Answer:
         r = await self._http.post(_path(rule, f"actions/runs/{run['id']}/rerun-failed-jobs"))
         return Answer("done") if r.status_code == 201 else _refusal(r)
