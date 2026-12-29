@@ -33,7 +33,7 @@ from vera_shared.office.executors.developer_settings import (
     saved_developers,
 )
 
-from dashboard.console import agent_prompts, broker_models
+from dashboard.console import agent_prompts, server_developer_models
 from dashboard.console.actions import require_same_origin
 
 log = logging.getLogger(__name__)
@@ -74,16 +74,6 @@ def _worker(principal: str) -> BrokerWorker:
     return worker
 
 
-async def _offered() -> dict[str, list[str]]:
-    """Модели подписок, которые Брокер сейчас отдаёт: провайдер -> имена без приставки."""
-    found: dict[str, list[str]] = {provider: [] for provider in PROVIDERS.values()}
-    for row in (await broker_models.broker_model_list())["models"]:
-        provider, _, name = str(row.get("id") if isinstance(row, dict) else "").partition("/")
-        if name and provider in found and row.get("enabled") is True and row.get("offered") is not False:
-            found[provider].append(name)
-    return {provider: sorted(names) for provider, names in found.items()}
-
-
 def _row(worker: BrokerWorker, saved: SavedDeveloper | None) -> dict[str, Any]:
     now = saved.settings.over(worker) if saved else worker
     return {"principal": worker.principal, "name": _NAMES[worker.capability],
@@ -99,13 +89,13 @@ async def developers(response: Response) -> dict[str, Any]:
     workers = _workers()
     saved = await saved_developers()
     try:
-        offered: dict[str, list[str]] | None = await _offered() if workers else {}
+        catalog: list[dict[str, Any]] | None = await server_developer_models.catalog() if workers else []
     except HTTPException:
-        offered = None  # Брокер молчит: число карточек всё равно можно поменять
+        catalog = None  # Брокер молчит: число карточек всё равно можно поменять
     return {"items": [_row(w, saved.get(w.principal)) for w in workers],
             "projects": sorted(executor_projects()), "workspace_rules": WORKSPACE_RULES,
             "rules": [agent_prompts.entry("vera", row) for row in await list_rules()],
-            "offered": offered, "parallel_max": PARALLEL_MAX, "wall_range": WALL_RANGE, "idle_range": IDLE_RANGE,
+            "catalog": catalog, "parallel_max": PARALLEL_MAX, "wall_range": WALL_RANGE, "idle_range": IDLE_RANGE,
             "efforts": EFFORTS}
 
 
@@ -129,8 +119,9 @@ async def save(body: DeveloperUpdate, response: Response) -> dict[str, Any]:
     before = (await saved_developers()).get(worker.principal)
     known = {worker.model, *((before.settings.model, *(before.settings.models or ())) if before else ())}
     added = {body.model, *(body.models or ())} - known
-    if added and added - set((await _offered())[PROVIDERS[worker.capability]]):
-        raise HTTPException(422, "Брокер сейчас не отдаёт одну из моделей. Обновите список.")
+    if added and added - server_developer_models.runnable(
+            await server_developer_models.catalog(), PROVIDERS[worker.capability], worker.account_id):
+        raise HTTPException(422, "Этот разработчик не может запустить одну из моделей. Обновите список.")
     if set(body.projects or ()) - executor_projects() - set((before and before.settings.projects) or ()):
         raise HTTPException(422, "Серверные разработчики не работают с одним из проектов. Обновите список.")
     try:
