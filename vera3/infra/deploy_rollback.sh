@@ -121,6 +121,7 @@ restore_release() {
     restore_release_files "$1" || return $?
     cd "$TARGET_DIR/infra" || return $?
     docker compose up -d --no-build --remove-orphans || return $?
+    release_front || return $?
     sleep "$SETTLE_S"
     verify_stack restored
 }

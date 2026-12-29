@@ -52,6 +52,8 @@ source "$INFRA_DIR/deploy_verify.sh"
 source "$INFRA_DIR/deploy_cleanup.sh"
 # shellcheck source=deploy_rollback.sh
 source "$INFRA_DIR/deploy_rollback.sh"
+# shellcheck source=deploy_rolling.sh
+source "$INFRA_DIR/deploy_rolling.sh"
 
 CHECKOUT_DIR="${CHECKOUT_DIR:-/var/www/muai-checkout}"
 TARGET_DIR="${TARGET_DIR:-/var/www/vera3}"
@@ -117,8 +119,11 @@ apply_migrations() {
 
 start_stack() {
     cd "$TARGET_DIR/infra" || return $?
+    echo "--- Офис, хаб и Пульт по одному ---"
+    roll_front || return $?
     echo "--- compose up ---"
     docker compose up -d --remove-orphans || return $?
+    front_settle
     sleep "$SETTLE_S"
 }
 
