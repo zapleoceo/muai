@@ -20,6 +20,8 @@ from vera_shared.db.models_room import (
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND
 from vera_shared.office import block_rules, delivered
 from vera_shared.room import qa, questions, task_progress, tasks
+from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -117,15 +119,25 @@ async def test_a_card_finished_as_blocked_is_read_before_its_next_check(sqlite_d
     assert (await _row()).status == "open"
 
 
-async def _released(key="t"):
+async def _released(key="t", receipt="qa"):
     """The state that `auto_release.finish` leaves: a confirmed release, a remainder and the next check ahead."""
     await _finish_blocked(key, REASON, next_checkpoint_at=utc_naive_now() + timedelta(minutes=15),
                           refs=[{"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/11"}],
                           next_action="Сделать экран. Критерий: экран открыт.")
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", key))
-        await qa._write(db, row, "qa_deployed", {"repo": "muai", "pr": 11, "project": "muai", "sha": "a" * 40,
-                                                 "merge": "c" * 40}, "выкладка подтверждена")
+        if receipt == "qa":
+            await qa._write(db, row, "qa_deployed", {"repo": "muai", "pr": 11, "project": "muai", "sha": "a" * 40,
+                                                     "merge": "c" * 40}, "выкладка подтверждена")
+        else:
+            await _read(db, row, receipt)
+
+
+async def _read(db, row, stage):
+    await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action", agent="watchdog",
+                       source_kind=SERVICE, fencing_token=row.fencing_token, text=stage,
+                       data={"action": "pr_release_wait", "pr": "https://github.com/zapleoceo/muai/pull/11", "stage": stage,
+                             "merge_sha": "c" * 40, "deploy_run": "https://github.com/zapleoceo/muai/actions/runs/22"})
 
 
 async def _still_released(key="t"):
@@ -138,13 +150,29 @@ async def _still_released(key="t"):
         return row
 
 
-async def test_a_released_card_returns_only_for_its_remainder(sqlite_db, engine):
+@pytest.mark.parametrize("receipt", ["qa", delivered.DEPLOYED])
+async def test_a_released_card_returns_only_for_its_remainder(sqlite_db, engine, receipt):
     await _rules(f"Блокировка PM: {LINE}")
-    await _released()
+    await _released(receipt=receipt)
     event = await _event(engine)
     ident = _sent(await pm_blocks.prepare(event))["rules"][0]["id"]
     await _finish(await _run(event, _reply("rule", ident)))
     assert (await _still_released()).status == "open"
+
+
+async def test_a_merge_without_a_deployment_is_not_a_release(sqlite_db):
+    await _released(receipt="влит, ждёт подтверждённой выкладки")
+    async with get_session() as db:
+        assert not await delivered.delivery(db, await db.get(RoomTaskRow, ("main", "t")))
+
+
+async def test_a_new_hand_in_outdates_the_release(sqlite_db):
+    await _released(receipt=delivered.DEPLOYED)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        assert await delivered.delivery(db, row)
+        await qa._write(db, row, "qa_submitted", {"repo": "muai", "pr": 12, "project": "muai", "sha": "d" * 40}, "сдано")
+        assert not await delivered.delivery(db, row)
 
 
 async def test_an_answer_returns_a_released_card_only_for_its_remainder(sqlite_db, engine):
