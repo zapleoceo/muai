@@ -25,6 +25,7 @@ from vera_shared.knowledge.queue import (
     state_after,
 )
 from vera_shared.knowledge.sift import Route, SeenMutations, Verdict, sift
+from vera_shared.knowledge.work_quotes import has_quotes
 
 Pair = tuple[str, str]
 
@@ -167,7 +168,7 @@ def no_fact_candidate(view: EventView, verdict: Verdict) -> bool:
     still sees the indexed source. Never apply this shortcut to an edit or retraction.
     """
     return (verdict.route is Route.RULES and verdict.reason in {"kept", "short", "service"}
-            and not view.transcript
+            and not has_quotes(view) and not view.transcript
             and not any(view.metadata.get(mark) for mark in
                         ("reply_to_msg_id", "external_reply", "in_thread", "in_reply_to")))
 

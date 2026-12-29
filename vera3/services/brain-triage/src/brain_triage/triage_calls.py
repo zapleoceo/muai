@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.models import EventRow
+from vera_shared.knowledge.work_quotes import mark_quotes
 from vera_shared.knowledge.work_scope import WORK_MEMORY
 from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
 from vera_shared.llm.broker_errors import (
@@ -116,7 +117,8 @@ async def _request(rows: list[EventRow], messages: list[dict[str, str]], *, requ
     return response, meta, scoped
 
 
-def _scope(result: dict[str, Any], scoped: set[int]) -> None:
+def _scope(result: dict[str, Any], scoped: set[int], event_id: int | None = None) -> None:
+    mark_quotes(result, event_id in scoped and result.get("project") == "itstep")
     result.pop(WORK_MEMORY, None)
     if not scoped:
         return
@@ -154,7 +156,7 @@ async def triage_one(event_row: EventRow, *, request_scope: set[int] | None = No
     parsed["importance"] = importance
 
     parsed = postprocess_triage(parsed, event_row.source, event_row.metadata_)
-    _scope(parsed, scoped)
+    _scope(parsed, scoped, event_row.id)
     parsed["triaged_by_provider"] = meta.get("provider")
     parsed["triaged_by_model"] = meta.get("model")
     parsed["triaged_at"] = utc_naive_now().isoformat()
@@ -211,7 +213,7 @@ async def triage_group_batch(
         item["importance"] = importance
         item.pop("event_id", None)
         item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
-        _scope(item, scoped)
+        _scope(item, scoped, eid)
         item["triaged_by_provider"] = meta.get("provider")
         item["triaged_by_model"] = meta.get("model")
         item["triaged_at"] = utc_naive_now().isoformat()
