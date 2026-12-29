@@ -254,8 +254,10 @@ async def wiki_note_history(ctx: Context, note_id: NoteId) -> dict[str, Any]:
     return {**data, "versions": versions, "journal": [{**row, "at": _iso(row["at"])} for row in data["journal"]]}
 
 
-def register_wiki_hub_tools(server: Any) -> None:
-    for tool in (wiki_topics, wiki_topic, wiki_search, wiki_note_history):
+def register_wiki_hub_tools(server: Any, *, include_topic: bool = True) -> None:
+    if include_topic:
+        server.tool(annotations=ToolAnnotations(readOnlyHint=True))(wiki_topic)
+    for tool in (wiki_topics, wiki_search, wiki_note_history):
         server.tool(annotations=ToolAnnotations(readOnlyHint=True))(tool)
     for tool in (wiki_section_create, wiki_note_add, wiki_note_edit):
         server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))(tool)

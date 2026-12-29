@@ -37,6 +37,7 @@ async def test_section_references_preserve_source_and_first_caption() -> None:
                 text("INSERT INTO synthetic_assets VALUES ('mock:1', 'original')")
             )
             db.execute(text("CREATE TABLE" + ddl))
+            db.execute(text("ALTER TABLE wiki_attachments ADD COLUMN revision TEXT"))
             await attach(adapter, 1, "mock:1", "first", "reference")
             await attach(adapter, 1, "mock:1", "repeat", "other")
             await attach(adapter, 2, "mock:1", "second", "")
