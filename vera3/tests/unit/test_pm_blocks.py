@@ -189,6 +189,43 @@ async def test_a_new_hand_in_outdates_the_release(sqlite_db):
         assert not await delivered.delivery(db, row)
 
 
+async def _auto(db, row, deploy, step="deployed", pr=11):
+    await record_event(db, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=delivered.NAME,
+                       source_kind=SERVICE, fencing_token=row.fencing_token, text=step,
+                       data={"action": "auto_release", "step": step, "repo": "muai", "pr": pr, "merge": "c" * 40, "deploy": deploy})
+
+
+@pytest.mark.parametrize("receipt", ["qa", delivered.DEPLOYED])
+@pytest.mark.parametrize("change", ["project", "pull", "review"])
+async def test_a_release_belongs_to_the_current_work_only(sqlite_db, receipt, change):
+    await _released(receipt=receipt)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        assert await delivered.delivery(db, row)
+        if change == "project":
+            row.project = "sim"
+        elif change == "pull":
+            row.refs = [*row.refs, {"kind": "pr", "ref": "https://github.com/zapleoceo/muai/pull/12"}]
+        else:
+            await record_event(db, room=row.room, task_id=row.task_id, kind="review", agent="dot",
+                               fencing_token=row.fencing_token, text="сдано снова", source_kind="agent")
+        assert not await delivered.delivery(db, row)
+        assert await delivered.only_rest(db, row, REASON) == {}
+
+
+@pytest.mark.parametrize("deploy", [22, None])
+async def test_the_server_release_is_read_too(sqlite_db, deploy):
+    await _released(receipt="влит, ждёт подтверждённой выкладки")
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        await _auto(db, row, deploy)
+        assert bool(await delivered.delivery(db, row)) is (deploy is not None)
+        assert await delivered.only_rest(db, row, REASON) == {"verify": True}
+        assert ("выкладка не требовалась" in row.next_action) is (deploy is None)
+        await _auto(db, row, None, step="ci")
+        assert not await delivered.delivery(db, row)
+
+
 async def test_an_answer_returns_a_released_card_only_for_its_remainder(sqlite_db, engine):
     await _released()
     await _finish(await _run(await _event(engine), _reply("question", text="Что удалить?")))
