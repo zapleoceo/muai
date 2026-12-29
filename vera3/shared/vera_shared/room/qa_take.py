@@ -3,9 +3,23 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.office.full_brief import whole_step
-from vera_shared.room.qa import SHA, WORKER, _current, _guard, _server, _session, _write, latest
+from vera_shared.room.qa import (
+    KINDS,
+    SHA,
+    WORKER,
+    _current,
+    _guard,
+    _server,
+    _session,
+    _write,
+    latest,
+)
 from vera_shared.room.qa_independence import (
     LEASE,
     RESERVE,
@@ -16,10 +30,35 @@ from vera_shared.room.qa_independence import (
     reviewer_of,
 )
 from vera_shared.room.qa_switch import engine_takes
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
+
+
+async def requires_checkout_receipt(db: AsyncSession, event: Event) -> bool:
+    data = event.data or {}
+    if data.get("checkout_fallback") is True:
+        return True
+    submission = data.get("submission")
+    if data.get("manual") is not True or type(submission) is not int or not 0 < submission < event.id:
+        return False
+    # Old reservations dropped the marker. Read the contiguous reservation chain back to its offer.
+    prior_events = await db.scalars(select(Event).where(
+        Event.room == event.room, Event.task_id == event.task_id, Event.kind.in_(KINDS),
+        Event.id >= submission, Event.id < event.id,
+    ).order_by(Event.id.desc()))
+    for prior in prior_events:
+        payload = prior.data or {}
+        anchor = payload.get("submission", prior.id)
+        if (prior.kind != "qa_fallback" or type(anchor) is not int or anchor != submission
+                or any(payload.get(k) != data.get(k) for k in ("project", "repo", "pr", "sha"))):
+            break
+        if payload.get("manual") is not True:
+            return (prior.agent == WORKER and prior.source_kind == SERVICE
+                    and payload.get("checkout_fallback") is True)
+    return False
 
 
 async def take(room, task_id, revision, sha, reviewer, instance=None):
@@ -39,7 +78,7 @@ async def take(room, task_id, revision, sha, reviewer, instance=None):
                 "developer_instance": old.data.get("developer_instance"),
                 "manual": True, "recipient": reviewer, "recipient_instance": who[1],
                 "submission": old.data.get("submission", old.id), "ci": None, "tree": None, "base": None}
-        if old.data.get("checkout_fallback") is True:
+        if await requires_checkout_receipt(db, old):
             data["checkout_fallback"] = True
         event = await _write(db, row, "qa_fallback", data, "Ручная проверка на 20 минут", reviewer)
         return {"status": event.kind, "revision": event.id, "sha": sha, "urgent": row.priority == 0,
@@ -61,7 +100,10 @@ async def assignment(room, task_id, revision, reviewer, sha, instance=None):
     async with get_session() as db:
         row, old = await _current(db, room, task_id, revision, ("qa_fallback",))
         await _assigned(db, row, old, reviewer, instance, sha)
-        return dict(old.data)
+        data = dict(old.data)
+        if await requires_checkout_receipt(db, old):
+            data["checkout_fallback"] = True
+        return data
 
 
 async def start(room, task_id, revision, ci, base, tree, *, run=None, session=None, ci_span=None, ci_attempt=None, recover_checkout=False):
