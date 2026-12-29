@@ -234,7 +234,7 @@ def test_deploy_needs_the_proof_or_every_green_test():
     shards = [f"test-shard ({n})" for n in jobs["test-shard"]["strategy"]["matrix"]["shard"]]
     # The proof names the first three groups, so runs made before the split into six still count;
     # `test` turns green only when every group did.
-    assert set(name for name in module["FULL_RUN_JOBS"] if "(" in name) <= set(shards)
+    assert {name for name in module["FULL_RUN_JOBS"] if "(" in name} <= set(shards)
     assert "needs.test-shard.result == 'success'" in jobs["test"]["if"]
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
