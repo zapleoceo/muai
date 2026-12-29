@@ -278,10 +278,10 @@ def _release_followup(data: dict, now: datetime) -> BoardAction | None:
         return {"role": "Проверка фактов", "actor": redact_view(reviewer.strip()),
                 "availability": "reserved",
                 "condition": f"{check} до {when}. Только проверка фактов, без выпуска и приёмки."}
-    if data.get("parked") not in ("coordinator", "nobody"):
+    why = {"coordinator": "Координатор не на связи", "nobody": "Нет доступных координаторов",
+           "pm": "Исполнителя нет, карточку ведёт PM на сервере"}.get(str(data.get("parked")))
+    if why is None:
         return None
-    why = ("Координатор не на связи" if data["parked"] == "coordinator"
-           else "Нет доступных координаторов")
     return {"role": "PM", "actor": None, "availability": "configured",
             "condition": f"{why}. {check} ({timing})."}
 

@@ -51,7 +51,7 @@ async def test_blocked_card_gets_one_signal(sqlite_db):
     for hours in (0, 1, 30):
         assert not await dispatch_blocked(late + timedelta(hours=hours))
     (message,) = await _messages(sqlite_db)
-    assert (message.task_id, message.status) == ("t", "blocked")
+    assert (message.task_id, message.status) == ("t", "request")
     row = await _card(sqlite_db)
     assert row.status == "blocked" and row.responsible is None and row.next_checkpoint_at is None
 

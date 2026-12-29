@@ -322,35 +322,17 @@ async def test_presence_counts_the_day_the_archive_and_unregistered_writers(sqli
     assert found == {"Day": True, "Old": False, "Answered": False, "Quiet": True, "Writer": True}
 
 
-async def test_the_watchdog_writes_to_the_present_stand_in_and_never_to_the_archive(sqlite_db):
+async def test_a_stuck_card_goes_to_the_pool_and_no_coordinator_is_written_to(sqlite_db):
     await _all_coordinators_gone(sqlite_db)
-    await _register(sqlite_db, "Mail", "claude-duet", silent=timedelta(hours=3))
-    past = utc_naive_now() - timedelta(hours=1)
-    await _card(sqlite_db, "stuck", project="Vera", status="blocked", responsible=None, updated_at=past)
-    assert await dispatch_blocked() == ["stuck"]
-    assert await pm.reconcile_office(utc_naive_now() + timedelta(minutes=20)) == ["stuck"]
-    messages = await _messages(sqlite_db)
-    assert {(m.to_agent, m.body.split(",")[0]) for m in messages} == {("claude-duet", "claude-duet")}
-    assert len(messages) == 2 and (await _state(sqlite_db, "stuck"))["responsible"] == "claude-duet"
-
-
-async def test_nobody_is_written_to_until_a_coordinator_returns(sqlite_db):
-    await _all_coordinators_gone(sqlite_db)
-    past = utc_naive_now() - timedelta(hours=1)
-    await _card(sqlite_db, "stuck", project="Vera", status="blocked", responsible=None, updated_at=past)
     now = utc_naive_now()
+    await _card(sqlite_db, "stuck", project="Vera", status="blocked", responsible=None, updated_at=now - timedelta(hours=1))
     async with sqlite_db() as db:
         assert await coordinator.choose(db, now, PM) == ("", False, "", "")
-    assert await dispatch_blocked(now) == []
-    assert await pm.reconcile_office(now) == ["stuck"]
+    assert await dispatch_blocked(now) == ["stuck"]
+    await coordinator_on(sqlite_db, now + timedelta(hours=3))
     assert await pm.reconcile_office(now + timedelta(hours=3)) == []
     assert await _messages(sqlite_db) == []
-    async with sqlite_db() as db:
-        texts = list(await db.scalars(select(RoomTaskEventRow.text).where(RoomTaskEventRow.task_id == "stuck")))
-    assert len(texts) == 1 and "Сообщение не отправлено" in texts[0]
-    await coordinator_on(sqlite_db, now + timedelta(hours=4))
-    assert await pm.reconcile_office(now + timedelta(hours=4)) == ["stuck"]
-    assert [m.body.split(",")[0] for m in await _messages(sqlite_db)] == [PM]
+    assert (await _state(sqlite_db, "stuck"))["responsible"] == SERVER_DISPATCHER
 
 
 async def test_a_new_card_without_an_executor_goes_to_the_pool_once_the_coordinator_is_gone(sqlite_db):

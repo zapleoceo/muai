@@ -1,4 +1,4 @@
-"""Blocked personal cards go to the Acer dispatcher, without waking the owner."""
+"""A blocked card asks its holder once. Without a holder it keeps a visible reason, remarks of QA go back to work."""
 from datetime import timedelta
 
 import pytest
@@ -8,6 +8,7 @@ from sqlalchemy import func, select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import task_progress, tasks
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -43,12 +44,12 @@ async def test_one_signal_per_block(sqlite_db):
     assert not await wd.dispatch_blocked(late)
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "b"))
-        assert row.responsible == "Acer_Dispatcher"
+        assert row.responsible == "Server_Dispatcher"
         assert row.next_checkpoint_at == late + timedelta(minutes=15)
         assert row.status == "blocked" and row.fencing_token == 1 and row.lease_holder == "claude"
         msg = (await db.scalars(select(RoomMessageRow))).one()
-        assert (msg.to_agent, msg.status, msg.task_id) == ("dot", "blocked", "b")
-        assert "Acer_Dispatcher" in msg.body
+        assert (msg.to_agent, msg.status, msg.task_id) == ("claude", "request", "b")
+        assert msg.body.startswith("claude,")
     await _state("b", "unblocked", late)
     await _state("b", "blocked", late)
     assert not await wd.dispatch_blocked(late + timedelta(seconds=59))
@@ -93,7 +94,7 @@ async def test_direct_release_and_rollback(sqlite_db, monkeypatch, caplog):
         raise RuntimeError("rollback")
 
     with monkeypatch.context() as patch:
-        patch.setattr(wd, "add_message", fail)
+        patch.setattr(wd, "record_event", fail)
         assert await wd.dispatch_blocked(late) == []
     assert "main/r" in caplog.text and "rollback" in caplog.text
     async with get_session() as db:
@@ -101,6 +102,56 @@ async def test_direct_release_and_rollback(sqlite_db, monkeypatch, caplog):
         assert row.responsible is None and row.next_checkpoint_at is None
     assert await wd.dispatch_blocked(late) == ["r"]
     assert not await wd.dispatch_blocked(late + timedelta(minutes=30))
+    async with get_session() as db:
+        assert not list(await db.scalars(select(RoomMessageRow)))  # nobody holds it, so nobody is asked
+        event = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "watchdog_action"))
+        assert event.data["parked"] == "pm" and "Нужно решение" in event.text
+
+
+async def _refused(key, now, *, verdict="qa_rejected", **fields):
+    """Handed in, blocked, judged by QA. Then the lease ran out."""
+    await _block(key, now)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", key))
+        row.auto_pickup, row.project = True, "muai"
+        for name, value in fields.items():
+            setattr(row, name, value)
+        await record_event(db, room="main", task_id=key, kind=verdict, agent="office-qa", fencing_token=1,
+                           source_kind="service", data={"sha": "a" * 40, "review": "fix it"})
+
+
+async def test_remarks_return_after_the_signal_once_the_holder_is_gone(sqlite_db):
+    now = utc_naive_now()
+    await _refused("q", now)
+    assert await wd.dispatch_blocked(now + timedelta(minutes=2)) == ["q"]  # the holder is asked, the lease stays
+    async with get_session() as db:
+        assert (await db.get(RoomTaskRow, ("main", "q"))).lease_holder == "claude"
+    late = now + timedelta(hours=2)
+    assert await wd.dispatch_blocked(late) == ["q"]
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "q"))
+        assert (row.status, row.lease_holder, row.fencing_token) == ("open", None, 1)
+        assert len(list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog")))) == 1
+    await tasks.claim(room="main", task_id="q", agent="claude", lease_seconds=60)
+    async with get_session() as db:  # taken up and blocked again: these remarks were already returned
+        row = await db.get(RoomTaskRow, ("main", "q"))
+        row.status, row.lease_until = "blocked", late
+    await wd.dispatch_blocked(late + timedelta(hours=1))
+    async with get_session() as db:
+        assert (await db.get(RoomTaskRow, ("main", "q"))).status == "blocked"
+
+
+@pytest.mark.parametrize("why", [
+    {"verdict": "qa_passed"}, {"verdict": "qa_running"}, {"project": "personal"}, {"recovery_hold": True},
+    {"waiting_decision_owner": "owner"}, {"pending_handoff_to": "dot"}, {"auto_pickup": False},
+    {"priority": 3}, {"depends_on": ["absent"]}])
+async def test_remarks_never_open_a_protected_card(sqlite_db, why):
+    now = utc_naive_now()
+    await _refused("q", now, **why)
+    await wd.dispatch_blocked(now + timedelta(hours=2))
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "q"))
+        assert row.status == "blocked" and row.lease_holder == "claude"
 
 
 async def test_a_new_episode_without_a_block_event_gets_its_own_signal(sqlite_db):
