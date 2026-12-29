@@ -54,7 +54,7 @@ def test_broker_uses_only_the_current_repository_rules(project, docs):
     prompt = task_prompt(OfferedTask("offer", 1, "main", "test", project, "title", "note"))
     assert ("обнови vera3/docs" in prompt) == (docs == "vera3/docs")
     assert ("docs/conventions.md" in prompt) == (docs == "docs/conventions.md")
-    assert "Не обходи ограничения" in prompt and "Отчёт передаст исполнитель Офиса" in prompt
+    assert "Не обходи ограничения" in prompt and "отчёт передаст исполнитель Офиса" in prompt
     assert "pytest" in prompt and "-p no:cacheprovider" in prompt and "не ставь" in prompt
 
 
@@ -84,6 +84,13 @@ def test_broker_keeps_link_before_long_note_and_excludes_private_contacts():
     assert len(prompt) == 20_000 and URL + "#sim" in prompt and "title" in prompt
     assert WORKSPACE_RULES in prompt and "Не используй git" in WORKSPACE_RULES
     assert CI_RULES in prompt and prompt.index(CI_RULES) < prompt.index("title")
+    assert "Карточки и их историю можно читать инструментами Офиса" in CI_RULES
+    assert "сначала hello, затем выданный instance в каждом вызове" in CI_RULES
+    assert "limit истории не больше 200" in CI_RULES
+    assert "Писать в Офис прогон не может" in CI_RULES
+    assert "ход работы и отчёт передаст исполнитель Офиса" in CI_RULES
+    assert "Сам instance в отчёт и файлы не пиши" in CI_RULES
+    assert "Если инструменты Офиса недоступны, используй данные из задания" in CI_RULES
     assert "office_routing_contacts" not in prompt
 
 
