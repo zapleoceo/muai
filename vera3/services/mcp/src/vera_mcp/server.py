@@ -33,6 +33,7 @@ from vera_mcp.events_loop import delivery_running
 from vera_mcp.events_register import register_events
 from vera_mcp.family_tools import family_save, family_tree, room_family_add
 from vera_mcp.google_hub_tools import register_google_hub_tools
+from vera_mcp.machine_tools import MACHINE_TOOLS
 from vera_mcp.office_access_tools import ACCESS_TOOLS
 from vera_mcp.office_access_tools import allowed_principals as access_principals
 from vera_mcp.office_access_tools import enabled as access_tools_enabled
@@ -122,7 +123,7 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
     auth_kwargs = ({"auth": room_oauth_settings(), "auth_server_provider": oauth}
                    if oauth else {})
     mcp = _server("vera-room", ROOM_INSTRUCTIONS, **auth_kwargs)
-    for tool in (*MESSAGE_TOOLS, *WORK_TASK_TOOLS, *READ_TASK_TOOLS, *UPDATE_TASK_TOOLS):
+    for tool in (*MESSAGE_TOOLS, *WORK_TASK_TOOLS, *READ_TASK_TOOLS, *UPDATE_TASK_TOOLS, *MACHINE_TOOLS):
         mcp.tool()(tool)
     for tool in (*ROOM_TOOLS, *QA_ROOM_TOOLS, *WAIT_TOOLS, *QUESTION_TOOLS, *HANDOFF_TOOLS, *ATTEST_TOOLS,
                  *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS, *EVENT_TOOLS, *OUTGOING_TOOLS):

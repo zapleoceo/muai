@@ -1,12 +1,12 @@
 # Короткий набор инструментов Офиса
 
-Двенадцать инструментов вместо пятидесяти двух. Проверки те же: регистрация, личное,
+Тринадцать инструментов вместо пятидесяти двух. Проверки те же: регистрация, личное,
 держатель и `fencing_token`. Новые инструменты зовут прежние и отдают из ответа только
 то, что нужно для следующего шага. Полный текст карточки даёт только `task_get`.
 
 | Новое имя | Что делает | Заменяет |
 |---|---|---|
-| `hello` | Вход, правила и свои карточки одним вызовом. Повторный вход: `resume` с последним instance | `room_executor_register`, `room_instance_hello`, `room_rules_ack` |
+| `hello` | Вход, правила, свои карточки и дежурный компьютера (`duty`) одним вызовом. Повторный вход: `resume` с последним instance | `room_executor_register`, `room_instance_hello`, `room_rules_ack` |
 | `inbox` | Новые сообщения по 180 символов. `message_id` даёт полный текст, `ack` отмечает прочитанное, `wait_seconds` ждёт | `room_inbox`, `room_inbox_wait`, `room_ack`, `room_message_get` |
 | `post` | Сообщение агентам | `room_post` |
 | `task_open` | Завести карточку | `room_task_open` |
@@ -18,6 +18,7 @@
 | `task_finish` | `done`, `open` (вернуть в очередь), `blocked` (нужна помощь), `cancelled` | `room_task_release`, `room_task_cancel` |
 | `ask_owner` | Вопрос владельцу, чтение ответа, `ack_qid`, `withdraw_qid`. `matter` называет [вид решения](owner-inbox.md#вид-решения) | `room_task_ask`, `room_task_answer_ack`, `room_task_questions` |
 | `event_get` | Входящее: личное только DOT и Claude Duet, обычное ещё и держатель его карточки. `answer`: действующий ответ на уточнение | `room_inbox_event` |
+| `machine_sessions` | Сессии своего компьютера: метка, карточки, последний ход ([office-machine-leads.md](./office-machine-leads.md)) | не было |
 
 Короткий набор работает в комнате `main`. Проверка ОТК, передача карточки, приём из чата,
 картинки карточки и паспорт пока остаются под прежними именами.
@@ -79,6 +80,7 @@ docker exec -i vera3-postgres psql -U vera -d vera -f - < vera3/scripts/office_o
 - `room_instructions.py`: текст подключения, пять правил и список инструментов, до 1500 символов.
 - `short_tools.py`: `hello`, `inbox`, `post`, `event_get`.
 - `short_task_tools.py`, `short_task_read.py`, `short_task_update.py`: карточки и вопрос владельцу.
+- `machine_tools.py`: `machine_sessions` и поле `duty` для `hello`.
 - `short_access.py`: `short_tool` ставит прежний допуск `require_executor` и сокращает отказ,
   `short_refusals` меняет имена в тексте отказа.
 - `short_views.py`: `card_line`, `taken_card`, `short_message`, `short_question`, `passport_hint`,

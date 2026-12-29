@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.timeutil import utc_naive_now
@@ -117,13 +118,23 @@ async def active(ref: str, op: str) -> dict[str, dict[str, Any]]:
         return {r["number"]: dict(r) for r in rows.mappings()}
 
 
+_ENTRY = (
+    "SELECT t.id, t.op_type AS op, t.at, t.day, t.amount, t.currency, t.description, t.raw->>'state' AS state,"
+    " t.raw->>'method' AS method, t.raw->>'number' AS number, t.raw->>'proof' AS proof,"
+    " t.raw->>'category' AS category, t.raw->>'comment' AS comment, t.raw->>'check_sum' AS check_sum"
+    " FROM fin_transactions t")
+
+
+async def locked(session: AsyncSession, ident: int) -> dict[str, Any]:
+    """Строка в транзакции вызывающего: до её конца `save_checks` эту операцию не изменит."""
+    rows = await session.execute(text(_ENTRY + " WHERE t.id = :id FOR UPDATE"), {"id": ident})
+    return dict(rows.mappings().one())
+
+
 async def entries(ref: str) -> list[dict[str, Any]]:
     """Вся история одного подключения по точному provider_ref, вместе с отменёнными."""
     async with get_session() as s:
         rows = await s.execute(text(
-            "SELECT t.id, t.op_type AS op, t.at, t.day, t.amount, t.currency, t.description, t.raw->>'state' AS state,"
-            " t.raw->>'method' AS method, t.raw->>'number' AS number, t.raw->>'proof' AS proof,"
-            " t.raw->>'category' AS category, t.raw->>'comment' AS comment, t.raw->>'check_sum' AS check_sum"
-            " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref IN (:ref, :cafe)"
+            _ENTRY + " JOIN fin_accounts a ON a.id = t.account_id WHERE a.provider_ref IN (:ref, :cafe)"
             " ORDER BY t.at DESC, t.id DESC"), {"ref": ref, "cafe": ref + CAFE})
         return [dict(r) for r in rows.mappings()]

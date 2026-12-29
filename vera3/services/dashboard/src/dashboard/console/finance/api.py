@@ -108,9 +108,15 @@ async def bybit_history() -> dict:
     return {"endpoints": await bybit_ledger.completeness()}
 
 
+@router.get("/poster/review/{ident}")
+async def get_poster_review(ident: Annotated[str, Path(max_length=64)]) -> dict:
+    """Одна операция кафе для решения, чья она: сумма со знаком, состояние и отпечаток seen."""
+    return await poster_overview.one(ident)
+
+
 @router.post("/poster/review", dependencies=[Depends(actions.require_same_origin)])
 async def review_poster(change: poster_review.Decision) -> dict:
-    """Владелец решает, его ли это операция кафе. В Poster ничего не меняется."""
+    """Владелец или его агент решает, чья это операция кафе. В Poster ничего не меняется."""
     return await poster_overview.decide(change)
 
 

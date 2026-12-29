@@ -163,6 +163,7 @@
 | [office-workspace-access.md](./office-workspace-access.md) | Проверка доступа к проекту самим исполнителем |
 | [office-access-library.md](./office-access-library.md) | Справочник доступов: роли по проектам, запрос доступа |
 | [pm-project-access.md](./pm-project-access.md) | Допуск проекта при приёме задач |
+| [office-machine-leads.md](./office-machine-leads.md) | Дежурный каждого компьютера, обзор его сессий, выдача при молчании |
 | [pm-presence.md](./pm-presence.md) | Связь с исполнителями и возврат работы PM |
 | [office-pm-first-pass.md](./office-pm-first-pass.md) | Первый разбор разработки, подготовка ТЗ и повторная выдача |
 | [office-pm-recovery.md](./office-pm-recovery.md) | Восстановление подготовки ТЗ PM |

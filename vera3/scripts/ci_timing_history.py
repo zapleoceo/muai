@@ -13,7 +13,8 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-PROFILES = {"server": 3, "browser": 5}
+# Group counts now and before 29.12.2026: history keeps working right after a change.
+PROFILES = {"server": (6, 3), "browser": (8, 5)}
 MAX_BYTES = 256_000
 
 
@@ -60,7 +61,7 @@ def history() -> dict[str, dict[str, float]]:
     # Short PR checks and releases can share a head SHA. Only count runs with timings.
     index = json.loads(api("artifacts?name=timings-server-1&per_page=50"))
     reported = {item["workflow_run"]["id"] for item in index["artifacts"] if not item["expired"]}
-    runs = json.loads(api("workflows/deploy.yml/runs?event=pull_request&status=success&per_page=100"))
+    runs = json.loads(api("workflows/deploy.yml/runs?status=success&per_page=100"))
     seen = set()
     selected = []
     for run in runs["workflow_runs"]:
@@ -76,7 +77,10 @@ def history() -> dict[str, dict[str, float]]:
     for run_id in selected:
         listing = json.loads(api(f"runs/{run_id}/artifacts?per_page=100"))
         artifacts = {item["name"]: item for item in listing["artifacts"]}
-        for profile, count in PROFILES.items():
+        for profile, layouts in PROFILES.items():
+            count = sum(name.startswith(f"timings-{profile}-") for name in artifacts)
+            if count not in layouts:
+                continue
             try:
                 data = sample(artifacts, profile, count)
             except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):

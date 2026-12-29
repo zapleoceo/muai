@@ -112,8 +112,14 @@ async def test_board_first_paint_delta_focus_scroll_and_no_shift(served, chromiu
     content = page.locator(".win[data-win='office'] .content")
     await content.evaluate("el => { el.scrollTop = Math.min(200, el.scrollHeight - el.clientHeight); }")
     scroll = await content.evaluate("el => el.scrollTop")
+    await page.wait_for_load_state("networkidle")  # счётчик в меню приходит отдельным ответом и сдвигает пункты на 4 px
+    await page.evaluate("""async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }""")
     await page.evaluate("""() => {
       window.cls = 0;
+      window.shifts = [];
       window.kept = document.querySelector("[data-task='T-5']");
       window.outside = 0;
       new MutationObserver(records => {
@@ -135,7 +141,7 @@ async def test_board_first_paint_delta_focus_scroll_and_no_shift(served, chromiu
     await page.wait_for_load_state("networkidle")
     assert calls == ["queue/changes?since=10&active_only=true"], calls
     assert await page.evaluate("""() => [document.activeElement === kept, kept.isConnected,
-      outside, cls]""") == [True, True, 0, 0]
+      outside, cls]""") == [True, True, 0, 0], await page.evaluate("window.shifts")
     assert abs(await content.evaluate("el => el.scrollTop") - scroll) < 1
     assert await board.locator("[data-task]").count() == 41
     assert not problems

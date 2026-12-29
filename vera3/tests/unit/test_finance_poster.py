@@ -78,6 +78,9 @@ class FakeStore:
                  "number": n, **{k: r["raw"][k] for k in ("state", "method", "proof", "category", "comment", "check_sum")}, "description": deposit_repo._OPS[o][2].format(n)}
                 for (a, o, n), r in self.rows.items() if a in (ref, ref + deposit_repo.CAFE)]
 
+    async def locked(self, session, ident):
+        return next(r for r in [r for a, _, _ in self.rows for r in await self.entries(a)] if r["id"] == ident)
+
 
 @pytest.fixture
 def server(monkeypatch):
@@ -89,7 +92,7 @@ def server(monkeypatch):
     fake = FakeStore()
     for name in ("sync_position", "record_sync", "scope_report"):
         monkeypatch.setattr(poster_sync.repo, name, getattr(fake, name))
-    for name in ("account", "save_checks", "active", "entries"):
+    for name in ("account", "save_checks", "active", "entries", "locked"):
         monkeypatch.setattr(deposit_repo, name, getattr(fake, name))
     fake.answers = {poster.CLIENT: {"response": [{"client_id": OWNER, "ewallet": "123400000"}]},
                     poster.CHECKS: {"response": [check("11", 15000000), check("12", 0)]}}

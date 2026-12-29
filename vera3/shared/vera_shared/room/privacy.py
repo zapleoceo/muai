@@ -67,14 +67,18 @@ def may_name(card: Any) -> bool:
     return _reads_personal.get() or not is_personal(card)
 
 
+def personal_card(card: Any) -> ColumnElement[bool]:
+    """`is_personal` as a condition of a query. Never NULL, so the negation works too."""
+    unmarked = and_(card.personal.is_(None), func.lower(func.trim(func.coalesce(card.project, ""))).in_(_NAMES))
+    return or_(card.personal.is_(True), unmarked)
+
+
 def visible(room: Any, task_id: Any) -> ColumnElement[bool]:
     """The condition of a list query. A message without a card stays visible."""
     if _reads_personal.get():
         return true()
     card = aliased(Task)
-    unmarked = and_(card.personal.is_(None), func.lower(func.trim(card.project)).in_(_NAMES))
-    return ~exists().where(card.room == room, card.task_id == task_id,
-                           or_(card.personal.is_(True), unmarked))
+    return ~exists().where(card.room == room, card.task_id == task_id, personal_card(card))
 
 
 async def _hidden(room: str, task_id: str) -> bool:

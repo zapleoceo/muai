@@ -11,7 +11,8 @@ name: Deploy vera3 to Hetzner
 # (pytest-xdist, у раннера 4 ядра). Сначала проходят docs и quality, затем
 # pytest делится на три job'а test-shard (файл целиком в одном шарде,
 # раскладка — vera3/tests/ci_shard.py), job test только сводит покрытие и
-# держит прежние пороги. Выкладка требует доказательства на точном дереве.
+# держит прежние пороги. Выкладка требует зелёного полного прогона на head слитого PR,
+# состояние master после слияния заново не проверяется: поломку возвращает deploy.sh.
 
 on:
   push:
@@ -28,6 +29,10 @@ on:
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
     inputs:
+      background:
+        description: Full tests of master without deploying; the deploy of a merge starts this itself
+        type: boolean
+        default: false
       recovery_base:
         description: Last SHA verified on production (optional when GitHub deployment history is available)
         type: string
@@ -38,7 +43,8 @@ on:
 # НИКОГДА не отменяется: отмена посреди deploy оставила бы сервер на
 # полпути между rsync и compose up.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
+  # Фоновые полные прогоны стоят своей очередью: идущий доходит до конца, ждёт только самый свежий.
+  group: ${{ inputs.background && 'ci-full-master' || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -48,14 +54,15 @@ env:
   CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
   CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
   CI_HEAD: ${{ github.sha }}
-  CI_PREMERGE: ${{ github.event_name == 'pull_request' && (startsWith(github.head_ref, 'release/') || github.event.action == 'ready_for_review') }}
-  CI_MANUAL: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' }}
+  # Полный прогон идёт после слияния и никого не держит; PR получает только короткую проверку.
+  CI_BACKGROUND: ${{ inputs.background == true }}
+  CI_MANUAL: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.background != true }}
 
 jobs:
   # ─── 1. Docs gate ────────────────────────────────────────────────────────
   # Blocks the run if vera3/services or vera3/shared changed without
   # vera3/docs being updated. Opt-out per commit: `docs-not-needed`.
-  # Only a PR about to merge runs the full suite. Production verifies the tested tree.
+  # A pull request gets the quick checks; the full suite runs on master after the merge.
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -114,11 +121,12 @@ jobs:
             browser_unknown=true
           fi
           full=false
-          if [ "$CI_PREMERGE" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
+          if [ "$CI_BACKGROUND" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
+          if [ "$CI_BACKGROUND" = true ]; then browser=true; fi
           full_browser=false
           profile=no-browser
           if [ "$browser" = true ]; then profile=browser; fi
-          if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ]; then full_browser=true; fi
+          if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ] || [ "$CI_BACKGROUND" = true ]; then full_browser=true; fi
           quick='{"unit":[],"browser":[]}'
           if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
             if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
@@ -129,7 +137,7 @@ jobs:
               quick='{"unit":[],"browser":["tests/unit/test_console_gestures.py"],"incomplete":true}'
             fi
           fi
-          if [ "$browser" = true ] && [ "$browser_unknown" = false ] && [ "$CI_MANUAL" != true ]; then
+          if [ "$browser" = true ] && [ "$browser_unknown" = false ] && [ "$CI_MANUAL$CI_BACKGROUND" = falsefalse ]; then
             plan="$(python3 vera3/scripts/ci_browser_scope.py --release "$BASE" "$CI_HEAD")"
             # Quick developer runs keep the lightweight selector unless this
             # exact small visual-only candidate can eliminate model review.
@@ -160,7 +168,7 @@ jobs:
       # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
       - name: Record the tested tree and browser scope
         id: tree
-        if: env.CI_PREMERGE == 'true'
+        if: env.CI_BACKGROUND == 'true'
         env:
           BROWSER_PROFILE: ${{ steps.scope.outputs.profile }}
         run: |
@@ -189,18 +197,16 @@ jobs:
           path: browser-scope
           if-no-files-found: error
           retention-days: 2
-      - name: Require pre-merge proof for the same tree
+      - name: Require a green full run of the merged pull request
         id: reuse
         if: github.event_name == 'push'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CI_BROWSER_REQUIRED: ${{ steps.scope.outputs.browser }}
-          CI_BROWSER_PROFILE: ${{ steps.scope.outputs.profile }}
         run: |
           tested=$(python3 vera3/scripts/ci_reuse_tests.py)
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
           if [ "$tested" != true ]; then
-            echo '::error::No successful pre-merge run for this exact tree. Follow the recovery procedure in deploy-ops.md.'
+            echo '::error::The merged pull request has no green full run on its own head. Follow the recovery procedure in deploy-ops.md.'
             exit 1
           fi
 
@@ -364,14 +370,14 @@ jobs:
   # Пороги считаются по сводке всех шардов в job `test` — как при одном
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
-    needs: [docs, quality, collect]
+    needs: [docs, quality]
     if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35   # 29.12.2026: на медленной машине часть за 21 минуту дошла до 74%, ей нужно около 27
     strategy:
       fail-fast: false          # видеть все упавшие шарды за один прогон
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
     # весь сырой SQL проекта — Postgres-only и на SQLite физически не
     # исполняется: to_tsvector, FOR UPDATE SKIP LOCKED, FILTER (WHERE …),
@@ -401,7 +407,7 @@ jobs:
       # Часть модулей читает секреты при импорте, а их значения есть только у tests/unit.
       TOKEN_SECRET: "${{ format('{0}{0}{0}{0}', '00000000000') }}"
       INTERNAL_SECRET: test-internal-secret
-      PYTEST_SHARD: ${{ matrix.shard }}/3
+      PYTEST_SHARD: ${{ matrix.shard }}/6
       # Разрешение создать по базе на процесс (tests/ci_worker_db.py).
       PYTEST_WORKER_DATABASES: "1"
       # Все процессы xdist обязаны собрать один и тот же список тестов.
@@ -430,7 +436,7 @@ jobs:
         with:
           name: ci-shard-plan
           path: ${{ runner.temp }}/ci-plan
-      - name: Pytest (shard ${{ matrix.shard }}/3)
+      - name: Pytest (shard ${{ matrix.shard }}/6)
         working-directory: vera3
         env:
           CI_TIMING_PLAN: ${{ runner.temp }}/ci-plan/plan.json
@@ -452,7 +458,7 @@ jobs:
             --cov=ingestor_gmail --cov=ingestor_slack \
             --cov=ingestor_telegram --cov=bot_telegram --cov=vera_mcp --cov=vera_hub --cov=server_dispatcher \
             --cov-report= \
-            --durations=15
+            --durations=50
 
       - uses: actions/upload-artifact@v7
         continue-on-error: true
@@ -472,14 +478,27 @@ jobs:
   # Сводка покрытия всех шардов: пакетные пороги и diff-cover — те же, что
   # были при одном прогоне pytest.
   test:
-    needs: [docs, quality, test-shard]
+    needs: [docs, quality, collect, test-shard]
     if: >-
       !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
-      && ((needs.docs.outputs.full == 'true' && needs.test-shard.result == 'success')
+      && ((needs.docs.outputs.full == 'true' && needs.collect.result == 'success'
+      && needs.test-shard.result == 'success')
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
       && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    # Затронутым тестам на Postgres нужна база; образ тот же, что у частей полного прогона.
+    services:
+      postgres:
+        image: mirror.gcr.io/pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: vera
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: vera_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U vera -d vera_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -512,8 +531,12 @@ jobs:
           TELEGRAM_API_ID: "1"
           TELEGRAM_API_HASH: test
           TELEGRAM_PHONE: "+10000000000"
+          RUN_INTEGRATION_TESTS: "1"
+          TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
+          PYTEST_WORKER_DATABASES: "1"
+          PYTHONHASHSEED: "0"
         run: |
-          python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
+          python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "-n", "auto", "--dist", "loadfile", "--", *json.loads(os.environ["TEST_FILES"])]))'
       - uses: actions/download-artifact@v8
         if: needs.docs.outputs.full == 'true'
         with:
@@ -582,18 +605,18 @@ jobs:
   # 23.12.2026 не уложились в 20 минут. Из трёх шардов 26.12.2026 один
   # на медленной машине упёрся в 20 минут на 83%.
   console-e2e:
-    needs: [docs, quality, collect]
+    needs: [docs, quality]
     if: >-
       !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
       && needs.docs.outputs.browser == 'true'
-      && ((needs.docs.outputs.full == 'true' && needs.collect.result == 'success')
+      && (needs.docs.outputs.full == 'true'
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5]' || '[1]') }}
+        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || '[1]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/qa-checkout-proof
@@ -626,11 +649,11 @@ jobs:
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
-          PYTEST_SHARD: ${{ matrix.shard }}/5
+          PYTEST_SHARD: ${{ matrix.shard }}/8
           CI_TIMING_PLAN: ${{ runner.temp }}/ci-plan/plan.json
           CI_TIMING_REPORT: ${{ runner.temp }}/timings.json
         # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
-        run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
+        run: pytest $(grep -lw chromium tests/unit/test_*.py) -q --durations=50
       - uses: actions/upload-artifact@v7
         if: needs.docs.outputs.full_browser == 'true'
         continue-on-error: true
@@ -655,7 +678,7 @@ jobs:
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:
     needs: docs
-    if: github.event_name == 'pull_request' && needs.docs.outputs.full == 'true'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -679,7 +702,7 @@ jobs:
           echo "Early Docker builds: $services"
 
   build:
-    needs: [image-plan, test-shard]
+    needs: image-plan
     if: github.event_name == 'pull_request' && needs.image-plan.outputs.services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -711,12 +734,26 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,scope=${{ matrix.service }},mode=max
 
+  # Выкладка этот прогон не ждёт. Красный виден в Actions и приходит владельцу сообщением notify.
+  full-after-merge:
+    needs: docs
+    if: github.event_name == 'push' && needs.docs.outputs.tested == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Start the full tests of master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true
+
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
-    # Normal pushes must carry proof. Manual recovery on master can verify a tree anew.
+    # A push needs the green full run of its pull request. Manual recovery tests master anew.
     if: >-
-      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.background != true
       && needs.docs.result == 'success' && needs.quality.result == 'success'
       && (needs.docs.outputs.tested == 'true'
       || (github.event_name == 'workflow_dispatch' && needs['test-shard'].result == 'success'
@@ -728,6 +765,8 @@ jobs:
     # семи в прежний бюджет не влезали, а упор в таймаут даёт cancelled —
     # то есть тихий провал, который уведомление раньше не ловило.
     timeout-minutes: 25
+    outputs:
+      state: ${{ steps.failed.outputs.state }}
     env:
       HOST: ${{ secrets.HETZNER_HOST }}
       PORT: ${{ secrets.HETZNER_PORT || '9617' }}
@@ -748,6 +787,7 @@ jobs:
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts
 
       - name: Trigger restricted deploy
+        id: restricted
         # The SSH key is wired to `command="/usr/local/bin/vera3-deploy"` on
         # the server. Pass the SHA checked by this run and require the exact
         # acknowledgement after the existing service checks.
@@ -761,7 +801,7 @@ jobs:
         run: |
           set -o pipefail
           deploy_log=$(mktemp)
-          trap 'rm -f "$deploy_log"' EXIT
+          trap 'echo "code=$?" >> "$GITHUB_OUTPUT"; rm -f "$deploy_log"' EXIT
           deploy() {
             ssh -p "$PORT" -o ServerAliveInterval=30 \
                 -o BatchMode=yes -o ConnectTimeout=15 \
@@ -793,6 +833,29 @@ jobs:
           done
           echo "::error::замок занят больше десяти минут — деплой не прошёл"
           exit 15
+
+      - name: Name the change to revert
+        id: failed
+        if: failure()
+        env:
+          CODE: ${{ steps.restricted.outputs.code }}
+        run: |
+          # Коды объяснены в шапке vera3/infra/deploy.sh.
+          case "$CODE" in
+            12) state='прод вернулся на прошлую версию либо снимка для возврата не было, см. журнал';;
+            22) state='новая версия не запускалась, на проде прошлая';;
+            21) state='ВОЗВРАТ НЕ УДАЛСЯ, нужен человек';;
+            *) state="код ${CODE:-неизвестен}, версию на проде надо проверить";;
+          esac
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "::error::Выкладка $GITHUB_SHA не принята: $state"
+          {
+            echo "### Выкладка не принята: $state"
+            echo "Исправьте новым PR или отмените слияние через PR. Миграции базы назад не откатываются."
+            echo '```'
+            echo "git revert -m 1 $GITHUB_SHA"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: HTTPS probe (best-effort)
         run: |
@@ -833,6 +896,7 @@ jobs:
           R_TEST: ${{ needs.test.result }}
           R_E2E: ${{ needs['console-e2e'].result }}
           R_DEPLOY: ${{ needs.deploy.result }}
+          STATE: ${{ needs.deploy.outputs.state }}
         run: |
           [ -z "$BOT_TOKEN" ] && exit 0
           [ -z "$OWNER_ID" ] && exit 0
@@ -845,5 +909,8 @@ jobs:
           done
           curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
                -d "chat_id=${OWNER_ID}" \
-               -d "text=vera3: деплой НЕ прошёл. Упало:${FAILED}%0A${RUN_URL}" \
+               --data-urlencode "text=vera3: деплой НЕ прошёл. Упало:${FAILED}${STATE:+
+          На проде: $STATE.
+          Отменить правку: git revert -m 1 ${GITHUB_SHA:0:12}}
+          ${RUN_URL}" \
                -o /dev/null || true

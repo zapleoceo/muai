@@ -418,9 +418,9 @@ async def test_dispatcher_stage_keeps_a_new_direct_owner_route(sqlite_db, monkey
     assert await _sent() and not await _sent()
 
 
-async def test_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypatch):
+async def test_on_a_personal_card_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypatch):
     monkeypatch.setenv("PM_ENGINE", "on")
-    qid = await _ask()
+    qid = await _ask(personal=True)
     await _old(qid, 4)
     assert not await _sent()
     real = utc_naive_now
@@ -512,8 +512,8 @@ async def test_no_reminder_about_a_work_question(sqlite_db, monkeypatch, project
     monkeypatch.setattr(bot, "in_self_pickup", lambda column: column.is_not(None))
     qid = await _ask("Оплатить счёт?", project=project)
     async with get_session() as db:
-        db.add(Item(kind=pm_engine.DELIVERY, id=str(qid), body={"state": "sent", "room": R, "task_id": T}))
-    await _old(qid, 60 * 48)
+        db.add(Item(kind=pm_engine.DELIVERY, id=str(qid), body={"state": "sent", "room": R, "task_id": T,
+                                                                    "at": "2000-01-01T00:00:00"}))
     assert bool(await _sent()) == reminded
 
 
@@ -694,5 +694,8 @@ async def test_with_on_the_owner_still_gets_one_reminder_after_a_day(sqlite_db, 
     await _old(qid, 25 * 60)
     assert not await _sent()  # Duet and DOT have it, the owner was not asked yet
     await _reply(qid)
-    assert await _sent() and await _sent(6)
-    assert not await _sent()
+    assert await _sent() and not await _sent()  # he has just got it
+    async with get_session() as db:
+        receipt = await db.get(Item, (pm_engine.DELIVERY, str(qid)))
+        receipt.body = {**receipt.body, "at": "2000-01-01T00:00:00"}
+    assert await _sent(6) and not await _sent()

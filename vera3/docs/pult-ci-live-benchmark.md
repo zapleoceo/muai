@@ -7,8 +7,8 @@
 
 | Пункт карточки | Состояние | Где |
 |---|---|---|
-| Шарды и их веса | есть: 6 шардов pytest + 3 шарда браузерных тестов; файл целиком в одном шарде, жадная раскладка по замеру 20.12.2026 (515 файлов), новый файл — оценка по числу тестов | `.github/workflows/deploy.yml` (`test-shard`, `console-e2e`), `tests/ci_shard.py`, `tests/ci_shard_timings.json`, `tests/conftest.py` |
-| Повторный прогон после `release/*` | есть: master пропускает тесты только при доказательстве, что то же дерево прошло полный CI ветки `release/*` не старше 24 ч; любая неясность — полный прогон | `scripts/ci_reuse_tests.py`, job `docs` |
+| Шарды и их веса | есть: 6 шардов pytest + 8 шардов браузерных тестов; файл целиком в одном шарде, жадная раскладка по замеру 20.12.2026 (515 файлов), новый файл — оценка по числу тестов | `.github/workflows/deploy.yml` (`test-shard`, `console-e2e`), `tests/ci_shard.py`, `tests/ci_shard_timings.json`, `tests/conftest.py` |
+| Повторный прогон после `release/*` | есть: с 29.12.2026 master пропускает тесты, если у head слитого PR есть зелёный полный CI; любая неясность — полный прогон | `scripts/ci_reuse_tests.py`, job `docs` |
 | Кэш | есть: pip-кэш по `ci_install.sh`; GHA-кэш слоёв для PR-сборки образов | `deploy.yml` (`setup-python`, `build`) |
 | Сборка образов | PR собирает только затронутые образы (`ci_docker_services.py`); прод-образы собирает VPS после гейтов | `deploy.yml` (`image-plan`, `build`, `deploy`), `deploy-ops.md` |
 | Выбор тестов по диффу с full fallback | **нет** | — |
