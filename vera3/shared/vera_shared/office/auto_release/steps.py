@@ -20,10 +20,10 @@ MAX_RUNS = 4
 APPEARS = timedelta(minutes=10)
 
 
-async def back(release: Release, reason: str) -> None:
+async def back(release: Release, reason: str, *, urgent: bool = False) -> None:
     log.warning("release of %s#%s stopped: %s", release.rule.repo, release.pr, reason.partition("\n")[0])
     for card in release.ours:
-        await give_back(card, f"PR #{release.pr}: {reason}")
+        await give_back(card, f"PR #{release.pr}: {reason}", urgent=urgent)
 
 
 async def no_right(rule: Rule, what: str, why: str, right: str) -> None:
@@ -35,6 +35,8 @@ async def no_right(rule: Rule, what: str, why: str, right: str) -> None:
 async def ci_ready(gh: GitHub, release: Release, pull: dict[str, Any], mark: str) -> bool:
     """CI на текущем SHA этого PR зелёный. Нет прогона: запустить. Красный: вернуть карточку."""
     rule, sha = release.rule, pull["head"]["sha"]
+    if rule.ci is None:
+        return not pull["draft"]
     ci = await gh.pull_ci(rule, sha)
     if ci.state == "green" and not pull["draft"]:
         return True
