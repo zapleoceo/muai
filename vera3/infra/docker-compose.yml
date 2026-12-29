@@ -250,17 +250,15 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
-  # ─── MCP-хаб (docs/mcp-hub.md) ──────────────────────────────────────────
-  # Один MCP-вход для агентов: https://dima.veranda.my/hub/mcp. Апстримы, агенты и
-  # права — в БД (админка /hub дашборда). Отдельный контейнер, а не мир внутри mcp:
-  # зависший апстрим или stdio-процесс не задевает комнату и личную память.
+  # Поиск по торрент-индексам для MCP-хаба: чужой пакет, поэтому отдельная сеть без базы и остальных сервисов.
+  # Исключены сайты, где лежат только чужие фильмы, сериалы, аниме и игры; остались индексы общего назначения.
   torrent-search:
     build:
       context: ..
       dockerfile: services/torrent-search/Dockerfile
     networks: [torrent-search]
     environment:
-      EXCLUDE_SOURCES: nyaa.si,yts.mx,eztvx.to,fitgirl-repacks.site,subsplease.org,uindex.org,1337x.to
+      EXCLUDE_SOURCES: nyaa.si,yts.mx,eztvx.to,fitgirl-repacks.site,subsplease.org
       HOME: /tmp
     read_only: true
     tmpfs: ["/tmp:size=32m,mode=1777"]
@@ -272,6 +270,10 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
+  # ─── MCP-хаб (docs/mcp-hub.md) ──────────────────────────────────────────
+  # Один MCP-вход для агентов: https://dima.veranda.my/hub/mcp. Апстримы, агенты и
+  # права — в БД (админка /hub дашборда). Отдельный контейнер, а не мир внутри mcp:
+  # зависший апстрим или stdio-процесс не задевает комнату и личную память.
   mcp-hub:
     networks: [default, torrent-search]
     build:

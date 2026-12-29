@@ -1,32 +1,30 @@
 """Expose the upstream package through a search-only MCP surface."""
 from __future__ import annotations
 
-import httpx
+from typing import Any
+
 from fastmcp import FastMCP
 from torrent_policy import search
-from torrent_search.fastapi_server import app
+from torrent_search.wrapper import TorrentSearchApi
 
-server = FastMCP("Vera distribution search")
+server = FastMCP("Vera torrent search")
+api = TorrentSearchApi()
 
 
 @server.tool
-async def search_torrents(query: str) -> list[str]:
-    """Find Linux installer ISO names. Choose ubuntu or debian."""
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
-    ) as client:
-        return await search(client, query)
+async def search_torrents(query: str, limit: int = 20) -> dict[str, Any]:
+    """Search torrent indexes by name. Returns name, source, category, size, seeders, leechers and date, best seeded first.
+
+    Metadata only: no magnet, link or download. The license of a result is not checked. Use it for material
+    that may be shared legally. `sources` shows which indexes answered.
+    """
+    return await search(api.search_torrents_with_outcomes, query, limit)
 
 
 @server.tool
 async def available_sources() -> list[str]:
     """List the configured torrent search indexes."""
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
-    ) as client:
-        response = await client.get("/sources")
-        response.raise_for_status()
-        return response.json()
+    return api.available_sources()
 
 
 if __name__ == "__main__":
