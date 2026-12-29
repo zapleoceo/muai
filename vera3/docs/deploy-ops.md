@@ -110,7 +110,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    requires a scheduled pre-merge check. If the ordinary PR cannot select
    affected tests, it reports a failure even if Chromium passed.
 4. **`image-plan` and `build` jobs** — on pre-merge pull request runs, the exact
-   diff selects Docker images for an early build check (`push: false`).
+   diff selects Docker images for a build check (`push: false`). Image checks
+   start after quality, alongside the test jobs. At most two images build at once
+   to leave runners available for the test matrices. A failed build fails the full run.
    A `release/*` branch checks every affected image. Any other branch checks
    them only when a Dockerfile or a dependency list changed: the images are
    checked once per batch, not once per pull request.

@@ -217,6 +217,9 @@ def test_workflow_requires_premerge_and_browser_scope():
     assert "needs.docs.outputs.tested == 'true'" in jobs["deploy"]["if"]
     assert "github.event_name == 'workflow_dispatch'" in jobs["deploy"]["if"]
     assert "recovery_base" in workflow[True]["workflow_dispatch"]["inputs"]
+    assert jobs["build"]["needs"] == ["image-plan", "quality"]
+    assert jobs["build"]["strategy"]["max-parallel"] == 2
+    assert all(not step.get("with", {}).get("push") for step in jobs["build"]["steps"])
     plan = next(step["run"] for step in jobs["docs"]["steps"] if step.get("id") == "scope")
     assert "--recovery-base" in plan and '"$BASE" "$CI_HEAD"' in plan
     assert 'if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick' in plan

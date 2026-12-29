@@ -678,12 +678,13 @@ jobs:
           echo "Early Docker builds: $services"
 
   build:
-    needs: [image-plan, test-shard]
+    needs: [image-plan, quality]
     if: github.event_name == 'pull_request' && needs.image-plan.outputs.services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         service: ${{ fromJSON(needs.image-plan.outputs.services) }}
     steps:
