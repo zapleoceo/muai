@@ -65,7 +65,7 @@ from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.pg_policy import rule_of
 from vera_shared.office.routing.policy import ExecutorSnapshot, RoutingInput, route
 from vera_shared.office.routing.policy_lock import hold_policy
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import apply_claim
@@ -186,7 +186,7 @@ async def _check_eligible(s: AsyncSession, task: RoomTaskRow, executor: OfficeEx
                           principal: str, ident: LeaseIdentity, now: datetime,
                           access: ProjectAccess) -> None:
     """Те же правила, что у маршрутизации, но над заблокированными строками этой транзакции."""
-    project = project_key_or_none(task.project)
+    project = access_key_or_none(task.project)
     if (project is None or executor.principal != principal
             or executor.epoch != ident.epoch):
         raise NotAllowed("executor or project changed")
@@ -201,7 +201,7 @@ async def _check_eligible(s: AsyncSession, task: RoomTaskRow, executor: OfficeEx
     if pm_access.is_server(principal):
         grant = await policy_repo.current_grant(s, task.room, project)
         allowed = principal in policy_repo.principals_of(grant)
-        projects = frozenset(filter(None, map(project_key_or_none, await access.verified(
+        projects = frozenset(filter(None, map(access_key_or_none, await access.verified(
             executor.executor_id, executor.epoch, at, session=s))))
     view = ExecutorSnapshot(
         executor_id=executor.executor_id, tier=tier_of(principal),

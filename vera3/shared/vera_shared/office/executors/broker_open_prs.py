@@ -26,7 +26,7 @@ from vera_shared.office.executors.broker_pr import (
 )
 from vera_shared.office.executors.broker_return_kinds import handed_of
 from vera_shared.office.executors.broker_returns import pickup_returns
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 
 log = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ async def _named(room: str, task_id: str) -> tuple[str, frozenset[int]]:
             or_(ev.text.contains("#"), ev.text.contains("/pull/")))))
         if not past.returned_id and not past.submitted:  # после возврата ссылка карточки уже не препятствие
             texts += [ref.get("ref") for ref in task.refs or [] if "/pull/" in str(ref.get("ref"))]
-        project = project_key_or_none(task.project) or ""
+        project = access_key_or_none(task.project) or ""
         repo = github_repos().get(project)
         # возвращённая сдача — сама доработка: сколько бы о её PR ни писали, он не чужая работа
         returned = numbers([past.handed.pr], repo) if past.rework and past.handed else frozenset()

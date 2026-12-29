@@ -32,7 +32,7 @@ from vera_shared.office.registry.access_truth import binding_holds, workspace_co
 from vera_shared.office.registry.attested_access import check_attestation_shape
 from vera_shared.office.registry.refusals import HelloRequired
 from vera_shared.office.registry.rows import naive_at
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.room.lease_check import resolve_instance
 
 
@@ -72,7 +72,7 @@ class PgAccessProbes:
 
     async def issue(self, principal: str, handle: str, workspace_id: str, project: str,
                     now: datetime) -> IssuedProbe:
-        at, key = naive_at(_aware(now)), project_key_or_none(project)
+        at, key = naive_at(_aware(now)), access_key_or_none(project)
         async with get_session() as s:
             ident = await resolve_instance(s, principal, handle)
             if ident is None:

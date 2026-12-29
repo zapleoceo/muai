@@ -30,7 +30,7 @@ from vera_shared.office.executors.broker_quota import Login
 from vera_shared.office.executors.broker_scale import ScaleBoard
 from vera_shared.office.executors.broker_scale_host import MIN_SAMPLES, read_host
 from vera_shared.office.executors.broker_scale_settings import configured_settings
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
 
 ROOM = "main"
@@ -53,7 +53,7 @@ async def _queue() -> Counter[str]:
     async with get_session() as s:
         rows = await s.execute(select(RoomTaskRow.project).where(
             RoomTaskRow.room == ROOM, RoomTaskRow.status == "open"))
-        return Counter(k for (p,) in rows.all() if (k := project_key_or_none(p)) in keys)
+        return Counter(k for (p,) in rows.all() if (k := access_key_or_none(p)) in keys)
 
 
 async def report(samples: int, every_s: float) -> list[str]:

@@ -6,6 +6,8 @@ from __future__ import annotations
 import re
 
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+#: Прежние имена проекта с тем же репозиторием. Путь раздачи у них свой, доступ один.
+_SAME_ACCESS = {"vera": "muai", "vera3": "muai"}
 
 
 class BadProjectKey(ValueError):
@@ -27,3 +29,14 @@ def project_key_or_none(name: str | None) -> str | None:
         return project_key(name) if name is not None else None
     except BadProjectKey:
         return None
+
+
+def access_key(name: str) -> str:
+    """Ключ допуска, рабочей папки и репозитория. У `Vera` и `muai` он один: репозиторий общий."""
+    key = project_key(name)
+    return _SAME_ACCESS.get(key, key)
+
+
+def access_key_or_none(name: str | None) -> str | None:
+    key = project_key_or_none(name)
+    return access_key(key) if key is not None else None

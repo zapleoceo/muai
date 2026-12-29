@@ -40,7 +40,7 @@ from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry import registry_repo
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.policy_lock import hold_policy
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key, access_key_or_none
 from vera_shared.office.self_pickup import is_self_pickup, self_pickup_projects
 from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 from vera_shared.room.personal import private_project
@@ -64,7 +64,7 @@ async def _granted(s: AsyncSession, room: str, principal: str) -> frozenset[str]
             continue
         grant = await policy_repo.current_grant(s, room, key)
         if principal in policy_repo.principals_of(grant):
-            found.add(key)
+            found.add(access_key(key))
     return frozenset(found)
 
 
@@ -77,7 +77,7 @@ async def still_allowed(who: LeaseHolder, room: str, project: str, access: Proje
             return False
         verified = await access.verified(ident.instance_id, ident.epoch, datetime.now(UTC),
                                          session=s)
-        return project in {project_key_or_none(p) for p in verified}
+        return project in {access_key_or_none(p) for p in verified}
 
 
 async def _unsuited(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident: LeaseIdentity,
@@ -103,7 +103,7 @@ async def _unsuited(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident:
             return "прежний прогон первым доводит тот, кто его ставил"
         if (why := past.resting(who.principal, now)) is not None:
             return why
-    elif project_key_or_none(task.project) not in free:
+    elif access_key_or_none(task.project) not in free:
         return "каталог проекта занят"
     elif (why := past.refusal(who.principal, now)) is not None:
         return why
