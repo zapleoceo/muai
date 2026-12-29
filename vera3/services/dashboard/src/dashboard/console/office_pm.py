@@ -145,8 +145,11 @@ async def _hold_linked_ci(db, card: Task, live: dict) -> bool:
 
 
 def holder_can_estimate(live: dict) -> bool:
-    """A fully prepared trusted or Room project brief may be estimated by its holder."""
-    return bool((live.get("trusted") or "room_event_id" in live) and live.get("brief_complete") is True
+    """Use the Room CAS or the normal first issuance, never an older non-Room preparation card."""
+    room_order = "room_event_id" in live
+    fresh_trusted = (live.get("trusted") and not live.get("estimate_pending") and live.get("event_id") is None
+                     and not live["id"].startswith("vera-inbox-"))
+    return bool((room_order or fresh_trusted) and live.get("brief_complete") is True
                 and live.get("brief") and not live.get("ci_event_id") and not private_project(live["project"]))
 
 

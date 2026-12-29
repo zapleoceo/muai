@@ -1190,10 +1190,31 @@ async def test_a_complete_trusted_project_brief_lets_the_holder_estimate(broker,
         with pytest.raises(tasks.TaskBusy, match="pm_estimate_pending"):
             await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
         return
+    assert not office_pm.holder_can_estimate({**prepared, "event_id": 42})
+    assert not office_pm.holder_can_estimate({**prepared, "id": "vera-inbox-42"})
     held = await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
     assert held["task_id"] == "c" and held["status"] == "in_progress"
     assert held.get("estimate_hours") is None
     assert "remaining_hours" in held["estimate_hint"]
+
+
+async def test_complete_reply_without_estimate_does_not_reissue_a_personal_preparation(broker):
+    await order()
+    without = json.dumps({**json.loads(BRIEF), "work_estimate": None})
+    async with st.atomic(), st._use() as db:
+        live = await brief_doc()
+        await office_pm.issue(db, {**live, **pm_brief.brief(live, without), "brief_complete": False})
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "c"))
+        task.personal = True
+    async with st.atomic(), st._use() as db:
+        live = await brief_doc()
+        await office_pm.issue(db, {**live, **pm_brief.brief(live, without)})
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "c"))
+        assert task.personal and not task.auto_pickup
+        assert task.waiting_reason == MISSING_ESTIMATE
+        assert not list(await db.scalars(select(RoomMessageRow)))
 
 
 @pytest.mark.parametrize("project", ["muai", "Vera"])
