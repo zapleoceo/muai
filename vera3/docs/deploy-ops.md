@@ -237,6 +237,10 @@ A batch is still possible when several changes must ship together:
    test job makes the run red). The base, the resulting tree and the age of the run are not compared.
    The normal push runs docs, quality and deployment with its health checks.
 
+The docs job records the source pull request number, head and attempt in the
+`qa-source-pr` artifact for checks targeting `master`. This evidence remains
+available when GitHub clears the run's pull request association after merge.
+
 If the merged pull request has no such run, the
 push stops before deployment. For recovery, run `gh workflow run deploy.yml --ref master`
 to verify and deploy the current `master` revision under the production lock.
