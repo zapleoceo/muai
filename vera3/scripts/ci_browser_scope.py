@@ -293,12 +293,40 @@ def quick_tests(base: str, head: str) -> dict[str, list[str]]:
     selected = list(dict.fromkeys(explicit + mapped + related))
     whole = {path for path in selected if "::" not in path}
     browser = [path for path in selected if "::" not in path or path.split("::", 1)[0] not in whole]
+    unit = [path for path in matches if path not in browser_files][:24]
+    unit += [path for path in _chain_and_guards(changed, tests) if path not in browser_files and path not in unit]
     return {
-        "unit": [path.removeprefix("vera3/") for path in matches if path not in browser_files][:24]
-        + _postgres_tests(changed, timings),
+        "unit": [path.removeprefix("vera3/") for path in unit] + _postgres_tests(changed, timings),
         "browser": [path.removeprefix("vera3/") for path in browser]
         or [SMOKE_FALLBACK.removeprefix("vera3/")],
     }
+
+
+CHAIN_STEPS, CHAIN_FILES = 3, 150
+
+
+def _chain_and_guards(changed: list[str], tests: dict[str, str]) -> list[str]:
+    """Unit tests up to three imports away from changed server code, then the shared guards.
+
+    #1305 broke tests that reach the changed module through one or two others; the guards scan the
+    whole repository and no import names them."""
+    from affected_tests import GUARDS, distances, links
+
+    far: dict[str, int] = {}
+    server = [path for path in changed
+              if path.startswith(("vera3/shared/", "vera3/services/")) and path.endswith(".py")]
+    if server:
+        listed = subprocess.check_output(["git", "ls-files", "-z", "--", "vera3"]).decode().split("\0")
+        sources = {path: Path(path).read_text(encoding="utf-8", errors="replace")
+                   for path in listed if path.endswith(".py") and Path(path).is_file()}
+        users: dict[str, set[str]] = {}
+        for path, used in links(sources, changed).items():
+            for other in used:
+                users.setdefault(other, set()).add(path)
+        far = distances(server, users)
+    near = sorted((path for path in tests if 0 < far.get(path, 0) <= CHAIN_STEPS), key=lambda p: (far[p], p))
+    guards = [path for path in GUARDS if path in tests]
+    return list(dict.fromkeys(near[:CHAIN_FILES] + guards))
 
 
 def _postgres_tests(changed: list[str], timings: dict[str, float]) -> list[str]:
