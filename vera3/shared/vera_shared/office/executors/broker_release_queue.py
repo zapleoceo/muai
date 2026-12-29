@@ -232,11 +232,20 @@ async def _hand_back(s: AsyncSession, row: RoomTaskRow, developer: str, parts: l
     await s.commit()
 
 
+async def needs_rework(s: AsyncSession, row: RoomTaskRow) -> bool:
+    """Есть замечания, с которыми разработчик ещё может вернуться: о выпуске не просят."""
+    return bool(await remarks_since(s, row)
+                and (await pickup_returns(s, row.room, row.task_id)).reworks < REWORK_LIMIT)
+
+
 async def return_remarked(s: AsyncSession, row: RoomTaskRow) -> bool:
-    """Замечания, пришедшие за время CI, возвращают карточку вместо запроса на выпуск."""
+    """Замечания, пришедшие за время CI, возвращают карточку вместо запроса на выпуск. Пауза её оставляет."""
+    until = await snooze_until(s, row.room, row.task_id)
+    if (until and until > utc_naive_now()) or (await owner_block(s, row)).active or not await needs_rework(s, row):
+        return False
     hand_in = await _hand_in(s, row.room, row.task_id)
     found = await _remarks(s, row, hand_in) if hand_in else []
-    if not hand_in or not found or (await pickup_returns(s, row.room, row.task_id)).reworks >= REWORK_LIMIT:
+    if not hand_in or not found:
         return False
     await _hand_back(s, row, hand_in.agent, [_said(m) for m in found],
                      f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли за время CI",

@@ -39,6 +39,7 @@ from vera_shared.office.executors.broker_release import (
 from vera_shared.office.executors.broker_release_queue import (
     RemarkWatch,
     enter,
+    needs_rework,
     queue,
     remarks_since,
     return_remarked,
@@ -143,8 +144,7 @@ async def _request(card: _Card, line: str, notice: str | None, *, verified_green
     async def settle(s: AsyncSession) -> None:
         nonlocal settled
         row = await _held(s, card)
-        if row is None or (await remarks_since(s, row)
-                           and (await pickup_returns(s, card.room, card.task_id)).reworks < REWORK_LIMIT):
+        if row is None or await needs_rework(s, row):
             raise Superseded
         await _checked(s, row, f"{line}. Запрос на выпуск отправлен {owner}")
         await queue(s, row, owner, card.url)
