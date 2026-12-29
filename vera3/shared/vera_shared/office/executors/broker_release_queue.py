@@ -163,31 +163,49 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
     return _ReviewBlock(handed, hand_in_id, fence, text) if text else None
 
 
+async def remarks_since(s, row: RoomTaskRow) -> list[str]:
+    """Что проверяющие написали после последней сдачи серверного исполнителя."""
+    hand_in = await _hand_in(s, row.room, row.task_id)
+    return [_said(m) for m in await _remarks(s, row, hand_in)] if hand_in else []
+
+
+def _said(message: dict) -> str:
+    return f"{message['from']}: {redact_view(message['body'].strip())[:MAX_REMARK]}"
+
+
 async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = None) -> None:
     room, task_id = row_key
+    over = await _return_locked(room, task_id, client)
+    if over is None:
+        return
+    # Сообщение берёт ту же строку карточки: писать его можно только после её освобождения.
+    developer, reworks = over
+    await post_alert(
+        f"broker-reworks:{room}:{task_id}:{reworks + 1}", developer,
+        f"Карточка {task_id}: к PR есть замечания, но доработок уже {reworks}, "
+        "больше серверные исполнители сами не берут. Решите, кто её доведёт.", room=room, task_id=task_id)
+
+
+async def _return_locked(room: str, task_id: str, client: httpx.AsyncClient | None) -> tuple[str, int] | None:
+    """Вернуть карточку разработчику. Ответ: кто сдал и сколько было доработок, если предел исчерпан."""
     block = await _github_block(room, task_id, client)
     async with get_session() as s:
         row = await _locked(s, room, task_id)
         if row is None or not await _returnable(s, row):
-            return
+            return None
         past = await pickup_returns(s, room, task_id)
         hand_in = await _hand_in(s, room, task_id)
         if not (past.submitted and past.by_broker) or hand_in is None:
-            return  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
+            return None  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
         developer = hand_in.agent
         found = await _remarks(s, row, hand_in)
         stopped = (block is not None and past.handed == block.version
                    and hand_in.id == block.hand_in_id and row.fencing_token == block.fence)
         if not found and not stopped:
-            return
+            return None
         if past.reworks >= REWORK_LIMIT:
-            asked = f"{room}:{task_id}:{past.reworks + 1}"
-            await post_alert(
-                f"broker-reworks:{asked}", developer,
-                f"Карточка {task_id}: к PR есть замечания, но доработок уже {past.reworks}, "
-                "больше серверные исполнители сами не берут. Решите, кто её доведёт.", room=room, task_id=task_id)
-            return
-        parts = [f"{m['from']}: {redact_view(m['body'].strip())[:MAX_REMARK]}" for m in found]
+            return developer, past.reworks
+        parts = [_said(m) for m in found]
         if block is not None and stopped:
             parts.append(f"{GITHUB}: {block.text[:MAX_REMARK]}")
         text = "\n".join(parts)
@@ -203,6 +221,7 @@ async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = N
                                  "from_base": False,
                                  "messages": [m["id"] for m in found]})
         await s.commit()
+        return None
 
 
 class RemarkWatch:

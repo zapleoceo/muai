@@ -30,7 +30,7 @@ from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_instructions import PROPOSED
 from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_headers
 from vera_shared.office.executors.broker_release import MAX_NOTE, release_target, request_release
-from vera_shared.office.executors.broker_release_queue import RemarkWatch, enter
+from vera_shared.office.executors.broker_release_queue import RemarkWatch, enter, remarks_since
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.room import ci_hand_in
@@ -131,6 +131,8 @@ async def _give_back(card: _Card, remarks: str, *, from_base: bool = False) -> N
             return
         s, row = held
         past = await pickup_returns(s, card.room, card.task_id)
+        # Возврат по CI закрывает эту сдачу: замечания проверяющих уходят вместе с ним, иначе они потеряются.
+        remarks = "\n".join([remarks, *await remarks_since(s, row)])
         if past.reworks < REWORK_LIMIT:
             clear_holder_wait(row)
             return_to_queue(row, by=By.CI, now=utc_naive_now())

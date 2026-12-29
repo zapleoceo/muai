@@ -1,6 +1,7 @@
 """Очередь выпуска: получатель и срок видны, просроченная карточка в «застряли», замечание сообщением возвращает её."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ from test_office_broker_ci import (  # noqa: F401
     OWNER,
     PRINCIPAL,
     SHA,
+    TEST,
     _card,
     _finish,
     _handed_in,
@@ -355,6 +357,45 @@ async def test_a_block_over_the_limit_calls_the_coordinator_once(
     await _poke(_review())
     alerts = [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
     assert len(alerts) == 1 and (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_the_coordinator_is_called_after_the_card_is_unlocked(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    """Сообщение берёт строку карточки: под своим же замком в Postgres оно не записалось бы никогда."""
+    await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _remark(OWNER)
+    monkeypatch.setattr(broker_release_queue, "REWORK_LIMIT", 0)
+    session, opened, held = broker_release_queue.get_session, [], []
+
+    @asynccontextmanager
+    async def counted():
+        async with session() as s:
+            opened.append(s)
+            try:
+                yield s
+            finally:
+                opened.remove(s)
+
+    async def alert(*_, **__) -> bool:
+        held.append(len(opened))
+        return True
+
+    monkeypatch.setattr(broker_release_queue, "get_session", counted)
+    monkeypatch.setattr(broker_release_queue, "post_alert", alert)
+    await RemarkWatch().poke()
+    assert held == [0]
+
+
+async def test_a_red_ci_carries_the_remark_written_meanwhile(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    await _grant(PRINCIPAL, OWNER)
+    await _handed_in_earlier(sqlite_db)
+    await _remark(OWNER)
+    github.ci("failure")
+    await _look(github)
+    past = await _past(sqlite_db)
+    assert past.reworks == 1 and REMARK in past.remarks[-1] and TEST in past.remarks[-1]
 
 
 async def test_a_remark_written_during_ci_returns_the_card(sqlite_db, pickup, github) -> None:  # noqa: F811
