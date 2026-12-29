@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.room import qa, qa_inventory
+from vera_shared.room import qa, qa_inventory, qa_probe
 from vera_shared.room.messages import add_message
 from vera_shared.room.qa_membership import Source
 from vera_shared.room.task_errors import TaskBusy
@@ -24,28 +24,38 @@ def active(row: Task, fence: int | None) -> None:
         raise TaskBusy("Проверка пакета ждёт действующей аренды без паузы или ожидания")
 
 
-async def anchor(db: AsyncSession, row: Task, repo: str, pr: int, batch: bool) -> tuple[Source | None, dict]:
+async def anchor(db: AsyncSession, row: Task, repo: str, pr: int, batch: bool,
+                 declared: Source | None = None) -> tuple[Source | None, dict]:
     """Refs and free text never authorize membership. Keep the original source across package changes."""
     if repo != "muai" or row.room != "main":
         return None, {}
     previous = await db.scalar(select(Event).where(
         Event.room == row.room, Event.task_id == row.task_id, Event.kind == "qa_submitted",
     ).order_by(Event.id.desc()).limit(1))
-    if not previous:
-        # For a known package the holder can use a GitHub-pinned CI wait without requesting QA.
-        if not batch:
-            return None, {}
-        hand_in = await db.scalar(select(Event).where(
-            Event.room == row.room, Event.task_id == row.task_id, Event.kind == "waiting",
-            Event.data["ci"]["repo"].as_string() == repo,
-            Event.data["ci"]["pr"].as_integer() != pr,
-        ).order_by(Event.id.desc()).limit(1))
-        if not hand_in:
-            return None, {}
+    source, stamp = _submitted(row, previous, repo) if previous else (None, {})
+    if not batch and not declared and (not source or source.pr == pr):
+        return None, {}
+    # Only a later typed CI receipt can contradict a submission. A wait on the
+    # package itself says nothing about which source belongs to this card.
+    hand_in = await db.scalar(select(Event).where(
+        Event.room == row.room, Event.task_id == row.task_id, Event.kind == "waiting",
+        Event.id > (previous.id if previous else 0),
+        Event.data["ci"]["repo"].as_string() == repo,
+        Event.data["ci"]["pr"].as_integer() != pr,
+    ).order_by(Event.id.desc()).limit(1))
+    if hand_in:
         ci = hand_in.data["ci"]
-        if ci["repo"] != repo:
+        pinned = Source(row.task_id, ci["pr"], ci["head_sha"])
+        if type(pinned.pr) is not int or pinned.pr <= 0 or not qa.SHA.fullmatch(pinned.sha):
             raise TaskBusy(DEFER)
-        return (Source(row.task_id, ci["pr"], ci["head_sha"]) if ci["pr"] != pr else None), {}
+        if source and pinned != source and declared != pinned:
+            raise TaskBusy("Исходный PR изменился. Явно привяжите новый source_pr и source_sha.")
+        if pinned != source:
+            return pinned, {}
+    return (source, stamp) if source and source.pr != pr else (None, {})
+
+
+def _submitted(row: Task, previous: Event, repo: str) -> tuple[Source, dict]:
     data = previous.data or {}
     if data.get("project") != row.project or data.get("repo") != repo:
         raise TaskBusy(DEFER)
@@ -57,8 +67,6 @@ async def anchor(db: AsyncSession, row: Task, repo: str, pr: int, batch: bool) -
             raise TaskBusy(DEFER)
     else:
         source = Source(row.task_id, data["pr"], data["sha"])
-    if source.pr == pr:
-        return None, {}
     return source, stamp
 
 
@@ -68,10 +76,12 @@ async def inspect(db: AsyncSession, row: Task, data: dict, *, batch: bool = Fals
     """None denotes the ordinary single PR path. Unknown evidence never falls back to that path."""
     repo, pr = data["repo"], data["pr"]
     try:
-        source, previous = await anchor(db, row, repo, pr, batch)
+        source, previous = await anchor(db, row, repo, pr, batch, declared)
     except (KeyError, TypeError, AttributeError) as exc:
         raise TaskBusy(DEFER) from exc
     if not source and not declared and not batch and "package" not in data:
+        if qa_probe.pending():
+            raise TaskBusy(DEFER)
         return None
     source = source or declared
     if (repo != "muai" or qa.system_repo(row.project) != repo or row.room != "main"
@@ -85,7 +95,7 @@ async def inspect(db: AsyncSession, row: Task, data: dict, *, batch: bool = Fals
     stamp = data.get("package") or previous
     if not isinstance(stamp, dict):
         raise TaskBusy(DEFER)
-    proof = await qa_inventory.read(repo, pr, source, stamp.get("fork"), delivered)
+    proof = await qa_probe.read(db, row, repo, pr, source, stamp.get("fork"), delivered)
     if not unheld:
         active(row, fence)
     if (not proof or proof.repo != repo or proof.pr != pr or proof.source != source

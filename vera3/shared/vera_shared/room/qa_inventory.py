@@ -11,6 +11,14 @@ from vera_shared.room.qa import SHA
 from vera_shared.room.qa_membership import Inventory, Source, inclusion, membership
 
 
+def valid_branch(ref: object) -> bool:
+    """Require a non-empty Git branch, never treat malformed evidence as an ordinary PR."""
+    return (isinstance(ref, str) and bool(ref) and ref != "@" and not ref.startswith("-")
+            and not ref.endswith(".") and ".." not in ref and "@{" not in ref
+            and not re.search(r"[\x00-\x20\x7f~^:?*\[\\]|\s", ref)
+            and all(part and not part.startswith(".") and not part.endswith(".lock") for part in ref.split("/")))
+
+
 def package_branch(ref: str) -> bool:
     """A conventional release branch needs evidence even on the first submission."""
     return bool(re.search(r"(?:^|/)(?:release|batch|train)(?:[-/]|$)", ref, re.I))
@@ -46,7 +54,7 @@ async def _pull(http, repo: str, pr: int) -> tuple[str, str, str, str | None]:
     pull = await ci_github.get(http, f"/repos/{full}/pulls/{pr}")
     head, base = pull["head"], pull["base"]
     if (type(pull["number"]) is not int or pull["number"] != pr or base["ref"] != "master"
-            or not isinstance(head["ref"], str) or not head["ref"]
+            or not valid_branch(head["ref"])
             or any(side["repo"]["full_name"].casefold() != full.casefold() for side in (base, head))):
         raise ValueError("unverified pull")
     merge = _sha(pull["merge_commit_sha"]) if pull.get("merged") is True else None

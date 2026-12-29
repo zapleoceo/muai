@@ -17,7 +17,7 @@ from vera_shared.room import (
 )
 from vera_shared.room.qa import Repository
 from vera_shared.room.qa_broker import check
-from vera_shared.room.qa_inventory import package_branch
+from vera_shared.room.qa_inventory import package_branch, valid_branch
 from vera_shared.room.task_errors import TaskBusy
 
 from vera_mcp.auth import client_of
@@ -37,7 +37,7 @@ async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Rep
     lease: dict[str, Any] = {"room": _room(room), "task_id": task_id, "agent": client_of(ctx),
                             "fencing_token": fencing_token, "repo": repo, "instance": instance}
     head, draft, *branch = await last_sha(repo, pr, sha) if await qa_submit.may_read_pr(**lease) else (sha, False)
-    if repo == "muai" and branch and not branch[0]:
+    if repo == "muai" and branch and not valid_branch(branch[0]):
         raise TaskBusy("GitHub не подтвердил ветку PR. Сдача отложена.")
     batch = repo == "muai" and bool(branch and package_branch(branch[0]))
     result = await qa_submit.submit(**lease, pr=pr, sha=head, batch=batch, source_pr=source_pr, source_sha=source_sha)

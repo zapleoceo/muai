@@ -6,7 +6,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.redact_view import redact_view
-from vera_shared.room import qa_batch
+from vera_shared.room import qa_batch, qa_probe
 from vera_shared.room.qa import SHA, WORKER, _current, _server, _session, _write
 from vera_shared.room.qa_take import _assigned, requires_checkout_receipt
 from vera_shared.room.task_errors import TaskBusy
@@ -42,6 +42,7 @@ async def missing_checkout(room, task_id, revision, base):
                      "через room_task_qa_take. Привязка сборки не подтверждена.")
 
 
+@qa_probe.outside_lock
 async def reject_source(room, task_id, revision, reason, *, session=None):
     """Return a submission whose exact code cannot be read, without inventing a review."""
     async with _session(session) as db:
@@ -55,6 +56,7 @@ async def reject_source(room, task_id, revision, reason, *, session=None):
         return {"status": event.kind, "revision": event.id}
 
 
+@qa_probe.outside_lock
 async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, instance=None, evidence=None,
                  session=None):
     async with _session(session) as db:

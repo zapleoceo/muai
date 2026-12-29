@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.room import qa_batch
+from vera_shared.room import qa_batch, qa_probe
 from vera_shared.room.qa import SHA, _current, _server, _session, _write
 from vera_shared.room.qa_independence import LEASE
 from vera_shared.room.task_errors import TaskBusy
@@ -12,6 +12,7 @@ from vera_shared.timeutil import utc_naive_now
 _VERSION = ("repo", "pr", "sha", "developer", "developer_instance", "project")
 
 
+@qa_probe.outside_lock
 async def again(room: str, task_id: str, revision: int, reason: str, *, sha: str | None = None,
                 session: AsyncSession | None = None) -> int:
     """Put the submission back to the start of the queue, with the last SHA of the PR when it has moved.

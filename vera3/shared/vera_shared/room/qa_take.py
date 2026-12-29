@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.office.full_brief import whole_step
-from vera_shared.room import qa_batch
+from vera_shared.room import qa_batch, qa_probe
 from vera_shared.room.qa import (
     KINDS,
     SHA,
@@ -103,6 +103,7 @@ async def _assigned(db, row, old, reviewer, instance, sha):
     return who
 
 
+@qa_probe.outside_lock
 async def assignment(room, task_id, revision, reviewer, sha, instance=None):
     async with get_session() as db:
         row, old = await _current(db, room, task_id, revision, ("qa_fallback",))

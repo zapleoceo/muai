@@ -5,7 +5,7 @@ from sqlalchemy import and_, or_, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
-from vera_shared.room import qa_batch
+from vera_shared.room import qa_batch, qa_probe
 from vera_shared.room.owner_block import owner_continue_event
 from vera_shared.room.qa import SHA, _current, _write, latest, no_code
 from vera_shared.room.qa_independence import authors_of, is_author, same_worker, verdict_by
@@ -47,6 +47,7 @@ async def _back_for_rework(db, row, event):
         Event.room == row.room, Event.task_id == row.task_id, Event.id > event.id, returned).limit(1)) is not None
 
 
+@qa_probe.outside_lock
 async def delivery(room, task_id, revision, sha, merge, tree, ci, deploy, probe):
     async with get_session() as db:
         row, old = await _current(db, room, task_id, revision, ("qa_passed",))

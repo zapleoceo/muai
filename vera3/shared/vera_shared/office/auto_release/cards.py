@@ -19,7 +19,7 @@ from vera_shared.office.auto_release.config import Pull, Rule, known, pull_of, r
 from vera_shared.office.auto_release.words import RETURN, owner_text
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
-from vera_shared.room import qa, qa_batch, qa_inventory
+from vera_shared.room import qa, qa_batch, qa_inventory, qa_probe
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
 from vera_shared.room.source_kind import SERVICE
@@ -171,7 +171,10 @@ async def _package(s: AsyncSession, row: Task, card: Card, pull: dict, delivered
     data: dict[str, Any] = {"repo": card.repo, "pr": card.pr}
     if prior := card.last("package"):
         data["package"] = prior.data["package"]
-    batch = qa_inventory.package_branch(pull["head"]["ref"])
+    head = pull.get("head")
+    if not isinstance(head, dict) or not qa_inventory.valid_branch(head.get("ref")):
+        raise TaskBusy(qa_batch.DEFER)
+    batch = qa_inventory.package_branch(head["ref"])
     proof = await qa_batch.inspect(s, row, data, batch=batch, delivered=delivered,
                                    unheld=not card.ours and row.status == OPEN and not row.lease_holder)
     if proof and (proof.head != pull["head"]["sha"] or row.waiting_decision_owner
@@ -190,6 +193,7 @@ async def _record_package(s: AsyncSession, row: Task, card: Card, proof: qa_inve
     return True
 
 
+@qa_probe.outside_lock
 async def current(card: Card, pull: dict) -> bool:
     """Each member can independently leave the package before merge."""
     try:
@@ -200,6 +204,7 @@ async def current(card: Card, pull: dict) -> bool:
         return False
 
 
+@qa_probe.outside_lock
 async def take(card: Card, pull: dict) -> bool:
     try:
         async with held(card) as (s, row):
@@ -253,6 +258,7 @@ async def renew(cards: Iterable[Card]) -> None:
                 row.lease_until = utc_naive_now() + LEASE
 
 
+@qa_probe.outside_lock
 async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, pull: dict | None = None,
                  deploy: int | None = None, deployed_sha: str | None = None) -> bool:
     """Правка вышла: записать её и закрыть карточку. False: закрыть пока нельзя, повторит следующий такт."""
