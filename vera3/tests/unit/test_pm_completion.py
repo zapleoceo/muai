@@ -32,8 +32,11 @@ async def test_delivered_needs_acceptance_without_reassignment(sqlite_db, paused
         row = await db.get(Task, KEY)
         row.project = "muai"
         row.auto_pickup = True
+        # Model the receipt qa_submit writes for a standalone PR. An unmarked
+        # historic receipt would require GitHub to identify the package first.
         event = await qa._write(db, row, "qa_passed", {
-            "repo": "muai", "pr": 11, "project": "muai", "sha": "a"*40, "tree": "b"*40, "ci": 21}, "PASS")
+            "repo": "muai", "pr": 11, "project": "muai", "single_pr": True,
+            "sha": "a"*40, "tree": "b"*40, "ci": 21}, "PASS")
         await db.flush()
         revision = event.id
     await qa_release.delivery(*KEY, revision, "a"*40, "c"*40, "b"*40, 21, 22, 200)

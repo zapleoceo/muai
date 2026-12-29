@@ -179,6 +179,20 @@ async def test_delivery_rechecks_confirmed_review(sqlite_db, api):
     assert (await latest(sqlite_db)).id == passed["revision"]
 
 
+@pytest.mark.parametrize("offline", [True, False])
+async def test_legacy_pass_cannot_authorize_delivery_without_source(sqlite_db, api, offline):
+    await setup_dev(sqlite_db)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", KEY["task_id"]))
+        passed = await qa._write(db, row, "qa_passed", {
+            "repo": "muai", "pr": 7, "project": row.project, "sha": SHA, "tree": TREE, "ci": 1}, "PASS")
+        rev = passed.id
+    api.offline = offline
+    with pytest.raises(TaskBusy, match="отложена"):
+        await qa_release.delivery(**KEY, revision=rev, sha=SHA, tree=TREE, merge=MERGE, ci=1, deploy=2, probe=200)
+    assert (await latest(sqlite_db)).id == rev
+
+
 async def test_legacy_release_without_binding_must_be_resubmitted(sqlite_db, api):
     await setup_dev(sqlite_db)
     rev = await running()
