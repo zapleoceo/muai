@@ -17,7 +17,7 @@ from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.passport_poll import FIELDS, INTERVAL, KEY, QUESTION, after_write
 
 from vera_mcp import office_rules
-from vera_mcp.auth import client_of, oauth_client_of
+from vera_mcp.auth import client_of, oauth_client_of, room_delegated
 from vera_mcp.room_caller import caller_profile, forget_caller, renew_profile
 from vera_mcp.room_common import DisplayName, Ident, Instance, check_session
 
@@ -125,7 +125,7 @@ async def room_executor_register(
         "ok": True,
         **issued,
         **({"hub_delegated": {"principal": principal, "epoch": issued["epoch"]}}
-           if ctx.request_context.request.scope.get("vera.room_delegated") is True else {}),
+           if room_delegated(ctx) else {}),
         **await after_write(principal, issued["instance"]),
         "model": (await instance_profile(principal, issued["instance"]))["executor_model"],
         "rules": office_rules.snapshot(),

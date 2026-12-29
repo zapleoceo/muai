@@ -113,6 +113,7 @@ async def _scenario(sqlite_db, server, tmp_path: Path, *, session_picks_up: bool
 
     issued = await asyncio.to_thread(call, "room_executor_register",
                                      {"model": "session-model-1", "label": "session-s1", "session": "s1"})
+    assert "hub_delegated" not in issued  # In-process MCP has no delegated HTTP request.
     taken["registered"] = issued["instance"]
     rules = issued["rules"]
     ack = await asyncio.to_thread(call, "room_rules_ack", {

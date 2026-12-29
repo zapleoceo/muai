@@ -173,13 +173,22 @@ def client_of(ctx: Any) -> str:
     return ctx.request_context.request.scope.get(CLIENT_SCOPE_KEY, "unknown")
 
 
-def oauth_client_of(ctx: Any) -> str | None:
-    """The OAuth client id that the issuer confirmed. None for a static token or without a web request. It grants nothing."""
+def _request_scope(ctx: Any) -> dict[str, Any]:
+    """In-process MCP calls have no authenticated HTTP transport."""
     try:
         request = ctx.request_context.request
     except ValueError:  # the SDK: no request in this context
-        return None
-    return request.scope.get(OAUTH_CLIENT_SCOPE_KEY) if request is not None else None
+        return {}
+    return request.scope if request is not None else {}
+
+
+def oauth_client_of(ctx: Any) -> str | None:
+    """The OAuth client id that the issuer confirmed. None for a static token or without a web request. It grants nothing."""
+    return _request_scope(ctx).get(OAUTH_CLIENT_SCOPE_KEY)
+
+
+def room_delegated(ctx: Any) -> bool:
+    return _request_scope(ctx).get("vera.room_delegated") is True
 
 
 MEMORY_PATH = "/mcp/memory"
