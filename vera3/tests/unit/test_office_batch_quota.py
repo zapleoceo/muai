@@ -224,16 +224,21 @@ async def test_one_address_at_two_providers_is_two_subscriptions(sqlite_db) -> N
     assert [(await _left(sqlite_db, who)).cards for who in (one, two)] == [7, 1]
 
 
-@pytest.mark.parametrize("who", ["silent", "no instance", "another address"])
+@pytest.mark.parametrize("who", ["silent", "no instance"])
 async def test_whoever_may_spend_the_same_subscription_is_in_the_numbers(sqlite_db, who) -> None:
     one, other = await _report(await _join("One"), _windows(60)), await _join("Other")
-    if who == "another address":  # nobody has checked it, so it may be a second name
-        await _report(other, _windows(95), mail="other@example.invalid")
     holder = (None, "codex") if who == "no instance" else (other,)
     await _add(sqlite_db, _held("b1", *holder))
     assert await _left(sqlite_db, one) == Left(2, "reserve")
     await _add(sqlite_db, _held("b2", *holder), _held("b3", *holder))
     assert await _left(sqlite_db, one) == UNKNOWN
+
+
+async def test_another_address_of_the_provider_is_another_subscription(sqlite_db) -> None:
+    one = await _report(await _join("One"), _windows(60))
+    other = await _report(await _join("Other"), _windows(95), mail="other@example.invalid")
+    await _add(sqlite_db, _held("b1", other), _held("b2", other), _held("b3", other))
+    assert await _left(sqlite_db, one) == Left(3, "reserve")
 
 
 def _broker_account(name, used, mark=MARK):
@@ -285,7 +290,7 @@ async def test_a_run_whose_lease_is_over_still_spends(sqlite_db) -> None:
     async with sqlite_db() as s:
         s.add(RoomTaskEventRow(room="main", task_id="b2", kind="released", agent="broker-claude", fencing_token=1))
     session = await _report(await _join("One"), _windows(40))
-    assert [(await _left(sqlite_db, who, "zz")).cards for who in (one, two, session)] == [3, 3, 3]
+    assert [(await _left(sqlite_db, who, "zz")).cards for who in (one, two, session)] == [3, 3, 5]
 
 
 async def test_a_run_that_is_at_the_broker_is_finished_without_room(sqlite_db, monkeypatch) -> None:
@@ -304,6 +309,20 @@ async def test_a_run_that_is_at_the_broker_is_finished_without_room(sqlite_db, m
     async with sqlite_db() as s:
         assert [await gate.opens(s, ("main", key)) for key in ("zz", "b1", "b2")] == [False, True, False]
     assert counted == ["zz"]  # the rest of the queue is not counted again
+
+
+async def test_the_gate_asks_once_whether_a_low_rest_stops_the_instance(sqlite_db, monkeypatch) -> None:
+    one, ask, asked = await _join("One"), batch_quota.stops, []
+
+    async def _look(s, me):
+        asked.append(me)
+        return await ask(s, me)
+
+    monkeypatch.setattr(batch_quota, "stops", _look)
+    gate = batch_quota.Gate(one.split("~")[0])
+    async with sqlite_db() as s:
+        assert [await gate.opens(s, ("main", key)) for key in ("b1", "b2", "b3")] == [True] * 3
+    assert len(asked) == 1
 
 
 @pytest.mark.parametrize(("by", "cards"), [("broker-claude", 1), ("broker-claude-2", 0), ("dot", 0)])
@@ -358,47 +377,43 @@ async def test_a_lease_that_ended_in_silence_before_the_next_holder(sqlite_db, e
 async def test_a_server_executor_without_a_fresh_answer_is_unknown(sqlite_db, case) -> None:
     _, two = await _servers(sqlite_db, None if case == "no mark" else MARK, 61 if case == "old" else 0)
     session = await _report(await _join("One"))
-    assert await _left(sqlite_db, two) == await _left(sqlite_db, session) == UNKNOWN
+    assert await _left(sqlite_db, two) == UNKNOWN
+    assert (await _left(sqlite_db, session)).cards == 7  # its own subscription is known
 
 
-async def test_an_executor_of_the_broker_that_never_answered_makes_its_provider_unknown(sqlite_db) -> None:
+async def test_an_executor_of_the_broker_that_never_answered_does_not_touch_the_sessions(sqlite_db) -> None:
     handle = (await register_instance(principal="broker-claude"))["instance"]
     async with sqlite_db() as s:
         s.add(OfficeExecutorRow(executor_id=handle.split("~")[0], principal="broker-claude", machine="",
                                 runtime="aibroker-claude", epoch=1))
     one, other = await _report(await _join("One")), await _report(await _join("Two"), provider="openai")
-    assert await _left(sqlite_db, one) == UNKNOWN
-    assert (await _left(sqlite_db, other)).cards == 7
+    assert await _left(sqlite_db, handle) == UNKNOWN
+    assert (await _left(sqlite_db, one)).cards == (await _left(sqlite_db, other)).cards == 7
 
 
-async def test_a_run_of_an_executor_nobody_knows_may_be_of_any_subscription(sqlite_db) -> None:
+async def test_a_run_of_the_broker_spends_nothing_of_a_session(sqlite_db) -> None:
     one = await _report(await _join("One"), _windows(60))
-    await _add(sqlite_db, *[_held(f"b{n}", None, "broker-gone") for n in range(2)])
-    assert (await _left(sqlite_db, one)).cards == 1
-    await _add(sqlite_db, _held("b3", None, "broker-gone"))
-    assert await _left(sqlite_db, one) == UNKNOWN
+    await _add(sqlite_db, *[_held(f"b{n}", None, "broker-gone") for n in range(3)])
+    assert (await _left(sqlite_db, one)).cards == 3
 
 
-async def test_a_session_and_the_broker_are_counted_as_one_subscription(sqlite_db) -> None:
-    server, _ = await _servers(sqlite_db)
-    one, other = await _report(await _join("One")), await _report(await _join("Two"), provider="openai")
-    assert (await _left(sqlite_db, one)).cards == 5  # 7 by its own report
+async def test_the_broker_and_a_session_of_one_provider_are_two_subscriptions(sqlite_db) -> None:
+    """The owner, 29.12: these are different Claudes. The weekly limit of the one at the Broker is spent."""
+    server, _ = await _servers(sqlite_db, used=100.0)
+    one = await _report(await _join("One"))
     await _add(sqlite_db, *[_held(f"b{n}", server, "broker-claude") for n in range(5)])
-    assert (await _left(sqlite_db, one)) == UNKNOWN  # by its own numbers there would be room for two
-    await _add(sqlite_db, *[_held(f"c{n}", server, "broker-claude") for n in range(2)])
-    assert await _left(sqlite_db, one) == Left(0, "shared")
-    assert (await _left(sqlite_db, other)).cards == 7
+    assert await _left(sqlite_db, server) == Left(0, "reserve")
+    assert await _left(sqlite_db, one) == Left(7, "reserve")
 
 
-async def test_the_cards_of_sessions_count_for_the_broker(sqlite_db) -> None:
+@pytest.mark.parametrize("named", [True, False])
+async def test_the_cards_of_sessions_do_not_count_for_the_broker(sqlite_db, named) -> None:
     server, _ = await _servers(sqlite_db, used=70.0)
-    one, silent = await _report(await _join("One"), _windows(0)), await _join("Silent")
-    await _add(sqlite_db, _held("b1", one))
-    assert (await _left(sqlite_db, server)).cards == 1
-    await _add(sqlite_db, _held("b2", silent))
-    assert await _left(sqlite_db, server) == UNKNOWN
-    await _add(sqlite_db, _held("b3", one))
-    assert await _left(sqlite_db, server) == Left(0, "shared")
+    one = await _join("One")
+    if named:
+        await _report(one, _windows(100))
+    await _add(sqlite_db, *[_held(f"b{n}", one) for n in range(4)])
+    assert await _left(sqlite_db, server) == Left(2, "reserve")
 
 
 @pytest.mark.parametrize(("used", "keys", "word"), [
@@ -526,14 +541,24 @@ async def test_a_clock_too_far_ahead_is_not_believed_later_either(sqlite_db) -> 
     assert await _left(sqlite_db, one) == UNKNOWN
 
 
+async def _run_is_over(db, **ago):
+    """A run of the broker that has ended. A measurement received before that does not show it."""
+    await _add(db, _card("b1", status="done"))
+    await _mark(db, "b1", "settled", run_id=2)
+    async with db() as s:
+        s.add(RoomTaskEventRow(room="main", task_id="b1", kind="released", agent="broker-claude", fencing_token=1))
+        await s.flush()
+        await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "b1").values(
+            at=utc_naive_now() - timedelta(**ago)))
+
+
 async def test_a_clock_of_the_broker_that_is_ahead_does_not_hide_a_card(sqlite_db, monkeypatch) -> None:
     normal = _windows
     monkeypatch.setitem(globals(), "_windows", lambda *a, **k: normal(*a, **{**k, "ago": -4}))
-    one, two = await _servers(sqlite_db, used=80.0)
+    one, two = await _servers(sqlite_db, used=80.0, answered=5)
     monkeypatch.setitem(globals(), "_windows", normal)
-    session = await _report(await _join("One"), _windows(0))
-    await _add(sqlite_db, _held("b1", session, lease_until=utc_naive_now() + timedelta(seconds=30)))
-    assert [await _left(sqlite_db, who) for who in (one, two)] == [Left(0, "shared")] * 2
+    await _run_is_over(sqlite_db)
+    assert [await _left(sqlite_db, who) for who in (one, two)] == [Left(0, "reserve")] * 2
 
 
 async def test_a_repeated_report_of_the_same_measurement_is_no_newer(sqlite_db) -> None:
@@ -601,11 +626,10 @@ async def test_the_first_answer_of_the_broker_dates_the_measurement(sqlite_db, m
     """A run that began and ended between two answers with one measurement stays counted."""
     normal = _windows
     monkeypatch.setitem(globals(), "_windows", lambda *a, **k: normal(*a, **{**k, "ago": -4}))
-    one, two = await _servers(sqlite_db, used=80.0)
+    one, two = await _servers(sqlite_db, used=80.0, answered=5)
     monkeypatch.setitem(globals(), "_windows", normal)
-    session = await _report(await _join("One"), _windows(0))
-    await _add(sqlite_db, _held("b1", session, lease_until=utc_naive_now() - timedelta(seconds=30)))
-    assert (await _left(sqlite_db, one)).cards == 1  # received a moment ago, after that lease
+    await _run_is_over(sqlite_db, seconds=30)
+    assert (await _left(sqlite_db, one)).cards == 1  # received a moment ago, after that run
     async with sqlite_db() as s:
         for row in await s.scalars(select(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.principal.like("broker-%"))):
             record = row.client_info[ACCOUNT_KEY]
@@ -613,7 +637,7 @@ async def test_the_first_answer_of_the_broker_dates_the_measurement(sqlite_db, m
             week = record["account"]["quota_windows"][1]["measured_at"]
             row.client_info = {**row.client_info, ACCOUNT_KEY: {
                 **record, "received": {measured: _at(seconds=-50), week: _at(seconds=-50)}}}
-    assert [await _left(sqlite_db, who) for who in (one, two)] == [Left(0, "shared")] * 2
+    assert [await _left(sqlite_db, who) for who in (one, two)] == [Left(0, "reserve")] * 2
 
 
 async def _requeue(db, key, action="pm_requeue", **ago):
