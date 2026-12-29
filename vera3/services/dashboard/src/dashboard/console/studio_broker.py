@@ -213,7 +213,7 @@ async def submit(agent: dict[str, Any], model: dict[str, Any], prompt: str, prio
     payload = {"model": model["id"], "messages": messages, "priority": priority,
                "workflow": SOURCE, "labels": {"source": SOURCE, "agent": agent["agent_def_id"],
                                               "version": str(agent["version"])}}
-    if model.get("owned_by") == "codex-sub" or agent.get("connector_read"):
+    if model.get("owned_by") == "codex-sub" or agent.get("connector_read") or agent.get("no_shell"):
         payload["no_shell"] = True
     payload = await prepare_payload("studio", payload)
     target = {"capability": model["chat"]}

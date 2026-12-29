@@ -11,6 +11,8 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from vera_shared.hub.connector_reads import read_context
 from vera_shared.inbox.policy import load_policy
+from vera_shared.office import architecture_report as report
+from vera_shared.office import architecture_review as review
 
 from dashboard.console import studio_broker
 from dashboard.console.studio_team import plans, seed, sources
@@ -155,7 +157,16 @@ async def drop(ticket: str, reason: str) -> None:
 async def enqueue(plan: st.Row, key: str, trigger: str) -> st.Row:
     if found := await st.find("run", key):
         return found
+    if plan["id"] == report.PLAN:
+        if len(plan["steps"]) != 1 or not plan["steps"][0].get("read_only"):
+            raise HTTPException(409, "Сохраните один этап обзора только для чтения")
+        step = plan["steps"][0]
+        plan = {**plan, "steps": [{**step, "prompt": step["prompt"] + report.INSTRUCTION}]}
+    sequence = await st.count_plan_runs(plan["id"]) if any(
+        step.get("models") for step in plan["steps"]
+    ) else 0
     return await st.put("run", key, {
+        "sequence": sequence,
         "plan": plan["id"], "revision": plan["rev"], "title": plan["title"],
         "priority": plan["priority"], "steps": plan["steps"], "at": st.clock(),
         "updated": st.clock(), "index": 0, "state": "queued", "trigger": trigger,
@@ -183,6 +194,25 @@ async def transition(seen: st.Row, state: str, message: str, *, job: int | None 
         return await change(row, state, message, **values)
 
 
+async def finish_review(seen: st.Row, text: str, jobs: list[int]) -> None:
+    try:
+        findings = report.parse(text)
+    except ValueError:
+        await transition(seen, "failed", "Неверный формат отчёта. Предложения не переданы", jobs=jobs)
+        return
+    async with st.atomic():
+        row = await st.require("run", seen["id"])
+        if row["state"] != "running" or row["jobs"] != seen["jobs"] or row["plan"] != report.PLAN:
+            return
+        plan = await st.require("plan", row["plan"])
+        if plan["rev"] != row["revision"] or plan.get("archived"):
+            await change(row, "cancelled", "Изменилась версия обзора")
+            return
+        cards = await review.prepare(row, findings)
+        await change(row, "review" if cards else "done",
+                     "Согласование в Telegram" if cards else "Новых предложений нет", reviews=cards, jobs=jobs)
+
+
 async def advance(seen: st.Row) -> st.Row | None:
     idx = seen["index"]
     if idx + 1 == len(seen["steps"]):
@@ -190,6 +220,14 @@ async def advance(seen: st.Row) -> st.Row | None:
     if seen["steps"][idx]["review"]:
         return await transition(seen, "review", "Передача ждёт подтверждения владельца")
     return await transition(seen, "queued", "Результат принят автоматически", index=idx + 1)
+
+
+def model_order(step: st.Row, sequence: int) -> list[str]:
+    models = step.get("models") or []
+    if not models:
+        return []
+    offset = sequence % len(models)
+    return models[offset:] + models[:offset]
 
 
 async def dispatch(key: str) -> None:
@@ -207,9 +245,27 @@ async def dispatch(key: str) -> None:
     agents = await plans.roster()
     await plans.validate(row, agents)
     ticket = str(uuid5(NAMESPACE_URL, f"vera-studio:{key}:{idx}"))
-    result = await send(agents[step["agent"]], step["prompt"], row["priority"], ticket, run=key,
-                        index=idx, previous=row["jobs"][-1] if idx else None, revision=step["policy"])
-    if await transition(row, "running", "Задание принято Брокером", job=result["job_id"]) is None:
+    agent = agents[step["agent"]]
+    models = model_order(step, row.get("sequence", 0)) or [agent["model"]]
+    retry = row.get("model_retry") or {}
+    start = retry.get("position", 0) if retry.get("step") == idx else 0
+    previous = retry["previous"] if start else (row["jobs"][-1] if idx else None)
+    for position in range(start, len(models)):
+        model = models[position]
+        attempt = str(uuid5(NAMESPACE_URL, f"{ticket}:{position}")) if position else ticket
+        try:
+            result = await send(
+                {**agent, "model": model, "no_shell": bool(step.get("read_only") or step.get("models"))}, step["prompt"], row["priority"], attempt,
+                run=key, index=idx, previous=previous,
+                revision=step["policy"],
+            )
+            break
+        except studio_broker.BrokerError as exc:
+            if exc.status != 429 or position + 1 == len(models):
+                raise
+    retry = {"step": idx, "position": position + 1, "previous": previous}
+    if await transition(row, "running", "Задание принято Брокером", job=result["job_id"],
+                        model_retry=retry if position + 1 < len(models) else None) is None:
         log.warning("Studio run %s changed while sending; cancelling job %s", key, result["job_id"])
         await cancel_quietly(result["job_id"])
 

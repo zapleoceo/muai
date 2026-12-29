@@ -26,6 +26,7 @@ from vera_shared.room import stall_board
 from vera_shared.telegram_react import settings as react_settings
 
 from bot_telegram import (
+    architecture_approval,
     dispatcher,
     duet_approval,
     office_alarms,
@@ -218,6 +219,17 @@ async def on_stall_board(callback: CallbackQuery):
     await callback.answer(toast)
 
 
+@dp.callback_query(F.data.startswith(architecture_approval.PREFIX))
+async def on_architecture_approval(callback: CallbackQuery) -> None:
+    message = callback.message
+    if not isinstance(message, Message) or message.chat.type != "private" or not callback.from_user:
+        await callback.answer()
+        return
+    toast = await architecture_approval.press(OWNER_ID, callback.from_user.id, message.chat.id,
+                                              message.message_id, callback.data or "")
+    await callback.answer(toast)
+
+
 @dp.callback_query(F.data.startswith(duet_approval.PREFIX))
 async def on_duet_approval(callback: CallbackQuery):
     message_id = callback.message.message_id if isinstance(callback.message, Message) else None
@@ -239,6 +251,8 @@ async def main():
                                           name="office-dispatcher")
     workers = [worker, dispatch_worker]
     if OWNER_ID:
+        workers.append(asyncio.create_task(architecture_approval.run_forever(bot, OWNER_ID),
+                                           name="studio-review"))
         sender = partial(send_to_owner, question=True)
         workers.append(asyncio.create_task(office_questions.run_forever(sender, OWNER_ID, bot.id),
                                            name="office-questions"))
