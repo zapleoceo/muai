@@ -62,7 +62,7 @@ async def test_exact_deployed_return_selects_pm_and_blocks_stale_verdict(sqlite_
     revision, stamp = await _card(sqlite_db, project=project)
     async with sqlite_db() as s:
         row = await s.get(RoomTaskRow, ("main", "t1"))
-        assert await under_review(s, row)
+        assert await under_review(s, row)  # the manual hand-in, not the verdict
     assert await free_cards("main") == set()
     monkeypatch.setenv("ROOM_METADATA_ENABLED", "1")
     ctx = SimpleNamespace(request_context=SimpleNamespace(
@@ -100,7 +100,7 @@ async def test_exact_deployed_return_selects_pm_and_blocks_stale_verdict(sqlite_
         row = await s.get(RoomTaskRow, ("main", "t1"))
         await record_event(s, room="main", task_id="t1", kind="qa_submitted", agent="verifier",
                            data={"project": project, "sha": "e"*40})
-        assert await under_review(s, row)
+        assert not await under_review(s, row)
         assert (await attention_map(s, [row], utc_naive_now(), for_display=True))[("main", "t1")].board_stage == "check"
 
 

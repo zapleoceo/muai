@@ -113,15 +113,15 @@ async def test_requeue_timed_wait_once_without_forcing_automatic_pickup(sqlite_d
     live = await get("pending")
     assert live.lease_holder == "claude"
     late = start + 11 * MIN
-    send = pm.add_message
+    record = pm.record_event
 
     async def fail(*args, **kwargs):
-        raise RuntimeError("no delivery")
+        raise RuntimeError("no journal")
 
-    monkeypatch.setattr(pm, "add_message", fail)
+    monkeypatch.setattr(pm, "record_event", fail)
     assert not await pm.reconcile_office(late)
     assert (await get("pending")).waiting_until
-    monkeypatch.setattr(pm, "add_message", send)
+    monkeypatch.setattr(pm, "record_event", record)
     assert await pm.reconcile_office(late) == ["pending"]
     assert not await pm.reconcile_office(late)
     row = await get("pending")
@@ -167,16 +167,16 @@ async def test_review_followup_then_dispatch_no_reissue(sqlite_db, stage):
     assert not await pm.reconcile_office(start + MIN)
     assert await pm.reconcile_office(start + 16 * MIN) == ["work"]
     assert not await pm.reconcile_office(start + 17 * MIN)
-    # A reminder is repeated only while a coordinator listens.
+    # The holder is asked once per stage. A listening coordinator changes nothing.
     await coordinator_on(sqlite_db, start + 32 * MIN, DISPATCHER)
-    assert await pm.reconcile_office(start + 32 * MIN) == ["work"]
+    assert not await pm.reconcile_office(start + 32 * MIN)
     async with get_session() as db:
         notices = list(await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id)))
-        assert len(notices) == 2 and notices[-1].body.startswith(DISPATCHER)
+        assert [n.to_agent for n in notices] == ["claude"]
         assert "a"*40 not in notices[0].body
     actions = (await watchdog.run_once(start + 180 * MIN))["actions"]
     row = await get("work")
-    if stage == "qa_rejected":  # the review is over, so a lost executor frees the card as usual
+    if stage != "review":  # a code review is advice, so a lost executor frees the card as usual
         assert ("main", "work", "lease_expired") in actions
         async with get_session() as db:
             row.status, row.auto_pickup, row.lease_holder = "open", True, None
@@ -211,7 +211,7 @@ async def test_review_not_counted_against_pickup_batch_limit(sqlite_db, monkeypa
                               project="Vera", auto_pickup=True, next_action="implement", responsible="dot",
                               priority=1 if key == "submitted" else 2)
     async with get_session() as db:
-        await record_event(db, room="main", task_id="submitted", kind="qa_submitted", agent="dot")
+        await record_event(db, room="main", task_id="submitted", kind="review", agent="dot")
     selected = await task_queue.next_task(room="main", agent="claude", project="Vera",
                                           lease_seconds=900, session=None, account=None)
     assert selected["task_id"] == "ready"

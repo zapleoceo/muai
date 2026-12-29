@@ -1,8 +1,8 @@
 """Release request for a pull request the broker executor opened.
 
 One addressed Room request goes to the principal in OFFICE_BROKER_RELEASE_OWNER, after the card is
-released: before that the owner could not claim it. That executor claims the card, submits the PR to
-QA and merges it. Nothing here merges, claims or skips QA.
+released: before that the owner could not claim it. That executor claims the card and merges the PR on a
+green full CI. Nothing here merges or claims.
 """
 from __future__ import annotations
 
@@ -69,8 +69,8 @@ async def release_target(project: str) -> tuple[str | None, str]:
 def release_body(task_id: str, pr_url: str, sha: str | None, notice: str | None) -> str:
     first = f" {notice}." if notice else ""
     return (f"Запрос на выпуск. Карточка {task_id}, PR {pr_url}, SHA {sha or 'неизвестен'}."
-            f"{first} Возьми карточку через room_task_claim, сдай PR в ОТК через "
-            "room_task_qa_submit и сливай только после вердикта. Нужна доработка: верни "
+            f"{first} Возьми карточку через room_task_claim и слей PR "
+            "после зелёного полного CI. Нужна доработка: верни "
             "карточку в очередь (status=open) с заметкой «Возврат на доработку: …» и замечаниями.")
 
 

@@ -1,4 +1,4 @@
-"""An independent reviewer may close QA for work done without code, never for a submitted PR."""
+"""An independent reviewer may confirm work done without code, never a submitted PR."""
 import pytest
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -7,6 +7,7 @@ from vera_shared.room import (
     qa_independence,
     qa_no_code,
     qa_queue,
+    qa_release,
     qa_submit,
     tasks,
 )
@@ -26,6 +27,13 @@ async def setup_dev(sqlite_db):
         await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
 
 
+async def refused(sqlite_db, why):
+    """The confirmation is not about this work. Closing the card does not ask for it."""
+    async with sqlite_db() as db:
+        with pytest.raises(tasks.TaskBusy, match=why):
+            await qa_release.require_review(db, await db.get(RoomTaskRow, ("main", KEY["task_id"])))
+
+
 async def confirm(reviewer="claude-duet"):
     return await qa_no_code.confirm_no_code(**KEY, reviewer=reviewer, reason=REASON)
 
@@ -42,8 +50,7 @@ async def test_no_code_confirmation_closes_task(sqlite_db, monkeypatch):
     from vera_mcp import qa_tools
 
     await setup_dev(sqlite_db)
-    with pytest.raises(tasks.TaskBusy, match="room_task_qa_no_code"):
-        await tasks.release(**HELD, status="done")
+    await refused(sqlite_db, "room_task_qa_no_code")
     monkeypatch.setattr(qa_tools, "client_of", lambda ctx: ctx)
     result = await qa_tools.room_task_qa_no_code(KEY["task_id"], REASON, "claude-duet")
     assert result["status"] == qa_no_code.NO_CODE
@@ -70,8 +77,6 @@ async def test_holder_cannot_confirm_own_work(sqlite_db):
     with pytest.raises(tasks.TaskBusy, match="Свою работу"):
         await confirm("dot")
     assert len(await qa_events(sqlite_db)) == 1
-    with pytest.raises(tasks.TaskBusy):
-        await tasks.release(**HELD, status="done")
 
 
 @pytest.mark.asyncio
@@ -95,8 +100,6 @@ async def test_refused_after_pr_submission(sqlite_db):
         await record_event(db, **KEY, kind="qa_required", data={"role": "developer"})
     with pytest.raises(tasks.TaskBusy, match="сдан PR"):
         await confirm()
-    with pytest.raises(tasks.TaskBusy):
-        await tasks.release(**HELD, status="done")
 
 
 @pytest.mark.asyncio
@@ -110,8 +113,7 @@ async def test_holder_change_after_confirmation_needs_new_review(sqlite_db):
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", KEY["task_id"]))
         row.lease_holder = "codex"
-    with pytest.raises(tasks.TaskBusy, match="room_task_qa_no_code"):
-        await tasks.release(**KEY, agent="codex", fencing_token=2, status="done")
+    await refused(sqlite_db, "room_task_qa_no_code")
 
 
 @pytest.mark.asyncio
@@ -136,8 +138,7 @@ async def test_incident_reference_with_independent_confirmation(sqlite_db, kind)
     if kind == "url":
         assert (await tasks.release(**HELD, status="done"))["status"] == "done"
     else:
-        with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
-            await tasks.release(**HELD, status="done")
+        await refused(sqlite_db, "room_task_qa_submit")
 
 
 @pytest.mark.asyncio
@@ -147,7 +148,6 @@ async def test_pr_after_confirmation_requires_code_review(sqlite_db):
     submitted = await qa_submit.submit(**HELD, repo="muai", pr=12, sha=SHA)
     assert submitted["status"] == "qa_submitted"
     assert [i["revision"] for i in await qa_queue.pending("main")] == [submitted["revision"]]
-    with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
-        await tasks.release(**HELD, status="done")
+    await refused(sqlite_db, "room_task_qa_submit")
     with pytest.raises(tasks.TaskBusy, match="сдан PR"):
         await confirm()

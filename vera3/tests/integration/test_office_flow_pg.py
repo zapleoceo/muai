@@ -35,7 +35,7 @@ from vera_shared.office.acl import OfficePrincipal
 from vera_shared.office.outbound_message import SendRefused
 from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.room import watchdog
-from vera_shared.room.task_errors import StaleLease, TaskBusy
+from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_lifecycle import release
 from vera_shared.room.task_update import update
 from vera_shared.timeutil import utc_naive_now
@@ -78,8 +78,6 @@ async def _refused(worker: Worker) -> str:
     revision = await worker.submit(task_id, SHA)
     verdict = await review(task_id, revision, SHA, approved=False, reason="Нет авторов")
     assert verdict == "qa_rejected"
-    with pytest.raises(TaskBusy, match="ОТК"):
-        await release(**worker.lease(task_id), status="done", owner_result=RESULT)
     await release(**worker.lease(task_id), status="open", note="Нужны авторы")
     return task_id
 
@@ -98,8 +96,6 @@ async def test_owner_request_ends_with_one_message():
     worker = await Worker.enter("Duet")
     assert await worker.take_next() == task_id
     revision = await worker.submit(task_id, SHA)
-    with pytest.raises(TaskBusy, match="ОТК"):
-        await release(**worker.lease(task_id), status="done", owner_result=RESULT)
     assert await review(task_id, revision, SHA, approved=True, reason="Список полный") == "qa_passed"
     assert await telegram.deliver() == []
     await worker.close(task_id, RESULT)

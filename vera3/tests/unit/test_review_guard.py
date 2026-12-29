@@ -33,18 +33,18 @@ async def _next(agent: str = "claude"):
 @pytest.mark.parametrize(("kinds", "hidden"), [
     ((), False),
     (("qa_required",), False),
-    (("qa_submitted",), True),
-    (("qa_submitted", "progress"), True),
+    (("qa_submitted",), False),
+    (("review", "qa_submitted", "qa_passed"), True),
     (("qa_submitted", "qa_running", "qa_rejected"), False),
     (("review", "qa_submitted", "qa_rejected"), False),
     (("qa_submitted", "qa_rejected", "review"), True),
-    (("qa_submitted", "qa_rejected", "qa_submitted"), True),
-    (("qa_submitted", "qa_rejected", "qa_submitted", "qa_passed"), True),
-    (("qa_submitted", "qa_passed", "qa_deployed"), True),
+    (("qa_submitted", "qa_rejected", "qa_submitted"), False),
+    (("qa_submitted", "qa_rejected", "qa_submitted", "qa_passed"), False),
+    (("qa_submitted", "qa_passed", "qa_deployed"), False),
     (("review",), True),
     (("review", "claimed"), False),
 ])
-async def test_only_a_refusal_ends_the_review(sqlite_db, kinds, hidden) -> None:
+async def test_only_a_manual_hand_in_hides_the_card(sqlite_db, kinds, hidden) -> None:
     await _card(sqlite_db, *kinds)
     async with sqlite_db() as s:
         row = await s.get(RoomTaskRow, ("main", "t1"))
@@ -54,8 +54,8 @@ async def test_only_a_refusal_ends_the_review(sqlite_db, kinds, hidden) -> None:
     assert (await _next() is None) is hidden
 
 
-@pytest.mark.parametrize(("verdict", "status"), [("qa_rejected", "open"), ("qa_passed", "in_progress")])
-async def test_lost_holder_of_refused_work_frees_the_card(sqlite_db, monkeypatch, verdict, status) -> None:
+@pytest.mark.parametrize(("verdict", "status"), [("qa_rejected", "open"), ("qa_passed", "open"), ("review", "in_progress")])
+async def test_lost_holder_frees_the_card_unless_it_is_handed_in(sqlite_db, monkeypatch, verdict, status) -> None:
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "muai")
     now = utc_naive_now()
     await _card(sqlite_db, "qa_submitted", verdict, status="in_progress", lease_holder="claude-duet",

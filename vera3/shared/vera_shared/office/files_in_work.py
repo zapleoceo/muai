@@ -11,7 +11,7 @@ from sqlalchemy.orm import aliased
 
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.auto_release import NAME as RELEASE
-from vera_shared.office.batches import Card, ahead, batch_mode, collide, waits_for_files
+from vera_shared.office.batches import Card, ahead, batch_mode, collide, related, waits_for_files
 from vera_shared.office.executors.broker_marks import (
     UNREAD_MAX_S,
     has_live_mark,
@@ -53,6 +53,21 @@ async def in_work(s: AsyncSession, room: str, now: datetime, project: str | None
         *FIELDS, task.lease_holder, task.holder_instance, task.holder_session, running.label("running"),
     ).where(task.room == room, _in_project(project), task.status.not_in(FINAL_STATUSES),
             or_(and_(task.lease_until > now, task.lease_holder.is_distinct_from(RELEASE)), running)))).all())
+
+
+async def related_hands(s: AsyncSession, room: str, task_id: str | None, now: datetime) -> set[str]:
+    """Who leads cards related to this one or was asked to: ids of instances and names of sessions in lower case."""
+    row = await s.get(RoomTaskRow, (room, task_id)) if task_id and batch_mode() == "on" else None
+    if row is None or (card := Card.of(row)).area is None:
+        return set()
+    task = RoomTaskRow
+    leased = and_(task.lease_until > now, task.lease_holder.is_not(None))
+    rows = await s.execute(select(*FIELDS, task.holder_instance, task.responsible, leased.label("leased")).where(
+        task.room == room, task.task_id != task_id, _in_project(card.area), task.status.not_in(FINAL_STATUSES),
+        or_(leased, and_(task.status == "open", task.responsible.is_not(None)))))
+    hands = {one.holder_instance if one.leased else one.responsible.casefold()
+             for one in rows if related(card, Card.of(one))}
+    return hands - {None}
 
 
 class Waiting:

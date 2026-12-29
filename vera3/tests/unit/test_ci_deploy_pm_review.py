@@ -20,7 +20,7 @@ from vera_shared.office.mail_intake import ci_close, ci_github, ci_resolve
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE
 from vera_shared.office.pm_intake import KIND
 from vera_shared.office.pm_owner_choice import CHOOSING
-from vera_shared.room import qa_no_code, tasks
+from vera_shared.room import tasks
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -106,9 +106,6 @@ async def test_drift_requires_actual_pm_estimate(sqlite_db, github, monkeypatch)
     key = {"room": "main", "task_id": CARD}
     await add(sqlite_db, listening(_profile("Live", SONNET), utc_naive_now()), quota("Live"))
     await tasks.claim(**key, agent="dot", session="Live", lease_seconds=900)
-    with pytest.raises(tasks.TaskBusy, match="room_task_qa_no_code"):
-        await tasks.release(**key, agent="dot", fencing_token=1, status="done")
-    await qa_no_code.confirm_no_code(**key, reviewer="claude-duet", reason="Выпуск сверен без изменения кода.")
     await tasks.release(**key, agent="dot", fencing_token=1, status="done")
     assert (await card(sqlite_db)).status == "done"
 
@@ -165,7 +162,7 @@ async def test_drift_reframes_unclaimed_pm_brief(sqlite_db, github, monkeypatch,
     assert review["state"] == "queued" and review["estimate_pending"] and review["work_estimate"] is None
     assert review["brief"] is None and review["attempts"] == issued["attempts"] + 1
     assert review["ci_deploy_review"]["ci_event_id"] == issued["ci_event_id"]
-    assert "room_task_qa_no_code" in review["goal"]
+    assert "Без изменения кода" in review["goal"] and "room_task_qa" not in review["goal"]
     async with sqlite_db() as s:
         refusal = await check_new_lease(s, after, utc_naive_now(), agent="test", via="claim")
         assert refusal.code == "pm_estimate_pending"

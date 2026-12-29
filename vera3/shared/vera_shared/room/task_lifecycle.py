@@ -76,11 +76,8 @@ async def release_held(s: AsyncSession, row: RoomTaskRow, *, status: str, note: 
     if state.active and status != "blocked":
         raise OwnerBlock(f"release({status}): task {task_id!r} awaits the owner "
                          f"({', '.join(state.reasons())}); release only to blocked")
-    if status == "done":
-        from vera_shared.room.qa_release import require_review
-        await require_review(s, row)
-        if reason := await not_its_turn(s, row, utc_naive_now()):
-            raise TaskBusy(reason)
+    if status == "done" and (reason := await not_its_turn(s, row, utc_naive_now())):
+        raise TaskBusy(reason)
     now = utc_naive_now()
     capacity_wait = (row.auto_pickup and quota_only(row.waiting_reason) and not row.waiting_decision_owner
                      and not await awaited_ci(s, row) and not await unresolved(s, room, task_id))

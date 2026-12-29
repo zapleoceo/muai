@@ -226,5 +226,5 @@ async def test_rules_are_read_once_when_many_cards_are_due(sqlite_db, monkeypatc
             calls.update([name]), load())[1])
     await store([row for n in range(6) for row in (card(f"b{n}", status="blocked"), event(f"b{n}", "blocked", 1.5))])
     taken = await passes(0, 30)
-    assert len(taken[0]) == 6 and len(taken[3]) == 4
+    assert len(taken[0]) == 6 and not taken[3]  # the reason is on the card already
     assert calls == {pm.__name__: 2, wd.__name__: 2}

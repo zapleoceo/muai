@@ -14,7 +14,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.mail_intake import ci_close, ci_github, ci_resolve, ci_service
 from vera_shared.room import tasks
-from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -322,14 +321,14 @@ async def test_paused_card_stays(sqlite_db, github, fields):
 
 
 @pytest.mark.parametrize("kind", ["qa_submitted", "qa_fallback", "qa_rejected"])
-async def test_code_handed_in_for_review_is_not_closed_around_it(sqlite_db, github, kind):
+async def test_open_review_does_not_hold_a_shipped_incident(sqlite_db, github, kind):
     await incident(sqlite_db, github)
     async with get_session() as s:
         await record_event(s, room="main", task_id=CARD, kind=kind, agent="codex",
                            data={"sha": "a" * 40, "project": "Vera"})
     github.merge()
-    assert (await ci_close.run_once(github.transport()))["qa"] == 1
-    assert (await card(sqlite_db)).status == "open"
+    assert (await ci_close.run_once(github.transport()))["closed"] == 1
+    assert (await card(sqlite_db)).status == "done"
 
 
 async def test_snoozed_by_owner_stays(sqlite_db, github):
@@ -434,7 +433,7 @@ async def test_ref_alone_proves_nothing(sqlite_db, github):
     assert await ci_close.run_once(github.transport()) == {"mode": "on"}
 
 
-async def test_development_card_keeps_its_review_rule(sqlite_db, github):
+async def test_development_card_is_closed_by_its_holder_without_review(sqlite_db, github):
     await incident(sqlite_db, github)
     await tasks.open_task(room="main", task_id="dev-1", agent="acer", title="fix", paths=None,
                           refs=[{"kind": "url", "ref": PR_URL}])
@@ -446,9 +445,9 @@ async def test_development_card_keeps_its_review_rule(sqlite_db, github):
     await ci_close.run_once(github.transport())
     async with sqlite_db() as s:
         assert (await s.get(RoomTaskRow, ("main", "dev-1"))).status == "in_progress"
-    with pytest.raises(TaskBusy):
-        await tasks.release(room="main", task_id="dev-1", agent="acer", status="done",
-                            fencing_token=claimed["fencing_token"])
+    closed = await tasks.release(room="main", task_id="dev-1", agent="acer", status="done",
+                                 fencing_token=claimed["fencing_token"])
+    assert closed["status"] == "done"
 
 
 async def test_run_without_pr_number_joins_the_same_card(sqlite_db, github):
@@ -498,10 +497,10 @@ async def test_external_resolution_can_close_estimated_but_unclaimed_incident(sq
         await change(status="in_progress", lease_holder="codex", fencing_token=1,
                      lease_until=utc_naive_now() + timedelta(minutes=10))
     github.merge()
-    assert (await ci_close.run_once(github.transport()))["qa" if claimed else "closed"] == 1
+    assert (await ci_close.run_once(github.transport()))["closed"] == 1
     async with st.atomic(), st._use() as db:
         await office_pm.issue(db, await st.require(office_pm.KIND, CARD))
-    assert (await card(sqlite_db)).status == ("in_progress" if claimed else "done")
+    assert (await card(sqlite_db)).status == "done"
 
 
 
