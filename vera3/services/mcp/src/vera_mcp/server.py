@@ -74,6 +74,7 @@ from vera_mcp.telegram_tools import register_telegram_tools
 from vera_mcp.tool_boundary import GuardedServer, TelegramHubServer
 from vera_mcp.tool_errors import room_refusals
 from vera_mcp.tool_names import described
+from vera_mcp.whatsapp_read_tool import WHATSAPP_TOOLS
 from vera_mcp.wiki_attachment_tools import register_attachment_tools
 from vera_mcp.wiki_hub_tools import register_wiki_hub_tools
 from vera_mcp.write_tools import WRITE_TOOLS
@@ -126,10 +127,11 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
     for tool in (*MESSAGE_TOOLS, *WORK_TASK_TOOLS, *READ_TASK_TOOLS, *UPDATE_TASK_TOOLS, *MACHINE_TOOLS):
         mcp.tool()(tool)
     for tool in (*ROOM_TOOLS, *QA_ROOM_TOOLS, *WAIT_TOOLS, *QUESTION_TOOLS, *HANDOFF_TOOLS, *ATTEST_TOOLS,
-                 *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS, *EVENT_TOOLS, *OUTGOING_TOOLS):
+                 *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS, *EVENT_TOOLS, *OUTGOING_TOOLS,
+                 *WHATSAPP_TOOLS):
         protected = (tool.__name__.startswith("room_task") and tool.__name__ != "room_task_intake") or (
             tool.__name__ in {"room_inbox", "room_inbox_wait", "room_post", "room_history", "room_message_get",
-                               "room_inbox_event"})
+                               "room_inbox_event", "room_whatsapp"})
         mcp.tool(description=described(tool))(
             room_refusals(require_executor(tool) if protected else tool))
     mcp.tool()(room_refusals(require_executor(room_closure_notice)))
