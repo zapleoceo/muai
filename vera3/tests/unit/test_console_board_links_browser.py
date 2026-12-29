@@ -28,7 +28,7 @@ def _card(key: str, title: str, state: str = "in_progress", **more) -> dict:
 
 
 def _items() -> list[dict]:
-    """a ждёт b, у b и c общий PR, d и e выданы вместе, f сама по себе, у g закрытый PR."""
+    """a ждёт b, у b и c общий PR, d и e выданы вместе, f сама по себе, у g закрытый PR, h взята без метки сессии и давно молчит."""
     return [
         _card("a", "Показать связки карточек на доске", "waiting", created_at=_at(hours=-9), depends_on=["b"],
               holder=_person("Claude, Acer: Пульт", "Claude Opus 5.6"), held_since=_at(hours=-2), remaining_hours=2,
@@ -44,6 +44,9 @@ def _items() -> list[dict]:
         _card("f", "Проверить уведомления", "unassigned", state_label="никто не взял"),
         _card("g", "Починить поиск", "blocked", state_label="заблокирована", attention_reason="Нет доступа к серверу",
               state_since=_at(minutes=-40), revisions=[{**PULL, "state": "closed"}]),
+        _card("h", "Включить автовыпуск", "stale_progress", holder={**_person("Claude, Acer: Автовыпуск", "Claude Opus 5.6"), "session": None},
+              held_since=_at(hours=-3), attention_reason="Сверь прогресс и доступы.", progress_text="Проверка прошла, жду слияния.",
+              progress_at=_at(hours=-1)),
     ]
 
 
@@ -76,6 +79,7 @@ async def test_card_says_four_things(served, chromium, width):
             ("d", "Дот", "без оценки", "Отчётов ещё нет"),
             ("f", "Не назначен", "Создана ", "никто не взял"),
             ("g", "Не назначен", "без оценки", "Нет доступа к серверу"),
+            ("h", "Claude, Acer: Автовыпуск", "без оценки", "Проверка прошла, жду слияния."),
         ):
             card = board.locator(f"[data-task={key}]")
             classes = await card.evaluate("node => [...node.children].map(child => child.className)")
