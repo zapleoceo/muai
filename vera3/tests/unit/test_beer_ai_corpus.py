@@ -2,10 +2,16 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 from pathlib import Path
 
-import beer_ai_corpus as corpus
 import pytest
+
+_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "beer_ai_corpus.py"
+_SPEC = importlib.util.spec_from_file_location("beer_ai_corpus", _SCRIPT)
+assert _SPEC is not None and _SPEC.loader is not None
+corpus = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(corpus)
 
 
 def test_supplied_corpus_counts_and_digest() -> None:
