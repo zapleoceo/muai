@@ -55,7 +55,7 @@ on:
 concurrency:
   # An outdated dispatch must not cancel checks for a newer deployed revision.
   group: ${{ inputs.background && inputs.receipt_sha != github.sha && format('ci-manual-{0}', github.run_id) || inputs.background && format('ci-full-{0}', github.ref) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (inputs.background && inputs.receipt_sha == github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (inputs.background == true && inputs.receipt_sha == github.sha) }}
 
 env:
   # Вход для vera3/scripts/ci_diff_base.sh: без ${{ }} внутри shell-кода.
