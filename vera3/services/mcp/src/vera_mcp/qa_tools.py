@@ -17,9 +17,10 @@ from vera_shared.room import (
 )
 from vera_shared.room.qa import Repository
 from vera_shared.room.qa_broker import check
+from vera_shared.room.task_errors import TaskBusy
 
 from vera_mcp.auth import client_of
-from vera_mcp.qa_worker import manual_proof, wake_review
+from vera_mcp.qa_worker import hand_in_problem, manual_proof, wake_review
 from vera_mcp.room_common import Ident, Instance, Room, _room
 
 Sha = Annotated[str, Field(pattern="^[a-f0-9]{40}$")]
@@ -30,6 +31,8 @@ async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Rep
                               pr: Positive, sha: Sha, ctx: Context, room: Room = "main",
                               instance: Instance = None) -> dict[str, Any]:
     """Отдать код на независимый ОТК по номеру PR и полному SHA, сохранив аренду."""
+    if problem := await hand_in_problem(repo, pr, sha):
+        raise TaskBusy(f"{problem} ОТК не запускался, карточка осталась у тебя.")
     result = await qa_submit.submit(room=_room(room), task_id=task_id, agent=client_of(ctx),
                                     fencing_token=fencing_token, repo=repo, pr=pr, sha=sha, instance=instance)
     if result.pop("urgent", False):

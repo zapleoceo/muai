@@ -8,18 +8,27 @@
 from __future__ import annotations
 
 import logging
+import re
 
-from sqlalchemy import func, select
+import httpx
+from sqlalchemy import and_, func, or_, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch.retry_repo import REVIEW_REMARK
 from vera_shared.office.executors.broker_alerts import post_alert
+from vera_shared.office.executors.broker_ci_github import block_remarks
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.executors.broker_release import MAX_NOTE
-from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT, REWORK_NOTE, other_agent
+from vera_shared.office.executors.broker_return_kinds import (
+    REWORK_LIMIT,
+    REWORK_NOTE,
+    Handed,
+    other_agent,
+)
 from vera_shared.office.executors.broker_returns import pickup_returns
+from vera_shared.office.revision_snapshot import read_snapshots
 from vera_shared.office.routing import policy_repo
 from vera_shared.redact_view import redact_view
 from vera_shared.room import messages, release_queue
@@ -35,6 +44,9 @@ log = logging.getLogger(__name__)
 
 QUEUED = "release_queued"
 WHY = "замечания проверяющего пришли сообщением"
+WHY_GITHUB = "проверяющий остановил PR на GitHub"
+GITHUB = "отзыв на GitHub"
+_PULL = re.compile(r"https://github\.com/zapleoceo/([A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
 #: замечаний из сообщений в одном возврате и длина каждого
 MAX_REMARKS, MAX_REMARK = 5, 1500
 #: статусы сообщения, которыми просят действие; прочее (info, ack) замечанием не считается
@@ -81,7 +93,17 @@ async def _seen(s, room: str, task_id: str) -> int:
     data = await s.scalar(select(ev.data).where(
         ev.room == room, ev.task_id == task_id, ev.kind == "metadata_updated",
         ev.data["action"].as_string() == QUEUED).order_by(ev.id.desc()).limit(1))
-    return int((data or {}).get("seen") or 0)
+    if data is not None:
+        return int(data.get("seen") or 0)
+    # Сдана до появления очереди или без постановки в неё: важны только сообщения после сдачи.
+    handed_at = await s.scalar(select(func.max(ev.at)).where(
+        ev.room == room, ev.task_id == task_id, ev.kind == "released",
+        ev.agent.startswith(BROKER_PREFIX, autoescape=True)))
+    if handed_at is None:
+        return 0
+    msg = RoomMessageRow
+    return await s.scalar(select(func.max(msg.id)).where(
+        msg.room == room, msg.task_id == task_id, msg.created_at <= handed_at)) or 0
 
 
 def _is_remark(message: dict, developer: str) -> bool:
@@ -101,11 +123,41 @@ async def _remarks(s, row: RoomTaskRow, developer: str) -> list[dict]:
     return [m for m in found if m["from"] in allowed][-MAX_REMARKS:]
 
 
-async def _return(row_key: tuple[str, str]) -> None:
+def _waits(row: RoomTaskRow) -> bool:
+    """Сданная карточка ждёт выпуска: в очереди или без всякого ожидания, когда её никто не ведёт."""
+    return release_queue.queued(row) or bool(row.status == "blocked" and not row.lease_holder
+                                             and not row.waiting_until and not row.waiting_reason)
+
+
+async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | None) -> tuple[str, str] | None:
+    """(SHA, текст отзыва), если PR карточки остановлен на GitHub. Читается до блокировки карточки."""
+    if client is None:
+        return None
+    async with get_session() as s:
+        handed: Handed | None = (await pickup_returns(s, room, task_id)).handed
+        found = _PULL.fullmatch(handed.pr or "") if handed else None
+        if not found or not handed.sha:
+            return None
+        pair = (found[1], int(found[2]))
+        snap = (await read_snapshots(s, [pair])).get(pair)
+        facts = (snap.facts or {}) if snap else {}
+    # Снимок обновляет Пульт. Текст читается, только если решение по этому SHA уже BLOCK.
+    if facts.get("review") != "block" or facts.get("sha") != handed.sha:
+        return None
+    try:
+        text = await block_remarks(client, *pair, handed.sha)
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        log.warning("review of card %s not read: %s", task_id, type(exc).__name__)
+        return None
+    return (handed.sha, text) if text else None
+
+
+async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = None) -> None:
     room, task_id = row_key
+    block = await _github_block(room, task_id, client)
     async with get_session() as s:
         row = await _locked(s, room, task_id)
-        if row is None or not release_queue.queued(row):
+        if row is None or not _waits(row):
             return
         if (await owner_block(s, row)).active:
             return  # блок владельца снимает только владелец: ничего не меняем
@@ -114,24 +166,30 @@ async def _return(row_key: tuple[str, str]) -> None:
         if not (past.submitted and past.by_broker) or developer is None:
             return  # работу сдал не серверный разработчик: её вернёт тот, кто её сдал
         found = await _remarks(s, row, developer)
-        if not found:
+        stopped = block is not None and past.handed is not None and past.handed.sha == block[0]
+        if not found and not stopped:
             return
         if past.reworks >= REWORK_LIMIT:
             asked = f"{room}:{task_id}:{past.reworks + 1}"
             await post_alert(
                 f"broker-reworks:{asked}", developer,
-                f"Карточка {task_id}: замечания к PR пришли сообщением, но доработок уже {past.reworks}, "
+                f"Карточка {task_id}: к PR есть замечания, но доработок уже {past.reworks}, "
                 "больше серверные исполнители сами не берут. Решите, кто её доведёт.", room=room, task_id=task_id)
             return
-        text = "\n".join(f"{m['from']}: {redact_view(m['body'].strip())[:MAX_REMARK]}" for m in found)
-        line = f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли сообщением"
+        parts = [f"{m['from']}: {redact_view(m['body'].strip())[:MAX_REMARK]}" for m in found]
+        if stopped:
+            parts.append(f"{GITHUB}: {block[1][:MAX_REMARK]}")
+        text = "\n".join(parts)
+        line = (f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли сообщением" if found
+                else "Проверяющий остановил PR на GitHub")
         now = utc_naive_now()
         clear_holder_wait(row)
         return_to_queue(row, by=By.REMARK, now=now)
         row.note = f"{line}. Карточка вернулась разработчику. {row.note or ''}"[:MAX_NOTE]
         await record_event(s, room=room, task_id=task_id, kind="unblocked", agent=developer,
                            source_kind=SERVICE, text=line,
-                           data={"action": REVIEW_REMARK, "remarks": text, "why": WHY, "from_base": False,
+                           data={"action": REVIEW_REMARK, "remarks": text, "why": WHY if found else WHY_GITHUB,
+                                 "from_base": False,
                                  "messages": [m["id"] for m in found]})
         await s.commit()
 
@@ -139,14 +197,17 @@ async def _return(row_key: tuple[str, str]) -> None:
 class RemarkWatch:
     """Один проход по карточкам очереди выпуска. Сбой одной не мешает остальным."""
 
-    async def poke(self) -> None:
+    async def poke(self, client: httpx.AsyncClient | None = None) -> None:
+        """Без клиента GitHub читаются только сообщения."""
+        task = RoomTaskRow
+        queued = and_(task.waiting_until.is_not(None),
+                      task.waiting_reason.startswith(release_queue.QUEUE_MARK, autoescape=True))
         async with get_session() as s:
-            keys = [(row.room, row.task_id) for row in await s.scalars(select(RoomTaskRow).where(
-                RoomTaskRow.room == ACCESS_ROOM, RoomTaskRow.status == "blocked",
-                RoomTaskRow.lease_holder.is_(None), RoomTaskRow.waiting_until.is_not(None),
-                RoomTaskRow.waiting_reason.startswith(release_queue.QUEUE_MARK, autoescape=True)))]
+            keys = [(row.room, row.task_id) for row in await s.scalars(select(task).where(
+                task.room == ACCESS_ROOM, task.status == "blocked", task.lease_holder.is_(None),
+                or_(queued, and_(task.waiting_until.is_(None), task.waiting_reason.is_(None)))))]
         for key in keys:
             try:
-                await _return(key)
+                await _return(key, client)
             except Exception as exc:
                 log.warning("remarks of card %s: %s", key[1], type(exc).__name__)

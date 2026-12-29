@@ -4,29 +4,12 @@ from __future__ import annotations
 from typing import Any
 
 from vera_shared.room import qa, qa_landing, qa_source
+from vera_shared.room.github_review import verdict
 from vera_shared.timeutil import parse_iso_naive
 
 from dashboard.console import office_qa_github as github
 
 Row = dict[str, Any]
-
-
-def verdict(reviews: list[Row], sha: str) -> str:
-    """The release train requires a whole verdict line on this exact revision."""
-    result = "pending"
-    for review in reviews:
-        if (review.get("commit_id") != sha or review.get("state") == "DISMISSED"
-                or review.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR")):
-            continue
-        text = review.get("body") or ""
-        lines = set(text.splitlines())
-        if review.get("state") == "CHANGES_REQUESTED" or "VERDICT: BLOCK" in lines:
-            result = "block"
-        elif "VERDICT: PASS" in lines:
-            result = "pass"
-        elif "BLOCK" in text:
-            result = "block"
-    return result
 
 
 async def _reviews(path: str, sha: str) -> str:
