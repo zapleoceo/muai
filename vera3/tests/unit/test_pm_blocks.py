@@ -1,0 +1,223 @@
+"""PM lifts a known block by a rule and asks one question about a new one. The answer becomes a rule."""
+import json
+from datetime import timedelta
+
+import pytest
+from dashboard.console import pm_blocks, pm_server_role
+from dashboard.console.department import roles
+from dashboard.console.studio_team import state as st
+from sqlalchemy import select
+from test_pm_server_role import _finish, _run
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_department import DepartmentRunRow
+from vera_shared.db.models_room import (
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
+from vera_shared.inbox.project_rules import PROJECT_RULES_KIND
+from vera_shared.office import block_rules
+from vera_shared.room import questions, task_progress, tasks
+from vera_shared.timeutil import utc_naive_now
+
+pytestmark = pytest.mark.asyncio
+REASON = "сборка падает: нет свободного места на диске"
+LINE = "нет места на диске → очистить кэш сборки и повторить"
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    events = {}
+
+    async def enqueue(role, source, kind, external_id, payload, *, priority="batch", rank=2):
+        return events.setdefault((kind, external_id), {"id": external_id, "kind": kind, "data": {"payload": payload}})
+
+    monkeypatch.setattr(roles, "enqueue", enqueue)
+    monkeypatch.setenv("PM_ENGINE", "on")
+    return events
+
+
+async def _block(key="t", reason=REASON, *, project="muai", **fields):
+    claim = await tasks.claim(room="main", task_id=key, agent="claude", title="Сборка", lease_seconds=600)
+    await task_progress.set_state(room="main", task_id=key, agent="claude", fencing_token=claim["fencing_token"],
+                                  state="blocked", reason=reason)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", key))
+        for name, value in ({"project": project, "auto_pickup": True, "priority": 2,
+                             "lease_until": utc_naive_now() - timedelta(minutes=1)} | fields).items():
+            setattr(row, name, value)
+
+
+async def _rules(text):
+    async with get_session() as db:
+        await db.merge(Item(kind=PROJECT_RULES_KIND, id="vera", body={"text": text}))
+
+
+async def _event(engine, key="t"):
+    await pm_blocks.intake()
+    return next((e for (kind, ident), e in reversed(engine.items()) if ident.startswith(f"{key}:")), None)
+
+
+def _sent(request):
+    return json.loads(request.messages[1]["content"])
+
+
+def _reply(kind, ref="", text=""):
+    return json.dumps({"kind": kind, "ref": ref, "text": text})
+
+
+async def _row(key="t"):
+    async with get_session() as db:
+        return await db.get(RoomTaskRow, ("main", key))
+
+
+async def _questions():
+    async with get_session() as db:
+        return list(await db.scalars(select(RoomTaskQuestionRow).order_by(RoomTaskQuestionRow.qid)))
+
+
+async def test_a_line_of_the_rules_lifts_the_block_and_is_named_on_the_card(sqlite_db, engine):
+    await _rules(f"Проверять сборку.\n- Блокировка PM: {LINE}\nБлокировка PM: нет денег → оплатить хостинг")
+    await _block()
+    event = await _event(engine)
+    rule, = _sent(await pm_blocks.prepare(event))["rules"]  # the line about a payment is never offered
+    assert rule["text"] == LINE
+    await _finish(await _run(event, _reply("rule", rule["id"])))
+    row = await _row()
+    assert (row.status, row.lease_holder) == ("open", None)
+    async with get_session() as db:
+        note = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "watchdog_action"))
+    assert LINE in note.text and "правила проекта" in note.text and note.data["rule"] == rule["id"]
+    assert not await _questions()
+    # The rule did not help: the next block of the same card is a new case.
+    await _block()
+    again = await _event(engine)
+    assert again is not event and _sent(await pm_blocks.prepare(again))["rules"] == []
+
+
+@pytest.mark.parametrize("by", ["owner", "claude-duet", "dot"])
+async def test_a_new_case_is_one_question_and_the_answer_becomes_a_rule(sqlite_db, engine, by):
+    await _block()
+    await _block("same")
+    first, second = await _event(engine), await _event(engine, "same")
+    await _finish(await _run(first, _reply("question", text="На диске нет места. Что можно удалить?")))
+    question, = await _questions()
+    assert question.asked_by == "pm" and (await _row()).status == "blocked"
+    assert await _event(engine) is first  # an open question starts nothing new
+    waiting = await _run(second, _reply("same", str(question.qid)))
+    assert isinstance(waiting, roles.Wait) and len(await _questions()) == 1
+    await questions.answer(room="main", task_id="t", qid=question.qid, text="Очистить кэш сборки", by=by)
+    assert (await _row()).status == "open"
+    asked = await _run(second, _reply("same", str(question.qid)))
+    assert isinstance(asked, roles.Again) and asked.memo is not None  # not a failure
+    rule, = _sent(await pm_blocks.prepare(second))["rules"]
+    assert REASON in rule["text"] and "Очистить кэш сборки" in rule["text"]
+    await _finish(await _run(second, _reply("rule", rule["id"])))
+    assert (await _row("same")).status == "open" and len(await _questions()) == 1
+
+
+async def test_a_short_answer_becomes_a_rule_together_with_its_question(sqlite_db, engine):
+    await _block()
+    await _block("same")
+    await _finish(await _run(await _event(engine), _reply("question", text="Очистить кэш сборки?")))
+    question, = await _questions()
+    await questions.answer(room="main", task_id="t", qid=question.qid, text="Да")
+    rule, = _sent(await pm_blocks.prepare(await _event(engine, "same")))["rules"]
+    assert "Очистить кэш сборки? Ответ: Да" in rule["text"]
+
+
+@pytest.mark.parametrize("change", [{"personal": True}, {"refs": [{"kind": "jira", "ref": "ORCH-1"}]}])
+async def test_an_answer_leaves_the_rules_when_its_card_becomes_closed(sqlite_db, engine, change):
+    await _block()
+    await _block("same")
+    await _finish(await _run(await _event(engine), _reply("question", text="Что удалить?")))
+    question, = await _questions()
+    await questions.answer(room="main", task_id="t", qid=question.qid, text="Очистить кэш")
+    second = await _event(engine, "same")
+    assert len(_sent(await pm_blocks.prepare(second))["rules"]) == 1
+    async with get_session() as db:
+        for name, value in change.items():
+            setattr(await db.get(RoomTaskRow, ("main", "t")), name, value)
+    assert _sent(await pm_blocks.prepare(second))["rules"] == []
+
+
+async def test_a_question_on_a_personal_card_stays_there(sqlite_db, engine):
+    await _block()
+    await _block("secret")
+    await _finish(await _run(await _event(engine, "secret"), _reply("question", text="Личный вопрос?")))
+    question, = await _questions()
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "secret"))).personal = True
+    request = await pm_blocks.prepare(await _event(engine))
+    assert "Личный вопрос?" not in request.messages[1]["content"]
+    assert isinstance(await _run(await _event(engine), _reply("same", str(question.qid))), roles.Again)
+
+
+@pytest.mark.parametrize("reason,text", [
+    (REASON, "Оплатить хостинг"), ("нужно оплатить хостинг", "Да")])
+async def test_consent_to_a_payment_is_not_repeated(sqlite_db, engine, reason, text):
+    await _block(reason=reason)
+    await _finish(await _run(await _event(engine), _reply("question", text="Как продолжить?")))
+    question, = await _questions()
+    await questions.answer(room="main", task_id="t", qid=question.qid, text=text)
+    async with get_session() as db:
+        assert (await db.get(Item, (block_rules.CASE, str(question.qid)))).body["state"] == block_rules.ASKED
+
+
+@pytest.mark.parametrize("fields", [
+    {"project": "itstep"}, {"personal": True}, {"auto_pickup": False}, {"priority": 3}, {"recovery_hold": True},
+    {"waiting_decision_owner": "owner"}, {"depends_on": ["absent"]}, {"pending_handoff_to": "dot"},
+    {"lease_until": utc_naive_now() + timedelta(hours=2)}])
+async def test_a_protected_or_held_card_is_not_read(sqlite_db, engine, fields):
+    await _block(**fields)
+    assert await _event(engine) is None
+
+
+async def test_the_card_is_checked_again_when_the_answer_is_written(sqlite_db, engine):
+    await _rules(f"Блокировка PM: {LINE}")
+    await _block()
+    event = await _event(engine)
+    rule, = _sent(await pm_blocks.prepare(event))["rules"]
+    done = await _run(event, _reply("rule", rule["id"]))
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "t"))).recovery_hold = True
+    with pytest.raises(pm_blocks.Held):
+        await _finish(done)
+    assert (await _row()).status == "blocked"
+    assert isinstance(await _run(event, _reply("rule", rule["id"])), roles.Wait)  # a hold does not end the event
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", "t"))).recovery_hold = False
+    await _finish(await _run(event, _reply("rule", rule["id"])))
+    assert (await _row()).status == "open"
+    assert isinstance(await pm_blocks.prepare(event), roles.Done)
+
+
+async def test_a_bad_reply_is_repeated_and_then_becomes_a_question(sqlite_db, engine):
+    await _block()
+    event = await _event(engine)
+    for reply in ("нет", _reply("rule", "rule-unknown"), _reply("question")):
+        assert isinstance(await _run(event, reply), roles.Again)
+    event["failures"] = pm_blocks.FAILURES
+    await _finish(await pm_blocks.prepare(event))
+    question, = await _questions()
+    assert REASON in question.question
+    assert await st.find(block_rules.CASE, str(question.qid))
+
+
+async def test_a_block_is_taken_once(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "on")
+    monkeypatch.setitem(roles.ROLES, "pm", pm_server_role.ROLE)
+    await _block()
+    seen, find = [], pm_blocks._find
+
+    async def spy(db, key, block, **kwargs):
+        seen.append(key)
+        return await find(db, key, block, **kwargs)
+
+    monkeypatch.setattr(pm_blocks, "_find", spy)
+    await pm_blocks.intake()
+    await pm_blocks.intake()
+    async with get_session() as db:
+        run, = await db.scalars(select(DepartmentRunRow))
+    assert seen == ["t"] and run.agent == "pm" and run.external_id.startswith("t:")

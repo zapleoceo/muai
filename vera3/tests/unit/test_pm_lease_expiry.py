@@ -36,7 +36,7 @@ async def test_expiry_is_due_on_first_sweep_with_one_checkpoint(sqlite_db: Any) 
         assert row.responsible and event.data["responsible"] == row.responsible
         assert row.next_checkpoint_at and row.next_checkpoint_at > end
         assert event.data["due"] == row.next_checkpoint_at.isoformat()
-        assert len(list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == key)))) == 1
+        assert not list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == key)))
 
 
 async def test_new_claim_between_pm_scan_and_lock_fences_late_progress(

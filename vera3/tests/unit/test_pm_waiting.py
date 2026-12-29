@@ -42,22 +42,31 @@ async def _reason(now):
     return next(card for card in (await board_view(now)).items if card.task_id == KEY).attention_reason
 
 
-async def test_absent_coordinator_gets_no_repeats_until_it_listens(sqlite_db):
+async def test_block_asks_its_holder_once_then_keeps_one_reason(sqlite_db):
+    """A coordinator and a session of Duet listen all the time and get nothing."""
     await _blocked(sqlite_db)
     now = utc_naive_now() + timedelta(minutes=3)
+    await register_instance(principal="claude-duet", label="duet-session", session="duet-session",
+                            client_info={"executor_model": "claude-opus-5-6"})
+
+    async def listen(at):
+        await coordinator_on(sqlite_db, at)
+        async with sqlite_db() as db:
+            inst = await db.scalar(select(Instance).where(Instance.label == "duet-session"))
+            listening(inst, at, pool=True).last_seen_at = at
+
+    await listen(now)
     assert await dispatch_blocked(now) == [KEY]
-    assert await pm.reconcile_office(now + timedelta(minutes=16)) == [KEY]
+    await listen(now + timedelta(minutes=16))
+    assert await pm.reconcile_office(now + timedelta(minutes=16)) == [KEY]  # the lease ran out
     for hours in (1, 3, 8, 24):
+        await listen(now + hours * HOUR)
         assert not await pm.reconcile_office(now + hours * HOUR)
     messages, checks = await _journal(sqlite_db)
-    assert len(messages) == len(checks) == 2
+    assert [m.to_agent for m in messages] == ["claude"]
+    assert [c.data["parked"] for c in checks] == ["holder", "pm"]
     reason = await _reason(now + 24 * HOUR)
-    assert "synthetic detail" in reason and "Координатор не на связи" in reason
-    await coordinator_on(sqlite_db, now + 25 * HOUR)
-    assert await pm.reconcile_office(now + 25 * HOUR) == [KEY]
-    messages, _ = await _journal(sqlite_db)
-    assert len(messages) == 3 and messages[-1].body.startswith(selection.PM)
-    assert "Координатор не на связи" not in await _reason(now + 25 * HOUR)
+    assert "synthetic detail" in reason and "Нужно решение" in reason
 
 
 async def test_private_block_ends_in_one_waiting_state(sqlite_db):
@@ -108,44 +117,6 @@ async def test_listening_coordinator_is_chosen_by_name_and_presence(sqlite_db):
     assert await choose(selection.PM) == (selection.PM, True)
     await coordinator_on(sqlite_db, now - timedelta(minutes=10))
     assert await choose(selection.PM) == (LEGACY_DISPATCHER, True)
-
-
-async def test_listening_duet_answers_for_an_absent_coordinator(sqlite_db):
-    await _blocked(sqlite_db)
-    now = utc_naive_now() + timedelta(minutes=3)
-    await register_instance(principal="claude-duet", label="duet-session", session="duet-session",
-                            client_info={"executor_model": "claude-opus-5-6"})
-    async with sqlite_db() as db:
-        inst = await db.scalar(select(Instance).where(Instance.label == "duet-session"))
-        listening(inst, now, pool=True).last_seen_at = now
-    assert await dispatch_blocked(now) == [KEY]
-    messages, _ = await _journal(sqlite_db)
-    assert [m.to_agent for m in messages] == ["claude-duet"] and messages[0].body.startswith("duet-session")
-    async with sqlite_db() as db:
-        # A stand-in answers the reminder. The card does not become its assignment.
-        assert (await db.get(RoomTaskRow, ("main", KEY))).responsible == LEGACY_DISPATCHER
-    await coordinator_on(sqlite_db, now)
-    async with sqlite_db() as db:
-        assert (await coordinator.choose(db, now, selection.PM)).recipient == "dot"
-
-
-async def test_listening_alone_does_not_make_a_session_the_pm(sqlite_db):
-    """A session of the Duet account polls Room for its own task and never offered itself for shared work."""
-    await _blocked(sqlite_db)
-    now = utc_naive_now() + timedelta(minutes=3)
-    await register_instance(principal="claude-duet", label="disk-copy", session="disk-copy",
-                            client_info={"executor_model": "claude-opus-5-6"})
-    async with sqlite_db() as db:
-        inst = await db.scalar(select(Instance).where(Instance.label == "disk-copy"))
-        listening(inst, now).last_seen_at = now
-    assert await dispatch_blocked(now) == [KEY]
-    later = now + timedelta(minutes=16)
-    async with sqlite_db() as db:
-        listening(await db.scalar(select(Instance).where(Instance.label == "disk-copy")), later).last_seen_at = later
-    assert await pm.reconcile_office(later) == [KEY]
-    messages, _ = await _journal(sqlite_db)
-    assert messages and all(m.to_agent == "dot" and "disk-copy" not in m.body for m in messages)
-    assert "Координатор не на связи" in await _reason(later)
 
 
 async def test_dot_stands_in_without_an_offer_for_shared_work(sqlite_db):

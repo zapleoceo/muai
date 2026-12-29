@@ -23,7 +23,7 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.inbox.clarification import learn_from_card
-from vera_shared.office import answer_rule
+from vera_shared.office import answer_rule, block_rules
 from vera_shared.office.decision_kind import KINDS
 from vera_shared.office.pm_engine import PM, stand_in
 from vera_shared.office.question_matter import named
@@ -214,6 +214,8 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
                       in_reply_to=question_message_id(qid), body=body)
     if by == OWNER and not work:
         await learn_from_card(s, room, task_id, text)
+    if q.asked_by == PM and task is not None:
+        await block_rules.learn(s, task, q, text)
     if task is not None and (by == OWNER or instead):
         await requeue_after_answer(s, task, qid)
     await s.refresh(row)

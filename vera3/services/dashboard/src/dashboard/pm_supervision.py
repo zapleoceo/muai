@@ -13,9 +13,8 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.inbox.delivery import coordinator, delivery_hold, selection
+from vera_shared.inbox.delivery import delivery_hold, selection
 from vera_shared.office import device_route, fitness, pm_owner_choice
-from vera_shared.office.dispatcher_names import DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_estimates import has_pm_ref, pm_rows
 from vera_shared.office.pm_recovery import recover
@@ -41,6 +40,7 @@ from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 from dashboard import (
+    pm_blockers,
     pm_completion,
     pm_ready_retries,
     pm_release_review,
@@ -275,7 +275,7 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
     if prior.get("notified"):
         due = max(due, prior["at"] + timedelta(minutes=15))
     if (prior.get("stage") == "qa_passed" and prior.get("noticed_stage") == "qa_passed"
-            and prior.get("parked") in (pm_waiting.COORDINATOR, pm_waiting.NOBODY)
+            and prior.get("parked") in pm_waiting.QUIET
             and label.state in {"unassigned", "lease_expired"}):
         # Backoff belongs to reminders, not to finding a listener for a stranded release.
         return due if due <= now else None
@@ -314,14 +314,9 @@ _STEPS = {
 
 async def _request_review(db: AsyncSession, row: Task, now: datetime, external: bool,
                           prior: dict[str, Any]) -> bool:
-    """Ask for a decision review without granting authority or changing the lease."""
-    pick = await coordinator.choose(db, now, _MANAGER)
-    if not pick.recipient:
-        return False  # every coordinator is gone, the review waits for the first one to return
-    target, live = pick.name, pick.live
+    """Leave the state of the owner's decision on the card. The owner sees the question itself."""
     checked, (_, changed) = prior.get("checked"), prior.get("change", (None, None))
-    if checked and not live and not (changed and changed > checked):
-        # The first request still waits in Room and the owner sees the question itself.
+    if checked and not (changed and changed > checked):
         return False
     pending = (await db.execute(select(Question.qid, Question.status).where(
         Question.room == row.room, Question.task_id == row.task_id,
@@ -329,21 +324,13 @@ async def _request_review(db: AsyncSession, row: Task, now: datetime, external: 
     opened = [qid for qid, status in pending if status == "open"]
     answered = [qid for qid, status in pending if status == "answered"]
     scope = "Только в рабочем контуре, без переноса данных в Офис. " if external else ""
-    subject = "вопросы " + ", ".join(f"№{qid}" for qid in opened) if opened else "ожидание решения"
-    body = (
-        f"{target}, перепроверь {subject} владельца. {scope}"
-        "Сверь исходник, новые ответы, правила проекта, зависимости и результат связанных задач. "
-        "Если ответ получен, организуй подтверждение исполнителем. Если вопрос утратил смысл, "
-        "попроси автора снять его с обоснованием и проверь продолжение работы. "
-        "Если решение ещё нужно, зафиксируй причину в карточке без повторного сообщения владельцу. "
-        "Не считай молчание согласием и не снимай ручное ожидание."
-    )
-    event = await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
+    subject = "вопросы " + ", ".join(f"№{qid}" for qid in opened) if opened else "решение"
+    body = (f"Карточка ждёт владельца: {subject}. {scope}Молчание не считается согласием, ожидание сохранено. "
+            "Работа продолжится после ответа.")
+    await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
                                agent="watchdog", source_kind=SERVICE, fencing_token=row.fencing_token,
                                text=body, data={"action": "owner_question_review", "checked_at": now.isoformat(),
-                                                "open": opened, "answered": answered, "dispatcher": target})
-    await add_message(db, room=row.room, task_id=row.task_id, message_id=f"pm-owner-review-{event.id}",
-                      from_agent="watchdog", to_agent=pick.recipient, body=body, status="request")
+                                                "open": opened, "answered": answered, "dispatcher": pm_owner_choice.PM_WAITING_ASSIGNEE})
     return True
 
 
@@ -431,8 +418,8 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                       and not row.waiting_until and not row.waiting_decision_owner and not row.waiting_reason
                       and not row.pending_handoff_to and not prior.get("stage_at") and await _deps_done(db, row)
                       and not await pm_owner_choice.owner_assigned(db, row))
-        pick = await coordinator.choose(db, now, _MANAGER if pickup or attempt == 1 else DISPATCHER)
-        target, live = pick.name, pick.live
+        holder = row.lease_holder if pm_blockers.held(row, now) else None
+        target = (row.holder_session or holder) if holder else pm_owner_choice.PM_WAITING_ASSIGNEE
         parked = reviewer = None
         private = (row.status == "blocked" and stage == "blocked" and not external
                    and is_personal(row))
@@ -452,12 +439,12 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             if handoff:
                 action = "Проверь приём передачи. Сохрани аренду и назначение, не запускай повторную выдачу."
             elif recovered:
-                action = f"{recovered}. Карточка открыта. Проверь подбор или согласуй передачу."
+                action = f"{recovered}. Карточка открыта. Подбор продолжается."
             elif stage in _STEPS:
                 action = (pm_review_wait.step(prior) or _STEPS[stage]) + " Сохрани исходную карточку и действующую аренду."
             elif self_queue or stage == "in_progress":
                 action = pm_completion.PROGRESS
-        recipient, message_status = pick.recipient, "blocked"
+        recipient, message_status = holder, "request"
         addressed = None
         if reviewer:
             target, recipient, _ = reviewer
@@ -466,9 +453,7 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                       "в карточке или укажи препятствие и новый срок. Это только проверка. "
                       "Не запускай процессы и не меняй назначение.")
         if pickup:
-            message_status = "request"
-            action = ("Повторный подбор без подтверждения. Проверь связь исполнителя и лимиты. "
-                      "Подключи разрешённый резерв или укажи причину простоя. Не меняй права доступа.")
+            action = "Повторный подбор: предыдущий исполнитель не подтвердил приём."
         instead = answered_instead(await answered_questions(db, row)) if stage == "answered" else None
         if instead:
             action = action.replace("ответ владельца", f"ответ {instead}")
@@ -486,25 +471,25 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                 and prior.get("reply_fence") == row.fencing_token):
             action = (f"Получен отчёт о проверке №{prior['release_reply']}. Сверь факты и назначь следующий шаг. "
                       "Отчёт не подтверждает приёмку или выпуск.")
-        elif (release and stage == "qa_passed" and not live and not external
+        elif (release and stage == "qa_passed" and not external
               and label.state in {"unassigned", "lease_expired"}):
             backup = await pm_release_review.backup(db, row, now, prior)
             if backup:
                 target, recipient, message_status = backup.name, backup.principal, "request"
                 action, due = backup.instruction, now + timedelta(minutes=15)
             elif prior.get("release_review"):
-                # Leave the overdue check visible. Do not alternate between the same
-                # unanswered request and the unavailable coordinator.
+                # Leave the overdue check visible instead of repeating the unanswered request.
                 return False
         silent = parked is not None
-        if not (silent or reviewer or addressed or live or backup):
-            parked = pm_waiting.COORDINATOR if recipient else pm_waiting.NOBODY
+        if not (silent or reviewer or addressed or backup):
+            # The holder is asked once per stage, a card without one only keeps the visible reason.
+            parked = pm_waiting.HOLDER if holder else pm_waiting.PM
         if (not recovered and prior.get("noticed_stage") in (None, stage)
                 and pm_waiting.unchanged(prior, parked, label.state)):
             return False
-        if (not backup and not handoff and not row.responsible and pick.owner and not external
+        if (not backup and not handoff and not row.responsible and not external and not is_personal(row)
                 and not recovered and label.state != "answered"):
-            row.responsible = pick.owner
+            row.responsible = pm_owner_choice.PM_WAITING_ASSIGNEE
         # A silent recheck must not move the deadline without a new recorded decision.
         if (not row.lease_holder or not row.lease_until or row.lease_until <= now) and (
                 review or not row.next_checkpoint_at or row.next_checkpoint_at <= now):
@@ -531,10 +516,9 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             if reviewer:
                 data.update(reviewer_principal=reviewer[1], reviewer_instance=reviewer[2])
         text = pm_waiting.REASONS[parked] if silent else body
-        if parked == pm_waiting.COORDINATOR:
-            text = f"{action} {pm_waiting.ABSENT}"
-        elif parked == pm_waiting.NOBODY:
-            text, silent = f"{action} {pm_waiting.GONE}", True
+        if parked == pm_waiting.PM:
+            text = pm_waiting.REASONS[parked] if stage == "blocked" else f"{action} {pm_waiting.WATCHED}"
+            silent = True
         event = await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
                                    source_kind=SERVICE, text=text, data=data, fencing_token=row.fencing_token)
         if silent:

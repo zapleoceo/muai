@@ -166,6 +166,7 @@
 | [office-machine-leads.md](./office-machine-leads.md) | Дежурный каждого компьютера, обзор его сессий, выдача при молчании |
 | [pm-presence.md](./pm-presence.md) | Связь с исполнителями и возврат работы PM |
 | [office-pm-first-pass.md](./office-pm-first-pass.md) | Первый разбор разработки, подготовка ТЗ и повторная выдача |
+| [office-pm-blocks.md](./office-pm-blocks.md) | Как PM снимает блокировки по правилам |
 | [office-pm-recovery.md](./office-pm-recovery.md) | Восстановление подготовки ТЗ PM |
 | [office-pm-model-selection.md](./office-pm-model-selection.md) | Выбор модели и допуск исполнителя PM |
 | [pm-release-fairness.md](./pm-release-fairness.md) | Очерёдность проверки PR в ожидании выпуска |

@@ -113,15 +113,15 @@ async def test_requeue_timed_wait_once_without_forcing_automatic_pickup(sqlite_d
     live = await get("pending")
     assert live.lease_holder == "claude"
     late = start + 11 * MIN
-    send = pm.add_message
+    record = pm.record_event
 
     async def fail(*args, **kwargs):
-        raise RuntimeError("no delivery")
+        raise RuntimeError("no journal")
 
-    monkeypatch.setattr(pm, "add_message", fail)
+    monkeypatch.setattr(pm, "record_event", fail)
     assert not await pm.reconcile_office(late)
     assert (await get("pending")).waiting_until
-    monkeypatch.setattr(pm, "add_message", send)
+    monkeypatch.setattr(pm, "record_event", record)
     assert await pm.reconcile_office(late) == ["pending"]
     assert not await pm.reconcile_office(late)
     row = await get("pending")
@@ -167,12 +167,12 @@ async def test_review_followup_then_dispatch_no_reissue(sqlite_db, stage):
     assert not await pm.reconcile_office(start + MIN)
     assert await pm.reconcile_office(start + 16 * MIN) == ["work"]
     assert not await pm.reconcile_office(start + 17 * MIN)
-    # A reminder is repeated only while a coordinator listens.
+    # The holder is asked once per stage. A listening coordinator changes nothing.
     await coordinator_on(sqlite_db, start + 32 * MIN, DISPATCHER)
-    assert await pm.reconcile_office(start + 32 * MIN) == ["work"]
+    assert not await pm.reconcile_office(start + 32 * MIN)
     async with get_session() as db:
         notices = list(await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id)))
-        assert len(notices) == 2 and notices[-1].body.startswith(DISPATCHER)
+        assert [n.to_agent for n in notices] == ["claude"]
         assert "a"*40 not in notices[0].body
     actions = (await watchdog.run_once(start + 180 * MIN))["actions"]
     row = await get("work")
