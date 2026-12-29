@@ -37,6 +37,7 @@ pytestmark = pytest.mark.asyncio
 
 PR = "https://github.com/zapleoceo/muai/pull/833"
 BRANCH, SHA, MERGED = "office/office/run-101", "a" * 40, "b" * 40
+BASE = "c" * 40
 SESSION, OWNER = "5f3c0000-0000-4000-8000-000000000001", "claude-duet"
 SECRET = "ghp_" + "Z" * 36
 TEST = "tests/unit/test_lists.py::test_empty"
@@ -51,15 +52,18 @@ class GitHub:
 
     def __init__(self) -> None:
         self.head, self.state, self.runs, self.merge, self.merges = SHA, "open", [], 422, 0
+        self.draft = False
         self.headers: dict[str, str] = {}
         self.said = "There are no new commits on the base branch."
 
-    def ci(self, conclusion: str | None, sha: str = SHA) -> None:
+    def ci(self, conclusion: str | None, sha: str = SHA, *, pr: int = 833, base: str = BASE) -> None:
         number = len(self.runs) + 1
         self.runs.append({
             "id": number, "run_number": number, "run_attempt": 1, "event": "pull_request", "head_sha": sha,
             "status": "completed" if conclusion else "in_progress", "conclusion": conclusion,
-            "head_repository": {"full_name": "zapleoceo/muai"}, "path": ".github/workflows/deploy.yml"})
+            "head_repository": {"full_name": "zapleoceo/muai"}, "path": ".github/workflows/deploy.yml",
+            "head_commit": {"tree_id": "e" * 40},
+            "pull_requests": [{"number": pr, "head": {"sha": sha}, "base": {"sha": base}}]})
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/repos/zapleoceo/muai/")
@@ -70,7 +74,8 @@ class GitHub:
                 raise httpx.ReadTimeout("cut", request=request)
             return httpx.Response(self.merge, json={"message": self.said}, headers=self.headers)
         if path == "pulls/833":
-            return httpx.Response(200, json={"state": self.state, "head": {"sha": self.head}})
+            return httpx.Response(200, json={"state": self.state, "head": {"sha": self.head}, "draft": self.draft,
+                                             "base": {"sha": BASE}})
         if path == "actions/runs":
             sha = request.url.params["head_sha"]
             return httpx.Response(200, json={"workflow_runs": [r for r in self.runs if r["head_sha"] == sha]})

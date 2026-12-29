@@ -29,8 +29,14 @@ from vera_shared.office.executors.broker_ci_github import (
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_instructions import PROPOSED
 from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_headers
-from vera_shared.office.executors.broker_release import MAX_NOTE, release_target, request_release
+from vera_shared.office.executors.broker_release import (
+    MAX_NOTE,
+    RELEASE_CI,
+    release_target,
+    request_release,
+)
 from vera_shared.office.executors.broker_release_queue import RemarkWatch, enter
+from vera_shared.office.executors.broker_release_retry import retry_releases
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.room import ci_hand_in
@@ -49,7 +55,6 @@ EVERY_S = 60.0
 #: GitHub вливает master за секунды; дольше — не влил
 MERGE_WAIT = timedelta(minutes=10)
 NO_CI = "Итог CI исходного PR не получен"
-RELEASE_CI = "Полный CI проверяется на дереве выпуска"
 DENIED = ("GitHub не дал влить master в ветку красного PR. Токену Офиса нужно право Pull requests: Read and write "
           "на репозиторий {repo}. Пока его нет, красные PR возвращаются исполнителю без вливания. "
           "Больше об этом не напишу.")
@@ -194,7 +199,7 @@ async def _look(client: httpx.AsyncClient, card: _Card) -> None:
                      ci_hand_in.CI_MERGED if done.merging else None)
     elif state.outcome == "closed":
         await _finish(card, "PR закрыт, ожидание CI завершено")
-    elif utc_naive_now() >= card.until:
+    elif state.outcome != "draft" and utc_naive_now() >= card.until:
         before = f"{NO_CI}. До вливания master он был красным: {done.was_red}" if done.was_red else NO_CI
         await _request(card, NO_CI, before)
     return None
@@ -217,6 +222,10 @@ class CiWatch:
                 await self._remarks.poke(client)
             except Exception as exc:
                 log.warning("remarks of released cards: %s", type(exc).__name__)
+            try:
+                await retry_releases(client)
+            except Exception as exc:
+                log.warning("retry of release requests: %s", type(exc).__name__)
             for card in await _cards():
                 try:
                     await _look(client, card)
