@@ -59,13 +59,21 @@ def test_a_checked_copy_is_taken_once_before_the_first_migration(stack):
 def test_a_failed_migration_keeps_every_copy(stack):
     copies = stack.state / "copies"
     copies.mkdir()
-    old = {f"vera-pre-migration-2026010{day}-101010-7.dump" for day in range(1, 4)}
+    dumps = [f"vera-pre-migration-2026010{day}-101010-7.dump" for day in range(1, 4)]
+    old = {*dumps, *(f"{name}.sha256" for name in dumps)}   # полные пары: уборка удалила бы лишние
     for name in old:
         (copies / name).write_bytes(b"x")
     done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;", "003_bad": "SELECT BOOM;"}))
     assert done.returncode == 22, done.stdout + done.stderr
     assert set(_names(stack)) > old
     assert "копия базы удалена" not in done.stdout
+
+
+def test_a_failed_cleanup_warns_and_does_not_stop_the_deploy(stack):
+    (stack.origin / "vera3/scripts/pre_migration_prune.sh").write_bytes(b"exit 3\n")
+    done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;"}))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "ВНИМАНИЕ: старые копии базы не убраны" in done.stdout
 
 
 def _prune(stack: Stack) -> subprocess.CompletedProcess[str]:
