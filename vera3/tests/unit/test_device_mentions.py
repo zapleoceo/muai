@@ -254,7 +254,7 @@ async def test_handoff_of_a_device_card_needs_the_owner(sqlite_db, monkeypatch, 
 @pytest.mark.asyncio
 async def test_intake_with_a_grant_but_no_workspace_follows_the_grant(sqlite_db, monkeypatch):
     own = await _own(sqlite_db)
-    await add(sqlite_db, _grant("vera", "dot"))
+    await add(sqlite_db, _grant("muai", "dot"))
     key = await _intake(sqlite_db, monkeypatch, BODIES[0])
     assert (await _deliver(sqlite_db, key))[:2] == ("Acer_Vera", "sent")
     assert (await _claim(own, key, "dot", "Acer_Vera"))["lease_holder"] == "dot"

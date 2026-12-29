@@ -203,7 +203,7 @@ async def test_two_sessions_one_account_epoch_and_project_proof(pg_db, monkeypat
     await prove(old)
     pending = await probes.issue("claude", old, "ws-acer", "Vera", now())
     rows = await registry()
-    assert rows["A"].verified_projects == ["vera"] and rows["B"].verified_projects == []
+    assert rows["A"].verified_projects == ["muai"] and rows["B"].verified_projects == []
     assert all(not snap.projects_available for snap in await PgExecutorDirectory().snapshots(now()))
     assert (await router.decide(ctx, now())).executor_ids == (a["instance_id"],)
 

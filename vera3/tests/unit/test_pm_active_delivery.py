@@ -95,7 +95,7 @@ async def test_exhausted_card_is_reviewed_less_often(sqlite_db, misses, pause):
     row = task("review")
     row.project, row.responsible = "Vera", SERVER_DISPATCHER
     await add(sqlite_db, row, event("review", "created", id=50),
-              Grant(room="main", project="vera", version=1, principals=["claude"], changed_by="owner", reason="test"),
+              Grant(room="main", project="muai", version=1, principals=["claude"], changed_by="owner", reason="test"),
               Item(kind=jobs.DELIVERY, id="50", body={
                   "room": "main", "task": "review", "at": jobs.stamp(now), "state": "waiting_executor",
                   "target": SERVER_DISPATCHER, pickup_backoff.MISSES: {name: {

@@ -107,7 +107,8 @@ class Directory:
 
 @pytest.mark.asyncio
 async def test_router_answers_like_the_router_port():
-    router = PickRouter(room="main", rules=Rules(), directory=Directory(cand("a"), cand("b")))
+    router = PickRouter(room="main", rules=Rules(), directory=Directory(
+        cand("a", projects=frozenset({"muai"})), cand("b", projects=frozenset({"muai"}))))
     ctx = RouteContext("main", "t", "Vera", "default", 1)
     outcome = await router.decide(ctx, NOW)
     assert (outcome.reason, outcome.rule_version, outcome.executor_ids) == ("picked", 3, ("a", "b"))
@@ -138,10 +139,49 @@ async def test_directory_reads_registry_with_proven_access_only(sqlite_db, monke
                                     max_parallel=2, limits=[{"percent_used": 10}, "junk"]))
     items = await PgPickDirectory("main", Access()).candidates(datetime.now(UTC))
     by_id = {c.executor_id: c for c in items}
-    assert by_id["li_ok"].projects == frozenset({"vera"}) and by_id["li_none"].projects == frozenset()
+    assert by_id["li_ok"].projects == frozenset({"muai"}) and by_id["li_none"].projects == frozenset()
     assert by_id["li_ok"].tier == "opus" and by_id["li_ok"].limits == ({"percent_used": 10},)
     router = PickRouter(room="main", rules=Rules(), directory=PgPickDirectory("main", Access()))
     assert (await router.choose("Vera", datetime.now(UTC))).ranked == ("li_ok",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claimed", ["vera", "Vera", "vera3", "muai"])
+async def test_every_name_of_the_vera_repo_finds_the_same_executor(sqlite_db, monkeypatch, claimed):
+    from vera_shared.db.models_office_registry import OfficeExecutorRow
+    from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
+    from vera_shared.office.dispatch.route_adapter import SolRouter
+    from vera_shared.office.ports.routing_policy import Authorization
+    from vera_shared.office.routing.policy import ExecutorSnapshot
+
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "claude:opus")
+    ready = datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=5)
+    async with sqlite_db() as s:
+        s.add(RoomLeaseInstanceRow(instance_id="li_ok", principal="claude", secret_sha256="0" * 64))
+        await s.flush()
+        s.add(OfficeExecutorRow(executor_id="li_ok", principal="claude", runtime="claude-code",
+                                machine="acer", status="ready", ready_until=ready, max_parallel=2,
+                                limits=[{"percent_used": 10}]))
+
+    class Claimed:
+        async def proven(self, epochs, now):
+            return {"li_ok": frozenset({claimed})}
+
+    class Policy:
+        async def authorized(self, room, project):
+            return Authorization(frozenset({"li_ok"}) if project == "muai" else frozenset(), 1)
+
+    class Snapshots:
+        async def snapshots(self, now):
+            return (ExecutorSnapshot("li_ok", "opus", "ready", "ok", ready, frozenset({claimed}), 0, 1),)
+
+    picker = PickRouter(room="main", rules=Rules(), directory=PgPickDirectory("main", Claimed()))
+    for card in ("Vera", "vera", "vera3", "muai"):
+        ctx, now = RouteContext("main", "t", card, "default", 1), datetime.now(UTC)
+        sol = SolRouter(room="main", projects=frozenset({card}), policy=Policy(), rules=Rules(),
+                        directory=Snapshots())
+        assert (await picker.decide(ctx, now)).executor_ids == ("li_ok",), card
+        assert (await sol.decide(ctx, now)).executor_ids == ("li_ok",), card
 
 
 def test_pick_router_wiring_builds():

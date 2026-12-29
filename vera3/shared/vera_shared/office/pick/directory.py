@@ -23,7 +23,7 @@ from vera_shared.office.registry import registry_repo as repo
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
 from vera_shared.office.registry.rows import naive_at
 from vera_shared.office.registry.tiers import tier_of
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 
 #: меньше окна раунда (5 с): снимок не переживает раунд, в котором его прочли
 SNAPSHOT_MAX_AGE = timedelta(seconds=4)
@@ -87,6 +87,6 @@ def _candidates(rows: Iterable[tuple[OfficeExecutorRow, int]],
         ready_until=r.ready_until, quota_state=r.quota_state, runtime=r.runtime,
         active_leases=leases, max_parallel=r.max_parallel,
         projects=frozenset(filter(None, map(
-            project_key_or_none, proven.get(r.executor_id, frozenset())))),
+            access_key_or_none, proven.get(r.executor_id, frozenset())))),
         limits=tuple(w for w in (r.limits or []) if isinstance(w, dict)),
         paused_until=r.paused_until) for r, leases in rows)

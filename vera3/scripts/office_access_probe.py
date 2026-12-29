@@ -22,6 +22,8 @@ from workspace_checks import CheckResult, check_workspace
 
 DEFAULT_TTL_S = 2700
 MAX_TTL_S = 3600
+#: Копия `_SAME_ACCESS` из vera_shared: здесь только stdlib, равенство держит тест.
+SAME_ACCESS = {"vera": "muai", "vera3": "muai"}
 _REFUSAL_RE = re.compile(
     r"\b(access_rejected:[a-z_]+|tools_disabled|stale_instance|hello_required)\b")
 Call = Callable[[str, dict[str, Any]], dict[str, Any]]
@@ -62,9 +64,9 @@ def answer_access_probe(call: Call, instance: str, workspace_id: str, project: s
                                              "project": project, "room": room})
     except ToolError as exc:
         return error_code(exc)
-    binding = probe["binding"]
+    binding, key = probe["binding"], project.strip().casefold()
     if (binding.get("workspace_id"), binding.get("project_key"), binding.get("room")) != (
-            workspace_id, project.strip().casefold(), room):
+            workspace_id, SAME_ACCESS.get(key, key), room):
         return "server_binding_mismatch"
     seen = checks(workdir or Path(os.getcwd()), Path(probe["path"]), str(binding["repo"]))
     if not seen.ok:

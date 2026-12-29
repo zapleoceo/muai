@@ -154,7 +154,7 @@ async def test_released_answer_is_addressed_to_a_free_granted_replacement(sqlite
     instance = await register_instance(principal="dot", label=name, session=name,
                                       client_info={"executor_model": "gpt-6.2-sol"})
     await add(sqlite_db, here(name), OfficeProjectGrantRow(
-        room="main", project="vera", principals=["dot"], version=1,
+        room="main", project="muai", principals=["dot"], version=1,
         changed_by="owner", reason="synthetic"))
     later = utc_naive_now() + timedelta(minutes=3)
     await listen(sqlite_db, name, later - timedelta(seconds=30))

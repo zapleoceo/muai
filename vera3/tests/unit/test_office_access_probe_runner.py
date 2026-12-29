@@ -81,10 +81,10 @@ async def test_the_runner_proves_access_for_its_own_instance(sqlite_db, server) 
     assert outcome == "ok" and calls == ["office_access_probe", "office_access_result"]
     from vera_shared.db.models_office_access import OfficeAccessResultRow
     async with sqlite_db() as s:
-        row = await s.get(OfficeAccessResultRow, ("main", executor_id, "vera"))
+        row = await s.get(OfficeAccessResultRow, ("main", executor_id, "muai"))
     assert row.evidence == {"head": HEAD, "remote_head": HEAD}
     assert await PgProjectAccess("main").verified(executor_id, row.epoch,
-                                                  datetime.now(UTC)) == {"vera"}
+                                                  datetime.now(UTC)) == {"muai"}
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -118,13 +118,19 @@ async def test_refusals_arrive_as_fixed_codes(sqlite_db, server, monkeypatch) ->
     assert (await probe(server, handle))[0] == "tools_disabled"
 
 
+async def test_the_runner_knows_the_same_shared_keys_as_the_server() -> None:
+    from vera_shared.office.routing import project_key
+
+    assert project_key._SAME_ACCESS == oap.SAME_ACCESS
+
+
 async def test_a_binding_for_something_else_is_not_answered(tmp_path) -> None:
     calls: list[str] = []
 
     def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         calls.append(name)
         return {"nonce": "n" * 32, "path": str(tmp_path), "binding": {
-            "workspace_id": "ws-other", "project_key": "vera", "room": "main", "repo": "a/b"}}
+            "workspace_id": "ws-other", "project_key": "muai", "room": "main", "repo": "a/b"}}
 
     assert oap.answer_access_probe(call, "li~s", "ws-acer", "Vera", checks=passing) == \
         "server_binding_mismatch"
