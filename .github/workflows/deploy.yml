@@ -2,7 +2,7 @@ name: Deploy vera3 to Hetzner
 # По этому названию автовыпуск отличает фоновый прогон от выкладки (Rule.after в office/auto_release/config.py).
 run-name: ${{ inputs.background && 'Full tests of master' || '' }}
 
-# Единый воркфлоу Vera 3: быстрые проверки PR, полный прогон перед слиянием и выпуск.
+# Единый воркфлоу Vera 3: короткие проверки PR, выпуск и полный прогон в фоне.
 # Предслияние проверяет затронутые образы. VPS собирает production-образы
 # после подтверждения проверенного дерева и проверяет запущенные службы.
 #
@@ -13,7 +13,7 @@ run-name: ${{ inputs.background && 'Full tests of master' || '' }}
 # (pytest-xdist, у раннера 4 ядра). Сначала проходит docs, затем
 # pytest делится на три job'а test-shard (файл целиком в одном шарде,
 # раскладка — vera3/tests/ci_shard.py), job test только сводит покрытие и
-# держит прежние пороги. Выкладка требует зелёного полного прогона на head слитого PR,
+# держит прежние пороги. Выкладка требует зелёного короткого прогона на head слитого PR,
 # состояние master после слияния заново не проверяется: поломку возвращает deploy.sh.
 
 on:
@@ -80,6 +80,7 @@ jobs:
       base: ${{ steps.scope.outputs.base }}
       quick: ${{ steps.scope.outputs.quick }}
       quick_parts: ${{ steps.scope.outputs.quick_parts }}
+      static_only: ${{ steps.scope.outputs.static_only }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -125,6 +126,7 @@ jobs:
           else
             BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           fi
+          static_only="$(python3 vera3/scripts/ci_static_scope.py "$BASE" "$CI_HEAD")"
           browser_unknown=false
           if ! browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"; then
             echo '::warning::Browser scope could not be determined; include Chromium.'
@@ -139,7 +141,7 @@ jobs:
           if [ "$browser" = true ]; then profile=browser; fi
           if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ] || [ "$CI_BACKGROUND" = true ]; then full_browser=true; fi
           quick='{"unit":[],"browser":[]}'
-          if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
+          if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ] && [ "$static_only" != true ]; then
             if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
               if [ "$browser" != true ]; then
                 echo '::error::Affected tests could not be selected. Check the comparison base and rerun.'
@@ -170,6 +172,13 @@ jobs:
             browser=true
             full_browser=true
           fi
+          if [ "$static_only" = true ] && [ "$full" = false ]; then
+            browser=false
+            full_browser=false
+            profile=no-browser
+            quick='{"unit":[],"browser":[]}'
+          fi
+          echo "static_only=$static_only" >> "$GITHUB_OUTPUT"
           # Крупный отбор идёт двумя машинами: #1326 шёл одной 12,5 минуты.
           echo "quick_parts=$(python3 -c 'import json,sys; print("[1,2]" if len(json.loads(sys.argv[1])["unit"]) > 60 else "[1]")' "$quick")" >> "$GITHUB_OUTPUT"
           echo "profile=$profile" >> "$GITHUB_OUTPUT"
@@ -287,11 +296,11 @@ jobs:
           bash vera3/scripts/ci_gate_vulture.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
       - name: Install monitor test runner
-        if: steps.base.outputs.monitor == 'true'
+        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
         run: bash vera3/scripts/ci_install.sh monitor
 
       - name: Monitor smoke (OOM and alert flapping)
-        if: steps.base.outputs.monitor == 'true'
+        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
         working-directory: vera3
         # Эти тесты проверяют shell-скрипт с заглушками, им не нужны общие фикстуры БД.
         run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
@@ -688,7 +697,7 @@ jobs:
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:
     needs: docs
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && needs.docs.outputs.static_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -761,7 +770,7 @@ jobs:
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
-    # A push needs the green full run of its pull request. Manual recovery tests master anew.
+    # A push needs the green quick run of its pull request. Manual recovery tests master anew.
     if: >-
       !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.background != true
       && needs.docs.result == 'success'
