@@ -211,8 +211,8 @@ def test_workflow_requires_premerge_and_browser_scope():
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
     browser = jobs["console-e2e"]["if"]
     assert "needs.docs.outputs.browser == 'true'" in browser
-    assert "needs.docs.outputs.full == 'true' && needs.collect.result == 'success'" in browser
-    assert "github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'" in browser
+    assert "needs.docs.outputs.full == 'true' || github.event_name == 'pull_request'" in browser
+    assert "needs.collect" not in browser
     assert "toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'" in jobs["test"]["if"]
     assert "needs.docs.outputs.tested == 'true'" in jobs["deploy"]["if"]
     assert "github.event_name == 'workflow_dispatch'" in jobs["deploy"]["if"]

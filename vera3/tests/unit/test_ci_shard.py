@@ -61,15 +61,17 @@ def test_every_browser_test_runs_in_ci_whatever_its_name():
     assert "test_board_filter_recovery.py" in chosen
 
 
-def test_the_groups_start_after_their_tests_are_collected_on_the_same_packages():
+def test_collection_runs_in_parallel_and_remains_required_for_full_ci():
     jobs = yaml.safe_load(
         (Path(__file__).parents[3] / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))["jobs"]
     collect_runs = [step.get("run", "") for step in jobs["collect"]["steps"]]
     sets = {"test": "tests/", "e2e": "$(grep -lw chromium tests/unit/test_*.py)"}
     assert "e2e-packages" in jobs["collect"]["strategy"]["matrix"]["packages"]
+    assert "collect" in jobs["test"]["needs"]
+    assert "needs.docs.outputs.full == 'true' && needs.collect.result == 'success'" in jobs["test"]["if"]
     for group, packages in (("test-shard", "test"), ("console-e2e", "e2e")):
         runs = [step.get("run", "") for step in jobs[group]["steps"]]
-        assert "collect" in jobs[group]["needs"]
+        assert jobs[group]["needs"] == ["docs", "quality"]
         assert any(f"ci_install.sh {packages}" in run for run in runs)
         assert any(f"pytest {sets[packages]} " in run for run in runs)
         assert any(f"pytest {sets[packages]} --collect-only" in run for run in collect_runs)

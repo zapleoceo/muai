@@ -312,8 +312,8 @@ jobs:
           path: ${{ runner.temp }}/plan.json
           if-no-files-found: error
 
-  # Сборка тестов без запуска, на тех же пакетах, что у групп ниже. Ошибка импорта видна за пару минут
-  # и не занимает шесть машин.
+  # Сборка тестов без запуска, на тех же пакетах, что у групп ниже.
+  # Идёт параллельно с матрицами, но итоговый full CI ждёт её успешного завершения.
   collect:
     name: collect (${{ matrix.packages }})
     needs: docs
@@ -364,7 +364,7 @@ jobs:
   # Пороги считаются по сводке всех шардов в job `test` — как при одном
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
-    needs: [docs, quality, collect]
+    needs: [docs, quality]
     if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35   # 29.12.2026: на медленной машине часть за 21 минуту дошла до 74%, ей нужно около 27
@@ -472,10 +472,10 @@ jobs:
   # Сводка покрытия всех шардов: пакетные пороги и diff-cover — те же, что
   # были при одном прогоне pytest.
   test:
-    needs: [docs, quality, test-shard]
+    needs: [docs, quality, collect, test-shard]
     if: >-
       !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
-      && ((needs.docs.outputs.full == 'true' && needs.test-shard.result == 'success')
+      && ((needs.docs.outputs.full == 'true' && needs.collect.result == 'success' && needs.test-shard.result == 'success')
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
       && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
     runs-on: ubuntu-latest
@@ -582,12 +582,11 @@ jobs:
   # 23.12.2026 не уложились в 20 минут. Из трёх шардов 26.12.2026 один
   # на медленной машине упёрся в 20 минут на 83%.
   console-e2e:
-    needs: [docs, quality, collect]
+    needs: [docs, quality]
     if: >-
       !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
       && needs.docs.outputs.browser == 'true'
-      && ((needs.docs.outputs.full == 'true' && needs.collect.result == 'success')
-      || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'))
+      && (needs.docs.outputs.full == 'true' || github.event_name == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:

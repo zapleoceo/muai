@@ -28,9 +28,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - **Monitor smoke** runs all `test_monitor*.py` with only pytest when the
      monitor, its tests or CI configuration change. It covers OOM reports,
      sustained alerts and recovery. A failure blocks both test matrices.
-   - **`collect` jobs** run `pytest --collect-only` before the test groups, once with the packages of
-     `test-shard` and once with those of `console-e2e` (`ci_install.sh e2e-packages`, no Chromium). An import
-     error or a missing package shows in a couple of minutes instead of failing six jobs. Neither job
+   - **`collect` jobs** run `pytest --collect-only` alongside the test groups, once with the packages of
+     `test-shard` and once with those of `console-e2e` (`ci_install.sh e2e-packages`, no Chromium). The final
+     `test` job still requires successful collection for a full run. Neither collection job
      needs a database. `collect` and `test-shard` set test values of `TOKEN_SECRET` and `INTERNAL_SECRET` for every folder.
 3. **`test-shard` jobs** — pytest split into three parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
