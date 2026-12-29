@@ -224,8 +224,8 @@ def test_workflow_requires_premerge_and_browser_scope():
     assert '"incomplete":true' in plan
     assert '--release "$BASE" "$CI_HEAD"' in plan
     assert 'if [ "$full" = true ] || [ "$CI_EVENT" = push ]; then full_browser=true; fi' in plan
-    assert not any(step.get("name") == "Docs name-sync" for step in jobs["quality"]["steps"])
-    assert "--release" not in next(step["run"] for step in jobs["quality"]["steps"] if step.get("id") == "base")
+    assert not any(step.get("name") == "Docs name-sync" for step in jobs["docs"]["steps"])
+    assert "--release" not in next(step["run"] for step in jobs["docs"]["steps"] if step.get("id") == "base")
     verify = next(step for step in jobs["console-e2e"]["steps"] if step.get("name") == "Verify affected tests were selected")
     assert ".incomplete == true" in verify["if"] and "exit 1" in verify["run"]
 

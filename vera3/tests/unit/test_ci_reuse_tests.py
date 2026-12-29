@@ -325,7 +325,7 @@ def test_deploy_needs_the_proof_or_every_green_test():
     assert "inputs.background != true" in jobs["deploy"]["if"]
     assert "full-after-merge" not in jobs["deploy"]["needs"]
     condition = jobs["deploy"]["if"]
-    for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
+    for needed in ("needs.docs.result == 'success'",
                    "needs.docs.outputs.tested == 'true'", "github.event_name == 'workflow_dispatch'",
                    "needs['test-shard'].result == 'success'", "needs.test.result == 'success'",
                    "needs.docs.outputs.browser != 'true'", "needs['console-e2e'].result == 'success'",
