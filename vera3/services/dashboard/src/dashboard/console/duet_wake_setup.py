@@ -24,7 +24,7 @@ REFUSALS: dict[str, tuple[int, str]] = {
     "address": (422, "Это не похоже на адрес вызова: скопируй его целиком со страницы задачи."),
     "token": (422, "Это не похоже на ключ: вставь его целиком, без пробелов и кавычек."),
     "no_key": (503, "На сервере не задан PULT_MCP_KEY, поэтому ключ не сохранён."),
-    "conflict": (409, "Пока сохраняли, будильник изменили в другом окне. Обнови страницу и повтори."),
+    "conflict": (409, "Пока сохраняли, настройку изменили в другом окне. Обнови страницу и повтори."),
     "empty": (409, "Сначала сохрани адрес и ключ."),
     "denied": (422, "Ключ не подошёл: он неверный или отозван. Создай новый и сохрани."),
     "missing": (422, "Задача по этому адресу не найдена. Проверь адрес."),
@@ -48,8 +48,8 @@ class WakeStatus(BaseModel):
     saved_at: datetime | None = None
 
 
-async def status() -> WakeStatus:
-    setting = await duet_wake.current_setting()
+async def status(*, secret: str = duet_wake.SECRET) -> WakeStatus:
+    setting = await duet_wake.current_setting(secret=secret)
     if setting is None:
         return WakeStatus(connected=False)
     return WakeStatus(connected=True, source=setting.source, saved_at=setting.saved_at)
@@ -62,22 +62,23 @@ def _matched(pattern: re.Pattern[str], raw: Any, refusal: str) -> re.Match[str]:
     return found
 
 
-async def save(address: Any, token: Any) -> WakeStatus:
+async def save(address: Any, token: Any, *, secret: str = duet_wake.SECRET,
+               agent: str = duet_wake.AGENT) -> WakeStatus:
     target = duet_wake.WakeTarget(
-        duet_wake.AGENT, _matched(_ADDRESS, address, "address")[1], _matched(_TOKEN, token, "token")[0])
+        agent, _matched(_ADDRESS, address, "address")[1], _matched(_TOKEN, token, "token")[0])
     try:
         sealed = duet_wake.seal_target(target)
     except duet_wake.WakeKeyMissing:
         raise WakeRefused("no_key") from None
-    seen = await secrets_repo.generation(duet_wake.SECRET)
-    if not await secrets_repo.write_if(duet_wake.SECRET, sealed, utc_naive_now(), seen):
+    seen = await secrets_repo.generation(secret)
+    if not await secrets_repo.write_if(secret, sealed, utc_naive_now(), seen):
         raise WakeRefused("conflict")
     _log.info("duet wake target saved from the console")
-    return await status()
+    return await status(secret=secret)
 
 
-async def check() -> None:
-    setting = await duet_wake.current_setting()
+async def check(*, secret: str = duet_wake.SECRET) -> None:
+    setting = await duet_wake.current_setting(secret=secret)
     if setting is None:
         raise WakeRefused("empty")
     try:

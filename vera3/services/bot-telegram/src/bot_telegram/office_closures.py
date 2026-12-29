@@ -35,7 +35,7 @@ def done_html(card: Card) -> str:
 
 def failed_html(card: Card, kind: str) -> str:
     return (f"{styled(STOPPED[kind], blocks=[short(card.words, LINE),
-                  'Причина: ' + card.reason if card.reason else 'Подробности в карточке.', NEXT[kind]])}"
+                  'Причина: ' + card.reason if card.reason else 'Причину исполнитель не записал.', NEXT[kind]])}"
             f"\n\n{_open(card)}")
 
 

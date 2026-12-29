@@ -69,8 +69,6 @@ from vera_shared.room.owner_block import (
     snooze_of,
 )
 from vera_shared.room.personal import is_personal
-from vera_shared.room.qa_independence import LEASE as QA_LEASE
-from vera_shared.room.qa_independence import RESERVE as QA_RESERVE
 from vera_shared.room.release_wait import exact_release_report, release_ref
 from vera_shared.room.review_guard import (
     SUBMISSIONS,
@@ -86,7 +84,8 @@ from vera_shared.timeutil import parse_iso_naive
 CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
 _LATEST_QA = "latest_qa"
 _LATEST_WAIT = "latest_wait"
-_READY_TO_RELEASE = ("qa_passed", "qa_deployed")
+_DEPLOYED = "qa_deployed"
+_READY_TO_RELEASE = ("qa_passed", _DEPLOYED)
 _SHA = re.compile("[0-9a-f]{40}")
 _SNAPSHOT_TTL = timedelta(minutes=15)
 _ACTIVE_RUN = frozenset({"queued", "requested", "pending", "in_progress"})
@@ -137,7 +136,7 @@ def _post_deploy_wait(row: RoomTaskRow, qa: LastEvent | None, snapshot: Snapshot
     same_head = facts.get("sha") == head and facts.get("state") == "merged"
     if same_head and _confirmed_revert(facts):
         return None
-    if qa[1] == "qa_deployed":
+    if qa[1] == _DEPLOYED:
         merge, deploy = data.get("merge"), data.get("deploy")
         if (isinstance(merge, str) and _SHA.fullmatch(merge) and type(deploy) is int
                 and deploy > 0 and data.get("http") == 200):
@@ -210,13 +209,13 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[st
     if att.state == NEEDS_OWNER or (owner_wait(row) and row.waiting_until is not None and row.waiting_reason):
         return "me"
     qa = marks.get(_LATEST_QA)
-    if qa and qa[1] in _READY_TO_RELEASE:
+    # Advice of the code review never picks a column: only a confirmed release and a manual hand-in do.
+    if qa and qa[1] == _DEPLOYED:
         return "check" if _head_changed(qa, snapshot) else "release"
-    if (qa and qa[1] in ("qa_submitted", "qa_running", "qa_fallback")) or handed_in(marks.get(HAND_IN)):
+    if handed_in(marks.get(HAND_IN)):
         return "check"
-    if awaits_release and (not qa or qa[1] != "qa_rejected"):
-        facts = (snapshot.facts or {}) if snapshot else {}
-        return "release" if facts.get("ci") == "success" and facts.get("review") == "pass" else "check"
+    if awaits_release:
+        return "release" if snapshot and (snapshot.facts or {}).get("ci") == "success" else "check"
     if att.state == RECOVERY_HOLD:
         return "stuck"
     if (estimate_pending and row.status == "open" and not row.lease_holder
@@ -234,7 +233,7 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[st
 
 
 def _fresh_wait_after_review(row: RoomTaskRow, now: datetime, marks: dict[str, LastEvent]) -> bool:
-    """A current non-CI wait declared after review is a new condition, not old QA work."""
+    """A current non-CI wait declared after review is a new condition, not the old hand-in."""
     wait, qa, handed = marks.get(_LATEST_WAIT), marks.get(_LATEST_QA), marks.get(HAND_IN)
     return bool(wait and row.waiting_until and row.waiting_until > now
                 and (row.waiting_reason or "").strip() and not quota_only(row.waiting_reason)
@@ -267,25 +266,12 @@ def _release_followup(data: dict, now: datetime) -> BoardAction | None:
         return None
     when = f"{deadline:%d.%m %H:%M} UTC"
     timing = f"до {when}" if deadline > now else f"срок истёк {when}"
-    if data["action"] == "release_review_reply":
-        return {"role": "PM", "actor": None, "availability": "configured",
-                "condition": f"Ответ получен. Сверить факты и выбрать следующий шаг ({timing})."}
-    check = ("Сверить CI и фактическую версию в проде" if data["stage"] == "qa_passed"
-             else "Проверить выполнение критериев приёмки в проде")
-    reviewer = data.get("reviewer")
-    if data.get("release_review") is True and isinstance(reviewer, str) and reviewer.strip():
-        if deadline <= now:
-            return {"role": "PM", "actor": None, "availability": "configured",
-                    "condition": f"Срок проверки фактов истёк {when}. Уточнить результат проверки."}
-        return {"role": "Проверка фактов", "actor": redact_view(reviewer.strip()),
-                "availability": "reserved",
-                "condition": f"{check} до {when}. Только проверка фактов, без выпуска и приёмки."}
     why = {"coordinator": "Координатор не на связи", "nobody": "Нет доступных координаторов",
            "pm": "Исполнителя нет, карточку ведёт PM на сервере"}.get(str(data.get("parked")))
     if why is None:
         return None
     return {"role": "PM", "actor": None, "availability": "configured",
-            "condition": f"{why}. {check} ({timing})."}
+            "condition": f"{why}. Проверить выполнение критериев приёмки в проде ({timing})."}
 
 
 async def _release_actions(s: AsyncSession, cards: dict[Key, RoomTaskRow],
@@ -314,14 +300,7 @@ async def _release_actions(s: AsyncSession, cards: dict[Key, RoomTaskRow],
             if (not qa or ident <= qa[0] or fence != cards[key].fencing_token
                     or not isinstance(data, dict) or data.get("stage") != qa[1]):
                 continue
-            if data.get("action") == "release_review_reply":
-                if (qa[1] != "qa_passed" or type(data.get("qa_revision")) is not int
-                        or data["qa_revision"] != qa[0]
-                        or type(data.get("request_event_id")) is not int
-                        or not qa[0] < data["request_event_id"] < ident
-                        or type(data.get("reply_id")) is not int or data["reply_id"] <= 0):
-                    continue
-            elif data.get("action") != "pm_followup" or data.get("qa_revision", qa[0]) != qa[0]:
+            if data.get("action") != "pm_followup" or data.get("qa_revision", qa[0]) != qa[0]:
                 continue
             if action := _release_followup(data, now):
                 actions[key] = action
@@ -344,22 +323,12 @@ def _board_action(row: RoomTaskRow, att: Attention, stage: BoardStage, now: date
     if stage == "new" and pending:
         return {"role": "Подготовка", "actor": pm_engine.PM, "availability": "configured", "condition": MISSING_ESTIMATE}
     if stage == "check":
-        data = (qa[3] or {}) if qa else {}
-        if qa and qa[1] == "qa_fallback" and data.get("manual") and qa[2] + QA_RESERVE > now:
-            actor = data.get("recipient")
-            if isinstance(actor, str) and actor:
-                return {"role": "ОТК", "actor": redact_view(actor), "availability": "reserved",
-                        "condition": "Записать независимый вердикт по текущему SHA"}
-        if qa and qa[1] == "qa_running" and qa[2] + QA_LEASE > now:
-            return {"role": "ОТК", "actor": "Движок департаментов" if data.get("run") else "MCP ОТК",
-                    "availability": "reserved",
-                    "condition": "Проверить CI и записать независимый вердикт по текущему SHA"}
-        return {"role": "ОТК", "actor": None, "availability": "unknown",
-                "condition": "Повторно проверить изменившийся SHA" if qa and _head_changed(qa, snapshot)
-                else "Проверить CI и записать независимый вердикт по текущему SHA"}
+        return {"role": "Проверка", "actor": None, "availability": "unknown",
+                "condition": "Проверить CI изменившегося SHA" if qa and _head_changed(qa, snapshot)
+                else "Проверить CI и записать результат"}
     if stage == "release":
         condition = "Подтвердить выпуск в прод и зафиксировать результат"
-        if qa and qa[1] == "qa_deployed":
+        if qa and qa[1] == _DEPLOYED:
             condition = "Закрыть карточку и зафиксировать результат после выкладки"
         return {"role": "Координатор выпуска", "actor": None, "availability": "unknown", "condition": condition}
     timed = released_wait(row) and att.since == row.waiting_until
@@ -569,14 +538,16 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                      and att.state not in (BLOCKED, RECOVERY_HOLD))
             wait = (
                 _post_deploy_wait(row, qa, snapshot)
-                if stage == "release" and key not in release and clear else None
+                if stage in ("release", "waiting") and key not in release and clear else None
             )
             if wait:
                 stage = "waiting"
             action = _board_action(row, att, stage, now, qa, snapshot, pending)
             if last.get(key, {}).get(VERIFICATION_SLOT) and stage in ("new", "work") and action:
                 action = {**action, "condition": "Фактическая проверка уже выпущенного результата; без нового выпуска"}
-            reported_work = report and stage in ("new", "work", "stuck")
+            submitted = key in reviewed and qa is not None and qa[1] != "qa_rejected"
+            reported_work = ((report or submitted) and stage in ("new", "work", "stuck")
+                             or submitted and stage == "waiting" and not wait)
             pipeline = None
             if current and clear and (stage in ("check", "release") or reported_work):
                 expected = report[1] if report else None
@@ -594,7 +565,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                 stage = "waiting"
                 action = _board_action(row, att, stage, now, qa, snapshot, pending)
             if (stage == "release" and clear and not pipeline and key in reviewed
-                    and qa and qa[1] in _READY_TO_RELEASE and not row.waiting_decision_owner
+                    and qa and qa[1] == _DEPLOYED and not row.waiting_decision_owner
                     and not (row.lease_holder and row.lease_until and row.lease_until > now)):
                 followups[key] = qa
             found[key] = replace(att, board_stage=stage, batch_stage=batch,

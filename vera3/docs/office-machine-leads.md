@@ -29,6 +29,10 @@
 `{"minutes": 30}` (`set_silence`, `SilenceBody`, `set_silent_minutes`), вид `office_machine_rule`. По умолчанию 30 минут: дежурный
 обходит Офис раз в 20 минут, и более короткий порог объявлял бы живого молчащим.
 
+## Кто ведёт личные карточки
+
+Под дежурными в том же блоке: [office-personal-contour.md](./office-personal-contour.md).
+
 ## Как определяется компьютер
 
 `computer_of` смотрит по порядку: `computer` из `hello`, паспорт сессии, метка сессии. Модели и имена Windows

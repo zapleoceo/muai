@@ -313,6 +313,30 @@ def test_recovery_base_cli_only_prints_a_confirmed_sha(repo, monkeypatch, capsys
     assert bool(captured.err) is not confirmed
 
 
+def test_browser_base_covers_coalesced_merges_and_rejects_partial_proof(repo):
+    _, commit, base, unrelated = repo
+    ui = commit("ui.js")
+    head = commit("server.py")
+
+    def run(identifier, sha):
+        return {"id": identifier, "head_sha": sha, "path": module["WORKFLOW"],
+                "event": "workflow_dispatch", "conclusion": "success", "head_branch": "master",
+                "head_repository": {"full_name": REPO}}
+
+    def fetch(path):
+        if "workflows/deploy.yml/" in path:
+            return {"workflow_runs": [run(3, unrelated), run(2, ui), run(1, base)]}
+        if "workflows/browser-nightly.yml/" in path:
+            return {"workflow_runs": []}
+        identifier = int(path.split("/runs/")[1].split("/")[0])
+        sha, count = {1: (base, 8), 2: (ui, 4)}[identifier]
+        jobs = [{"name": f"console-e2e ({i})", "head_sha": sha, "conclusion": "success"}
+                for i in range(1, count + 1)]
+        return {"jobs": jobs, "total_count": len(jobs)}
+
+    assert module["_browser_base"](REPO, head, fetch) == base
+
+
 def test_deploy_needs_the_proof_or_every_green_test():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
@@ -320,7 +344,16 @@ def test_deploy_needs_the_proof_or_every_green_test():
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
     assert "needs.test-shard.result == 'success'" in jobs["test"]["if"]
     background = jobs["full-after-merge"]
-    assert background["if"] == "github.event_name == 'push' && needs.docs.outputs.tested == 'true'"
+    assert background["needs"] == ["docs", "deploy"]
+    assert "github.event_name == 'push' && needs.docs.outputs.tested == 'true'" in background["if"]
+    assert "needs.deploy.result == 'success' && needs.deploy.outputs.code == '0'" in background["if"]
+    assert 'receipt_sha="$GITHUB_SHA"' in background["steps"][0]["run"]
+    assert "inputs.receipt_sha == github.sha" in jobs["docs"]["if"]
+    # На push у inputs.background нет значения: без сравнения выходит пустая строка, и GitHub бракует весь файл.
+    assert "(inputs.background == true && inputs.receipt_sha == github.sha)" in workflow["concurrency"]["cancel-in-progress"]
+    assert "inputs.receipt_sha != github.sha" in workflow["concurrency"]["group"]
+    for job in ("test-shard", "console-e2e"):
+        assert "inputs.background && 1 ||" in jobs[job]["strategy"]["max-parallel"]
     assert background["permissions"] == {"actions": "write"} and "background=true" in background["steps"][0]["run"]
     assert "inputs.background != true" in jobs["deploy"]["if"]
     assert "full-after-merge" not in jobs["deploy"]["needs"]
@@ -352,7 +385,7 @@ def _gh(tools: Path, heads: dict[int, str], reviews: dict[int, list[dict[str, st
     gh.write_text(f'#!/usr/bin/env bash\necho "${{*//[[:space:]]/ }}" >> "{at}/calls"\n'
                   'if [ "$2" = --paginate ]; then pr="${3%/reviews}"; pr="${pr##*/}"\n'
                   f'  jq -r "$5" "{at}/reviews-$pr.json" && [ "$pr" != {cut} ]; exit; fi\n'
-                  f'case "$2" in\n{cases}  *) exit 1;;\nesac\n', encoding="utf-8")
+                  f'case "$2" in\n{cases}  *) exit 1;;\nesac\n', encoding="utf-8", newline="\n")
     gh.chmod(0o755)
     return dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
 

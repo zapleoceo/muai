@@ -45,9 +45,7 @@ async def pg_db(monkeypatch, pg_schema_reset):
     await close_engine()
 
 
-@pytest.mark.parametrize("engine", [False, True])
-async def test_decisions_are_the_same_on_postgres(pg_db, monkeypatch, engine) -> None:
-    monkeypatch.setattr(pm.pm_review_wait, "engine_on", lambda: engine)
+async def test_decisions_are_the_same_on_postgres(pg_db, monkeypatch) -> None:
     found = []
     for whole in (False, True):
         with monkeypatch.context() as patch:

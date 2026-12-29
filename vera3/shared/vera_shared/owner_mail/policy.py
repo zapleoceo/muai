@@ -26,6 +26,7 @@ class Topic(StrEnum):
     ORDER_DONE = "order_done"
     APPROVAL = "approval"
     WAITING_CARDS = "waiting_cards"
+    PERSONAL_WAIT = "personal_wait"
     INCOMING = "incoming"
     INCOMING_DIGEST = "incoming_digest"
     RULE_CHANGED = "rule_changed"
@@ -42,6 +43,7 @@ OUTCOMES = {
     Topic.INCOMING: Outcome.NOW,
     Topic.RULE_CHANGED: Outcome.NOW,
     Topic.WAITING_CARDS: Outcome.DIGEST,
+    Topic.PERSONAL_WAIT: Outcome.DIGEST,
     Topic.CLOSURE: Outcome.DIGEST,
     Topic.INCOMING_DIGEST: Outcome.DIGEST,
 }
