@@ -234,6 +234,17 @@ def test_the_reason_of_a_wait_without_sessions_and_with_busy_ones():
     assert "Astra / Opus" in busy and "acer" not in busy.casefold()
 
 
+@pytest.mark.parametrize("project", ["personal", "family"])
+def test_private_wait_keeps_retry_and_restricted_recipients(project):
+    from dashboard.console.office_pm import waiting_reason
+
+    row = {"project": project, "title": "Проверка", "goal": "Сверить", "models": ["sol", "sonnet"]}
+    reason = waiting_reason(row, Counter({selection.BUSY: 1}))
+    assert reason.count("Подбор повторится автоматически.") == 1
+    assert "только Дуэт и DOT" in reason
+    assert pm_lease_refusal.waiting(True) in reason
+
+
 def test_sim_wait_mentions_auto_retry_once_and_keeps_the_actual_shortage():
     from dashboard.console.office_pm import waiting_reason
 
