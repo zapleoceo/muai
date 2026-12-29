@@ -28,6 +28,7 @@ from vera_shared.office.question_route import first_responder, in_jira, jira_onl
 from vera_shared.room.messages import add_message
 from vera_shared.room.owner_block import OWNER_PAUSE, pause_slots, pause_state
 from vera_shared.room.personal import is_personal, plain_agent
+from vera_shared.room.privacy import personal_card
 from vera_shared.room.questions import question_message_id
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
@@ -60,7 +61,7 @@ async def _request(db: AsyncSession, question: Question, *, repeat: bool = False
                   "Сообщение с другим статусом вопрос не закрывает. Нет доступа или ресурса — найди исполнителя, у которого они есть. "
                   "Деньги, выдачу прав, сообщения другим людям и необратимое решает только Дима. Если без его решения "
                   f"продолжить нельзя, ответь на это сообщение со status={pm_engine.CONFIRMS}, своим instance и напиши причину: вопрос "
-                  "уйдёт ему вместе с ней. Без такого ответа вопрос остаётся у вас."))
+                  "уйдёт ему вместе с ней."))
 
 
 async def pass_on(db: AsyncSession, question: Question, to: str, *, owner_only: bool = False,
@@ -209,10 +210,11 @@ async def run_dispatcher_questions(allowed: asyncio.Event) -> None:
 
 
 async def route_next(now: datetime, failed: set[int]) -> bool:
-    """One question that PM does not handle, or one repeat to Duet and DOT.
+    """One question that PM does not handle, one repeat to Duet and DOT, or one question that they left open.
 
-    With PM switched off a new question is routed at once, otherwise PM has its time first. The owner gets it only by
-    the rule of `first_responder`, never because the time is over.
+    With PM switched off a new question is routed at once, otherwise PM has its time first. The owner gets it by the
+    rule of `first_responder`, or when the time after the repeat is over: both laptops may be off, and an open question
+    locks the card. A question of a personal card stays with Duet and DOT.
 
     failed: questions that raised an error in this pass. They are left out, the others go on.
     """
@@ -226,8 +228,9 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
         due = mark.body["until"].as_string() <= now.isoformat(timespec="seconds")
         fallback = or_(due, ~_dispatcher_scope()) if await _dispatcher_ready(db, now) else True
         offered = and_(_dispatcher_mark(mark), fallback)
-        repeat = and_(state == pm_engine.WITH_PRIVATE, mark.body[pm_engine.REPEATED].as_string().is_(None), due)
-        query = _open_questions(mark, delivery).where(or_(left, offered, repeat))
+        asked_once = mark.body[pm_engine.REPEATED].as_string().is_(None)
+        silent = and_(state == pm_engine.WITH_PRIVATE, due, or_(asked_once, ~personal_card(Task)))
+        query = _open_questions(mark, delivery).where(or_(left, offered, silent))
         if (qid := await _lock_candidate(db, query.where(Question.qid.not_in([*await in_jira(db), *failed])))) is None:
             return False
         if not (found := await _current_candidate(db, query, qid)):
@@ -236,8 +239,11 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
         question, task, held = found
         try:
             async with db.begin_nested():
-                if held and held.body["state"] == pm_engine.WITH_PRIVATE:
-                    held.body = {**held.body, pm_engine.REPEATED: now.isoformat(timespec="seconds")}
+                if held and held.body["state"] == pm_engine.WITH_PRIVATE and held.body.get(pm_engine.REPEATED):
+                    held.body = {**held.body, "state": pm_engine.WITH_OWNER, "at": now.isoformat(timespec="seconds")}
+                elif held and held.body["state"] == pm_engine.WITH_PRIVATE:
+                    held.body = {**held.body, pm_engine.REPEATED: now.isoformat(timespec="seconds"),
+                                 "until": pm_engine.private_until(now)}
                     await _request(db, question, repeat=True)
                 elif held and held.body["state"] == pm_engine.WITH_DISPATCHER:
                     await _dispatcher_pass(db, task, question, held, now, acknowledged=False)

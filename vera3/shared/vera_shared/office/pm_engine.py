@@ -34,7 +34,7 @@ _BLANK = " \t\r\n\u00a0\u200b\ufeff"
 REPEATED = "repeated_at"  # in the mark: Duet and DOT were asked for the second time
 #: PM passes the question on in this time, or the bot gives it to Duet and DOT. A stopped dashboard cannot hide it.
 WINDOW = timedelta(minutes=3)
-#: Duet and DOT are asked once more after this time.
+#: Duet and DOT are asked once more after this time. After the same time again the owner gets the question.
 PRIVATE_WINDOW = timedelta(minutes=10)
 
 
@@ -110,7 +110,7 @@ def confirmation() -> ScalarSelect[Any]:
 
 
 def owner_turn(mark: Any) -> ColumnElement[bool]:
-    """The question goes to the owner now. Neither time nor a switched off PM is a reason."""
+    """The question goes to the owner now. When Duet and DOT stay silent, `route_next` writes his mark."""
     # Never NULL: a question without a mark must also match the negation.
     return or_(func.coalesce(mark.body["state"].as_string(), "") == WITH_OWNER, Question.asked_by == VOICE,
                confirmation().is_not(None))

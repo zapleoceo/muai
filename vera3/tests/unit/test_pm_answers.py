@@ -418,9 +418,9 @@ async def test_dispatcher_stage_keeps_a_new_direct_owner_route(sqlite_db, monkey
     assert await _sent() and not await _sent()
 
 
-async def test_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypatch):
+async def test_on_a_personal_card_silence_brings_one_repeat_and_never_the_owner(sqlite_db, monkeypatch):
     monkeypatch.setenv("PM_ENGINE", "on")
-    qid = await _ask()
+    qid = await _ask(personal=True)
     await _old(qid, 4)
     assert not await _sent()
     real = utc_naive_now
