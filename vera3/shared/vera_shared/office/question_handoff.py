@@ -148,18 +148,23 @@ async def _dispatcher_ready(db: AsyncSession, now: datetime) -> bool:
         return False
 
 
-def not_paused_by_owner() -> ColumnElement[bool]:
-    """A condition on the card of the query."""
+def _not_paused_by_owner() -> ColumnElement[bool]:
     pause = (select(Event.kind).where(Event.room == Task.room, Event.task_id == Task.task_id, pause_slots()[OWNER_PAUSE])
              .order_by(Event.id.desc()).limit(1).correlate(Task).scalar_subquery())
     return func.coalesce(pause, "") != "paused"
+
+
+def silence_counts(now: datetime) -> ColumnElement[bool]:
+    """Silence of Duet and DOT may bring the question to the owner. The card may change after the handover, so the bot
+    asks the same before each automatic message."""
+    return and_(~personal_card(Task), _not_paused_by_owner(), ~pm_engine.taken_up(now))
 
 
 def _dispatcher_mark(mark: AliasedClass[Item]) -> ColumnElement[bool]:
     body = mark.body
     return and_(body["state"].as_string() == pm_engine.WITH_DISPATCHER, body["version"].as_integer() == _VERSION,
                 body["room"].as_string() == Question.room, body["task_id"].as_string() == Question.task_id,
-                body["qid"].as_integer() == Question.qid, not_paused_by_owner())
+                body["qid"].as_integer() == Question.qid, _not_paused_by_owner())
 
 
 def _dispatcher_scope() -> ColumnElement[bool]:
@@ -237,7 +242,7 @@ async def route_next(now: datetime, failed: set[int]) -> bool:
         repeated_at = mark.body[pm_engine.REPEATED].as_string()
         # Counted from the repeat itself: `until` is the deadline of the first request.
         unanswered = and_(repeated_at <= (now - pm_engine.PRIVATE_WINDOW).isoformat(timespec="seconds"),
-                          ~personal_card(Task), not_paused_by_owner(), ~pm_engine.taken_up(now))
+                          silence_counts(now))
         silent = and_(state == pm_engine.WITH_PRIVATE, or_(and_(repeated_at.is_(None), due), unanswered))
         query = _open_questions(mark, delivery).where(or_(left, offered, silent))
         if (qid := await _lock_candidate(db, query.where(Question.qid.not_in([*await in_jira(db), *failed])))) is None:

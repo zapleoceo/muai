@@ -139,22 +139,58 @@ async def _to_the_owner(monkeypatch: pytest.MonkeyPatch, send: AsyncMock, start:
     return start + 2 * WINDOW
 
 
-@pytest.mark.parametrize("step", ["claim", "retry", "reminder"])
-async def test_a_pause_after_the_handover_stops_every_message(sqlite_db, monkeypatch, step):
-    monkeypatch.setenv("PM_ENGINE", "off")
-    await _ask(project="muai")
+async def _handed_over(monkeypatch: pytest.MonkeyPatch, step: str) -> tuple[AsyncMock, datetime]:
+    """The question is for the owner already, and `step` is the next message to him."""
     send = AsyncMock(side_effect=[ConnectionRefusedError(), 102] if step == "retry" else [101, 102])
     at = await _to_the_owner(monkeypatch, send, utc_naive_now())
     if step == "claim":
-        assert await question_handoff.route_next(at, set())  # the pause comes between the two transactions
-    else:
-        assert await _pass(monkeypatch, send, at)
-        at += bot.REMIND_AFTER if step == "reminder" else timedelta(hours=1)
+        assert await question_handoff.route_next(at, set())  # the change comes between the two transactions
+        return send, at
+    assert await _pass(monkeypatch, send, at)
+    return send, at + (bot.REMIND_AFTER if step == "reminder" else timedelta(hours=1))
+
+
+STEPS = pytest.mark.parametrize("step", ["claim", "retry", "reminder"])
+
+
+@STEPS
+async def test_a_pause_after_the_handover_stops_every_message(sqlite_db, monkeypatch, step):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    await _ask(project="muai")
+    send, at = await _handed_over(monkeypatch, step)
     before = send.await_count
     await owner_actions._set_owner_pause(R, T, "Пауза", paused=True, actor="owner")
     assert not await _pass(monkeypatch, send, at) and send.await_count == before
     await owner_actions._set_owner_pause(R, T, "Дальше", paused=False, actor="owner")
     assert await _pass(monkeypatch, send, at) and send.await_count == before + 1
+
+
+@STEPS
+async def test_a_card_made_personal_after_the_handover_sends_nothing(sqlite_db, monkeypatch, step):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    await _ask(project="muai")
+    send, at = await _handed_over(monkeypatch, step)
+    before = send.await_count
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, (R, T))).personal = True
+    for later in (timedelta(0), WINDOW, timedelta(days=2)):
+        assert not await _pass(monkeypatch, send, at + later)
+    assert send.await_count == before
+
+
+@STEPS
+async def test_a_reply_of_a_curator_after_the_handover_holds_the_message(sqlite_db, monkeypatch, step):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    qid = await _ask(project="muai")
+    send, at = await _handed_over(monkeypatch, step)
+    before = send.await_count
+    posted, _ = await messages.post_message(
+        room=R, message_id="busy", from_agent="claude-duet", task_id=T, status="ack", body="Разбираюсь",
+        in_reply_to=pm_engine.request_id(qid, "claude-duet", repeat=True))
+    async with get_session() as db:
+        (await db.get(RoomMessageRow, posted["id"])).created_at = at
+    assert not await _pass(monkeypatch, send, at) and send.await_count == before
+    assert await _pass(monkeypatch, send, at + WINDOW) and send.await_count == before + 1
 
 
 @pytest.mark.parametrize("agent,session,waits", [("claude-duet", None, True), ("dot", "DOT", True), ("dot", "dev", False)])

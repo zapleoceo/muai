@@ -20,7 +20,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.tx_retry import run_transaction
 from vera_shared.office import pm_engine
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.question_handoff import not_paused_by_owner, route_next
+from vera_shared.office.question_handoff import route_next, silence_counts
 from vera_shared.office.question_route import in_jira
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.redact_view import redact_view
@@ -110,8 +110,8 @@ async def _unchanged(db: AsyncSession, receipt: Item) -> bool:
 
 async def _claim() -> Delivery | None:
     """Commit a unique claim before sending. An ambiguous outcome is repeated once, with a note."""
-    now = utc_naive_now().isoformat()
-    mark = aliased(Item)
+    moment, mark = utc_naive_now(), aliased(Item)
+    now = moment.isoformat()
     query = (select(Question, Task.title, Task.refs, Item, pm_engine.confirmation(), pm_engine.automatic(mark))
              .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
              .outerjoin(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
@@ -120,7 +120,7 @@ async def _claim() -> Delivery | None:
              .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))
     query = query.outerjoin(mark, pm_engine.mark_of(mark)).where(
         or_(pm_engine.owner_turn(mark), Item.id.is_not(None)),  # a refused delivery is repeated here
-        or_(~pm_engine.automatic(mark), not_paused_by_owner()))
+        or_(~pm_engine.automatic(mark), silence_counts(moment)))
     async with get_session() as db:
         jira = await in_jira(db)
         found = (await db.execute(query.where(Question.qid.not_in(jira)))).first()
@@ -151,7 +151,7 @@ async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:
         .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
         .join(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
         .outerjoin(mark, pm_engine.mark_of(mark))
-        .where(or_(~pm_engine.automatic(mark), not_paused_by_owner()), Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
+        .where(or_(~pm_engine.automatic(mark), silence_counts(now)), Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
                Question.qid.not_in(jira), in_self_pickup(Task.project), Item.body["at"].as_string() <= (now - REMIND_AFTER).isoformat(),
                Item.body["state"].as_string().in_(("sent", "unknown")), Item.body[REMINDED].as_string().is_(None))
         .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))).first()
