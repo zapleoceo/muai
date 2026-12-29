@@ -1,5 +1,5 @@
 /** Обязанности и события ИИ-департамента. Состояние поступает из рабочего реестра. */
-import {api, box, button, empty, face, form, h, icon, input, label, modal, select, span, stamp, sub, toast} from "../kit.js";
+import {api, box, button, dialogSheet, empty, face, form, h, icon, input, label, modal, select, span, stamp, sub, toast} from "../kit.js";
 import {touched} from "../preserve.js";
 import {scheduleFields,scheduleText,TIMED_KINDS} from "../controls/schedule.js";
 import {dispatch} from "./department-journal.js";
@@ -90,7 +90,7 @@ function eventFields(data, row = {}, schedule = false) {
 
 function editDuty(ctx, data, fixed, row = {}) {
   const id = row.id || crypto.randomUUID();
-  const title = input("Название обязанности", {value:row.title || "", required:true, maxLength:160});
+  const title = input("Название обязанности", {value:row.title || "", required:true, maxLength:160, autofocus:!fixed});
   const fields = eventFields(data, row, true);
   const agent = select([["","Выберите агента"], ...data.agents.map(a =>
     [a.agent_def_id, a.name + (a.active ? "" : " · черновик")])], fixed || row.agent);
@@ -107,7 +107,8 @@ function editDuty(ctx, data, fixed, row = {}) {
   const showFilters = () => { filters.hidden = source.value === "schedule"; };
   source.addEventListener("change", showFilters);
   showFilters();
-  modal(row.id ? "Изменить обязанность" : "Новая обязанность", form("Сохранить обязанность", async close => {
+  const openEditor = fixed ? modal : dialogSheet;
+  openEditor(row.id ? "Изменить обязанность" : "Новая обязанность", form("Сохранить обязанность", async close => {
     if (!title.value.trim() || !prompt.value.trim()) throw Error("Укажите название и инструкцию.");
     let conditions;
     try { conditions = filters.hidden ? {} : JSON.parse(match.value || "{}"); }
