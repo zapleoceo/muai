@@ -109,7 +109,7 @@ export function automationView(root, ctx) {
       onkeydown: e => { if (e.key === "Enter" && e.target === e.currentTarget) pick(); } },
       h("td", { "data-label": "Агент" }, h("b", {}, rule.agent_name), sub(rule.title)),
       h("td", { "data-label": "Триггер" }, trigger(rule)),
-      h("td", { "data-label": "Источник / условие" }, condition(rule)),
+      h("td", { "data-label": "Источник / условие" }, condition(rule), rule.runtime_status && state(rule.runtime_status)),
       h("td", { "data-label": "Инструкция", class: "auto-text" }, text.length > 120 ? text.slice(0, 117) + "…" : text),
       h("td", { "data-label": "Последний запуск" }, lastText(rule), rule.last && state(rule.last.state)),
       h("td", { "data-label": "Следующий" }, nextText(rule)),

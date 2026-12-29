@@ -100,10 +100,19 @@ async def test_registry_reports_dispatcher_result_separately_from_pulse(broker, 
         assert actual["last"]["at"] == result_at.replace(tzinfo=UTC).isoformat()
         assert actual["note"] == "Рабочий сигнал серверного диспетчера подтверждён."
 
+        error = {**runtime, "status": "error", "error": "internal-error-detail"}
+        await st.put(live_dispatcher.KIND, live_dispatcher.KEY, error)
+        failed = rule((await c.get(BASE)).json(), "service:inbox-dispatcher")
+        assert failed["last"] == actual["last"]
+        assert failed["runtime_status"] == "failed"
+        assert failed["note"] == "Серверный диспетчер сообщил об ошибке. Входящие разбирает Пульт."
+        assert "internal-error-detail" not in str(failed)
+
         stale = (now - timedelta(seconds=live_dispatcher.FRESH_SECONDS + 1)).isoformat()
-        await st.put(live_dispatcher.KIND, live_dispatcher.KEY, {**runtime, "checked_at": stale})
+        await st.put(live_dispatcher.KIND, live_dispatcher.KEY, {**error, "checked_at": stale})
         fallback = rule((await c.get(BASE)).json(), "service:inbox-dispatcher")
         assert fallback["last"] == actual["last"]
+        assert fallback["runtime_status"] is None
         assert fallback["note"] == "Нет свежего сигнала сервера. Входящие разбирает Пульт."
 
         await st.put(live_dispatcher.KIND, live_dispatcher.KEY, runtime)

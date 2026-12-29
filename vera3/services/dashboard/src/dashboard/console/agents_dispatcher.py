@@ -91,6 +91,7 @@ async def dispatcher_runtime(s: AsyncSession, now: datetime) -> dict[str, Any]:
         "requested_mode": requested,
         "owner_control_available": state.get("owner_control_available") is True,
         "owner_pause_confirmed": state.get("owner_pause_confirmed") is True,
+        "server_fresh_error": state.get("fresh_error") is True,
         "server_last_result_at": _at(state.get("last_result_at")),
     }
     if active or (requested == "live" and not legacy_alive):

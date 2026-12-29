@@ -169,6 +169,7 @@ async def _dispatcher_rule() -> Row:
     mode = runtime["requested_mode"]
     server = runtime.get("mode") == "live"
     alive = runtime.get("alive") is True
+    server_error = mode == "live" and runtime["server_fresh_error"]
     if mode == "paused" and server and alive:
         note = "Владелец запросил паузу. Сервер ещё обрабатывает входящие."
     elif mode == "paused" and runtime["owner_pause_confirmed"]:
@@ -179,6 +180,10 @@ async def _dispatcher_rule() -> Row:
         note = "Рабочий режим серверного диспетчера выключен."
     elif server and alive:
         note = "Рабочий сигнал серверного диспетчера подтверждён."
+    elif server_error:
+        note = "Серверный диспетчер сообщил об ошибке."
+        if runtime.get("mode") == "legacy" and alive:
+            note += " Входящие разбирает Пульт."
     elif runtime.get("mode") == "legacy" and alive:
         note = "Нет свежего сигнала сервера. Входящие разбирает Пульт."
     else:
@@ -189,6 +194,7 @@ async def _dispatcher_rule() -> Row:
             "kind": "event", "state": "system", "enabled": None, "schedule": None,
             "event": {"source": "inbox", "kind": "incoming"}, "source": "Очередь входящих",
             "instruction": "", "priority": None, "audience": "shared", "note": note,
+            "runtime_status": "failed" if server_error else None,
             "last": {"at": _iso(finished), "state": "done"} if finished else None,
             "next": None, "editable": False, "can_toggle": False, "can_test": False}
 

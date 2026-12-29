@@ -79,6 +79,7 @@ async def read_state(db: AsyncSession | None = None) -> dict[str, Any]:
     data["owner_pause_confirmed"] = (configured and paused and isinstance(change, str)
                                      and is_fresh(data, now, change, status="paused"))
     data["active"] = live and is_fresh(data, now, change)
+    data["fresh_error"] = live and is_fresh(data, now, change, status="error")
     return data
 
 
