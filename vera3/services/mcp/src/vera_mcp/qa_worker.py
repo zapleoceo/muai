@@ -13,6 +13,7 @@ from vera_shared.office.mail_intake import ci_github
 from vera_shared.room import (
     qa,
     qa_broker,
+    qa_checkout,
     qa_coverage,
     qa_landing,
     qa_proposal,
@@ -73,29 +74,56 @@ async def manual_proof(item, ci, approved):
     repo = item["repo"]
     if repo not in qa_source.WORKFLOWS or type(ci) is not int or ci < 1:
         raise ReviewSourceMismatch("Нужен запуск CI проверяемого проекта")
+    source = f"/repos/zapleoceo/{repo}"
+    run_path = f"{source}/actions/runs/{ci}"
     async with ci_github.client() as http:
+        async def read(path: str, params: dict) -> dict:
+            return (await http.get(path, params=params)).raise_for_status().json()
+
         try:
-            response = await http.get(f"/repos/zapleoceo/{repo}/actions/runs/{ci}")
-            run = response.raise_for_status().json()
+            run = await read(run_path, {})
             pull = await current_pull(http, item)
+            if (run.get("id") != ci or not qa_source.own_run(item, run) or run.get("status") != "completed"
+                    or run.get("conclusion") not in ("success", "failure")
+                    or approved and run["conclusion"] != "success"):
+                raise ReviewSourceMismatch("Нужен завершённый CI этого SHA, для принятия — успешный")
             names, dropped = [], None
             if approved:
                 if pull.get("changed_files"):       # GitHub always sends the number
-                    names = await _listed(http, f"/repos/zapleoceo/{repo}", {**pull, "number": item["pr"]})
+                    names = await _listed(http, source, {**pull, "number": item["pr"]})
                 dropped = await _dropped_proposal(http, item, pull)
-        except (httpx.HTTPError, KeyError, TypeError, qa_coverage.Incomplete) as exc:
+            if problem := qa_source.unapplied(names) or dropped:
+                raise ReviewSourceMismatch(problem, "unapplied_patch")
+            if approved and item.get("checkout_fallback") is True:
+                return await _manual_checkout(item, run, pull, read, run_path)
+        except (httpx.HTTPError, KeyError, TypeError, AttributeError, qa_coverage.Incomplete) as exc:
             raise ReviewSourceMismatch("Не удалось подтвердить версию и CI на GitHub") from exc
-    if problem := qa_source.unapplied(names) or dropped:
-        raise ReviewSourceMismatch(problem, "unapplied_patch")
-    if (run.get("id") != ci or not qa_source.own_run(item, run) or run.get("status") != "completed"
-            or run.get("conclusion") not in ("success", "failure")
-            or approved and run["conclusion"] != "success"):
-        raise ReviewSourceMismatch("Нужен завершённый CI этого SHA, для принятия — успешный")
     proof = {"ci": ci, "sha": item["sha"], "base": pull["base"]["sha"], "ci_status": run["conclusion"]}
     tree = (run.get("head_commit") or {}).get("tree_id")
     if isinstance(tree, str) and qa.SHA.fullmatch(tree):
         proof["tree"] = tree
     return proof
+
+
+async def _manual_checkout(item: dict, run: dict, pull: dict, read: qa_checkout.Read, run_path: str) -> dict:
+    links = run.get("pull_requests") or []
+    if (pull.get("number") != item["pr"] or not pull["head"].get("ref")
+            or run.get("head_branch") != pull["head"]["ref"]
+            or links and (len(links) != 1 or links[0].get("number") != item["pr"]
+                          or (links[0].get("head") or {}).get("sha") != item["sha"]
+                          or (links[0].get("base") or {}).get("ref", pull["base"]["ref"]) != pull["base"]["ref"])):
+        raise ReviewSourceMismatch("CI не связан с этим PR")
+    checkout = await qa_checkout.first_attempt(read, item, run, historical=True)
+    require_base_match = not links or pull.get("merged") is not True
+    if not checkout or require_base_match and checkout[0] != pull["base"]["sha"]:
+        raise ReviewSourceMismatch("Не подтверждены checkout, родители и дерево проверенной попытки CI")
+    again = await read(run_path, {})
+    if not qa_source.own_run(item, again) or any(again.get(k) != run.get(k) for k in (
+            "id", "run_attempt", "status", "conclusion", "head_branch", "pull_requests")):
+        raise ReviewSourceMismatch("Попытка CI изменилась во время проверки")
+    base, tree = checkout
+    return {"ci": run["id"], "ci_attempt": run["run_attempt"], "ci_status": "success",
+            "sha": item["sha"], "base": base, "tree": tree}
 
 
 def _refused(response: httpx.Response) -> None:
