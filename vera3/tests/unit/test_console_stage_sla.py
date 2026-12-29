@@ -35,17 +35,37 @@ async def test_development_from_readiness_until_confirmed_acceptance(sqlite_db):
             event("owner", 270, "waiting", decision_owner="owner"),
             event("owner", 150, "resumed", by="owner"), event("owner", 50, "wait_resolved"),
             event("owner", 10, "handoff_accept"),
-            task("pm_done", status="done"), event("pm_done", 285, session="PM_Astra_Acer"),
+            task("pm_done", status="done"), event("pm_done", 285, session="PM_Astra_Acer", role="pm"),
             event("pm_done", 20, "done", session="PM_Astra_Acer"),
-            task("miss"), event("miss", 299, session="Acer_PM"), event("miss", 239),
+            task("miss"), event("miss", 299, session="Acer_PM", role="pm"), event("miss", 239),
             task("new", 59), task("plain", paths=[], title="developer"),
             task("pr", paths=[], refs=[{"kind": "url", "ref": "https://github.com/org/repo/pull/123"}]),
-            event("pr", 299, session="Acer_dispatcher"),
+            event("pr", 299, session="Acer_dispatcher", role="dispatcher"),
         ])
         await db.flush()
         report = await development_sla.report(db, ago(86400), now)
         assert report.model_dump() == {"target_s": 60, "total": 5, "within": 2, "pending_late": 1,
                                        "closed_unconfirmed": 1, "share_pct": 40}
+
+
+@pytest.mark.asyncio
+async def test_developer_acceptance_ignores_session_name(sqlite_db):
+    now = utc_naive_now()
+    session = "Asus_PM_102172_20261229"
+    async with sqlite_db() as db:
+        for key, role in (("explicit", "developer"), ("legacy", None), ("manager", "pm")):
+            identity = {"room": office_room(), "task_id": key}
+            lease = dict(identity, agent="dot", session=session if role != "pm" else "Dev", fencing_token=1)
+            db.add(Task(**identity, created_by="owner", created_at=now - timedelta(minutes=5), status="done",
+                        refs=[{"kind": "url", "ref": "https://github.com/org/repo/pull/123"}]))
+            db.add(Event(**lease, kind="claimed", at=now - timedelta(minutes=4, seconds=50),
+                         data={"role": role} if role else {}))
+            if role != "pm":
+                db.add(Event(**lease, kind="qa_submitted", at=now - timedelta(minutes=1),
+                             data={"developer": "dot", "repo": "muai", "pr": 123, "sha": "a" * 40}))
+        await db.flush()
+        report = await development_sla.report(db, now - timedelta(days=1), now)
+        assert (report.total, report.within, report.closed_unconfirmed) == (3, 2, 1)
 
 
 @pytest.mark.asyncio
