@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from contextlib import AbstractAsyncContextManager, nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -64,7 +65,10 @@ class ExecutorState:
         self._stored_at = float("-inf")
 
     def _seen(self, cap: BrokerCapacity) -> BrokerCapacity:
-        """Каждый ответ capacity обновляет учётку: брокер без поля даёт None."""
+        """Каждый ответ capacity обновляет учётку: брокер без поля даёт None. Проекты, которые не
+        отмечены в Студии, для исполнителя заняты: ни оферов, ни самоподбора."""
+        if self.worker.projects is not None:
+            cap = replace(cap, projects=cap.projects & self.worker.projects)
         self._account, self._account_at = cap.account, time.monotonic()
         self._capacity, self._capacity_at = cap, datetime.now(UTC)
         return cap

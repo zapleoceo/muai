@@ -6,7 +6,15 @@ from office_broker_fake import FakeBroker
 from office_e4_synthetic import SyntheticAccess
 from vera_shared.db import studio_items
 from vera_shared.office.executors import broker_model, broker_runner, developer_settings
+from vera_shared.office.executors.broker_adapter import BrokerExecutor
 from vera_shared.office.executors.broker_config import configured_workers
+from vera_shared.office.executors.broker_port import BrokerCapacity
+from vera_shared.office.executors.broker_prompt import (
+    PROMPT_MAX,
+    ExecutorRules,
+    task_prompt,
+)
+from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.office.executors.developer_settings import (
     KIND,
     DeveloperSettings,
@@ -49,7 +57,8 @@ async def test_an_unreadable_record_leaves_env_in_force(sqlite_db):
     assert await current_workers() == configured_workers()
 
 
-@pytest.mark.parametrize("bad", [("", None, 1), ("a b", None, 1), ("a", ("b",), 1), ("a", None, 0), ("a", None, 17)])
+@pytest.mark.parametrize("bad", [("", None, 1), ("a b", None, 1), ("a", ("b",), 1), ("a", None, 0), ("a", None, 17),
+                                 ("a", None, 1, ()), ("a", None, 1, None, 7201), ("a", None, 1, None, 60, 1)])
 async def test_wrong_values_are_refused(bad):
     with pytest.raises(ValueError):
         DeveloperSettings(*bad)
@@ -80,3 +89,19 @@ async def test_the_loop_takes_new_settings_without_cancelling_runs(sqlite_db, mo
     after = await runner.reconcile()
     assert stopped == [False] and after[CLAUDE] is claude
     assert (after[CODEX].worker.model, after[CODEX].parallel()) == ("gpt-6.2-astra", 8)
+
+
+async def test_an_unticked_project_is_not_offered_and_times_reach_the_worker(sqlite_db):
+    await save_developer(CODEX, DeveloperSettings("gpt-6.1-sol", None, 1, ("muai",), 5400, 900), 0)
+    worker = (await current_workers())[0]
+    assert (worker.wall_timeout_s, worker.idle_timeout_s) == (5400, 900)
+    ex = BrokerExecutor(worker, FakeBroker(), access=SyntheticAccess())
+    cap = BrokerCapacity("agent:codex", True, 1, 0, 0, 1, frozenset({"muai", "aibroker"}))
+    assert ex._seen(cap).projects == {"muai"}
+
+
+async def test_longer_rules_do_not_push_the_card_out():
+    task = OfferedTask("", 0, "main", "t", "muai", "title", None, next_action="x" * 30_000)
+    kept = task_prompt(task).count("x")
+    rules = ExecutorRules("r" * 9_000, "", 9_000)
+    assert len(task_prompt(task, rules)) == PROMPT_MAX + 9_000 and task_prompt(task, rules).count("x") >= kept

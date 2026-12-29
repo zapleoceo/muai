@@ -206,6 +206,7 @@ api.add_api_route("/agents/prompts/compare", agent_prompts.compare, methods=["GE
 api.add_api_route("/agents/prompts/choice", agent_prompts.choose, methods=["POST"], dependencies=agent_prompts.WRITE)
 api.add_api_route("/agents/prompts/code-rules", code_rules, methods=["GET"])
 api.add_api_route("/agents/developers", server_developers.developers, methods=["GET"])
+api.add_api_route("/agents/developers/sample", server_developers.sample, methods=["GET"])
 api.add_api_route("/agents/developers", server_developers.save, methods=["POST"], dependencies=server_developers.WRITE)
 
 

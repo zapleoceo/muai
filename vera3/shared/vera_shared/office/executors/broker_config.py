@@ -53,6 +53,10 @@ class BrokerWorker:
     max_parallel: int = 1
     #: модели, отмеченные в Студии (developer_settings.py); None — все модели подписки
     models: tuple[str, ...] | None = None
+    #: ключи доступа проектов, из которых берёт карточки; None — все проекты исполнителей
+    projects: frozenset[str] | None = None
+    wall_timeout_s: int = 3600
+    idle_timeout_s: int = 600
 
     def may_run(self, model: str) -> bool:
         return self.models is None or model in self.models
