@@ -96,7 +96,6 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy(quota.refusal)
             warning = (await fitness.claim_warning(s, row, identity.instance_id if identity else None)
                        if new_binding else None)
-            warning = " ".join(filter(None, (files.note, warning))) or None
             answered = await answered_questions(s, row)
             prev_instance, prev_fence = row.holder_instance, row.fencing_token
             previous_until = row.lease_until
@@ -138,8 +137,9 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             await keep_waiting(s, row, now)
             await s.flush()  # an empty renewal writes no event, so nothing else flushes it
             await s.refresh(row)
+            response_warning = " ".join(filter(None, (files.note, warning)))
             return {**task_dict(row), **({"answered_questions": answered} if answered else {}),
-                    **({"warning": warning} if warning else {}),
+                    **({"warning": response_warning} if response_warning else {}),
                     **estimate.hint_field(estimate.claim_hint(row, estimate_hours, estimated))}
     except TaskBusy as exc:
         await note_refusal(room=room, task_id=task_id, agent=agent, session=session, instance=instance,

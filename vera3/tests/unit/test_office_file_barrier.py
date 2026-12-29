@@ -376,6 +376,11 @@ async def test_the_journal_does_not_name_a_personal_holder(sqlite_db) -> None:
         assert "secret-7" in (await _claim("open-card", "dot"))["warning"]
     (note,) = await _notes(sqlite_db, "open-card")
     assert "другая карточка" in note and "secret-7" not in note
+    async with sqlite_db() as s:
+        events = await s.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.room == "main", RoomTaskEventRow.task_id == "open-card"))
+        assert all("secret-7" not in str(event.data) and "secret-7" not in (event.text or "")
+                   for event in events)
 
 
 @pytest.mark.parametrize(("reads", "agent", "named"), [(True, "codex", True), (False, "codex", False),
