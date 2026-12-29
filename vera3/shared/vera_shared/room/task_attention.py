@@ -611,6 +611,15 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
     return found
 
 
+async def actionable_leases(s: AsyncSession, rows: list[RoomTaskRow],
+                            now: datetime, epoch: int) -> list[RoomTaskRow]:
+    waiting = [row for row in rows if row.holder_epoch == epoch and not row.pending_handoff_to
+               and row.waiting_until and row.waiting_until > now]
+    states = await attention_map(s, waiting, now)
+    parked = {key for key, state in states.items() if state.state == WAITING}
+    return [row for row in rows if (row.room, row.task_id) not in parked]
+
+
 async def tasks_with_attention(s: AsyncSession, rows: list[RoomTaskRow],
                                now: datetime) -> list[dict[str, Any]]:
     amap = await attention_map(s, rows, now, for_display=True)
