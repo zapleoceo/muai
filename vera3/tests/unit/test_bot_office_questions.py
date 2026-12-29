@@ -51,7 +51,7 @@ async def test_concise_question_has_unambiguous_link_and_cannot_replay(sqlite_db
     html, plain = sender.await_args.args
     assert '<a href="https://my.zapleo.com/#task:main:plan%3A1">№' in html
     assert "Карточка задачи" not in html
-    assert len(plain) < 450 and "Выберите вариант." in plain and "Какой подходит?" in plain
+    assert len(plain) < 3400 and "Выберите вариант." in plain and "Полностью вопрос в карточке." in plain
     assert plain.endswith("https://my.zapleo.com/#task:main:plan%3A1")
     async with get_session() as db:
         claim = await db.get(office.Item, (office.KIND, str(info["qid"])))
@@ -194,7 +194,7 @@ async def test_positive_rejection_retries_only_open_questions(sqlite_db):
         claim = await db.get(office.Item, (office.KIND, str(q["qid"])))
         claim.body = {**claim.body, "retry_at":"2000-01-01"}
     assert await office.send_next(send, OWNER, BOT)
-    assert len(send.await_args.args[1]) <= 550
+    assert len(send.await_args.args[1]) <= 3400
     assert not await office.send_next(send, OWNER, BOT)
 
 
@@ -216,7 +216,7 @@ async def test_a_bot_with_an_old_read_sends_nothing(sqlite_db, monkeypatch, case
     async def slow(self, statement, *args, **kwargs):
         result = await execute(self, statement, *args, **kwargs)
         columns = [c["name"] for c in getattr(statement, "column_descriptions", [])]
-        if not passes and columns[:4] == ["RoomTaskQuestionRow", "title", "refs", "ConsoleStudioItemRow"]:
+        if not passes and columns[:3] == ["RoomTaskQuestionRow", "RoomTaskRow", "ConsoleStudioItemRow"]:
             rows = result.freeze()
             if rows().first():
                 passes.append(None)

@@ -67,6 +67,12 @@ RULES = "Справка PM: Берите ДД.ММ"
 WORK = json.dumps({"kind": "fact", "fact": next(iter(pm_role.facts_of(RULES)))})
 
 
+@pytest.fixture(autouse=True)
+def _own_words(monkeypatch):
+    """The text that PM writes for the owner is checked in test_pm_owner_text."""
+    monkeypatch.setattr(bot.owner_text, "pm_writes", lambda *_: False)
+
+
 class Broker:
     """One job per key. The last reply repeats; a reply is a text, a failed status or an error of the POST."""
 
