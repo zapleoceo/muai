@@ -35,6 +35,10 @@ on:
         description: Full tests of master without deploying; the deploy of a merge starts this itself
         type: boolean
         default: false
+      affected_browser_only:
+        description: Limit browser checks in the automatic background run to interface changes
+        type: boolean
+        default: false
       recovery_base:
         description: Last SHA verified on production (optional when GitHub deployment history is available)
         type: string
@@ -58,6 +62,7 @@ env:
   CI_HEAD: ${{ github.sha }}
   # Полный прогон идёт после слияния и никого не держит; PR получает только короткую проверку.
   CI_BACKGROUND: ${{ inputs.background == true }}
+  CI_BACKGROUND_BROWSER_SCOPE: ${{ inputs.affected_browser_only == true }}
   CI_MANUAL: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.background != true }}
 
 jobs:
@@ -128,18 +133,24 @@ jobs:
           fi
           static_only="$(python3 vera3/scripts/ci_static_scope.py "$BASE" "$CI_HEAD")"
           browser_unknown=false
-          if ! browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"; then
+          browser_base="$BASE"
+          if [ "$CI_BACKGROUND" = true ] && [ "$CI_BACKGROUND_BROWSER_SCOPE" = true ]; then
+            browser_base="$(python3 vera3/scripts/ci_reuse_tests.py --browser-base)" || browser_unknown=true
+          fi
+          if [ "$browser_unknown" = true ] || ! browser="$(python3 vera3/scripts/ci_browser_scope.py "$browser_base" "$CI_HEAD")"; then
             echo '::warning::Browser scope could not be determined; include Chromium.'
             browser=true
             browser_unknown=true
           fi
           full=false
           if [ "$CI_BACKGROUND" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
-          if [ "$CI_BACKGROUND" = true ]; then browser=true; fi
+          if [ "$CI_BACKGROUND" = true ] && [ "$CI_BACKGROUND_BROWSER_SCOPE" != true ]; then browser=true; fi
           full_browser=false
           profile=no-browser
           if [ "$browser" = true ]; then profile=browser; fi
-          if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ] || [ "$CI_BACKGROUND" = true ]; then full_browser=true; fi
+          if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ] || { [ "$CI_BACKGROUND" = true ] && [ "$browser" = true ]; }; then
+            full_browser=true
+          fi
           quick='{"unit":[],"browser":[]}'
           if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ] && [ "$static_only" != true ]; then
             if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
@@ -765,7 +776,7 @@ jobs:
       - name: Start the full tests of master
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true
+        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true
 
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.

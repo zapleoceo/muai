@@ -186,6 +186,41 @@ def _print_recovery_base() -> int:
     return 0
 
 
+def _browser_base(repo: str, head: str, fetch: Fetch) -> str | None:
+    """Use a complete Chromium run on an ancestor, including across coalesced merges."""
+    if not _SHA.fullmatch(head):
+        return None
+    candidates = []
+    for workflow, count in (("deploy.yml", 8), ("browser-nightly.yml", 5)):
+        path = f"/repos/{repo}/actions/workflows/{workflow}/runs?branch=master&status=success&per_page=12"
+        for run in fetch(path)["workflow_runs"]:
+            sha = run.get("head_sha", "")
+            source = run.get("head_repository") or {}
+            allowed_events = ("workflow_dispatch", "schedule") if count == 5 else ("workflow_dispatch",)
+            if (run.get("path") == f".github/workflows/{workflow}" and run.get("event") in allowed_events
+                    and run.get("conclusion") == "success" and run.get("head_branch") == "master"
+                    and source.get("full_name") == repo and _SHA.fullmatch(sha) and _is_ancestor(sha, head)):
+                candidates.append((run["id"], sha, count))
+    for run_id, sha, count in sorted(candidates, reverse=True):
+        required = tuple(f"console-e2e ({i})" for i in range(1, count + 1))
+        jobs = fetch(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+        if _complete(jobs, required) and all(job["head_sha"] == sha for job in jobs["jobs"]
+                                             if job["name"] in required):
+            return sha
+    return None
+
+
+def _print_browser_base() -> int:
+    try:
+        base = _browser_base(os.environ["GITHUB_REPOSITORY"], os.environ["CI_HEAD"], _fetch)
+    except (OSError, KeyError, TypeError, ValueError):
+        return 1
+    if not base:
+        return 1
+    print(base)
+    return 0
+
+
 def _source_number(repo: str, head: str, topic: str, deadline: float) -> int | None:
     path = f"/repos/{repo}/commits/{head}/pulls?per_page=100"
     while True:
@@ -217,4 +252,6 @@ def main() -> None:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--recovery-base"]:
         sys.exit(_print_recovery_base())
+    if sys.argv[1:] == ["--browser-base"]:
+        sys.exit(_print_browser_base())
     main()

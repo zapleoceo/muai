@@ -313,6 +313,30 @@ def test_recovery_base_cli_only_prints_a_confirmed_sha(repo, monkeypatch, capsys
     assert bool(captured.err) is not confirmed
 
 
+def test_browser_base_covers_coalesced_merges_and_rejects_partial_proof(repo):
+    _, commit, base, unrelated = repo
+    ui = commit("ui.js")
+    head = commit("server.py")
+
+    def run(identifier, sha):
+        return {"id": identifier, "head_sha": sha, "path": module["WORKFLOW"],
+                "event": "workflow_dispatch", "conclusion": "success", "head_branch": "master",
+                "head_repository": {"full_name": REPO}}
+
+    def fetch(path):
+        if "workflows/deploy.yml/" in path:
+            return {"workflow_runs": [run(3, unrelated), run(2, ui), run(1, base)]}
+        if "workflows/browser-nightly.yml/" in path:
+            return {"workflow_runs": []}
+        identifier = int(path.split("/runs/")[1].split("/")[0])
+        sha, count = {1: (base, 8), 2: (ui, 4)}[identifier]
+        jobs = [{"name": f"console-e2e ({i})", "head_sha": sha, "conclusion": "success"}
+                for i in range(1, count + 1)]
+        return {"jobs": jobs, "total_count": len(jobs)}
+
+    assert module["_browser_base"](REPO, head, fetch) == base
+
+
 def test_deploy_needs_the_proof_or_every_green_test():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
