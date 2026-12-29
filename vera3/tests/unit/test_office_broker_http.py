@@ -78,8 +78,8 @@ async def test_only_a_sure_answer_means_there_is_no_run(sqlite_db, status, text,
 
     with pytest.raises(BrokerRefused) as refused:
         await _client(handler).submit(BrokerRunRequest(
-            "agent:claude", "acc", "office", "t1", "do it", "k", session_id="s-1"))
-    assert sent[0]["session_id"] == "s-1" and refused.value.no_run is no_run
+            "agent:claude", "acc", "office", "t1", "do it", "k", session_id="s-1", effort="high"))
+    assert (sent[0]["session_id"], sent[0]["effort"]) == ("s-1", "high") and refused.value.no_run is no_run
 
 
 async def test_capacity_and_events_are_parsed() -> None:
