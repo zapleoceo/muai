@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 import pytest
-from dashboard.dependency_ready import recheck_parents
+from dashboard.dependency_ready import recheck_parents, replay_open_parents
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.dispatch.offers_repo import first_offer_start, offer_candidates
@@ -44,7 +44,8 @@ async def test_committed_done_rechecks_only_eligible_dependency_parents(sqlite_d
 
 
 @pytest.mark.asyncio
-async def test_old_open_parent_enters_its_first_offer_window_once(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("replay", [False, True])
+async def test_old_open_parent_enters_its_first_offer_window_once(sqlite_db, monkeypatch, replay):
     monkeypatch.setenv("OFFICE_ROOM", "main")
     monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "muai")
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
@@ -66,8 +67,12 @@ async def test_old_open_parent_enters_its_first_offer_window_once(sqlite_db, mon
 
     assert await recheck_parents(room, "dependency") == []
     await tasks.release(room=room, task_id="dependency", agent="claude", fencing_token=1, status="done")
-    assert await recheck_parents(room, "dependency") == ["old-parent"]
-    assert await recheck_parents(room, "dependency") == []
+    if replay:
+        assert await replay_open_parents() == ""
+        assert await replay_open_parents() == ""
+    else:
+        assert await recheck_parents(room, "dependency") == ["old-parent"]
+        assert await recheck_parents(room, "dependency") == []
 
     now = utc_naive_now()
     recent = now - timedelta(seconds=30)
