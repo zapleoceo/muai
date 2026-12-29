@@ -350,7 +350,7 @@ async def office_journal(
 
 @router.get("/journal/timeline")
 async def timeline(
-    period: journal_timeline.Period = "7d",
+    period: journal_timeline.Period = "24h",
     tz: Annotated[str, Query(max_length=96)] = "UTC",
     q: Annotated[str, Query(max_length=96)] = "",
     agent: Annotated[str, Query(max_length=96)] = "",

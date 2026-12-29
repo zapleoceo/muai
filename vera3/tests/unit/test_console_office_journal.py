@@ -225,8 +225,9 @@ async def test_timeline_has_no_hidden_search_matches_or_assumed_success(sqlite_d
     async with client(console_app()) as owner:
         result = (await owner.get(PATH + "/timeline")).json()
         assert result["total"] == 6
-        bucket = result["buckets"][-1]
-        assert (bucket["actions"], bucket["confirmed"], bucket["problems"]) == (3, 2, 1)
+        assert len(result["buckets"]) == 24
+        assert [sum(bucket[key] for bucket in result["buckets"])
+                for key in ("actions", "confirmed", "problems")] == [3, 2, 1]
         for hidden in ("STEP-42", "do-not-emit-work", "other-room"):
             assert (await owner.get(PATH + "/timeline", params={"q": hidden})).json()["total"] == 0
 
@@ -234,8 +235,28 @@ async def test_timeline_has_no_hidden_search_matches_or_assumed_success(sqlite_d
 def test_timeline_contains_the_current_hour_after_a_half_hour_clock_change():
     now = datetime(2026, 4, 4, 15, 15)
     edges = journal_timeline.buckets("24h", "Australia/Lord_Howe", now)
-    assert len(edges) == 25 and edges[-2] <= now < edges[-1]
-    assert edges[-1] - edges[0] == timedelta(hours=24)
+    assert edges[-2] <= now < edges[-1]
+    assert edges[0] == now - timedelta(hours=24)
+
+
+@pytest.mark.asyncio
+async def test_timeline_keeps_the_partial_hours_at_both_ends(sqlite_db, monkeypatch):
+    now = NOW.replace(minute=15)
+    start = now - timedelta(hours=24)
+    tick = timedelta(microseconds=1)
+    monkeypatch.setattr(office_journal, "utc_naive_now", lambda: now)
+    async with get_session() as db:
+        db.add(Task(room="main", task_id="rolling", created_by="dot"))
+        db.add_all([Event(room="main", task_id="rolling", agent="dot", kind="progress", at=at)
+                    for at in (start - tick, start, start + timedelta(minutes=18), now, now + tick)])
+    async with client(console_app()) as owner:
+        graph = (await owner.get(PATH + "/timeline")).json()
+        first, last = graph["buckets"][0], graph["buckets"][-1]
+        assert graph["total"] == 3 and len(graph["buckets"]) == 25
+        assert first["from_at"] == "2026-12-22T12:15:00+00:00" and first["actions"] == 2
+        assert last["from_at"] == "2026-12-23T12:00:00+00:00" and last["actions"] == 1
+        rows, _ = await pages(owner, from_at=last["from_at"], until_at=last["until_at"])
+        assert len(rows) == 1
 
 
 @pytest.mark.asyncio

@@ -14,7 +14,7 @@ const HOUR = new Intl.DateTimeFormat("ru-RU", {
 const total = (bucket) => Object.keys(GROUPS).reduce((n, key) => n + bucket[key], 0);
 
 export function journalTimeline(onFilter) {
-  let period = "7d", query = "", selected = null, epoch = 0;
+  let period = "24h", query = "", selected = null, epoch = 0;
   const controls = h("div", { class: "jr-periods", role: "group", "aria-label": "Период графика" });
   const count = h("span", { class: "jr-chart-count" });
   const bars = h("div", { class: "jr-bars", role: "group", "aria-label": "Гистограмма событий" });

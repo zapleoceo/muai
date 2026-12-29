@@ -184,6 +184,14 @@ async def test_timeline_is_compact_and_filters_the_existing_journal(chromium, se
     page, screen, problems = await open_section(chromium, served, monkeypatch, "office-journal", 375)
     chart = screen.get_by_role("region", name="Активность по времени")
     bars = chart.locator(".jr-bar")
+    await expect(chart.get_by_role("button", name="24 ч", exact=True)).to_have_attribute("aria-pressed", "true")
+    await expect(bars).to_have_count(24)
+    await expect(chart.get_by_text("5 событий")).to_be_visible()
+    first = await page.evaluate("""() => performance.getEntriesByType('resource')
+      .map(({ name }) => new URL(name)).find(({ pathname }) => pathname.endsWith('/office/journal/timeline'))
+      ?.searchParams.get('period')""")
+    assert first == "24h"
+    await chart.get_by_role("button", name="7 д", exact=True).click()
     await expect(bars).to_have_count(7)
     await expect(chart.get_by_text("6 событий")).to_be_visible()
     assert 80 <= (await chart.bounding_box())["height"] <= 120
