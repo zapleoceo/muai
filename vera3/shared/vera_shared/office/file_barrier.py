@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.batches import BatchMode, Card, batch_mode, collide
+from vera_shared.office.batches import BatchMode, Card, batch_mode, share_files
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.files_in_work import in_work
 from vera_shared.room.personal import is_personal
@@ -84,7 +84,7 @@ class Work:
 
     def holder(self, card: Card) -> Card | None:
         """The card in work that keeps the files of this one, a card that may be named first."""
-        found = [other for other in self.busy if other.task_id != card.task_id and collide(card, other)]
+        found = [other for other in self.busy if other.task_id != card.task_id and share_files(card, other)]
         return min(found, key=lambda other: (other.task_id not in self.named, other.queue_key), default=None)
 
     def unknown(self, card: Card) -> int:
@@ -141,8 +141,8 @@ async def verdict(s: AsyncSession, row: RoomTaskRow, taker: Taker, *, via: Via, 
         # the journal is read by those who may not know of a personal card
         await record_event(
             s, room=row.room, task_id=row.task_id, kind="watchdog_action", agent=taker.agent, session=taker.session,
-            source_kind=SERVICE, text=_shared(card, holder, holder.task_id not in work.personal), data={"action": SHARED})
-        return Verdict(note=_shared(card, holder, holder.task_id in work.named))
+            source_kind=SERVICE, text=_shared(holder, holder.task_id not in work.personal), data={"action": SHARED})
+        return Verdict(note=_shared(holder, holder.task_id in work.named))
     await s.flush()  # an error of the caller's own rows belongs to the caller
     try:
         async with s.begin_nested():  # a failed look must not break the transaction of the lease
@@ -177,19 +177,14 @@ def _who(holder: Card, named: bool) -> str:
     return f"карточка {holder.task_id}" if named else "другая карточка"
 
 
-def _shared(card: Card, holder: Card, named: bool) -> str:
+def _shared(holder: Card, named: bool) -> str:
     who = _who(holder, named)
-    if not card.names_files:
-        return f"У этой карточки не указаны файлы, а {who} без файлов уже в работе. Назовите файлы в paths и согласуйте правки."
     return f"Те же файлы сейчас меняет {who}. Согласуйте правки с её исполнителем."
 
 
 def _refused(card: Card, holder: Card, work: Work) -> str:
     who, unknown = _who(holder, holder.task_id in work.named), work.unknown(card)
     more = f" Ещё у {unknown} карточек в работе файлы не указаны." if unknown else ""
-    if not card.names_files:
-        return (f"files_busy: у этой карточки не указаны файлы, а {who} без файлов уже в работе. Такие карточки "
-                "проекта ведутся по одной. Назовите файлы в paths при захвате или дождитесь очереди.")
     return (f"files_busy: файлы этой карточки сейчас меняет {who}. Приоритет очередь не обходит: "
             f"карточку можно взять, когда та освободится или её срок выйдет.{more}")
 
