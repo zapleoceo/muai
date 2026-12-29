@@ -128,8 +128,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Migrations are never rolled back.
 6. **`notify` job** — if ANY job above failed or was cancelled on a
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
-   `OWNER_TELEGRAM_ID`) with the names of the failed jobs, the state of production
-   and the revert command. The Office incident card carries the same command
+   `OWNER_TELEGRAM_ID`) in plain Russian: what failed, which version works, who fixes it, the link.
+   The names of the failed jobs and the revert command stay in the run summary. The Office incident
+   card carries the same command
    ([office-mail-intake.md](office-mail-intake.md)).
 
 ### What gates a release, and where the full suite runs
