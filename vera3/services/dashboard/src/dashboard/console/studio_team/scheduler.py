@@ -18,7 +18,7 @@ from vera_shared.llm.usage_receipts import save_receipt
 from dashboard.console import studio_broker
 from dashboard.console.department import plan_runs, worker
 from dashboard.console.finance.calendar_api import nightly_tick
-from dashboard.console.studio_team import engine, plans
+from dashboard.console.studio_team import engine, schedule
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
 
@@ -28,29 +28,21 @@ FLAG = "CONSOLE_STUDIO_SCHEDULER"
 BUSY = ("queued", "sending", "running", "review")
 
 
-async def _due_one(item: st.Row, now: str) -> None:
-    async with st.atomic():
-        plan = await st.require("plan", item["id"])
-        if plan["next"] != item["next"] or not plan["enabled"]:
-            return
-        key = uuid5(NAMESPACE_URL, f"studio:{plan['id']}:{plan['next']}")
-        planned = datetime.fromisoformat(plan["next"])
-        if any(r["plan"] == plan["id"] and r["revision"] == plan["rev"] and r["state"] in BUSY
-               for r in await st.recent_runs()):
-            await st.put("plan", plan["id"], {**plan, "next": plans.next_time(plan), "last_skip": now})
-            return
-        row = await engine.enqueue(plan, str(key), "schedule")
-        if datetime.now(UTC) - planned > timedelta(minutes=10):
-            await engine.change(row, "failed", "Пропущено во время простоя. Повтор не отправлен")
-        await st.put("plan", plan["id"], {**plan, "next": plans.next_time(plan)})
+async def _due_one(plan: st.Row, now: str) -> None:
+    key = uuid5(NAMESPACE_URL, f"studio:{plan['id']}:{plan['next']}")
+    planned = datetime.fromisoformat(plan["next"])
+    if any(r["plan"] == plan["id"] and r["revision"] == plan["rev"] and r["state"] in BUSY
+           for r in await st.recent_runs()):
+        await st.put("plan", plan["id"], {**plan, "next": schedule.next_time(plan), "last_skip": now})
+        return
+    row = await engine.enqueue(plan, str(key), "schedule")
+    if datetime.now(UTC) - planned > timedelta(minutes=10):
+        await engine.change(row, "failed", "Пропущено во время простоя. Повтор не отправлен")
+    await st.put("plan", plan["id"], {**plan, "next": schedule.next_time(plan)})
 
 
 async def due() -> None:
-    now = st.clock()
-    for item in await st.rows("plan"):
-        if item.get("archived") or not item["enabled"] or not item.get("next") or item["next"] > now:
-            continue
-        await _due_one(item, now)
+    await schedule.admit_due("plan", st.clock(), _due_one)
 
 
 async def poll(row: st.Row) -> None:

@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta, tzinfo
 
 from croniter import croniter
 from vera_shared.db.studio_state import TZ, Row
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dashboard.console.studio_team import state as st
 
 CALENDAR = ("hourly", "daily", "workdays", "weekly")
 TIME_KINDS = (*CALENDAR, "interval", "cron")
@@ -56,6 +59,22 @@ def next_time(rule: Row, now: datetime | None = None) -> str | None:
     if not rule["enabled"] or rule["trigger"] == "manual":
         return None
     return _next(rule, now or datetime.now(UTC), _zone(rule.get("tz"))).isoformat(timespec="seconds")
+
+
+async def admit_due(kind: str, now: str, admit: Callable[[Row, str], Awaitable[None]], *, source: str | None = None) -> None:
+    """Admit a still-current slot and persist its result under the shared schedule lock."""
+    def runnable(rule: Row) -> bool:
+        due = rule.get("next")
+        return (bool(rule.get("enabled")) and not rule.get("archived") and bool(due and due <= now)
+                and (source is None or rule.get("source") == source))
+
+    for found in await st.rows(kind):
+        if not runnable(found):
+            continue
+        async with st.atomic():
+            rule = await st.find(kind, found["id"])
+            if rule is not None and runnable(rule) and rule["next"] == found["next"]:
+                await admit(rule, now)
 
 
 def prepare(rule: Row) -> str | None:

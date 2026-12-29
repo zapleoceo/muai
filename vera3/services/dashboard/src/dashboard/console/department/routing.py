@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 
 from dashboard.console.department import factories, store
-from dashboard.console.studio_team import plans
+from dashboard.console.studio_team import plans, schedule
 from dashboard.console.studio_team import state as st
 
 DUTY = "dep_duty"
@@ -106,16 +106,13 @@ async def retry(key: str) -> st.Row:
         return await _route(row)
 
 
+async def _due_one(duty: st.Row, now: str) -> None:
+    await accept("schedule", duty["kind"], f"{duty['id']}:{duty['next']}", {"scheduled_at": duty["next"]}, fixed=duty)
+    following = schedule.next_time({**duty, "trigger": duty["kind"], "weekday": duty.get("weekday") or 0},
+                                   datetime.fromisoformat(now))
+    await st.put(DUTY, duty["id"], {**duty, "next": following})
+
+
 async def due(now: str) -> None:
-    """A daily event targets its own duty, even if several run at the same time."""
-    for item in await st.rows(DUTY):
-        if not item.get("next") or item["next"] > now:
-            continue
-        async with st.atomic():
-            d = await st.require(DUTY, item["id"])
-            if not d["enabled"] or d["source"] != "schedule" or d["next"] != item["next"]:
-                continue
-            await accept("schedule", d["kind"], f"{d['id']}:{d['next']}", {"scheduled_at": d["next"]}, fixed=d)
-            following = plans.next_time({**d, "trigger": d["kind"], "weekday": d.get("weekday") or 0},
-                                        datetime.fromisoformat(now))
-            await st.put(DUTY, d["id"], {**d, "next": following})
+    """A scheduled event targets its own duty, even if several run at the same time."""
+    await schedule.admit_due(DUTY, now, _due_one, source="schedule")
