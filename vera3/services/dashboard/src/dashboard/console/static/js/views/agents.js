@@ -11,9 +11,11 @@ const presets=[
 ];
 export const templates=presets.map(([agent_def_id,name,zone,persona])=>({agent_def_id,name,zone,persona}));
 const slug=s=>s.toLowerCase().replace(/[а-яё]/g,c=>("a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch _ y _ e yu ya".split(" "))["абвгдеёжзийклмнопрстуфхцчшщъыьэюя".indexOf(c)]).replace(/[^a-z0-9]+/g,"-").replace(/^[^a-z]+|[-]+$/g,"").slice(0,56);
+let editorVersion=0;
 export function editAgent(ctx,a={}, {stayInList=false}={}){
   const editing=!!a.version, name=input("Например, Ирис",{value:a.name||"",required:true,maxLength:128});
-  const panel=ctx.windows.get(ctx.focus())?.panel, profileBody=panel?.querySelector(".body");
+  const owner=ctx.windows.get(ctx.focus()), section=owner?.section, route=location.hash, version=++editorVersion;
+  const panel=owner?.panel, profileBody=panel?.querySelector(".body");
   const id=input("iris",{required:true,readOnly:editing,pattern:"[a-z][a-z0-9_\\-]{1,63}",value:a.agent_def_id||"",maxLength:64});
   let manual=editing;id.oninput=()=>manual=true;name.oninput=()=>{if(!manual)id.value=slug(name.value);};
   const persona=h("textarea",{rows:editing?9:5,required:true,maxLength:20000,value:fullPersona(a),
@@ -40,11 +42,18 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
     const row=await api("studio/agents/"+id.value,{name:name.value.trim(),persona:persona.value.trim(),
       model:free.hidden?model.value:free.value.trim(),active:active.checked,expected_version:a.version||0});
     if(!close())return;ctx.filter="all";ctx.query="";toast("Сохранена версия "+row.version);
-    await ctx.reload({keepInput:stayInList});
+    const reload=ctx.reload({keepInput:stayInList}), viewVersion=owner?.version;
+    await reload;
     const saved=ctx.agents?.find(x=>x.agent_def_id===id.value);
-    if(saved&&!stayInList&&ctx.focus()==="team"){
-      if(profileBody?.isConnected&&ctx.windows.get("team")?.panel===panel)hide();
-      ctx.profile(saved,editing?"card":"settings");
+    const canOpenProfile=()=>version===editorVersion&&ctx.focus()==="team"&&ctx.windows.get("team")===owner
+      &&owner?.section===section&&owner?.version===viewVersion&&location.hash===route
+      &&panel?.querySelector(".body")===profileBody&&!document.querySelector("dialog.sheet[open]");
+    if(saved&&!stayInList&&canOpenProfile()){
+      ctx.profile(saved,editing?"card":"settings",()=>{
+        if(!canOpenProfile())return false;
+        if(profileBody?.isConnected)hide();
+        return true;
+      });
     }
   };
   const template=select([["","С нуля"],...templates.map((v,i)=>[i,v.name+" · "+v.zone])],"");

@@ -1268,9 +1268,61 @@ async def test_agent_form_offers_only_models_the_account_lists_and_keeps_the_sav
     await panel.get_by_text("Модель доступна по подписке").wait_for()
 
 
-async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromium):
+async def agent_reload_does_not_replace_studio_view(page, destination):
+    await open_legacy_team(page, "policy")
+    team = window(page, "team")
+    await team.get_by_role("button", name="Настройки профиля").click()
+    profile = team.locator(".inspector[open]")
+    await profile.get_by_role("button", name="Профиль", exact=True).click()
+    await profile.locator(".body").evaluate("body => body.dataset.beforeAgentReload = ''")
+    edit = profile.get_by_role("button", name="Изменить агента")
+    await edit.click()
+    editor = page.get_by_role("dialog", name="Настройки агента", exact=True)
+    await playwright.expect(editor.get_by_label("Модель Брокера")).to_have_value(ATLAS["model"])
+
+    reading, resume = asyncio.Event(), asyncio.Event()
+
+    async def hold_reload(route):
+        reading.set()
+        await resume.wait()
+        await studio_api(route)
+
+    await page.route("**/api/studio/team", hold_reload)
+    await page.route("**/api/studio/agents/atlas", lambda route: route.fulfill(json={**ATLAS, "version": 2}))
+    old_view = team.locator('[data-studio-section="policy"]')
+    await old_view.evaluate("view => view.dataset.beforeReload = ''")
+    try:
+        await editor.get_by_role("button", name="Сохранить версию").click()
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        await editor.wait_for(state="hidden")
+        await playwright.expect(page.locator("#toast")).to_contain_text("Сохранена версия 2")
+        if destination == "section":
+            await go(page, "team", "approvals")
+            await page.wait_for_url("**/#approvals")
+        else:
+            await edit.click()
+            await editor.get_by_label("Имя", exact=True).fill("Черновик новой версии")
+    finally:
+        resume.set()
+    await team.locator("[data-before-reload]").wait_for(state="detached")
+    await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    if destination == "section":
+        await playwright.expect(profile).to_have_count(0)
+    else:
+        await playwright.expect(editor.get_by_label("Имя", exact=True)).to_have_value("Черновик новой версии")
+        await playwright.expect(team.locator("[data-before-agent-reload]")).to_be_attached()
+        await editor.get_by_role("button", name="Отмена", exact=True).click()
+        await playwright.expect(edit).to_be_visible()
+
+
+@pytest.mark.parametrize("destination", ["office", "section", "editor"])
+async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromium, destination):
     page, problems = await open_console(chromium, served, 1280)
     await view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    if destination != "office":
+        await agent_reload_does_not_replace_studio_view(page, destination)
+        assert problems == []
+        return
 
     async def slow_save(route):
         await asyncio.sleep(1.5)

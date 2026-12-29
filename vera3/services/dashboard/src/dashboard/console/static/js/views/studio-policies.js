@@ -46,7 +46,7 @@ export function studioPolicies(ctx,data,openProfile){
   const saved=data.catalog.filter(a=>!ctx.agents.includes(a));
   const paused=data.allPlans.filter(p=>!data.plans.includes(p));
   const full={...ctx,agents:data.catalog,team:{...data,agents:data.catalog,plans:data.allPlans}};
-  full.profile=(a,tab)=>openProfile(full,a,tab);
+  full.profile=(a,tab,beforeOpen)=>{if(!beforeOpen||beforeOpen())openProfile(full,a,tab);};
   return box("pad",h("h1",{},"Правила работы Studio"),
     sub("Инструкции и дневные лимиты профилей Studio. Не системные права Офиса."),
     !ctx.agents.length&&empty("Нет рабочих профилей Studio."),
