@@ -47,7 +47,7 @@ front_ready() {
 front_release() {
     local spare="vera3-$1-spare"
     while front_redirect -D "$2" 2>/dev/null; do :; done
-    { docker stop -t 35 "$spare"; docker rm -f "$spare"; } >/dev/null 2>&1 &
+    { docker stop -t 40 "$spare"; docker rm -f "$spare"; } >/dev/null 2>&1 &
     FRONT_STOPPING+=($!)
 }
 

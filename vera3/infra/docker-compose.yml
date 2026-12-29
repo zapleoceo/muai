@@ -701,8 +701,8 @@ services:
       dockerfile: services/dashboard/Dockerfile
     container_name: vera3-dashboard
     stop_signal: SIGTERM
-    # 8 с на запросы (Dockerfile), остальное на остановку фоновых задач и запись счётчиков
-    stop_grace_period: 30s
+    # 20 с на запросы (Dockerfile), остальное на остановку фоновых задач и запись счётчиков
+    stop_grace_period: 40s
     volumes:
       - wa_control:/run/wa:ro
       - zalo_control:/run/zalo:ro
