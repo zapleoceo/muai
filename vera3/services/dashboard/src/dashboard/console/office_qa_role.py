@@ -365,6 +365,46 @@ async def _ask(row: Row, item: Row, revision: int, data: Row, goal: str) -> Any:
     return review.request(memo, text, goal, policy.prompt)
 
 
+async def _merged_checkout(item: Row, data: Row, memo: Row, pull: Row, runs: list[Row]) -> Row | None:
+    """Recover only a link lost after the engine already started this exact review."""
+    if (item["repo"] != "muai" or not data.get("run") or item.get("review_base") or not pull.get("merge_commit_sha")
+            or any(data.get(k) != item[k] for k in ("repo", "pr", "sha"))
+            or any(data.get(k) != memo[k] for k in ("ci", "sha", "base", "tree"))
+            or type(data.get("ci_attempt")) is not int):
+        return None
+
+    def exact(pr, candidates):
+        if (pr.get("number") != item["pr"] or pr.get("state") != "closed" or pr.get("merged") is not True
+                or pr.get("merge_commit_sha") != pull["merge_commit_sha"] or qa_source.pull_problem(item, pr)
+                or pr["base"]["sha"] != data["base"] or len(candidates) >= 100):
+            return None
+        own = [r for r in candidates if qa_source.own_run(item, r)]
+        if any(type(r.get(k)) is not int or r[k] < 1 for r in own for k in ("id", "run_number", "run_attempt")):
+            return None
+        latest = qa_source.latest_run(item, own)
+        if (not latest or sum(r["run_number"] == latest["run_number"] for r in own) != 1
+                or latest.get("pull_requests") != [] or latest.get("id") != data["ci"]
+                or latest.get("run_attempt") != data["ci_attempt"] or latest.get("status") != "completed"
+                or latest.get("conclusion") != "success"):
+            return None
+        return latest
+
+    run = exact(pull, runs)
+    if not run or await github.checkout_proof(item, run, historical=True) != (data["base"], data["tree"]):
+        return None
+    if await github.landed_tree(item["repo"], pull, parents=(data["base"], item["sha"])) != data["tree"]:
+        return None
+    # A rerun, another workflow run or a revert may have arrived during the receipt reads.
+    fresh = await _review_pull(item)
+    latest = exact(fresh, await github.runs_of(item["repo"], item["sha"]))
+    if not latest or latest["run_number"] != run["run_number"]:
+        return None
+    # The immutable parents and the running review together prove this PR link.
+    link = {k: fresh[k] for k in ("number", "base", "head")}
+    return _verified_run(item, fresh, {**latest, "pull_requests": [link],
+                                       "landed_merge": fresh["merge_commit_sha"]}, data["tree"])
+
+
 async def _build(item: Row, revision: int, data: Row, memo: Row) -> tuple[Any, Row, list[Row]]:
     """(refusal, pull, runs): right before a verdict the PR, its CI and the tested tree must be unchanged."""
     runs = await github.runs_of(item["repo"], item["sha"])
@@ -378,6 +418,8 @@ async def _build(item: Row, revision: int, data: Row, memo: Row) -> tuple[Any, R
     if problem := qa_source.pull_problem(item, pull):
         return _refuse(item, revision, problem), pull, []
     if pull.get("merged") and not current:
+        if recovered := await _merged_checkout(item, data, memo, pull, runs):
+            return None, pull, [recovered]
         return _manual(item, revision, "PR слит во время проверки, сверьте checkout в логах CI", checkout=True), pull, []
     if not green:
         return roles.Wait("CI этого SHA ещё не завершён успешно", POLL_S), pull, []
@@ -433,6 +475,8 @@ def _decide(answer: roles.Answer) -> Step:
         if state == "wait":
             return roles.Wait(why, POLL_S)
         approved, reason, evidence = done
+        if runs[0].get("landed_merge") and pull.get("merged"):
+            evidence = {**evidence, "landed_merge": pull["merge_commit_sha"]}
         return _passed(item, revision, reason, evidence | {"policy": memo.get("policy")}, approved)
     return step
 

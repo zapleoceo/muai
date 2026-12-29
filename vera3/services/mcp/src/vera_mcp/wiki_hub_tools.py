@@ -88,7 +88,8 @@ def _note(note: NoteView) -> dict[str, Any]:
 def _section(section: SectionView) -> dict[str, Any]:
     return {"section_id": section.id, "title": section.title, "personal": section.personal,
             "created_at": _iso(section.created_at), "closed_sources": section.closed,
-            "notes": [_note(note) for note in section.notes]}
+            "notes": [_note(note) for note in section.notes],
+            "attachments": {"tool": "wiki_attachment_list", "arguments": {"section_id": section.id}}}
 
 
 def _statement(st: Statement) -> dict[str, Any]:

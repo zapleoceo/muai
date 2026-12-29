@@ -224,6 +224,9 @@ services:
       MCP_RO_DATABASE_URL: ${MCP_RO_DATABASE_URL:-}
       # search → brain-search; remember → эмбеддинг через брокер
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+      # Wiki: по номеру узнаётся основной аккаунт телеграма, файл события отдаёт его приёмник
+      TELEGRAM_PHONE: ${TELEGRAM_PHONE:-}
+      TELEGRAM_TOOLS_URL: http://ingestor-telegram:8000
       SEARCH_URL: http://brain-search:8000
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
@@ -523,6 +526,9 @@ services:
       TG_SEND_ALLOWED_CHATS: ${TG_SEND_ALLOWED_CHATS:-}
       TELEGRAM_DUET_CLIENT_ID: ${TELEGRAM_DUET_CLIENT_ID:-}
       DUET_APPROVAL_SECRET: ${DUET_APPROVAL_SECRET:-}
+      # Выпуск BEER AI в один канал без кнопки (docs/beer-ai-acceptance.md)
+      BEER_AI_CHANNEL_ID: ${BEER_AI_CHANNEL_ID:-}
+      BEER_AI_STANDING_POST: ${BEER_AI_STANDING_POST:-0}
       # Прямая отправка Claude Duet (telegram:send.direct): лимит на коннектор.
       TELEGRAM_UPLOAD_STORAGE_MIB: ${TELEGRAM_UPLOAD_STORAGE_MIB:-256}
       TELEGRAM_DUET_DIRECT_PER_MINUTE: ${TELEGRAM_DUET_DIRECT_PER_MINUTE:-10}
@@ -768,6 +774,9 @@ services:
       # Ключ Dashboard → MCP Hub с единственным грантом sniffer/owner.
       SNIFFER_CONNECTOR_KEY: ${SNIFFER_CONNECTOR_KEY:-}
       SNIFFER_OWNER_HUB_TOKEN: ${SNIFFER_OWNER_HUB_TOKEN:-}
+      # Выпуск BEER AI (docs/ai-department.md): отдельный ключ редактора в Хабе и числовой ID канала.
+      EDITOR_HUB_TOKEN: ${EDITOR_HUB_TOKEN:-}
+      BEER_AI_CHANNEL_ID: ${BEER_AI_CHANNEL_ID:-}
       # админка MCP-хаба шифрует секреты апстримов при сохранении (docs/mcp-hub.md)
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
       FINANCE_OBLIGATIONS_IMPORT: ${FINANCE_OBLIGATIONS_IMPORT:-dry-run}

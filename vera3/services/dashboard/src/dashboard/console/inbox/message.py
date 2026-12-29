@@ -8,6 +8,7 @@ import httpx
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, Request, Response
 from vera_shared.inbox import event_repo as repo
+from vera_shared.inbox import media_source as media
 from vera_shared.inbox.read_policy import (
     CHANNELS,
     NAMES,
@@ -23,7 +24,6 @@ from vera_shared.room import privacy
 
 from dashboard.console import whatsapp
 from dashboard.console.inbox import mail_parts
-from dashboard.console.inbox import media_source as media
 
 _MISSING = "Сообщение недоступно"
 _UNAVAILABLE = "Не удалось получить вложения из источника"
@@ -42,7 +42,7 @@ async def _event(request: Request, event_id: int) -> Row:
     return rows[0]
 
 
-async def _files(row: Row, index: int | None = None) -> tuple[list[media.File], bytes | None]:
+async def read_files(row: Row, index: int | None = None) -> tuple[list[media.File], bytes | None]:
     try:
         async with asyncio.timeout(12 if index is None else 60), media.READ_SLOTS:
             if row["source"] == "telegram":
@@ -74,7 +74,7 @@ async def detail(request: Request, event_id: int) -> dict:
     row = await _event(request, event_id)
     problem = ""
     try:
-        files, _ = await _files(row)
+        files, _ = await read_files(row)
     except media.Unavailable:
         files, _ = media.stored(row, None)
         problem = _UNAVAILABLE
@@ -100,26 +100,30 @@ def _image(data: bytes, mime: str) -> bool:
             or (mime == "image/webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP"))
 
 
+def file_response(name: str, mime: str, data: bytes) -> Response:
+    """A private file for the browser: only a verified image opens in place, everything else is downloaded."""
+    image = _image(data, mime)
+    if mime in media.IMAGES and not image:
+        raise HTTPException(415, "Неверный формат изображения")
+    disposition = "inline" if image else "attachment"
+    return Response(data, media_type=mime if image else "application/octet-stream", headers={
+        "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(name, safe='')}",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
+    })
+
+
 async def attachment(request: Request, event_id: int, index: int) -> Response:
     row = await _event(request, event_id)
     if index < 0:
         raise HTTPException(404, "Вложение недоступно")
     try:
-        files, data = await _files(row, index)
+        files, data = await read_files(row, index)
     except media.Unavailable:
         raise HTTPException(502, _UNAVAILABLE) from None
     if index < len(files) and files[index].problem == whatsapp.REVOKED:
         raise HTTPException(410, whatsapp.REVOKED)
     if not data or index >= len(files) or files[index].problem:
         raise HTTPException(404, "Вложение недоступно")
-    item = files[index]
-    image = _image(data, item.mime)
-    if item.mime in media.IMAGES and not image:
-        raise HTTPException(415, "Неверный формат изображения")
-    disposition = "inline" if image else "attachment"
-    return Response(data, media_type=item.mime if image else "application/octet-stream", headers={
-        "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(item.name, safe='')}",
-        "Content-Security-Policy": "default-src 'none'; sandbox",
-        "Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer",
-    })
+    return file_response(files[index].name, files[index].mime, data)

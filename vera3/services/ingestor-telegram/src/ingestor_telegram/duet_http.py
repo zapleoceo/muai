@@ -14,7 +14,13 @@ from vera_shared.auth import internal_secret_ok
 from vera_shared.db import duet_media
 from vera_shared.db import duet_usage as usage
 
-from ingestor_telegram import duet_approved, duet_check, duet_read, duet_send_state
+from ingestor_telegram import (
+    duet_approved,
+    duet_check,
+    duet_read,
+    duet_send_state,
+    duet_standing,
+)
 from ingestor_telegram.duet_pages import DialogPages
 from ingestor_telegram.duet_requests import MODELS, Operation, Prepare, Status
 
@@ -59,6 +65,12 @@ def router(client: TelegramClient) -> APIRouter:
         await usage.finish(audit_id, "done")
         return result
 
+    async def _delivered(who: str | usage.HubCaller, result: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(who, usage.HubCaller) or who.agent != duet.EDITOR:
+            return result
+        return await duet_standing.deliver(
+            result, lambda pending_id: duet_approved.execute_approved(client, pending_id))
+
     async def serve(operation: str, who: str | usage.HubCaller, request: Request) -> dict[str, Any]:
         try:
             initial = await usage.check_scope(who, operation)
@@ -66,13 +78,15 @@ def router(client: TelegramClient) -> APIRouter:
                 args = MODELS[operation].model_validate(await request.json())
             except ValueError:
                 raise usage.Denied(422, "invalid_arguments") from None
+            if isinstance(who, usage.HubCaller) and who.agent == duet.EDITOR:
+                await duet_standing.check_arguments(args)
             if isinstance(args, Prepare) and (args.request_id is None) == isinstance(who, usage.HubCaller):
                 # Hub sends must carry a request_id; the OAuth connector never has one.
                 raise usage.Denied(422, "invalid_arguments")
             if isinstance(args, Prepare) and args.task_id and args.request_id is None:
                 raise usage.Denied(422, "invalid_arguments")
             if isinstance(args, Prepare) and (seen := await duet_send_state.replayed(args, initial.family_id)):
-                return seen  # a retry costs no quota and never touches Telegram
+                return await _delivered(who, seen)  # a retry costs no quota and never touches Telegram
             audit_id = await usage.reserve(who, operation, getattr(args, "chat_id", None),
                                            review_part=isinstance(args, duet_check.CheckSend) and args.part is not None)
             if isinstance(args, duet_check.CheckSend):
@@ -100,7 +114,7 @@ def router(client: TelegramClient) -> APIRouter:
                     await usage.finish(audit_id, "denied")
                     raise
             await usage.finish(audit_id, "done", getattr(args, "message_id", None))
-            return result
+            return await _delivered(who, result) if isinstance(args, Prepare) else result
         except usage.Denied as exc:
             log.info("telegram_duet %s: %s", operation, exc.reason)
             raise HTTPException(exc.status, exc.reason) from None
@@ -122,7 +136,7 @@ def router(client: TelegramClient) -> APIRouter:
                                   os.environ.get("INTERNAL_SECRET")):
             raise HTTPException(401, "invalid_grant")
         agent = request.headers.get("x-vera-hub-agent", "")
-        if agent not in duet.HUB_AGENTS or operation not in duet.HUB_OPERATIONS:
+        if operation not in duet.hub_operations(agent):
             raise HTTPException(403, "insufficient_scope")
         return await serve(operation, usage.HubCaller(agent), request)
 

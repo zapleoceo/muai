@@ -18,7 +18,8 @@ AUDIT_KIND = "wiki_hub"
 #: Who may be the reader of personal sections. Another hub agent with the right gets `Reader.UNKNOWN`: nothing.
 PERSONAL_AGENTS = frozenset({duet.ACTOR, "dot"})
 TOOLS = ("wiki_topics", "wiki_topic", "wiki_search", "wiki_section_create", "wiki_note_add", "wiki_note_edit",
-         "wiki_note_retract", "wiki_note_history")
+         "wiki_note_retract", "wiki_note_history", "wiki_attachment_list", "wiki_attachment_file",
+         "wiki_attachment_attach", "wiki_attachment_detach", "wiki_photo_section")
 
 
 def reader_for(agent: str) -> Reader:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -12,7 +13,14 @@ from vera_shared.redact_view import redact_tree
 
 from dashboard.console import studio, studio_broker
 from dashboard.console.department import adapters as ops
-from dashboard.console.department import memory, public_releases, reads
+from dashboard.console.department import (
+    editor_cover,
+    editor_media,
+    memory,
+    public_news,
+    public_releases,
+    reads,
+)
 from dashboard.console.studio_team import sources
 from dashboard.console.studio_team.plans import Form
 
@@ -25,6 +33,12 @@ class Tool:
     run: Callable[..., Awaitable[Any]]
     form: type[BaseModel] = Form
     write: bool = False
+    dated: bool = False  # needs the planned time of the event, which the agent cannot choose
+
+
+class EditorialPost(Form):
+    target: editor_media.Target
+    caption: str
 
 
 _SERVICES = {"office": "Офис", "vera": "Вера", "broker": "Брокер", "knowledge": "Центр правды",
@@ -54,6 +68,10 @@ _TOOLS = {
     "knowledge.list": Tool("Список документов", ops.list_documents),
     "knowledge.read": Tool("Прочитать документ", ops.read_document, ops.ReadDocument),
     "knowledge.save": Tool("Сохранить документ", ops.save_document, ops.SaveDocument, write=True),
+    "editor.text_photo": Tool("Подготовить выпуск BEER AI", editor_media.queue, EditorialPost, write=True,
+                              dated=True),
+    "editor.cover": Tool("Обложка BEER AI на неделю", editor_cover.cover, editor_cover.Order, write=True, dated=True),
+    "editor.public_search": Tool("Новости недели из официальных лент и интерес к ним", public_news.search, dated=True),
     "editor.release_notes": Tool("Опубликованные релизы публичного репозитория", public_releases.releases,
                                  public_releases.ReleaseQuery),
 }
@@ -112,13 +130,18 @@ def validate(tool: str, args: Row, *, document_ids: list[str] | None = None) -> 
     return params
 
 
-async def execute(tool: str, args: Row, request_id: str, *, document_ids: list[str] | None = None) -> Row:
+async def execute(tool: str, args: Row, request_id: str, *, document_ids: list[str] | None = None,
+                  scheduled_at: datetime | None = None) -> Row:
     params = validate(tool, args, document_ids=document_ids)
     spec = _TOOLS[tool]
     if spec.write:
         if not isinstance(request_id, str) or not request_id.strip():
             raise HTTPException(422, "Укажите идентификатор операции")
         params["request_id"] = request_id
+    if spec.dated:
+        if scheduled_at is None:
+            raise HTTPException(422, "У события нет планового времени выпуска")
+        params["scheduled_at"] = scheduled_at
     if tool == "knowledge.list":
         params["document_ids"] = document_ids
     data = await spec.run(**params)

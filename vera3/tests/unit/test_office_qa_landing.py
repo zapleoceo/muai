@@ -139,7 +139,8 @@ def _serve(github, *commits):  # noqa: F811
     def handle(request):
         path = request.url.path
         if path.endswith(f"/git/commits/{MERGE}"):
-            return httpx.Response(200, json={"sha": MERGE, "tree": {"sha": getattr(github, "landed_tree", "c" * 40)}})
+            return httpx.Response(200, json={"sha": MERGE, "tree": {"sha": getattr(github, "landed_tree", "c" * 40)},
+                                             "parents": getattr(github, "parents", [])})
         if path.endswith("...master"):
             return httpx.Response(200, json={"behind_by": 0, "total_commits": len(commits), "commits": list(commits)})
         if path.endswith("/commits"):
@@ -320,6 +321,47 @@ async def test_landed_pass_rechecks_independence_after_network_read(engine, gith
     await poll()
     assert changed and len(await events(engine, "qa_passed")) == 1
     assert await state() == "qa_fallback"
+
+
+@pytest.mark.parametrize("case", ["exact", "parents", "tree", "base", "foreign", "checkout", "rerun", "newer", "race"])
+async def test_merge_drops_ci_link_during_review(engine, github, served, case, monkeypatch):  # noqa: F811
+    await card(engine)
+    await submit()
+    await poll()
+    assert await state() == "qa_running"
+    served(commit(MERGE))
+    github.parents = [{"sha": "b" * 40}, {"sha": SHA}]
+    github.runs[0]["pull_requests"] = []
+    if case == "parents":
+        github.parents.reverse()
+    elif case == "tree":
+        github.landed_tree = OTHER
+    elif case == "base":
+        github.pull["base"]["sha"] = OTHER
+    elif case == "foreign":
+        github.runs[0]["pull_requests"] = [{"number": 8, "head": {"sha": SHA}}]
+    elif case == "checkout":
+        github.checkout_base = OTHER
+    elif case == "rerun":
+        github.runs[0]["run_attempt"] = 2
+    elif case == "newer":
+        github.runs.append(run(id=30, run_number=6, pull_requests=[], conclusion="failure"))
+    elif case == "race":
+        original = office_qa_github.checkout_proof
+
+        async def checkout(*args, **kwargs):
+            proof = await original(*args, **kwargs)
+            github.runs.append(run(id=30, run_number=6, pull_requests=[], status="in_progress"))
+            return proof
+
+        monkeypatch.setattr(office_qa_github, "checkout_proof", checkout)
+    await drive([answer()])
+    assert await state() == ("qa_passed" if case == "exact" else "qa_fallback")
+    if case == "exact":
+        [passed] = await events(engine, "qa_passed")
+        assert passed.data["landed_merge"] == MERGE
+    if case == "race":
+        assert len(github.runs) == 2
 
 
 async def test_the_engine_waits_for_green_ci_of_a_merged_revision(engine, github, served):  # noqa: F811

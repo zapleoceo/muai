@@ -76,16 +76,24 @@ class _Known:
     maybe: int = 0
 
 
+async def stops(s: AsyncSession, instance_id: str | None) -> bool:
+    """Is a low or unknown rest a refusal for this instance. Only for a server executor: the subscription of a
+    session is limited by its provider, here the number is only told (decision of the owner)."""
+    principal = await _principal(s, instance_id)
+    return bool(principal and pm_access.is_server(principal))
+
+
 class Gate:
-    """May the queue give the next card to this instance. Without proof of what is left it gives none."""
+    """May the queue give the next card to this instance. A server executor needs a proof of what is left."""
 
     def __init__(self, instance_id: str | None) -> None:
         self._me = instance_id
+        self._stops = False
         self.left: Left | None = None
 
     @property
     def shut(self) -> Why | None:
-        return self.left.why if self.left and not self.left.cards else None
+        return self.left.why if self._stops and self.left and not self.left.cards else None
 
     async def opens(self, s: AsyncSession, card: CardKey) -> bool:
         if batch_mode() != "on":
@@ -93,22 +101,23 @@ class Gate:
         if self.shut:  # nothing gets better during one request, but a run that already exists is finished
             return await _finishes_run(s, await _principal(s, self._me), card)
         self.left = await cards_left(s, self._me, card) if self._me else UNKNOWN
+        self._stops = not self.left.cards and await stops(s, self._me)
         if self.shut:
             log.info("no card for %s: %s", self._me, self.shut)
         return not self.shut
 
 
 async def first_with_quota(s: AsyncSession, card: CardKey, ranked: Iterable[str]) -> str | None:
-    """Who gets the offer. Only a session with a known room, the card stays free for the others."""
+    """Who gets the offer. A server executor only with a known room, the card stays free for the others."""
     for ident in ranked:
-        if batch_mode() != "on" or (left := await cards_left(s, ident, card)).cards:
+        if batch_mode() != "on" or not await stops(s, ident) or (left := await cards_left(s, ident, card)).cards:
             return ident
         log.info("no offer for %s: %s", ident, left.why)
     return None
 
 
 async def nobody_has_room(s: AsyncSession, card: CardKey) -> bool:
-    """Executors are here, and the subscription of none of them allows a card. For the one who tells the owner."""
+    """Only server executors are here, and the subscription of none of them allows a card. For the one who tells the owner."""
     if batch_mode() != "on":
         return False
     row, inst, since = OfficeExecutorRow, RoomLeaseInstanceRow, utc_naive_now() - QUOTA_STALE
@@ -116,7 +125,7 @@ async def nobody_has_room(s: AsyncSession, card: CardKey) -> bool:
         row.executor_id == inst.instance_id, row.epoch == inst.epoch)).where(
         inst.last_seen_at >= since).order_by(inst.instance_id)))
     for ident in here:
-        if (await cards_left(s, ident, card)).cards:
+        if not await stops(s, ident) or (await cards_left(s, ident, card)).cards:
             return False
     return bool(here)
 

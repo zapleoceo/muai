@@ -36,7 +36,8 @@ async def start(seen: st.Row) -> bool:
         fixed = {"id": None, "rev": 0, "source": "schedule", "title": row["title"], "agent": step["agent"],
                  "prompt": step["prompt"], "plan": {"id": plan["id"], "rev": plan["rev"]}}
         # The conversation id does not depend on the hour: the next run reads the previous report.
-        payload = {"conversation_id": f"plan:{plan['id']}", "started_at": row["at"]}
+        payload = {"conversation_id": f"plan:{plan['id']}", "started_at": row["at"],
+                   "scheduled_at": row.get("scheduled_at") or row["at"]}
         event = await routing.accept("schedule", "plan", row["id"], payload, fixed=fixed,
                                      priority=row["priority"])
         await engine.change(row, "running", "Сервер собирает данные", department=event["id"])

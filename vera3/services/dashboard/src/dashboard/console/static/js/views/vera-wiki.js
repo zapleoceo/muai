@@ -2,6 +2,7 @@
 import { arrive, reloadPage } from "../apps.js";
 import { api, box, button, errorPanel, fill, h, number, stamp, sub, tag, toast } from "../kit.js";
 import { candidatesView } from "./vera-wiki-candidates.js";
+import { attachmentsView, photoSectionButton } from "./vera-wiki-files.js";
 import { eventWindow } from "./vera-event.js";
 
 /** «1 факт», «3 факта», «7 фактов». */
@@ -83,7 +84,8 @@ export function wikiView(root, { open, params } = {}) {
     box("wiki-head", h("h3", {}, section.title), section.personal && tag("Личное", "good")),
     section.notes.length ? h("ul", { class: "rows wiki-notes" }, ...section.notes.map(noteLine))
       : h("p", { class: "muted" }, "Записей пока нет."),
-    section.closed ? sub(`Не показано: ${plural(section.closed, "запись", "записи", "записей")}, источник недоступен.`) : null);
+    section.closed ? sub(`Не показано: ${plural(section.closed, "запись", "записи", "записей")}, источник недоступен.`) : null,
+    attachmentsView(section.id));
 
   const topicRow = (topic) => h("li", {},
     h("button", { type: "button", class: "row-link", onclick: () => show(topic.key) },
@@ -179,7 +181,8 @@ export function wikiView(root, { open, params } = {}) {
       fill(page, box("toolbar", leave, person), title, sub(`${topic.kind} · ${factsOf(topic)}`),
         tree,
         h("ul", { class: "rows wiki-facts" }, ...topic.items.map(fact)), rest,
-        ...topic.sections.map(sectionBlock));
+        ...topic.sections.map(sectionBlock),
+        topic.owner_page && photoSectionButton(topic.sections, () => show(key)));
       if (tree) void showFamily(tree);
       title.focus({ preventScroll: true });
       root.closest(".content")?.scrollTo?.({ top: 0 });

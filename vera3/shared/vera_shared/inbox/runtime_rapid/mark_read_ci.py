@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, Select, cast, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
@@ -100,19 +100,25 @@ async def _safe_card(s: AsyncSession, card: Task) -> bool:
             and not _owners(card) and not (await owner_block(s, card)).active)
 
 
+def _incident(task_id: str, key: str) -> Select[tuple[TaskEvent]]:
+    """The recorded failure of this very attempt. A run number of GitHub does not fit an INTEGER."""
+    _, repo, run, attempt = key.split(":")
+    return select(TaskEvent).where(
+        TaskEvent.room == ROOM, TaskEvent.task_id == task_id,
+        TaskEvent.kind == "ci_failed", TaskEvent.agent == AGENT, TaskEvent.source_kind == SERVICE,
+        TaskEvent.data["repo"].as_string() == repo,
+        cast(TaskEvent.data["run_id"].as_string(), BigInteger) == int(run),
+        TaskEvent.data["run_attempt"].as_integer() == int(attempt),
+    ).order_by(TaskEvent.id.desc()).limit(1)
+
+
 async def _handled_incident(s: AsyncSession, card: Task, key: str, pm_hold: tuple[str, int] | None) -> bool:
     """A verified attempt handed to its actual source PR is being handled despite the wait."""
     dependency = pm_hold[0] if pm_hold else incident_dependency(card)
     if dependency is None or (await pause_state(s, ROOM, card.task_id))[BY_HOLDER]:
         return False
     _, repo, run, attempt = key.split(":")
-    event = await s.scalar(select(TaskEvent).where(
-        TaskEvent.room == ROOM, TaskEvent.task_id == card.task_id,
-        TaskEvent.kind == "ci_failed", TaskEvent.agent == AGENT, TaskEvent.source_kind == SERVICE,
-        TaskEvent.data["repo"].as_string() == repo,
-        TaskEvent.data["run_id"].as_integer() == int(run),
-        TaskEvent.data["run_attempt"].as_integer() == int(attempt),
-    ).order_by(TaskEvent.id.desc()).limit(1))
+    event = await s.scalar(_incident(card.task_id, key))
     if event is None or not isinstance(event.data, dict):
         return False
     prs, sha = event.data.get("prs"), event.data.get("head_sha")

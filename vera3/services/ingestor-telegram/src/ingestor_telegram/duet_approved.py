@@ -9,7 +9,7 @@ from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 from vera_shared.office import outbound_owner
 
-from ingestor_telegram import duet_check
+from ingestor_telegram import duet_check, duet_standing
 from ingestor_telegram import duet_dialogs as telegram
 
 
@@ -20,7 +20,7 @@ class _Voided(usage.Denied):
 
 
 async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str, Any]:
-    """Send one row approved by the owner or by a recorded check; every outcome clears its text."""
+    """Send one row approved by the owner, by a recorded check or by his standing decision; every outcome clears its text."""
     item = await pending.take_approved(pending_id)
     if item is None:
         raise usage.Denied(409, "not_approved_or_revoked")
@@ -46,7 +46,7 @@ async def execute_approved(client: TelegramClient, pending_id: str) -> dict[str,
         if (card and item.attachment_id and item.notice_message_id is None
                 and not await outbound_owner.words_of(card.room, card.task_id)):
             raise usage.Denied(409, "check_required")
-        voided = await pending.final_check(item.id)
+        voided = "revoked" if duet_standing.withdrawn(item) else await pending.final_check(item.id)
         if voided is not None:
             raise _Voided(voided)
 

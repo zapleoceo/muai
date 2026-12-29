@@ -65,29 +65,19 @@ class _ReviewBlock:
     text: str
 
 
-async def enter(*, room: str, task_id: str, owner: str | None, pr_url: str, why: str | None = None) -> bool:
-    """Свободная сданная карточка без другого ожидания встаёт в очередь выпуска. False — не встала."""
+async def enter(s: AsyncSession, row: RoomTaskRow, owner: str | None, pr_url: str, why: str | None = None) -> bool:
+    """Свободная сданная карточка без другого ожидания встаёт в очередь выпуска. False — не встала.
+    Строку блокирует и запись фиксирует вызывающий."""
+    if row.status != "blocked" or row.waiting_until is not None or not await releasable(s, row):
+        return False  # пауза, ожидание или вопрос владельца: очередь их не снимает
     now = utc_naive_now()
-    try:
-        async with get_session() as s:
-            row = await _locked(s, room, task_id)
-            if (row is None or row.status != "blocked" or row.lease_holder is not None
-                    or row.waiting_until is not None or (await owner_block(s, row)).active):
-                return False  # пауза, ожидание или вопрос владельца: очередь их не снимает
-            seen = await s.scalar(select(func.max(RoomMessageRow.id)).where(
-                RoomMessageRow.room == room, RoomMessageRow.task_id == task_id)) or 0
-            row.waiting_until = release_queue.due_at(owner, now)
-            row.waiting_reason = release_queue.reason(owner, pr_url, why)
-            row.updated_at = now
-            await record_event(s, room=room, task_id=task_id, kind="metadata_updated", source_kind=SERVICE,
-                               text=row.waiting_reason,
-                               data={"action": QUEUED, "owner": owner, "pr": pr_url, "seen": seen,
-                                     "due": row.waiting_until.isoformat()})
-            await s.commit()
-            return True
-    except Exception as exc:  # очередь не должна терять уже сданный прогон
-        log.warning("release queue of %s not written: %s", task_id, type(exc).__name__)
-        return False
+    row.waiting_until = release_queue.due_at(owner, now)
+    row.waiting_reason = release_queue.reason(owner, pr_url, why)
+    row.updated_at = now
+    await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", source_kind=SERVICE,
+                       text=row.waiting_reason, data={"action": QUEUED, "owner": owner, "pr": pr_url,
+                                                      "due": row.waiting_until.isoformat()})
+    return True
 
 
 async def _hand_in(s, room: str, task_id: str) -> RoomTaskEventRow | None:
@@ -99,13 +89,8 @@ async def _hand_in(s, room: str, task_id: str) -> RoomTaskEventRow | None:
 
 
 async def _seen(s, hand_in: RoomTaskEventRow) -> int:
-    """Последнее сообщение до постановки этой сдачи в очередь, а без очереди — до самой сдачи."""
-    ev, msg = RoomTaskEventRow, RoomMessageRow
-    data = await s.scalar(select(ev.data).where(
-        ev.room == hand_in.room, ev.task_id == hand_in.task_id, ev.kind == "metadata_updated", ev.id > hand_in.id,
-        ev.data["action"].as_string() == QUEUED).order_by(ev.id.desc()).limit(1))
-    if data is not None:
-        return int(data.get("seen") or 0)
+    """Последнее сообщение до этой сдачи. Проверяющий пишет и пока идёт CI, до очереди выпуска."""
+    msg = RoomMessageRow
     return await s.scalar(select(func.max(msg.id)).where(
         msg.room == hand_in.room, msg.task_id == hand_in.task_id, msg.created_at <= hand_in.at)) or 0
 
@@ -133,11 +118,16 @@ def _waits(row: RoomTaskRow) -> bool:
                                              and not row.waiting_until and not row.waiting_reason)
 
 
-async def _returnable(s: AsyncSession, row: RoomTaskRow) -> bool:
-    if row.lease_holder is not None or row.pending_handoff_to or row.recovery_hold or not _waits(row):
+async def releasable(s: AsyncSession, row: RoomTaskRow) -> bool:
+    """Карточку никто не ведёт и не передаёт, владелец её не откладывал и вопроса к нему нет."""
+    if row.lease_holder is not None or row.pending_handoff_to or row.recovery_hold:
         return False
     until = await snooze_until(s, row.room, row.task_id)
     return (until is None or until <= utc_naive_now()) and not (await owner_block(s, row)).active
+
+
+async def _returnable(s: AsyncSession, row: RoomTaskRow) -> bool:
+    return _waits(row) and await releasable(s, row)
 
 
 async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | None) -> _ReviewBlock | None:
@@ -170,46 +160,88 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
     return _ReviewBlock(handed, hand_in_id, fence, text) if text else None
 
 
+async def remarks_since(s, row: RoomTaskRow) -> list[str]:
+    """Что проверяющие написали после последней сдачи серверного исполнителя."""
+    hand_in = await _hand_in(s, row.room, row.task_id)
+    return [_said(m) for m in await _remarks(s, row, hand_in)] if hand_in else []
+
+
+def _said(message: dict) -> str:
+    return f"{message['from']}: {redact_view(message['body'].strip())[:MAX_REMARK]}"
+
+
 async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = None) -> None:
     room, task_id = row_key
+    over = await _return_locked(room, task_id, client)
+    if over is None:
+        return
+    # Сообщение берёт ту же строку карточки: писать его можно только после её освобождения.
+    developer, reworks = over
+    await post_alert(
+        f"broker-reworks:{room}:{task_id}:{reworks + 1}", developer,
+        f"Карточка {task_id}: к PR есть замечания, но доработок уже {reworks}, "
+        "больше серверные исполнители сами не берут. Решите, кто её доведёт.", room=room, task_id=task_id)
+
+
+async def _return_locked(room: str, task_id: str, client: httpx.AsyncClient | None) -> tuple[str, int] | None:
+    """Вернуть карточку разработчику. Ответ: кто сдал и сколько было доработок, если предел исчерпан."""
     block = await _github_block(room, task_id, client)
     async with get_session() as s:
         row = await _locked(s, room, task_id)
         if row is None or not await _returnable(s, row):
-            return
+            return None
         past = await pickup_returns(s, room, task_id)
         hand_in = await _hand_in(s, room, task_id)
         if not (past.submitted and past.by_broker) or hand_in is None:
-            return  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
+            return None  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
         developer = hand_in.agent
         found = await _remarks(s, row, hand_in)
         stopped = (block is not None and past.handed == block.version
                    and hand_in.id == block.hand_in_id and row.fencing_token == block.fence)
         if not found and not stopped:
-            return
+            return None
         if past.reworks >= REWORK_LIMIT:
-            asked = f"{room}:{task_id}:{past.reworks + 1}"
-            await post_alert(
-                f"broker-reworks:{asked}", developer,
-                f"Карточка {task_id}: к PR есть замечания, но доработок уже {past.reworks}, "
-                "больше серверные исполнители сами не берут. Решите, кто её доведёт.", room=room, task_id=task_id)
-            return
-        parts = [f"{m['from']}: {redact_view(m['body'].strip())[:MAX_REMARK]}" for m in found]
+            return developer, past.reworks
+        parts = [_said(m) for m in found]
         if block is not None and stopped:
             parts.append(f"{GITHUB}: {block.text[:MAX_REMARK]}")
-        text = "\n".join(parts)
         line = (f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли сообщением" if found
                 else "Проверяющий остановил PR на GitHub")
-        now = utc_naive_now()
-        clear_holder_wait(row)
-        return_to_queue(row, by=By.REMARK, now=now)
-        row.note = f"{line}. Карточка вернулась разработчику. {row.note or ''}"[:MAX_NOTE]
-        await record_event(s, room=room, task_id=task_id, kind="unblocked", agent=developer,
-                           source_kind=SERVICE, text=line,
-                           data={"action": REVIEW_REMARK, "remarks": text, "why": WHY if found else WHY_GITHUB,
-                                 "from_base": False,
-                                 "messages": [m["id"] for m in found]})
-        await s.commit()
+        await _hand_back(s, row, developer, parts, line, WHY if found else WHY_GITHUB, [m["id"] for m in found])
+        return None
+
+
+async def _hand_back(s: AsyncSession, row: RoomTaskRow, developer: str, parts: list[str], line: str, why: str,
+                     message_ids: list[int]) -> None:
+    clear_holder_wait(row)
+    return_to_queue(row, by=By.REMARK, now=utc_naive_now())
+    row.note = f"{line}. Карточка вернулась разработчику. {row.note or ''}"[:MAX_NOTE]
+    await record_event(s, room=row.room, task_id=row.task_id, kind="unblocked", agent=developer,
+                       source_kind=SERVICE, text=line,
+                       data={"action": REVIEW_REMARK, "remarks": parts[0], "more": parts[1:], "why": why,
+                             "from_base": False, "messages": message_ids})
+    await s.commit()
+
+
+async def needs_rework(s: AsyncSession, row: RoomTaskRow) -> bool:
+    """Есть замечания, с которыми разработчик ещё может вернуться: о выпуске не просят."""
+    return bool(await remarks_since(s, row)
+                and (await pickup_returns(s, row.room, row.task_id)).reworks < REWORK_LIMIT)
+
+
+async def return_remarked(s: AsyncSession, row: RoomTaskRow) -> bool:
+    """Замечания, пришедшие за время CI, возвращают карточку вместо запроса на выпуск. Пауза её оставляет."""
+    until = await snooze_until(s, row.room, row.task_id)
+    if (until and until > utc_naive_now()) or (await owner_block(s, row)).active or not await needs_rework(s, row):
+        return False
+    hand_in = await _hand_in(s, row.room, row.task_id)
+    found = await _remarks(s, row, hand_in) if hand_in else []
+    if not hand_in or not found:
+        return False
+    await _hand_back(s, row, hand_in.agent, [_said(m) for m in found],
+                     f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли за время CI",
+                     WHY, [m["id"] for m in found])
+    return True
 
 
 class RemarkWatch:

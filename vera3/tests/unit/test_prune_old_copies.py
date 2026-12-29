@@ -24,14 +24,15 @@ esac
 """
 
 
-def _run(tmp_path: Path, images: list[tuple[int, str, str, str]], used: str = "run", **env: str) -> set[str]:
+def _run(tmp_path: Path, images: list[tuple[int, str, str, str]], used: str = "run", **env: str | None) -> set[str]:
     (tmp_path / "docker").write_bytes(_DOCKER.encode())
     (tmp_path / "docker").chmod(0o755)
     rows = "".join(f"2026-12-{day:02d} 10:00:00 +0000 UTC|{repo}|{tag}|{image}\n" for day, repo, tag, image in images)
     (tmp_path / "images").write_bytes(rows.encode())
     (tmp_path / "used").write_bytes(f"used|{used}\n".encode())
     path = f"{tmp_path.as_posix()}{os.pathsep}{os.environ['PATH']}"
-    subprocess.run(["sh", SCRIPT.as_posix()], env={**os.environ, "PATH": path, "IMAGE_PRUNE_REPOS": "academy-api aibroker-api aibroker-agent-worker", **env},
+    merged = {**os.environ, "PATH": path, "IMAGE_PRUNE_REPOS": "academy-api aibroker-api aibroker-agent-worker", **env}
+    subprocess.run(["sh", SCRIPT.as_posix()], env={k: v for k, v in merged.items() if v is not None},
                    capture_output=True, timeout=60, check=False)
     removed = tmp_path / "removed"
     return set(removed.read_text(encoding="utf-8").split()) if removed.exists() else set()
@@ -85,6 +86,17 @@ def test_a_tag_moved_meanwhile_is_kept(tmp_path: Path) -> None:
     assert _run(tmp_path, _ACADEMY) == set()
 
 
-def test_the_shipped_manifest_touches_no_foreign_repository(tmp_path: Path) -> None:
+def test_the_shipped_manifest_cleans_only_the_four_agreed_repositories(tmp_path: Path) -> None:
+    """The compose file passes no IMAGE_PRUNE_REPOS, so production reads the list of retention.sh."""
+    agreed = ("academy-api", "aibroker-api", "aibroker-agent-worker", "aibroker-agent-opencode")
+    images = [(day, repo, tag, f"{repo}-{tag}")
+              for repo in (*agreed, "sim-backend", "sniffer")
+              for day, tag in ((28, "latest"), (20, "previous"), (27, "aaaaaaa"), (26, "bbbbbbb"), (25, "busy123"),
+                               (24, "before-20261229"))]
+    images.append((23, "aibroker-api", "ccccccc", "running"))
+    assert _run(tmp_path, images, used="running", IMAGE_PRUNE_REPOS=None) == {f"{repo}:bbbbbbb" for repo in agreed}
+
+
+def test_an_empty_manifest_switches_the_cleanup_off(tmp_path: Path) -> None:
     assert _run(tmp_path, _ACADEMY, IMAGE_PRUNE_REPOS="") == set()
 
