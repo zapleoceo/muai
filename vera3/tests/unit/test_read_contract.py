@@ -40,6 +40,7 @@ LISTS = {
     "room_history": ([{}], "plain"), "room_tasks": ([{}, {"queue": "open"}], "plain-"),
     "room_task_inventory": ([{}], "plain-"), "room_task_changes": ([{"after_id": 0}], "plain-"),
     "room_task_qa_available": ([{}], "plain-"),
+    "machine_sessions": ([{}, {"computer": "acer"}], "plain-"),
 }
 NEXT = ("task_next", "room_task_next")
 BY_MESSAGE = {"inbox": "message_id", "room_message_get": "id"}
@@ -149,6 +150,8 @@ async def test_a_list_holds_nothing_personal(sqlite_db, name, actor, session):
     joined, _ = await world.build(sqlite_db, actor, session)
     if name in NEXT:
         await world.free_every_card(sqlite_db)
+    if name == "machine_sessions":
+        await world.sits_at(sqlite_db, joined, "Acer")
     variants, ordinary = LISTS[name]
     for arguments in variants:
         if name == "hello":  # its own cards are those of the instance it resumes

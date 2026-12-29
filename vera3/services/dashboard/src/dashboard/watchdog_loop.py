@@ -32,6 +32,7 @@ from dashboard.console.inbox.mark_read_later import ask_later
 from dashboard.console.revision_sync import sync as sync_revisions
 from dashboard.dot_subscription import check_subscription
 from dashboard.loops import pause
+from dashboard.machine_watch import check_leads
 from dashboard.pm_presence import check_presence
 from dashboard.pm_supervision import reconcile_office
 from dashboard.watchdog_blocked import dispatch_blocked
@@ -64,6 +65,7 @@ def steps(janitor_every: int = JANITOR_EVERY,
     (lambda), чтобы подмена в тестах и перезагрузка модуля работали как раньше."""
     return [
         WatchdogStep("pm_presence", lambda: check_presence(), 20),
+        WatchdogStep("machine_leads", lambda: check_leads(), 20),
         WatchdogStep("room_watchdog", lambda: run_once(), 60),
         WatchdogStep("absent_responsible", lambda: replace_absent(), 20),
         WatchdogStep("blocked_dispatch", lambda: dispatch_blocked(), 30),
