@@ -243,7 +243,9 @@ async def test_landed_repeat_does_not_carry_unproven_version(engine, github, ser
     await submit()
     await poll()
     assert len(await events(engine, "qa_passed")) == 1
-    assert await state() in {"qa_fallback", "qa_rejected", "qa_submitted"}
+    unproven = {"red": "qa_submitted", "missing_receipt": "qa_fallback", "foreign_receipt": "qa_fallback",
+                "other_pr": "qa_fallback", "reverted": "qa_rejected"}
+    assert await state() == unproven.get(obstacle, "qa_running")  # a proven build gets a fresh look
 
 
 async def test_landed_repeat_with_same_base_and_other_tree_starts_independent_qa(engine, github, served):  # noqa: F811
@@ -284,7 +286,11 @@ async def test_landed_repeat_rechecks_github_after_checkout(engine, github, serv
     monkeypatch.setattr(office_qa_github, "checkout_proof", checkout)
     await poll()
     assert len(await events(engine, "qa_passed")) == 1
-    assert await state() == "qa_fallback"
+    assert await state() == ("qa_running" if changed == "revert" else "qa_running" if changed == "newer_preview"
+                             else "qa_fallback")
+    if changed == "revert":
+        await drive([answer()])
+        assert await state() == "qa_rejected"
 
 
 async def test_landed_pass_rechecks_independence_after_network_read(engine, github, served, monkeypatch):  # noqa: F811
@@ -323,7 +329,11 @@ async def test_landed_pass_rechecks_independence_after_network_read(engine, gith
     assert await state() == "qa_fallback"
 
 
-@pytest.mark.parametrize("case", ["exact", "parents", "tree", "base", "foreign", "checkout", "rerun", "newer", "race"])
+LINKLESS = {"exact": "qa_passed", "package": "qa_passed", "base": "qa_passed", "foreign": "qa_fallback",
+            "checkout": "qa_fallback", "rerun": "qa_submitted", "newer": "qa_running", "race": "qa_running"}
+
+
+@pytest.mark.parametrize("case", LINKLESS)
 async def test_merge_drops_ci_link_during_review(engine, github, served, case, monkeypatch):  # noqa: F811
     await card(engine)
     await submit()
@@ -331,10 +341,9 @@ async def test_merge_drops_ci_link_during_review(engine, github, served, case, m
     assert await state() == "qa_running"
     served(commit(MERGE))
     github.parents = [{"sha": "b" * 40}, {"sha": SHA}]
-    github.runs[0]["pull_requests"] = []
-    if case == "parents":
-        github.parents.reverse()
-    elif case == "tree":
+    github.pull["head"] = {**github.pull["head"], "ref": "topic"}
+    github.runs[0] |= {"pull_requests": [], "head_branch": "topic"}
+    if case == "package":
         github.landed_tree = OTHER
     elif case == "base":
         github.pull["base"]["sha"] = OTHER
@@ -343,25 +352,38 @@ async def test_merge_drops_ci_link_during_review(engine, github, served, case, m
     elif case == "checkout":
         github.checkout_base = OTHER
     elif case == "rerun":
-        github.runs[0]["run_attempt"] = 2
+        github.runs[0] |= {"run_attempt": 2, "run_started_at": "2026-12-27T15:43:27Z"}
     elif case == "newer":
-        github.runs.append(run(id=30, run_number=6, pull_requests=[], conclusion="failure"))
+        github.runs.append(run(id=30, run_number=6, pull_requests=[], head_branch="topic", conclusion="failure"))
     elif case == "race":
         original = office_qa_github.checkout_proof
 
         async def checkout(*args, **kwargs):
             proof = await original(*args, **kwargs)
-            github.runs.append(run(id=30, run_number=6, pull_requests=[], status="in_progress"))
+            github.runs.append(run(id=30, run_number=6, pull_requests=[], head_branch="topic", status="in_progress"))
             return proof
 
         monkeypatch.setattr(office_qa_github, "checkout_proof", checkout)
     await drive([answer()])
-    assert await state() == ("qa_passed" if case == "exact" else "qa_fallback")
-    if case == "exact":
+    assert await state() == LINKLESS[case]
+    if LINKLESS[case] == "qa_passed":
         [passed] = await events(engine, "qa_passed")
-        assert passed.data["landed_merge"] == MERGE
-    if case == "race":
-        assert len(github.runs) == 2
+        # the tree of a package differs from the tested one, so it is not named as the landed proof
+        assert passed.data.get("landed_merge") == (None if case == "package" else MERGE)
+
+
+async def test_a_card_submitted_after_the_merge_is_reviewed_by_the_server(engine, github, served):  # noqa: F811
+    served(commit(MERGE))
+    github.pull = merged(base={**merged()["base"], "sha": OTHER}, head={**merged()["head"], "ref": "topic"})
+    github.runs = [run(pull_requests=[], head_branch="topic")]
+    github.landed_tree = OTHER
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer()])
+    [passed] = await events(engine, "qa_passed")
+    assert passed.data["base"] == "b" * 40 and passed.data["ci_attempt"] == 1
+    assert not await events(engine, "qa_fallback")
 
 
 async def test_the_engine_waits_for_green_ci_of_a_merged_revision(engine, github, served):  # noqa: F811

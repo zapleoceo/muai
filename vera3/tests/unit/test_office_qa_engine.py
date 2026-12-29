@@ -34,6 +34,7 @@ from vera_shared.room import (
 from vera_shared.room.task_events import record_event
 
 pytestmark = pytest.mark.asyncio
+OTHER = "9" * 40
 KEY = {"room": "main", "task_id": "code"}
 
 
@@ -79,6 +80,8 @@ class GitHub:
                          "status": "completed", "conclusion": "success",
                          "steps": [{"name": "Run actions/checkout@v7", "conclusion": "success"}]}]
             return httpx.Response(200, json={"total_count": len(jobs), "jobs": jobs})
+        if path.startswith("/compare/") and path.endswith("...master"):
+            return httpx.Response(200, json={"behind_by": getattr(self, "base_behind", 0)})
         if path.startswith("/compare/"):
             assert request.headers["accept"] == "application/vnd.github.diff"
             return httpx.Response(200, text=self.diff)
@@ -143,6 +146,10 @@ class Model:
     async def request(self, path, *, post=None, key=None, **params):
         if path.startswith("queues/"):
             return {"ready": True, "no_paid": True}
+        if path == "models":
+            return {"data": [{"id": f"{owner}/{name}", "owned_by": owner, "billing_type": "subscription",
+                              "available": True, "capabilities": ["chat:smart"]}
+                             for owner, name in (("claude-sub", "claude-sonnet-5-5"), ("codex-sub", "gpt-6.1-sol"))]}
         if path != "jobs":
             return self.jobs[int(path.split("/")[1])]
         assert params == {"queue": qa_broker.QUEUE}
@@ -359,12 +366,26 @@ async def test_constant_failure_is_given_to_a_person(engine, github, monkeypatch
             raise RuntimeError
         monkeypatch.setattr(office_qa_role.review, "still_current", fails)
     asked, _ = await drive([answer(model_served=None) if broken == "model" else answer() for _ in range(20)])
-    assert len(asked) == (office_qa_role.FAILURES if broken == "model" else 1)
+    assert len(asked) == (2 * office_qa_role.FAILURES if broken == "model" else 2)
+    first, *_, last = studio_broker.request.__self__.bodies
+    assert "subscription_models" not in first and first["no_paid"] is True
+    assert last["subscription_models"] == ["codex-sub/gpt-6.1-sol"] and last["key_tier"] == "subscription"
     [fallback] = await events(engine, "qa_fallback")
     assert (await last_event())["state"] == "failed"
     assert "recipient" not in fallback.data and f"{office_qa_role.FAILURES} раз подряд" in fallback.text
     async with engine() as s:
         assert not list(await s.scalars(select(RoomMessageRow)))
+
+
+async def test_the_second_model_gives_the_verdict_after_the_first_has_failed(engine, github):
+    await card(engine)
+    await submit()
+    await poll()
+    await drive([answer(model_served=None)] * office_qa_role.FAILURES + [answer(reason="Вторая модель")])
+    [passed] = await events(engine, "qa_passed")
+    assert "Вторая модель" in passed.text and not await events(engine, "qa_fallback")
+    first, second = await events(engine, "qa_running")
+    assert first.data["run"] != second.data["run"] and "вторая попытка" in second.text
 
 
 async def test_broker_failures_hand_the_card_over(engine, github):
@@ -374,6 +395,10 @@ async def test_broker_failures_hand_the_card_over(engine, github):
     broken = [SimpleNamespace(text="", job={"status": "error", "error_code": "timeout"}) for _ in range(9)]
     asked, _ = await drive(broken)
     assert len(asked) == 3 and (await last_event())["state"] == "failed"
+    await poll()
+    assert await state() == "qa_running" and not await events(engine, "qa_fallback")
+    asked, _ = await drive(broken)
+    assert len(asked) == 3
     await poll()
     [fallback] = await events(engine, "qa_fallback")
     assert "timeout" in fallback.text and "recipient" not in fallback.data
@@ -482,19 +507,24 @@ async def test_checkout_recovery_does_not_take_a_reserved_manual_review(engine, 
     assert (await qa_take.assignment(**KEY, revision=taken["revision"], reviewer="claude-duet", sha=SHA))["manual"]
 
 
-async def test_live_base_not_stale_pr_link_controls_checkout(engine, github):
+async def test_a_master_that_moved_after_the_ci_does_not_stop_the_review(engine, github):
     await card(engine)
     await submit()
-    github.live_base = "f" * 40
-    await poll()  # old tested base cannot authorize the new target
-    assert await state() == "qa_fallback"
-    github.checkout_base = github.live_base
-    github.runs = [run(id=30)]  # GitHub link still reports its old base SHA
+    github.checkout_base = "f" * 40  # the receipt, not the link or the tip of master, names the tested base
     await poll()
     assert await state() == "qa_running"
     await drive([answer()])
     [passed] = await events(engine, "qa_passed")
-    assert passed.data["base"] == github.live_base and passed.data["ci"] == 30
+    assert passed.data["base"] == "f" * 40 and passed.data["tree"] == TREE
+    assert f"/compare/{'f' * 40}...{SHA}" in github.calls and not await events(engine, "qa_fallback")
+
+
+async def test_a_base_outside_master_is_no_proof(engine, github):
+    await card(engine)
+    await submit()
+    github.checkout_base, github.base_behind = "f" * 40, 1
+    await poll()
+    assert await state() == "qa_fallback"
 
 
 @pytest.mark.parametrize("obstacle", [None, "old_only", "missing_job", "missing_time", "wrong_tree", "old_time", "wrong_source", "mixed_docs"])
@@ -693,13 +723,57 @@ async def test_ci_that_turned_red_blocks_the_verdict(engine, github):
     assert waits and await state() == "qa_running" and not await events(engine, "qa_passed")
 
 
-@pytest.mark.parametrize("change", [{"head": {"sha": BASE, "repo": REPO}}, {"state": "closed"}])
-async def test_stale_submission_returns_to_the_developer(engine, github, change):
+async def test_closed_pull_request_returns_to_the_developer(engine, github):
     await card(engine)
     await submit()
-    github.pull = pull(**change)
+    github.pull = pull(state="closed")
     await poll()
     assert await state() == "qa_rejected" and not await store.rows()
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["queued", "running"])
+async def test_the_review_follows_the_last_sha_of_the_pull_request(engine, github, started):
+    await card(engine)
+    await submit()
+    if started:
+        await poll()
+    github.pull = pull(head={"sha": OTHER, "repo": REPO})
+    await (drive([answer()]) if started else poll())
+    assert await state() == "qa_submitted" and not await events(engine, "qa_rejected")
+    first, second = await events(engine, "qa_submitted")
+    assert (first.data["sha"], second.data["sha"]) == (SHA, OTHER) and second.data["developer"] == "dot"
+    async with engine() as s:
+        assert [m.to_agent for m in await s.scalars(select(RoomMessageRow))] == ["dot"]
+        row = await s.get(RoomTaskRow, ("main", "code"))
+        assert {name for name, _ in (await qa_queue.authors_of(s, [row]))["code"]} == {"dot"}
+
+
+async def test_a_stopped_checkout_follows_the_last_sha_too(engine, github):
+    await card(engine)
+    await submit()
+    github.no_receipt = True
+    await poll()
+    assert await state() == "qa_fallback"
+    github.pull = pull(head={"sha": OTHER, "repo": REPO})
+    await poll()
+    assert await state() == "qa_submitted"
+
+
+async def test_a_draft_is_reviewed(engine, github):
+    await card(engine)
+    await submit()
+    github.pull = pull(draft=True)
+    await poll()
+    await drive([answer()])
+    assert await state() == "qa_passed"
+
+
+async def test_a_draft_without_a_receipt_waits_for_the_full_run(engine, github):
+    await card(engine)
+    await submit()
+    github.pull, github.no_receipt = pull(draft=True), True
+    await poll()
+    assert await state() == "qa_submitted"
 
 
 async def test_binary_file_goes_to_a_person(engine, github):
@@ -776,7 +850,11 @@ async def test_green_rerun_during_review_does_not_authorize_old_attempt(engine, 
     await poll()
     github.runs = [run(run_attempt=2)]
     await drive([answer()])
-    assert await state() == "qa_fallback" and not await events(engine, "qa_passed")
+    assert await state() == "qa_submitted" and not await events(engine, "qa_passed")
+    await poll()
+    await drive([answer()])
+    [passed] = await events(engine, "qa_passed")
+    assert passed.data["ci_attempt"] == 2
 
 
 async def test_verdict_of_a_person_is_not_carried_to_that_person(engine, github):
@@ -796,16 +874,18 @@ async def test_verdict_of_a_person_is_not_carried_to_that_person(engine, github)
     assert (await events(engine, "qa_passed"))[-1].data["reviewer"] == qa.WORKER
 
 
-async def test_failed_engine_event_is_given_to_a_person(engine, github):
+async def test_failed_engine_event_gets_one_more_attempt_and_then_a_person(engine, github):
     await card(engine)
     await submit()
     await poll()
-    [row] = await store.rows()
-    async with st.atomic():
-        await routing.record(row, "failed", "error", "x", error="Лимит подписки исчерпан")
-    await poll()
+    for expected in ("qa_running", "qa_fallback"):
+        row = await last_event()
+        async with st.atomic():
+            await routing.record(row, "failed", "error", "x", error="Модель не ответила")
+        await poll()
+        assert await state() == expected
     [fallback] = await events(engine, "qa_fallback")
-    assert "Лимит подписки исчерпан" in fallback.text
+    assert "Модель не ответила" in fallback.text and len(await store.rows()) == 2
 
 
 async def test_review_of_the_code_survives_a_new_holder(engine, github):
@@ -887,13 +967,16 @@ async def test_role_is_registered_and_off_by_default(monkeypatch):
     assert office_qa.PART == 60_000
 
 
-async def test_a_spent_quota_gives_the_review_to_a_person_at_once(engine, github):
+async def test_a_spent_quota_waits_for_the_reset_and_keeps_the_lease(engine, github):
     await card(engine)
     await submit()
     await poll()
+    async with engine() as s:
+        (await s.get(RoomTaskRow, ("main", "code"))).lease_until = qa.utc_naive_now() + timedelta(minutes=5)
     reset = datetime.now(UTC) + timedelta(days=3)
-    await drive([SimpleNamespace(text=None, job={"status": "error", "error_code": "quota_exhausted",
-                                                 "retry_at": reset.isoformat()})])
-    row = await last_event()
-    assert row["state"] == "failed" and row["error"] == "Лимит подписки исчерпан" and len(row["jobs"]) == 1
-    assert await state() == "qa_fallback"
+    spent = SimpleNamespace(text=None, job={"status": "error", "error_code": "quota_exhausted",
+                                            "retry_at": reset.isoformat()})
+    await drive([spent, answer()])
+    assert await state() == "qa_passed" and not await events(engine, "qa_fallback")
+    async with engine() as s:
+        assert (await s.get(RoomTaskRow, ("main", "code"))).lease_until > qa.utc_naive_now() + timedelta(minutes=80)

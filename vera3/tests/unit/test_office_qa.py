@@ -207,10 +207,10 @@ async def test_hourly_filter_and_only_first_urgent_wakes(sqlite_db, monkeypatch)
     monkeypatch.setattr(qa_tools, "client_of", lambda ctx: "dot")
     monkeypatch.setattr(qa_tools, "wake_review", lambda: wakes.append(True))
 
-    async def ready(*_) -> None:
-        return None
+    async def ready(_repo: str, _pr: int, sha: str) -> tuple[str, bool]:
+        return sha, False
 
-    monkeypatch.setattr(qa_tools, "hand_in_problem", ready)
+    monkeypatch.setattr(qa_tools, "last_sha", ready)
     await setup_dev(sqlite_db)
     args = {**KEY, "ctx": None, "repo": "muai", "pr": 12, "sha": SHA, "fencing_token": 1}
     before = qa.utc_naive_now()

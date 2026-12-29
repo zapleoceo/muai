@@ -108,18 +108,21 @@ async def preview_checkout(repo: str, run: Row) -> bool:
                for j in jobs)
 
 
-async def checkout_tree(item: Row, pull: Row, run: Row) -> str | None:
-    """The checked out merge and both parents from this attempt, never the source tree."""
-    result = await checkout_proof(item, run)
-    return result[1] if result and result[0] == pull["base"]["sha"] else None
-
-
 async def checkout_proof(item: Row, run: Row, *, historical: bool = False) -> tuple[str, str] | None:
     """Historical base and tested tree from the immutable checkout receipt and Git commit."""
     try:
         return await _checkout(item, run, historical=historical)
     except Missing:
         return None
+
+
+async def on_branch(repo: str, sha: str, branch: str) -> bool:
+    """The commit belongs to the history of the branch."""
+    try:
+        body = (await _get(f"/repos/zapleoceo/{repo}/compare/{sha}...{branch}", {"per_page": 1})).json()
+    except Missing:
+        return False
+    return body.get("behind_by") == 0
 
 
 async def landed_tree(repo: str, pull: Row, *, parents: tuple[str, str] | None = None) -> str | None:
