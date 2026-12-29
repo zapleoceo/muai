@@ -61,3 +61,13 @@
 .aa-matrix-switch[aria-checked=true] { background:var(--tint); color:var(--accent); border-color:var(--accent); }
 .aa-matrix-switch[aria-disabled=true] { opacity:.5; cursor:wait; }
 .aa-matrix-inherited,.aa-matrix-fixed { color:var(--muted); font-size:var(--fs-xs); }
+
+.aa-studio-sources .aa-matrix { font-size:var(--fs-m); }
+.aa-studio-sources .aa-matrix :is(th,td) {
+  padding:var(--space-1) var(--space-2);
+  border-inline-end-width:var(--border-w);
+  border-bottom-width:var(--border-w);
+  white-space:normal;
+}
+.aa-studio-sources .aa-matrix-switch { border-width:var(--border-w); }
+.aa-studio-sources .aa-matrix-switch[aria-checked=false] { border-color:var(--control-line); }
