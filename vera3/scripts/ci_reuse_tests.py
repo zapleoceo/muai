@@ -25,6 +25,7 @@ PENDING = frozenset({"requested", "waiting", "pending", "queued", "in_progress"}
 API = "https://api.github.com"
 Fetch = Callable[[str], dict[str, Any]]
 _SHA = re.compile(r"[0-9a-f]{40}")
+_SOURCE = re.compile(r"qa-source-pr-([0-9]+)-([0-9]+)-([0-9a-f]{40})")
 
 
 def _git(*args: str) -> str:
@@ -52,7 +53,8 @@ def _complete(listing: dict[str, Any], required: tuple[str, ...]) -> bool:
             and all(conclusions.get(name) == "success" for name in required))
 
 
-def _source_proof(path: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch) -> bool:
+def _source_proof(path: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch,
+                  receipts: set[str]) -> bool:
     jobs = fetch(f"{path}/jobs?per_page=100")
     if not _complete(jobs, GATE_JOBS):
         return False
@@ -63,14 +65,13 @@ def _source_proof(path: str, run: dict[str, Any], pr: int, topic: str, fetch: Fe
         return False
     if run.get("pull_requests"):
         return True
-    artifacts = fetch(f"{path}/artifacts?per_page=100")
-    receipt = f"qa-source-pr-{docs_attempt}-{pr}-{topic}"
-    return any(not item["expired"] and item["name"] == receipt for item in artifacts["artifacts"])
+    return f"qa-source-pr-{docs_attempt}-{pr}-{topic}" in receipts
 
 
-def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch) -> bool | None:
+def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch,
+                 receipts: set[str]) -> bool | None:
     path = f"/repos/{repo}/actions/runs/{run['id']}"
-    proven = _source_proof(path, run, pr, topic, fetch)
+    proven = _source_proof(path, run, pr, topic, fetch, receipts)
     current = fetch(path)
     if _matches(current, repo, topic) and current["status"] in PENDING:
         return None
@@ -78,22 +79,37 @@ def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fet
             and current["conclusion"] == "success" and _matches(current, repo, topic))
 
 
-def _for_pr(run: dict[str, Any], pr: int) -> bool:
-    pulls = run.get("pull_requests")
-    return not pulls or any(item["number"] == pr and item["base"]["ref"] == "master" for item in pulls)
+def _candidate(runs: list[dict[str, Any]], repo: str, pr: int, topic: str,
+               fetch: Fetch) -> tuple[dict[str, Any], set[str]] | None:
+    for run in sorted(runs, key=lambda item: item["id"], reverse=True):
+        if not _matches(run, repo, topic):
+            continue
+        if pulls := run.get("pull_requests"):
+            if any(item["number"] == pr and item["base"]["ref"] == "master" for item in pulls):
+                return run, set()
+            continue
+        listing = fetch(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")
+        receipts = {item["name"] for item in listing["artifacts"] if not item["expired"]}
+        sources = {int(match[2]) for name in receipts if (match := _SOURCE.fullmatch(name)) and match[3] == topic}
+        # An unproven newer run may still be this PR, so it cannot turn an older run green.
+        if not sources or pr in sources:
+            return run, receipts
+    return None
 
 
-def passed_ci(repo: str, topic: str, fetch: Fetch, *, pr: int, wait_seconds: int = 0) -> bool:
+def passed_ci(repo: str, topic: str, fetch: Fetch, *, pr: int, wait_seconds: float = 0) -> bool:
     path = f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=100"
     deadline = monotonic() + wait_seconds
     while True:
         listing = fetch(path)
-        runs = [run for run in listing["workflow_runs"] if _matches(run, repo, topic) and _for_pr(run, pr)]
-        if not runs or listing["total_count"] != len(listing["workflow_runs"]):
+        if listing["total_count"] != len(listing["workflow_runs"]):
             return False
-        latest = max(runs, key=lambda run: run["id"])
+        candidate = _candidate(listing["workflow_runs"], repo, pr, topic, fetch)
+        if candidate is None:
+            return False
+        latest, receipts = candidate
         if latest["conclusion"] == "success":
-            checked = _checked_run(repo, latest, pr, topic, fetch)
+            checked = _checked_run(repo, latest, pr, topic, fetch, receipts)
             if checked is not None:
                 return checked
         elif latest["conclusion"] is not None or latest.get("status") not in PENDING:
@@ -170,6 +186,18 @@ def _print_recovery_base() -> int:
     return 0
 
 
+def _source_number(repo: str, head: str, topic: str, deadline: float) -> int | None:
+    path = f"/repos/{repo}/commits/{head}/pulls?per_page=100"
+    while True:
+        pulls = _fetch(path)
+        numbers = {pr["number"] for pr in pulls if pr.get("merge_commit_sha") == head
+                   and pr["head"]["sha"] == topic and pr["base"]["ref"] == "master"}
+        remaining = deadline - monotonic()
+        if numbers or remaining <= 0:
+            return numbers.pop() if len(numbers) == 1 else None
+        sleep(min(PR_POLL_SECONDS, remaining))
+
+
 def main() -> None:
     result = False
     try:
@@ -178,11 +206,9 @@ def main() -> None:
             topic = merged_head(head, base)
             if topic is not None:
                 repo = os.environ["GITHUB_REPOSITORY"]
-                pulls = _fetch(f"/repos/{repo}/commits/{head}/pulls?per_page=100")
-                numbers = {pr["number"] for pr in pulls if pr.get("merge_commit_sha") == head
-                           and pr["head"]["sha"] == topic and pr["base"]["ref"] == "master"}
-                if len(numbers) == 1:
-                    result = passed_ci(repo, topic, _fetch, pr=numbers.pop(), wait_seconds=PR_WAIT_SECONDS)
+                deadline = monotonic() + PR_WAIT_SECONDS
+                if pr := _source_number(repo, head, topic, deadline):
+                    result = passed_ci(repo, topic, _fetch, pr=pr, wait_seconds=max(0, deadline - monotonic()))
     except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
         print(f"pull request checks: {type(exc).__name__}", file=sys.stderr)
     print("true" if result else "false")

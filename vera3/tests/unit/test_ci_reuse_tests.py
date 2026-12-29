@@ -157,6 +157,32 @@ def test_a_rerun_started_mid_check_uses_the_remaining_wait(monkeypatch):
     assert clock[0] == 15
 
 
+def test_a_newer_run_with_a_different_source_receipt_does_not_mask_the_pr():
+    def fetch(path):
+        if path.endswith("/runs/8/artifacts?per_page=100"):
+            return {"artifacts": [{"name": f"qa-source-pr-1-{PR + 1}-{SHA}", "expired": False}]}
+        if "head_sha=" in path:
+            matching = api()(path)["workflow_runs"][0]
+            foreign = matching | {"id": 8, "conclusion": "failure"}
+            return {"total_count": 2, "workflow_runs": [matching, foreign]}
+        return api()(path)
+
+    assert passed_ci(REPO, SHA, fetch, pr=PR)
+
+
+def test_merged_pr_can_appear_after_the_first_association_read(monkeypatch):
+    clock = [0]
+    source_number = module["_source_number"]
+    globals_ = source_number.__globals__
+    matches = [{"number": PR, "merge_commit_sha": SHA, "head": {"sha": SHA}, "base": {"ref": "master"}}]
+    monkeypatch.setitem(globals_, "monotonic", lambda: clock[0])
+    monkeypatch.setitem(globals_, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setitem(globals_, "_fetch", lambda _: matches if clock[0] else [])
+
+    assert source_number(REPO, SHA, SHA, 20) == PR
+    assert clock[0] == 15
+
+
 @pytest.mark.parametrize("run", [
     {"conclusion": "failure"}, {"conclusion": None}, {"event": "push"}, {"head_sha": "b" * 40},
     {"path": ".github/workflows/other.yml"}, {"head_repository": {"full_name": "fork/repo"}}, {"head_repository": None},
