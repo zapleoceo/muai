@@ -19,7 +19,7 @@ from test_telegram_hub import add_agent, apps, call, payload
 from test_telegram_hub_check import OTHER, refused
 from test_telegram_upload import PHOTO, Files, chunk, parts
 from vera_shared import telegram_duet as duet
-from vera_shared.beer_ai import post_request_id
+from vera_shared.beer_ai import ICT, edition_of, post_request_id
 from vera_shared.db import duet_pending as pending
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubAgentRow
@@ -97,6 +97,17 @@ async def test_without_the_permit_the_owner_gets_his_button(sqlite_db, monkeypat
         a.telegram.send_file.assert_awaited_once()
 
 
+@pytest.mark.parametrize("day,hour,minute,status", [
+    (30, 12, 0, "pending"), (26, 10, 59, "pending"), (26, 11, 0, "sent"), (26, 23, 59, "sent"), (27, 0, 0, "pending")])
+async def test_permit_holds_only_on_saturday_from_eleven(sqlite_db, monkeypatch, day, hour, minute, status) -> None:
+    async with editor(monkeypatch) as a:
+        moment = datetime(2026, 12, day, hour, minute, tzinfo=ICT)
+        monkeypatch.setattr(duet_standing, "_now", lambda: moment)
+        request_id = post_request_id(edition_of(moment), CHANNEL)
+        assert payload(await prepare(a, await staged(a), request_id=request_id))["status"] == status
+        assert a.telegram.send_file.await_count == (status == "sent")
+
+
 async def test_editor_reaches_only_two_chats_and_only_with_a_photo_post(sqlite_db, monkeypatch) -> None:
     async with editor(monkeypatch) as a:
         ident = await staged(a)
@@ -168,12 +179,14 @@ async def test_repeat_finishes_a_post_left_by_a_restart(sqlite_db, monkeypatch) 
         a.telegram.send_file.assert_awaited_once()
 
 
-@pytest.mark.parametrize("stop", ["agent", "flag", "channel"])
+@pytest.mark.parametrize("stop", ["agent", "flag", "channel", "window"])
 async def test_approved_post_is_revoked_before_sending(sqlite_db, monkeypatch, stop) -> None:
     async with editor(monkeypatch) as a:
         key = await _left_approved(a, monkeypatch)
         if stop == "agent":
             await set_agent(enabled=False)
+        elif stop == "window":
+            monkeypatch.setattr(duet_standing, "_now", lambda: datetime(2026, 12, 27, tzinfo=ICT))
         else:
             monkeypatch.setenv(*((FLAG, "off") if stop == "flag" else ("BEER_AI_CHANNEL_ID", "-33")))
         with pytest.raises(duet_standing.Denied):

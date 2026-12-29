@@ -20,5 +20,10 @@ def edition_of(moment: datetime) -> str:
     return edition_end(moment).date().isoformat()
 
 
+def in_posting_window(moment: datetime) -> bool:
+    """The Saturday the current edition closes, from 11:00 to midnight ICT: the owner allowed no other time."""
+    return moment.astimezone(ICT).date() == edition_end(moment).date()
+
+
 def post_request_id(edition: str, chat_id: int) -> str:
     return f"beer-ai:{edition}:{chat_id}"

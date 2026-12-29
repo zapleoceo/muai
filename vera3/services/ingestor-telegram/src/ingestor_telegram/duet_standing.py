@@ -1,7 +1,7 @@
 """The BEER AI editor in the owner's Telegram: one photo post a week, to the owner or to one channel.
 
 The owner's standing decision of 2026-12-29 replaces his button for the current edition in the channel while
-BEER_AI_STANDING_POST is on. The row still goes through telegram_duet_pending: `prepare_key` gives an edition
+BEER_AI_STANDING_POST is on, on Saturday from 11:00 to midnight ICT. The row still goes through telegram_duet_pending: `prepare_key` gives an edition
 one row whatever the access generation, so its primary key makes a second post impossible.
 """
 from __future__ import annotations
@@ -47,10 +47,14 @@ def check_arguments(args: BaseModel) -> None:
         raise Denied(403, "insufficient_scope")
 
 
+def _open(chat_id: int) -> bool:
+    """The standing decision holds now: switched on, this channel, Saturday from 11:00 to midnight ICT."""
+    return flags.on("BEER_AI_STANDING_POST") and _is_channel(chat_id) and beer_ai.in_posting_window(_now())
+
+
 def permits(args: Prepare, family: str) -> bool:
     """True when this send needs no button: the editor's post of the current edition in the channel."""
-    return (flags.on("BEER_AI_STANDING_POST") and family_agent(family) == duet.EDITOR
-            and _is_channel(args.chat_id)
+    return (family_agent(family) == duet.EDITOR and _open(args.chat_id)
             and args.request_id == beer_ai.post_request_id(beer_ai.edition_of(_now()), args.chat_id))
 
 
@@ -61,7 +65,7 @@ def is_standing(item: pending.Pending) -> bool:
 
 
 def withdrawn(item: pending.Pending) -> bool:
-    return is_standing(item) and not (flags.on("BEER_AI_STANDING_POST") and _is_channel(item.chat_id))
+    return is_standing(item) and not _open(item.chat_id)
 
 
 async def deliver(result: dict[str, Any], execute: Callable[[str], Awaitable[Any]]) -> dict[str, Any]:
