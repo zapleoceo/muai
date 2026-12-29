@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from vera_shared.office.auto_release.config import outside_reason
+from vera_shared.office.auto_release.outside import outside_reason
 
 API = "https://api.github.com"
 TIMEOUT_S = 10.0

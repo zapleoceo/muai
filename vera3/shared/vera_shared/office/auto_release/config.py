@@ -5,7 +5,6 @@ import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
 
 from vera_shared import flags
 
@@ -13,8 +12,6 @@ log = logging.getLogger(__name__)
 
 ENV = "OFFICE_AUTO_RELEASE"
 GITHUB_OWNER = "zapleoceo"
-#: начало названия шага, которым выкладка сообщает: остановилась не из-за правки. Дальше идёт причина
-OUTSIDE = "Правка ни при чём"
 _PULL = re.compile(rf"https://github\.com/{GITHUB_OWNER}/([\w.-]+)/pull/([1-9]\d*)/?")
 Pull = tuple[str, int]
 
@@ -86,10 +83,3 @@ def pull_of(url: object) -> Pull | None:
     """PR из ссылки, если его выпускает сервер."""
     pull = known(url)
     return pull if pull and rule_for(*pull) else None
-
-
-def outside_reason(jobs: Iterable[dict[str, Any]]) -> str | None:
-    """Причина остановки выкладки, в которой правка не виновата. None: выкладка её не назвала."""
-    names = (str(step.get("name")) for job in jobs for step in job.get("steps") or ()
-             if step.get("conclusion") == "success")
-    return next((name.removeprefix(OUTSIDE).lstrip(": ") for name in names if name.startswith(OUTSIDE)), None)

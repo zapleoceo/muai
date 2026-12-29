@@ -10,7 +10,8 @@ from typing import Any, Literal
 
 import httpx
 
-from vera_shared.office.auto_release.config import GITHUB_OWNER, Rule, outside_reason
+from vera_shared.office.auto_release.config import GITHUB_OWNER, Rule
+from vera_shared.office.auto_release.outside import outside_reason
 from vera_shared.office.executors.broker_ci_github import (
     changed_files,
     failures,
