@@ -19,6 +19,8 @@ export function identity(raw) {
   return self ? 'wa:'+hash(self).slice(0,24) : null
 }
 
+export const eventId = (account,chat,id) => 'wa:'+hash(JSON.stringify([account,chat,id]))
+
 // Keep the first observed chat identity stable across LID/phone replays and restarts.
 export function receiver(db) {
   const titles = new Map()
@@ -73,7 +75,7 @@ export function receiver(db) {
     const account = identity(self)
     const profile = db.profile()
     if (profile && account !== profile.account) return
-    const id = 'wa:'+hash(JSON.stringify([account,chat,key.id]))
+    const id = eventId(account,chat,key.id)
     const meta = {...(profile ? {whatsapp_slot:profile.id,whatsapp_label:profile.name} : {}),
       author_role:role, author_label:sender, direction, from_me:mine,
       sender_id:mine ? self : author, sender_name:sender, chat_id:chat, chat_title:title,
@@ -103,5 +105,27 @@ export function receiver(db) {
     }
     return count
   }
-  return {remember,collect}
+  // An empty text is a removed reaction. Each person has one reaction per message.
+  function mark(id, who, text) {
+    const all={...db.reactions(id)}
+    if (text) all[who]=text
+    else delete all[who]
+    db.react(id,Object.keys(all).length ? all : null)
+  }
+  function react(rows=[]) {
+    const self = jid(db.state.creds.me?.id)
+    if (!self) return
+    for (const {key,reaction} of rows) {
+      const from=reaction?.key
+      const chat=peer(from?.remoteJid,from?.remoteJidAlt)
+      if (!chat || !key?.id) continue
+      const who=from.fromMe ? self : chat.endsWith('@g.us') ? peer(from.participant,from.participantAlt) : chat
+      const id=eventId(identity(self),chat,key.id)
+      if (who && db.knows(id)) mark(id,who,clean(reaction.text).slice(0,32))
+    }
+  }
+  const own = (id,text) => mark(id,jid(db.state.creds.me?.id),text)
+  const reactions = ids => Object.fromEntries(ids.map(id=>[id,Object.entries(db.reactions(id) || {})
+    .map(([sender_id,emoji])=>({sender_id,emoji,from_me:sender_id===jid(db.state.creds.me?.id)}))]))
+  return {remember,collect,react,own,reactions}
 }

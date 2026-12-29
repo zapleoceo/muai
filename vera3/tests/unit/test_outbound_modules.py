@@ -24,6 +24,8 @@ BEFORE = {
     "prepare", "check", "start", "finish", "record_direct",
     # Zalo request_id (карточка muai-office-v6-zalo-outbound-request-dedupe-20261227).
     "ZALO", "request_fingerprint", "prepare_request",
+    # Личный WhatsApp (карточка muai-whatsapp-mcp-owner-tools-20261230).
+    "WHATSAPP", "SERVER_SENT",
 }
 STEPS = {"prepare", "prepare_request", "check", "start", "finish", "record_direct"}
 
