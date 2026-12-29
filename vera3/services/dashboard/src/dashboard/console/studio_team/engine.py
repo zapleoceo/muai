@@ -11,6 +11,8 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from vera_shared.hub.connector_reads import read_context
 from vera_shared.inbox.policy import load_policy
+from vera_shared.office import architecture_report as report
+from vera_shared.office import architecture_review as review
 
 from dashboard.console import studio_broker
 from dashboard.console.studio_team import plans, seed, sources
@@ -155,6 +157,11 @@ async def drop(ticket: str, reason: str) -> None:
 async def enqueue(plan: st.Row, key: str, trigger: str) -> st.Row:
     if found := await st.find("run", key):
         return found
+    if plan["id"] == report.PLAN:
+        if len(plan["steps"]) != 1 or not plan["steps"][0].get("read_only"):
+            raise HTTPException(409, "Сохраните один этап обзора только для чтения")
+        step = plan["steps"][0]
+        plan = {**plan, "steps": [{**step, "prompt": step["prompt"] + report.INSTRUCTION}]}
     sequence = await st.count_plan_runs(plan["id"]) if any(
         step.get("models") for step in plan["steps"]
     ) else 0
@@ -185,6 +192,25 @@ async def transition(seen: st.Row, state: str, message: str, *, job: int | None 
         if job is not None:
             values["jobs"] = [*row["jobs"], job]
         return await change(row, state, message, **values)
+
+
+async def finish_review(seen: st.Row, text: str, jobs: list[int]) -> None:
+    try:
+        findings = report.parse(text)
+    except ValueError:
+        await transition(seen, "failed", "Неверный формат отчёта. Предложения не переданы", jobs=jobs)
+        return
+    async with st.atomic():
+        row = await st.require("run", seen["id"])
+        if row["state"] != "running" or row["jobs"] != seen["jobs"] or row["plan"] != report.PLAN:
+            return
+        plan = await st.require("plan", row["plan"])
+        if plan["rev"] != row["revision"] or plan.get("archived"):
+            await change(row, "cancelled", "Изменилась версия обзора")
+            return
+        cards = await review.prepare(row, findings)
+        await change(row, "review" if cards else "done",
+                     "Согласование в Telegram" if cards else "Новых предложений нет", reviews=cards, jobs=jobs)
 
 
 async def advance(seen: st.Row) -> st.Row | None:

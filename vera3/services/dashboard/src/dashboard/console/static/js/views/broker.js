@@ -122,13 +122,14 @@ export async function jobCard(ctx,id,attempt,row){
       const j=await api("studio/jobs/"+id);
       if(!slot.isConnected)return;
       const pending=["pending","running"].includes(j.status);
+      const audit=ctx.team?.runs?.some(r=>r.plan==="architect-review"&&r.jobs.includes(Number(id)));
       slot.replaceChildren(box("stack",box("row between",h("b",{},j.agent+" · v"+j.version),span(jobStatus(j),"tag")),
         sub("Запрошена модель "+(j.requested_model||"—")),sub("Подтверждённая модель · "+(j.model_served||"нет данных")),
         jobInfo(j,row),
         attempt&&box("tile stack",h("b",{},attempt.run?"Этап "+(attempt.index+1):"Разовое задание"),
           sub(stamp(attempt.at)+" · "+(attempt.priority==="batch"?"Общая очередь":"Сразу")),
           span("Источники · "+(ctx.titles(attempt.sources)||"Нет")),attempt.previous&&button("Входящий результат №"+attempt.previous,()=>ctx.job(attempt.previous),"text","links")),
-        j.text&&box("note",j.text),j.status==="done"&&j.text&&button("Создать задачу в Офисе",()=>ctx.draft("Результат запуска №"+id,j.text),"plain","tasks"),pending&&!j.cancel_requested&&button("Отменить запуск",()=>{
+        j.text&&box("note",j.text),!audit&&j.status==="done"&&j.text&&button("Создать задачу в Офисе",()=>ctx.draft("Результат запуска №"+id,j.text),"plain","tasks"),pending&&!j.cancel_requested&&button("Отменить запуск",()=>{
           modal("Отменить запуск №"+id+"?",form("Запросить отмену",async close=>{
             await api("studio/jobs/"+id+"/cancel",{});if(!close())return;ctx.reload("broker");jobCard(ctx,id);
           },sub("Брокер подтвердит итоговый статус после обработки запроса.")));

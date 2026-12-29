@@ -128,6 +128,7 @@
 | [nightly-analyst.md](./nightly-analyst.md) | Ночной анализ замечаний |
 | [prompt-feedback.md](./prompt-feedback.md) | Ответы владельца для ночного обзора |
 | [prompt-proposals.md](./prompt-proposals.md) | Согласование правок инструкций |
+| [Обзор архитектуры](./evidence/muai-six-hour-architect-review-agent-20261230.md) | Проверки обзора и согласования в Telegram |
 | [vera-studio.md](./vera-studio.md) | Студия Веры в пульте (бэкенд) |
 
 ## Брокер

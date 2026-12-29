@@ -133,12 +133,12 @@ async def decision(key: PlanID, body: Decision) -> st.Row:
         if body.index != row["index"] or row["state"] not in ("review", "queued", "running"):
             raise HTTPException(409, "Статус изменился. Обновите журнал")
         if body.action == "continue":
-            if row["state"] != "review":
+            if row["state"] != "review" or row["plan"] == "architect-review":
                 raise HTTPException(409, "Этот запуск не ждёт подтверждения")
             return await engine.change(row, "queued", "Владелец подтвердил передачу",
                                        index=row["index"] + 1)
         job = row["jobs"][-1] if row["state"] == "running" and row["jobs"] else None
-        if row.get("department"):
+        if row.get("department") and row["state"] != "review":
             job = await plan_runs.stop(row, "Владелец остановил процесс")
         result = await engine.change(row, "cancelled", "Владелец остановил процесс")
     if job:

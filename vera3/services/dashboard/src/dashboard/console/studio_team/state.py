@@ -51,7 +51,8 @@ async def rows(kind: str, limit: int | None = None, *, pending: bool = False, st
 
 async def plan_busy(plan: str) -> bool:
     async with _use() as session:
-        return await repo.plan_busy(session, plan, (*ACTIVE, "review"))
+        states = ACTIVE if plan == "architect-review" else (*ACTIVE, "review")
+        return await repo.plan_busy(session, plan, states)
 
 
 async def count_plan_runs(plan: str) -> int:

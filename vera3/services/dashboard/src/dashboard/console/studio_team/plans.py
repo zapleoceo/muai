@@ -123,6 +123,8 @@ async def validate(plan: st.Row, agents: dict[str, st.Row], *, pin: bool = False
 
 async def save(key: str, form: Plan, agents: dict[str, st.Row]) -> st.Row:
     data = form.model_dump()
+    if key == "architect-review" and (len(form.steps) != 1 or not form.steps[0].read_only):
+        raise HTTPException(422, "Архитектурный обзор требует один этап только для чтения")
     if data["trigger"] == "manual":
         data["enabled"] = False
     async with st.atomic():

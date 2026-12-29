@@ -73,6 +73,9 @@ async def follow(seen: st.Row) -> None:
     event = await store.require(seen["department"])
     jobs = event["jobs"]
     if event["state"] == "done":
+        if seen["plan"] == "architect-review" and not event.get("unchanged"):
+            await engine.finish_review(seen, event.get("answer") or "", jobs)
+            return
         note = "Без изменений · модель не вызывалась" if event.get("unchanged") else "Итог готов"
         await engine.transition(seen, "done", note, jobs=jobs)
     elif event["state"] in ("failed", "cancelled", "unmatched"):
