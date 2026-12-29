@@ -1,7 +1,7 @@
 """Verified claim milestones. A proposed assignee is not a lease."""
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
@@ -46,17 +46,19 @@ async def claimed(db: AsyncSession, row: Task, now: datetime) -> Event | None:
         return None
     if target.lease_until is None or target.lease_until <= now:
         return None
-    accepted = await db.scalar(select(Event).where(
-        Event.room == row.room, Event.task_id == key, Event.kind.in_(("claimed", "handoff_accept", "rebind")),
+    evidence = Event.kind.in_(("claimed", "handoff_accept"))
+    if target.holder_instance and target.holder_epoch is not None:
+        evidence = or_(evidence, and_(
+            Event.kind == "rebind",
+            Event.data["mode"].as_string() == "rebind",
+            Event.data["from_instance"].as_string() == target.holder_instance,
+            Event.data["to_instance"].as_string() == target.holder_instance,
+            Event.data["epoch"].as_integer() == target.holder_epoch,
+        ))
+    accepted = await db.scalar(select(Event.id).where(
+        Event.room == row.room, Event.task_id == key, evidence,
         Event.fencing_token == target.fencing_token, Event.agent == target.lease_holder,
     ).limit(1))
-    if accepted and accepted.kind == "rebind":
-        data = accepted.data or {}
-        if (not target.holder_instance or data.get("mode") != "rebind"
-                or data.get("from_instance") != target.holder_instance
-                or data.get("to_instance") != target.holder_instance
-                or data.get("epoch") != target.holder_epoch):
-            return None
     return wait if accepted else None
 
 

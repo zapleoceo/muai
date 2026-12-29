@@ -406,3 +406,25 @@ async def test_claim_wait_canonical_whitespace_and_target_reconnect(sqlite_db):
     assert (await card(DEP)).fencing_token == 2
     assert await free_ready_cards(utc_naive_now()) == [CARD]
     assert not (await card()).waiting_until
+
+
+async def test_claim_wait_filters_other_modes_before_selecting_evidence(sqlite_db):
+    from vera_shared.room.task_events import record_event
+
+    await held(CARD)
+    await held(DEP)
+    await wait(f"claimed={DEP}")
+    await change(DEP, fencing_token=2, holder_instance="live", holder_epoch=2)
+
+    async def write(mode):
+        async with get_session() as db:
+            await record_event(db, room=R, task_id=DEP, agent="claude", kind="rebind",
+                               fencing_token=2, data={"mode": mode, "from_instance": "live",
+                                                      "to_instance": "live", "epoch": 2})
+
+    await write("renewed")
+    assert not await free_ready_cards(utc_naive_now())
+    await write("rebind")
+    await write("renewed")
+    assert await free_ready_cards(utc_naive_now()) == [CARD]
+    assert not await free_ready_cards(utc_naive_now())
