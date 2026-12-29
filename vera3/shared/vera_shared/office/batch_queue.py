@@ -125,7 +125,7 @@ class BatchQueue:
         return Work.of(await in_work(s, self._room, now), self._taker)
 
     async def _files_free(self, s: AsyncSession, card: Card, work: Work) -> bool:
-        if not card.may_wait:
+        if not card.names_files:
             return True
         if waits_for_files(card, work.busy) or await self._waiting.before(s, card, work.cards):
             self._note(card, work)

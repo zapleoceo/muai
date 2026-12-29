@@ -46,7 +46,7 @@ on:
 # полпути между rsync и compose up.
 concurrency:
   # Фоновые полные прогоны стоят своей очередью: идущий доходит до конца, ждёт только самый свежий.
-  group: ${{ inputs.background && 'ci-full-master' || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
+  group: ${{ inputs.background && format('ci-full-{0}', github.ref) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -161,6 +161,12 @@ jobs:
               QUICK="$quick" python3 -c 'import json,os,sys; p=json.load(sys.stdin); q=json.loads(os.environ["QUICK"]); q["browser"]=p["browser"]; print(json.dumps(q))' <<< "$plan" > "$RUNNER_TEMP/browser-plan"
               quick="$(cat "$RUNNER_TEMP/browser-plan")"
             fi
+          fi
+          # По коду не видно, какие тесты открывают изменённый экран: привязка по именам пропустила три
+          # файла из #1307. Правка статики Пульта гонит весь браузерный набор теми же восемью группами.
+          if [ "$CI_EVENT" = pull_request ] && ! git diff --quiet "$BASE" "$CI_HEAD" -- vera3/services/dashboard/src/dashboard/console/static; then
+            browser=true
+            full_browser=true
           fi
           echo "profile=$profile" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
@@ -495,7 +501,7 @@ jobs:
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
       && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     # Затронутым тестам на Postgres нужна база; образ тот же, что у частей полного прогона.
     services:
       postgres:
