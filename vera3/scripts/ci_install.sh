@@ -55,7 +55,7 @@ case "$MODE" in
     # Resolve the same pinned environment once instead of starting pip for each service.
     packages=(-e "$ROOT/shared[dev]" aiosqlite "$XDIST" -e "$ROOT/services/gateway[dev]")
     for svc in dashboard media-worker ingestor-telegram ingestor-gmail \
-               ingestor-slack brain-search bot-telegram mcp mcp-hub dispatcher; do
+               ingestor-slack brain-search brain-triage bot-telegram mcp mcp-hub dispatcher; do
       packages+=(-e "$ROOT/services/$svc")
     done
     pip install "${packages[@]}" "$RUFF" "$DIFF_COVER"
