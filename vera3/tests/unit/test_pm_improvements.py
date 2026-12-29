@@ -88,15 +88,20 @@ async def test_a_cancelled_improvement_is_read_again(sqlite_db, events):
     first = await _event(events)
     cancelled = "Подтверждение не требуется для внутреннего отчёта"
     await task_cancel.cancel(room="main", task_id=lack, agent="pm", fencing_token=0, reason=cancelled)
+    async with get_session() as db:
+        dependency = await db.get(RoomTaskRow, ("main", lack))
+        dependency.personal = True
     event = await _event(events)
     assert event is not first and (await _row()).depends_on == []
     request = _sent(await pm_blocks.prepare(event))
-    assert cancelled in request["reason"] and "improvements" not in request
+    assert "отменена" in request["reason"] and cancelled not in request["reason"] and lack not in request["reason"]
+    assert "improvements" not in request
     async with get_session() as db:
         count = len(list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "blocked"))))
     await _finish(await _run(event, _reply("lack", text=LACK)))
     question, = await _questions()
-    assert question.task_id == "t" and cancelled in question.question
+    assert question.task_id == "t"
+    assert cancelled not in question.question and lack not in question.question
     assert not (await _row()).depends_on and (await _row(lack)).status == "cancelled"
     await pm_blocks.intake()
     async with get_session() as db:

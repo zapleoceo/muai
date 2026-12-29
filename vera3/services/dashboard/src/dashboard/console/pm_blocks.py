@@ -161,7 +161,7 @@ async def _cancelled() -> None:
             linked, task.depends_on = task.depends_on, [dep for dep in task.depends_on if dep != lack.task_id]
             await db.flush()  # the common check must see the card without the cancelled link
             if await _find(db, key, last.id, lock=True):
-                await pm_improvements.read_again(db, task, lack, last.id)
+                await pm_improvements.read_again(db, task, last.id)
             else:
                 task.depends_on = linked
 
