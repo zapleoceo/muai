@@ -49,19 +49,21 @@ async def chat_known(account: str, chat_id: str) -> bool:
 
 async def chats(*, account: str | None, query: str | None, limit: int, offset: int) -> list[dict[str, Any]]:
     """Чаты от свежих к старым. Имя берётся из сообщений, где оно известно."""
-    chat = _meta("chat_id")
-    title = func.max(case((_meta("chat_title") != chat, _meta("chat_title"))))
-    last = func.max(Event.occurred_at)
-    stmt = select(Event.account, chat.label("chat_id"), title.label("title"), func.count().label("messages"),
-                  func.max(_meta("chat_type")).label("type"), last.label("last_at")).where(*_SHOWN)
+    # Ключи JSON уходят параметрами, поэтому Postgres группирует только по готовым столбцам.
+    inner = select(Event.account, Event.occurred_at, _meta("chat_id").label("chat_id"),
+                   _meta("chat_title").label("chat_title"), _meta("chat_type").label("type")).where(*_SHOWN)
     if account:
-        stmt = stmt.where(Event.account == account)
-    stmt = stmt.group_by(Event.account, chat)
+        inner = inner.where(Event.account == account)
+    row = inner.subquery().c
+    title = func.max(case((row.chat_title != row.chat_id, row.chat_title)))
+    last = func.max(row.occurred_at)
+    stmt = select(row.account, row.chat_id, title.label("title"), func.count().label("messages"),
+                  func.max(row.type).label("type"), last.label("last_at")).group_by(row.account, row.chat_id)
     if query:
-        stmt = stmt.having(or_(title.icontains(query, autoescape=True), chat.icontains(query, autoescape=True)))
+        stmt = stmt.having(or_(title.icontains(query, autoescape=True), row.chat_id.icontains(query, autoescape=True)))
     async with get_session() as db:
-        rows = await db.execute(stmt.order_by(last.desc(), chat).limit(limit).offset(offset))
-        return [dict(row) for row in rows.mappings()]
+        rows = await db.execute(stmt.order_by(last.desc(), row.chat_id).limit(limit).offset(offset))
+        return [dict(found) for found in rows.mappings()]
 
 
 async def history(account: str, chat_id: str, *, limit: int, before: Event | None = None) -> Sequence[Event]:
