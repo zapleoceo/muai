@@ -76,9 +76,9 @@ case "$MODE" in
     pip install -e "$ROOT/shared[dev]" aiosqlite -e "$ROOT/services/dashboard" playwright==1.66.0
     check_pins
     [ "$MODE" = e2e ] || exit 0
-    # Чужой apt на машине GitHub: ждём его замок до двух минут, а не падаем с кодом 100.
-    echo 'DPkg::Lock::Timeout "120";' | sudo tee /etc/apt/apt.conf.d/99-ci-lock-wait >/dev/null
-    python -m playwright install --with-deps chromium
+    # Без --with-deps: библиотеки Chromium на образе GitHub уже есть, а apt доустанавливал только
+    # шрифты чужих языков, и медленное зеркало Ubuntu растягивало установку с 40 с до 4 минут.
+    python -m playwright install chromium
     ;;
   *)
     echo "usage: ci_install.sh tools|lint|monitor|test|report|typecheck|e2e|e2e-packages" >&2
