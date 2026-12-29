@@ -18,7 +18,7 @@ SCRIPTS = ("infra/deploy.sh", "infra/deploy_verify.sh", "infra/deploy_cleanup.sh
            "infra/deploy_detached.sh", "infra/deploy_lock.sh", "scripts/private_log.sh", "scripts/migration_scan.py",
            "scripts/migration_lib.sh", "scripts/apply_migration.sh", "scripts/apply_pending_migrations.sh",
            "scripts/check_migrations.sh", "scripts/rollback_release.sh",
-           "scripts/pre_migration_backup.sh", "scripts/vera-backup.sh")
+           "scripts/pre_migration_backup.sh", "scripts/pre_migration_prune.sh", "scripts/vera-backup.sh")
 MIGRATIONS = "vera3/infra/migrations"
 
 _DOCKER = r"""#!/bin/bash
