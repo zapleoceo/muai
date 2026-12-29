@@ -110,10 +110,10 @@ async def merge(found: dict[str, list[Row]], *, write: bool) -> dict[str, list[s
     return outcome
 
 
-def report(found: dict[str, list[Row]], skipped: int) -> None:
+def report(found: dict[str, list[Row]], skipped: int, expected: dict[str, int]) -> None:
     for kind in KINDS:
         ids = ", ".join(sorted(b["id"] for b in found[kind]))
-        note = "" if len(found[kind]) == EXPECTED[kind] else f" — ожидалось {EXPECTED[kind]}"
+        note = "" if len(found[kind]) == expected[kind] else f" — ожидалось {expected[kind]}"
         print(f"{kind}: {len(found[kind])}{note} [{ids}]")
     print(f"пропущено записей других видов: {skipped}")
 
@@ -147,7 +147,8 @@ async def run(argv: list[str] | None = None) -> int:
         print(f"нет файла {args.path}; для восстановления из seed добавьте --from-seed", file=sys.stderr)
         return 2
     found["plan"] = schedules_off(found["plan"])
-    report(found, skipped)
+    # EXPECTED описывает архив r04; состав seed меняется вместе с кодом.
+    report(found, skipped, EXPECTED if args.path.is_file() else {k: len(v) for k, v in found.items()})
     from vera_shared.db.engine import close_engine, init_engine
 
     await init_engine()

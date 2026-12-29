@@ -522,6 +522,8 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
                 and not _clears(node) for node in ast.walk(fn))
             if givers & calls and fn.name != "apply_claim" or writes and fn.name not in givers:
                 takes[f"{path.stem}.{fn.name}"] = "enter" in calls and bool(checks & calls)
+    # the release lease changes no files, so `files_in_work.in_work` does not count it and it waits for nobody
+    assert takes.pop("cards.lease") is False
     assert takes == dict.fromkeys(
         ("task_take.claim", "queue_picker.picker", "broker_pickup._take", "accept.office_accept",
          "handoff.accept", "late_renewal.regain", "broker_run_store.take_over"), True)

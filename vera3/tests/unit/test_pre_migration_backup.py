@@ -4,9 +4,10 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import subprocess
 
 import pytest
-from deploy_stack_kit import Stack
+from deploy_stack_kit import VERA3, Stack
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="нужен bash")
 ADD = {"002_a": "SELECT 2;", "003_b": "SELECT 3;"}
@@ -30,7 +31,8 @@ def test_a_checked_copy_is_taken_once_before_the_first_migration(stack):
     copies = stack.state / "copies"
     copies.mkdir()
     old = [f"vera-pre-migration-2026010{day}-101010-7.dump" for day in range(1, 6)]
-    for name in (*old, "foreign.dump"):
+    foreign = {"foreign.dump", "vera-pre-migration-manual.dump", "finance-pre-review-20251224-2243.dump"}
+    for name in (*old, *(f"{name}.sha256" for name in old), *foreign):
         (copies / name).write_bytes(b"x")
     done = stack.deploy(stack.commit("v2", ADD))
     assert done.returncode == 0, done.stdout + done.stderr
@@ -38,17 +40,72 @@ def test_a_checked_copy_is_taken_once_before_the_first_migration(stack):
     [checked] = _calls(stack, "pg_restore -f")
     assert _calls(stack, "compose build")[0] < dump < checked < _calls(stack, "INSERT INTO schema_migrations")[0]
 
-    new = [name for name in _names(stack) if name not in old and name != "foreign.dump"]
-    assert len(new) == 2   # копия и её контрольная сумма, временной папки нет
+    # остались новая копия и самая свежая из прежних, обе с суммой; чужое цело, временной папки нет
+    kept = {old[-1], f"{old[-1]}.sha256"}
+    new = [name for name in _names(stack) if name not in kept | foreign]
+    assert len(new) == 2
+    assert done.stdout.count("старая копия базы удалена") == 4
     copy, digest = (copies / name for name in new)
     assert digest.read_text(encoding="utf-8").split() == [hashlib.sha256(copy.read_bytes()).hexdigest(), copy.name]
-    assert set(_names(stack)) >= {*old, "foreign.dump"}   # копии не удаляются никогда
+    assert set(_names(stack)) == {*kept, *foreign, *new}
     assert f"копия базы перед миграциями проверена: {copy.name}" in done.stdout
     assert "в копии НЕТ данных event_embeddings" in done.stdout
     assert "row-of-a-table" not in done.stdout + done.stderr
     assert "--exclude-table-data=event_embeddings" in stack.get("calls")[dump]
     if os.name != "nt":
         assert [path.stat().st_mode & 0o777 for path in (copies, copy, digest)] == [0o700, 0o600, 0o600]
+
+
+def test_a_failed_migration_keeps_every_copy(stack):
+    copies = stack.state / "copies"
+    copies.mkdir()
+    old = {f"vera-pre-migration-2026010{day}-101010-7.dump" for day in range(1, 4)}
+    for name in old:
+        (copies / name).write_bytes(b"x")
+    done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;", "003_bad": "SELECT BOOM;"}))
+    assert done.returncode == 22, done.stdout + done.stderr
+    assert set(_names(stack)) > old
+    assert "копия базы удалена" not in done.stdout
+
+
+def _prune(stack: Stack) -> subprocess.CompletedProcess[str]:
+    return stack._bash('bash "$1"', (VERA3 / "scripts/pre_migration_prune.sh").as_posix())
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 4])
+def test_two_newest_copies_are_chosen_by_name(stack, count):
+    copies = stack.state / "copies"
+    copies.mkdir()
+    # время файлов идёт наоборот: самая старая копия записана последней
+    names = [f"vera-pre-migration-2026122{day}-010101-{99 - day}.dump" for day in range(count)]
+    for age, name in enumerate(names):
+        for path in (copies / name, copies / f"{name}.sha256"):
+            path.write_bytes(b"x")
+            os.utime(path, (1_800_000_000 - age * 86400,) * 2)
+    folder = copies / "vera-pre-migration-20200101-010101-1.dump"
+    folder.mkdir()
+    done = _prune(stack)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert set(_names(stack)) == {folder.name, *names[-2:], *(f"{name}.sha256" for name in names[-2:])}
+
+
+def test_a_dump_without_its_sum_takes_no_place_and_stays(stack):
+    copies = stack.state / "copies"
+    copies.mkdir()
+    names = [f"vera-pre-migration-2026122{day}-010101-7.dump" for day in range(6)]
+    unpaired = {names[0], names[4], names[5]}
+    for name in names:
+        (copies / name).write_bytes(b"x")
+        if name not in unpaired:
+            (copies / f"{name}.sha256").write_bytes(b"x")
+    done = _prune(stack)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert set(_names(stack)) == {*unpaired, *names[2:4], *(f"{name}.sha256" for name in names[2:4])}
+
+
+def test_no_folder_of_copies_is_not_an_error(stack):
+    done = _prune(stack)
+    assert (done.returncode, done.stdout) == (0, ""), done.stderr
 
 
 def test_a_migration_of_the_embeddings_copies_them_too(stack):

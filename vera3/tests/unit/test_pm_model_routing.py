@@ -33,9 +33,14 @@ from vera_shared.office import (
     pm_model_fit,
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
-from vera_shared.office.pm_owner_choice import ISSUED, PM_WAITING_ASSIGNEE
+from vera_shared.office.pm_owner_choice import (
+    CHOOSING,
+    ISSUED,
+    PM_WAITING_ASSIGNEE,
+    PM_WAITING_PICK,
+)
 from vera_shared.office.pm_recovery import recover
-from vera_shared.room import task_queue
+from vera_shared.room import task_queue, tasks
 from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.task_attention import attention_map
@@ -271,11 +276,12 @@ def _card(key, minutes=0, models=COMPLEX, **fields):
             Item(kind="office_pm", id=key, body={"models": list(models), "access_required": True}))
 
 
-async def _refusal(sqlite_db, key, session, agent="dot", offered=None):
+async def _refusal(sqlite_db, key, session, agent="dot", offered=None, explicit=False):
     async with sqlite_db() as db:
         task = await db.get(Task, ("main", key))
         now = utc_naive_now()
-        return (await pm_lease_refusal.refusal(db, task, now, agent, session, LeaseIdentity(session, 1)),
+        return (await pm_lease_refusal.refusal(
+                    db, task, now, agent, session, LeaseIdentity(session, 1), explicit=explicit),
                 await pm_executor_selection.eligible(db, task, now, offered or (session,)))
 
 
@@ -291,6 +297,8 @@ async def test_a_self_pickup_follows_the_same_order(sqlite_db):
     refused, offered = await _refusal(sqlite_db, "brief", "Weak", offered=("Weak", "Strong"))
     assert refused.startswith("pm_requirements") and "лучше подходит" in refused
     assert offered == ("Strong", "Weak")
+    # A session that names the card itself takes it at once.
+    assert (await _refusal(sqlite_db, "brief", "Weak", explicit=True))[0] is None
     assert await _refusal(sqlite_db, "brief", "Strong") == (None, ("Strong",))
 
 
@@ -569,3 +577,29 @@ def test_the_reason_names_the_model_and_not_the_session():
     why = selection.route_reason(route)
     assert OPUS in why and "42%" in why and "резерв" in why and "общий пул" in why
     assert "acer" not in why.casefold()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stage", "assigned", "word"), [
+    (ISSUED, "Strong", "другому экземпляру"),
+    (CHOOSING, PM_WAITING_ASSIGNEE, PM_WAITING_PICK)])
+async def test_a_session_takes_the_card_it_names_whatever_pm_has_chosen(sqlite_db, stage, assigned, word):
+    """The choice of PM is a hint. A live lease of another session is still a lock."""
+    strong, weak = await _live(sqlite_db, "Strong", OPUS), await _live(sqlite_db, "Weak", SOL)
+    card, brief = _card("named")
+    card.responsible = assigned
+    bound = {"executor_principal": "dot", "executor_instance": strong[0].split("~")[0],
+             "executor_epoch": 1, "responsible": assigned} if assigned == "Strong" else {}
+    brief.body = {**brief.body, "stage": stage, **bound}
+    await add(sqlite_db, _grant(1, "dot"), card, brief)
+    async with sqlite_db() as db:
+        task, ident = await db.get(Task, ("main", "named")), LeaseIdentity(weak[0].split("~")[0], 1)
+        assert word in await pm_lease_refusal.refusal(db, task, utc_naive_now(), "dot", "Weak", ident)
+
+    async def claim(who):
+        return await tasks.claim(room="main", task_id="named", agent="dot", lease_seconds=600,
+                                 session=who[1], instance=who[0])
+
+    assert (await claim(weak))["holder_session"] == "Weak"
+    with pytest.raises(tasks.TaskBusy):
+        await claim(strong)

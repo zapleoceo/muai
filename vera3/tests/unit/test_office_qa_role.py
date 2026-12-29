@@ -79,7 +79,7 @@ def test_ci_of_a_pull_request_to_master_is_known_for_every_project(repo, workflo
     assert qa_source.latest_run({"repo": repo, "sha": SHA}, [side, green]) == green
 
 
-@pytest.mark.parametrize("changes", [{"head": {"sha": BASE, "repo": REPO}}, {"state": "closed"}, {"draft": True},
+@pytest.mark.parametrize("changes", [{"head": {"sha": BASE, "repo": REPO}}, {"state": "closed"},
                                      {"head": {"sha": SHA, "repo": {"full_name": "fork/muai"}}}])
 def test_another_revision_is_stale(changes):
     assert role.readiness(ITEM, pull(**changes), [run()])[0] == "stale"
@@ -89,6 +89,20 @@ def test_newer_unlinked_run_is_not_replaced_by_older_linked_success():
     assert qa_source.latest_linked_run(ITEM, [run(), run(id=30, run_number=6, pull_requests=[])]) is None
     assert qa_source.latest_linked_run(ITEM, [run(), run(id=30, run_number=6,
         pull_requests=[{"number": 8, "head": {"sha": SHA}}])]) == run()
+
+
+def test_a_draft_is_an_ordinary_revision():
+    assert role.readiness(ITEM, pull(draft=True), [run()])[0] == "go"
+
+
+def test_a_run_that_lost_its_link_belongs_to_the_merged_pull_by_branch():
+    landed = pull(state="closed", merged=True, head={"sha": SHA, "repo": REPO, "ref": "topic"})
+    bare = run(pull_requests=[], head_branch="topic")
+    assert qa_source.landed_run(ITEM, landed, [bare]) == bare
+    assert qa_source.landed_run(ITEM, landed, [run(pull_requests=[], head_branch="release")]) is None
+    assert qa_source.landed_run(ITEM, {**landed, "merged": False, "state": "open"}, [bare]) is None
+    foreign = run(pull_requests=[{"number": 8, "head": {"sha": SHA}}], head_branch="topic")
+    assert qa_source.landed_run(ITEM, landed, [foreign]) is None
 
 
 def test_author_never_reviews_own_work():

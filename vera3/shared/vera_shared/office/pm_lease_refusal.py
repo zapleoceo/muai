@@ -111,6 +111,8 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
     from vera_shared.office import common_pool
 
     # chosen: the owner handed the card over, which is an assignment. explicit: a claim by task_id.
+    # A session that names the card takes it: the choice of PM is a hint, not a lock (decision of the owner, 29.12).
+    named = explicit and not pm_access.is_server(agent)
     ident = identity.instance_id if identity else None
     if ident:
         reg = await db.get(Reg, ident, populate_existing=True)
@@ -149,12 +151,12 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
     policy = await pm_owner_choice.policy_for(db, task)
     if not policy:
         return None
-    if not chosen and pm_owner_choice.awaits_pick(task, policy):
+    if not chosen and not named and pm_owner_choice.awaits_pick(task, policy):
         return pm_owner_choice.PM_WAITING_PICK
     private = is_personal(task)
     known = await pm_executor_profiles.profiles(db, now, unknown=True)
     manual = policy.get("manual")
-    if not chosen and (target := pm_owner_choice.selected_target(task, policy)):
+    if not chosen and not named and (target := pm_owner_choice.selected_target(task, policy)):
         profile = known.get(ident) if identity else None
         bound = policy.get("executor_instance")
         if (not profile or profile[:2] != target or agent != target[0]
@@ -164,9 +166,9 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
                if principal == agent and (identity is None or identity.instance_id == ident)
                and (session == label or (identity is not None and not session))
                and (not manual or label == manual)]
-    models = () if manual or private else policy.get("models") or ()
+    models = () if manual or private or named else policy.get("models") or ()
     if choices and models:
-        # A self-pickup and an explicit claim follow the order of every other hand-out. A session
+        # A self-pickup follows the order of every other hand-out. A session
         # that suits the brief less leaves the card to a better free one, FALLBACK_AFTER at most.
         card, deferred = (task.room, task.task_id), False
         for ident in choices:

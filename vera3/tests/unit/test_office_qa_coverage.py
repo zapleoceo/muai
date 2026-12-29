@@ -253,55 +253,57 @@ def _at_github(monkeypatch, answer):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("change", "said"), [
-    ({}, None),
-    ({"draft": True}, "черновик"),
-    ({"draft": True, "state": "closed"}, None),  # a closed one keeps the ordinary explanation of the review
-    ({"head": {"sha": "c" * 40}}, "c" * 40),
-], ids=["ready", "draft", "closed", "old_sha"])
-async def test_a_draft_or_an_old_sha_is_named_before_the_review(monkeypatch, change, said):
+@pytest.mark.parametrize(("change", "found"), [
+    ({}, (HEAD, False)),
+    ({"draft": True}, (HEAD, True)),
+    ({"head": {"sha": "c" * 40}}, ("c" * 40, False)),
+], ids=["ready", "draft", "old_sha"])
+async def test_the_last_sha_and_the_draft_are_read_at_the_hand_in(monkeypatch, change, found):
     _at_github(monkeypatch, lambda _request: httpx.Response(200, json={**pull("muai", 1), **change}))
-    problem = await qa_worker.hand_in_problem("muai", 12, HEAD)
-    assert problem is None if said is None else said in problem
+    assert await qa_worker.last_sha("muai", 12, HEAD) == found
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", [httpx.Response(403), httpx.Response(502), httpx.Response(200, json={})])
 async def test_github_that_does_not_answer_never_stops_a_hand_in(monkeypatch, answer):
     _at_github(monkeypatch, lambda _request: answer)
-    assert await qa_worker.hand_in_problem("muai", 12, HEAD) is None
+    assert await qa_worker.last_sha("muai", 12, HEAD) == (HEAD, False)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("case", "error", "match", "read"), [
-    ("draft", TaskBusy, "черновик", True),
+    ("moved", None, None, True),
+    ("draft", None, None, True),
     ("wrong_fence", StaleLease, "no lease", False),
     ("wrong_repo", ValueError, "не соответствует", False),
-    ("lost_lease_on_draft", StaleLease, "no lease", True),
-    ("lost_lease_on_ready", StaleLease, "no lease", True),
+    ("lost_lease", StaleLease, "no lease", True),
 ])
-async def test_a_refused_hand_in_writes_nothing(sqlite_db, monkeypatch, case, error, match, read):
+async def test_a_hand_in_takes_the_last_sha_and_only_from_the_holder(sqlite_db, monkeypatch, case, error, match, read):
     key = {"room": "main", "task_id": "t1"}
     holder = {**key, "agent": "dot"}
     await tasks.open_task(**holder, title="Fix", project="Vera", paths=None)
-    claim = await tasks.claim(**holder, lease_seconds=900)
-    fencing = claim["fencing_token"]
+    fencing = (await tasks.claim(**holder, lease_seconds=900))["fencing_token"]
     reads = []
 
     async def read_pr(repo, pr, sha):
         reads.append((repo, pr, sha))
-        if case.startswith("lost_lease"):
+        if case == "lost_lease":
             await tasks.release(**holder, fencing_token=fencing, status="open")
             await tasks.claim(**{**key, "agent": "another"}, lease_seconds=900)
-        return None if case == "lost_lease_on_ready" else "PR ещё черновик."
+        return ("c" * 40 if case == "moved" else sha), case == "draft"
 
-    monkeypatch.setattr(qa_tools, "hand_in_problem", read_pr)
+    monkeypatch.setattr(qa_tools, "last_sha", read_pr)
     monkeypatch.setattr(qa_tools, "client_of", lambda _ctx: "dot")
-    repo = "AIbroker" if case == "wrong_repo" else "muai"
-    fence = fencing + 1 if case == "wrong_fence" else fencing
-    with pytest.raises(error, match=match):
-        await qa_tools.room_task_qa_submit("t1", fence, repo, 12, HEAD, None)
+    hand_in = qa_tools.room_task_qa_submit("t1", fencing + (case == "wrong_fence"),
+                                           "AIbroker" if case == "wrong_repo" else "muai", 12, HEAD, None)
+    if error:
+        with pytest.raises(error, match=match):
+            await hand_in
+    else:
+        result = await hand_in
+        assert result["status"] == "qa_submitted" and ("draft" in result) == (case == "draft")
+        assert result.get("sha") == ("c" * 40 if case == "moved" else None)
     assert reads == ([("muai", 12, HEAD)] if read else [])
     async with sqlite_db() as db:
-        row = await db.get(RoomTaskRow, ("main", "t1"))
-        assert await latest(db, row) is None
+        event = await latest(db, await db.get(RoomTaskRow, ("main", "t1")))
+        assert (event and event.data["sha"]) == {"moved": "c" * 40, "draft": HEAD}.get(case)
