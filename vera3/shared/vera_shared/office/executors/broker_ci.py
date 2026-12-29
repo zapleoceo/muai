@@ -38,8 +38,8 @@ from vera_shared.office.executors.broker_release import (
 )
 from vera_shared.office.executors.broker_release_queue import (
     RemarkWatch,
+    enter,
     needs_rework,
-    queue,
     releasable,
     remarks_since,
     return_remarked,
@@ -146,7 +146,7 @@ async def _request(card: _Card, line: str, notice: str | None, *, verified_green
         if row is None or await needs_rework(s, row):
             raise Superseded
         await _checked(s, row, f"{line}. {said}")
-        if not await queue(s, row, to, card.url, why):
+        if not await enter(s, row, to, card.url, why):
             raise Superseded  # владелец успел раньше: ни запроса, ни снятого ожидания
 
     async def settle(s: AsyncSession) -> None:

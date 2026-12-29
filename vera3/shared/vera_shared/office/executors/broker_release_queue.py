@@ -1,6 +1,6 @@
 """Очередь выпуска для PR серверного разработчика и возврат замечаний, присланных сообщением.
 
-`queue` ставит свободную сданную карточку в очередь: получатель выпуска и срок видны в причине ожидания
+`enter` ставит свободную сданную карточку в очередь: получатель выпуска и срок видны в причине ожидания
 (vera_shared.room.release_queue), а просроченная карточка попадает в «застряли». `RemarkWatch.poke` раз в минуту
 смотрит карточки очереди и сданные карточки без ожидания. Замечание сообщением или BLOCK на GitHub возвращает карточку
 тому, кто сдал работу, с текстом замечания. Новых прав ни то, ни другое не даёт: отправитель обязан уже иметь
@@ -65,7 +65,7 @@ class _ReviewBlock:
     text: str
 
 
-async def queue(s: AsyncSession, row: RoomTaskRow, owner: str | None, pr_url: str, why: str | None = None) -> bool:
+async def enter(s: AsyncSession, row: RoomTaskRow, owner: str | None, pr_url: str, why: str | None = None) -> bool:
     """Свободная сданная карточка без другого ожидания встаёт в очередь выпуска. False — не встала.
     Строку блокирует и запись фиксирует вызывающий."""
     if row.status != "blocked" or row.waiting_until is not None or not await releasable(s, row):
