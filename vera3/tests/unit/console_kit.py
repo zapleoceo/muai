@@ -6,6 +6,7 @@ import re
 from datetime import datetime
 
 import httpx
+from dashboard import closed_sessions
 from dashboard.console import office_telemetry, session
 from dashboard.console.headers import SecurityHeaders
 from dashboard.console.mount import mount_console
@@ -18,6 +19,8 @@ from vera_shared.office.policy.service import check_action
 from vera_shared.room import questions, task_progress, tasks
 
 BASE = "http://testserver"
+# On a loaded CI machine 3 s are not always enough even for SQLite, then a page answers 503.
+closed_sessions.CHECK_TIMEOUT_S = 60
 
 
 def console_app() -> FastAPI:

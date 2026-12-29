@@ -33,12 +33,18 @@ TEMPORARY = (401, 403, 408, 429)
 OPEN = ("queued", "sending", "running")
 NO_MODEL = "У Брокера нет доступной подписочной модели с выводом изображений"
 _ORDER = """$imagegen Generate exactly one real PNG image. Use the built-in image generation tool, do not draw it with code or SVG.
-Square 1:1 cover of the weekly BEER AI digest. A photorealistic editorial photograph: natural light and skin, real proportions, no CGI, no robots, no third-party logos.
-Scene of the main story: {scene}
+Square 1:1 cover of the weekly BEER AI digest. A reader who sees only this picture must understand what the main news is about.
+The main news: {story}
+Show each of these literally, large and in focus, recognizable in a small preview: {anchors}
+Scene: {scene}
+If the scene departs from the news, follow the news. Never replace its subject with a metaphor, a generic office or a look-alike from another field: a video game is not a board game, software is not paper on a table. Photograph one moment of real life: a person using, making or facing the thing from the news, in the place where it happens. One subject dominates the frame, at most two devices.
+A screen in the frame shows one simple full-screen image of the thing itself. No diagrams, arrows, icons, progress bars, windows, step-by-step panels or lines of code. Add no object that the news does not explain.
+A photorealistic editorial photograph: natural light and skin, real proportions, no robots, no holograms, no stock hands, no third-party logos.
 A short headline in the picture, spelled exactly like this: {headline}
+No other readable text.
 {people}"""
 _PORTRAIT = "The attached pictures are approved references. Keep the real features of the person and things on them."
-_NOBODY = "There are no approved references, so show no recognizable person."
+_NOBODY = "There are no approved references, so show no recognizable person. Someone seen from behind is fine."
 
 
 def after(seconds: int) -> str:
@@ -46,24 +52,37 @@ def after(seconds: int) -> str:
 
 
 class Order(Form):
-    scene: Annotated[str, Field(min_length=20, max_length=600)]
-    headline: Annotated[str, Field(min_length=3, max_length=60)]
+    """What the picture shows. The descriptions are the rules the editor sees."""
+
+    story: Annotated[str, Field(min_length=20, max_length=300, description=(
+        "Главная новость выпуска одним предложением: кто, что сделал и что изменилось"))]
+    anchors: Annotated[list[Annotated[str, Field(min_length=3, max_length=120)]], Field(
+        min_length=2, max_length=3, description=(
+            "Конкретные видимые предметы или события из этой новости, по которым её узнают без подписи. "
+            "Пример для новости о видеоиграх: игровой персонаж на экране ноутбука, а не настольная игра"))]
+    scene: Annotated[str, Field(min_length=20, max_length=600, description=(
+        "Один момент из жизни, как на репортажном фото: где это происходит, что человек делает с предметом новости, "
+        "свет. Человек со спины или без узнаваемого лица. Не метафора, не общий рабочий стол, не монитор "
+        "со схемой, окнами или этапами работы"))]
+    headline: Annotated[str, Field(min_length=3, max_length=60, description=(
+        "Короткий русский заголовок картинки о главной новости"))]
 
 
 def _view(row: st.Row) -> st.Row:
     return {k: row[k] for k in ("edition", "state", "sha256", "error") if row.get(k)}
 
 
-async def cover(scene: str, headline: str, scheduled_at: datetime, request_id: str) -> st.Row:
+async def cover(story: str, anchors: list[str], scene: str, headline: str, scheduled_at: datetime,
+                request_id: str) -> st.Row:
     """Order the cover of the planned edition. A repeat returns its state, a failed one may be ordered anew."""
     edition = edition_of(scheduled_at)
-    order = {"scene": scene, "headline": headline}
+    order = {"story": story, "anchors": anchors, "scene": scene, "headline": headline}
     async with st.atomic():
         row = await st.find(KIND, edition)
         if row is None or row["state"] == "failed":
             row = await st.put(KIND, edition, {**order, "edition": edition, "state": "queued", "at": st.clock(),
                                                "ticket": request_id, "attempt": 1})
-        elif {key: row[key] for key in order} != order:
+        elif {key: row.get(key) for key in order} != order:
             raise HTTPException(409, "Для этой недели уже заказана другая обложка")
     return _view(row)
 
@@ -85,6 +104,11 @@ async def _failed(row: st.Row, reason: str) -> None:
         await _move(row, "failed", error=reason, request=None)
 
 
+def order_text(row: st.Row, *, portrait: bool) -> str:
+    return _ORDER.format(story=row["story"], anchors="; ".join(row["anchors"]), scene=row["scene"],
+                         headline=row["headline"], people=_PORTRAIT if portrait else _NOBODY)
+
+
 async def _request(row: st.Row) -> tuple[st.Row, st.Row]:
     """The Broker request. Only the named subscription model may serve it, never an API key."""
     drawing = [m for m in await studio_broker.models()
@@ -95,7 +119,7 @@ async def _request(row: st.Row) -> tuple[st.Row, st.Row]:
     seeing = [m for m in drawing if "image" in (m.get("modalities") or ())]
     model = (seeing if pictures and seeing else drawing)[0]
     pictures = pictures if seeing else []
-    text = _ORDER.format(scene=row["scene"], headline=row["headline"], people=_PORTRAIT if pictures else _NOBODY)
+    text = order_text(row, portrait=bool(pictures))
     content: Any = text if not pictures else [
         {"type": "text", "text": text}, *({"type": "image_url", "image_url": {"url": url}} for url in pictures)]
     payload = await prepare_payload("studio", {

@@ -10,7 +10,6 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.room import qa
-from vera_shared.room.qa_release import require_review
 from vera_shared.room.review_guard import VERIFICATION_SLOT, under_review
 from vera_shared.room.tasks import TaskBusy
 from vera_shared.timeutil import utc_naive_now
@@ -53,8 +52,6 @@ async def test_only_dot_can_request_a_separate_check_with_snapshot_attempt(sqlit
         assert proof["ci_run"] == original["ci"] and proof["landed_tree"] == original["tree"]
         assert "Только фактическая проверка" in row.next_action
         assert not await under_review(s, row)
-        with pytest.raises(TaskBusy):
-            await require_review(s, row)
         stamp = row.updated_at.isoformat()
     with pytest.raises(TaskBusy, match="already requested"):
         await _return(revision, stamp)

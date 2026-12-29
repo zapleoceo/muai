@@ -19,6 +19,7 @@ from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
 from vera_shared.inbox.routing import PRIVATE_PROJECT as PRIVATE
 from vera_shared.inbox.runtime_rapid import context
 from vera_shared.inbox.runtime_rapid.alarm_context import describe_alarm, describe_urgent
+from vera_shared.inbox.runtime_rapid.alarm_facts import alarm_facts
 from vera_shared.inbox.runtime_rapid.mark_read_gate import _PROVIDER_DONE, _receipt
 from vera_shared.ingest.envelope import parse_content
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -265,4 +266,4 @@ async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) ->
     description = explained.description + (" Услышано в разговоре." if context.heard(row) else "")
     return await raise_alarm(db, row["id"], channel=NAMES[channel(row["source"])], system=explained.system,
                              action=explained.action, task_id=task, description=description, urgent=not alarm,
-                             talk=talk, text=text)
+                             talk=talk, text=text, facts=alarm_facts(row))

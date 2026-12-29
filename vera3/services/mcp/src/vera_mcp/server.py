@@ -28,6 +28,7 @@ from vera_mcp.auth import (
     BearerAuthMiddleware,
     validate_office_tokens,
 )
+from vera_mcp.cloud_pickup_loop import cloud_pickup_running
 from vera_mcp.events_catalog import AdvertiseEvents
 from vera_mcp.events_loop import delivery_running
 from vera_mcp.events_register import register_events
@@ -74,6 +75,7 @@ from vera_mcp.telegram_tools import register_telegram_tools
 from vera_mcp.tool_boundary import GuardedServer, TelegramHubServer
 from vera_mcp.tool_errors import room_refusals
 from vera_mcp.tool_names import described
+from vera_mcp.whatsapp_read_tool import WHATSAPP_TOOLS
 from vera_mcp.wiki_attachment_tools import register_attachment_tools
 from vera_mcp.wiki_hub_tools import register_wiki_hub_tools
 from vera_mcp.write_tools import WRITE_TOOLS
@@ -126,10 +128,11 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
     for tool in (*MESSAGE_TOOLS, *WORK_TASK_TOOLS, *READ_TASK_TOOLS, *UPDATE_TASK_TOOLS, *MACHINE_TOOLS):
         mcp.tool()(tool)
     for tool in (*ROOM_TOOLS, *QA_ROOM_TOOLS, *WAIT_TOOLS, *QUESTION_TOOLS, *HANDOFF_TOOLS, *ATTEST_TOOLS,
-                 *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS, *EVENT_TOOLS, *OUTGOING_TOOLS):
+                 *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS, *EVENT_TOOLS, *OUTGOING_TOOLS,
+                 *WHATSAPP_TOOLS):
         protected = (tool.__name__.startswith("room_task") and tool.__name__ != "room_task_intake") or (
             tool.__name__ in {"room_inbox", "room_inbox_wait", "room_post", "room_history", "room_message_get",
-                               "room_inbox_event"})
+                               "room_inbox_event", "room_whatsapp"})
         mcp.tool(description=described(tool))(
             room_refusals(require_executor(tool) if protected else tool))
     mcp.tool()(room_refusals(require_executor(room_closure_notice)))
@@ -255,7 +258,7 @@ def build_app(*, wiki_media: PrivateMedia | None = None) -> Starlette:
         async with (vera.session_manager.run(), room.session_manager.run(),
                     telegram.session_manager.run(), telegram_hub.session_manager.run(),
                     google.session_manager.run(), wiki.session_manager.run(), qa.session_manager.run(),
-                    delivery_running(), review_running()):
+                    delivery_running(), cloud_pickup_running(), review_running()):
             yield
 
     app = Starlette(routes=[Mount("/office/v1", app=office_app()),

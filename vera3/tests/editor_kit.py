@@ -17,7 +17,9 @@ from vera_shared.beer_ai import ICT
 PLANNED = datetime(2026, 12, 26, 11, tzinfo=ICT)
 EDITION = "2026-12-26"
 SCENE = "A barista checks an AI ordering agent on a laptop beside a busy counter"
-ORDER = {"scene": SCENE, "headline": "Agents at work"}
+STORY = "A startup let an AI agent take the orders of a coffee shop"
+ORDER = {"story": STORY, "anchors": ["a laptop with an order chat", "a barista"], "scene": SCENE,
+         "headline": "Agents at work"}
 LINK = "[OpenAI](https://openai.com/index/launch)"
 CAPTION = f"{LINK} 🍺 " + "a" * 900
 MODEL = {"id": "codex-sub/draws", "owned_by": "codex-sub", "eligible": True, "chat": "chat:fast",

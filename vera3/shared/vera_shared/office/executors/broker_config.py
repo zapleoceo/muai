@@ -26,6 +26,9 @@ from vera_shared.office.registry.directory import NoVerifiedAccess
 
 ENV = "OFFICE_BROKER_EXECUTORS"
 MAX_PARALLEL_CAP = 4
+CODEX_MAX_PARALLEL_CAP = 5
+#: точное имя модели без `claude-sub/`, как в политике проекта брокера
+MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _ENTRY_RE = re.compile(r"^(broker-[a-z0-9_-]{1,57})=(claude|codex)"
                        r":([A-Za-z0-9][A-Za-z0-9_.-]{0,127})@"
                        r"([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})(?:/([1-9]))?$")
@@ -49,6 +52,15 @@ class BrokerWorker:
     account_id: str
     model: str
     max_parallel: int = 1
+    #: модели, отмеченные в Студии (developer_settings.py); None — все модели подписки
+    models: tuple[str, ...] | None = None
+    #: ключи доступа проектов, из которых берёт карточки; None — все проекты исполнителей
+    projects: frozenset[str] | None = None
+    wall_timeout_s: int = 3600
+    idle_timeout_s: int = 600
+
+    def may_run(self, model: str) -> bool:
+        return self.models is None or model in self.models
 
     @property
     def runtime(self) -> str:
@@ -73,8 +85,8 @@ def parse_workers(raw: str | None) -> tuple[BrokerWorker, ...]:
         if principal in workers:
             raise ValueError(f"{ENV} lists {principal} twice")
         capability: BrokerCapability = "agent:claude" if kind == "claude" else "agent:codex"
-        workers[principal] = BrokerWorker(principal, capability, account, model,
-                                          min(int(parallel or 1), MAX_PARALLEL_CAP))
+        cap = CODEX_MAX_PARALLEL_CAP if capability == "agent:codex" else MAX_PARALLEL_CAP
+        workers[principal] = BrokerWorker(principal, capability, account, model, min(int(parallel or 1), cap))
     return tuple(workers.values())
 
 

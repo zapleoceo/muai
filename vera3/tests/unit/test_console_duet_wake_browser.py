@@ -15,8 +15,9 @@ chromium = browser.chromium
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.mark.parametrize("cloud", [False, True])
 @pytest.mark.parametrize("width", [375, 1280])
-async def test_save_then_check(served, chromium, monkeypatch, width):
+async def test_save_then_check(served, chromium, monkeypatch, width, cloud):
     texts: list[str] = []
     replies = [401, 200]
 
@@ -30,10 +31,12 @@ async def test_save_then_check(served, chromium, monkeypatch, width):
     if width == 1280:
         await subscribe("console", utc_naive_now() + timedelta(days=10))
     page, errors = await open_console(chromium, served, width, "#connectors")
-    section = view(page, "connectors").locator("[data-section='duet-wake']")
+    section_name = "cloud-pickup" if cloud else "duet-wake"
+    section = view(page, "connectors").locator(f"[data-section='{section_name}']")
     await section.get_by_text("Не настроен.").wait_for()
     status = "Подписка DOT на сообщения действует до" if width == 1280 else "У DOT нет действующей подписки"
-    await section.get_by_text(status).wait_for()
+    if not cloud:
+        await section.get_by_text(status).wait_for()
     check = section.get_by_role("button", name="Проверить")
     assert await check.is_disabled()
     key = section.get_by_label("Ключ", exact=True)
@@ -52,6 +55,6 @@ async def test_save_then_check(served, chromium, monkeypatch, width):
     await section.get_by_text("Вызов принят", exact=False).wait_for()
     assert texts == ["проверка", "проверка"]
     await section.scroll_into_view_if_needed()
-    await shot(page, f"{width}-duet-wake")
+    await shot(page, f"{width}-{section_name}")
     assert await view(page, "connectors").evaluate("el => el.scrollWidth <= el.clientWidth")
     assert not [e for e in errors if "status of 422" not in e]

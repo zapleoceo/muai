@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -15,8 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.auto_release import NAME
-from vera_shared.office.auto_release.config import GITHUB_OWNER, RULES, Rule, rule_for
+from vera_shared.office.auto_release import ACTION, DEPLOYED, NAME
+from vera_shared.office.auto_release.config import Pull, Rule, known, pull_of, rule_for
 from vera_shared.office.auto_release.words import RETURN, owner_text
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
@@ -36,31 +35,21 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 log = logging.getLogger(__name__)
 
-ACTION = "auto_release"
 #: Пульт перезапускается дольше такта; карточка не должна уйти в очередь посреди выкладки
 LEASE = timedelta(hours=4)
 CHECKPOINT = timedelta(minutes=45)
-CI, REFUSED, MERGING, MERGED, DEPLOYED = "ci", "refused", "merging", "merged", "deployed"
+CI, REFUSED, MERGING, MERGED = "ci", "refused", "merging", "merged"
 RETRY, RETRY_AFTER, REVERT, REVERT_CI, UNDOING = "retry", "retry_after", "revert", "revert_ci", "undoing"
 #: шаг пишется прямо перед действием в GitHub: пауза, вопрос или передача карточки его останавливают
 ACTS = (MERGING, RETRY, RETRY_AFTER, REVERT, UNDOING)
 #: сдачу отменяет взятие, возврат, пауза или новая работа; запись о ходе работы её не отменяет
 _NEWS = ("review", "claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
-_PULL = re.compile(rf"https://github\.com/{GITHUB_OWNER}/([\w.-]+)/pull/([1-9]\d*)/?")
-
-Pull = tuple[str, int]
-
-
-def pull_of(url: object) -> Pull | None:
-    """PR из ссылки, если его репозиторий выпускает сервер."""
-    found = _PULL.fullmatch(str(url or "").strip())
-    return (found[1], int(found[2])) if found and rule_for(found[1], int(found[2])) else None
 
 
 def handed_pull(row: Task) -> Pull | None:
     """Последняя ссылка на PR в refs карточки: её добавляют при сдаче, прежние PR стоят раньше."""
     urls = [str(ref.get("ref") or ref.get("url") or "") for ref in row.refs or () if isinstance(ref, dict)]
-    pulls = [url for url in urls if (found := _PULL.fullmatch(url.strip())) and found[1] in RULES]
+    pulls = [url for url in urls if known(url)]
     return pull_of(pulls[-1]) if pulls and not is_personal(row) else None
 
 
@@ -242,10 +231,12 @@ async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, de
         return False
 
 
-async def give_back(card: Card, reason: str) -> bool:
-    """Карточка снова в очереди с причиной. Тот же PR можно сдать ещё раз."""
+async def give_back(card: Card, reason: str, *, urgent: bool = False) -> bool:
+    """Карточка снова в очереди с причиной. Тот же PR можно сдать ещё раз. urgent: первой и любому исполнителю."""
     try:
         async with held(card) as (s, row):
+            if urgent:
+                row.priority, row.auto_pickup = 0, True
             await _return(s, row, f"{RETURN} {reason}")
             return True
     except TaskBusy as exc:

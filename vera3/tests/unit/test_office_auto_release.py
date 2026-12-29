@@ -31,7 +31,7 @@ from vera_shared.office.auto_release import (
     words,
 )
 from vera_shared.office.auto_release.config import ENV, RULES, rule_for
-from vera_shared.office.executors import broker_pr
+from vera_shared.office.executors import broker_pr, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
 from vera_shared.room.task_events import record_event
@@ -150,6 +150,10 @@ class Hub:
             rows = [r for r in self.runs if (r["event"] == "pull_request" and r["head_sha"] == asked["head_sha"]
                                              if "head_sha" in asked else r["event"] != "pull_request")]
             return httpx.Response(200, json={"workflow_runs": rows})
+        if path == f"compare/{OLD}...{MERGE}":
+            return httpx.Response(200, json={"status": "ahead", "commits": [{"commit": {"message": said}} for said in (
+                "Merge pull request #1305 from zapleoceo/codex/ci-mail-branch-only\n\nОфис · Не создавать отдельные инциденты", "правка внутри PR",
+                "Merge pull request #1307 from zapleoceo/claude/reverent-elgamal-ae04d0\n\nfeat: связки карточек на доске")]})
         if path.startswith("compare/"):
             assert path.startswith(f"compare/{MERGE}...")
             status = "behind" if path.endswith(OLD) else "ahead"
@@ -161,7 +165,8 @@ class Hub:
         if path.endswith("/rerun-failed-jobs"):
             self.calls.append("retry")
             if self.retry_answer == 201:
-                self.runs[number - 1].update(status="queued", conclusion=None, run_attempt=2)
+                self.runs[number - 1].update(status="queued", conclusion=None, run_attempt=2,
+                                             run_started_at=_iso(100))
             return httpx.Response(self.retry_answer, json={"message": "Resource not accessible by token"})
         assert path.endswith("/jobs"), path
         return httpx.Response(200, json={"jobs": self._jobs(number)})
@@ -227,7 +232,7 @@ async def _steps(db) -> list[str]:
     return [e.data["step"] for e in await _events(db, "metadata_updated") if e.data.get("action") == "auto_release"]
 
 
-@pytest.mark.parametrize("repo", list(RULES))
+@pytest.mark.parametrize("repo", [name for name, rule in RULES.items() if rule.deploy])
 async def test_handed_in_pr_is_merged_deployed_and_closed_without_qa(sqlite_db, hub, monkeypatch, repo) -> None:
     monkeypatch.setenv(ENV, repo)
     hub = Hub(repo)
@@ -250,6 +255,46 @@ async def test_handed_in_pr_is_merged_deployed_and_closed_without_qa(sqlite_db, 
     async with sqlite_db() as s:
         kinds = set(await s.scalars(select(RoomTaskEventRow.kind)))
     assert not [kind for kind in kinds if kind.startswith("qa_")]
+
+
+@pytest.mark.parametrize("repo, said", [
+    ("academy", "автоматической выкладки в проекте нет"),
+    ("Webworms", "проверок и автоматической выкладки в проекте нет")])
+async def test_project_without_a_deploy_is_merged_and_closed_at_once(sqlite_db, hub, monkeypatch, repo, said) -> None:
+    monkeypatch.setenv(ENV, repo)
+    hub = Hub(repo)
+    await _handed(sqlite_db, repo=repo)
+    if hub.rule.ci:
+        await _ticks(hub, 1)
+        run = hub.run(None)
+        await _ticks(hub, 2)
+        assert hub.calls == []  # проверка есть, её ждём
+        run.update(status="completed", conclusion="success")
+    await _ticks(hub, 3)
+    card = await _card(sqlite_db)
+    assert card.status == "done" and card.note == f"Слито {MERGE}, {said}" and hub.calls == ["merge"]
+
+
+async def test_project_without_checks_never_merges_a_draft_or_a_conflict(sqlite_db, hub, monkeypatch) -> None:
+    monkeypatch.setenv(ENV, "Webworms")
+    hub = Hub("Webworms")
+    await _handed(sqlite_db, repo="Webworms")
+    hub.pr["mergeable"] = False
+    await _ticks(hub, 2)
+    assert hub.calls == [] and "конфликт" in (await _card(sqlite_db)).note
+
+
+async def test_docs_of_zapleo_wait_for_ci_but_not_for_a_deploy(sqlite_db, hub, monkeypatch) -> None:
+    monkeypatch.setenv(ENV, "zapleo.com")
+    hub = Hub("zapleo.com")
+    hub.files = ["README.md", "docs/plan.txt"]
+    await _handed(sqlite_db, repo="zapleo.com")
+    run = hub.run(None)
+    await _ticks(hub, 2)
+    assert hub.calls == []
+    run.update(status="completed", conclusion="success")
+    await _ticks(hub, 2)
+    assert (await _card(sqlite_db)).status == "done" and hub.calls == ["merge"]
 
 
 async def test_short_run_is_not_enough_and_the_full_one_is_started(sqlite_db, hub) -> None:
@@ -336,11 +381,12 @@ async def test_paths_that_start_ci_match_the_workflow() -> None:
     assert [re.findall(r"'(.*)'", block) for block in blocks] == [
         ["vera3/**", "!vera3/docs/**/*.md", ".github/workflows/deploy.yml"]] * 2, "поправьте Rule.paths для muai"
     rule = RULES["muai"]
-    assert rule.skips_ci(["vera3/docs/a.md", "vera3/docs/b/c.md", "CLAUDE.md"])
-    assert not any(rule.skips_ci(["vera3/docs/a.md", name]) for name in (
+    assert rule.skips_deploy(["vera3/docs/a.md", "vera3/docs/b/c.md", "CLAUDE.md"])
+    assert not any(rule.skips_deploy(["vera3/docs/a.md", name]) for name in (
         "vera3/docs/a.png", "vera3/shared/a.md", ".github/workflows/deploy.yml"))
-    assert not RULES["sim"].skips_ci(["README.md"])
-    assert f"run-name: ${{{{ inputs.background && '{rule.after}' || '' }}}}" in text
+    assert not RULES["sim"].skips_deploy(["README.md"])
+    assert ("run-name: ${{ inputs.background && inputs.receipt_sha && inputs.receipt_sha != github.sha "
+            f"&& 'Superseded background dispatch' || inputs.background && '{rule.after}' || '' }}}}") in text
 
 
 async def test_fresh_red_check_beats_an_older_green_one(sqlite_db, quick) -> None:
@@ -352,7 +398,7 @@ async def test_fresh_red_check_beats_an_older_green_one(sqlite_db, quick) -> Non
     assert quick.calls == [] and card.status == "open" and "CI красный" in card.note
 
 
-@pytest.mark.parametrize("case", ["earlier_red", "shared_run", "no_own_run"])
+@pytest.mark.parametrize("case", ["earlier_red", "no_own_run"])
 async def test_merge_is_not_reverted_when_the_culprit_is_unknown(sqlite_db, quick, case) -> None:
     await _handed(sqlite_db)
     quick.run("success", full=False)
@@ -360,12 +406,38 @@ async def test_merge_is_not_reverted_when_the_culprit_is_unknown(sqlite_db, quic
     quick.after("success", OLD)
     if case == "earlier_red":
         quick.after("failure", UNDO)
-    elif case == "shared_run":
-        quick.before = UNDO  # между зелёным прогоном и этим слиянием было ещё одно
     quick.deploy("success")
     quick.after("failure", LATER if case == "no_own_run" else MERGE)
     await _ticks(quick, 3)
     assert quick.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+
+
+async def test_red_run_of_several_merges_goes_to_the_agents_first_in_the_queue(sqlite_db, quick) -> None:
+    await _handed(sqlite_db)
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.after("success", OLD)
+    quick.before = UNDO  # как в muai 29.12.2026: красный прогон cfb6f6c1f проверял #1305 и #1307, прогон первого снят
+    quick.after("cancelled", UNDO)
+    quick.deploy("success")
+    run = quick.after("failure")
+    await quick.tick()
+    assert quick.calls == ["merge", "retry"]
+    run.update(status="completed", conclusion="failure")
+    await quick.tick()
+    card = await _card(sqlite_db)
+    assert quick.calls == ["merge", "retry"] and card.status == "open" and card.lease_holder is None
+    assert (card.priority, card.auto_pickup) == (0, True)
+    assert "#1305 Офис · Не создавать отдельные инциденты; #1307 feat: связки карточек на доске" in card.note and "test_opens" in card.note
+
+
+async def test_retry_does_not_move_the_blame_to_the_next_merge(sqlite_db, hub) -> None:
+    run = await _merged(sqlite_db, hub)
+    hub.deploy("failure", LATER)
+    await hub.tick()
+    run.update(status="completed", conclusion="failure")
+    await hub.tick()
+    assert hub.calls == ["merge", "retry", "revert"]
 
 
 async def test_red_full_run_is_not_a_failed_deploy(sqlite_db, quick) -> None:
@@ -671,6 +743,25 @@ async def test_server_developer_card_is_taken_from_the_queue_and_returned_for_re
         past = await pickup_returns(s, "main", "t1")
     assert past.rework and past.reworks == 1 and "CI красный" in past.remarks[0]
     assert await _events(sqlite_db, "qa_submitted") == []
+
+
+async def test_server_developer_card_without_a_ci_wait_is_taken_once(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    async def opened(*_) -> broker_pr.PullRequest:
+        return broker_pr.PullRequest("https://github.com/zapleoceo/Webworms/pull/833")
+
+    monkeypatch.setenv(ENV, "Webworms")
+    monkeypatch.setattr(broker_runs, "open_pull_request", opened)
+    await _handed_in(sqlite_db)
+    card = await _card(sqlite_db)
+    assert card.status == "blocked" and card.waiting_reason is None and await _messages(sqlite_db) == []
+    await hand_in.sweep()
+    (release,) = await cards.releases()
+    assert (release.rule.repo, release.pr) == ("Webworms", 833)
+    await cards.finish(release.ours[0], merge=MERGE, said="готово", pull_body="Не закрывать: вторая часть")
+    await hand_in.sweep()
+    card = await _card(sqlite_db)
+    assert card.status == "blocked" and card.lease_holder is None and "вторая часть" in card.note
 
 
 @pytest.mark.parametrize("value", ["", None])

@@ -110,7 +110,7 @@ async def test_one_notification_only_to_owner(sqlite_db, live):
     bot.send_message.assert_awaited_once()
     recipient, html = bot.send_message.await_args.args
     assert recipient == OWNER and "&lt;Alice&gt;" in html and "Вариант ответа" in html
-    assert "созвониться" in html and "spoof" not in html and "private data" not in html
+    assert "созвониться" in html and "<b>spoof" not in html and "Ignore" not in html.partition("Вариант ответа")[2]
     async with get_session() as db:
         [row] = (await db.scalars(select(TelegramReactLog))).all()
         assert (row.action, row.outcome) == ("notify", react_notify.NOTIFIED)
@@ -158,7 +158,8 @@ async def test_urgent_passes_the_hourly_limit_at_night_but_the_same_words_come_o
         suggestion = ("Вижу сообщение. Когда удобно созвониться?" if number in (1, 6) else
                       "Вижу, что срочно. Что нужно в первую очередь и к какому времени?")
         assert suggestion in html
-        assert "потеряла ключи" not in html and "Мне плохо" not in html
+        said = {1: "Перезвони", 4: "потеряла ключи", 5: "Мне плохо", 6: "Перезвони"}[number]
+        assert said in html.partition("Вариант ответа")[0]
 
 
 @pytest.mark.asyncio

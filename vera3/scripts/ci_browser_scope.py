@@ -262,9 +262,10 @@ def needs_browser(base: str, head: str) -> bool:
     return changes_dashboard_import(changed, base, head)
 
 
-def quick_tests(base: str, head: str) -> dict[str, list[str]]:
-    """Select related unit tests and browser tests for one quick job."""
+def quick_tests(base: str, head: str) -> dict:
+    """Select related unit tests and the browser tests of the changed screens."""
     from affected_tests import BROWSER, ranked
+    from ci_screen_tests import screen_tests
 
     changed = _changed(base, head)
     tests = {}
@@ -290,7 +291,11 @@ def quick_tests(base: str, head: str) -> dict[str, list[str]]:
         fallback = ranked(unmapped, {path: tests[path] for path in browser_files}, timings)
         # Mixed diffs also keep a bounded heuristic for the unowned changes.
         related += [path for path in fallback if path not in explicit and path not in mapped][:budget]
-    selected = list(dict.fromkeys(explicit + mapped + related))
+    screens = screen_tests(base, head, changed, _STATIC, {path: tests[path] for path in browser_files},
+                           lambda path: (_screen_tests(path) or ()) + _QUICK_EXTRA.get(path.removeprefix(_STATIC), ()))
+    # A named case keeps its large multi-screen file out here too.
+    owners = [path for path in screens or [] if "::" in path or path not in scoped]
+    selected = list(dict.fromkeys(explicit + mapped + related + owners))
     whole = {path for path in selected if "::" not in path}
     browser = [path for path in selected if "::" not in path or path.split("::", 1)[0] not in whole]
     unit = [path for path in matches if path not in browser_files][:24]
@@ -299,10 +304,14 @@ def quick_tests(base: str, head: str) -> dict[str, list[str]]:
         "unit": [path.removeprefix("vera3/") for path in unit] + _postgres_tests(changed, timings),
         "browser": [path.removeprefix("vera3/") for path in browser]
         or [SMOKE_FALLBACK.removeprefix("vera3/")],
+        "full_browser": screens is None or len(browser) > BROWSER_LIMIT,
+        "browser_parts": list(range(1, min(BROWSER_MACHINES, -(-len(browser) // BROWSER_FILES) or 1) + 1)),
     }
 
 
 CHAIN_STEPS, CHAIN_FILES = 3, 150
+# Agent screens take near a minute a file (22 files ran 20 minutes of machine time), so six files a machine.
+BROWSER_FILES, BROWSER_MACHINES, BROWSER_LIMIT = 6, 6, 48
 
 
 def _chain_and_guards(changed: list[str], tests: dict[str, str]) -> list[str]:

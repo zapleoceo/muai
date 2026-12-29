@@ -167,6 +167,7 @@ services:
     container_name: vera3-mcp
     volumes:
       - zalo_send:/run/zalo-send:ro  # только отправка: вход и отключение у пульта
+      - wa_send:/run/wa-send:ro  # то же для личного WhatsApp
     depends_on:
       ingestor-zalo:
         condition: service_started
@@ -175,6 +176,7 @@ services:
     environment:
       <<: [*office-env, *db-limits]
       ZALO_SEND_SOCKET: /run/zalo-send/send.sock
+      WA_SEND_SOCKET: /run/wa-send/send.sock
       MEMORY_MODELS: ${MEMORY_MODELS:-off}
       AGENT_QUEUES: ${AGENT_QUEUES:-off}
       MEMORY_AGENT_QUEUE: ${MEMORY_AGENT_QUEUE:-agent.memory}
@@ -248,11 +250,32 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
+  # Поиск по торрент-индексам для MCP-хаба: чужой пакет, поэтому отдельная сеть без базы и остальных сервисов.
+  # Исключены сайты, где лежат только чужие фильмы, сериалы, аниме и игры; остались индексы общего назначения.
+  torrent-search:
+    build:
+      context: ..
+      dockerfile: services/torrent-search/Dockerfile
+    networks: [torrent-search]
+    environment:
+      EXCLUDE_SOURCES: nyaa.si,yts.mx,eztvx.to,fitgirl-repacks.site,subsplease.org
+      HOME: /tmp
+    read_only: true
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 48
+    restart: unless-stopped
+    logging: *default-logging
+
   # ─── MCP-хаб (docs/mcp-hub.md) ──────────────────────────────────────────
   # Один MCP-вход для агентов: https://dima.veranda.my/hub/mcp. Апстримы, агенты и
   # права — в БД (админка /hub дашборда). Отдельный контейнер, а не мир внутри mcp:
   # зависший апстрим или stdio-процесс не задевает комнату и личную память.
   mcp-hub:
+    networks: [default, torrent-search]
     build:
       context: ..
       dockerfile: services/mcp-hub/Dockerfile
@@ -641,6 +664,7 @@ services:
       - wa_data:/data
       - wa_key:/key
       - wa_control:/run/wa
+      - wa_send:/run/wa-send
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -694,6 +718,8 @@ services:
         condition: service_healthy
     environment: &dashboard-env
       <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
+      # Студия показывает и правит настройки этих разработчиков (docs/server-developers.md), запускает их бот.
+      OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
       # Optional dedicated read-only GitHub client for CI, reviews and board snapshots.
       GITHUB_TOKEN: ${OFFICE_GITHUB_READ_TOKEN:-}
       CONSOLE_LIBRARY_DIR: /run/library
@@ -778,8 +804,7 @@ services:
       # Ключ Dashboard → MCP Hub с единственным грантом sniffer/owner.
       SNIFFER_CONNECTOR_KEY: ${SNIFFER_CONNECTOR_KEY:-}
       SNIFFER_OWNER_HUB_TOKEN: ${SNIFFER_OWNER_HUB_TOKEN:-}
-      # Выпуск BEER AI (docs/ai-department.md): отдельный ключ редактора в Хабе и числовой ID канала.
-      EDITOR_HUB_TOKEN: ${EDITOR_HUB_TOKEN:-}
+      # Выпуск BEER AI (docs/ai-department.md): числовой ID канала.
       BEER_AI_CHANNEL_ID: ${BEER_AI_CHANNEL_ID:-}
       # админка MCP-хаба шифрует секреты апстримов при сохранении (docs/mcp-hub.md)
       HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
@@ -940,8 +965,12 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
+networks:
+  torrent-search: {}
+
 volumes:
   wa_control:
+  wa_send:
   wa_data:
   wa_key:
   zalo_control:

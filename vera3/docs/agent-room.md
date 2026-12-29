@@ -1224,7 +1224,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 `asyncio.TaskGroup` работают две группы. Шаги каждой группы идут последовательно
 в порядке списка `steps()`. Внешний запрос не задерживает старт следующего обхода PM.
 
-- Надзор БД выполняет `pm_presence` (20 с), `machine_leads` (20 с), `room_watchdog` (60 с), `absent_responsible`
+- Надзор БД выполняет `pm_presence` (20 с), `machine_leads` (20 с), `personal_wait` (20 с), `room_watchdog` (60 с), `absent_responsible`
   (20 с), `blocked_dispatch` (30 с), `office_reconcile` (60 с), `forget_sessions` (30 с),
   `clip_retention` (60 с, раз в 60 периодов) и [проверку подписки DOT](./duet-wake.md)
   `dot_subscription` (20 с, раз в 10 периодов).
@@ -1430,6 +1430,10 @@ VARCHAR(16)` NULL без DEFAULT (правка каталога; старые с
 
 Владелец выбирает отдельную разрешённую идентичность при согласии OAuth на доступ к Room.
 Для Claude Cloud нужен собственный коннектор с выбором `claude-cloud`.
+Облачный запуск каждый раз новая сессия, поэтому `session` в `hello` уникальна:
+`claude-cloud-<ГГГГММДД-ЧЧММ UTC>-<6 случайных знаков 0-9a-f>`. Занятую метку `hello` отклонит.
+Дальше обычный путь: `task_claim` по номеру, `task_update`, `task_finish`. Отдельный допуск к проекту для этого
+не нужен, он ограничивает только `broker-*`. Личные карточки `claude-cloud` не выдаются.
 Проверьте `agent` в `room_inbox` до изменения курсора. Одинаковые consumer разных участников независимы.
 Доступ к личной памяти не требуется.
 

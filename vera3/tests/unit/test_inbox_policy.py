@@ -142,3 +142,10 @@ async def test_live_rules_cover_shortcuts_and_assignment(sqlite_db):
         routed = _route(result)
         assert routed["_dispatcher"]["reaction"] == "assign" and routed["route"] == "finance"
         assert routed["brief"] == brief and routed["policy"] == expected.receipt
+
+
+@pytest.mark.parametrize("name", ["muai", "Vera", "вера"])
+async def test_the_rules_say_that_vera_and_muai_are_one_project(sqlite_db, name):
+    prompt = (await load_policy(name, "pm")).prompt
+    assert "Правила проекта vera (имена vera, muai, вера означают один и тот же проект):" in prompt
+    assert "один и тот же" not in (await load_policy("sim", "pm")).prompt

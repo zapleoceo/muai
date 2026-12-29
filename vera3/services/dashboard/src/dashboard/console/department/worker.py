@@ -26,6 +26,8 @@ from dashboard.console.studio_team import state as st
 log = logging.getLogger(__name__)
 REPAIRS = sending.REPAIRS  # a rejected reply has executed nothing, so asking again is safe
 BROKER_ERRORS = {"quota_exhausted": "Лимит подписки этой модели исчерпан. Выберите агенту другую модель или дождитесь сброса"}
+# The model process died or never started. There was no answer, so no action was chosen.
+CRASHED = ("cli_error", "sandbox_unavailable")
 ACTIVE = ("queued", "sending", "running", "executing")
 
 
@@ -105,11 +107,26 @@ async def _execute(row: st.Row, actions: list[st.Row], *, prefetch: bool = False
             await routing.record(current, "queued", "agent", "Результаты инструментов подготовлены для агента")
 
 
+async def _again(row: st.Row, code: str) -> bool:
+    """The same turn once more after a pause. False when the repeats are used up."""
+    async with st.atomic():
+        if not (row := await store.current(row)):
+            return True
+        broken = row.get("broken", 0) + 1
+        if broken > REPAIRS:
+            return False
+        await routing.record(row, "queued", "agent", f"Брокер не завершил запрос ({code}). Ход повторится",
+                             broken=broken, due=sending.after(sending.PAUSE))
+    return True
+
+
 async def _poll(row: st.Row) -> None:
     result = await studio_broker.job_detail(row["jobs"][-1])
     if result.get("status") in ("cancelled", "error", "failed"):
         await sending.close(row, "error", result)
         code = result.get("error_code")
+        if result["status"] != "cancelled" and code in CRASHED and await _again(row, code):
+            return
         raise HTTPException(409, BROKER_ERRORS.get(code) or "Брокер не завершил запрос" + (f" ({code})" if code else ""))
     if result.get("status") != "done" or not (row := await sending.close(row, "done", result)):
         return

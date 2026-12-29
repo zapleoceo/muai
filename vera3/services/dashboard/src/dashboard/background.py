@@ -39,6 +39,7 @@ def specs(bybit_wake: asyncio.Event) -> list[Spec]:
     found = [
         Spec("room-watchdog", watchdog_loop.watchdog_loop),
         Spec("office-dependency-ready", dependency_ready.loop),
+        Spec("office-dependency-replay", dependency_ready.replay_loop),
         Spec("prompt-nightly", prompt_nightly.loop, LONG_S),
         Spec("office-telemetry", office_telemetry.office_telemetry_loop),
         Spec("inbox-worker", inbox_worker.loop),

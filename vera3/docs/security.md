@@ -22,6 +22,7 @@ admin path checks against it:
 | Mono token | `console_studio_items`, kind `finance_mono`, `body.encrypted` | storage key |
 | Unsaved Telegram messages | `/sessions/unsaved/**/*.msg`, volume `vera3_tg_sessions` | storage key |
 | Hub upstreams and hub logins | `hub_upstreams.secret_enc`, `console_secrets` `hub_oauth:*` | `HUB_SECRET_KEY` |
+| Cloud Claude pickup target | `console_secrets` `office_cloud_claude` | derived from `PULT_MCP_KEY` |
 | Duet wake target | `console_secrets` `duet_wake` | derived from `PULT_MCP_KEY` |
 | Room OAuth clients, MCP event subscriptions | `room_oauth_clients.encrypted_info`, `encrypted_secret` | `ROOM_OAUTH_KEY` |
 | Duet drafts | see `telegram-duet.md` | derived from `DUET_APPROVAL_SECRET` |
