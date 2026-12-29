@@ -525,8 +525,9 @@ start. Два источника обрыва:
 держит открытым `GET /console/api/stream`, а uvicorn без срока ждёт все соединения. До завершения lifespan дело не
 доходило: фоновые задачи обрывались, `finance_read_stats` не ставил `stopped_at`.
 
-Исправлено: `--timeout-graceful-shutdown 8` в Dockerfile пульта и `stop_grace_period: 30s` в compose (тест
-`test_dashboard_graceful_shutdown.py`). Через 8с uvicorn отменяет оставшиеся запросы и запускает остановку задач;
+Исправлено: `--timeout-graceful-shutdown 20` в Dockerfile пульта и `stop_grace_period: 40s` в compose (тест
+`test_dashboard_graceful_shutdown.py`). До 29.12.2026 срок был 8с: при замене без
+перерыва долгий запрос ленты входящих обрывался с 502. Через 20с uvicorn отменяет оставшиеся запросы и запускает остановку задач;
 вкладка переподключается к потоку сама.
 
 `stop_grace_period` хранится в контейнере: при первой выкладке старый контейнер ещё остановится по-старому.
