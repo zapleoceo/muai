@@ -23,7 +23,7 @@ from vera_shared.room.claim_gate import answered_questions
 from vera_shared.room.lease_check import LeaseIdentity, verified_for_update
 from vera_shared.room.privacy import visible
 from vera_shared.room.question_view import answered_instead
-from vera_shared.room.task_attention import attention_map
+from vera_shared.room.task_attention import actionable_leases, attention_map
 from vera_shared.room.task_view import task_dict
 from vera_shared.timeutil import utc_naive_now
 
@@ -39,12 +39,20 @@ async def _held(s, room, agent, identity, project, now):
         Task.status.not_in(task_status.FINAL_STATUSES), visible(Task.room, Task.task_id))
     if project is not None:
         query = query.where(Task.project == project)
-    task = await s.scalar(query.order_by(Task.priority, Task.created_at, Task.task_id).limit(1))
+    ordered = query.order_by(Task.priority, Task.created_at, Task.task_id)
+    parked = False
+    if project is None and batch_mode() == "on":
+        held = list(await s.scalars(ordered))
+        active = await actionable_leases(s, held, now, identity.epoch)
+        parked = bool(held and not active)
+        task = next(iter(active or held), None)
+    else:
+        task = await s.scalar(ordered.limit(1))
     if task is None:
-        return None
+        return None, False
     if task.holder_epoch < identity.epoch:
         return {"action": "rebind", "task": None, "task_id": task.task_id, "next_step": "room_task_claim",
-                "reason": "Подтвердите прежнюю аренду через room_task_claim с текущим экземпляром."}
+                "reason": "Подтвердите прежнюю аренду через room_task_claim с текущим экземпляром."}, False
     state = (await attention_map(s, [task], now))[room, task.task_id]
     if state.state == attention.ANSWERED:
         instead = answered_instead(await answered_questions(s, task))
@@ -54,7 +62,9 @@ async def _held(s, room, agent, identity, project, now):
         reason = "Проверьте последний отчёт и продолжите работу по действующей аренде."
     else:
         reason = state.label_ru
-    return {"action": "continue", "task": task_dict(task), "reason": reason, "state": state.state}
+    return {"action": "continue", "task": task_dict(task), "reason": reason, "state": state.state}, (
+        parked and state.state == attention.WAITING
+    )
 
 
 async def _offer(s, room, identity, now):
@@ -83,10 +93,10 @@ class Visit:
         self.row = row = await verified_for_update(s, self.agent, self.instance)
         identity = LeaseIdentity(row.instance_id, row.epoch)
         now = utc_naive_now()
-        self.result = await _held(s, self.room, self.agent, identity, self.project, now)
+        self.result, parked = await _held(s, self.room, self.agent, identity, self.project, now)
         # Оферы непрозрачны. Нельзя угадывать проект через фильтр ответа.
-        if not self.result and self.project is None:
-            self.result = await _offer(s, self.room, identity, now)
+        if (not self.result or parked) and self.project is None:
+            self.result = await _offer(s, self.room, identity, now) or self.result
         return identity
 
 

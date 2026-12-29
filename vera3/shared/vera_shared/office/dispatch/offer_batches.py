@@ -9,11 +9,12 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import batch_capacity, batch_quota, pm_access
@@ -26,8 +27,10 @@ from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.retry_repo import with_open_offer
 from vera_shared.office.files_in_work import FIELDS
 from vera_shared.office.ports.executor import Accepted
+from vera_shared.office.registry import registry_repo
 from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.queue_picker import Picker, picker
+from vera_shared.room.task_attention import actionable_leases
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
@@ -59,7 +62,10 @@ class OfferBatch:
     async def of(cls, s: AsyncSession, task: RoomTaskRow, principal: str, ident: LeaseIdentity,
                  limit: int, *, accepting: bool = False) -> OfferBatch | None:
         """Before the lead is leased. None: the lead goes alone, as before."""
-        if limit < 2 or Card.of(task).area is None or await _holds_work(s, task, ident):
+        if limit < 2 or Card.of(task).area is None:
+            return None
+        limit = await _limit_with_held(s, task, ident, limit)
+        if limit < 2:
             return None
         pick = await picker(s, room=task.room, agent=principal, first=ident, batch=limit, via="offer",
                             spoken=await _offered_to_others(s, task.room, ident.instance_id),
@@ -113,12 +119,26 @@ async def on_accept(s: AsyncSession, task: RoomTaskRow, offer: OfficeOfferRow, p
     return await _or_alone(s, plan) if batch_mode() == "on" else None
 
 
-async def _holds_work(s: AsyncSession, lead: RoomTaskRow, ident: LeaseIdentity) -> bool:
-    """A second batch is not given while a card is in hand, the same as in the queue."""
+async def _limit_with_held(s: AsyncSession, lead: RoomTaskRow, ident: LeaseIdentity, limit: int) -> int:
+    """An additional batch fits the slots left by parked leases and other offers."""
     task = RoomTaskRow
-    return bool(await s.scalar(select(exists().where(
+    now = utc_naive_now()
+    held = list(await s.scalars(select(task).where(
         task.room == lead.room, task.task_id != lead.task_id, task.holder_instance == ident.instance_id,
-        task.lease_until > utc_naive_now(), task.status.not_in(FINAL_STATUSES)))))
+        task.lease_until > now, task.status.not_in(FINAL_STATUSES))))
+    if not held:
+        return limit
+    if await actionable_leases(s, held, now, ident.epoch):
+        return 1
+    executor = await s.get(OfficeExecutorRow, ident.instance_id)
+    if executor is None:
+        return 1
+    leased = await registry_repo.live_leases(s, [ident.instance_id], now)
+    offer = OfficeOfferRow
+    offered = await s.scalar(select(func.count()).select_from(offer).where(
+        offer.executor_id == ident.instance_id, offer.state == "sent", offer.expires_at > now,
+        or_(offer.room != lead.room, offer.task_id != lead.task_id)))
+    return min(limit, executor.max_parallel - leased.get(ident.instance_id, 0) - (offered or 0))
 
 
 async def _taken_since_the_offer(s: AsyncSession, lead: RoomTaskRow) -> set[str]:

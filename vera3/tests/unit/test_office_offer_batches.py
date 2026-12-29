@@ -26,7 +26,8 @@ from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S
 from vera_shared.office.dispatch.offer_batches import KEY, accepted_batch
 from vera_shared.office.ports.executor import OfferLost
 from vera_shared.office.registry import probing
-from vera_shared.room import tasks
+from vera_shared.room import handoff, questions, task_wait, tasks
+from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.visit import visit_work
 from vera_shared.timeutil import utc_naive_now
 
@@ -131,6 +132,93 @@ async def test_the_offer_announces_and_the_acceptance_gives_the_batch(sqlite_db,
         assert abs((row.lease_until - now).total_seconds() - seconds) < 30
     assert [task["task_id"] for task in given["tasks"]] == ["a2", "a3"]
     assert (await _ask(one))["batch"]["id"] == given["id"]  # the queue shows the same batch
+
+
+async def _park(handle: str, key: str, fencing_token: int) -> None:
+    await task_wait.wait(room="main", task_id=key, agent="claude", instance=handle,
+                         fencing_token=fencing_token, until_seconds=3600, reason="Ожидается внешний результат")
+
+
+async def _parked_executor(db, max_parallel: int):
+    one, = await _sessions(db, 3, max_parallel=max_parallel)
+    await _add(db, _card("old", "Office", paths=["old.py"], refs=OTHER_PR,
+                               created_at=utc_naive_now() - SECOND))
+    old, _ = await _accept(one, await _offer(db, "old"))
+    assert (await _ask(one))["task"]["task_id"] == "old"
+    await _park(one, "old", old.fencing_token)
+    return one, old.fencing_token
+
+
+@pytest.mark.parametrize("max_parallel", [2, 4])
+async def test_waiting_lease_allows_the_next_offer_batch(sqlite_db, canary, on, max_parallel: int) -> None:  # noqa: F811
+    one, _ = await _parked_executor(sqlite_db, max_parallel)
+    parked = await _row(sqlite_db, "old")
+
+    await _add(sqlite_db, *_family())
+    offer = await _offer(sqlite_db)
+    asked = await _ask(one)
+    assert asked["action"] == "accept_offer" and asked.get(KEY, {"cards": 1})["cards"] == max_parallel - 1
+    got, given = await _accept(one, offer)
+    assert got.task_id == "a1"
+    assert (_keys(given) if given else [got.task_id]) == [f"a{n}" for n in range(1, max_parallel)]
+    still_waiting = await _row(sqlite_db, "old")
+    assert (still_waiting.lease_until, still_waiting.waiting_until, still_waiting.fencing_token) == (
+        parked.lease_until, parked.waiting_until, parked.fencing_token,
+    )
+
+
+@pytest.mark.parametrize("decision", ["expired", "answer", "handoff", "rebind"])
+async def test_a_parked_lease_can_regain_priority(sqlite_db, canary, on, decision: str) -> None:  # noqa: F811
+    one, token = await _parked_executor(sqlite_db, 4)
+    await _add(sqlite_db, *_family())
+    offer = await _offer(sqlite_db)
+    assert (await _ask(one))["offer_id"] == offer.offer_id
+    if decision == "expired":
+        await _set(sqlite_db, "old", waiting_until=utc_naive_now() - SECOND)
+    elif decision == "answer":
+        asked = await questions.ask(room="main", task_id="old", agent="claude", instance=one,
+                                    fencing_token=token, question="Согласовать следующий шаг?")
+        await questions.answer(room="main", task_id="old", qid=asked["qid"], text="Продолжайте.")
+    elif decision == "handoff":
+        await handoff.offer(room="main", task_id="old", agent="claude", instance=one,
+                            fencing_token=token, to_agent="dot")
+    else:
+        one = (await register_instance(principal="claude", resume=one))["instance"]
+
+    if decision != "expired":
+        assert (await _row(sqlite_db, "old")).waiting_until > utc_naive_now()
+    result = await _ask(one)
+    if decision == "rebind":
+        assert result["action"] == "rebind" and result["task_id"] == "old"
+    else:
+        assert result["action"] == "continue" and result["task"]["task_id"] == "old"
+        if decision == "answer":
+            assert result["state"] == "answered" and "room_task_answer_ack" in result["reason"]
+    assert await _held(sqlite_db, one) == ["old"]
+
+
+@pytest.mark.parametrize("occupied_by", ["lease", "offer"])
+async def test_extra_slot_is_recounted_at_batch_accept(sqlite_db, canary, on, occupied_by: str) -> None:  # noqa: F811
+    one, _ = await _parked_executor(sqlite_db, 4)
+    await _add(sqlite_db, *_family())
+    offer = await _offer(sqlite_db)
+    assert (await _ask(one))[KEY]["cards"] == 3
+    await _add(sqlite_db, _card("other", "Office", paths=["other.py"], refs=OTHER_PR,
+                               created_at=utc_naive_now() - SECOND))
+    if occupied_by == "lease":
+        other = await tasks.claim(room="main", task_id="other", agent="claude", instance=one,
+                                  lease_seconds=900)
+        await _park(one, "other", other["fencing_token"])
+    else:
+        await _offer(sqlite_db, "other")
+
+    _, given = await _accept(one, offer)
+    assert _keys(given) == ["a1", "a2"]
+    assert await _held(sqlite_db, one) == (
+        ["a1", "a2", "old", "other"] if occupied_by == "lease" else ["a1", "a2", "old"]
+    )
+    if occupied_by == "offer":
+        assert len(await _offers(sqlite_db, task_id="other", state="sent")) == 1
 
 
 @pytest.mark.parametrize("mode", ["", "shadow"])
