@@ -218,7 +218,9 @@ A batch is still possible when several changes must ship together:
 5. On `master` the `docs` job runs `ci_reuse_tests.py`. `merged_head` takes the second parent of
    the merge commit, and `passed_ci` requires a successful pull request run of `deploy.yml`
    for exactly that commit from a branch of this repository, with `docs` and `quality` green (a red
-   test job makes the run red). The base, the resulting tree and the age of the run are not compared.
+   test job makes the run red). The run must belong to the merged PR. When GitHub omits the PR
+   number after merge, the gate uses the source receipt uploaded by its docs job.
+   The gate confirms that the same run attempt is still complete and green after reading the proof.
    The normal push runs docs, quality and deployment with its health checks.
 
 The push waits up to six minutes if the newest matching pull request run is already

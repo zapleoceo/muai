@@ -1,8 +1,7 @@
 """Tell a production run whether the merged pull request passed CI on its own head.
 
 Prints `true` or `false`. Without that run, or when GitHub does not answer, the
-normal production run stops before deployment. The state of master after the merge is
-not compared: a release that breaks there is returned by deploy.sh.
+normal production run stops before deployment.
 """
 from __future__ import annotations
 
@@ -53,25 +52,50 @@ def _complete(listing: dict[str, Any], required: tuple[str, ...]) -> bool:
             and all(conclusions.get(name) == "success" for name in required))
 
 
-def passed_ci(repo: str, topic: str, fetch: Fetch, *, wait_seconds: int = 0) -> bool:
+def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch) -> bool:
+    path = f"/repos/{repo}/actions/runs/{run['id']}"
+    attempt = run["run_attempt"]
+    jobs = fetch(f"{path}/jobs?per_page=100")
+    if not _complete(jobs, GATE_JOBS):
+        return False
+    docs = next(job for job in jobs["jobs"] if job["name"] == "docs")
+    # A failed-jobs rerun may reuse the earlier successful docs job and its receipt.
+    docs_attempt = docs["run_attempt"]
+    if not 0 < docs_attempt <= attempt or docs.get("head_sha") != topic:
+        return False
+    if not run.get("pull_requests"):
+        artifacts = fetch(f"{path}/artifacts?per_page=100")
+        receipt = f"qa-source-pr-{docs_attempt}-{pr}-{topic}"
+        if not any(not item["expired"] and item["name"] == receipt for item in artifacts["artifacts"]):
+            return False
+    current = fetch(path)
+    return (current["run_attempt"] == attempt and current["status"] == "completed"
+            and current["conclusion"] == "success" and _matches(current, repo, topic))
+
+
+def _for_pr(run: dict[str, Any], pr: int) -> bool:
+    pulls = run.get("pull_requests")
+    return not pulls or any(item["number"] == pr and item["base"]["ref"] == "master" for item in pulls)
+
+
+def passed_ci(repo: str, topic: str, fetch: Fetch, *, pr: int, wait_seconds: int = 0) -> bool:
     path = f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=100"
     deadline = monotonic() + wait_seconds
     while True:
         listing = fetch(path)
-        runs = [run for run in listing["workflow_runs"] if _matches(run, repo, topic)]
+        runs = [run for run in listing["workflow_runs"] if _matches(run, repo, topic) and _for_pr(run, pr)]
         if not runs or listing["total_count"] != len(listing["workflow_runs"]):
             return False
         latest = max(runs, key=lambda run: run["id"])
         if latest["conclusion"] == "success":
-            jobs = fetch(f"/repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100")
-            return _complete(jobs, GATE_JOBS)
+            return _checked_run(repo, latest, pr, topic, fetch)
         remaining = deadline - monotonic()
         if latest["conclusion"] is not None or latest.get("status") not in PENDING or remaining <= 0:
             return False
         sleep(min(PR_POLL_SECONDS, remaining))
 
 
-def _fetch(path: str) -> dict[str, Any]:
+def _fetch(path: str) -> Any:
     request = urllib.request.Request(API + path, headers={
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"})
@@ -141,9 +165,15 @@ def main() -> None:
     result = False
     try:
         if os.environ.get("CI_EVENT") == "push":
-            topic = merged_head(os.environ["CI_HEAD"], os.environ["CI_BEFORE"])
-            result = topic is not None and passed_ci(
-                os.environ["GITHUB_REPOSITORY"], topic, _fetch, wait_seconds=PR_WAIT_SECONDS)
+            head, base = os.environ["CI_HEAD"], os.environ["CI_BEFORE"]
+            topic = merged_head(head, base)
+            if topic is not None:
+                repo = os.environ["GITHUB_REPOSITORY"]
+                pulls = _fetch(f"/repos/{repo}/commits/{head}/pulls?per_page=100")
+                numbers = {pr["number"] for pr in pulls if pr.get("merge_commit_sha") == head
+                           and pr["head"]["sha"] == topic and pr["base"]["ref"] == "master"}
+                if len(numbers) == 1:
+                    result = passed_ci(repo, topic, _fetch, pr=numbers.pop(), wait_seconds=PR_WAIT_SECONDS)
     except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
         print(f"pull request checks: {type(exc).__name__}", file=sys.stderr)
     print("true" if result else "false")
