@@ -122,7 +122,7 @@ async def checkout_proof(item: Row, run: Row, *, historical: bool = False) -> tu
         return None
 
 
-async def landed_tree(repo: str, pull: Row) -> str | None:
+async def landed_tree(repo: str, pull: Row, *, parents: tuple[str, str] | None = None) -> str | None:
     """The tree of the commit GitHub records as merged, not a later head of the base branch."""
     merge = pull.get("merge_commit_sha")
     if not isinstance(merge, str) or not ci_github.SHA.fullmatch(merge):
@@ -133,6 +133,11 @@ async def landed_tree(repo: str, pull: Row) -> str | None:
         return None
     if not isinstance(commit, dict) or commit.get("sha") != merge or not isinstance(commit.get("tree"), dict):
         return None
+    if parents is not None:
+        actual = commit.get("parents")
+        if (not isinstance(actual, list) or len(actual) != 2
+                or any(not isinstance(p, dict) or p.get("sha") != sha for p, sha in zip(actual, parents, strict=True))):
+            return None
     tree = commit["tree"].get("sha")
     return tree if isinstance(tree, str) and ci_github.SHA.fullmatch(tree) else None
 
