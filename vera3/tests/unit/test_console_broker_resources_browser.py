@@ -30,6 +30,7 @@ LEGACY_ACCOUNT = {"provider": "claude-sub", "account_id": "owner", "name": "Fixt
                   "state": "logged_out"}
 LOGIN = {"id": 4, "state": "awaiting_user", "wants_code": True, "active": True,
          "auth_url": "https://auth.openai.com/fixture"}
+GO_ACCOUNT = {"provider": "opencode-sub", "account_id": "go", "name": "OpenCode Go", "state": "ok"}
 GO_QUOTA = {
     "last_success_at": "2026-12-20T10:00:00Z",
     "windows": [
@@ -51,13 +52,9 @@ GO_QUOTA = {
 async def test_provider_and_subscription_actions(served, chromium, sqlite_db, width):
     page, errors = await shared.open_console(chromium, served, width, "#pool")
     writes = []
-    broker_unreachable = False
 
     async def data(route):
         path = urlsplit(route.request.url).path.removeprefix("/console/api/studio/broker/")
-        if path == "providers" and broker_unreachable:
-            await route.fulfill(status=503, json={"detail": "Unavailable"})
-            return
         posting = route.request.method == "POST"
         if posting:
             writes.append((path, route.request.post_data_json))
@@ -79,29 +76,8 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     await page.route("**/console/api/studio/broker/**", data)
     await page.reload()
     page.set_default_timeout(8000)
-    quota = page.get_by_role("region", name="Подписка OpenCode Go")
-    await quota.get_by_text("Использовано 25 % · осталось 75 %", exact=True).wait_for()
-    await quota.get_by_text("Устарело", exact=True).wait_for()
-    await quota.get_by_text("Доплата · Нет данных", exact=True).wait_for()
-    await quota.get_by_role("rowheader", name="fixture-go").wait_for()
-    assert await quota.locator('[data-label="Входные"]').text_content() == "0"
-    assert await quota.locator('[data-label="Выходные"]').text_content() == "Нет данных"
-    assert await quota.locator('[data-label="В кэш"]').text_content() == "3"
-    await quota.get_by_label("Период журнала").select_option("168")
-    await quota.get_by_text("За этот период в журнале нет завершённых запусков.").wait_for()
-    last_reading = await quota.get_by_text("Последнее успешное чтение", exact=False).text_content()
-    refresh = page.locator(".bp-pool").get_by_role("button", name="Обновить", exact=True)
-    broker_unreachable = True
-    await refresh.click()
-    await quota.get_by_role("status").filter(has_text="Не удалось обновить квоту.").wait_for()
-    await quota.get_by_text("Устарело", exact=True).first.wait_for()
-    assert await quota.get_by_text("Последнее успешное чтение", exact=False).text_content() == last_reading
-    errors.remove("Failed to load resource: the server responded with a status of 503 (Service Unavailable)")
-    broker_unreachable = False
-    await refresh.click()
-    await quota.get_by_text("Доступно", exact=True).wait_for()
-    assert await quota.get_by_label("Период журнала").input_value() == "168"
     await page.get_by_text("Архив провайдеров · 1").wait_for()
+    assert await page.get_by_role("region", name="Подписка OpenCode Go").count() == 0
     assert not await page.get_by_text("cerebras", exact=True).is_visible()
     await page.get_by_text("Архив провайдеров · 1").click()
     await page.get_by_text("cerebras", exact=True).wait_for()
@@ -178,6 +154,75 @@ async def test_provider_and_subscription_actions(served, chromium, sqlite_db, wi
     await page.get_by_role("button", name="Передать подтверждение").click()
     await page.get_by_text("Вход выполнен").wait_for()
     assert writes[-1] == ("subscription-logins/4/code", {"code": "fixture-code"})
+    assert not errors
+    await page.context.close()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_opencode_quota_loads_in_its_subscription_drawer(served, chromium, sqlite_db, width, monkeypatch):
+    monkeypatch.setitem(shared.WIDTHS, 320, 700)
+    page, errors = await shared.open_console(chromium, served, width, "#broker-subscriptions")
+    quota_reads = 0
+    broker_unreachable = False
+
+    async def data(route):
+        nonlocal quota_reads
+        path = urlsplit(route.request.url).path.removeprefix("/console/api/studio/broker/")
+        if path == "providers":
+            quota_reads += 1
+            if broker_unreachable:
+                await route.fulfill(status=503, json={"detail": "Unavailable"})
+                return
+        result = {"subscriptions": {"accounts": [ACCOUNT, GO_ACCOUNT]},
+                  "providers": {"opencode_go": GO_QUOTA}}.get(path, {})
+        await route.fulfill(json=result)
+
+    await page.route("**/console/api/studio/broker/**", data)
+    await page.clock.install()
+    await page.reload()
+    page.set_default_timeout(8000)
+    settings = page.get_by_role("complementary", name="Настройки подписки")
+    quota = settings.get_by_role("region", name="Подписка OpenCode Go")
+    await page.get_by_role("button", name="Fixture Codex", exact=False).click()
+    await settings.get_by_role("button", name="Обновить статус").wait_for()
+    assert await quota.count() == 0 and quota_reads == 0
+    close = settings.get_by_role("button", name="Закрыть настройки")
+    await close.click()
+    await page.get_by_role("button", name="OpenCode Go", exact=False).click()
+    await quota.get_by_text("Использовано 25 % · осталось 75 %", exact=True).wait_for()
+    await quota.get_by_text("Устарело", exact=True).wait_for()
+    await quota.get_by_text("Доплата · Нет данных", exact=True).wait_for()
+    await quota.get_by_role("rowheader", name="fixture-go").wait_for()
+    assert await quota.locator('[data-label="Входные"]').text_content() == "0"
+    assert await quota.locator('[data-label="Выходные"]').text_content() == "Нет данных"
+    assert await quota.locator('[data-label="В кэш"]').text_content() == "3"
+    assert await quota.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    assert await quota.get_by_role("table").evaluate("e => e.scrollWidth <= e.parentElement.clientWidth + 1")
+    await shared.shot(page, f"opencode-subscription-quota-{width}")
+    period = quota.get_by_label("Период журнала")
+    await period.select_option("168")
+    await quota.get_by_text("За этот период в журнале нет завершённых запусков.").wait_for()
+    last_reading = await quota.get_by_text("Последнее успешное чтение", exact=False).text_content()
+    assert quota_reads == 1
+
+    broker_unreachable = True
+    login = settings.get_by_role("button", name="Обновить статус")
+    await login.focus()
+    await page.clock.fast_forward(300_000)
+    await quota.get_by_role("status").filter(has_text="Не удалось обновить квоту.").wait_for()
+    assert await login.evaluate("e => e === document.activeElement")
+    assert await quota.get_by_text("Последнее успешное чтение", exact=False).text_content() == last_reading
+    assert await period.input_value() == "168"
+    assert quota_reads == 2
+    errors.remove("Failed to load resource: the server responded with a status of 503 (Service Unavailable)")
+    broker_unreachable = False
+    await page.locator("button.tool[title=Обновить]").click()
+    await quota.get_by_text("Доступно", exact=True).wait_for()
+    assert await period.input_value() == "168"
+    assert quota_reads == 3
+    await close.click()
+    await page.clock.fast_forward(300_000)
+    assert await quota.count() == 0 and quota_reads == 3
     assert not errors
     await page.context.close()
 
