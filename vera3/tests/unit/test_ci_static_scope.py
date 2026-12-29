@@ -13,8 +13,7 @@ static_only = runpy.run_path(str(ROOT / "vera3/scripts/ci_static_scope.py"))["st
 
 @pytest.mark.parametrize("paths", [
     ["vera3/docs/deploy-ops.md"],
-    ["vera3/tests/integration/test_example_pg.py", "vera3/docs/ci.md"],
-    ["vera3/tests/unit/test_screen_browser.py", "vera3/pytest.ini"],
+    ["vera3/pytest.ini", "vera3/docs/ci.md"],
     ["README.md", ".editorconfig", ".github/CODEOWNERS"],
 ])
 def test_static_only_changes(paths):
@@ -30,9 +29,11 @@ def test_static_only_changes(paths):
     "vera3/requirements.txt",
     "vera3/infra/.env",
     "unknown.config",
+    "vera3/tests/unit/test_screen_browser.py",
+    "vera3/tests/integration/test_example_pg.py",
 ])
 def test_mixed_or_runtime_changes_keep_tests(path):
-    assert not static_only(["vera3/tests/unit/test_example.py", path])
+    assert not static_only(["vera3/docs/ci.md", path])
 
 
 def test_empty_diff_cannot_waive_tests():
