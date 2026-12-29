@@ -5,6 +5,7 @@ import base64
 import binascii
 import json
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -319,9 +320,10 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         estimate = await task_estimate.task_estimate(s, row, now, journal)
         linked = await linked_cards(s, row, load_rules())
     notes = await janitor_notes([(room, task_id)], now)
-    batch = await card_batch(row, events, now)
+    awaited = await board_waits([item], now, load_rules())
+    waits = replace(await card_batch(row, events, now) or Waits(), waits_for=awaited.waits_for)
     live = row.lease_holder and row.lease_until and row.lease_until > now
-    shown = await with_passports([queue_item(item, now, janitor=notes.get((room, task_id)), waits=batch)], [item])
+    shown = await with_passports([queue_item(item, now, janitor=notes.get((room, task_id)), waits=waits)], [item])
     if shown[0].board_stage == "work":
         shown[0].forecast_at = estimate.ready_at
     can_close = not live and row.status not in (DONE, CANCELLED)
