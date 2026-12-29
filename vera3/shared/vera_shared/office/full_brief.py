@@ -9,6 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_events import record_event
 
 NEXT_ACTION_MAX = 2000  # the check of the table
 HEAD = "Полное ТЗ в поле full_brief (task_get) и в истории карточки. Начало:\n"
@@ -27,6 +30,17 @@ def card_step(text: str) -> str:
     if len(text) <= NEXT_ACTION_MAX:
         return text
     return HEAD + text[:NEXT_ACTION_MAX - len(HEAD) - 1] + "…"
+
+
+async def save_step(db: AsyncSession, row: RoomTaskRow, text: str) -> None:
+    step = card_step(text)
+    if step == row.next_action:
+        return
+    if step != text:
+        await record_event(db, room=row.room, task_id=row.task_id, kind="metadata_updated",
+                           agent=WRITER, source_kind=SERVICE, fencing_token=row.fencing_token,
+                           text=text, data={"action": ACTION})
+    row.next_action = step
 
 
 async def whole_step(db: AsyncSession, room: str, task_id: str, step: str | None) -> str | None:

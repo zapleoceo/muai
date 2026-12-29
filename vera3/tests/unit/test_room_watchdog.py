@@ -8,8 +8,18 @@ from sqlalchemy import event as sa_event
 from vera_shared.db import engine as engine_mod
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow, WatchdogStateRow
-from vera_shared.room import messages, task_progress, tasks, watchdog
+from vera_shared.office import delivered
+from vera_shared.office.full_brief import save_step, whole_step
+from vera_shared.office.pm_recovery import recover
+from vera_shared.office.registry import enrollment
+from vera_shared.office.revision_snapshot import Snapshot
+from vera_shared.room import messages, task_progress, task_queue, tasks, watchdog
+from vera_shared.room.attention import Attention
+from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.owner_task_actions import continue_by_owner
 from vera_shared.room.privacy import reading_as
+from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_events import record_event
 from vera_shared.room.tasks import StaleLease
 from vera_shared.room.watchdog_rules import MIN_LEASE, lease_length
 from vera_shared.timeutil import utc_naive_now
@@ -192,6 +202,119 @@ async def test_an_expired_task_is_reopened(sqlite_db):
     assert (r.status, r.lease_holder, r.recovery_hold) == ("open", None, False)
     [notice] = await messages.history(room="main", task_id="W8", limit=10)
     assert notice["to"] is None and "claim" in notice["body"]
+
+
+@pytest.mark.parametrize("receipt", ["service", "snapshot"])
+async def test_expired_self_pickup_reopens_a_deployed_pr_only_for_verification(sqlite_db, monkeypatch, receipt):
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "muai")
+    await claimed("deployed")
+    await claimed("neighbor")
+    late = utc_naive_now() + timedelta(hours=1)
+    pr = "https://github.com/zapleoceo/muai/pull/1400"
+    sha = "a" * 40
+    merge = "b" * 40
+    async with get_session() as db:
+        for key in ("deployed", "neighbor"):
+            row = await db.get(RoomTaskRow, ("main", key))
+            row.project = "muai"
+            row.next_action = "Исправить очередь."
+            row.refs = [{"kind": "pr", "ref": pr}]
+        row = await db.get(RoomTaskRow, ("main", "deployed"))
+        row.last_progress_text = f"Правка опубликована в PR {pr} SHA {sha}"
+        await record_event(db, room="main", task_id="deployed", kind="progress",
+                           agent="claude", fencing_token=1, text=row.last_progress_text)
+        if receipt == "service":
+            await record_event(db, room="main", task_id="deployed", kind="watchdog_action",
+                               agent="watchdog", fencing_token=1, source_kind=SERVICE,
+                               data={"action": "pr_release_wait", "stage": delivered.DEPLOYED,
+                                     "pr": pr, "merge_sha": merge, "deploy_run": 300})
+        else:
+            stamp = late - timedelta(seconds=1)
+            db.add(Snapshot(repo="muai", number=1400, attempted=stamp, checked=stamp,
+                            facts={"sha": sha, "state": "merged", "ci": "success", "release": "deployed",
+                                   "merge_sha": merge, "tip": "c" * 40, "deploy_run": 300}))
+    await watchdog.run_once(late)
+    done = await row_of("deployed")
+    neighbor = await row_of("neighbor")
+    assert done.status == neighbor.status == "open"
+    assert done.next_action.startswith(delivered.MARK)
+    assert merge in done.next_action
+    assert neighbor.next_action == "Исправить очередь."
+    async with get_session() as db:
+        assert (await delivered.delivery(db, done)).merge == merge
+
+
+@pytest.mark.parametrize(("matched", "requeue", "later", "repo"), [
+    (True, False, "owner", "muai"), (False, False, "owner", "muai"), (True, True, None, "muai"),
+    (True, False, "revert", "AIbroker"),
+])
+async def test_auto_pickup_rechecks_an_exact_pr(sqlite_db, monkeypatch, matched, requeue, later, repo):
+    project = repo.lower()
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", project)
+    monkeypatch.setenv("OFFICE_JANITOR_REPOS", f"zapleoceo/{repo}")
+    issued = await register_instance(principal="claude", label="fixture")
+    await enrollment.office_hello("claude", issued["instance"], enrollment.HelloClaim(
+        "claude-code", "fixture", None, (project,)))
+    await claimed("repeat")
+    pr = f"https://github.com/zapleoceo/{repo}/pull/1400"
+    sha = "a" * 40
+    now = utc_naive_now()
+    original = "Цель: Исправить очередь.\n" + "Обычное задание. " * 130 + "\nКритерии: сохранить хвост."
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "repeat"))
+        row.project = project
+        row.auto_pickup = True
+        row.responsible = "claude"
+        await save_step(db, row, original)
+        row.refs = [{"kind": "pr", "ref": pr}]
+        row.last_progress_text = f"Правка опубликована в PR {pr} SHA {sha}"
+        await record_event(db, room="main", task_id="repeat", kind="progress",
+                           agent="claude", fencing_token=1, text=row.last_progress_text)
+        if requeue:
+            row.lease_until = now - timedelta(seconds=1)
+            assert await recover(db, row, Attention("lease_expired", "", None, None, None),
+                                 now, disconnected=True)
+            assert (await whole_step(db, row.room, row.task_id, row.next_action)).startswith(delivered.CHECK)
+        else:
+            row.status, row.lease_holder, row.lease_until = "open", None, None
+        db.add(Snapshot(repo=repo, number=1400, attempted=now, checked=now,
+                        facts={"sha": sha if matched else "f" * 40, "state": "merged",
+                               "release": "deployed", "merge_sha": "b" * 40, "deploy_run": 300}))
+    taken = await task_queue.next_task(room="main", agent="claude", project=project,
+                                      lease_seconds=900, session=None, account=None,
+                                      instance=issued["instance"])
+    assert taken["task_id"] == "repeat"
+    async with get_session() as db:
+        step = await whole_step(db, "main", "repeat", taken["next_action"])
+    assert step.startswith(delivered.MARK if matched else delivered.CHECK)
+    assert step.endswith(original)
+    if not later:
+        return
+    stamp = utc_naive_now()
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "repeat"))
+        row.lease_until = stamp - timedelta(seconds=1)
+        if later == "revert":
+            row.status = "open"
+            snapshot = await db.get(Snapshot, (repo, 1400))
+            snapshot.checked = stamp
+            snapshot.attempted = stamp + timedelta(seconds=1)
+            snapshot.facts = {**snapshot.facts, "revert_sha": "e" * 40}
+        else:
+            row.status = "blocked"
+    if later == "owner":
+        await continue_by_owner(room="main", task_id="repeat", reason="Вернуть в разработку.")
+    taken = await task_queue.next_task(room="main", agent="claude", project=project,
+                                      lease_seconds=900, session=None, account=None,
+                                      instance=issued["instance"])
+    assert taken["task_id"] == "repeat"
+    async with get_session() as db:
+        step = await whole_step(db, "main", "repeat", taken["next_action"])
+    if later == "revert":
+        assert step.startswith(delivered.CHECK)
+        assert step.endswith(original)
+    else:
+        assert step == original
 
 
 async def test_missing_checkpoint_heartbeat_and_ack_do_not_mask_silence(sqlite_db):

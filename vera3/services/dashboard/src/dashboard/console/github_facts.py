@@ -71,6 +71,8 @@ async def _release(repo: str, pull: Row, *, ci_run: Row | None = None) -> Row:
         jobs = await github.jobs_of(repo, run)
         state = "deployed" if any(j["name"] == "deploy" and j["conclusion"] == "success" for j in jobs) else "merged"
     result: Row = {"release": state, "deploy_run": int(run["id"]), "tip": tip, "deploy_activity": _activity(run)}
+    if state == "deployed" and qa.SHA.fullmatch(pull["merge_commit_sha"]):
+        result["merge_sha"] = pull["merge_commit_sha"]
     # compare/{merge}...{tip} already contains the landed commit, even in a release batch.
     if state == "deployed" and ci_run and _ci(ci_run) == "success":
         result.update(_receipt(repo, pull, ci_run, comparison.get("base_commit")))

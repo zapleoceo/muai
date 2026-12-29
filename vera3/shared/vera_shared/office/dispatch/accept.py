@@ -31,6 +31,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import (
     batch_quota,
+    delivered,
     file_barrier,
     fitness,
     pm_access,
@@ -123,6 +124,7 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
             raise OfferLost(reason)
         left = await _quota(s, task, ident)
         companions = await on_accept(s, task, offer, principal, ident, batch)
+        verify = await delivered.before_pickup(s, task, now)
         apply_claim(task, agent=principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         offer.state, offer.accepted_fencing, offer.answered_at = (
@@ -131,7 +133,7 @@ async def office_accept(principal: str, instance: str, offer_id: str, offer_epoc
                 "executor_id": offer.executor_id, "round": offer.round}
         await record_event(s, room=task.room, task_id=task.task_id, kind="claimed",
                            agent=principal, fencing_token=task.fencing_token,
-                           data={"via": "office_accept", "instance_id": ident.instance_id, **data,
+                           data={"via": "office_accept", "instance_id": ident.instance_id, **data, **verify,
                                  **({BATCH: companions.id} if companions else {})})
         await record_event(s, room=task.room, task_id=task.task_id, kind="offer_accepted",
                            agent=principal, fencing_token=task.fencing_token, data=data)

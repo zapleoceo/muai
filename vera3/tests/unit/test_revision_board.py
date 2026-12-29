@@ -133,7 +133,21 @@ async def test_deploy_requires_tip_and_job(monkeypatch, event):
     jobs.return_value[0]["conclusion"] = "success"
     deployed = await github_facts._release("muai", pull)
     assert (deployed["release"], deployed["deploy_run"]) == ("deployed", 97)
+    assert deployed["merge_sha"] == pull["merge_commit_sha"]
     pull["landing"] = "reverted"
     assert await github_facts._release("muai", pull) == {"release": "unverified"}
     pull[github_facts.qa_landing.LANDING_REVERT] = "e" * 40
     assert await github_facts._release("muai", pull) == {"release": "unverified", "revert_sha": "e" * 40}
+
+
+@pytest.mark.asyncio
+async def test_historical_deploy_is_visible_without_a_fresh_receipt(sqlite_db):
+    now = utc_naive_now()
+    await revision_repo.save(PAIR, now, {"sha": SHA, "state": "merged", "release": "deployed",
+                                        "merge_sha": "b" * 40, "deploy_run": 97}, frozenset())
+    await revision_repo.save(PAIR, now + timedelta(seconds=1),
+                             {"sha": SHA, "state": "merged", "release": "running"}, frozenset())
+    async with sqlite_db() as db:
+        snap = await db.get(revision_repo.Snapshot, PAIR)
+    assert snap.facts["release"] == "deployed"
+    assert "merge_sha" not in snap.facts

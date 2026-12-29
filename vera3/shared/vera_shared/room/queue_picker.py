@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office import RoomTaskOriginRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import fitness, pm_lease_refusal
+from vera_shared.office import delivered, fitness, pm_lease_refusal
 from vera_shared.office.batch_claims import BATCH
 from vera_shared.office.batch_delivery import BatchDelivery, Fits
 from vera_shared.office.batch_queue import BatchQueue
@@ -154,12 +154,13 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
         if probe_only or peek:
             return {"available": True}
         answered = await answered_questions(s, row)
+        verify = await delivered.before_pickup(s, row, now)
         apply_claim(row, agent=agent, now=now, lease_seconds=seconds,
                     session=session, account=account, identity=identity)
         await record_event(s, room=room, task_id=task_id, kind="claimed", agent=agent,
                            session=session, account=account,
                            fencing_token=row.fencing_token,
-                           data={"via": via, **({"instance_id": identity.instance_id} if identity else {}),
+                           data={"via": via, **verify, **({"instance_id": identity.instance_id} if identity else {}),
                                  **({BATCH: delivery.id} if delivery else {}),
                                  **({"answered_qids": [a["qid"] for a in answered]} if answered else {})})
         await s.refresh(row)

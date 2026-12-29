@@ -276,7 +276,7 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         row.auto_pickup = True
         reason += ". Возврат в автоматический подбор после наблюдения"
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
-    verify = await delivered.only_rest(db, row) if row.status == "blocked" else {}
+    verify = await delivered.only_rest(db, row, now=now, check_before_pickup=True)
     clear_holder_wait(row)
     return_to_queue(row, by=By.PM, now=now)
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",

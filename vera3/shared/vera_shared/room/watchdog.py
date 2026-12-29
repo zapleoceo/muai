@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow, WatchdogStateRow
-from vera_shared.office import batch_claims
+from vera_shared.office import batch_claims, delivered
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.answer_requeue import left_with_answer, requeue_answered
 from vera_shared.room.attention import (
@@ -84,9 +84,11 @@ async def _context(s: AsyncSession, row: RoomTaskRow,
 
 
 async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) -> None:
+    verify = await delivered.only_rest(s, row, now=now, check_before_pickup=True) if a.reopen else {}
+    data = {**(a.data or {}), **left_by(row)} if a.kind == "lease_expired" else a.data
     await record_event(s, room=row.room, task_id=row.task_id, kind=a.kind,
                        fencing_token=row.fencing_token, text=a.text,
-                       data={**(a.data or {}), **left_by(row)} if a.kind == "lease_expired" else a.data,
+                       data={**(data or {}), **verify} if verify else data,
                        source_kind=SERVICE)
     if a.reopen:
         return_to_queue(row, by=By.WATCHDOG, now=now)
