@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -16,7 +15,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.auto_release import NAME
-from vera_shared.office.auto_release.config import GITHUB_OWNER, RULES, Rule, rule_for
+from vera_shared.office.auto_release.config import Pull, Rule, known, pull_of, rule_for
 from vera_shared.office.auto_release.words import RETURN, owner_text
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
@@ -46,21 +45,12 @@ RETRY, RETRY_AFTER, REVERT, REVERT_CI, UNDOING = "retry", "retry_after", "revert
 ACTS = (MERGING, RETRY, RETRY_AFTER, REVERT, UNDOING)
 #: сдачу отменяет взятие, возврат, пауза или новая работа; запись о ходе работы её не отменяет
 _NEWS = ("review", "claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
-_PULL = re.compile(rf"https://github\.com/{GITHUB_OWNER}/([\w.-]+)/pull/([1-9]\d*)/?")
-
-Pull = tuple[str, int]
-
-
-def pull_of(url: object) -> Pull | None:
-    """PR из ссылки, если его репозиторий выпускает сервер."""
-    found = _PULL.fullmatch(str(url or "").strip())
-    return (found[1], int(found[2])) if found and rule_for(found[1], int(found[2])) else None
 
 
 def handed_pull(row: Task) -> Pull | None:
     """Последняя ссылка на PR в refs карточки: её добавляют при сдаче, прежние PR стоят раньше."""
     urls = [str(ref.get("ref") or ref.get("url") or "") for ref in row.refs or () if isinstance(ref, dict)]
-    pulls = [url for url in urls if (found := _PULL.fullmatch(url.strip())) and found[1] in RULES]
+    pulls = [url for url in urls if known(url)]
     return pull_of(pulls[-1]) if pulls and not is_personal(row) else None
 
 

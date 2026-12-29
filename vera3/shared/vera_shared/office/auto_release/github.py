@@ -11,7 +11,12 @@ from typing import Any, Literal
 import httpx
 
 from vera_shared.office.auto_release.config import GITHUB_OWNER, Rule
-from vera_shared.office.executors.broker_ci_github import changed_files, failures, skips_ci
+from vera_shared.office.executors.broker_ci_github import (
+    changed_files,
+    failures,
+    skips_ci,
+    skips_deploy,
+)
 from vera_shared.office.executors.broker_pr import API
 from vera_shared.room.ci_wait import CiCheck
 
@@ -207,6 +212,12 @@ class GitHub:
 
     async def skips_ci(self, rule: Rule, number: int) -> bool:
         return await skips_ci(self._http, rule.repo, number)
+
+    async def why_no_deploy(self, rule: Rule, number: int) -> str | None:
+        """Почему выкладки этого слияния не будет. None: будет."""
+        if rule.deploy is None:
+            return "автоматической выкладки в проекте нет" if rule.ci else "проверок и автоматической выкладки в проекте нет"
+        return "выкладка не нужна, эти файлы её не запускают" if await skips_deploy(self._http, rule.repo, number) else None
 
     async def has_migration(self, rule: Rule, number: int) -> bool:
         return any([_MIGRATION.search(name) async for name in changed_files(self._http, rule.repo, number)])

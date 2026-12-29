@@ -31,7 +31,7 @@ from vera_shared.office.auto_release import (
     words,
 )
 from vera_shared.office.auto_release.config import ENV, RULES, rule_for
-from vera_shared.office.executors import broker_pr
+from vera_shared.office.executors import broker_pr, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
 from vera_shared.room.task_events import record_event
@@ -232,7 +232,7 @@ async def _steps(db) -> list[str]:
     return [e.data["step"] for e in await _events(db, "metadata_updated") if e.data.get("action") == "auto_release"]
 
 
-@pytest.mark.parametrize("repo", list(RULES))
+@pytest.mark.parametrize("repo", [name for name, rule in RULES.items() if rule.deploy])
 async def test_handed_in_pr_is_merged_deployed_and_closed_without_qa(sqlite_db, hub, monkeypatch, repo) -> None:
     monkeypatch.setenv(ENV, repo)
     hub = Hub(repo)
@@ -255,6 +255,46 @@ async def test_handed_in_pr_is_merged_deployed_and_closed_without_qa(sqlite_db, 
     async with sqlite_db() as s:
         kinds = set(await s.scalars(select(RoomTaskEventRow.kind)))
     assert not [kind for kind in kinds if kind.startswith("qa_")]
+
+
+@pytest.mark.parametrize("repo, said", [
+    ("academy", "автоматической выкладки в проекте нет"),
+    ("Webworms", "проверок и автоматической выкладки в проекте нет")])
+async def test_project_without_a_deploy_is_merged_and_closed_at_once(sqlite_db, hub, monkeypatch, repo, said) -> None:
+    monkeypatch.setenv(ENV, repo)
+    hub = Hub(repo)
+    await _handed(sqlite_db, repo=repo)
+    if hub.rule.ci:
+        await _ticks(hub, 1)
+        run = hub.run(None)
+        await _ticks(hub, 2)
+        assert hub.calls == []  # проверка есть, её ждём
+        run.update(status="completed", conclusion="success")
+    await _ticks(hub, 3)
+    card = await _card(sqlite_db)
+    assert card.status == "done" and card.note == f"Слито {MERGE}, {said}" and hub.calls == ["merge"]
+
+
+async def test_project_without_checks_never_merges_a_draft_or_a_conflict(sqlite_db, hub, monkeypatch) -> None:
+    monkeypatch.setenv(ENV, "Webworms")
+    hub = Hub("Webworms")
+    await _handed(sqlite_db, repo="Webworms")
+    hub.pr["mergeable"] = False
+    await _ticks(hub, 2)
+    assert hub.calls == [] and "конфликт" in (await _card(sqlite_db)).note
+
+
+async def test_docs_of_zapleo_wait_for_ci_but_not_for_a_deploy(sqlite_db, hub, monkeypatch) -> None:
+    monkeypatch.setenv(ENV, "zapleo.com")
+    hub = Hub("zapleo.com")
+    hub.files = ["README.md", "docs/plan.txt"]
+    await _handed(sqlite_db, repo="zapleo.com")
+    run = hub.run(None)
+    await _ticks(hub, 2)
+    assert hub.calls == []
+    run.update(status="completed", conclusion="success")
+    await _ticks(hub, 2)
+    assert (await _card(sqlite_db)).status == "done" and hub.calls == ["merge"]
 
 
 async def test_short_run_is_not_enough_and_the_full_one_is_started(sqlite_db, hub) -> None:
@@ -341,10 +381,10 @@ async def test_paths_that_start_ci_match_the_workflow() -> None:
     assert [re.findall(r"'(.*)'", block) for block in blocks] == [
         ["vera3/**", "!vera3/docs/**/*.md", ".github/workflows/deploy.yml"]] * 2, "поправьте Rule.paths для muai"
     rule = RULES["muai"]
-    assert rule.skips_ci(["vera3/docs/a.md", "vera3/docs/b/c.md", "CLAUDE.md"])
-    assert not any(rule.skips_ci(["vera3/docs/a.md", name]) for name in (
+    assert rule.skips_deploy(["vera3/docs/a.md", "vera3/docs/b/c.md", "CLAUDE.md"])
+    assert not any(rule.skips_deploy(["vera3/docs/a.md", name]) for name in (
         "vera3/docs/a.png", "vera3/shared/a.md", ".github/workflows/deploy.yml"))
-    assert not RULES["sim"].skips_ci(["README.md"])
+    assert not RULES["sim"].skips_deploy(["README.md"])
     assert f"run-name: ${{{{ inputs.background && '{rule.after}' || '' }}}}" in text
 
 
@@ -702,6 +742,25 @@ async def test_server_developer_card_is_taken_from_the_queue_and_returned_for_re
         past = await pickup_returns(s, "main", "t1")
     assert past.rework and past.reworks == 1 and "CI красный" in past.remarks[0]
     assert await _events(sqlite_db, "qa_submitted") == []
+
+
+async def test_server_developer_card_without_a_ci_wait_is_taken_once(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    async def opened(*_) -> broker_pr.PullRequest:
+        return broker_pr.PullRequest("https://github.com/zapleoceo/Webworms/pull/833")
+
+    monkeypatch.setenv(ENV, "Webworms")
+    monkeypatch.setattr(broker_runs, "open_pull_request", opened)
+    await _handed_in(sqlite_db)
+    card = await _card(sqlite_db)
+    assert card.status == "blocked" and card.waiting_reason is None and await _messages(sqlite_db) == []
+    await hand_in.sweep()
+    (release,) = await cards.releases()
+    assert (release.rule.repo, release.pr) == ("Webworms", 833)
+    await cards.finish(release.ours[0], merge=MERGE, said="готово", pull_body="Не закрывать: вторая часть")
+    await hand_in.sweep()
+    card = await _card(sqlite_db)
+    assert card.status == "blocked" and card.lease_holder is None and "вторая часть" in card.note
 
 
 @pytest.mark.parametrize("value", ["", None])
