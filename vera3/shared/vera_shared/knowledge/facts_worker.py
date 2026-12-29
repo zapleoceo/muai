@@ -31,6 +31,7 @@ from vera_shared.knowledge.processing import (
     postpone_item,
 )
 from vera_shared.knowledge.queue import Change
+from vera_shared.knowledge.work_quotes import quote_facts
 from vera_shared.knowledge.work_scope import WORK_MEMORY
 from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, LLMJobPending
 from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE, queue_usable
@@ -68,7 +69,8 @@ async def _extract(found: Read, item: Claimed, ask: Ask | None) -> list[Fact]:
         return []
     if ask:
         return await model_facts(view, context, item.mutation, f"{item.key}:{item.attempts}", ask, question)
-    return rule_facts(view, context, item.mutation, question)
+    facts = rule_facts(view, context, item.mutation, question)
+    return facts + quote_facts(view, context, item.mutation, question)
 
 
 async def _process(item: Claimed, ask: Ask | None, unmarked_is_work: bool) -> str:

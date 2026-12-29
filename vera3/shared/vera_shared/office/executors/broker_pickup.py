@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import fitness, pm_lease_refusal, pm_owner_choice
+from vera_shared.office import delivered, fitness, pm_lease_refusal, pm_owner_choice
 from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.batch_quota import Gate
 from vera_shared.office.dispatch import offers_repo
@@ -139,11 +139,13 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
             return "не черёд по пачкам или файлы карточки в работе"
         if not await quota.opens(s, (room, task_id)):
             return "нет запаса подписки"
-        apply_claim(task, agent=who.principal, now=utc_naive_now(), lease_seconds=ACCEPT_LEASE_S,
+        now = utc_naive_now()
+        verify = await delivered.before_pickup(s, task, now)
+        apply_claim(task, agent=who.principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         await record_event(s, room=room, task_id=task_id, kind="claimed", agent=who.principal,
                            fencing_token=task.fencing_token,
-                           data={"via": "next", "instance_id": ident.instance_id})
+                           data={"via": "next", "instance_id": ident.instance_id, **verify})
         picked = OfferedTask("", 0, room, task_id, task.project, task.title, task.note,
                              await whole_step(s, room, task_id, task.next_action))
         prior = await open_submission(s, picked)

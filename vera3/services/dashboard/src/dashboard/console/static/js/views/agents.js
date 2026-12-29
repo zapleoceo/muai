@@ -1,6 +1,6 @@
 import { fullPersona } from "./agent-fields.js";
 /** Агенты: шаблоны, форма сотрудника (версии в штатной базе Веры) и разовое задание Брокеру. */
-import {h,sub,box,span,button,modal,form,label,input,select,toast,api} from "../kit.js";
+import {h,sub,box,span,button,dialogSheet,hide,modal,form,label,input,select,toast,api} from "../kit.js";
 
 const presets=[
   ["atlas","Атлас","Координация","Разбери входящие задачи. Расставь приоритеты, укажи зависимости и предложи следующий шаг по каждой задаче."],
@@ -11,8 +11,11 @@ const presets=[
 ];
 export const templates=presets.map(([agent_def_id,name,zone,persona])=>({agent_def_id,name,zone,persona}));
 const slug=s=>s.toLowerCase().replace(/[а-яё]/g,c=>("a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch _ y _ e yu ya".split(" "))["абвгдеёжзийклмнопрстуфхцчшщъыьэюя".indexOf(c)]).replace(/[^a-z0-9]+/g,"-").replace(/^[^a-z]+|[-]+$/g,"").slice(0,56);
+let editorVersion=0;
 export function editAgent(ctx,a={}, {stayInList=false}={}){
   const editing=!!a.version, name=input("Например, Ирис",{value:a.name||"",required:true,maxLength:128});
+  const owner=ctx.windows.get(ctx.focus()), section=owner?.section, route=location.hash, version=++editorVersion;
+  const panel=owner?.panel, profileBody=panel?.querySelector(".body");
   const id=input("iris",{required:true,readOnly:editing,pattern:"[a-z][a-z0-9_\\-]{1,63}",value:a.agent_def_id||"",maxLength:64});
   let manual=editing;id.oninput=()=>manual=true;name.oninput=()=>{if(!manual)id.value=slug(name.value);};
   const persona=h("textarea",{rows:editing?9:5,required:true,maxLength:20000,value:fullPersona(a),
@@ -39,9 +42,19 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
     const row=await api("studio/agents/"+id.value,{name:name.value.trim(),persona:persona.value.trim(),
       model:free.hidden?model.value:free.value.trim(),active:active.checked,expected_version:a.version||0});
     if(!close())return;ctx.filter="all";ctx.query="";toast("Сохранена версия "+row.version);
-    await ctx.reload({keepInput:stayInList});
+    const reload=ctx.reload({keepInput:stayInList}), viewVersion=owner?.version;
+    await reload;
     const saved=ctx.agents?.find(x=>x.agent_def_id===id.value);
-    if(saved&&!stayInList&&ctx.focus()==="team")ctx.profile(saved,editing?"card":"settings");
+    const canOpenProfile=()=>version===editorVersion&&ctx.focus()==="team"&&ctx.windows.get("team")===owner
+      &&owner?.section===section&&owner?.version===viewVersion&&location.hash===route
+      &&panel?.querySelector(".body")===profileBody&&!document.querySelector("dialog.sheet[open]");
+    if(saved&&!stayInList&&canOpenProfile()){
+      ctx.profile(saved,editing?"card":"settings",()=>{
+        if(!canOpenProfile())return false;
+        if(profileBody?.isConnected)hide();
+        return true;
+      });
+    }
   };
   const template=select([["","С нуля"],...templates.map((v,i)=>[i,v.name+" · "+v.zone])],"");
   template.onchange=()=>{
@@ -49,11 +62,15 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
     name.value=item.name;id.value=item.agent_def_id;manual=false;
     persona.value=fullPersona(item);
   };
-  modal(editing?"Настройки агента":"Новый агент",form(editing?"Сохранить версию":"Создать агента",save,
+  const editor=dialogSheet(editing?"Настройки агента":"Новый агент",form(editing?"Сохранить версию":"Создать агента",save,
     !editing&&label("Шаблон",template),box("cols",label("Имя",name),label("ID агента",id,"От 2 символов, латиница")),
     label("Промпт агента",persona),
     label("Модель Брокера",model),free,h("label",{class:"row check"},active,"Активировать агента"),hint,
     editing&&sub("Процессы этого агента со следующего этапа возьмут новую версию.")));
+  const dialog=editor.closest("dialog");
+  const closeOnRoute=()=>dialog.close();
+  window.addEventListener("hashchange",closeOnRoute,{once:true});
+  dialog.addEventListener("close",()=>window.removeEventListener("hashchange",closeOnRoute),{once:true});
   function fill(){
     const options=catalog.filter(m=>m.eligible&&m.offered!==false).map(m=>[m.id,m.id]);
     const kept=catalog.some(m=>m.id===a.model&&m.eligible);

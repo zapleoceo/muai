@@ -15,7 +15,7 @@ from dashboard.console.task_links import Key, Link, bindings
 
 def _state(facts: dict | None) -> tuple:
     facts = facts or {}
-    fields = ("sha", "state", "ci", "ci_run", "review", "release", "deploy_run", "tip", "revert_sha")
+    fields = ("sha", "state", "ci", "ci_run", "review", "release", "deploy_run", "tip", "merge_sha", "revert_sha")
     activity = [facts.get(key) or {} for key in ("ci_activity", "deploy_activity")]
     return tuple(facts.get(key) for key in fields) + tuple(
         (run.get("status"), run.get("conclusion")) for run in activity)
@@ -66,6 +66,7 @@ async def save(pair: Pair, now: datetime, facts: dict | None, candidates: frozen
         if (facts and previous.get("release") == "deployed" and previous.get("sha") == facts.get("sha")
                 and facts.get("state") == "merged" and facts.get("release") in ("merged", "running", "failed")):
             # A later master rollout does not undo this PR's verified deployment.
+            # Keep the status shown on the board, but not a fresh deployment receipt.
             fields = ("release", "deploy_run", "tip", "deploy_activity")
             facts = {**facts, **{key: previous[key] for key in fields if key in previous}}
         if facts:

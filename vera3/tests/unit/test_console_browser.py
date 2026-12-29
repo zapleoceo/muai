@@ -1227,7 +1227,7 @@ async def open_atlas_editor(page):
     await directory.locator(".ag-found").click()
     team = window(page, "team")
     await team.locator(".am-panel").get_by_role("button", name="Изменить агента").click()
-    return team.locator(".inspector")
+    return page.get_by_role("dialog", name="Настройки агента", exact=True)
 
 
 async def test_agent_form_keeps_active_state_when_the_model_catalog_fails(served, chromium):
@@ -1246,7 +1246,7 @@ async def test_agent_form_keeps_active_state_when_the_model_catalog_fails(served
     assert await panel.get_by_role("button", name="Повторить").count() == 1
     assert await panel.get_by_label("Активировать агента").is_checked()
     await panel.locator("button[type='submit']").click()
-    await page.wait_for_function("() => !document.querySelector('.win[data-win=team] .inspector[open] form')")
+    await panel.wait_for(state="hidden")
     assert saved and saved[0]["active"] is True
 
 
@@ -1268,9 +1268,61 @@ async def test_agent_form_offers_only_models_the_account_lists_and_keeps_the_sav
     await panel.get_by_text("Модель доступна по подписке").wait_for()
 
 
-async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromium):
+async def agent_reload_does_not_replace_studio_view(page, destination):
+    await open_legacy_team(page, "policy")
+    team = window(page, "team")
+    await team.get_by_role("button", name="Настройки профиля").click()
+    profile = team.locator(".inspector[open]")
+    await profile.get_by_role("button", name="Профиль", exact=True).click()
+    await profile.locator(".body").evaluate("body => body.dataset.beforeAgentReload = ''")
+    edit = profile.get_by_role("button", name="Изменить агента")
+    await edit.click()
+    editor = page.get_by_role("dialog", name="Настройки агента", exact=True)
+    await playwright.expect(editor.get_by_label("Модель Брокера")).to_have_value(ATLAS["model"])
+
+    reading, resume = asyncio.Event(), asyncio.Event()
+
+    async def hold_reload(route):
+        reading.set()
+        await resume.wait()
+        await studio_api(route)
+
+    await page.route("**/api/studio/team", hold_reload)
+    await page.route("**/api/studio/agents/atlas", lambda route: route.fulfill(json={**ATLAS, "version": 2}))
+    old_view = team.locator('[data-studio-section="policy"]')
+    await old_view.evaluate("view => view.dataset.beforeReload = ''")
+    try:
+        await editor.get_by_role("button", name="Сохранить версию").click()
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        await editor.wait_for(state="hidden")
+        await playwright.expect(page.locator("#toast")).to_contain_text("Сохранена версия 2")
+        if destination == "section":
+            await go(page, "team", "approvals")
+            await page.wait_for_url("**/#approvals")
+        else:
+            await edit.click()
+            await editor.get_by_label("Имя", exact=True).fill("Черновик новой версии")
+    finally:
+        resume.set()
+    await team.locator("[data-before-reload]").wait_for(state="detached")
+    await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    if destination == "section":
+        await playwright.expect(profile).to_have_count(0)
+    else:
+        await playwright.expect(editor.get_by_label("Имя", exact=True)).to_have_value("Черновик новой версии")
+        await playwright.expect(team.locator("[data-before-agent-reload]")).to_be_attached()
+        await editor.get_by_role("button", name="Отмена", exact=True).click()
+        await playwright.expect(edit).to_be_visible()
+
+
+@pytest.mark.parametrize("destination", ["office", "section", "editor"])
+async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromium, destination):
     page, problems = await open_console(chromium, served, 1280)
     await view(page, "summary").get_by_role("heading", name="Тебя ждёт 1 вопрос").wait_for()
+    if destination != "office":
+        await agent_reload_does_not_replace_studio_view(page, destination)
+        assert problems == []
+        return
 
     async def slow_save(route):
         await asyncio.sleep(1.5)
@@ -1278,14 +1330,15 @@ async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromiu
 
     await page.route(re.compile(r"/api/studio/agents/atlas$"), slow_save)
     panel = await open_atlas_editor(page)
-    await panel.locator("button[type='submit']").click()
-    # пока сохранение агента в пути — в Офисе начат черновик новой задачи
-    await go(page, "office", "tasks")
-    await page.locator("#bar").get_by_role("button", name="Создать").click()
-    await page.locator("#popover").get_by_role("button", name="Новая задача").click()
-    draft = page.locator("dialog.sheet")
-    await draft.get_by_placeholder("Что нужно сделать?").fill("Черновик")
-    await page.wait_for_function("() => !document.querySelector('.win[data-win=team] .inspector[open]')", timeout=5000)
+    async with page.expect_response(re.compile(r"/api/studio/agents/atlas$")):
+        await panel.locator("button[type='submit']").click()
+        # Пока сохранение агента в пути, переход по ссылке закрывает форму.
+        await page.evaluate("location.hash = 'tasks'")
+        await panel.wait_for(state="hidden")
+        await page.locator("#bar").get_by_role("button", name="Создать").click()
+        await page.locator("#popover").get_by_role("button", name="Новая задача").click()
+        draft = page.locator("dialog.sheet")
+        await draft.get_by_placeholder("Что нужно сделать?").fill("Черновик")
     assert await draft.get_by_placeholder("Что нужно сделать?").input_value() == "Черновик"
     assert await page.locator("#toast").is_hidden()
     assert problems == []
@@ -1370,8 +1423,11 @@ async def test_hash_follows_the_visible_app_while_a_task_card_stays_open(served,
     await page.locator("[data-card='task:main:T-held']").get_by_text("Какой домен?").first.wait_for()
     await page.locator("#bar").get_by_role("button", name="Создать").click()
     await page.locator("#popover").get_by_role("button", name="Новый агент").click()
-    await window(page, "team").locator(".inspector").get_by_placeholder("Например, Ирис").wait_for()
+    editor = page.get_by_role("dialog", name="Новый агент", exact=True)
+    await editor.get_by_placeholder("Например, Ирис").wait_for()
     assert page.url.endswith("#agents-live")
+    await page.keyboard.press("Escape")
+    await editor.wait_for(state="hidden")
     await page.locator("#dock [data-id='broker']").click()
     await window(page, "broker").locator(".content h1").first.wait_for()
     assert page.url.endswith("#usage")
@@ -2422,9 +2478,9 @@ async def test_empty_broker_sections(served, chromium, monkeypatch, width):
         assert "исполнители Офиса" in await content.inner_text()
         await shot(page, f"{width}-broker-no-profiles")
         await content.get_by_role("button", name="Создать профиль").click()
-        panel = app.locator(".inspector")
+        panel = page.get_by_role("dialog", name="Новый агент", exact=True)
         await panel.get_by_role("button", name="Создать агента", exact=True).wait_for()
-        await panel.get_by_label("Закрыть карточку").click()
+        await panel.get_by_role("button", name="Закрыть", exact=True).click()
         await content.get_by_role("button", name="Карта связей", exact=True).click()
         await window(page, "team").get_by_role("heading", name="Агенты и настройки", exact=True).first.wait_for()
         await page.evaluate("location.hash = 'jobs'")

@@ -13,7 +13,7 @@ from vera_shared.ingest.envelope import message_body
 from vera_shared.knowledge.accounts import WORK_CONTOUR
 from vera_shared.knowledge.event_context import load_contexts
 from vera_shared.knowledge.mode import FactsMode, facts_mode, facts_since
-from vera_shared.knowledge.sift import COMPLEX_CHARS, mentions_decision
+from vera_shared.knowledge.sift import COMPLEX_CHARS
 from vera_shared.knowledge.work_scope import WORK_SOURCES, known_work_rows
 from vera_shared.llm.client import LLMJobPending
 from vera_shared.redact_cut import mask_then_cut
@@ -27,9 +27,9 @@ class ScopedJobStopped(RuntimeError):
     """The existing job cannot supply a scoped result and must not be replaced."""
 
 
-def _decision(row: EventRow) -> bool:
+def _short_message(row: EventRow) -> bool:
     text = mask_then_cut(message_body(row.content_text or ""), llm_excerpt).strip()
-    return len(text) < COMPLEX_CHARS and mentions_decision(text)
+    return 0 < len(text) < COMPLEX_CHARS
 
 
 def pending_job(rows: Sequence[EventRow]) -> tuple[int | None, set[int]]:
@@ -53,7 +53,7 @@ async def guidance(rows: Sequence[EventRow]) -> tuple[str, set[int]]:
     if since is None or facts_mode() is not FactsMode.RULES:
         return "", set()
     candidates = [row for row in rows if row.source in WORK_SOURCES
-                  and getattr(row, "received_at", None) is not None and row.received_at >= since and _decision(row)]
+                  and getattr(row, "received_at", None) is not None and row.received_at >= since and _short_message(row)]
     if not candidates:
         return "", set()
     async with get_session() as s:
@@ -86,4 +86,7 @@ def instruction(policy: str, event_ids: set[int]) -> str:
     return (f"\n\nПравила памяти IT STEP применяй только к событиям {ids} и только к полю signals. "
             "Не меняй доступ, проект, маршрут, срочность или необходимость действия. "
             "Выполняй только правила отбора фактов из текста ниже.\n"
-            f"{policy}")
+            f"{policy}\n"
+            "Формат только для выбранных по этим правилам сведений без решения: в signals с типом event "
+            "или news начни summary с [факт], [срок] или [контакт], затем дословно приведи целую строку "
+            "сообщения. Не помечай вопросы, предположения и поручения. Не добавляй отсутствующие сведения.")
