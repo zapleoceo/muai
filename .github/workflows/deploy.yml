@@ -29,6 +29,10 @@ on:
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
     inputs:
+      background:
+        description: Full tests of master without deploying; the deploy of a merge starts this itself
+        type: boolean
+        default: false
       recovery_base:
         description: Last SHA verified on production (optional when GitHub deployment history is available)
         type: string
@@ -39,7 +43,8 @@ on:
 # НИКОГДА не отменяется: отмена посреди deploy оставила бы сервер на
 # полпути между rsync и compose up.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
+  # Фоновые полные прогоны стоят своей очередью: идущий доходит до конца, ждёт только самый свежий.
+  group: ${{ inputs.background && 'ci-full-master' || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -49,14 +54,15 @@ env:
   CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
   CI_PR_HEAD: ${{ github.event.pull_request.head.sha }}
   CI_HEAD: ${{ github.sha }}
-  CI_PREMERGE: ${{ github.event_name == 'pull_request' && (startsWith(github.head_ref, 'release/') || !github.event.pull_request.draft) }}
-  CI_MANUAL: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' }}
+  # Полный прогон идёт после слияния и никого не держит; PR получает только короткую проверку.
+  CI_BACKGROUND: ${{ inputs.background == true }}
+  CI_MANUAL: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.background != true }}
 
 jobs:
   # ─── 1. Docs gate ────────────────────────────────────────────────────────
   # Blocks the run if vera3/services or vera3/shared changed without
   # vera3/docs being updated. Opt-out per commit: `docs-not-needed`.
-  # A draft gets the quick checks, every push to a ready PR runs the full suite.
+  # A pull request gets the quick checks; the full suite runs on master after the merge.
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -115,11 +121,12 @@ jobs:
             browser_unknown=true
           fi
           full=false
-          if [ "$CI_PREMERGE" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
+          if [ "$CI_BACKGROUND" = true ] || [ "$CI_MANUAL" = true ]; then full=true; fi
+          if [ "$CI_BACKGROUND" = true ]; then browser=true; fi
           full_browser=false
           profile=no-browser
           if [ "$browser" = true ]; then profile=browser; fi
-          if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ]; then full_browser=true; fi
+          if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ] || [ "$CI_BACKGROUND" = true ]; then full_browser=true; fi
           quick='{"unit":[],"browser":[]}'
           if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
             if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
@@ -130,7 +137,7 @@ jobs:
               quick='{"unit":[],"browser":["tests/unit/test_console_gestures.py"],"incomplete":true}'
             fi
           fi
-          if [ "$browser" = true ] && [ "$browser_unknown" = false ] && [ "$CI_MANUAL" != true ]; then
+          if [ "$browser" = true ] && [ "$browser_unknown" = false ] && [ "$CI_MANUAL$CI_BACKGROUND" = falsefalse ]; then
             plan="$(python3 vera3/scripts/ci_browser_scope.py --release "$BASE" "$CI_HEAD")"
             # Quick developer runs keep the lightweight selector unless this
             # exact small visual-only candidate can eliminate model review.
@@ -161,7 +168,7 @@ jobs:
       # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
       - name: Record the tested tree and browser scope
         id: tree
-        if: env.CI_PREMERGE == 'true'
+        if: env.CI_BACKGROUND == 'true'
         env:
           BROWSER_PROFILE: ${{ steps.scope.outputs.profile }}
         run: |
@@ -480,6 +487,18 @@ jobs:
       && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Затронутым тестам на Postgres нужна база; образ тот же, что у частей полного прогона.
+    services:
+      postgres:
+        image: mirror.gcr.io/pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: vera
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: vera_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U vera -d vera_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -512,8 +531,12 @@ jobs:
           TELEGRAM_API_ID: "1"
           TELEGRAM_API_HASH: test
           TELEGRAM_PHONE: "+10000000000"
+          RUN_INTEGRATION_TESTS: "1"
+          TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
+          PYTEST_WORKER_DATABASES: "1"
+          PYTHONHASHSEED: "0"
         run: |
-          python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "--", *json.loads(os.environ["TEST_FILES"])]))'
+          python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "-n", "auto", "--dist", "loadfile", "--", *json.loads(os.environ["TEST_FILES"])]))'
       - uses: actions/download-artifact@v8
         if: needs.docs.outputs.full == 'true'
         with:
@@ -655,7 +678,7 @@ jobs:
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:
     needs: docs
-    if: github.event_name == 'pull_request' && needs.docs.outputs.full == 'true'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -711,12 +734,26 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,scope=${{ matrix.service }},mode=max
 
+  # Выкладка этот прогон не ждёт. Красный виден в Actions и приходит владельцу сообщением notify.
+  full-after-merge:
+    needs: docs
+    if: github.event_name == 'push' && needs.docs.outputs.tested == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Start the full tests of master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true
+
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
     # A push needs the green full run of its pull request. Manual recovery tests master anew.
     if: >-
-      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.background != true
       && needs.docs.result == 'success' && needs.quality.result == 'success'
       && (needs.docs.outputs.tested == 'true'
       || (github.event_name == 'workflow_dispatch' && needs['test-shard'].result == 'success'

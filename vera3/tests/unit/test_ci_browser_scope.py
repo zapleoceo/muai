@@ -206,8 +206,9 @@ def test_workflow_requires_premerge_and_browser_scope():
     triggers = workflow[True]["pull_request"]["types"]  # YAML 1.1 reads `on` as a boolean.
     jobs = workflow["jobs"]
     assert "ready_for_review" in triggers
-    assert "release/" in workflow["env"]["CI_PREMERGE"]
-    assert "!github.event.pull_request.draft" in workflow["env"]["CI_PREMERGE"]
+    assert workflow["env"]["CI_BACKGROUND"] == "${{ inputs.background == true }}"
+    assert "CI_PREMERGE" not in workflow["env"]  # no pull request runs the full suite
+    assert "postgres" in jobs["test"]["services"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
     browser = jobs["console-e2e"]["if"]
     assert "needs.docs.outputs.browser == 'true'" in browser
@@ -344,3 +345,17 @@ def test_quick_scope_keeps_explicit_files_and_caps_unmapped_fallback(tmp_path, m
     ]
     changed[:] = [unknown.replace("unknown.js", "unrelated.js")]
     assert select("base", "head")["browser"] == ["tests/unit/test_console_gestures.py"]
+
+
+def test_quick_check_takes_the_affected_postgres_tests(tmp_path, monkeypatch):
+    for folder, name, text in (("integration", "test_migration_chain_pg", ""), ("integration", "test_quota_pg",
+                               "from vera_shared.office import batch_quota\n"), ("pg", "test_other_pg", "")):
+        file = tmp_path / "vera3/tests" / folder / f"{name}.py"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(VERA / "scripts"))
+    select = scope["_postgres_tests"]
+    assert select(["vera3/shared/vera_shared/office/batch_quota.py"], {}) == ["tests/integration/test_quota_pg.py"]
+    assert select(["vera3/infra/migrations/999_x.sql"], {})[0] == "tests/integration/test_migration_chain_pg.py"
+    assert select(["vera3/docs/x.md"], {}) == []

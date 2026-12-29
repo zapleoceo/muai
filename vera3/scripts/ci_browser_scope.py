@@ -294,10 +294,24 @@ def quick_tests(base: str, head: str) -> dict[str, list[str]]:
     whole = {path for path in selected if "::" not in path}
     browser = [path for path in selected if "::" not in path or path.split("::", 1)[0] not in whole]
     return {
-        "unit": [path.removeprefix("vera3/") for path in matches if path not in browser_files][:24],
+        "unit": [path.removeprefix("vera3/") for path in matches if path not in browser_files][:24]
+        + _postgres_tests(changed, timings),
         "browser": [path.removeprefix("vera3/") for path in browser]
         or [SMOKE_FALLBACK.removeprefix("vera3/")],
     }
+
+
+def _postgres_tests(changed: list[str], timings: dict[str, float]) -> list[str]:
+    """Affected tests on Postgres: without them #1280 passed the quick check and broke two in the full one."""
+    from affected_tests import ranked
+
+    tests = {file.as_posix(): file.read_text(encoding="utf-8")
+             for folder in ("integration", "pg") for file in Path("vera3/tests", folder).rglob("test_*.py")}
+    chosen = ranked(changed, tests, timings)[:16]
+    chain = "vera3/tests/integration/test_migration_chain_pg.py"
+    if chain in tests and any(path.startswith("vera3/infra/migrations/") for path in changed):
+        chosen = [chain, *(path for path in chosen if path != chain)]
+    return [path.removeprefix("vera3/") for path in chosen]
 
 
 # Explicit screen ownership. Shared CSS, shell/bootstrap and unknown backend
