@@ -23,7 +23,7 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 TOKENS = {"claude": "room-claude-0123456789-0123456789", "codex": "room-codex-abcdefghij-abcdefghij"}
 SHORT = {"hello", "inbox", "post", "event_get", "task_open", "task_next", "task_claim", "task_get",
-         "task_list", "task_update", "task_finish", "ask_owner"}
+         "task_list", "task_update", "task_finish", "ask_owner", "machine_sessions"}
 CARD = {"task_id": "short-1", "title": "Card", "project": "Vera", "responsible": "editor",
         "next_action": "Review the draft"}
 

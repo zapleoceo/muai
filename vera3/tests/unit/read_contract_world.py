@@ -5,7 +5,9 @@ from sqlalchemy import select
 from test_open_pool import _join
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_inbox import InboxItemRow
+from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.room import messages, privacy, tasks
 from vera_shared.timeutil import utc_naive_now
 
@@ -66,6 +68,15 @@ async def build(db_session, actor: str, session: str) -> tuple[dict, dict[str, i
     await privacy.mark_card(room="main", task_id=HELD, personal=True, agent="owner")
     ids.pop(PLAIN)
     return joined, ids
+
+
+async def sits_at(db_session, joined: dict, computer: str) -> None:
+    """The passport of this session names its computer."""
+    ident = joined["instance"].partition("~")[0]
+    async with db_session() as db:
+        inst = await db.get(RoomLeaseInstanceRow, ident)
+        db.add(OfficeExecutorRow(executor_id=ident, principal=inst.principal, runtime="test", machine="desktop",
+                                 hardware={"name": computer}))
 
 
 async def free_every_card(db_session) -> None:
