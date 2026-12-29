@@ -104,9 +104,12 @@ async def _deployed(gh: GitHub, release: Release, pull: Row, deploy: Row) -> Non
         if full.state == "red":
             await undo.failed(gh, release, pull, full, undo.FULL_RUN)
             return
-        if full.state == "running" or full.run is None and utc_naive_now() - at(pull["merged_at"]) <= STARTS:
+        if full.state == "none" and utc_naive_now() - at(pull["merged_at"]) > STARTS:
+            await back(release, f"слит и выложен ({pull['merge_commit_sha']}), но полный прогон после слияния не начался. "
+                                "Запустите его и проверьте результат.")
+        if full.state != "green":
             return
-        said = f". Полный прогон: {full.run['html_url']}" if full.run else ". Полный прогон после слияния не запускался"
+        said = f". Полный прогон: {full.run['html_url']}"
     for card in release.ours:
         await finish(card, merge=pull["merge_commit_sha"], deploy=deploy["id"], link=deploy["html_url"], said=said,
                      pull_body=pull.get("body"))

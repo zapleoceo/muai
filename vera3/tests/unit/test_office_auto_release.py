@@ -303,6 +303,28 @@ async def test_red_full_run_after_the_merge_is_retried_once_then_reverted(sqlite
     assert card.status == "open" and "полный прогон после слияния красный дважды" in card.note
 
 
+async def test_card_is_returned_when_the_full_run_never_started(sqlite_db, quick, monkeypatch) -> None:
+    await _handed(sqlite_db)
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.deploy("success")
+    await quick.tick()
+    assert (await _card(sqlite_db)).lease_holder == NAME
+    monkeypatch.setattr(flow, "STARTS", timedelta(0))
+    await quick.tick()
+    card = await _card(sqlite_db)
+    assert card.status == "open" and "полный прогон после слияния не начался" in card.note and quick.calls == ["merge"]
+
+
+async def test_fresh_red_check_beats_an_older_green_one(sqlite_db, quick) -> None:
+    await _handed(sqlite_db)
+    quick.run("success", full=False)
+    quick.run("failure", full=False)
+    await _ticks(quick, 2)
+    card = await _card(sqlite_db)
+    assert quick.calls == [] and card.status == "open" and "CI красный" in card.note
+
+
 @pytest.mark.parametrize("case", ["earlier_red", "shared_run", "no_own_run"])
 async def test_merge_is_not_reverted_when_the_culprit_is_unknown(sqlite_db, quick, case) -> None:
     await _handed(sqlite_db)
