@@ -96,6 +96,14 @@ async def test_principal_must_be_a_separate_broker_principal() -> None:
     assert parse_workers("") == ()
 
 
+async def test_five_slots_are_available_only_to_configured_codex_workers() -> None:
+    workers = parse_workers(
+        "broker-codex=codex:gpt-6.1-sol@one/5,broker-capped=codex:gpt-6.1-sol@two/9,"
+        "broker-claude=claude:sonnet@three/5,broker-default=codex:gpt-6.1-sol@four"
+    )
+    assert [worker.max_parallel for worker in workers] == [5, 5, 4, 1]
+
+
 async def test_project_access_flag_defaults_to_no_verified_access(monkeypatch) -> None:
     from vera_shared.office.executors import broker_config as cfg
     from vera_shared.office.executors.broker_adapter import BrokerExecutor

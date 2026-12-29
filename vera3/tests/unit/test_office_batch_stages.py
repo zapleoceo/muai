@@ -34,8 +34,8 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 SAME = {"paths": ["src/one.py"]}
-# queries of one request without the stages; they include the passports and the review marks
-BOARD, DELTA, CARD = 15, 13, 19
+# queries of one request without the stages; they include the passports, the review marks and what the open card waits for
+BOARD, DELTA, CARD = 15, 13, 20
 PLAIN_BOARD = 13  # nobody has reported yet
 
 
