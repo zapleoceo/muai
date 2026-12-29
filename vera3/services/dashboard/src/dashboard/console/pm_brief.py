@@ -91,7 +91,7 @@ def decision(row, data):
         r"\b(?:доступы? не (?:нуж\w*|треб\w*)|без (?:изменени[яй] )?(?:логики|поведения|доступов))\b",
         "", goal + " " + text, flags=re.IGNORECASE)
     if row.get("needs_architecture") is True or pm_model_fit.is_architecture(goal, text):
-        level, reason = "complex", "Архитектурная задача. Нужна модель уровня Astra или Opus и независимый ОТК."
+        level, reason = "complex", "Архитектурная задача. Нужна модель уровня Astra или Opus."
     elif (_RISK.search(scope) or not isinstance(level, str) or model not in pm_model_fit.CLASSES.get(level, ())
             or not isinstance(reason, str) or len(reason.strip()) < 5
             or type(data.get("qa_required")) is not bool):
@@ -161,9 +161,8 @@ def brief(row: dict, answer: str) -> dict:
     text = "\n".join([header, *(f"{k}: {redact_view(data[k].strip())}" for k in FIELDS)])
     chosen = decision(row, data)
     families = " / ".join(name.title() for name in chosen["models"])
-    qa = "ОТК обязателен" if chosen["qa_required"] else "без отдельного ОТК"
-    text = f"PM · Рекомендация по модели: {families} · {qa} · штатный CI/CD и проверка в проде.\n" + text
+    text = f"PM · Рекомендация по модели: {families} · штатный CI/CD и проверка в проде.\n" + text
     if row.get("ci_event_id") and row.get("ci_deploy_review"):
         # Retain the PM decision and estimate, but never issue implementation instructions for a review.
-        text = f"PM · {families} · {qa}\n{header}\n{row['goal']}"
+        text = f"PM · {families}\n{header}\n{row['goal']}"
     return {"brief": text, **chosen, "work_estimate": valid_estimate(data.get("work_estimate"))}

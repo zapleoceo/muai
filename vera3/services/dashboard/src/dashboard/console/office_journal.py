@@ -38,7 +38,7 @@ router = APIRouter(prefix="/console/api/office", dependencies=[Depends(session.r
 WINDOWS = {"24h": 1, "7d": 7, "30d": 30, "60d": 60}
 ACTIONS = {key: label for key, label in LABELS.items() if key != "metadata_updated"}
 ACTIONS.update({
-    "qa_required": "Нужна проверка ОТК", "qa_submitted": "Отправлено в ОТК",
+    "qa_required": "Задание на разработку", "qa_submitted": "Отправлено в ОТК",
     "qa_running": "ОТК начал проверку", "qa_fallback": "ОТК сменил маршрут",
     "qa_passed": "ОТК принял", "qa_rejected": "ОТК отклонил",
     "qa_deployed": "ОТК подтвердил выкладку",

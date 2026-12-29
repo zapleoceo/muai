@@ -5,9 +5,10 @@
 экземпляру (после перезапуска экземпляр новый) и начинается заново, когда карточку вернул
 человек или владелец закрыл сверенный прогон.
 
-Сданная работа — ветка серверного исполнителя, сдача в ОТК или ручная проверка, кто бы её ни сдал. Её не
-берёт ни один серверный исполнитель, пока её не вернут на доработку: отказом ОТК с замечаниями по версии
-самого серверного исполнителя (версию живого агента после отказа правит он сам), заметкой
+Сданная работа — ветка серверного исполнителя или ручная проверка, кто бы её ни сдал. Сдача в ОТК и его
+заключение — совет: они уточняют версию, но сданной карточку не делают. Замечания отказа получает тот,
+кто возьмёт карточку следующим. Сданную работу не берёт ни один серверный исполнитель, пока её не вернут
+на доработку: отказом ОТК с замечаниями по версии самого серверного исполнителя, заметкой
 «Возврат на доработку: …» другого агента (REWORK_NOTE) или кнопкой человека. Технический отказ ОТК, квота,
 обычное освобождение, смена следующего шага и записи сторожа работу не возвращают.
 Доработку закрывает только новая сдача. Сорванный прогон ничего не сдал: замечания остаются, а сам
@@ -42,8 +43,8 @@ from vera_shared.room.source_kind import HUMAN
 PAUSES = tuple(timedelta(minutes=m) for m in (1, 2, 5, 10, 20, 30, 60))
 #: столько последних замечаний получает прогон
 REMARKS_MAX = 5
-#: работа у проверяющего или принята
-_HANDED_IN = ("qa_submitted", "qa_passed", "qa_deployed", "review")
+#: ОТК смотрит версию или принял её: карточку это не держит
+_ADVISED = ("qa_submitted", "qa_passed", "qa_deployed")
 #: сколько возвращённая красным CI карточка ждёт того, кто её сдал: дальше берёт любой, без его сессии
 AUTHOR_HOLD = timedelta(hours=1)
 
@@ -62,7 +63,7 @@ async def _journal(s: AsyncSession, room: str, task_id: str) -> Result[Any]:
         _reopened_by_person().label("reset"),
     ).where(
         ev.room == room, ev.task_id == task_id,
-        or_(ev.kind.in_(("claimed", "rebind", "released", "qa_rejected", *_HANDED_IN)), _reopened_by_person(),
+        or_(ev.kind.in_(("claimed", "rebind", "released", "qa_rejected", "review", *_ADVISED)), _reopened_by_person(),
             and_(ev.kind.in_(("watchdog_action", "unblocked", "waiting")),
                  ev.data["action"].as_string().in_((RETURNED, CI_RED, REVIEW_REMARK, CI_MERGED))),
             and_(ev.kind == "progress", mark_state(ev) == "settled")),
@@ -78,14 +79,19 @@ class _Reading:
     incomplete: dict[int, str] = field(default_factory=dict)
     failed: set[str] = field(default_factory=set)
     streak: dict[str, int] = field(default_factory=dict)
-    in_qa: bool = False  # версию судит ОТК: кнопка человека её проверку не отменяет
     event_id: int = 0
 
-    def hand_in(self, version: Handed | None, *, qa: bool) -> None:
+    def hand_in(self, version: Handed | None) -> None:
         past = self.past
-        past.submitted, past.rework, past.remarks, self.in_qa = True, False, (), qa
+        past.submitted, past.rework, past.remarks = True, False, ()
         past.base_moved, past.author, past.author_until, past.why = False, None, None, None
         past.handed = version or past.handed
+
+    def advised(self, version: Handed | None) -> None:
+        """Версию показали ОТК: замечания закрыты. Сдана только работа самого серверного исполнителя."""
+        submitted = self.past.submitted or (self.past.rework and self.past.by_broker)
+        self.hand_in(version)
+        self.past.submitted = submitted
 
     def give_back(self, remarks: tuple[str, ...], *, again: bool) -> None:
         past = self.past
@@ -101,7 +107,7 @@ class _Reading:
         past.codes, past.paused_until, past.reworks = {}, {}, int(past.rework)
         self.taken, self.streak, past.returned_id = {}, {}, self.event_id
         self.failed.clear()
-        if past.submitted and not self.in_qa:
+        if past.submitted:
             self.give_back((), again=True)
 
     def progress(self, fence: int, data: dict[str, Any]) -> None:
@@ -122,7 +128,7 @@ class _Reading:
                 past.handed, past.by_broker = last, False
                 self.give_back((reason,), again=True)
                 return
-            self.hand_in(last if last.branch else None, qa=False)
+            self.hand_in(last if last.branch else None)
             past.by_broker = True
         elif self.taken.get(fence) == agent and fence in past.codes:
             self.streak[agent] = self.streak.get(agent, 0) + 1
@@ -156,14 +162,15 @@ class _Reading:
             past.codes[fence] = data["code"]
         elif kind == "progress":
             self.progress(fence, data)
-        elif kind in _HANDED_IN:
-            version = checked_version(data, past.handed) if kind == "qa_submitted" else None
+        elif kind == "review":
+            self.hand_in(None)
+        elif kind in _ADVISED:
+            version, handed = (checked_version(data, past.handed) if kind == "qa_submitted" else None), past.handed
+            self.advised(version)
             if version is not None:
-                past.by_broker = past.by_broker and same_version(version, past.handed)
-            self.hand_in(version, qa=kind != "review")
-        elif kind == "qa_rejected" and not (past.by_broker and data.get("review")):
-            # технический отказ или версия живого агента: он её и правит, вернуть может человек
-            self.in_qa = False
+                past.by_broker = past.by_broker and same_version(version, handed)
+        elif kind == "qa_rejected" and not (data.get("review") and (past.by_broker or not past.submitted)):
+            # технический отказ или чужая версия поверх сданной работы: вернуть её может человек
             if data.get("review"):
                 past.remarks = (*past.remarks, data["review"])[-REMARKS_MAX:]
         elif (remarks := rework_remarks(kind, agent, text, data)) is not None:

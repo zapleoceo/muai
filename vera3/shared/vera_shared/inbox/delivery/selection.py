@@ -172,9 +172,9 @@ def route_reason(route: _Route) -> str:
     if route.reserve:
         parts.append("более сильный резерв, рекомендованного семейства нет среди свободных")
     if route.fit == pm_model_fit.WEAKER:
-        parts.append("модель ниже рекомендованной: более подходящей свободной сессии нет, нужна проверка ОТК")
+        parts.append("модель ниже рекомендованной: более подходящей свободной сессии нет")
     if route.fit == pm_model_fit.UNKNOWN_MODEL:
-        parts.append("семейство модели не распознано: более подходящей свободной сессии нет, нужна проверка ОТК")
+        parts.append("семейство модели не распознано: более подходящей свободной сессии нет")
     if route.quota is not None:
         parts.append(f"после карточки останется {route.quota:.0f}% подписки")
     else:

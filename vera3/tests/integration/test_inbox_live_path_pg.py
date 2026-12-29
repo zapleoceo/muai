@@ -31,10 +31,8 @@ from vera_shared.inbox.dispatch_core.owner_rules import OwnerRules
 from vera_shared.inbox.parity import mismatches
 from vera_shared.inbox.runtime_rapid import handover, rapid
 from vera_shared.ingest import insert_events
-from vera_shared.room import qa_no_code
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.office_notice import manage_notice, notice_status
-from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lifecycle import release
 from vera_shared.room.task_take import claim
@@ -42,7 +40,7 @@ from vera_shared.timeutil import utc_naive_now
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 ROOM = "main"  # the closure notice (065) serves only the owner's Office room
-EXECUTOR, REVIEWER = "claude-duet", "dot"
+EXECUTOR = "claude-duet"
 RESULT = "Встречу перенесли на среду, участников предупредили."
 
 
@@ -151,7 +149,7 @@ async def test_input_reaches_the_owner_through_the_live_path(conn):
     assert item.decided_by.startswith("queue:agent.office")
     assert await mismatches() == (0, [])
 
-    # Карточка: открыта, ссылается на входящее; PM требует ОТК.
+    # Карточка: открыта, ссылается на входящее; PM отметил её заданием на разработку.
     card = await conn.fetchrow("SELECT status, auto_pickup, refs FROM room_tasks WHERE room=$1 AND task_id=$2",
                                ROOM, key)
     assert card["status"] == "open" and card["auto_pickup"]
@@ -168,14 +166,7 @@ async def test_input_reaches_the_owner_through_the_live_path(conn):
     lease = {"room": ROOM, "task_id": key, "agent": EXECUTOR, "fencing_token": held["fencing_token"],
              "instance": duet["instance"]}
 
-    # Проверка: без заключения ОТК карточку не закрыть; заключение даёт независимый проверяющий.
-    with pytest.raises(TaskBusy, match="ОТК"):
-        await release(**lease, status="done", owner_result=RESULT)
-    checked = await qa_no_code.confirm_no_code(room=ROOM, task_id=key, reviewer=REVIEWER,
-                                               reason="Перенос встречи сделан в календаре, код не менялся")
-    assert checked["status"] == qa_no_code.NO_CODE
-
-    # Закрытие с итогом для владельца.
+    # Закрытие с итогом для владельца: заключение ОТК не требуется.
     assert (await release(**lease, status="done", owner_result=RESULT))["status"] == "done"
     done = await conn.fetchval("SELECT max(id) FROM room_task_events WHERE room=$1 AND task_id=$2 "
                                "AND kind='done'", ROOM, key)

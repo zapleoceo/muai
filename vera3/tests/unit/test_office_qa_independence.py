@@ -11,6 +11,7 @@ from vera_shared.room import (
     qa,
     qa_no_code,
     qa_queue,
+    qa_release,
     qa_submit,
     qa_take,
     qa_verdict,
@@ -62,6 +63,13 @@ async def close(instance, token, agent="claude"):
     return (await tasks.release(**KEY, agent=agent, fencing_token=token, status="done", instance=instance))["status"]
 
 
+async def refused(sqlite_db, why):
+    """The verdict is not about this work. Closing the card does not ask for it."""
+    async with sqlite_db() as db:
+        with pytest.raises(tasks.TaskBusy, match=why):
+            await qa_release.require_review(db, await db.get(RoomTaskRow, ("main", "indep")))
+
+
 async def expire(sqlite_db):
     async with sqlite_db() as db:
         (await db.get(RoomTaskRow, ("main", "indep"))).lease_until = qa.utc_naive_now() - timedelta(seconds=1)
@@ -108,8 +116,7 @@ async def test_new_lease_number_and_new_holder_keep_the_verdict_and_new_sha_drop
     assert await claimed(other) == 2
     assert await submit(other, 2) == passed
     await submit(other, 2, sha=NEW)
-    with pytest.raises(tasks.TaskBusy, match="room_task_qa_submit"):
-        await close(other, 2)
+    await refused(sqlite_db, "room_task_qa_submit")
 
 
 async def test_reviewer_who_then_contributed_cannot_pass_the_verdict_on(sqlite_db):
@@ -120,18 +127,16 @@ async def test_reviewer_who_then_contributed_cannot_pass_the_verdict_on(sqlite_d
     await progress(**KEY, agent="codex", instance=codex, fencing_token=2, result="Исправил файл")
     await expire(sqlite_db)
     assert await claimed(author) == 3
-    with pytest.raises(tasks.TaskBusy, match="участник разработки"):
-        await close(author, 3)
+    await refused(sqlite_db, "участник разработки")
     assert (await submit(author, 3))["status"] == "qa_submitted"
 
 
-async def test_reviewer_who_took_the_card_cannot_close_it_on_his_own_word(sqlite_db):
+async def test_reviewer_who_took_the_card_cannot_rely_on_his_own_word(sqlite_db):
     author, codex = await developer(sqlite_db), await hello("codex")
     passed = await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")
     await expire(sqlite_db)
     assert await claimed(codex, "codex") == 2
-    with pytest.raises(tasks.TaskBusy, match="заключение дал сам держатель"):
-        await close(codex, 2, "codex")
+    await refused(sqlite_db, "заключение дал сам держатель")
     again = await submit(codex, 2, "codex")
     assert again["status"] == "qa_submitted" and again["revision"] != passed["revision"]
     # the first author wrote this code too
@@ -277,13 +282,12 @@ async def test_technical_refusal_does_not_lock_the_sha_and_a_judged_one_does(sql
     assert await submit(other, 2) == {**refused, "reason": "Проверено"}
 
 
-async def test_card_returned_for_rework_is_not_closed_by_the_old_verdict(sqlite_db):
+async def test_card_returned_for_rework_drops_the_old_verdict(sqlite_db):
     author, codex, other = await developer(sqlite_db), await hello("codex"), await hello()
     passed = await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")
     await tasks.release(**KEY, agent="claude", fencing_token=1, status="open", instance=author)
     assert await claimed(other) == 2
-    with pytest.raises(tasks.TaskBusy, match="вернули в очередь"):
-        await close(other, 2)
+    await refused(sqlite_db, "вернули в очередь")
     same = await submit(other, 2)  # the code did not change, nobody reviews it twice
     assert same["status"] == "qa_passed" and same["revision"] != passed["revision"]
     assert await close(other, 2) == "done"
@@ -352,8 +356,7 @@ async def test_card_back_in_work_needs_a_new_submission(sqlite_db, way):
     await verdict(await take((await submit(author))["revision"], codex, "codex"), codex, "codex")
     await back_to_work(sqlite_db, way)
     token = await claimed(other)
-    with pytest.raises(tasks.TaskBusy, match="вернули в очередь"):
-        await close(other, token)
+    await refused(sqlite_db, "вернули в очередь")
     assert (await submit(other, token))["status"] == "qa_passed"  # the same code is confirmed at once
     fresh = await submit(other, token, sha=NEW)
     assert fresh["status"] == "qa_submitted"

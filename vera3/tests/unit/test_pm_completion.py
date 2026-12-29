@@ -49,7 +49,7 @@ async def test_delivered_needs_acceptance_without_reassignment(sqlite_db, paused
         deadline = row.next_checkpoint_at
         assert row.responsible and deadline == now + 15*MIN
         assert row.next_action.startswith(pm_completion.ACCEPT)
-        assert await under_review(db, row) and row.status != "done"
+        assert not await under_review(db, row) and row.status != "done"
     assert not await pm.reconcile_office(now + 180*MIN)
     async with sqlite_db() as db:
         row = await db.get(Task, KEY)
@@ -79,7 +79,7 @@ async def test_passive_release_preserves_owner_goal(sqlite_db, monkeypatch, proj
         assert row.next_action == "Проверьте результат запуска" and not row.auto_pickup
         event = await db.scalar(select(Event).where(Event.kind == "watchdog_action").order_by(Event.id.desc()))
         assert event.data["stage"] == "release_check"
-        assert "обязательные CI и ОТК" in event.text and "целевой SHA" in event.text
+        assert "обязательный CI" in event.text and "целевой SHA" in event.text
         assert "требуемой приёмкой" in event.text and "лишь наблюдение" in event.text
         assert row.next_checkpoint_at and row.responsible
 
