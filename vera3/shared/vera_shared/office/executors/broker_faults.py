@@ -39,7 +39,8 @@ PROJECT_FAULTS = frozenset({
     "workspace_sync_failed", "workspace_lost", "workspace_not_allowed", "workspace_unconfigured",
     "settings_refused", "workspace_busy"})
 #: прогон уже шёл и пропал: виновата может быть и сама карточка
-LOST = frozenset({"worker_lost", "workspace_lost"})
+CLI_KILLED = "cli_killed"
+LOST = frozenset({"worker_lost", "workspace_lost", CLI_KILLED})
 #: сбоев сервера на одну карточку у всех исполнителей, пока её не вернёт человек
 FAULT_LIMIT = 3
 #: repeated started runs returning quota: escalate, never block the card
@@ -63,7 +64,13 @@ def fault_scope(outcome: RunOutcome, project: str) -> str | None:
 
 def server_side(outcome: RunOutcome, project: str) -> bool:
     """Прогон кончился не из-за карточки: сбой сервера или лимит подписки."""
-    return outcome.out_of_quota or fault_scope(outcome, project) is not None
+    return outcome.out_of_quota or killed(outcome) or fault_scope(outcome, project) is not None
+
+
+def killed(outcome: RunOutcome) -> bool:
+    """Процесс исполнителя убит снаружи, чаще всего из-за нехватки памяти. Память могла занять сама карточка:
+    ждёт только она, а не исполнитель, и попыток у неё не больше FAULT_LIMIT."""
+    return outcome.kind == "failed" and outcome.error_class == CLI_KILLED
 
 
 class FaultPauses:
@@ -92,7 +99,7 @@ class FaultPauses:
         """Учитывает конец прогона; возвращает ключ начатой паузы. Сбой соседнего прогона во
         время паузы её не растит, а его удачный конец не отменяет. Лимит подписки не говорит, цел
         ли сервер, и счёта не меняет."""
-        if outcome.out_of_quota:
+        if outcome.out_of_quota or killed(outcome):
             return None
         held, scope = self.held(now), fault_scope(outcome, project)
         if scope is None:
@@ -136,6 +143,9 @@ def temporary_return(run: ActiveRun, outcome: RunOutcome,
             return "run_lost", "; it continued an interrupted session, the next run starts afresh"
         return None, ""
     code = "run_lost" if outcome.error_class in LOST else "host_fault"
+    if faults >= FAULT_LIMIT and killed(outcome):
+        return code, (f"; процесс исполнителя убит, это сбой №{faults} на карточке, вероятно не хватает памяти: "
+                      "карточка остановлена, пока её не вернёт человек")
     if faults >= FAULT_LIMIT:
         return code, (f"; the broker server failed {faults} times on this card, last "
                       f"{outcome.error_class}: it stays blocked until a person reopens it")
