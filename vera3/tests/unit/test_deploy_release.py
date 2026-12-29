@@ -56,7 +56,7 @@ def test_bad_migration_stops_before_the_swap(stack, sql, said):
 def test_unreadable_ledger_stops_before_the_swap(stack):
     stack.set("fail_db", "")
     done = stack.deploy(stack.commit("v2"))
-    assert done.returncode == 22
+    assert done.returncode == 24
     assert "учёт миграций не читается" in done.stdout
     _untouched(stack)
 
@@ -113,7 +113,7 @@ def test_hang_up_signal_is_ignored(stack):
 def test_low_disk_stops_before_the_build(stack):
     stack.set("free", str(3 * 1024**3))
     done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;"}))
-    assert done.returncode == 22, done.stdout + done.stderr
+    assert done.returncode == 24, done.stdout + done.stderr
     assert "свободно 3 ГБ, для сборки нужно 9" in done.stdout
     assert "image prune -f" in stack.get("calls")
     assert not [call for call in stack.get("calls") if call.startswith("compose build")]

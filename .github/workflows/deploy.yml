@@ -856,6 +856,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       code: ${{ steps.restricted.outputs.code }}
+      outside: ${{ steps.failed.outputs.outside }}
     env:
       HOST: ${{ secrets.HETZNER_HOST }}
       PORT: ${{ secrets.HETZNER_PORT || '9617' }}
@@ -930,12 +931,27 @@ jobs:
           CODE: ${{ steps.restricted.outputs.code }}
         run: |
           # Коды объяснены в шапке vera3/infra/deploy.sh.
+          outside=''
           case "$CODE" in
             12) state='прод вернулся на прошлую версию либо снимка для возврата не было, см. журнал';;
             22) state='новая версия не запускалась, на проде прошлая';;
+            15|17) outside='замок выкладки занят или не открывается';;
+            19) outside='на сервере нет записи о последней рабочей версии';;
+            24) outside='мало места, не скопировались файлы или не снята копия базы';;
+            255) outside='нет связи с сервером';;
+            '') outside='до сервера дело не дошло';;
             21) state='ВОЗВРАТ НЕ УДАЛСЯ, нужен человек';;
-            *) state="код ${CODE:-неизвестен}, версию на проде надо проверить";;
+            *) state="код $CODE, версию на проде надо проверить";;
           esac
+          if [ -n "$outside" ]; then
+            echo "outside=$outside" >> "$GITHUB_OUTPUT"
+            echo "::error::Выкладка $GITHUB_SHA остановилась не из-за правки: $outside"
+            {
+              echo "### Выкладка остановилась не из-за правки: $outside"
+              echo "Отменять слияние не нужно. Устраните причину и повторите упавшее задание."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           echo "::error::Выкладка $GITHUB_SHA не принята: $state"
           {
             echo "### Выкладка не принята: $state"
@@ -944,6 +960,11 @@ jobs:
             echo "git revert -m 1 $GITHUB_SHA"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # По началу этого названия автовыпуск понимает, что правку отменять не надо (OUTSIDE в office/auto_release/config.py).
+      - name: "Правка ни при чём: ${{ steps.failed.outputs.outside }}"
+        if: failure() && steps.failed.outputs.outside != ''
+        run: echo "Устраните причину и повторите упавшее задание."
 
       - name: HTTPS probe (best-effort)
         run: |
@@ -992,16 +1013,19 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           R_DEPLOY: ${{ needs.deploy.result }}
           CODE: ${{ needs.deploy.outputs.code }}
+          OUTSIDE: ${{ needs.deploy.outputs.outside }}
         run: |
           [ -z "$BOT_TOKEN" ] && exit 0
           [ -z "$OWNER_ID" ] && exit 0
+          # Автовыпуск повторяет такую выкладку каждые 15 минут, владельцу хватит одного сообщения.
+          if [ -n "$OUTSIDE" ] && [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then exit 0; fi
           what="новая версия не вышла."
           case "$R_DEPLOY:$CODE" in
             success:*)
               what="новая версия вышла, но одна из проверок не прошла."
               now="Новая версия остаётся в работе.";;
             skipped:*) now="Она не прошла проверки перед выпуском. Работает прежняя версия.";;
-            *:22) now="Установка остановилась до запуска. Работает прежняя версия.";;
+            *:22|*:24) now="Установка остановилась до запуска. Работает прежняя версия.";;
             *:12) now="При установке нашлась ошибка. Сервер возвращал прежнюю версию, агенты проверят, что она работает.";;
             *:21) now="При установке нашлась ошибка, а прежняя версия не вернулась. Пульт может не работать, это срочно.";;
             *) now="Установка прервалась. Какая версия сейчас работает, нужно проверить.";;

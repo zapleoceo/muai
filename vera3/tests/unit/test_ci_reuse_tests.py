@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -568,14 +569,27 @@ def test_release_train_keeps_deferred_migrations_for_after_the_merge(repo, tmp_p
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
 @pytest.mark.parametrize(("code", "words"), [("12", "вернулся на прошлую версию"), ("22", "на проде прошлая"),
-                                             ("21", "ВОЗВРАТ НЕ УДАЛСЯ"), ("", "надо проверить")])
+                                             ("21", "ВОЗВРАТ НЕ УДАЛСЯ"), ("18", "надо проверить")])
 def test_failed_deploy_says_what_runs_and_what_to_revert(tmp_path, code, words):
     workflow = yaml.safe_load((VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     step = next(s for s in workflow["jobs"]["deploy"]["steps"] if s.get("id") == "failed")
     assert step["if"] == "failure()"
     subprocess.run(["bash", "-e", "-c", step["run"]], check=True, env=dict(
         os.environ, CODE=code, GITHUB_SHA=SHA,
-        GITHUB_STEP_SUMMARY=(tmp_path / "summary").as_posix()))
+        GITHUB_OUTPUT=(tmp_path / "output").as_posix(), GITHUB_STEP_SUMMARY=(tmp_path / "summary").as_posix()))
     summary = (tmp_path / "summary").read_text(encoding="utf-8")
-    assert words in summary
+    assert words in summary and not (tmp_path / "output").exists()
     assert f"git revert -m 1 {SHA}" in summary
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+@pytest.mark.parametrize("code", ["15", "17", "19", "24", "255", ""])
+def test_stop_the_change_did_not_cause_asks_for_a_retry(tmp_path, code):
+    workflow = yaml.safe_load((VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    step = next(s for s in workflow["jobs"]["deploy"]["steps"] if s.get("id") == "failed")
+    subprocess.run(["bash", "-e", "-c", step["run"]], check=True, env=dict(
+        os.environ, CODE=code, GITHUB_SHA=SHA,
+        GITHUB_OUTPUT=(tmp_path / "output").as_posix(), GITHUB_STEP_SUMMARY=(tmp_path / "summary").as_posix()))
+    assert re.fullmatch(r"outside=\S.+\n", (tmp_path / "output").read_text(encoding="utf-8"))
+    summary = (tmp_path / "summary").read_text(encoding="utf-8")
+    assert "Отменять слияние не нужно" in summary and "git revert" not in summary

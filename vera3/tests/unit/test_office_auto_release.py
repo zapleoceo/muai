@@ -30,7 +30,7 @@ from vera_shared.office.auto_release import (
     undo,
     words,
 )
-from vera_shared.office.auto_release.config import ENV, RULES, rule_for
+from vera_shared.office.auto_release.config import ENV, OUTSIDE, RULES, rule_for
 from vera_shared.office.executors import broker_pr, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
@@ -66,6 +66,7 @@ class Hub:
         self.since, self.files = [""], ["vera3/menu.py"]
         self.runs: list[dict] = []
         self.short: set[int] = set()
+        self.outside: set[int] = set()
         self.before = OLD
         self.calls: list[str] = []
         self.next_run: str | None = "success"
@@ -118,7 +119,8 @@ class Hub:
     def _jobs(self, number: int) -> list[dict]:
         run = self.runs[number - 1]
         if run["event"] != "pull_request":
-            return [{"id": 1, "name": "Deploy production", "conclusion": run["conclusion"]}]
+            steps = [{"name": f"{OUTSIDE}: мало места", "conclusion": "success"}] if number in self.outside else []
+            return [{"id": 1, "name": "Deploy production", "conclusion": run["conclusion"], "steps": steps}]
         full = "skipped" if number in self.short else run["conclusion"]
         if self.rule.full is None:
             return [{"id": 1, "name": "docs", "conclusion": run["conclusion"]}]
@@ -547,6 +549,68 @@ async def test_failed_deploy_is_retried_once_then_reverted(sqlite_db, hub, migra
     card = await _card(sqlite_db)
     assert card.status == "open" and card.lease_holder is None and "отменено в PR #8" in card.note
     assert ("базу назад никто не откатывал" in card.note) is migration
+
+
+async def test_deploy_stopped_by_the_server_is_repeated_and_never_reverted(sqlite_db, hub) -> None:
+    run = await _merged(sqlite_db, hub)
+    hub.outside.add(run["id"])
+    await _ticks(hub, 3)
+    assert hub.calls == ["merge"] and (await _steps(sqlite_db))[-1] == "waiting"
+    for attempt in (2, 3):
+        run.update(status="completed", conclusion="failure", run_attempt=attempt, updated_at=_iso(-16 * 60))
+        await hub.tick()
+    assert hub.calls == ["merge", "retry", "retry"]
+    run.update(status="completed", conclusion="success")
+    await hub.tick()
+    assert (await _card(sqlite_db)).status == "done"
+
+
+async def test_card_is_returned_with_the_reason_when_the_server_stays_full(sqlite_db, hub, monkeypatch) -> None:
+    run = await _merged(sqlite_db, hub)
+    hub.outside.add(run["id"])
+    await hub.tick()
+    monkeypatch.setattr(undo, "WAITS", timedelta(0))
+    await hub.tick()
+    card = await _card(sqlite_db)
+    assert card.status == "open" and "мало места" in card.note and "отменять правку не нужно" in card.note
+    assert hub.calls == ["merge"]
+
+
+async def test_broken_change_is_reverted_even_after_the_server_was_full(sqlite_db, hub) -> None:
+    """Место нашлось, и выкладка упала уже из-за самой правки: один повтор и отмена."""
+    run = await _merged(sqlite_db, hub)
+    hub.outside.add(run["id"])
+    await hub.tick()
+    hub.outside.clear()
+    await hub.tick()
+    assert hub.calls == ["merge", "retry"]
+    hub.outside.add(run["id"])
+    run.update(status="completed", conclusion="failure")
+    await hub.tick()
+    hub.outside.clear()
+    run.update(run_attempt=3)
+    await hub.tick()
+    assert hub.calls[-1] == "revert"
+
+
+async def test_neighbour_stopped_by_the_server_is_not_blamed(sqlite_db, hub) -> None:
+    """Чужая выкладка раньше встала из-за места, эта упала сама: виновника вслепую не отменяют, но и чужую не ждут."""
+    await _handed(sqlite_db)
+    hub.run("success")
+    await _ticks(hub, 2)
+    hub.outside.add(hub.deploy("failure", sha=OLD)["id"])
+    run = hub.deploy("failure")
+    await hub.tick()
+    assert hub.calls == ["merge", "retry"]
+    run.update(status="completed", conclusion="failure")
+    await hub.tick()
+    card = await _card(sqlite_db)
+    assert card.status == "open" and "Ничего не отменено" in card.note and "revert" not in hub.calls
+
+
+async def test_workflow_names_the_stops_the_change_did_not_cause() -> None:
+    text = (Path(__file__).parents[3] / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    assert f'- name: "{OUTSIDE}: ${{{{ steps.failed.outputs.outside }}}}"' in text
 
 
 async def test_successful_retry_closes_the_card(sqlite_db, hub) -> None:
