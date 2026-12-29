@@ -24,7 +24,6 @@ from vera_shared.office.batches import (
 )
 from vera_shared.office.file_barrier import Taker, Work
 from vera_shared.office.files_in_work import FIELDS, Ready, Waiting, in_work
-from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -156,7 +155,7 @@ class BatchQueue:
             event.room == self._room, event.kind == "claimed", event.at > now - RECENT,
             event.data["instance_id"].as_string() == self._instance)
         return [Card.of(row) for row in await s.execute(select(*FIELDS).where(
-            task.room == self._room, in_self_pickup(task.project), task.status == "done",
+            task.room == self._room, task.status == "done",
             task.task_id.in_(claimed)))]
 
     async def _returned(self, s: AsyncSession) -> set[str]:

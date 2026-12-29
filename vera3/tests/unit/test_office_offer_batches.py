@@ -449,14 +449,14 @@ async def test_a_failed_preview_does_not_cost_the_offer(sqlite_db, canary, on, m
     assert (await _accept(one, offer))[1] is None
 
 
-async def test_only_projects_with_a_common_queue_or_offers_have_batches(monkeypatch) -> None:
-    monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "Office,sinos")
-    areas = {name: Card.of(_card("x", name, paths=["a.py"])).area for name in ("muai", "Office", "sinos", "vera")}
-    assert areas["muai"] and areas["Office"] and areas["vera"] is None
-    assert Card.of(_card("x", "Office", personal=True, paths=["a.py"])).area is None
-    assert Card.of(_card("x", "Office")).area is None and Card.of(_card("x")).area  # no files: only the common queue
-    monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "")
-    assert Card.of(_card("x", "Office", paths=["a.py"])).area is None
+@pytest.mark.parametrize("offered", ["Office,sinos", ""])
+async def test_batches_do_not_depend_on_how_a_project_hands_out_its_cards(monkeypatch, offered) -> None:
+    monkeypatch.setenv("OFFICE_DISPATCH_CANARY", offered)
+    cards = {name: Card.of(_card("x", name)) for name in ("muai", "Office", "SIM", "sinos")}
+    assert [cards[name].area for name in cards] == ["muai", "office", "sim", None]
+    assert Card.of(_card("x", "Office", personal=True)).area is None
+    # nobody named the files: only the self-pickup leads such cards one after another
+    assert [name for name, card in cards.items() if card.in_unknown_group] == ["muai"]
 
 
 async def test_the_tool_returns_the_manifest(sqlite_db, canary, on, monkeypatch) -> None:  # noqa: F811
@@ -504,12 +504,19 @@ async def test_companions_get_their_own_rounds_when_nobody_answers(sqlite_db, ca
 
 async def test_offered_cards_without_files_do_not_wait_for_each_other(sqlite_db, canary, on) -> None:  # noqa: F811
     named = await _sessions(sqlite_db, 4, 4)
-    await _add(sqlite_db, *_family(2, paths=[]))
+    await _add(sqlite_db, *(_card(key, "Office", created_at=utc_naive_now() - SECOND) for key in ("a1", "b1")))
     assert await live.live_pass(router()) == 2
     for offer in await _offers(sqlite_db):
         one, _ = _who(offer, *named)
         assert (await _accept(one, offer))[1] is None
         assert await _held(sqlite_db, one) == [offer.task_id]
+
+
+async def test_offered_related_cards_without_files_go_together_one_by_one(sqlite_db, canary, on) -> None:  # noqa: F811
+    one, = await _sessions(sqlite_db, 4)
+    await _add(sqlite_db, *_family(2, paths=[]))
+    batch = (await _accept(one, await _offer(sqlite_db)))[1]
+    assert [(card["task_id"], card["after"]) for card in batch["cards"]] == [("a1", []), ("a2", ["a1"])]
 
 
 async def test_the_manifest_belongs_to_the_lease_that_was_accepted(sqlite_db, canary, on) -> None:  # noqa: F811

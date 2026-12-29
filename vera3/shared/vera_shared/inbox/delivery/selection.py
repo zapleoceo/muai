@@ -26,6 +26,7 @@ from vera_shared.office import (
 from vera_shared.office.absence import presence_of
 from vera_shared.office.areas import area_of, load_rules
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.files_in_work import related_hands
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import price_class
 from vera_shared.office.pm_reach import PROJECTS, SPECIALTIES, project_name
@@ -244,6 +245,7 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
             Task.holder_instance.is_(None), Task.holder_session.is_not(None))):
         if tid != skip_task:
             reservations[holder.casefold()] += 1
+    hands = set() if manual or private else await related_hands(db, room, skip_task, now)
     ranked = []
     for ident, (principal, label, model) in profiles.items():
         if manual and label != manual or label == "DOT" and principal in avoid:
@@ -271,7 +273,9 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
         quality = label not in specialists
         price = price_class(reg.runtime) if reg else 0
         # With a brief: the model and the quota, then the earliest finish, the share of busy slots, then the price.
-        cost = (*verdict.rank, load / slots, price) if models else (price, load / slots)
+        # Before them, among equal models, the session that already leads a card related to this one.
+        apart = not hands & {ident, label.casefold()}
+        cost = (*verdict.rank, apart, load / slots, price) if models else (apart, price, load / slots)
         ranked.append((not own, pooled, quality, *cost, now - at, label,
                        _Route(principal, model, at, ident, pooled, verdict.quota, verdict.fit, epochs.get(ident))))
     dots = [entry for entry in ranked if entry[-2].casefold() == "dot"]

@@ -51,6 +51,7 @@ OPUS = "claude-opus-5-6"
 FABLE = "claude-fable-5"
 HAIKU = "claude-haiku-5-5"
 ODD = "Claude Opus 4.1 (1M context)"  # an unusual spelling of a known family
+PR = [{"kind": "url", "ref": "https://github.com/o/r/pull/1"}]
 SIMPLE, STANDARD, COMPLEX = (pm_model_fit.CLASSES[level] for level in ("simple", "standard", "complex"))
 SHARED = "team@example.test"
 F, S, W, U = pm_model_fit.FAMILY, pm_model_fit.STRONGER, pm_model_fit.WEAKER, pm_model_fit.UNKNOWN_MODEL
@@ -164,6 +165,27 @@ async def test_a_busy_session_waits_and_a_free_one_takes_the_card(sqlite_db):
     lacking = Counter()
     assert list(await _routes(sqlite_db, lacking=lacking)) == ["Free"]
     assert lacking[selection.BUSY] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("given", ["leased", "asked"])
+@pytest.mark.parametrize(("mode", "refs", "first"), [("on", PR, "Second"), ("on", [], "First"), ("off", PR, "First")])
+async def test_pm_gives_related_cards_to_one_session(sqlite_db, monkeypatch, given, mode, refs, first):
+    """Among equal models. A better model still goes first, and a session without a free slot takes nothing."""
+    monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
+    await add(sqlite_db, _grant(1, "dot"))
+    for name in ("Second", "First"):  # of two equal ones the later seen goes first
+        await _session(sqlite_db, name, OPUS, quota(name, used=0))
+    async with sqlite_db() as db:
+        (await db.get(Reg, "Second")).max_parallel = 3
+    held = {"status": "in_progress", "lease_holder": "dot", "holder_session": "Second", "holder_instance": "Second",
+            "holder_epoch": 1, "lease_until": utc_naive_now() + timedelta(hours=1)}
+    await add(sqlite_db, Task(room="main", task_id="mate", project="Vera", created_by="owner", refs=PR,
+                              **(held if given == "leased" else {"status": "open", "responsible": "Second"})),
+              Task(room="main", task_id="new", project="Vera", created_by="owner", refs=refs))
+    assert next(iter(await _routes(sqlite_db, skip_task="new"))) == first
+    await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
+    assert list(await _routes(sqlite_db, skip_task="new"))[-1] == "Weak"
 
 
 @pytest.mark.asyncio
