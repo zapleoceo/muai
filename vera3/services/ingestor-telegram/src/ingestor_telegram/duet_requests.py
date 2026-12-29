@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from vera_shared.db.duet_media import Digest, Upload
-from vera_shared.telegram_text import utf16_len
+from vera_shared.telegram_text import hidden_links, utf16_len
 
 from ingestor_telegram import duet_check, duet_file
 
@@ -56,7 +56,9 @@ class Prepare(_Arguments):
     @model_validator(mode="after")
     def validate_message(self) -> Prepare:
         if self.attachment_id:
-            if not self.request_id or utf16_len(self.text) > 1024:
+            # Telegram counts what the reader sees, the addresses of hidden links are not part of it.
+            if (not self.request_id or utf16_len(hidden_links(self.text)[0]) > 1024
+                    or utf16_len(self.text) > PREPARE_UNITS):
                 raise ValueError("invalid attachment caption")
         elif not self.text.strip() or utf16_len(self.text) > PREPARE_UNITS:
             raise ValueError("invalid text")

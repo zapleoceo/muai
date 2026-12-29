@@ -159,7 +159,8 @@ async def enqueue(plan: st.Row, key: str, trigger: str) -> st.Row:
         "plan": plan["id"], "revision": plan["rev"], "title": plan["title"],
         "priority": plan["priority"], "steps": plan["steps"], "at": st.clock(),
         "updated": st.clock(), "index": 0, "state": "queued", "trigger": trigger,
-        "jobs": [], "events": []})
+        "jobs": [], "events": [],
+        **({"scheduled_at": plan["next"]} if trigger == "schedule" else {})})
 
 
 async def change(row: st.Row, state: str, message: str, **values: object) -> st.Row:
