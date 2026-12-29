@@ -275,3 +275,5 @@ def _same_account(row: OfficeExecutorRow, body: Any) -> bool:
     named = (account.get("provider"), account.get("label"))
     return (named == (row.account_provider, row.account_label)
             and body.get("broker_account") == row.broker_account)
+
+# probe of the quick check, never merged
