@@ -22,6 +22,7 @@ from vera_shared.office.executors.broker_prompt import (
 )
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.office.executors.developer_settings import (
+    EFFORTS,
     IDLE_RANGE,
     PARALLEL_MAX,
     WALL_RANGE,
@@ -50,6 +51,7 @@ class DeveloperUpdate(BaseModel):
     projects: list[_Model] | None = Field(min_length=1, max_length=100, description="null — все проекты исполнителей.")
     wall_timeout_s: int = Field(ge=WALL_RANGE[0], le=WALL_RANGE[1])
     idle_timeout_s: int = Field(ge=IDLE_RANGE[0], le=IDLE_RANGE[1])
+    effort: _Model | None = Field(description="null — как решит сама модель.")
     expected_version: int = Field(ge=0, le=2**53 - 1)
 
 
@@ -88,7 +90,7 @@ def _row(worker: BrokerWorker, saved: SavedDeveloper | None) -> dict[str, Any]:
             "provider": PROVIDERS[worker.capability], "model": now.model,
             "models": None if now.models is None else list(now.models),
             "projects": None if now.projects is None else sorted(now.projects), "account": worker.account_id,
-            "wall_timeout_s": now.wall_timeout_s, "idle_timeout_s": now.idle_timeout_s,
+            "wall_timeout_s": now.wall_timeout_s, "idle_timeout_s": now.idle_timeout_s, "effort": now.effort,
             "max_parallel": now.max_parallel, "version": saved.version if saved else 0}
 
 
@@ -103,7 +105,8 @@ async def developers(response: Response) -> dict[str, Any]:
     return {"items": [_row(w, saved.get(w.principal)) for w in workers],
             "projects": sorted(executor_projects()), "workspace_rules": WORKSPACE_RULES,
             "rules": [agent_prompts.entry("vera", row) for row in await list_rules()],
-            "offered": offered, "parallel_max": PARALLEL_MAX, "wall_range": WALL_RANGE, "idle_range": IDLE_RANGE}
+            "offered": offered, "parallel_max": PARALLEL_MAX, "wall_range": WALL_RANGE, "idle_range": IDLE_RANGE,
+            "efforts": EFFORTS}
 
 
 async def sample(principal: _Key, project: _Key, response: Response) -> dict[str, str]:
@@ -133,7 +136,8 @@ async def save(body: DeveloperUpdate, response: Response) -> dict[str, Any]:
     try:
         settings = DeveloperSettings(
             model=body.model, max_parallel=body.max_parallel, models=_unique(body.models),
-            projects=_unique(body.projects), wall_timeout_s=body.wall_timeout_s, idle_timeout_s=body.idle_timeout_s)
+            projects=_unique(body.projects), wall_timeout_s=body.wall_timeout_s, idle_timeout_s=body.idle_timeout_s,
+            effort=body.effort)
         saved = await save_developer(worker.principal, settings, body.expected_version)
     except SettingsChanged:
         raise HTTPException(409, "Настройки уже изменились. Обновите их и повторите.") from None

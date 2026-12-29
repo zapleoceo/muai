@@ -57,6 +57,7 @@ class BrokerWorker:
     projects: frozenset[str] | None = None
     wall_timeout_s: int = 3600
     idle_timeout_s: int = 600
+    effort: str | None = None
 
     def may_run(self, model: str) -> bool:
         return self.models is None or model in self.models

@@ -3,6 +3,7 @@ import { api, box, button, h, label, pending, select, sub, toast } from "../kit.
 import { developerRules } from "./server-developer-rules.js";
 
 const PATH = "agents/developers";
+const EFFORTS = {low:"Низкая", medium:"Средняя", high:"Высокая", xhigh:"Очень высокая", max:"Максимальная"};
 const isAstra = model => /(^|[^a-z])astra([^a-z]|$)/i.test(model);
 const union = (...lists) => [...new Set(lists.flatMap(list => list || []))].sort();
 
@@ -38,6 +39,8 @@ function editor(item, data, saved) {
   const minutes = ([low, high]) => [Math.ceil(low / 60), high / 60];
   const wall = amount(item.wall_timeout_s / 60, minutes(data.wall_range), changed);
   const idle = amount(item.idle_timeout_s / 60, minutes(data.idle_range), changed);
+  const effort = select([["", "Как решит модель"], ...data.efforts.map(id => [id, EFFORTS[id] || id])], item.effort || "");
+  effort.onchange = () => changed();
   function paint() {
     const allowed = models.list();
     if (!allowed.includes(model)) model = allowed[0] ?? "";
@@ -55,7 +58,8 @@ function editor(item, data, saved) {
       try {
         const reply = await api(PATH, {principal:item.principal, model, models:models.value(),
           projects:projects.value(), max_parallel:Number(count.value), expected_version:item.version,
-          wall_timeout_s:Math.round(wall.value * 60), idle_timeout_s:Math.round(idle.value * 60)});
+          wall_timeout_s:Math.round(wall.value * 60), idle_timeout_s:Math.round(idle.value * 60),
+          effort:effort.value || null});
         toast("Сохранено. Действует со следующего прогона.", "success");
         saved(reply.item);
       } catch (err) { status.textContent = err.message; }
@@ -70,6 +74,7 @@ function editor(item, data, saved) {
   const root = h("section", {class:"stack sd-developer", "data-principal":item.principal},
     h("h3", {}, item.name), sub("Подписка · " + item.account), models.root,
     label("Основная модель", main, "Берётся, если карточка не просит другую."), hint,
+    label("Глубина размышления", effort, "Чем глубже, тем дольше прогон и больше расход подписки."),
     label("Сколько карточек сразу", count), projects.root,
     label("Сколько минут может идти прогон", wall), label("Через сколько минут тишины остановить", idle),
     box("toolbar", send), status);

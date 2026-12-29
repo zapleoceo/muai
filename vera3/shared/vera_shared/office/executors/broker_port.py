@@ -90,6 +90,8 @@ class BrokerRunRequest:
     base_sha: str | None = None
     #: продолжить сессию прежнего прогона той же учётки (session.assigned)
     session_id: str | None = None
+    #: глубина размышления; None — как решит сама модель
+    effort: str | None = None
     # Private recovery data in the existing run store only. Never part of the HTTP request.
     conflicts: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
 
