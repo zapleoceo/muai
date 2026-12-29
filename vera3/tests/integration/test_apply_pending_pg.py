@@ -62,7 +62,7 @@ def _tree(root: Path, dsn: str, files: dict[str, str] | None = None) -> None:
     for name in ("scripts", "bin", "infra/migrations"):
         (root / name).mkdir(parents=True)
     for name in ("apply_pending_migrations.sh", "apply_migration.sh", "migration_lib.sh", "migration_scan.py", "private_log.sh",
-                 "pre_migration_backup.sh", "vera-backup.sh"):
+                 "pre_migration_backup.sh", "pre_migration_prune.sh", "vera-backup.sh"):
         shutil.copy(SCRIPTS / name, root / "scripts" / name)
     shutil.copy(SCRIPTS.parent / "infra" / "deploy_lock.sh", root / "infra")
     # docker exec [-i] vera3-postgres psql|pg_dump -U vera -d vera …: адрес контейнера отбрасываем.
