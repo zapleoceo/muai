@@ -74,14 +74,12 @@ async def enter(*, room: str, task_id: str, owner: str | None, pr_url: str, why:
             if (row is None or row.status != "blocked" or row.lease_holder is not None
                     or row.waiting_until is not None or (await owner_block(s, row)).active):
                 return False  # пауза, ожидание или вопрос владельца: очередь их не снимает
-            seen = await s.scalar(select(func.max(RoomMessageRow.id)).where(
-                RoomMessageRow.room == room, RoomMessageRow.task_id == task_id)) or 0
             row.waiting_until = release_queue.due_at(owner, now)
             row.waiting_reason = release_queue.reason(owner, pr_url, why)
             row.updated_at = now
             await record_event(s, room=room, task_id=task_id, kind="metadata_updated", source_kind=SERVICE,
                                text=row.waiting_reason,
-                               data={"action": QUEUED, "owner": owner, "pr": pr_url, "seen": seen,
+                               data={"action": QUEUED, "owner": owner, "pr": pr_url,
                                      "due": row.waiting_until.isoformat()})
             await s.commit()
             return True
@@ -99,13 +97,8 @@ async def _hand_in(s, room: str, task_id: str) -> RoomTaskEventRow | None:
 
 
 async def _seen(s, hand_in: RoomTaskEventRow) -> int:
-    """Последнее сообщение до постановки этой сдачи в очередь, а без очереди — до самой сдачи."""
-    ev, msg = RoomTaskEventRow, RoomMessageRow
-    data = await s.scalar(select(ev.data).where(
-        ev.room == hand_in.room, ev.task_id == hand_in.task_id, ev.kind == "metadata_updated", ev.id > hand_in.id,
-        ev.data["action"].as_string() == QUEUED).order_by(ev.id.desc()).limit(1))
-    if data is not None:
-        return int(data.get("seen") or 0)
+    """Последнее сообщение до этой сдачи. Проверяющий пишет и пока идёт CI, до очереди выпуска."""
+    msg = RoomMessageRow
     return await s.scalar(select(func.max(msg.id)).where(
         msg.room == hand_in.room, msg.task_id == hand_in.task_id, msg.created_at <= hand_in.at)) or 0
 

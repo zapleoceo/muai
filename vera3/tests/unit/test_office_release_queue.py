@@ -51,9 +51,18 @@ async def _grant(*principals: str) -> None:
                              changed_by="owner", reason="тест")
 
 
+async def _handed_in_earlier(db) -> None:
+    """Часы SQLite идут по секундам: сдача должна быть заведомо раньше замечаний теста."""
+    async with db() as s:
+        await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.kind == "released").values(
+            at=utc_naive_now() - timedelta(minutes=5)))
+        await s.commit()
+
+
 async def _queued(db, hub):
     """Сданная карточка с зелёным CI: запрос на выпуск ушёл, карточка в очереди."""
     ex, broker = await _handed_in(db)
+    await _handed_in_earlier(db)
     hub.ci("success")
     await _look(hub)
     return ex, broker
@@ -346,6 +355,20 @@ async def test_a_block_over_the_limit_calls_the_coordinator_once(
     await _poke(_review())
     alerts = [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
     assert len(alerts) == 1 and (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_a_remark_written_during_ci_returns_the_card(sqlite_db, pickup, github) -> None:  # noqa: F811
+    ex, broker = await _handed_in(sqlite_db)
+    await _grant(PRINCIPAL, OWNER)
+    await _handed_in_earlier(sqlite_db)
+    await _remark(OWNER)
+    await RemarkWatch().poke()
+    assert (await _card(sqlite_db)).status == "blocked"  # CI ещё идёт
+    github.ci("success")
+    await _look(github)  # карточка встаёт в очередь, замечание читает следующий проход
+    await RemarkWatch().poke()
+    assert (await _card(sqlite_db)).status == "open"
+    assert REMARK in (await _past(sqlite_db)).remarks[-1]
 
 
 async def test_a_fixed_remark_does_not_return_the_next_hand_in(sqlite_db, pickup, github) -> None:  # noqa: F811
