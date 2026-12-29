@@ -349,7 +349,7 @@ def test_deploy_needs_the_proof_or_every_green_test():
     assert "needs.deploy.result == 'success' && needs.deploy.outputs.code == '0'" in background["if"]
     assert 'receipt_sha="$GITHUB_SHA"' in background["steps"][0]["run"]
     assert "inputs.receipt_sha == github.sha" in jobs["docs"]["if"]
-    assert "inputs.background && inputs.receipt_sha == github.sha" in workflow["concurrency"]["cancel-in-progress"]
+    assert "inputs.background == true && inputs.receipt_sha == github.sha" in workflow["concurrency"]["cancel-in-progress"]
     assert "inputs.receipt_sha != github.sha" in workflow["concurrency"]["group"]
     for job in ("test-shard", "console-e2e"):
         assert "inputs.background && 1 ||" in jobs[job]["strategy"]["max-parallel"]
