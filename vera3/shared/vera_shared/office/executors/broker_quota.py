@@ -73,8 +73,15 @@ class QuotaView:
     #: окно → использовано, процентов
     used: dict[str, float]
     reason: str
-    #: самый старый из учтённых замеров: прогоны, законченные позже, в нём не видны
+    #: самый старый из действующих замеров: прогоны, законченные позже, в нём не видны
     measured_at: datetime | None = None
+    #: окна из used, чей замер устарел: резервы из них не вычитаются
+    old: frozenset[str] = frozenset()
+
+    @property
+    def usable(self) -> bool:
+        """Есть по чему решать: у «stale» без окон устарел сам ответ брокера."""
+        return self.state in ("ok", "unmeasured") or self.state == "stale" and bool(self.used)
 
 
 @dataclass(frozen=True)
@@ -181,42 +188,42 @@ def quota_view(me: QuotaUser, everyone: Iterable[QuotaUser], now: datetime) -> Q
         if strict.used is not None and strict.at is not None:
             renewed = strict.reset is not None and strict.reset <= now
             used[name] = 0.0 if renewed else strict.used
-            counted.append(strict.at)
+            if valid:
+                counted.append(strict.at)
     if not used and not missing:
         return QuotaView("unknown", {}, f"{who}: ни одного действующего окна, остаток неизвестен")
     text = ", ".join(f"{n} осталось {max(0.0, 100 - used[n]):.0f}%" if n in used
                      else f"{n} ещё не измерено" if n in missing
                      else f"{n} у подписки нет" for n in QUOTA_REQUIRED)
+    since = min(counted, default=None)
     if missing:
-        return QuotaView("unmeasured", used, f"{who}: вход есть, {text}",
-                         min(counted) if counted else None)
+        return QuotaView("unmeasured", used, f"{who}: вход есть, {text}", since, frozenset(old))
     if old:
         return QuotaView("stale", used, f"{who}: замер {', '.join(old)} устарел, последний "
-                                        f"известный: {text}", min(counted))
-    return QuotaView("ok", used, f"{who}: {text}", min(counted))
+                                        f"известный: {text}", since, frozenset(old))
+    return QuotaView("ok", used, f"{who}: {text}", since)
 
 
 def quota_room(view: QuotaView, held: int, run_quota: dict[str, float]) -> tuple[int | None, str]:
     """Сколько новых прогонов подписки можно поставить при held резервах. None — лимиты неизвестны.
 
     После всех резервов и самого нового прогона в каждом окне остаётся не меньше QUOTA_FLOOR.
-    Устаревший или ещё не сделанный замер прогоны не останавливает: решает то, что известно, без
-    резервов, а настоящее исчерпание сообщает брокер (решение владельца 26.12)."""
-    if view.state == "unmeasured" and not view.used:
-        return 1, f"{view.reason} → новых до 1"
-    if view.state == "unmeasured" or view.state == "stale" and view.used:
-        held = 0
-    elif view.state != "ok":
+    Устаревшее или ещё не измеренное окно прогоны не останавливает: в устаревшем решает последний
+    известный остаток без резервов, а исчерпание сообщает брокер (решение владельца 26.12)."""
+    if not view.usable:
         return None, f"{view.reason} — новых прогонов нет"
     rooms: list[int] = []
     for name in view.used:
         cost = run_quota[name]
-        left = 100.0 - view.used[name] - held * cost
+        kept = 0 if name in view.old else held
+        left = 100.0 - view.used[name] - kept * cost
         room = math.floor((left - QUOTA_FLOOR) / cost + 1e-9)
         if room < 1:
-            return 0, (f"{view.reason}; резервов {held} по {cost:g}% → {name} свободно "
+            return 0, (f"{view.reason}; резервов {kept} по {cost:g}% → {name} свободно "
                        f"{max(0.0, left):g}%, нужно {QUOTA_FLOOR + cost:g}%, новых прогонов нет")
         rooms.append(room)
+    if not rooms:
+        return 1, f"{view.reason} → новых до 1"
     each = ", ".join(f"{n} {run_quota[n]:g}%" for n in view.used)
     return min(rooms), (f"{view.reason}; резервов {held}, "
                         f"оценка прогона {each} → новых до {min(rooms)}")

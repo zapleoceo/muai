@@ -222,10 +222,10 @@ async def _server(s: AsyncSession, instance_id: str, first: CardKey, now: dateti
     if me is None:
         return None
     view = quota_view(me, accounts.values(), now)
-    if view.state == "unmeasured":
-        return _Known(view)
-    if view.measured_at is None:
+    if not view.usable:
         return None
+    if view.measured_at is None:  # no window has a valid measurement, so there is nothing to add runs to
+        return _Known(view)
     runs = await broker_runs(s, first, view.measured_at)
     return _Known(view, sum(shares_quota(me, accounts.get(run.principal, me), now) for run in runs))
 

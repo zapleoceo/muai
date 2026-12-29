@@ -364,6 +364,28 @@ def test_an_old_answer_without_a_measurement_proves_no_login() -> None:
         assert _plan(m, host=_calm(**BIG)).new == 0
 
 
+def _one_old(old: str, used5: float, usedw: float) -> BrokerAccount:
+    fresh, late = _account(used5, usedw), _account(used5, usedw, measured=-timedelta(hours=1))
+    return replace(fresh, quota_windows=tuple(
+        b if b.window == old else a for a, b in zip(fresh.quota_windows, late.quota_windows, strict=True)))
+
+
+@pytest.mark.parametrize(("account", "new"), [
+    (_one_old("5h", 0, 92), 0),      # неделя: 8 - 4 = 4 %, а нужно 7 %
+    (_one_old("5h", 0, 89), 1),      # неделя: 11 - 4 = 7 %
+    (_one_old("5h", 86, 10), 0),     # в старом окне места не было и без удержаний
+    (_one_old("week", 65, 92), 1),   # 5h: 35 - 20 = 15 %; старая неделя без удержаний 8 %
+    (_one_old("week", 65.1, 92), 0),
+    (replace(_account(), quota_windows=_account(usedw=92).quota_windows[1:]), 0),  # 5h не измерено
+])
+def test_a_fresh_window_keeps_its_reservations_next_to_an_old_one(account, new) -> None:
+    held = Load(held=("broker-claude",) * 2)
+    ended = Load(finished=(("broker-claude", NOW - timedelta(minutes=1)),) * 2)
+    for load in (held, ended):
+        plan = _plan(_member(account=account), host=_calm(**BIG), load=load)
+        assert (plan.new, plan.known) == (new, True)
+
+
 def test_a_window_that_was_reset_since_the_measurement_is_free() -> None:
     account = _account(100, resets=-timedelta(minutes=1))
     assert (_view(account).state, _view(account).used["5h"]) == ("stale", 0.0)

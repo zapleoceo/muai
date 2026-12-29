@@ -469,6 +469,21 @@ async def test_an_old_measurement_does_not_close_the_queue_for_a_server_executor
     assert await batch_quota.room_for_new_run(server.split("~")[0], ("main", "a1")) is opens
 
 
+@pytest.mark.parametrize(("week", "opens"), [(92.0, False), (89.0, True)])
+async def test_an_old_window_does_not_free_the_reservations_of_a_fresh_one(sqlite_db, week, opens) -> None:
+    server, _ = await _servers(sqlite_db)
+    old, fresh = _broker_account("owner", 0.0, ago=45), _broker_account("owner", 0.0)
+    fresh["quota_windows"] = [old["quota_windows"][0], fresh["quota_windows"][1] | {"percent_used": week}]
+    async with sqlite_db() as s:
+        row = await s.get(RoomLeaseInstanceRow, server.split("~")[0])
+        row.client_info = {ACCOUNT_KEY: row.client_info[ACCOUNT_KEY] | {"account": fresh}}
+    await _add(sqlite_db, _card("a1"), _card("b1"), _card("b2"))
+    for n in (1, 2):
+        await _mark(sqlite_db, f"b{n}", "submitted", run_id=n)
+    async with sqlite_db() as s:
+        assert await batch_quota.Gate(server.split("~")[0]).opens(s, ("main", "a1")) is opens
+
+
 @pytest.mark.parametrize(("reason", "opens"), [
     ("not_measured", True), ("provider_no_data", True), ("login_unconfirmed", False), (None, False)])
 async def test_a_login_in_order_is_enough_until_the_first_measurement(sqlite_db, reason, opens) -> None:

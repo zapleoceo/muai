@@ -96,7 +96,7 @@ docker exec vera3-postgres psql -U vera -d vera -c "SELECT at, principal, n_limi
   `OFFICE_BROKER_RUN_QUOTA` (по умолчанию `5h:10,week:2`, проценты окна). `owner` у Claude
   и `owner` у Codex — разные подписки.
   Замер старше 30 минут новых прогонов не останавливает: решает последний известный остаток, резервы и прогоны
-  после замера из него не вычитаются, сброшенное окно считается свободным. Подробнее в
+  после замера из этого окна не вычитаются (из свежего вычитаются), сброшенное окно считается свободным. Подробнее в
   [office-batches.md](office-batches.md#остаток-подписки).
 - **Сервер** (`read_host` и `parse_host` → `HostSample`, `HostHistory` → `HostView`, `host_room`).
   `/proc/meminfo` и `/proc/pressure/memory` (в контейнере без своего cgroup это весь сервер) раз в
