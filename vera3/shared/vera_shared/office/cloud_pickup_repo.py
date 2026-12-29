@@ -4,13 +4,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from sqlalchemy import exists, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import batch_quota
 from vera_shared.office.dispatch.offers_repo import can_receive_offer
-from vera_shared.office.dispatch.retry_repo import has_free_broker
+from vera_shared.office.dispatch.retry_repo import free_brokers
 from vera_shared.office.dispatcher_names import DISPATCHERS
 from vera_shared.office.pm_estimates import shown_estimate
 from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED, owner_assigned, policy_for
@@ -21,9 +23,16 @@ from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "office_cloud_pickup"
-AGENT = "office-cloud-pickup"
+CLOUD = "claude-cloud"
+AUTHOR = "vera"
 SECRET = "office_cloud_claude"
 DEADLINE = timedelta(minutes=10)
+WHY = {
+    "reserved": "сервис перезапустился до ответа на вызов",
+    "accepted": "вызов принят, но сессия карточку не взяла",
+    "refused": "вызов отклонён",
+    "unknown": "ответа на вызов не было",
+}
 
 
 async def candidates(room: str) -> list[str]:
@@ -34,6 +43,12 @@ async def candidates(room: str) -> list[str]:
             or_(Task.lease_until.is_(None), Task.lease_until <= now),
             ~exists().where(Item.kind == KIND, Item.id == Task.task_id),
         ).order_by(Task.priority, Task.created_at, Task.task_id)))
+
+
+async def _server_takes(s: AsyncSession, task: Task, now: datetime) -> bool:
+    """A free slot without a rest of the subscription does not count: that executor leaves the card in the queue."""
+    free = await free_brokers(s, task.project, now)
+    return await batch_quota.first_with_quota(s, (task.room, task.task_id), free) is not None
 
 
 async def reserve(room: str, task_id: str) -> bool:
@@ -49,12 +64,12 @@ async def reserve(room: str, task_id: str) -> bool:
         if (not policy or policy.get("stage") not in (CHOOSING, ISSUED)
                 or not shown_estimate(policy)
                 or await broker_run_refusal(s, task)
-                or not await can_receive_offer(s, task, now, AGENT)
-                or await has_free_broker(s, task.project, now)):
+                or not await can_receive_offer(s, task, now, CLOUD)
+                or await _server_takes(s, task, now)):
             return False
         event = await record_event(
-            s, room=room, task_id=task_id, kind="progress", agent=AGENT,
-            text="Серверные исполнители заняты. Отмечен один облачный запуск.",
+            s, room=room, task_id=task_id, kind="progress", agent=AUTHOR,
+            text="На сервере карточку взять некому. Запускаем облачную сессию, один раз.",
             data={"action": KIND, "state": "reserved"}, source_kind="service")
         s.add(Item(kind=KIND, id=task_id, body={
             "room": room, "at": now.isoformat(), "state": "reserved", "checked": False,
@@ -74,7 +89,7 @@ async def outcome(room: str, task_id: str, state: str) -> None:
         await _locked(s, room, task_id)
         mark = await s.get(Item, (KIND, task_id))
         mark.body = {**mark.body, "state": state}
-        await record_event(s, room=room, task_id=task_id, kind="progress", agent=AGENT,
+        await record_event(s, room=room, task_id=task_id, kind="progress", agent=AUTHOR,
                            text=phrases[state], data={"action": KIND, "state": state},
                            source_kind="service")
         await s.commit()
@@ -100,8 +115,8 @@ async def expire(room: str) -> None:
             mark.body = {**mark.body, "checked": True}
             if task and task.status == "open" and not taken:
                 await record_event(
-                    s, room=room, task_id=task_id, kind="progress", agent=AGENT,
-                    text="За 10 минут облачная сессия не взяла карточку. Она остаётся в общей "
-                         "очереди. Состояние вызова: " + mark.body["state"] + ". Повтора нет.",
+                    s, room=room, task_id=task_id, kind="progress", agent=AUTHOR,
+                    text="За 10 минут облачная сессия карточку не взяла: " + WHY[mark.body["state"]]
+                         + ". Карточка остаётся в общей очереди, повтора нет.",
                     data={"action": KIND, "state": "not_claimed"}, source_kind="service")
             await s.commit()

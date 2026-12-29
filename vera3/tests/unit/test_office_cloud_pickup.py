@@ -11,7 +11,7 @@ from vera_shared import duet_wake
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import cloud_pickup
+from vera_shared.office import batch_quota, cloud_pickup
 from vera_shared.office import cloud_pickup_repo as repo
 from vera_shared.office.pm_owner_choice import CHOOSING
 from vera_shared.room import tasks
@@ -115,11 +115,11 @@ async def test_named_card_and_owner_pause_do_not_launch(sqlite_db, fire):
 
 async def test_free_server_defers_cloud_until_it_is_busy(sqlite_db, monkeypatch, fire):
     await ready(sqlite_db)
-    free = AsyncMock(return_value=True)
-    monkeypatch.setattr(repo, "has_free_broker", free)
+    free = AsyncMock(return_value=["li_server"])
+    monkeypatch.setattr(repo, "free_brokers", free)
     await cloud_pickup.pickup_pass()
     fire.assert_not_awaited()
-    free.return_value = False
+    free.return_value = []
     await cloud_pickup.pickup_pass()
     assert fire.await_count == 1
 
@@ -153,6 +153,7 @@ async def test_timeout_once_after_restart_and_no_false_timeout_after_claim(sqlit
     await cloud_pickup.pickup_pass()
     missed = [e for e in await events(sqlite_db) if (e.data or {}).get("state") == "not_claimed"]
     assert [e.task_id for e in missed] == ["waiting"]
+    assert "вызов принят, но сессия карточку не взяла" in missed[0].text and "accepted" not in missed[0].text
     async with sqlite_db() as s:
         card = await s.get(Task, ("main", "waiting"))
         assert card.status == "open" and card.auto_pickup
@@ -174,6 +175,19 @@ async def test_live_server_free_projects_control_launch(sqlite_db, fire):
     async with sqlite_db() as s:
         server = await s.get(OfficeExecutorRow, joined["instance_id"])
         server.projects_available = []
+    await cloud_pickup.pickup_pass()
+    assert fire.await_count == 1
+
+
+async def test_a_free_server_without_its_subscription_does_not_hold_the_card(sqlite_db, monkeypatch, fire):
+    await ready(sqlite_db)
+    monkeypatch.setattr(repo, "free_brokers", AsyncMock(return_value=["li_server"]))
+    monkeypatch.setattr(batch_quota, "batch_mode", lambda: "on")
+    monkeypatch.setattr(batch_quota, "stops", AsyncMock(return_value=True))
+    monkeypatch.setattr(batch_quota, "cards_left", AsyncMock(return_value=batch_quota.Left(1, "reserve")))
+    await cloud_pickup.pickup_pass()
+    fire.assert_not_awaited()
+    batch_quota.cards_left.return_value = batch_quota.UNKNOWN
     await cloud_pickup.pickup_pass()
     assert fire.await_count == 1
 
