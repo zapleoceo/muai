@@ -245,6 +245,23 @@ async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monk
         "refused": flow.MAX_REFUSED}.get(case, 0)
 
 
+@pytest.mark.parametrize("intact", [False, True])
+async def test_a_package_merged_by_someone_else_closes_the_card_only_with_the_tested_tree(
+        sqlite_db, hub, intact) -> None:
+    """GitHub помечает PR слитым и тогда, когда пакет убрал его код."""
+    await _passed(sqlite_db)
+    hub.run("success")
+    await hub.tick()  # карточка уже у сервера, сам он ещё не сливал
+    hub.merged, hub.state, hub.merge_tree = True, "closed", TREE if intact else OLD
+    hub.run("success", event="push", sha=MERGE)
+    await hub.tick()
+    card = await _card(sqlite_db)
+    assert hub.calls == [] and card.lease_holder is None
+    assert card.status == ("done" if intact else "open")
+    assert intact or "проверял не этот код" in card.note
+    assert bool(await _events(sqlite_db, "qa_deployed")) is intact
+
+
 async def test_missing_right_keeps_the_card_and_is_told_once(sqlite_db, hub) -> None:
     await _passed(sqlite_db)
     hub.run("success")
