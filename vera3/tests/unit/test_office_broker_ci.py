@@ -51,6 +51,7 @@ class GitHub:
 
     def __init__(self) -> None:
         self.head, self.state, self.runs, self.merge, self.merges = SHA, "open", [], 422, 0
+        self.draft = False
         self.headers: dict[str, str] = {}
         self.said = "There are no new commits on the base branch."
 
@@ -70,7 +71,7 @@ class GitHub:
                 raise httpx.ReadTimeout("cut", request=request)
             return httpx.Response(self.merge, json={"message": self.said}, headers=self.headers)
         if path == "pulls/833":
-            return httpx.Response(200, json={"state": self.state, "head": {"sha": self.head}})
+            return httpx.Response(200, json={"state": self.state, "head": {"sha": self.head}, "draft": self.draft})
         if path == "actions/runs":
             sha = request.url.params["head_sha"]
             return httpx.Response(200, json={"workflow_runs": [r for r in self.runs if r["head_sha"] == sha]})

@@ -33,7 +33,7 @@ _SUMMARY, _END = "short test summary info", "##[error]Process completed"
 @dataclass(frozen=True)
 class CiState:
     """pending — судить не по чему: прогона нет, он идёт или снят."""
-    outcome: Literal["green", "red", "pending", "moved", "closed"]
+    outcome: Literal["green", "red", "pending", "moved", "closed", "draft"]
     head_sha: str
     run: Row | None = None
 
@@ -57,6 +57,8 @@ async def ci_state(client: httpx.AsyncClient, on: CiCheck) -> CiState:
     head = str(pull["head"]["sha"])
     if pull["state"] != "open":
         return CiState("closed", head)
+    if pull.get("draft"):
+        return CiState("draft", head)
     if head != on.head_sha:
         return CiState("moved", head)
     item = {"repo": on.repo, "sha": head}
