@@ -8,7 +8,7 @@ export function studioSourceMatrix(host, ctx) {
   let profiles = null, busy = false, failed = "", readFailed = false;
   const uncertain = new Map();
   const content = h("div",{class:"aa-matrix-content"});
-  const root = h("section",{class:"aa-page aa-embedded","aria-label":"Источники профилей Studio"},
+  const root = h("section",{class:"aa-page aa-embedded aa-studio-sources","aria-label":"Источники профилей Studio"},
     h("h2",{},"Источники Studio · только чтение"),content);
   host.replaceChildren(root);
   const strings = list => Array.isArray(list)&&list.every(value=>typeof value==="string");
@@ -83,7 +83,7 @@ export function studioSourceMatrix(host, ctx) {
       (uncertain.size>0||profiles.some(row=>!complete(row.policy)))&&
         h("button",{type:"button",class:"plain",onclick:retry,disabled:busy},"Перечитать права Studio"),
       rows.length?h("div",{class:"aa-matrix-scroll",tabIndex:0,"aria-label":"Матрица источников Studio"},
-        h("table",{class:"aa-matrix"},header,h("tbody",{},...rows))):h("p",{class:"muted"},"Профилей Studio нет.")].filter(Boolean),true);
+        h("table",{class:"kit-table aa-matrix"},header,h("tbody",{},...rows))):h("p",{class:"muted"},"Профилей Studio нет.")].filter(Boolean),true);
   }
   paint();
   return {update};

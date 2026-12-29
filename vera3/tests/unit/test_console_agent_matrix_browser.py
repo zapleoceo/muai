@@ -29,7 +29,14 @@ async def test_matrix_is_on_the_agents_page_with_real_grants(served, chromium, s
         await memory.click()
         await expect(memory).to_have_attribute("aria-checked", "true")
         assert await access.stored(sqlite_db) == ["aib/broker", "vera/memory"]
-        await expect(view.get_by_role("region",name="Источники профилей Studio")).to_be_visible()
+        studio = view.get_by_role("region", name="Источники профилей Studio")
+        await expect(studio).to_be_visible()
+        assert await studio.get_by_role("table").evaluate("""table => {
+          const cell = table.tBodies[0].rows[0].cells[0];
+          const style = getComputedStyle(cell);
+          return style.fontSize === style.getPropertyValue('--fs-m').trim()
+            && style.position === 'sticky' && cell.offsetHeight >= parseInt(style.getPropertyValue('--row'), 10);
+        }""")
         assert await browser.no_sideways_scroll(page)
         assert not errors
     finally:
