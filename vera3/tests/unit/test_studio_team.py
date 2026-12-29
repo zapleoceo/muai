@@ -186,6 +186,57 @@ async def test_handoff_revoked_during_model_fetch_sends_nothing(broker):
     assert [a["status"] for a in attempts if a["index"] == 1] == ["error"]
 
 
+async def test_two_models_and_quota_fallback(broker, monkeypatch):
+    plan = await st.require("plan", "report")
+    first, second = "codex-sub/test", "claude-sub/test"
+    form = plans.Plan(
+        rev=plan["rev"], title="Обзор", trigger="interval", interval_minutes=360,
+        enabled=True, steps=[plans.Step(agent=plan["steps"][0]["agent"],
+                                        prompt="Проверь данные проекта", models=[first, second])],
+    )
+    saved = await api.save_plan("report", form)
+    attempted = []
+
+    async def submit(agent, *args, **kwargs):
+        attempted.append(agent["model"])
+        if len(attempted) == 3:
+            raise studio_broker.BrokerError(429, "quota", status=429)
+        return await broker.submit(agent, *args, **kwargs)
+
+    monkeypatch.setattr(studio_broker, "submit", submit)
+    for _ in range(3):
+        run = await api.start("report", api.Launch(request_id=str(uuid4()), rev=saved["rev"]))
+        await scheduler.advance_runs()
+        await scheduler.advance_runs()
+        assert (await api.run_detail(run["id"]))["state"] == "done"
+    assert attempted == [first, second, first, second]
+    assert len(broker.calls) == 3
+
+
+@pytest.mark.parametrize("state", ["queued", "sending", "running", "review"])
+async def test_schedule_waits_for_previous_revision(broker, state):
+    plan = await st.require("plan", "report")
+    old = await engine.enqueue(plan, str(uuid4()), "schedule")
+    await st.put("run", old["id"], {**old, "state": state})
+    plan.update(enabled=True, trigger="interval", interval_minutes=360,
+                rev=plan["rev"] + 1, next=st.clock())
+    plan["steps"][0]["prompt"] = "Новая редакция поручения"
+    await st.put("plan", "report", plan)
+    with pytest.raises(HTTPException) as conflict:
+        await api.start("report", api.Launch(request_id=str(uuid4()), rev=2))
+    assert conflict.value.status_code == 409
+
+    await scheduler.due()
+    assert [r["id"] for r in await st.rows("run")] == [old["id"]]
+    skipped = await st.require("plan", "report")
+    assert skipped["next"] > skipped["last_skip"]
+
+    await st.put("run", old["id"], {**old, "state": "done"})
+    await st.put("plan", "report", {**skipped, "next": st.clock()})
+    await asyncio.gather(scheduler.due(), scheduler.due())
+    assert sorted(r["revision"] for r in await st.rows("run")) == [1, 2]
+
+
 @pytest.mark.parametrize(("timing", "expected"), [
     ({"trigger": "workdays", "time": "09:00"}, "2026-12-14T02:00:00+00:00"),
     ({"trigger": "interval", "interval_minutes": 1}, "2026-12-11T12:01:00+00:00"),

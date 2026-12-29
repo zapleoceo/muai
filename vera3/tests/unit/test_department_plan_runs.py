@@ -98,6 +98,35 @@ async def limit(value: int | None) -> None:
     await st.put("policy", AGENT, {**await st.policy(AGENT), "limit": value})
 
 
+async def test_scheduled_rotation_recovers_after_terminal_quota(broker, monkeypatch):
+    fake, _ = broker
+    plan = await st.require("plan", "control")
+    models = ["codex-sub/test", "claude-sub/test"]
+    plan["steps"][0].update(models=models, read_only=True)
+    await st.put("plan", "control", plan)
+    await department.save_grants(AGENT, department.Grants(
+        rev=1, tools=["knowledge.read", "knowledge.save"], documents=["notes"],
+        prefetch=[decision.Action(**READ)],
+    ))
+    detail = studio_broker.job_detail
+
+    async def quota(job, **kwargs):
+        if job == 1:
+            return {"status": "error", "error_code": "quota_exhausted"}
+        return await detail(job, **kwargs)
+
+    monkeypatch.setattr(studio_broker, "job_detail", quota)
+    run = await fire()
+    assert run["state"] == "done"
+    event = await store.require(run["department"])
+    assert (await decision.permissions(event))["tools"] == ["knowledge.read"]
+    assert all(agent["no_shell"] for agent, _ in fake.calls)
+    assert [agent["model"] for agent, _ in fake.calls] == models
+    await write("Новые данные")
+    assert (await fire())["state"] == "done"
+    assert [agent["model"] for agent, _ in fake.calls] == [*models, models[1]]
+
+
 async def test_hour_runs_through_the_department_engine(broker):
     fake, _ = broker
     run = await fire()

@@ -298,7 +298,9 @@ def quick_tests(base: str, head: str) -> dict:
     selected = list(dict.fromkeys(explicit + mapped + related + owners))
     whole = {path for path in selected if "::" not in path}
     browser = [path for path in selected if "::" not in path or path.split("::", 1)[0] not in whole]
-    unit = [path for path in matches if path not in browser_files][:24]
+    unit = [path for path in matches if path not in browser_files]
+    # A changed test runs in its own pull request, however many there are.
+    unit = unit[:24] + [path for path in unit[24:] if path in changed]
     unit += [path for path in _chain_and_guards(changed, tests) if path not in browser_files and path not in unit]
     return {
         "unit": [path.removeprefix("vera3/") for path in unit] + _postgres_tests(changed, timings),

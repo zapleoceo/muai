@@ -1291,6 +1291,24 @@ async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromiu
     assert problems == []
 
 
+async def test_architect_preset_uses_common_schedule_editor(served, chromium):
+    page, problems = await open_console(chromium, served, 1280, "#flows")
+    await page.get_by_role("button", name="Настроить архитектурный обзор").click()
+    form = page.locator("dialog[open]")
+    assert await form.get_by_label("Интервал в минутах").input_value() == "360"
+    await form.get_by_role("combobox").filter(has=page.locator('option[value="atlas"]')).select_option("atlas")
+    await form.get_by_placeholder("ID моделей через запятую").fill("codex-sub/test, claude-sub/test")
+    await form.get_by_label("Включить автозапуск").check()
+    async with page.expect_request("**/studio/plans/architect-review") as submission:
+        await form.get_by_role("button", name="Сохранить процесс").click()
+    body = (await submission.value).post_data_json
+    assert body["trigger"] == "interval" and body["interval_minutes"] == 360 and body["enabled"]
+    assert body["steps"][0]["models"] == ["codex-sub/test", "claude-sub/test"]
+    assert body["steps"][0]["read_only"]
+    assert "IT STEP" in body["steps"][0]["prompt"]
+    assert not problems
+
+
 @pytest.mark.parametrize("planner,has_run", [(None, True), (True, True), (True, False)])
 async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, planner, has_run):
     team = json.loads(json.dumps(STUDIO["team"]))

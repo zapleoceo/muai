@@ -1,7 +1,7 @@
 """Recognize changes that need static release checks only.
 
-Keep the allowlist narrow: executable scripts, migrations, dependency lists and
-runtime assets must still exercise the affected tests.
+Keep the allowlist narrow: executable scripts, migrations, dependency lists,
+runtime assets and the tests themselves must still exercise the affected tests.
 """
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ def static_only(paths: list[str]) -> bool:
     return bool(paths) and all(
         (path.startswith(("vera3/docs/", "docs/"))
             or "/" not in path and path.endswith((".md", ".rst")))
-        or path.startswith("vera3/tests/")
         or path in SETTINGS
         for path in paths
     )

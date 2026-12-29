@@ -25,14 +25,12 @@ from dashboard.loops import pause
 log = logging.getLogger(__name__)
 INTERVAL_S = 8
 FLAG = "CONSOLE_STUDIO_SCHEDULER"
-BUSY = ("queued", "sending", "running", "review")
 
 
 async def _due_one(plan: st.Row, now: str) -> None:
     key = uuid5(NAMESPACE_URL, f"studio:{plan['id']}:{plan['next']}")
     planned = datetime.fromisoformat(plan["next"])
-    if any(r["plan"] == plan["id"] and r["revision"] == plan["rev"] and r["state"] in BUSY
-           for r in await st.recent_runs()):
+    if await st.plan_busy(plan["id"]):
         await st.put("plan", plan["id"], {**plan, "next": schedule.next_time(plan), "last_skip": now})
         return
     row = await engine.enqueue(plan, str(key), "schedule")
@@ -49,8 +47,16 @@ async def poll(row: st.Row) -> None:
     result = await studio_broker.job_detail(row["jobs"][-1])
     if result.get("status") == "done":
         await save_receipt("vera-studio", row["jobs"][-1], result, agent=result.get("agent"))
-        await engine.advance(row)
-    elif result.get("status") in ("cancelled", "error"):
+        if row.get("plan") == "architect-review":
+            await engine.finish_review(row, result.get("text") or "", row["jobs"])
+        else:
+            await engine.advance(row)
+    elif result.get("status") in ("cancelled", "failed", "error"):
+        await save_receipt("vera-studio", row["jobs"][-1], result, agent=result.get("agent"), success=False)
+        if (result.get("status") != "cancelled" and result.get("error_code") == "quota_exhausted"
+                and row.get("model_retry")):
+            await engine.transition(row, "queued", "Квота модели исчерпана, переход к следующей")
+            return
         await engine.transition(row, "failed", "Задание остановлено или завершилось ошибкой")
 
 

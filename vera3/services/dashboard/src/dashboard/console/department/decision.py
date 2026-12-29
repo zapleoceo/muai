@@ -63,6 +63,10 @@ async def permissions(row: st.Row) -> st.Row:
         plan = await st.require("plan", row["plan"]["id"])
         if plan["rev"] != row["plan"]["rev"] or plan.get("archived"):
             raise HTTPException(409, "Процесс изменён или остановлен")
+    if (row.get("plan") or {}).get("read_only"):
+        reads = {tool["id"] for factory in factories.catalog() for tool in factory["tools"]
+                 if not tool["write"]}
+        grants = {**grants, "tools": [tool for tool in grants["tools"] if tool in reads]}
     created = [a["args"]["id"] for a in row["actions"] if a["tool"] == "knowledge.save"
                and a["args"]["rev"] == 0 and a["status"] == "done"]
     return {**grants, "documents": [*grants["documents"], *created]}
@@ -100,6 +104,10 @@ async def submit(row: st.Row, call: st.Row) -> st.Row:
     grants = await permissions(row)
     tools = [t for f in factories.catalog() for t in f["tools"] if t["id"] in grants["tools"]]
     agent = await plans.current(row["agent"])
+    if (row.get("plan") or {}).get("read_only"):
+        agent = {**agent, "no_shell": True}
+    if models := (row.get("plan") or {}).get("models"):
+        agent = {**agent, "model": models[0], "no_shell": True}
     extra: st.Row = {"tools": tools}
     if row.get("economy"):
         spent = row.get("rounds", 0) >= economy.ROUNDS
