@@ -105,11 +105,11 @@ def test_all_items_kept_once_on_different_workers(monkeypatch, tmp_path, count):
 
 def test_shared_plan_is_only_used_for_full_profiles():
     jobs = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))["jobs"]
-    [plan] = [s for s in jobs["quality"]["steps"] if s.get("id") == "timings"]
+    [plan] = [s for s in jobs["docs"]["steps"] if s.get("id") == "timings"]
     assert "GITHUB_RUN_ATTEMPT" in plan["run"] and "ci-shard-plan" in plan["run"]
     assert "echo '{}'" in plan["run"]
     for job, key in [("test-shard", "server"), ("console-e2e", "browser")]:
-        assert "quality" in jobs[job]["needs"]
+        assert "docs" in jobs[job]["needs"]
         [download] = [s for s in jobs[job]["steps"] if s.get("with", {}).get("name") == "ci-shard-plan"]
         [step] = [s for s in jobs[job]["steps"] if "CI_TIMING_PLAN" in s.get("env", {})]
         assert step["env"]["CI_TIMING_PLAN"] == download["with"]["path"] + "/plan.json"

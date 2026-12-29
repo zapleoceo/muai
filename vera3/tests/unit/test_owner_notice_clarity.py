@@ -15,7 +15,7 @@ from bot_telegram import (
     duet_approval,
     office_alarms,
     office_closures,
-    office_questions,
+    office_question_text,
     office_waiting,
     react_draft,
     react_llm_notice,
@@ -176,8 +176,7 @@ def test_draft_notices_always_have_a_step_and_a_link(headline, action, expected)
     assert expected in _visible(html) and WHAT_TO_DO.search(_visible(html)) and "#event:9" in html
 
 
-def test_long_owner_question_keeps_the_choices_and_explicit_detail_link():
+def test_long_owner_question_keeps_the_choices_and_every_word():
     question = "Выбрать вариант А? " + "Условие выбора. " * 35 + "Или вариант Б?"
-    text = office_questions._body(SimpleNamespace(qid=51, task_id="t", question=question), "Обновить кабинет")
-    assert "Выбрать вариант А?" in text and "Или вариант Б?" in text
-    assert "подробности в карточке" in text and "Ответьте на это сообщение." in text
+    text = office_question_text.question_body(SimpleNamespace(qid=51, task_id="t", question=question), "Обновить кабинет")
+    assert question in text and "Обновить кабинет" in text and "Ответьте на это сообщение." in text
