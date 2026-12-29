@@ -17,15 +17,14 @@ GITHUB_OWNER = "zapleoceo"
 class Rule:
     """ci и deploy: файлы workflow проверки PR и выкладки.
 
-    trigger: чем запускается полный прогон на свежем слиянии с основной веткой, не меняя SHA.
     proof: чем прогон доказывает проверенное дерево. tree: квитанции checkout и полного прогона,
-    checkout: квитанцию пишет только полный прогон, time: квитанций нет, выкладка проверяет код сама."""
+    checkout: квитанцию пишет только полный прогон.
+    sim здесь нет: его CI не пишет квитанцию, и доказать, что проверено именно это слияние, нечем."""
     repo: str
     branch: str
     ci: str
     deploy: str
-    trigger: Literal["ready", "reopen"] = "ready"
-    proof: Literal["tree", "checkout", "time"] = "tree"
+    proof: Literal["tree", "checkout"] = "tree"
 
 
 RULES = {rule.repo: rule for rule in (
@@ -33,12 +32,11 @@ RULES = {rule.repo: rule for rule in (
     Rule("AIbroker", "master", "deploy", "deploy"),
     Rule("sniffer", "master", "quality", "deploy", proof="checkout"),
     Rule("veranda_my", "main", "ci", "deploy"),
-    Rule("sim", "main", "ci", "ci", trigger="reopen", proof="time"),
 )}
 
 
 def _entries(raw: str | None = None) -> frozenset[tuple[str, int | None]]:
-    """`muai,sim#320`: весь репозиторий или один PR. Неизвестная запись ничего не включает."""
+    """`muai,AIbroker#320`: весь репозиторий или один PR. Неизвестная запись ничего не включает."""
     found = set()
     for part in filter(None, (p.strip() for p in (raw if raw is not None else flags.text(ENV)).split(","))):
         repo, mark, number = part.partition("#")

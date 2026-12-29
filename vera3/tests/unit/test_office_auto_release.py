@@ -44,6 +44,8 @@ class Hub:
         self.head, self.tip = SHA, TIP
         self.state, self.draft, self.merged, self.mergeable = "open", False, False, True
         self.body, self.merge_answer = "", 200
+        self.merge_base, self.merge_tree, self.target = TIP, TREE, branch
+        self.since = ["later.py"]
         self.runs: list[dict] = []
         self.artifacts: dict[int, list[str]] = {}
         self.calls: list[str] = []
@@ -79,18 +81,14 @@ class Hub:
                                                                if self.merge_answer == 403 else "Not mergeable"})
             self.merged, self.state = True, "closed"
             return httpx.Response(200, json={"sha": MERGE, "merged": True})
-        if path == "pulls/7" and method == "PATCH":
-            self.state = json.loads(request.content)["state"]
-            self.calls.append(self.state)
-            if self.state == "open":
-                self.run(self.next_run)
-            return httpx.Response(200, json={})
-        if path == "pulls/7":
+        if path == "pulls/7" and method == "GET":
             return httpx.Response(200, json=self.pull())
         if path == f"git/ref/heads/{self.branch}":
             return httpx.Response(200, json={"object": {"sha": self.tip}})
         if path.startswith("git/commits/"):
-            return httpx.Response(200, json={"sha": self.tip, "committer": {"date": _iso(-3600)}})
+            assert path.endswith(MERGE), path
+            return httpx.Response(200, json={"sha": MERGE, "tree": {"sha": self.merge_tree},
+                                             "parents": [{"sha": self.merge_base}, {"sha": self.head}]})
         if path == "actions/runs":
             asked = request.url.params
             rows = [r for r in self.runs if (r["event"] == "pull_request" and r["head_sha"] == asked["head_sha"]
@@ -102,7 +100,8 @@ class Hub:
                 {"name": name, "expired": False, "workflow_run": {"id": number, "head_sha": SHA}}
                 for name in self.artifacts[number]]})
         if path.startswith("compare/"):
-            return httpx.Response(200, json={"status": "ahead"})
+            names = self.since if path.startswith(f"compare/{MERGE}...") else ["menu.py"]
+            return httpx.Response(200, json={"status": "ahead", "files": [{"filename": name} for name in names]})
         assert path.endswith("/jobs"), path
         failed = next(r for r in self.runs if r["id"] == int(path.split("/")[2]))["conclusion"] != "success"
         return httpx.Response(200, json={"jobs": [
@@ -111,7 +110,7 @@ class Hub:
     def pull(self) -> dict:
         return {"number": 7, "node_id": "PR_7", "state": self.state, "draft": self.draft, "merged": self.merged,
                 "mergeable": self.mergeable, "merge_commit_sha": MERGE, "merged_at": _iso(-60), "body": self.body,
-                "head": {"sha": self.head}, "base": {"ref": self.branch}}
+                "head": {"sha": self.head}, "base": {"ref": self.target}}
 
     async def tick(self) -> None:
         await loop.tick(httpx.MockTransport(self))
@@ -199,13 +198,16 @@ async def test_short_run_or_moved_master_needs_a_new_full_run(sqlite_db, hub, st
 
 
 @pytest.mark.parametrize("case", ["red", "conflict", "moved", "closed", "deploy_failed", "no_deploy", "refused",
-                                  "cancelled"])
+                                  "cancelled", "retargeted", "other_merged", "moved_base", "other_tree", "reverted",
+                                  "too_many_files"])
 async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monkeypatch, case) -> None:
     await _passed(sqlite_db)
     await hub.tick()
     said = {"red": "красный", "conflict": "конфликт", "moved": "новый коммит", "closed": "закрыт без слияния",
             "deploy_failed": "выкладка не прошла", "no_deploy": "выкладка не началась", "refused": "отказался слить",
-            "cancelled": "не дал итога"}[case]
+            "cancelled": "не дал итога", "retargeted": "направлен в dev", "other_merged": "ОТК принял",
+            "moved_base": "проверял не этот код", "other_tree": "проверял не этот код",
+            "reverted": "изменены или отменены", "too_many_files": "изменены или отменены"}[case]
     if case in ("red", "cancelled"):
         hub.next_run = "failure" if case == "red" else "cancelled"
     elif case == "conflict":
@@ -218,6 +220,17 @@ async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monk
         hub.merge_answer = 405
     elif case == "deploy_failed":
         hub.run("failure", event="push", sha=MERGE)
+    elif case == "retargeted":
+        hub.target = "dev"
+    elif case == "other_merged":  # человек дописал и слил сам, пока карточка у сервера
+        hub.head, hub.merged, hub.state = OLD, True, "closed"
+        hub.run("success", event="push", sha=MERGE)
+    elif case in ("moved_base", "other_tree"):
+        hub.merge_base, hub.merge_tree = (OLD, TREE) if case == "moved_base" else (TIP, OLD)
+        hub.run("success", event="push", sha=MERGE)
+    elif case in ("reverted", "too_many_files"):
+        hub.since = ["menu.py"] if case == "reverted" else [f"{n}.py" for n in range(300)]
+        hub.run("success", event="push", sha="7" * 40)
     else:
         monkeypatch.setattr(flow, "STARTS", timedelta(0))
     await _ticks(hub, 8)
@@ -227,7 +240,9 @@ async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monk
     back = (await _messages(sqlite_db))[-1]
     assert back.to_agent == "claude" and back.status == "request" and said in back.body
     assert (await _events(sqlite_db, "qa_rejected"))[-1].data.get("review") is None
-    assert hub.calls.count("merge") == {"deploy_failed": 1, "no_deploy": 1, "refused": flow.MAX_REFUSED}.get(case, 0)
+    assert hub.calls.count("merge") == {
+        "deploy_failed": 1, "no_deploy": 1, "moved_base": 1, "other_tree": 1, "reverted": 1, "too_many_files": 1,
+        "refused": flow.MAX_REFUSED}.get(case, 0)
 
 
 async def test_missing_right_keeps_the_card_and_is_told_once(sqlite_db, hub) -> None:
@@ -256,7 +271,7 @@ async def test_what_the_server_does_not_release(sqlite_db, hub, monkeypatch, cas
     await _passed(sqlite_db)
     hub.run("success")
     if case in ("off", "other_repo", "other_pr"):
-        monkeypatch.setenv(ENV, {"off": "", "other_repo": "sim", "other_pr": "muai#8"}[case])
+        monkeypatch.setenv(ENV, {"off": "", "other_repo": "AIbroker", "other_pr": "muai#8"}[case])
     else:
         hub.merged, hub.state = True, "closed"
     await _ticks(hub, 3)
@@ -284,27 +299,6 @@ async def test_newer_deploy_that_contains_the_merge_counts(sqlite_db, hub) -> No
     hub.run("success", event="push", sha="7" * 40)
     await hub.tick()
     assert (await _card(sqlite_db)).status == "done"
-
-
-async def test_sim_goes_out_without_waiting_for_anything_else(sqlite_db, hub, monkeypatch) -> None:
-    monkeypatch.setenv(ENV, "sim")
-    sim = Hub("sim", "main", "ci", "ci")
-    sim.run("success", shift=-7200)  # старше последнего коммита main
-    await _passed(sqlite_db, repo="sim", project="SIM")
-    await _ticks(sim, 2)
-    assert sim.calls == ["closed", "open"]
-    await sim.tick()
-    assert sim.calls[-1] == "merge"
-
-
-async def test_interrupted_reopen_is_finished(sqlite_db, hub, monkeypatch) -> None:
-    monkeypatch.setenv(ENV, "sim")
-    sim = Hub("sim", "main", "ci", "ci")
-    await _passed(sqlite_db, repo="sim", project="SIM")
-    await _ticks(sim, 2)
-    sim.state = "closed"
-    await sim.tick()
-    assert sim.state == "open" and (await _card(sqlite_db)).lease_holder == NAME
 
 
 async def test_released_card_does_not_keep_its_files(sqlite_db, hub) -> None:
@@ -374,8 +368,8 @@ async def test_every_other_lease_keeps_its_files_as_before(sqlite_db, holder) ->
 
 
 async def test_switch_names_repositories_and_single_prs(monkeypatch) -> None:
-    monkeypatch.setenv(ENV, "sim#320, muai, chess, AIbroker#x")
-    assert rule_for("muai", 1) and rule_for("sim", 320)
+    monkeypatch.setenv(ENV, "sniffer#320, muai, chess, sim, AIbroker#x")
+    assert rule_for("muai", 1) and rule_for("sniffer", 320)
     assert not (rule_for("sim", 321) or rule_for("chess", 1) or rule_for("AIbroker", 1) or rule_for(None, None))
 
 

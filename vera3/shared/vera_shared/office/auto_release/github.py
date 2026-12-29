@@ -20,6 +20,7 @@ Row = dict[str, Any]
 SKEW = timedelta(minutes=1)
 #: выкладка muai принимает доказательство не старше суток
 PROOF_AGE = timedelta(hours=20)
+MAX_FILES = 300
 _RED = ("failure", "timed_out", "startup_failure")
 _DRAFT = "mutation($id:ID!){convertPullRequestToDraft(input:{pullRequestId:$id}){pullRequest{id}}}"
 _READY = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}"
@@ -28,7 +29,7 @@ _READY = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$
 @dataclass(frozen=True)
 class Outcome:
     """none: полного прогона на этой основной ветке нет."""
-    state: Literal["none", "running", "green", "red"]
+    state: Literal["none", "running", "green", "red", "over"]
     run: Row | None = None
 
 
@@ -41,6 +42,18 @@ class Merge:
 
 def at(value: str) -> datetime:
     return datetime.fromisoformat(value).astimezone(UTC).replace(tzinfo=None)
+
+
+def _files(diff: Row) -> set[str] | None:
+    """None: GitHub отдаёт не больше 300 файлов, полный список неизвестен."""
+    files = diff["files"]
+    return None if len(files) >= MAX_FILES else {
+        name for f in files for name in (f["filename"], f.get("previous_filename")) if name}
+
+
+def _apart(first: Row, second: Row) -> bool:
+    one, two = _files(first), _files(second)
+    return one is not None and two is not None and not one & two
 
 
 def _path(rule: Rule, rest: str) -> str:
@@ -57,50 +70,54 @@ class GitHub:
     async def pull(self, rule: Rule, number: int) -> Row:
         return await self._get(rule, f"pulls/{number}")
 
-    async def tip(self, rule: Rule) -> Row:
+    async def tip(self, rule: Rule) -> str:
         """Последний коммит основной ветки. Адрес ref, а не commits/<ветка>: тот отдаёт кеш."""
-        ref = await self._get(rule, f"git/ref/heads/{rule.branch}")
-        return await self._get(rule, f"git/commits/{ref['object']['sha']}")
+        return (await self._get(rule, f"git/ref/heads/{rule.branch}"))["object"]["sha"]
 
-    async def full_ci(self, rule: Rule, sha: str, tip: Row, asked: datetime | None, now: datetime) -> Outcome:
-        """asked: когда выпуск сам запустил полный прогон. Красный прогон до этого мог быть коротким или на старой базе."""
-        runs = [r for r in (await self._get(rule, "actions/runs", event="pull_request", head_sha=sha,
-                                            per_page=100))["workflow_runs"]
+    async def commit(self, rule: Rule, sha: str) -> Row:
+        return await self._get(rule, f"git/commits/{sha}")
+
+    async def _ci_runs(self, rule: Rule, sha: str) -> list[Row]:
+        rows = await self._get(rule, "actions/runs", event="pull_request", head_sha=sha, per_page=100)
+        return [r for r in rows["workflow_runs"]
                 if r["path"] == f".github/workflows/{rule.ci}.yml" and r["head_sha"] == sha]
-        run = max(runs, key=lambda r: r["run_number"], default=None)
+
+    async def full_ci(self, rule: Rule, sha: str, tip: str, asked: datetime | None, now: datetime) -> Outcome:
+        """asked: когда выпуск сам запустил полный прогон. Красный прогон до этого мог быть коротким или на старой базе."""
+        run = max(await self._ci_runs(rule, sha), key=lambda r: r["run_number"], default=None)
         if run is None:
             return Outcome("none")
         if run["status"] != "completed":
             return Outcome("running", run)
-        if run["conclusion"] == "success" and now - at(run["created_at"]) < PROOF_AGE and await self._proven(
+        if run["conclusion"] == "success" and now - at(run["created_at"]) < PROOF_AGE and await self._trees(
                 rule, run, sha, tip):
             return Outcome("green", run)
         if run["conclusion"] in _RED and asked is not None and at(run["created_at"]) >= asked - SKEW:
             return Outcome("red", run)
         return Outcome("none", run)
 
-    async def _proven(self, rule: Rule, run: Row, sha: str, tip: Row) -> bool:
-        """Прогон полный и проверял слияние этого SHA именно с текущей основной веткой."""
-        if rule.proof == "time":
-            return at(run["created_at"]) > at(tip["committer"]["date"])
+    async def _trees(self, rule: Rule, run: Row, sha: str, base: str) -> set[str]:
+        """Деревья, которые полный прогон проверил на слиянии этого SHA с этой базой."""
         names = [a["name"] for a in (await self._get(rule, f"actions/runs/{run['id']}/artifacts",
                                                      per_page=100))["artifacts"] if artifact_matches(a, run)]
-        trees = {m[5] for name in names if (m := RECEIPT.fullmatch(name)) and m[3] == tip["sha"] and m[4] == sha}
-        return bool(trees) and (rule.proof == "checkout"
-                                or any(name.startswith(f"tested-tree-{tree}") for tree in trees for name in names))
+        trees = {m[5] for name in names if (m := RECEIPT.fullmatch(name)) and m[3] == base and m[4] == sha}
+        return {tree for tree in trees if rule.proof == "checkout"
+                or any(name.startswith(f"tested-tree-{tree}") for name in names)}
 
-    async def start_full(self, rule: Rule, pull: Row) -> None:
+    async def merged_as_tested(self, rule: Rule, sha: str, merge: Row) -> bool:
+        """В основную ветку попало ровно то, что проверил полный CI. GitHub при слиянии сверяет только head,
+        а основная ветка могла уйти вперёд между проверкой и слиянием."""
+        base, tree = merge["parents"][0]["sha"], merge["tree"]["sha"]
+        for run in await self._ci_runs(rule, sha):
+            if run["conclusion"] == "success" and tree in await self._trees(rule, run, sha, base):
+                return True
+        return False
+
+    async def start_full(self, pull: Row) -> None:
         """Новое событие PR собирает свежее слияние, SHA и заключение ОТК прежние."""
-        if rule.trigger == "ready":
-            if not pull["draft"]:
-                await self._mutate(_DRAFT, pull["node_id"])
-            await self._mutate(_READY, pull["node_id"])
-            return
-        for state in ("closed", "open"):
-            (await self._http.patch(_path(rule, f"pulls/{pull['number']}"), json={"state": state})).raise_for_status()
-
-    async def reopen(self, rule: Rule, number: int) -> None:
-        (await self._http.patch(_path(rule, f"pulls/{number}"), json={"state": "open"})).raise_for_status()
+        if not pull["draft"]:
+            await self._mutate(_DRAFT, pull["node_id"])
+        await self._mutate(_READY, pull["node_id"])
 
     async def _mutate(self, query: str, node: str) -> None:
         r = (await self._http.post(f"{API}/graphql", json={"query": query, "variables": {"id": node}}))
@@ -123,29 +140,30 @@ class GitHub:
         r.raise_for_status()
         return Merge("refused", why=why)
 
-    async def deployed(self, rule: Rule, merge: str) -> Outcome:
-        """green: задание выкладки прошло на этом слиянии или на более новой основной ветке, где оно уже есть."""
+    async def deployed(self, rule: Rule, merge: Row) -> Outcome:
+        """green: задание выкладки прошло на этом слиянии или на более новой основной ветке, где файлы PR те же.
+        over: на проде более новая ветка, но файлы этого PR в ней уже изменены или отменены."""
         rows = (await self._get(rule, "actions/runs", branch=rule.branch, per_page=30))["workflow_runs"]
         runs = [r for r in rows if r["path"] == f".github/workflows/{rule.deploy}.yml"
                 and r["event"] in ("push", "workflow_dispatch")]
-        own = max((r for r in runs if r["head_sha"] == merge), key=lambda r: r["run_number"], default=None)
+        sha = merge["sha"]
+        own = max((r for r in runs if r["head_sha"] == sha), key=lambda r: r["run_number"], default=None)
         if own and own["status"] != "completed":
             return Outcome("running", own)
         if own and await self._deploy_job(rule, own):
             return Outcome("green", own)
         for run in runs:
-            if own and run["run_number"] <= own["run_number"] or run["head_sha"] == merge:
+            if own and run["run_number"] <= own["run_number"] or run["head_sha"] == sha:
                 continue
-            if not await self._contains(rule, merge, run["head_sha"]):
+            since = await self._get(rule, f"compare/{sha}...{run['head_sha']}", per_page=1)
+            if since["status"] != "ahead":
                 continue
             if run["status"] != "completed":
                 return Outcome("running", run)
             if await self._deploy_job(rule, run):
-                return Outcome("green", run)
+                ours = await self._get(rule, f"compare/{merge['parents'][0]['sha']}...{sha}", per_page=1)
+                return Outcome("green" if _apart(ours, since) else "over", run)
         return Outcome("red" if own else "none", own)
-
-    async def _contains(self, rule: Rule, merge: str, head: str) -> bool:
-        return (await self._get(rule, f"compare/{merge}...{head}", per_page=1))["status"] in ("ahead", "identical")
 
     async def _deploy_job(self, rule: Rule, run: Row) -> bool:
         if run["conclusion"] != "success":

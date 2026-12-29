@@ -57,13 +57,13 @@ async def step(gh: GitHub, release: Release) -> bool:
     if not release.ours:
         return any(taken)
     await renew(release.ours)
-    if pull["head"]["sha"] != release.sha:
+    if pull["base"]["ref"] != rule.branch:
+        await _back(release, f"направлен в {pull['base']['ref']}, а выкладка идёт из {rule.branch}. Верните ветку "
+                             "назначения и сдайте PR снова.")
+    elif pull["head"]["sha"] != release.sha:
         await _back(release, f"после заключения ОТК появился новый коммит {pull['head']['sha']}. Сдайте его в ОТК.")
     elif pull["state"] != "open":
-        if rule.trigger == "reopen" and release.step(FULL_CI):
-            await gh.reopen(rule, release.pr)  # перезапуск прогона оборвался между закрытием и открытием
-        else:
-            await _back(release, "закрыт без слияния.")
+        await _back(release, "закрыт без слияния.")
     elif pull.get("mergeable") is False:
         await _back(release, f"конфликт с {rule.branch}. Влейте {rule.branch} в ветку и сдайте новый SHA.")
     else:
@@ -90,17 +90,17 @@ async def _to_merge(gh: GitHub, release: Release, pull: Row) -> None:
             return
         await _ask(gh, release, pull, tip)
         return
-    if pull.get("mergeable") is None or (await gh.tip(rule))["sha"] != tip["sha"]:
+    if pull.get("mergeable") is None or await gh.tip(rule) != tip:
         return  # GitHub ещё считает слияние или основная ветка ушла: следующий такт решит заново
     await _merge(gh, release)
 
 
-async def _ask(gh: GitHub, release: Release, pull: Row, tip: Row) -> None:
+async def _ask(gh: GitHub, release: Release, pull: Row, tip: str) -> None:
     if release.count(FULL_CI) >= MAX_RUNS:
         await _back(release, f"полный CI не дал итога на текущем {release.rule.branch} за {MAX_RUNS} запуска.")
         return
-    await note(release.ours, FULL_CI, f"Полный CI PR #{release.pr} на текущем {release.rule.branch}", base=tip["sha"])
-    await gh.start_full(release.rule, pull)
+    await note(release.ours, FULL_CI, f"Полный CI PR #{release.pr} на текущем {release.rule.branch}", base=tip)
+    await gh.start_full(pull)
 
 
 async def _merge(gh: GitHub, release: Release) -> None:
@@ -126,7 +126,16 @@ async def _merge(gh: GitHub, release: Release) -> None:
 async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
     await renew(release.ours)
     rule, merge = release.rule, pull["merge_commit_sha"]
-    out = await gh.deployed(rule, merge)
+    if pull["head"]["sha"] != release.sha:
+        await _back(release, f"слит ({merge}) с коммитом {pull['head']['sha']}, а ОТК принял {release.sha}. Сдайте в "
+                             "ОТК то, что слито.")
+        return
+    commit = await gh.commit(rule, merge)
+    if pull["base"]["ref"] != rule.branch or not await gh.merged_as_tested(rule, release.sha, commit):
+        await _back(release, f"слит ({merge}), но полный CI проверял не этот код: {rule.branch} изменился перед самым "
+                             "слиянием или PR слит иначе. Проверьте выкладку и прод.")
+        return
+    out = await gh.deployed(rule, commit)
     if out.state == "running":
         return
     if out.state == "green" and out.run:
@@ -135,6 +144,9 @@ async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
     elif out.state == "red" and out.run:
         await _back(release, f"слит ({merge}), но выкладка не прошла: {out.run['html_url']}. "
                              "На проде прежняя версия. Нужен новый PR с исправлением или повтор выкладки.")
+    elif out.state == "over" and out.run:
+        await _back(release, f"слит ({merge}), но на проде уже более новая версия, где файлы этого PR изменены или "
+                             f"отменены: {out.run['html_url']}. Проверьте, что правка работает.")
     elif utc_naive_now() - at(pull["merged_at"]) > STARTS:
         await _back(release, f"слит ({merge}), но выкладка не началась. На проде прежняя версия.")
 
