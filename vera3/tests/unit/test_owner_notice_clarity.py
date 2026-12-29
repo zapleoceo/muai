@@ -5,9 +5,11 @@ Synthetic data only: nothing is sent, the texts are built the way the senders bu
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from html import unescape
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -20,7 +22,10 @@ from bot_telegram import (
     react_draft,
     react_llm_notice,
     react_notify,
+    voice_texts,
 )
+from vera_shared.db.duet_pending import Pending
+from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.inbox.alarm import Alarm
 from vera_shared.office.waiting_cards import WaitingCard
 from vera_shared.room.office_closures import Card
@@ -94,8 +99,32 @@ def test_waiting_list_gives_a_step_and_a_link_per_card():
 
 
 def test_expired_approval_says_nothing_was_sent_and_nothing_is_needed():
-    assert "не отправлено" in duet_approval.EXPIRED_TEXT and "Действий не требуется" in duet_approval.EXPIRED_TEXT
-    assert "подготовить его снова" in duet_approval.EXPIRED_TEXT
+    item = Pending(id="p", client_id="c", grant_family="f", chat_id=5, chat_title="Анна", reply_to=None, text=None,
+                   payload_hash="", status="expired", expires_at=NOW, notice_message_id=3, message_id=None, created_at=NOW)
+    text = _visible(duet_approval.expired_html(item))
+    assert "не отправлено" in text and "Кому — Анна" in text and "Действий не требуется" in text
+    assert "подготовить его снова" in text
+    unclear = _visible(duet_approval.expired_html(replace(item, status="unknown")))
+    assert "Не знаю, ушло ли" in unclear and "Кому — Анна" in unclear and "проверь этот чат" in unclear
+
+
+def test_stopped_order_without_a_reason_says_so():
+    assert "Причину исполнитель не записал" in _visible(office_closures.failed_html(Card("t", "Оплатить счёт"), "blocked"))
+
+
+@pytest.mark.parametrize("source, words, shown", [
+    ({}, "Купи билеты", True), ({"app": "IT STEP CRM"}, "Купи билеты", False), ({}, "Проверь IT STEP", False)])
+def test_voice_notice_names_the_request_unless_it_may_be_work(source, words, shown):
+    row = VoiceCommandRow(command_id="v", instruction=words, confidence=1.0, source=source)
+    with patch.object(voice_texts, "source_trusted", return_value=True):
+        assert (words in voice_texts.request_line(row)) is shown
+    with patch.object(voice_texts, "source_trusted", return_value=False):
+        assert voice_texts.request_line(row) == ""
+
+
+def test_urgent_private_notice_hides_a_code():
+    html = react_notify.urgent_html(replace(_incoming(), text="Срочно! Код входа 483920"), None)
+    assert "483920" not in html and "текст не показан" in html
 
 
 def test_rule_notice_for_new_messages_has_a_link_and_no_false_alarm():

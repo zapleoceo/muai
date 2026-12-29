@@ -1,7 +1,8 @@
-"""Личные карточки никто не берёт: одна строка владельцу в Telegram, без текста и названий самих карточек."""
+"""Личные карточки никто не берёт: одна строка владельцу в Telegram с названием самой старой."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from html import escape
 
 from vera_shared.control import OFFICE_WAITING_SIGNAL, get_control
 from vera_shared.db.engine import get_session
@@ -11,17 +12,19 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic, digest_time
 from vera_shared.room.attention import humanize
+from vera_shared.room.stall_rules import short
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "office_personal_watch"
 #: Новые карточки за час собираются в одну строку.
 REPEAT_AFTER = timedelta(hours=1)
+TITLE_CHARS = 100
 SETTINGS = "https://my.zapleo.com/#department"
 
 
 def _line(cards: list[personal_wait.Untaken], here: bool, now: datetime) -> str:
     who = "DOT и Claude Duet на связи, но не берут их" if here else "взять их некому: DOT и Claude Duet не на связи"
-    return f"Личных карточек без исполнителя: {len(cards)}, дольше всех {humanize(now - cards[0].since)}; {who}."
+    return f"Личных карточек без исполнителя: {len(cards)}, дольше всех {humanize(now - cards[0].since)}: «{short(cards[0].title, TITLE_CHARS)}»; {who}."
 
 
 async def check_personal() -> None:
@@ -41,7 +44,7 @@ async def check_personal() -> None:
             return
         text = _line(cards, await personal_wait.keepers_here(s, now), now)
         await box.post(s, f"personal-wait:{room}:{now.isoformat()}", Topic.PERSONAL_WAIT,
-                       f'{text} <a href="{SETTINGS}">Кто ведёт личное</a>', now,
+                       f'{escape(text, quote=False)} <a href="{SETTINGS}">Кто ведёт личное</a>', now,
                        plain=f"{text} Кто ведёт личное: {SETTINGS}")
         body = {"told": {card.task_id: card.fence for card in cards}, "at": now.isoformat()}
         if row is None:

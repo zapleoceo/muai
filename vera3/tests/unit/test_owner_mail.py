@@ -261,8 +261,10 @@ def test_title_without_inner_labels(title, words):
     assert plain_title(RoomTaskRow(task_id="t", title=title, project="Vera", refs=[])) == words
 
 
-def test_private_card_keeps_its_title_in_office():
-    assert plain_title(RoomTaskRow(task_id="t", title="Подарок", project="family", refs=[])) == "Личная задача"
+def test_private_card_is_named_to_the_owner_without_codes():
+    assert plain_title(RoomTaskRow(task_id="t", title="Подарок", project="family", refs=[])) == "Подарок"
+    card = RoomTaskRow(task_id="t", title="Код входа 483920", project="family", refs=[])
+    assert "483920" not in plain_title(card)
 
 
 def test_digest_is_one_linked_line_per_card():

@@ -100,7 +100,7 @@ async def test_the_owner_sets_the_list_and_the_time_in_the_pult(sqlite_db, monke
     assert not [op for op in OPERATIONS if "personal-keepers" in str(op)]
 
 
-async def test_untaken_personal_card_gives_one_line_without_its_words(sqlite_db, monkeypatch):
+async def test_untaken_personal_card_gives_one_line_with_the_oldest_title(sqlite_db, monkeypatch):
     monkeypatch.setattr(personal_watch, "utc_naive_now", lambda: DAY)
     await _card(sqlite_db)
     await _card(sqlite_db, "vera-inbox-8", timedelta(hours=3))
@@ -111,7 +111,7 @@ async def test_untaken_personal_card_gives_one_line_without_its_words(sqlite_db,
     line, = await _lines(sqlite_db)
     assert line.startswith("Личных карточек без исполнителя: 2, дольше всех 3 ч")
     assert "взять их некому: DOT и Claude Duet не на связи" in line and "\n" not in line
-    assert "Секретный" not in line and "vera-inbox" not in line
+    assert "vera-inbox" not in line and line.count("«") == 1
 
 
 async def test_only_new_cards_speak_again_and_not_more_than_hourly(sqlite_db, monkeypatch):

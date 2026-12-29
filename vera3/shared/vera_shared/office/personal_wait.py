@@ -1,4 +1,4 @@
-"""Личные карточки, которые никто не взял за время из Пульта. Наружу уходят только номера и сроки."""
+"""Личные карточки, которые никто не взял за время из Пульта. Название идёт только в Telegram владельца."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import personal_keepers, pm_executor_profiles
-from vera_shared.office.waiting_cards import _available_since, _free
+from vera_shared.office.waiting_cards import _available_since, _free, shown_title
 from vera_shared.room.personal import private_recipient
 from vera_shared.room.privacy import personal_card
 from vera_shared.room.queue_filters import _no_live_lease
@@ -23,6 +23,7 @@ class Untaken(NamedTuple):
     task_id: str
     fence: int  # растёт с каждой арендой: вернувшаяся карточка считается новой
     since: datetime
+    title: str
 
 
 async def untaken(s: AsyncSession, room: str, now: datetime) -> list[Untaken]:
@@ -35,7 +36,7 @@ async def untaken(s: AsyncSession, room: str, now: datetime) -> list[Untaken]:
         or_(Task.auto_pickup.is_(True), Task.waiting_reason == ASSIGNED),
         Task.waiting_decision_owner.is_(None), Task.pending_handoff_to.is_(None),
         or_(Task.waiting_until.is_(None), Task.waiting_until <= now)).order_by(Task.created_at).limit(LIMIT))
-    found = [Untaken(task.task_id, task.fencing_token, await _available_since(s, task, now))
+    found = [Untaken(task.task_id, task.fencing_token, await _available_since(s, task, now), shown_title(task))
              for task in rows if await _free(s, task, now)]
     return sorted((card for card in found if card.since <= cut), key=lambda card: card.since)
 

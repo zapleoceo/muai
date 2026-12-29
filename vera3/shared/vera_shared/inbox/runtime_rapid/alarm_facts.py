@@ -4,23 +4,17 @@
 Коды входа не показываются, ссылки заменяются словом, чтобы их нельзя было нажать."""
 from __future__ import annotations
 
-import re
 from email.utils import parseaddr
 
 from vera_shared.inbox.contracts import Row
 from vera_shared.inbox.work_hints import signals
 from vera_shared.ingest.envelope import parse_content
-from vera_shared.ingest.event_text import describe, one_line, snippet_of
+from vera_shared.ingest.event_text import describe, snippet_of
 from vera_shared.login_codes import holds_code
-from vera_shared.redact_view import redact_view
+from vera_shared.owner_mail.plain import HIDDEN
+from vera_shared.owner_mail.plain import without_links as _plain
 
 GIST_CHARS, FIELD_CHARS = 200, 150
-HIDDEN = "в сообщении код или пароль, текст не показан"
-_LINK = re.compile(r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+/\S*", re.I)
-
-
-def _plain(text: str, limit: int) -> str:
-    return one_line(_LINK.sub("[ссылка]", redact_view(text)), limit)
 
 
 def _sender(row: Row, headers: dict[str, str], who: str) -> str:
