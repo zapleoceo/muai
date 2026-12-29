@@ -295,6 +295,17 @@ async def card_batch(row: RoomTaskRow, events: list[RoomTaskEventRow], now: date
         return Waits(batch=await _stages(s, {_key(row)}, now))
 
 
+async def card_wait(item: TaskItem, now: datetime, rules: AreaRules) -> WaitsFor | None:
+    """Чего ждёт одна открытая карточка. Журнал и зависимости читаются, только когда ожидание объявлено."""
+    row = item.row
+    if row.status in FINAL:
+        return None
+    async with get_session() as s:
+        dated = row.waiting_until or row.waiting_decision_owner or row.pending_handoff_to
+        marks = (await _marks(s, {_key(row)}))[0] if dated else {}
+        return _wait(item, now, rules, marks, await _agent_questions(s, [row], now), await _open_dependencies(s, [row]))
+
+
 async def board_waits(items: list[TaskItem], now: datetime, rules: AreaRules) -> Waits:
     """Ожидания и время взятия для открытых карточек: не больше пяти запросов на весь набор,
     ещё три, если среди карточек есть выданные вместе с другими."""

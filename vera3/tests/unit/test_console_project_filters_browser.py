@@ -99,7 +99,7 @@ async def test_board_search_debounces_and_finds_archived_tasks(chromium, served,
         await expect(active_row).to_be_visible()
         cancelled_row = view.locator("[data-column=done] [data-task=T-4]")
         await expect(cancelled_row).to_be_visible()
-        await expect(cancelled_row.locator(".status")).to_have_text("отменена")
+        await expect(cancelled_row.locator(".ktime")).to_contain_text("Отменена")
         await expect(view.locator("[data-task=T-4]")).to_have_count(1)
         assert calls[-1] == {"q": ["слово из ТЗ"], "before": ["after-archive"]}
         await expect(view.locator("[data-task=T-3]")).to_have_count(0)
