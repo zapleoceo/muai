@@ -1,4 +1,4 @@
-"""Tell a production run whether the merged pull request passed the full CI on its own head.
+"""Tell a production run whether the merged pull request passed CI on its own head.
 
 Prints `true` or `false`. Without that run, or when GitHub does not answer, the
 normal production run stops before deployment. The state of master after the merge is
@@ -17,8 +17,8 @@ from datetime import datetime
 from typing import Any
 
 WORKFLOW = ".github/workflows/deploy.yml"
-#: Only a full run has the test-shard jobs. Its own plan decides about Chromium, and a red browser job makes the run red.
-FULL_RUN_JOBS = ("docs", "quality", "test", *(f"test-shard ({n})" for n in range(1, 4)))
+#: The quick check of a pull request. A red test or browser job makes the whole run red; the full suite follows on master.
+GATE_JOBS = ("docs", "quality")
 API = "https://api.github.com"
 Fetch = Callable[[str], dict[str, Any]]
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -49,9 +49,9 @@ def _complete(listing: dict[str, Any], required: tuple[str, ...]) -> bool:
             and all(conclusions.get(name) == "success" for name in required))
 
 
-def passed_full_ci(repo: str, topic: str, fetch: Fetch) -> bool:
+def passed_ci(repo: str, topic: str, fetch: Fetch) -> bool:
     runs = fetch(f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=100")
-    return any(_complete(fetch(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"), FULL_RUN_JOBS)
+    return any(_complete(fetch(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"), GATE_JOBS)
                for run in runs["workflow_runs"] if _green(run, repo, topic))
 
 
@@ -126,9 +126,9 @@ def main() -> None:
     try:
         if os.environ.get("CI_EVENT") == "push":
             topic = merged_head(os.environ["CI_HEAD"], os.environ["CI_BEFORE"])
-            result = topic is not None and passed_full_ci(os.environ["GITHUB_REPOSITORY"], topic, _fetch)
+            result = topic is not None and passed_ci(os.environ["GITHUB_REPOSITORY"], topic, _fetch)
     except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
-        print(f"full tests: {type(exc).__name__}", file=sys.stderr)
+        print(f"pull request checks: {type(exc).__name__}", file=sys.stderr)
     print("true" if result else "false")
 
 

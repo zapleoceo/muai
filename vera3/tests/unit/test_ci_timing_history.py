@@ -36,7 +36,7 @@ def test_history_uses_complete_separate_profiles_and_medians(monkeypatch):
     answers = {
         "artifacts?name=timings-server-1&per_page=50": json.dumps({
             "artifacts": [{"workflow_run": {"id": i}, "expired": False} for i in range(1, 6)]}),
-        "workflows/deploy.yml/runs?event=pull_request&status=success&per_page=100":
+        "workflows/deploy.yml/runs?status=success&per_page=100":
             json.dumps({"workflow_runs": runs}),
     }
     for run, value in [(3, 3), (4, 90), (5, 5)]:
