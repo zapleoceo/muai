@@ -100,7 +100,7 @@ async def test_related_cards_come_with_a_manifest(sqlite_db, on) -> None:  # noq
 @pytest.mark.parametrize("project", ["SIM", "Veranda", "Vera", "AIbroker", "academy"])
 async def test_every_project_has_batches_and_independent_ones_go_in_parallel(sqlite_db, on, project) -> None:  # noqa: F811
     """Neither of the lists of projects names these: they decide how cards are handed out, not what goes together."""
-    others = [_card(key, project, refs=OTHER_PR) for key in ("b1", "b2")]
+    others = [_card(key, project, priority=3, refs=OTHER_PR) for key in ("b1", "b2")]
     await _add(sqlite_db, *_family(2, project=project), *others, _card("held", project, recovery_hold=True, refs=PR))
     server = await _join("Server", "broker-claude")
     assert await _next("broker-claude", server) is None  # a batch opens no project to a server executor
