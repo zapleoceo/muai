@@ -84,10 +84,23 @@ async def test_registry_lists_every_kind_and_marks_read_only(broker):
     assert rule(data, "service:triage-poll")["schedule"]["seconds"] == 5
     assert rule(data, "service:media-poll")["schedule"]["seconds"] == 3
     assert rule(data, "service:office-closure-notices")["enabled"] is None
+    assert rule(data, "service:mcp-code-review")["schedule"]["seconds"] == 3600
+    assert rule(data, "service:voice-worker")["last"] is None
     assert rule(data, "external:duet-wake")["enabled"] is False
     counts = data["counts"]
     assert counts["on"] >= 3 and counts["paused"] >= 1 and counts["time"] >= 2 and counts["event"] >= 2
     assert counts["on"] + counts["paused"] <= counts["all"] and counts["time"] + counts["event"] == counts["all"]
+
+
+async def test_finance_service_keeps_financier_in_the_registry(sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_SYNC", "service")
+    monkeypatch.setenv("FINANCIER", "on")
+    async with client(console_app()) as c:
+        rules = (await c.get(BASE)).json()["rules"]
+    for name in ("financier", "finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster"):
+        found, = (row for row in rules if row["id"] == f"loop:{name}")
+        assert "vera3-finance" in found["source"]
+        assert found["enabled"] is None and not found["can_toggle"]
 
 
 async def test_media_upkeep_shows_persisted_receipt_without_controls(broker):
@@ -192,6 +205,32 @@ async def test_timer_fires_once_after_repeat_and_shows_in_registry_and_journal(b
         assert rule(data, "duty:tick")["next"] > before
         lines = (await c.get(BASE + "/journal")).json()["lines"]
         assert [(x["rule"], x["state"], x["source"]) for x in lines] == [("duty:tick", "done", "schedule")]
+
+
+async def test_due_rules_skip_removed_rows_and_admit_remaining_slots_once(broker, monkeypatch):
+    async with client(console_app()) as c:
+        duty = (await c.post(f"{BASE}/rules/duty/surviving", json=DUTY)).json()
+        plan = (await c.post("/console/api/studio/plans/surviving", json=PLAN)).json()
+
+    now = st.clock()
+    await st.put(routing.DUTY, "surviving", {**duty, "next": now})
+    await st.put("plan", "surviving", {**plan, "enabled": True, "next": now})
+    load_rows = st.rows
+
+    async def inventory(kind, *args, **kwargs):
+        rows = await load_rows(kind, *args, **kwargs)
+        if kind == "plan" or kind == routing.DUTY:
+            return [{"id": "removed", "enabled": True, "source": "schedule", "next": now}, *rows]
+        return rows
+
+    monkeypatch.setattr(st, "rows", inventory)
+    await scheduler.due()
+    await routing.due(st.clock())
+    await scheduler.due()
+    await routing.due(st.clock())
+    assert [row["plan"] for row in await st.rows("run")] == ["surviving"]
+    assert [row["duty"] for row in await store.rows()] == ["surviving"]
+    assert broker.calls == []
 
 
 @pytest.mark.parametrize("timing", [

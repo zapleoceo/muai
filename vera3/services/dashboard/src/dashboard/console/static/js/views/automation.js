@@ -190,7 +190,7 @@ export function automationView(root, ctx) {
   }
 
   function readonly(rule) {
-    const status = { external: "Внешнее правило", system: "Работает в системе", expired: "Срок истёк" };
+    const status = { external: "Внешнее правило", system: "Системное правило", expired: "Срок истёк" };
     const facts = [["Агент", rule.agent_name], ["Триггер", trigger(rule)], ["Источник", rule.source],
       ["Статус", status[rule.state] || (rule.enabled ? "Включено" : "На паузе")],
       ["Последний запуск", lastText(rule)], ["Следующий", nextText(rule)]];
