@@ -11,8 +11,9 @@ from pathlib import Path
 
 import asyncpg
 import pytest
-from dashboard.console.finance import bybit_ops
+from dashboard.console.finance import bybit_ops, poster_review
 from dashboard.console.studio_team import state as st
+from fastapi import HTTPException
 from sqlalchemy.engine import make_url
 from vera_shared.db.engine import close_engine, init_engine
 from vera_shared.finance import deposit_repo, repo
@@ -22,6 +23,7 @@ from vera_shared.inbox import finance_intake
 from vera_shared.inbox import repo as inbox_repo
 from vera_shared.inbox.contracts import InboxCandidate
 from vera_shared.inbox.finance_source import FinanceSource
+from vera_shared.pult_bridge import VIA_MCP
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 
@@ -541,5 +543,56 @@ async def test_deposit_checks_keep_the_row_its_explanation_and_the_transition(pg
         assert await repo.scope_report("poster", "other") == []
         await _parity_ok()
     finally:
+        await conn.close()
+        await close_engine()
+
+
+@pytest.mark.asyncio
+async def test_poster_reading_and_a_decision_wait_for_each_other(pg_schema_reset, monkeypatch):
+    conn = await _migrated(pg_schema_reset)
+    agent = VIA_MCP.set(True)
+    try:
+        at = datetime(2026, 12, 2, 5, tzinfo=UTC)
+        account = await deposit_repo.account("poster:mine", "Депозит Veranda", "VND")
+
+        async def read(state: str) -> int:
+            check = Check("1", state, at, at.date(), Decimal(100), op=deposit_repo.TOPUP) if state == "charged" else Check(
+                "1", state, op=deposit_repo.TOPUP)
+            return await deposit_repo.save_checks(account, [check], currency="VND", source="poster:test")
+
+        await read("charged")
+        [row] = await deposit_repo.entries("poster:mine")
+
+        async def change() -> poster_review.Decision:
+            doc = await poster_review.load("mine")
+            return poster_review.Decision(id=f"deposit:{row['id']}", seen=poster_review.token(row, doc), mine=True)
+
+        held = conn.transaction()  # чтение Poster уже изменило строку, но ещё не завершилось
+        await held.start()
+        await conn.execute("UPDATE fin_transactions SET raw = jsonb_set(raw, '{state}', '\"missing\"') WHERE id = $1", row["id"])
+        late = asyncio.create_task(poster_review.decide("mine", await change()))
+        await asyncio.sleep(0.3)
+        assert not late.done()
+        await held.commit()
+        with pytest.raises(HTTPException) as refused:
+            await late
+        assert refused.value.status_code == 409 and "decisions" not in await poster_review.load("mine")
+
+        await read("charged")
+        save, reading = poster_review._save, []
+
+        async def slow(scope, doc, **fields):
+            reading.append(asyncio.create_task(read("missing")))
+            await asyncio.sleep(0.3)
+            assert not reading[0].done()  # строка занята решением
+            await save(scope, doc, **fields)
+
+        monkeypatch.setattr(poster_review, "_save", slow)
+        await poster_review.decide("mine", await change())
+        assert await reading[0] == 1
+        [after] = await deposit_repo.entries("poster:mine")
+        assert after["state"] == "missing" and (await poster_review.load("mine"))["decisions"]["deposit_topup:1"]["mine"]
+    finally:
+        VIA_MCP.reset(agent)
         await conn.close()
         await close_engine()

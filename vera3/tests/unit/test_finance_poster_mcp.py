@@ -14,6 +14,7 @@ from dashboard.console.studio_team import state as st
 from sqlalchemy import text
 from test_mcp_auth import CODEX_TOKEN
 from vera_shared.db.engine import get_session
+from vera_shared.finance import deposit_repo
 
 pytestmark = pytest.mark.asyncio
 server, cafe = kit.server, kit.cafe
@@ -83,7 +84,7 @@ async def test_yes_no_and_reopen_are_read_back_and_touch_nothing_else(agent, caf
         assert answered["decision"]["by"] == "agent:claude"
         row = answered
     reopened = (await agent.decide(None, row["seen"]))["data"]
-    assert reopened == first == (await agent.read())["data"]
+    assert reopened == (await agent.read())["data"] == {**first, "seen": reopened["seen"]}
     assert (await saved())["decisions"] == {}
     assert await ledger_rows() == before and cafe.rows == facts and len(cafe.calls) == calls
 
@@ -139,6 +140,29 @@ async def test_late_agent_does_not_overwrite_the_owner(agent, late):
     fresh = (await agent.read())["data"]
     assert fresh["decision"]["by"] == "owner"
     assert (await agent.decide(True, fresh["seen"]))["data"]["decision"]["by"] == "agent:claude"
+
+
+async def test_answer_given_before_a_reopening_is_not_revived(agent):
+    pending = (await agent.read())["data"]["seen"]
+    answered = (await agent.decide(True, pending))["data"]["seen"]
+    reopened = (await agent.decide(None, answered))["data"]["seen"]
+    doc = await saved()
+    assert len({pending, answered, reopened}) == 3
+    assert (await agent.decide(True, pending))["status"] == 409
+    assert (await agent.decide(None, answered))["ok"]  # повтор возврата
+    assert await saved() == doc
+
+
+async def test_operation_gone_while_the_answer_is_being_saved(agent, cafe, monkeypatch):
+    seen, take = (await agent.read())["data"]["seen"], deposit_repo.locked
+
+    async def changed(session, ident):
+        cafe.rows["poster:" + poster.account_scope(), kit.TOPUP, "3"]["raw"]["state"] = "missing"
+        return await take(session, ident)
+
+    monkeypatch.setattr(deposit_repo, "locked", changed)
+    assert (await agent.decide(True, seen))["status"] == 409
+    assert "decisions" not in await saved()
 
 
 @pytest.mark.parametrize("answered", [None, False])

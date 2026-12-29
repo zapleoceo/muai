@@ -1,8 +1,6 @@
 """Решения владельца по операциям кафе и чеки, которые пока не удалось разобрать: один документ на подключение."""
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Iterable, Mapping
 from datetime import date
 
@@ -46,30 +44,32 @@ async def find_row(scope: str, ident: str) -> dict:
 
 
 def token(row: Mapping, doc: Mapping) -> str:
-    """Что прочитано перед решением. Агенту — ещё состояние источника и записанное решение: чужой ответ он не затрёт."""
+    """Что прочитано перед решением. Агенту — ещё состояние источника и счёт записей: чужой ответ он не затрёт."""
     if not VIA_MCP.get():
         return fingerprint(row)
-    known = [row["state"], doc.get("decisions", {}).get(key(row["op"], row["number"]))]
-    return f"{fingerprint(row)}:{hashlib.sha256(json.dumps(known, sort_keys=True).encode()).hexdigest()}"
+    return f"{fingerprint(row)}:{row['state']}:{doc.get('turns', {}).get(key(row['op'], row['number']), 0)}"
 
 
 async def decide(scope: str, change: Decision) -> dict:
-    async with st.atomic():
-        row, doc = await find_row(scope, change.id), await load(scope)
-        source = fingerprint(row)
+    found = await find_row(scope, change.id)
+    async with st.atomic(), st._use() as session:
+        doc = await load(scope)
+        row = await deposit_repo.locked(session, found["id"])  # до записи решения чтение Poster эту строку не изменит
+        source, name = fingerprint(row), key(row["op"], row["number"])
         if change.seen.partition(":")[0] != source or VIA_MCP.get() and row["state"] != CHARGED:
             raise HTTPException(409, "Операция изменилась в Poster. Обновите страницу и проверьте её ещё раз")
         decisions = dict(doc.get("decisions", {}))
-        old = decisions.pop(key(row["op"], row["number"]), None)
+        old = decisions.pop(name, None)
         repeated = old is None if change.mine is None else old and (old["mine"], old["seen"]) == (change.mine, source)
         if not repeated and change.seen != token(row, doc):
             raise HTTPException(409, "По операции уже есть другое решение. Прочитайте её ещё раз")
         if change.mine is not None:
-            decisions[key(row["op"], row["number"])] = {
+            decisions[name] = {
                 "mine": change.mine, "seen": source, "comment": row["comment"], "at": st.clock(),
                 "by": f"agent:{ACTOR.get() or 'mcp'}" if VIA_MCP.get() else OWNER}
         if not repeated:
-            await _save(scope, doc, decisions=decisions)
+            turns = doc.get("turns", {})
+            await _save(scope, doc, decisions=decisions, turns={**turns, name: turns.get(name, 0) + 1})
     return await find_row(scope, change.id)  # пока решение сохранялось, чтение Poster могло изменить строку
 
 
