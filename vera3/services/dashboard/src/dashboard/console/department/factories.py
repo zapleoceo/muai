@@ -4,11 +4,12 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ValidationError
+from pydantic import AfterValidator, BaseModel, Field, ValidationError
+from vera_shared.beer_ai import CAPTION, caption_problem
 from vera_shared.redact_view import redact_tree
 
 from dashboard.console import studio, studio_broker
@@ -36,9 +37,19 @@ class Tool:
     dated: bool = False  # needs the planned time of the event, which the agent cannot choose
 
 
+def _caption(text: str) -> str:
+    """Checked with the arguments: nothing is ordered yet, so the agent is asked to correct the text."""
+    if problem := caption_problem(text):
+        raise ValueError(problem)
+    return text
+
+
 class EditorialPost(Form):
     target: editor_media.Target
-    caption: str
+    caption: Annotated[str, AfterValidator(_caption), Field(description=(
+        f"Видимый текст без адресов от {CAPTION[0]} до {CAPTION[1]} знаков UTF-16, целься в 900. "
+        "Ссылки только в виде [слова](https://адрес). Голоса и комментарии Hacker News нужны для отбора, "
+        "в тексте их не упоминай."))]
 
 
 _SERVICES = {"office": "Офис", "vera": "Вера", "broker": "Брокер", "knowledge": "Центр правды",
@@ -121,7 +132,8 @@ def validate(tool: str, args: Row, *, document_ids: list[str] | None = None) -> 
     try:
         params = spec.form.model_validate(args).model_dump()
     except ValidationError as error:
-        fields = ", ".join(".".join(map(str, e["loc"])) for e in error.errors())
+        fields = ", ".join(".".join(map(str, e["loc"]))
+                           + (f": {e['ctx']['error']}" if e["type"] == "value_error" else "") for e in error.errors())
         raise HTTPException(422, f"Проверьте аргументы {tool} ({fields})") from error
     if document_ids is not None and tool in ("knowledge.read", "knowledge.save"):
         creating = tool == "knowledge.save" and params["rev"] == 0

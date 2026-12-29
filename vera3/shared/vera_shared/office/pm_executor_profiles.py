@@ -8,7 +8,7 @@ from sqlalchemy import and_, or_, select
 from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
-from vera_shared.office import pm_presence
+from vera_shared.office import personal_keepers, pm_presence
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 
 
@@ -18,6 +18,7 @@ async def profiles(db, now: datetime, *,
 
     unknown: also a live session that has declared no model, with None, for a PM card that only
     ranks it lower and for a personal card. Every other reader needs the declared model."""
+    await personal_keepers.refresh(db)  # the callers divide the sessions by the owner's list
     latest = (select(Report.id).where(Report.executor_id == Instance.instance_id)
               .order_by(Report.at.desc(), Report.id.desc())
               .limit(1).correlate(Instance).scalar_subquery())

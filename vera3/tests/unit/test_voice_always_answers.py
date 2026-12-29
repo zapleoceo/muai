@@ -244,7 +244,8 @@ async def test_a_cancelled_request_is_told_with_the_reason():
                              reason="Дубль другой просьбы.")
     send = Recorder()
     await passes(send, at)
-    assert send.sent == ["Просьбу отменили, она не выполнена: Дубль другой просьбы. Повтори, если ещё нужно."]
+    assert send.sent == ["Просьбу отменили, она не выполнена: Дубль другой просьбы. Повтори, если ещё нужно."
+                         "\nПросьба: „упал деплой бота, посмотри логи“."]
 
 
 async def test_own_cancellation_needs_no_message():
@@ -261,7 +262,7 @@ async def test_a_vanished_card_is_told():
         await s.delete(await s.get(RoomTaskRow, (ROOM, TASK)))
     send = Recorder()
     await passes(send, at)
-    assert send.sent == [help_worker.GONE_TEXT]
+    assert send.sent == [help_worker.GONE_TEXT + "\nПросьба: „упал деплой бота, посмотри логи“."]
 
 
 async def test_a_late_help_request_is_told_once():
