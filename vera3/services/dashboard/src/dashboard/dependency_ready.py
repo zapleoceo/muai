@@ -143,25 +143,26 @@ async def recheck_parents(room: str, child: str, *, retry: set[str] | None = Non
 
 async def replay_open_parents(after: str = "") -> str:
     """Recover lost notifications from the current dependencies under the ordinary offer gate."""
-    projects = canary_projects()
-    if not projects:
+    if not canary_projects():
         return ""
     room, now = office_room(), utc_naive_now()
     async with get_session() as db:
-        keys = list(await db.scalars(select(Task.task_id).where(
+        cards = (await db.execute(select(Task.task_id, Task.project).where(
             Task.room == room, Task.task_id > after, Task.status == OPEN, Task.auto_pickup,
-            Task.depends_on != [], func.lower(func.trim(Task.project)).in_(projects),
+            Task.depends_on != [],
             Task.priority < PAUSE_PRIORITY, Task.recovery_hold.is_(False), Task.pending_handoff_to.is_(None),
             or_(Task.lease_until.is_(None), Task.lease_until <= now),
             or_(Task.waiting_until.is_(None), Task.waiting_until <= now),
             ~_has_offer(Task), ~_has_wake(Task),
-        ).order_by(Task.task_id).limit(RECHECK_LIMIT)))
-    for key in keys:
+        ).order_by(Task.task_id).limit(RECHECK_LIMIT))).all()
+    for key, project in cards:
+        if not is_canary(project):
+            continue
         try:
             await _recheck(room, key, child=None)
         except Exception as exc:  # noqa: BLE001 - retry this card on the next sweep
             log.warning("Open dependency recovery deferred: %s", type(exc).__name__)
-    return keys[-1] if len(keys) == RECHECK_LIMIT else ""
+    return cards[-1].task_id if len(cards) == RECHECK_LIMIT else ""
 
 
 async def replay_loop() -> None:

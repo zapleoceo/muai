@@ -57,7 +57,7 @@ async def test_old_open_parent_enters_its_first_offer_window_once(sqlite_db, mon
         for key, deps in (("old-parent", ["dependency"]), ("released-parent", ["dependency"]),
                           ("another-dependency", ["dependency", "not-done"])):
             db.add(RoomTaskRow(room=room, task_id=key, title=key, created_by="claude",
-                               project="muai", status="open", auto_pickup=True, depends_on=deps, created_at=old))
+                               project="Muai\n", status="open", auto_pickup=True, depends_on=deps, created_at=old))
         await db.flush()
         receipt = {"action": "auto_release", "step": "deployed", "merge": "a" * 40, "deploy": 42}
         await record_event(db, room=room, task_id="released-parent", kind="metadata_updated",
