@@ -76,7 +76,7 @@ class Hub:
         run = {"id": number, "run_number": number, "run_attempt": 1, "event": event, "head_sha": sha,
                "status": "completed" if conclusion else "in_progress", "conclusion": conclusion,
                "path": f".github/workflows/{kind}.yml", "created_at": _iso(), "run_started_at": _iso(number),
-               "html_url": f"https://ci/{number}", "display_title": "Правка меню"}
+               "updated_at": _iso(), "html_url": f"https://ci/{number}", "display_title": "Правка меню"}
         self.runs.append(run)
         if not full:
             self.short.add(number)
@@ -365,6 +365,19 @@ async def test_card_is_returned_when_the_full_run_never_started(sqlite_db, quick
     await quick.tick()
     card = await _card(sqlite_db)
     assert card.status == "open" and "полный прогон после слияния не начался" in card.note and quick.calls == ["merge"]
+
+
+async def test_full_run_is_awaited_from_the_end_of_a_slow_deploy(sqlite_db, quick) -> None:
+    await _handed(sqlite_db)
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.pr["merged_at"] = _iso(-3600)  # выкладка час ждала машину и только потом запустила прогон
+    quick.deploy("success")
+    await _ticks(quick, 2)
+    assert (await _card(sqlite_db)).lease_holder == NAME
+    quick.after("success")
+    await quick.tick()
+    assert (await _card(sqlite_db)).status == "done"
 
 
 async def test_pr_that_starts_no_ci_is_merged_and_closed_at_once(sqlite_db, quick) -> None:

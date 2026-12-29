@@ -347,13 +347,15 @@ def test_deploy_needs_the_proof_or_every_green_test():
     assert background["needs"] == ["docs", "deploy"]
     assert "github.event_name == 'push' && needs.docs.outputs.tested == 'true'" in background["if"]
     assert "needs.deploy.result == 'success' && needs.deploy.outputs.code == '0'" in background["if"]
-    assert 'receipt_sha="$GITHUB_SHA"' in background["steps"][0]["run"]
+    start = background["steps"][0]["run"]
+    assert "commits/master" in start and 'receipt_sha="$head"' in start
     assert "inputs.receipt_sha == github.sha" in jobs["docs"]["if"]
-    assert "inputs.background && inputs.receipt_sha == github.sha" in workflow["concurrency"]["cancel-in-progress"]
+    # Пустая строка вместо true/false бракует весь файл, а снятый на ходу полный прогон не дошёл бы до конца никогда.
+    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
     assert "inputs.receipt_sha != github.sha" in workflow["concurrency"]["group"]
-    for job in ("test-shard", "console-e2e"):
-        assert "inputs.background && 1 ||" in jobs[job]["strategy"]["max-parallel"]
-    assert background["permissions"] == {"actions": "write"} and "background=true" in background["steps"][0]["run"]
+    for job, places in (("test-shard", 3), ("console-e2e", 4)):
+        assert f"inputs.background && {places} ||" in jobs[job]["strategy"]["max-parallel"]
+    assert background["permissions"] == {"actions": "write", "contents": "read"} and "background=true" in background["steps"][0]["run"]
     assert "inputs.background != true" in jobs["deploy"]["if"]
     assert "full-after-merge" not in jobs["deploy"]["needs"]
     condition = jobs["deploy"]["if"]

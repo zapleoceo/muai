@@ -1,21 +1,20 @@
 /* Центр автоматизации: счётчики, таблица правил, редактор под таблицей, журнал */
-.auto-screen { display:grid; gap:14px; padding:16px; min-width:0; overflow-wrap:anywhere }
+.auto-screen { display:grid; gap:var(--space-4); padding:var(--space-4); min-width:0; overflow-wrap:anywhere }
 .auto-head { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between }
-.auto-head h1 { margin:0 }
+.auto-head h1 { margin:0; font-size:var(--fs-xl) }
 .au-tiles { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:10px }
-.auto-tile { display:grid; gap:4px; padding:12px 14px; border:1px solid var(--line); border-radius:var(--radius-control); background:var(--tint) }
-.auto-tile strong { font-size:1.5rem; font-weight:var(--fw-medium) }
-.auto-controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center }
+.auto-tile { display:grid; gap:var(--space-1); padding:var(--space-3) var(--space-4); border:var(--border-w) solid var(--line); border-radius:var(--radius-card); background:var(--surface) }
+.auto-tile strong { font-size:var(--fs-xl); font-weight:var(--fw-semibold); font-variant-numeric:tabular-nums }
+.auto-controls { display:flex; flex-wrap:wrap; gap:var(--space-2); align-items:center }
 .auto-controls input[type=search], .auto-controls select { min-width:0; flex:1 1 150px }
-.auto-table { width:100%; border-collapse:collapse }
-.auto-table th { text-align:left; white-space:nowrap }
-.auto-table td, .auto-table th { padding:9px 10px; vertical-align:top; border-bottom:1px solid var(--line) }
+.auto-table td { vertical-align:top; white-space:normal }
 .auto-row { cursor:pointer }
-.auto-row:hover, .auto-row:focus-visible, .auto-row.selected { background:var(--tint); outline:none }
+.auto-row.selected { background:var(--tint) }
+.auto-row:focus-visible { outline:2px solid var(--focus); outline-offset:-2px }
 .auto-row.selected > td:first-child { box-shadow:inset 3px 0 var(--accent) }
 .auto-text { max-width:26ch; color:var(--ink-soft, inherit) }
 .auto-actions .row { display:flex; gap:6px; align-items:center; flex-wrap:nowrap }
-.auto-switch { min-width:3.6rem; border-radius:999px; border:1px solid var(--line); background:transparent; color:inherit; padding:5px 10px }
+.auto-switch { min-width:3.6rem; min-height:var(--target); border-radius:var(--radius-pill); border:var(--border-w) solid var(--control-line); background:transparent; color:inherit; font-size:var(--fs-m); padding:0 var(--space-2) }
 .auto-switch[aria-checked=true] { background:var(--tint); color:var(--accent); border-color:var(--accent) }
 .auto-ro { color:var(--ink-soft, inherit); font-size:var(--fs-m) }
 .auto-editor:empty, .auto-journal:empty { display:none }
@@ -29,7 +28,7 @@
   .auto-table thead { position:absolute; left:-9999px }
   .auto-table, .auto-table tbody, .auto-table tr, .auto-table td { display:block; width:100% }
   .auto-table tr { padding:8px 0; border-bottom:1px solid var(--line) }
-  .auto-table td { border:0; padding:3px 10px }
+  .auto-table td { height:auto; border:0; padding:var(--space-1) var(--space-2) }
   .auto-table td[data-label]::before { content:attr(data-label) ": "; color:var(--ink-soft, inherit); font-size:var(--fs-m) }
   .auto-text { max-width:none }
 }

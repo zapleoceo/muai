@@ -55,7 +55,8 @@ on:
 concurrency:
   # An outdated dispatch must not cancel checks for a newer deployed revision.
   group: ${{ inputs.background && inputs.receipt_sha != github.sha && format('ci-manual-{0}', github.run_id) || inputs.background && format('ci-full-{0}', github.ref) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (inputs.background && inputs.receipt_sha == github.sha) }}
+  # Идущий полный прогон не снимают: выкладки чаще, чем он длится, и до конца не дошёл бы ни один.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Вход для vera3/scripts/ci_diff_base.sh: без ${{ }} внутри shell-кода.
@@ -405,7 +406,7 @@ jobs:
       fail-fast: false          # видеть все упавшие шарды за один прогон
       # У аккаунта 20 мест на все репозитории. Фоновый прогон никого не держит, поэтому идёт
       # медленнее и оставляет места проверкам PR.
-      max-parallel: ${{ inputs.background && 1 || 6 }}
+      max-parallel: ${{ inputs.background && 3 || 6 }}
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
@@ -652,7 +653,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.background && 1 || 8 }}
+      max-parallel: ${{ inputs.background && 4 || 8 }}
       matrix:
         shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || needs.docs.outputs.browser_parts || '[1]') }}
     steps:
@@ -783,11 +784,15 @@ jobs:
     timeout-minutes: 3
     permissions:
       actions: write
+      contents: read
     steps:
       - name: Start the full tests of master
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true -f receipt_sha="$GITHUB_SHA"
+        # Свежий master, а не SHA выкладки: слитая следом документация прогон не запускает, а чужой SHA его пропустил бы.
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)"
+          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true -f receipt_sha="$head"
 
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.

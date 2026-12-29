@@ -92,9 +92,9 @@ async def test_the_loop_takes_new_settings_without_cancelling_runs(sqlite_db, mo
 
 
 async def test_an_unticked_project_is_not_offered_and_times_reach_the_worker(sqlite_db):
-    await save_developer(CODEX, DeveloperSettings("gpt-6.1-sol", None, 1, ("muai",), 5400, 900), 0)
+    await save_developer(CODEX, DeveloperSettings("gpt-6.1-sol", None, 1, ("muai",), 5400, 900, "high"), 0)
     worker = (await current_workers())[0]
-    assert (worker.wall_timeout_s, worker.idle_timeout_s) == (5400, 900)
+    assert (worker.wall_timeout_s, worker.idle_timeout_s, worker.effort) == (5400, 900, "high")
     ex = BrokerExecutor(worker, FakeBroker(), access=SyntheticAccess())
     cap = BrokerCapacity("agent:codex", True, 1, 0, 0, 1, frozenset({"muai", "aibroker"}))
     assert ex._seen(cap).projects == {"muai"}

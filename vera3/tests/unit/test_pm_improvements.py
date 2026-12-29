@@ -73,6 +73,15 @@ async def test_a_lack_becomes_one_card_and_the_work_returns_after_it(sqlite_db, 
     assert (await _row()).status == (await _row("second")).status == "open"
 
 
+@pytest.mark.parametrize("size", [500, 2000])
+async def test_a_long_reason_still_opens_the_improvement(sqlite_db, events, size):
+    await _block("t", reason="ПРАВКИ НЕ ОТПРАВЛЕНЫ " + "ж" * 3000)
+    await _finish(await _run(await _event(events, "t"), _reply("lack", text="н" * size)))
+    card = await _row((await _row("t")).depends_on[0])
+    assert len(card.next_action) <= 2000 and "ПРАВКИ НЕ ОТПРАВЛЕНЫ" in card.next_action
+    assert "решает владелец" in card.next_action
+
+
 async def test_a_cancelled_improvement_is_read_again(sqlite_db, events):
     lack = await _open(events)
     first = await _event(events)

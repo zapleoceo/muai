@@ -1,13 +1,15 @@
 /** Студия → Агенты → Разработчик: настройки серверных разработчиков. Черновик живёт до сохранения. */
 import { api, box, button, h, label, pending, select, sub, toast } from "../kit.js";
+import { modelTicks } from "./server-developer-models.js";
 import { developerRules } from "./server-developer-rules.js";
 
 const PATH = "agents/developers";
+const EFFORTS = {low:"Низкая", medium:"Средняя", high:"Высокая", xhigh:"Очень высокая", max:"Максимальная"};
 const isAstra = model => /(^|[^a-z])astra([^a-z]|$)/i.test(model);
 const union = (...lists) => [...new Set(lists.flatMap(list => list || []))].sort();
 
 /** Набор отметок. value() — null, пока владелец ничего не трогал и действуют все варианты. */
-function ticks(title, all, chosen, changed, note = () => null) {
+function ticks(title, all, chosen, changed) {
   const on = new Set(chosen || all);
   let touched = false;
   const root = h("fieldset", {class:"sd-ticks"}, h("legend", {}, title), ...all.map(name => h("label", {},
@@ -15,7 +17,7 @@ function ticks(title, all, chosen, changed, note = () => null) {
       if (event.target.checked) on.add(name); else on.delete(name);
       touched = true;
       changed();
-    }}), h("span", {}, name, note(name)))));
+    }}), h("span", {}, name))));
   const list = () => all.filter(name => on.has(name));
   return {root, list, value:() => touched || chosen ? list() : null};
 }
@@ -25,19 +27,19 @@ function amount(value, [min, max], changed) {
 }
 
 function editor(item, data, saved) {
-  const offered = data.offered?.[item.provider];
   const status = h("small", {role:"status"});
   const main = h("span");
   const hint = h("small", {});
   let model = item.model;
-  const models = ticks("Доступные модели", union(offered, item.models, [item.model]), item.models, changed,
-    name => offered && !offered.includes(name) && sub(" · Брокер сейчас не отдаёт"));
+  const models = modelTicks(item, data.catalog, changed);
   const projects = ticks("Берёт карточки из проектов", union(data.projects, item.projects), item.projects, changed);
   const count = amount(item.max_parallel, [1, data.parallel_max], changed);
   count.step = 1;
   const minutes = ([low, high]) => [Math.ceil(low / 60), high / 60];
   const wall = amount(item.wall_timeout_s / 60, minutes(data.wall_range), changed);
   const idle = amount(item.idle_timeout_s / 60, minutes(data.idle_range), changed);
+  const effort = select([["", "Как решит модель"], ...data.efforts.map(id => [id, EFFORTS[id] || id])], item.effort || "");
+  effort.onchange = () => changed();
   function paint() {
     const allowed = models.list();
     if (!allowed.includes(model)) model = allowed[0] ?? "";
@@ -55,7 +57,8 @@ function editor(item, data, saved) {
       try {
         const reply = await api(PATH, {principal:item.principal, model, models:models.value(),
           projects:projects.value(), max_parallel:Number(count.value), expected_version:item.version,
-          wall_timeout_s:Math.round(wall.value * 60), idle_timeout_s:Math.round(idle.value * 60)});
+          wall_timeout_s:Math.round(wall.value * 60), idle_timeout_s:Math.round(idle.value * 60),
+          effort:effort.value || null});
         toast("Сохранено. Действует со следующего прогона.", "success");
         saved(reply.item);
       } catch (err) { status.textContent = err.message; }
@@ -70,6 +73,7 @@ function editor(item, data, saved) {
   const root = h("section", {class:"stack sd-developer", "data-principal":item.principal},
     h("h3", {}, item.name), sub("Подписка · " + item.account), models.root,
     label("Основная модель", main, "Берётся, если карточка не просит другую."), hint,
+    label("Глубина размышления", effort, "Чем глубже, тем дольше прогон и больше расход подписки."),
     label("Сколько карточек сразу", count), projects.root,
     label("Сколько минут может идти прогон", wall), label("Через сколько минут тишины остановить", idle),
     box("toolbar", send), status);
@@ -91,8 +95,8 @@ export function serverDevelopers() {
     const draw = item => editor(item, data, next => {
       list.querySelector(`[data-principal="${CSS.escape(next.principal)}"]`)?.replaceWith(draw(next));
     });
-    list.replaceChildren(...(data.offered === null
-      ? [sub("Брокер не ответил: показаны только уже выбранные модели.")] : []),
+    list.replaceChildren(...(data.catalog === null
+      ? [sub("Брокер не ответил, поэтому полного списка моделей нет. Показаны только уже выбранные.")] : []),
     ...(data.items.length ? data.items.map(draw) : [sub("На сервере нет разработчиков.")]));
     rules.show(data);
   }

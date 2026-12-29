@@ -19,6 +19,7 @@ const DONE = {
 };
 // последнее действие владельца по карточке: живое обновление перерисовывает блок, кнопка «Вернуть как было» остаётся
 const recent = new Map();
+const IDLE = "Менять было нечего: задача уже в этом состоянии.";
 
 /** Действия владельца в одно нажатие; причина по желанию, пустую сервер пишет как «решение владельца в Пульте». */
 export function actions(card, reload) {
@@ -27,9 +28,9 @@ export function actions(card, reload) {
   const key = room + "\n" + id;
   // отметка живёт две минуты: позже открытая карточка не показывает устаревшее «Задача на паузе»
   const last = Date.now() - (recent.get(key)?.at ?? 0) < 120000 ? recent.get(key) : null;
-  const undo = last && !last.undone && card.actions.includes(UNDO[last.action]) ? UNDO[last.action] : null;
+  const undo = last && !last.undone && !last.idle && card.actions.includes(UNDO[last.action]) ? UNDO[last.action] : null;
   const reason = h("input", { maxLength: 2000, placeholder: "Например: дубль, уже не нужно", "aria-label": "Причина (необязательно)" });
-  const error = h("span", { class: "error", role: "alert" });
+  const error = h("span", { class: "error", role: "alert" }, last?.idle ? IDLE : null);
   const buttons = [];
   let requestId; // «Отложить» не идемпотентно: повтор без ответа идёт с прежним ключом
   const button = (props, text) => {
@@ -66,8 +67,8 @@ export function actions(card, reload) {
     }
     requestId = undefined;
     if (result?.changed === false) {
-      recent.delete(key);
-      error.textContent = "Менять было нечего: задача уже в этом состоянии.";
+      recent.set(key, { action, idle: true, at: Date.now() }); // перечитанная карточка покажет тот же ответ
+      error.textContent = IDLE;
     } else {
       recent.set(key, { action, undone, at: Date.now() });
       if (reason.value === raw) reason.value = "";
@@ -94,7 +95,7 @@ export function actions(card, reload) {
       no.focus({ preventScroll: true }); // прокрутка подставила бы «Да» под курсор
     },
   }, ACTIONS[action])));
-  const notice = last ? h("p", { role: "status", class: "muted done" }, last.undone ? "Действие отменено. " + DONE[last.action] : DONE[last.action],
+  const notice = last && !last.idle ? h("p", { role: "status", class: "muted done" }, last.undone ? "Действие отменено. " + DONE[last.action] : DONE[last.action],
     undo ? " " : null,
     undo ? button({ class: "plain", "data-undo": undo, onclick: () => run(undo, true) }, "Вернуть как было") : null) : null;
   // форма — ради keepDrafts: набранная причина переживает живое обновление; Enter ничего не отправляет

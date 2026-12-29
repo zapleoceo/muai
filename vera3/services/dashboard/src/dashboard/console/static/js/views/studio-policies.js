@@ -1,5 +1,5 @@
 /** Правила именно профилей Studio, а не права всех участников Офиса. */
-import {api,box,button,empty,face,form,h,input,label,modal,sub,tag,toast} from "../kit.js";
+import {api,box,button,dialogSheet,empty,face,form,h,input,label,sub,tag,toast} from "../kit.js";
 import {flowLine} from "./flows.js";
 
 const key=a=>a.agent_def_id;
@@ -12,9 +12,9 @@ const quota=a=>"Запросов сегодня: "+count(a)+(a.policy.limit==nul
 
 function editPolicy(ctx,a){
   const p=a.policy;
-  const rules=h("textarea",{rows:5,value:p.rules,maxLength:3000});
+  const rules=h("textarea",{rows:5,value:p.rules,maxLength:3000,autofocus:true});
   const limit=input("Без лимита",{type:"number",min:1,max:100,value:p.limit??""});
-  modal("Правила · "+a.name,form("Сохранить",async close=>{
+  dialogSheet("Правила · "+a.name,form("Сохранить",async close=>{
     const daily=limit.value===""?null:Number(limit.value);
     if(rules.value===p.rules && daily===p.limit){close();return;}
     // Только эти два поля меняются. Сервер требует полную политику с текущей ревизией.

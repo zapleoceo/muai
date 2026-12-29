@@ -226,6 +226,8 @@ class HttpBrokerJobs:
             body |= {"base_branch": req.base_branch, "base_sha": req.base_sha}
         if req.session_id:
             body["session_id"] = req.session_id
+        if req.effort:
+            body["effort"] = req.effort
         entry = await get_agent("office_executor", runtime=True)
         if not req.prompt.strip() or not req.task_id or not req.project_key:
             raise ValueError("Executor requires a project, task and instructions")

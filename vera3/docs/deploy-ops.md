@@ -1,11 +1,13 @@
 # Deploy & ops
 
 Automatic background checks start after a successful deployment receipt.
-The dispatch carries the deployed commit as `receipt_sha`. If master moved
-before dispatch, that run skips planning and leaves the current checks alone.
-A newer confirmed release supersedes older automatic runs. Production
-deployments remain non-cancellable. Each background test matrix runs one
-shard at a time. This limits contention but does not reserve a hosted runner.
+The dispatch carries the current head of master as `receipt_sha`, so a page merged
+after the deployed change does not leave that change without a full run. If master
+moves between the two calls, the run skips planning; the next deployment starts another.
+A running full run is never cancelled: releases come every 10-15 minutes, so none would
+finish. The newest one waits and covers every merge before it. The run takes up to three
+server and four Chromium machines, about 25 minutes of work; one of each at a time took
+about 35 minutes for the server part and over an hour with Chromium.
 
 ## Auto-deploy
 

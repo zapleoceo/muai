@@ -2345,7 +2345,10 @@ async def test_automation_expired_subscription_and_pending_probe(served, chromiu
         expired = view.get_by_role("row").filter(has_text="test-subscriber")
         await playwright.expect(expired).to_contain_text("Срок истёк")
         await playwright.expect(expired.get_by_role("switch")).to_have_count(0)
-        await expired.click()
+        await page.keyboard.press("Tab")
+        await expired.focus()
+        assert await expired.evaluate("row => getComputedStyle(row).outlineStyle") == "solid"
+        await expired.press("Enter")
         detail = view.locator(".auto-editor")
         await playwright.expect(detail).to_contain_text("СтатусСрок истёк")
         await detail.get_by_role("button", name="Закрыть", exact=True).click()
