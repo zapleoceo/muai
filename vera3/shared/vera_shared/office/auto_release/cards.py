@@ -223,11 +223,11 @@ async def renew(cards: Iterable[Card]) -> None:
                 row.lease_until = utc_naive_now() + LEASE
 
 
-async def finish(card: Card, *, merge: str, deploy: int, link: str, said: str, pull_body: str | None) -> bool:
-    """Выкладка подтверждена: записать её и закрыть карточку. False: закрыть пока нельзя, повторит следующий такт."""
+async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, deploy: int | None = None) -> bool:
+    """Правка вышла: записать её и закрыть карточку. False: закрыть пока нельзя, повторит следующий такт."""
     try:
         async with held(card) as (s, row):
-            text = f"Слито {merge}, выкладка подтверждена: {link}{said}"
+            text = f"Слито {merge}, {said}"
             await _journal(s, row, card, DEPLOYED, text, utc_naive_now(), {"merge": merge, "deploy": deploy})
             result, rest = await owner_text(s, row, pull_body)
             if rest:

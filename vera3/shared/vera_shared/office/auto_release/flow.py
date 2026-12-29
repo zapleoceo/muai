@@ -82,6 +82,10 @@ async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
     if pull["base"]["ref"] != rule.branch:
         await back(release, f"слит ({merge}) в {pull['base']['ref']}, а выкладка идёт из {rule.branch}.")
         return
+    if await gh.skips_ci(rule, release.pr):
+        for card in release.ours:
+            await finish(card, merge=merge, said="выкладка не нужна, эти файлы её не запускают", pull_body=pull.get("body"))
+        return
     out = await gh.deployed(rule, merge)
     if out.state == "running":
         return
@@ -98,7 +102,7 @@ async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
 
 async def _deployed(gh: GitHub, release: Release, pull: Row, deploy: Row) -> None:
     """Прод обновлён. Карточка закрывается, когда зелёный и полный прогон после слияния, если он в репозитории есть."""
-    said = ""
+    said = f"выкладка подтверждена: {deploy['html_url']}"
     if release.rule.after:
         full = await gh.checked(release.rule, pull["merge_commit_sha"])
         if full.state == "red":
@@ -109,9 +113,9 @@ async def _deployed(gh: GitHub, release: Release, pull: Row, deploy: Row) -> Non
                                 "Запустите его и проверьте результат.")
         if full.state != "green":
             return
-        said = f". Полный прогон: {full.run['html_url']}"
+        said += f". Полный прогон: {full.run['html_url']}"
     for card in release.ours:
-        await finish(card, merge=pull["merge_commit_sha"], deploy=deploy["id"], link=deploy["html_url"], said=said,
+        await finish(card, merge=pull["merge_commit_sha"], deploy=deploy["id"], said=said,
                      pull_body=pull.get("body"))
 
 

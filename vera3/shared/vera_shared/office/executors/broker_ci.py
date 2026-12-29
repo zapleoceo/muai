@@ -242,7 +242,8 @@ async def _look(client: httpx.AsyncClient, card: _Card) -> None:
     if state.outcome == "red":
         await _request(card, "CI красный до применения патча", None)
     elif state.outcome == "green":
-        await _request(card, "CI исходного PR зелёный", RELEASE_CI if card.check.repo == "muai" else None,
+        said = "CI исходного PR зелёный" if state.run else "CI не нужен: изменённые файлы его не запускают"
+        await _request(card, said, RELEASE_CI if state.run and card.check.repo == "muai" else None,
                        verified_green=True)
     elif state.outcome == "moved":
         await _watch(card, replace(card.check, head_sha=state.head_sha),

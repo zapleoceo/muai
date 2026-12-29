@@ -11,7 +11,7 @@ from typing import Any, Literal
 import httpx
 
 from vera_shared.office.auto_release.config import GITHUB_OWNER, Rule
-from vera_shared.office.executors.broker_ci_github import failures
+from vera_shared.office.executors.broker_ci_github import changed_files, failures, skips_ci
 from vera_shared.office.executors.broker_pr import API
 from vera_shared.room.ci_wait import CiCheck
 
@@ -192,11 +192,8 @@ class GitHub:
         found = await self._get(rule, "pulls", state="all", head=head)
         return found[0]["number"] if found else None
 
+    async def skips_ci(self, rule: Rule, number: int) -> bool:
+        return await skips_ci(self._http, rule.repo, number)
+
     async def has_migration(self, rule: Rule, number: int) -> bool:
-        for page in range(1, 31):  # GitHub отдаёт не больше 3000 файлов
-            files = await self._get(rule, f"pulls/{number}/files", per_page=100, page=page)
-            if any(_MIGRATION.search(f["filename"]) for f in files):
-                return True
-            if len(files) < 100:
-                break
-        return False
+        return any([_MIGRATION.search(name) async for name in changed_files(self._http, rule.repo, number)])

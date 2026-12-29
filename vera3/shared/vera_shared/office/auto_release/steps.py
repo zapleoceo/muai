@@ -40,6 +40,8 @@ async def ci_ready(gh: GitHub, release: Release, pull: dict[str, Any], mark: str
         return True
     if ci.state == "running":
         return False
+    if ci.run is None and not pull["draft"] and await gh.skips_ci(rule, pull["number"]):
+        return True
     whose = "" if pull["number"] == release.pr else f"отмена PR #{pull['number']}: "
     if ci.state == "red" and ci.run:
         await back(release, f"{whose}CI красный на {sha}.\n{await gh.why_red(rule, pull['number'], ci.run)}")

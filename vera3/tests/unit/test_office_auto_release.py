@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -61,7 +63,7 @@ class Hub:
         self.pr["base"]["ref"] = self.rule.branch
         self.undo: dict | None = None
         self.merge_answer, self.retry_answer, self.revert_answer = 200, 201, "ok"
-        self.since, self.files = [""], ["menu.py"]
+        self.since, self.files = [""], ["vera3/menu.py"]
         self.runs: list[dict] = []
         self.short: set[int] = set()
         self.before = OLD
@@ -141,6 +143,8 @@ class Hub:
             return httpx.Response(200, json={"parents": [{"sha": self.before}, {"sha": SHA}]})
         if path == "pulls/7/files":
             return httpx.Response(200, json=[{"filename": name} for name in self.files])
+        if path == "pulls/8/files":
+            return httpx.Response(200, json=[{"filename": "vera3/menu.py"}])
         if path == "actions/runs":
             asked = request.url.params
             rows = [r for r in self.runs if (r["event"] == "pull_request" and r["head_sha"] == asked["head_sha"]
@@ -316,6 +320,26 @@ async def test_card_is_returned_when_the_full_run_never_started(sqlite_db, quick
     assert card.status == "open" and "полный прогон после слияния не начался" in card.note and quick.calls == ["merge"]
 
 
+async def test_pr_that_starts_no_ci_is_merged_and_closed_at_once(sqlite_db, quick) -> None:
+    quick.files = ["vera3/docs/office-dispatch.md", "README.md"]
+    await _handed(sqlite_db)
+    await _ticks(quick, 3)
+    card = await _card(sqlite_db)
+    assert quick.calls == ["merge"] and card.status == "done" and "выкладка не нужна" in card.note
+
+
+async def test_paths_that_start_ci_match_the_workflow() -> None:
+    text = (Path(__file__).parents[3] / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    blocks = re.findall(r"    paths:\n((?:      - '.*'\n)+)", text)
+    assert [re.findall(r"'(.*)'", block) for block in blocks] == [
+        ["vera3/**", "!vera3/docs/**/*.md", ".github/workflows/deploy.yml"]] * 2, "поправьте Rule.paths для muai"
+    rule = RULES["muai"]
+    assert rule.skips_ci(["vera3/docs/a.md", "vera3/docs/b/c.md", "CLAUDE.md"])
+    assert not any(rule.skips_ci(["vera3/docs/a.md", name]) for name in (
+        "vera3/docs/a.png", "vera3/shared/a.md", ".github/workflows/deploy.yml"))
+    assert not RULES["sim"].skips_ci(["README.md"])
+
+
 async def test_fresh_red_check_beats_an_older_green_one(sqlite_db, quick) -> None:
     await _handed(sqlite_db)
     quick.run("success", full=False)
@@ -422,7 +446,7 @@ async def _merged(db, hub) -> dict:
 
 @pytest.mark.parametrize("migration", [False, True])
 async def test_failed_deploy_is_retried_once_then_reverted(sqlite_db, hub, migration) -> None:
-    hub.files = ["infra/migrations/155_x.sql"] if migration else ["menu.py"]
+    hub.files = ["vera3/infra/migrations/155_x.sql"] if migration else ["vera3/menu.py"]
     run = await _merged(sqlite_db, hub)
     await _ticks(hub, 2)
     assert hub.calls == ["merge", "retry"]

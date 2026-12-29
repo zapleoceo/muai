@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from vera_shared import flags
@@ -17,17 +19,24 @@ class Rule:
     """ci и deploy: файлы workflow проверки PR и выкладки.
     full: выкладка этого репозитория ещё требует полный прогон PR; начало имени задания, которого в коротком нет.
     None: достаточно любого успешного прогона PR.
-    after: имя (run-name) полного прогона основной ветки после слияния. None: такого прогона ещё нет."""
+    after: имя (run-name) полного прогона основной ветки после слияния. None: такого прогона ещё нет.
+    paths: файлы, правка которых запускает CI и выкладку, как `paths` в workflow. None: любые."""
     repo: str
     branch: str
     ci: str
     deploy: str
     full: str | None = None
     after: str | None = None
+    paths: str | None = None
+
+    def skips_ci(self, files: Iterable[str]) -> bool:
+        """Ни один файл не запускает CI, значит, ждать нечего: ни прогона, ни выкладки не будет."""
+        return self.paths is not None and not any(re.fullmatch(self.paths, name) for name in files)
 
 
 RULES = {rule.repo: rule for rule in (
-    Rule("muai", "master", "deploy", "deploy", after="Full tests of master"),
+    Rule("muai", "master", "deploy", "deploy", after="Full tests of master",
+         paths=r"vera3/(?!docs/.*\.md$).+|\.github/workflows/deploy\.yml"),
     Rule("AIbroker", "master", "deploy", "deploy", "integration"),
     Rule("sniffer", "master", "quality", "deploy", "ruff · mypy · pytest"),
     Rule("veranda_my", "main", "ci", "deploy", "MCP на MariaDB"),
