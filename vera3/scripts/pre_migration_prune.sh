@@ -17,9 +17,10 @@ take_lock
 copies=()
 for path in "$COPIES"/vera-pre-migration-*.dump; do   # раскрывается по порядку имён, старые первыми
     [[ "${path##*/}" =~ ^vera-pre-migration-[0-9]{8}-[0-9]{6}-[0-9]+\.dump$ ]] || continue
-    [ -f "$path" ] && [ ! -L "$path" ] && copies+=("$path")
+    # Без .sha256 копия не проверена: место исправной не занимает и здесь не удаляется.
+    [ -f "$path" ] && [ ! -L "$path" ] && [ -f "$path.sha256" ] && copies+=("$path")
 done
 for ((i = 0; i < ${#copies[@]} - KEEP; i++)); do
-    rm -f -- "${copies[i]}.sha256" "${copies[i]}"
+    rm -f -- "${copies[i]}" "${copies[i]}.sha256"   # сначала копия: без суммы её больше никто не уберёт
     echo "старая копия базы удалена: ${copies[i]##*/}"
 done

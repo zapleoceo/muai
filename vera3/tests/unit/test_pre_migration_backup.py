@@ -89,6 +89,20 @@ def test_two_newest_copies_are_chosen_by_name(stack, count):
     assert set(_names(stack)) == {folder.name, *names[-2:], *(f"{name}.sha256" for name in names[-2:])}
 
 
+def test_a_dump_without_its_sum_takes_no_place_and_stays(stack):
+    copies = stack.state / "copies"
+    copies.mkdir()
+    names = [f"vera-pre-migration-2026122{day}-010101-7.dump" for day in range(6)]
+    unpaired = {names[0], names[4], names[5]}
+    for name in names:
+        (copies / name).write_bytes(b"x")
+        if name not in unpaired:
+            (copies / f"{name}.sha256").write_bytes(b"x")
+    done = _prune(stack)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert set(_names(stack)) == {*unpaired, *names[2:4], *(f"{name}.sha256" for name in names[2:4])}
+
+
 def test_no_folder_of_copies_is_not_an_error(stack):
     done = _prune(stack)
     assert (done.returncode, done.stdout) == (0, ""), done.stderr
