@@ -140,6 +140,7 @@ changed files, the tests on Postgres (`tests/integration`, `tests/pg`: all of th
 a migration changed, otherwise the changed ones), and the affected screens in Chromium.
 Changed server code also takes the unit tests up to three imports away (at most 150 files) and the
 shared guards of `affected_tests.py`.
+More than 60 selected files run on two machines, split by file (`test` and `test-part-2`).
 The background run takes at most 3 server and 4 Chromium machines at a time (the account has 20 for all
 repositories), so it lasts about twice as long and leaves room for pull request checks. Any change under `console/static/` runs all Chromium tests in the
 eight groups: which tests open a screen cannot be read from the code (#1307, #1305). A green
