@@ -136,8 +136,15 @@ async def _cancelled() -> None:
     for key in stopped:
         async with st.atomic(), st._use() as db:
             task = await _locked(db, office_room(), key)
-            if task and task.status == "blocked" and (last := await _last_block(db, task)):
-                await pm_improvements.release_cancelled(db, task, last)
+            last = await _last_block(db, task) if task else None
+            if not last or not (lack := await pm_improvements.cancelled(db, task, last)):
+                continue
+            linked, task.depends_on = task.depends_on, [dep for dep in task.depends_on if dep != lack.task_id]
+            await db.flush()  # the common check must see the card without the cancelled link
+            if await _find(db, key, last.id, lock=True):
+                await pm_improvements.read_again(db, task, lack)
+            else:
+                task.depends_on = linked
 
 
 def _of(event: Row) -> tuple[str, int]:
@@ -210,7 +217,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
 def _improve(key: str, block: int, ref: str, lack: str) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
-            if found := await _find(db, key, block, lock=True):
+            if found := await _locked_find(db, key, block):
                 await pm_improvements.link(db, found.task, block, ref, lack, found.reason)
 
     return roles.Done("Нехватка исполнителя стала доработкой", effect)

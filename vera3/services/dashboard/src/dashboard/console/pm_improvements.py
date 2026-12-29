@@ -60,16 +60,17 @@ async def link(db: AsyncSession, task: Task, block: int, ref: str, lack: str, re
     return key
 
 
-async def release_cancelled(db: AsyncSession, task: Task, last: Event) -> bool:
-    """A cancelled improvement never becomes done. The card gets a new block and PM reads it again."""
+async def cancelled(db: AsyncSession, task: Task, last: Event) -> Task | None:
+    """The cancelled improvement that the last block of the card names. It never becomes done."""
     key = (last.text or "").removeprefix("depends_on=")
     if last.agent != pm_engine.PM or key == last.text or key not in (task.depends_on or ()):
-        return False
+        return None
     lack = await db.get(Task, (task.room, key))
-    if lack is None or lack.status != "cancelled":
-        return False
-    task.depends_on = [dep for dep in task.depends_on if dep != key]
+    return lack if lack and lack.status == "cancelled" else None
+
+
+async def read_again(db: AsyncSession, task: Task, lack: Task) -> None:
+    """The card gets a new block and PM reads it again."""
     await record_event(db, room=task.room, task_id=task.task_id, kind="blocked", agent=pm_engine.PM,
                        source_kind=SERVICE, fencing_token=task.fencing_token,
-                       text=f"Доработка {key} отменена, а без неё работа стояла: {lack.title}")
-    return True
+                       text=f"Доработка {lack.task_id} отменена, а без неё работа стояла: {lack.title}")

@@ -36,6 +36,13 @@ async def _open(events, key="t"):
     return (await _row(key)).depends_on[0]
 
 
+async def _set(fields):
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        for name, value in fields.items():
+            setattr(row, name, value)
+
+
 async def _close(key, status):
     async with get_session() as db:
         (await db.get(RoomTaskRow, ("main", key))).status = status
@@ -78,6 +85,31 @@ async def test_a_cancelled_improvement_is_read_again(sqlite_db, events):
     await pm_blocks.intake()
     async with get_session() as db:
         assert len(list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "blocked")))) == count
+
+
+@pytest.mark.parametrize("hold", [{"priority": 3}, {"waiting_decision_owner": "owner"}, {"personal": True}])
+async def test_a_held_card_keeps_its_cancelled_improvement_until_the_hold_ends(sqlite_db, events, hold):
+    lack = await _open(events)
+    before = {name: getattr(await _row(), name) for name in hold}
+    await _set(hold)
+    await _close(lack, "cancelled")
+    await pm_blocks.intake()
+    assert (await _row()).depends_on == [lack]
+    await _set(before)
+    await pm_blocks.intake()
+    assert (await _row()).depends_on == []
+
+
+async def test_a_pause_during_the_answer_does_not_lose_the_lack(sqlite_db, events):
+    await _block(reason="нет доступа к журналам сборки")
+    event = await _event(events)
+    done = await _run(event, _reply("lack", text=LACK))
+    await _set({"priority": 3})
+    with pytest.raises(pm_blocks.Held):
+        await _finish(done)
+    await _set({"priority": 2})
+    await _finish(await _run(event, _reply("lack", text=LACK)))
+    assert (await _row()).depends_on
 
 
 async def test_an_improvement_asks_instead_of_opening_another(sqlite_db, events):
