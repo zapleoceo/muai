@@ -91,6 +91,7 @@
 |---|---|
 | [finance-overview.md](./finance-overview.md) | Источники, история, безопасная автоматизация |
 | [finance-store.md](./finance-store.md) | Хранилище Финансов (`fin_*`), служба синхронизации |
+| [finance-poster-1259-verification.md](./finance-poster-1259-verification.md) | Проверка синхронизации и принадлежности операций Poster |
 | [finance-receipts.md](./finance-receipts.md) | Чеки и операции |
 | [finance-explain.md](./finance-explain.md) | Понимание транзакций |
 | [finance-fx.md](./finance-fx.md) | Курсы валют (`fx_rates`) |
