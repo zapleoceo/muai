@@ -316,3 +316,115 @@ async def test_hint_tells_how_to_write_the_mark(sqlite_db):
     await change(DEP, personal=True, status="in_progress")
     with reading_as(False):
         assert DEP not in (await wait(f"жду {DEP}"))["wait_hint"]
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_claim_milestone_requires_a_real_lease_and_wakes_once(sqlite_db, expired):
+    await held(CARD)
+    await tasks.open_task(room=R, task_id=DEP, agent="dot", project="muai", title=DEP,
+                          paths=None, responsible="claude", auto_pickup=True, next_action="do")
+    await wait(f"claimed={DEP}")
+    now = utc_naive_now() + timedelta(minutes=11 if expired else 1)
+    assert not await free_ready_cards(now)
+    assert (await card()).waiting_until
+    await tasks.claim(task_id=DEP, lease_seconds=14400, **WHO)
+    assert await free_ready_cards(now) == [CARD]
+    assert not await free_ready_cards(now)
+    row = await card()
+    assert not row.waiting_until and not row.waiting_reason
+    if expired:
+        assert row.status == "open" and row.lease_holder is None
+    else:
+        assert row.status == "in_progress" and row.lease_holder == "claude"
+        assert row.fencing_token == 1 and row.next_checkpoint_at <= row.lease_until
+
+
+@pytest.mark.parametrize("case", ["paused", "hold", "new_lease", "pending", "expired", "prose"])
+async def test_claim_wait_safeguards(sqlite_db, case):
+    await held(DEP)
+    await held(CARD)
+    await wait(("See " if case == "prose" else "") + f"claimed={DEP}")
+    now = utc_naive_now() + timedelta(minutes=1)
+    if case == "paused":
+        await change(CARD, waiting_decision_owner="owner")
+    if case == "hold":
+        await change(CARD, recovery_hold=True)
+    if case == "new_lease":
+        await change(CARD, fencing_token=2)
+    if case == "pending":
+        await change(CARD, pending_handoff_to="other")
+    if case == "expired":
+        await change(DEP, lease_until=now)
+    assert not await free_ready_cards(now)
+    assert (await card()).waiting_until
+
+
+async def test_claim_wait_cannot_target_personal_or_self(sqlite_db):
+    await held(CARD)
+    await held(DEP, personal=True)
+    for key in (CARD, DEP):
+        with pytest.raises(ValueError, match="visible active"):
+            await wait(f"claimed={key}")
+    assert not (await card()).waiting_until
+
+
+@pytest.mark.parametrize("kind", ["qa_passed", "qa_deployed"])
+@pytest.mark.parametrize("expired", [False, True])
+async def test_claim_notice_does_not_requeue_review(sqlite_db, kind, expired):
+    from vera_shared.room.review_guard import under_review
+    from vera_shared.room.task_events import record_event
+
+    await held(DEP)
+    await held(CARD)
+    async with get_session() as db:
+        await record_event(db, room=R, task_id=CARD, kind=kind, agent="office-qa",
+                           source_kind="service", fencing_token=1)
+    await wait(f"claimed={DEP}")
+    now = utc_naive_now() + timedelta(minutes=11 if expired else 1)
+    assert await free_ready_cards(now) == ([] if expired else [CARD])
+    assert not await free_ready_cards(now)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, (R, CARD))
+        assert await under_review(db, row)
+        assert row.status == "in_progress" and row.lease_holder == "claude"
+        assert bool(row.waiting_until) == expired and row.fencing_token == 1
+
+
+async def test_claim_wait_canonical_whitespace_and_target_reconnect(sqlite_db):
+    from vera_shared.room.lease_instances import register_instance
+
+    await held(CARD)
+    await tasks.open_task(room=R, task_id=DEP, agent="dot", project="muai", title=DEP,
+                          paths=None, responsible="claude", auto_pickup=True, next_action="do")
+    await wait(f"  claimed={DEP}  ")
+    assert (await card()).waiting_reason == f"claimed={DEP}"
+    session = await register_instance(principal="claude", label="test")
+    for i in range(2):
+        if i:
+            session = await register_instance(principal="claude", resume=session["instance"])
+        await tasks.claim(task_id=DEP, lease_seconds=3600, instance=session["instance"], **WHO)
+    assert (await card(DEP)).fencing_token == 2
+    assert await free_ready_cards(utc_naive_now()) == [CARD]
+    assert not (await card()).waiting_until
+
+
+async def test_claim_wait_filters_other_modes_before_selecting_evidence(sqlite_db):
+    from vera_shared.room.task_events import record_event
+
+    await held(CARD)
+    await held(DEP)
+    await wait(f"claimed={DEP}")
+    await change(DEP, fencing_token=2, holder_instance="live", holder_epoch=2)
+
+    async def write(mode):
+        async with get_session() as db:
+            await record_event(db, room=R, task_id=DEP, agent="claude", kind="rebind",
+                               fencing_token=2, data={"mode": mode, "from_instance": "live",
+                                                      "to_instance": "live", "epoch": 2})
+
+    await write("renewed")
+    assert not await free_ready_cards(utc_naive_now())
+    await write("rebind")
+    await write("renewed")
+    assert await free_ready_cards(utc_naive_now()) == [CARD]
+    assert not await free_ready_cards(utc_naive_now())
