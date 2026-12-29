@@ -21,7 +21,6 @@ signed, dashboard = pult.signed, pult.dashboard
 READ, DECIDE = "GET finance/poster/review/{ident}", "POST finance/poster/review"
 ID = f"deposit:{kit.TOPUP}-3"
 CLIENT = httpx.AsyncClient
-SAID = "Сумма и день совпали с выпиской"
 
 
 class Agent:
@@ -37,8 +36,8 @@ class Agent:
     async def read(self, ident=ID):
         return await self.call(READ, path={"ident": ident})
 
-    async def decide(self, mine, seen, ident=ID, basis=SAID):
-        return await self.call(DECIDE, body={"id": ident, "seen": seen, "mine": mine, "basis": basis})
+    async def decide(self, mine, seen, ident=ID):
+        return await self.call(DECIDE, body={"id": ident, "seen": seen, "mine": mine})
 
 
 @pytest_asyncio.fixture
@@ -69,7 +68,7 @@ async def test_catalog_describes_both_operations(agent):
     found = await agent.call(name="pult_catalog", search="poster")
     assert found["operations"] == [READ, DECIDE]
     body = (await agent.call(DECIDE, name="pult_catalog"))["body"]
-    assert set(body["properties"]) == {"id", "seen", "mine", "basis"}
+    assert set(body["properties"]) == {"id", "seen", "mine"}
 
 
 async def test_yes_no_and_reopen_are_read_back_and_touch_nothing_else(agent, cafe):
@@ -81,7 +80,7 @@ async def test_yes_no_and_reopen_are_read_back_and_touch_nothing_else(agent, caf
         answered = (await agent.decide(mine, row["seen"]))["data"]
         assert (answered["review"], answered["account_owner"], answered["decision"]["mine"]) == (review, owner, mine)
         assert (await agent.read())["data"] == answered
-        assert (answered["decision"]["by"], answered["decision"]["basis"]) == ("agent:claude", SAID)
+        assert answered["decision"]["by"] == "agent:claude"
     reopened = (await agent.decide(None, row["seen"]))["data"]
     assert reopened == row == (await agent.read())["data"]
     assert (await saved())["decisions"] == {}
@@ -99,7 +98,7 @@ async def test_repeat_writes_nothing(agent):
     assert "decisions" not in await saved()
     first = await agent.decide(True, seen)
     doc = await saved()
-    assert await agent.decide(True, seen, basis="Повтор") == first
+    assert await agent.decide(True, seen) == first
     assert await saved() == doc
 
 
@@ -112,12 +111,6 @@ async def test_wrong_or_stale_decision_is_refused(agent, change, status):
     refused = await agent.decide(**{"mine": True, "seen": seen, **change})
     assert (refused["ok"], refused["status"]) == (False, status)
     assert await saved() == doc
-
-
-async def test_note_is_optional(agent):
-    seen = (await agent.read())["data"]["seen"]
-    answered = await agent.call(DECIDE, body={"id": ID, "seen": seen, "mine": True})
-    assert (answered["data"]["decision"]["by"], answered["data"]["decision"]["basis"]) == ("agent:claude", "")
 
 
 async def test_changed_operation_needs_a_new_answer(agent, cafe):
@@ -147,8 +140,8 @@ async def test_only_permitted_clients_reach_it(agent):
 async def test_decision_of_the_owner_is_told_from_an_agent(sqlite_db, cafe):
     await poster_sync.tick()
     row = await kit.decide(kit.TOPUP, "3", True)
-    assert (row["decision"]["by"], row["decision"]["basis"]) == ("owner", "")
+    assert row["decision"]["by"] == "owner"
     doc = await saved()
-    doc["decisions"] = {k: {f: v for f, v in d.items() if f not in ("by", "basis")} for k, d in doc["decisions"].items()}
+    doc["decisions"] = {k: {f: v for f, v in d.items() if f != "by"} for k, d in doc["decisions"].items()}
     await st.edit(poster_review.STORE, poster.account_scope(), doc["rev"], doc)  # так записаны прежние решения
     assert (await kit.poster_overview.one(row["id"]))["decision"]["by"] == "owner"

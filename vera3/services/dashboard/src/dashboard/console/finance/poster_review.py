@@ -26,7 +26,6 @@ class Decision(BaseModel):
     id: str = Field(max_length=64)
     seen: str = Field(max_length=64)
     mine: bool | None = Field(description="true — операция владельца, false — не его, null — вернуть на проверку")
-    basis: str = Field(default="", max_length=500, description="Заметка, почему решено так. Необязательна")
 
 
 async def load(scope: str) -> dict:
@@ -55,7 +54,7 @@ async def decide(scope: str, change: Decision) -> dict:
         if change.mine is not None:
             decisions[key(row["op"], row["number"])] = {
                 "mine": change.mine, "seen": change.seen, "comment": row["comment"], "at": st.clock(),
-                "by": f"agent:{ACTOR.get() or 'mcp'}" if VIA_MCP.get() else OWNER, "basis": change.basis.strip()}
+                "by": f"agent:{ACTOR.get() or 'mcp'}" if VIA_MCP.get() else OWNER}
         repeated = old is None if change.mine is None else old and (old["mine"], old["seen"]) == (change.mine, change.seen)
         if not repeated:
             await _save(scope, doc, decisions=decisions)
@@ -67,7 +66,7 @@ def answer(row: Mapping, doc: Mapping) -> dict | None:
     if decided(row, doc.get("decisions", {})) is None:
         return None
     saved = doc["decisions"][key(row["op"], row["number"])]
-    return {"mine": saved["mine"], "at": saved["at"], "by": saved.get("by", OWNER), "basis": saved.get("basis", "")}
+    return {"mine": saved["mine"], "at": saved["at"], "by": saved.get("by", OWNER)}
 
 
 async def remember(scope: str, skipped: Mapping[str, Span], clear: Iterable[str] = (), asked: Iterable[str] = ()) -> int:
