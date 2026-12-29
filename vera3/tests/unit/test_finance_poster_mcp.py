@@ -1,0 +1,148 @@
+"""Решение владельца по операции Poster через MCP: от токена агента до документа решений. Данные вымышленные."""
+from __future__ import annotations
+
+from datetime import date
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import pytest_asyncio
+import test_finance_poster as kit
+import test_pult_mcp as pult
+from dashboard.console.finance import ledger, poster, poster_review, poster_sync
+from dashboard.console.studio_team import state as st
+from sqlalchemy import text
+from test_mcp_auth import CODEX_TOKEN
+from vera_shared.db.engine import get_session
+
+pytestmark = pytest.mark.asyncio
+server, cafe = kit.server, kit.cafe
+signed, dashboard = pult.signed, pult.dashboard
+READ, DECIDE = "GET finance/poster/review/{ident}", "POST finance/poster/review"
+ID = f"deposit:{kit.TOPUP}-3"
+CLIENT = httpx.AsyncClient
+SAID = "Владелец ответил в чате 29.12, 12:00"
+
+
+class Agent:
+    """Каждый вызов приходит своим подключением, как у настоящего агента."""
+
+    async def raw(self, op="", **args):
+        async with pult._open_client() as client:
+            return await pult._tool(client, op, **args)
+
+    async def call(self, op="", **args):
+        return (await self.raw(op, **args))["structuredContent"]
+
+    async def read(self, ident=ID):
+        return await self.call(READ, path={"ident": ident})
+
+    async def decide(self, mine, seen, ident=ID, basis=SAID):
+        return await self.call(DECIDE, body={"id": ident, "seen": seen, "mine": mine, "basis": basis})
+
+
+@pytest_asyncio.fixture
+async def agent(sqlite_db, cafe, dashboard, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
+    # Подменный ответ Poster нужен только самому чтению Poster, а не клиенту MCP.
+    monkeypatch.setattr(poster, "httpx", SimpleNamespace(**{**vars(httpx), "AsyncClient": httpx.AsyncClient}))
+    monkeypatch.setattr(httpx, "AsyncClient", CLIENT)
+    await poster_sync.tick()
+    return Agent()
+
+
+async def saved():
+    return await poster_review.load(poster.account_scope())
+
+
+async def ledger_rows():
+    """Всё, что записано в базу, кроме самого документа решений."""
+    async with get_session() as s:
+        tables = [t for t in (await s.scalars(text("SELECT name FROM sqlite_master WHERE type = 'table'"))) if t.startswith("fin_")]
+        counts = {t: await s.scalar(text(f"SELECT count(*) FROM {t}")) for t in tables}
+        kinds = (await s.execute(text("SELECT kind, count(*) FROM console_studio_items WHERE kind != :own GROUP BY kind ORDER BY kind"),
+                                 {"own": poster_review.STORE})).all()
+    return counts, [tuple(k) for k in kinds]
+
+
+async def test_catalog_describes_both_operations(agent):
+    found = await agent.call(name="pult_catalog", search="poster")
+    assert found["operations"] == [READ, DECIDE]
+    body = (await agent.call(DECIDE, name="pult_catalog"))["body"]
+    assert set(body["properties"]) == {"id", "seen", "mine", "basis"}
+
+
+async def test_yes_no_and_reopen_are_read_back_and_touch_nothing_else(agent, cafe):
+    before, facts, calls = await ledger_rows(), {k: dict(v) for k, v in cafe.rows.items()}, len(cafe.calls)
+    row = (await agent.read())["data"]
+    assert (row["id"], row["signed_amount"], row["source_state"], row["review"], row["decision"]) == (
+        ID, "9", "charged", "pending", None)
+    for mine, review, owner in ((True, "decided", "self"), (False, "decided", "unknown")):
+        answered = (await agent.decide(mine, row["seen"]))["data"]
+        assert (answered["review"], answered["account_owner"], answered["decision"]["mine"]) == (review, owner, mine)
+        assert (await agent.read())["data"] == answered
+        assert (answered["decision"]["by"], answered["decision"]["basis"]) == ("agent:claude", SAID)
+    reopened = (await agent.decide(None, row["seen"]))["data"]
+    assert reopened == row == (await agent.read())["data"]
+    assert (await saved())["decisions"] == {}
+    assert await ledger_rows() == before and cafe.rows == facts and len(cafe.calls) == calls
+
+
+async def test_sign_is_the_one_of_the_source(agent):
+    row = (await agent.read(f"deposit:{kit.DIVIDEND}-6"))["data"]
+    assert (row["amount"], row["sign"], row["signed_amount"]) == ("6", "", "6")
+
+
+async def test_repeat_writes_nothing(agent):
+    seen = (await agent.read())["data"]["seen"]
+    await agent.decide(None, seen)
+    assert "decisions" not in await saved()
+    first = await agent.decide(True, seen)
+    doc = await saved()
+    assert await agent.decide(True, seen, basis="Повтор") == first
+    assert await saved() == doc
+
+
+@pytest.mark.parametrize(("change", "status"), [
+    ({"ident": f"deposit:{kit.TOPUP}-999"}, 404), ({"ident": "deposit:deposit_charge-11"}, 404), ({"ident": "3"}, 404),
+    ({"seen": "0" * 64}, 409), ({"seen": ""}, 409), ({"basis": ""}, 422), ({"basis": "  "}, 422)])
+async def test_wrong_or_ungrounded_decision_is_refused(agent, change, status):
+    seen = (await agent.read())["data"]["seen"]
+    doc = await saved()
+    refused = await agent.decide(**{"mine": True, "seen": seen, **change})
+    assert (refused["ok"], refused["status"]) == (False, status)
+    assert await saved() == doc
+
+
+async def test_changed_operation_needs_a_new_answer(agent, cafe):
+    seen = (await agent.read())["data"]["seen"]
+    await agent.decide(True, seen)
+    cafe.flows["70"][2]["amount"] = "1900"
+    await poster_sync.tick()
+    row = (await agent.read())["data"]
+    assert (row["signed_amount"], row["review"], row["decision"]) == ("19", "pending", None)
+    assert (await agent.decide(True, seen))["status"] == 409
+    assert (await agent.read())["data"] == row
+
+
+async def test_operation_of_another_client_is_not_found(agent, monkeypatch):
+    seen = (await agent.read())["data"]["seen"]
+    monkeypatch.setenv("VERA_POSTER_CLIENT_ID", "777")
+    assert [(await agent.read())["status"], (await agent.decide(True, seen))["status"]] == [404, 404]
+    assert await saved() == {}
+
+
+async def test_only_permitted_clients_reach_it(agent):
+    for token, hub in ((CODEX_TOKEN, ""), (CODEX_TOKEN + "h", ""), (CODEX_TOKEN + "h", "codex"), (pult.ROOM_CLAUDE, "dot")):
+        refused = await agent.raw(READ, token=token, hub=hub, path={"ident": ID})
+        assert refused["isError"]
+
+
+async def test_owner_answers_in_the_console_without_grounds(sqlite_db, cafe):
+    await poster_sync.tick()
+    row = await kit.decide(kit.TOPUP, "3", True)
+    assert (row["decision"]["by"], row["decision"]["basis"]) == ("owner", "")
+    doc = await saved()
+    doc["decisions"] = {k: {f: v for f, v in d.items() if f not in ("by", "basis")} for k, d in doc["decisions"].items()}
+    await st.edit(poster_review.STORE, poster.account_scope(), doc["rev"], doc)  # так записаны прежние решения
+    assert (await kit.poster_overview.one(row["id"]))["decision"]["by"] == "owner"
