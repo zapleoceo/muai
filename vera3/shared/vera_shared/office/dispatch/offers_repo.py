@@ -27,6 +27,7 @@ from vera_shared.timeutil import utc_naive_now
 
 #: столько же живёт готовность исполнителя (enrollment.READY_TTL_S): дольше молчит — его нет
 SUBMITTER_SILENT = timedelta(minutes=3)
+DEPENDENCY_READY = "dependency_ready"
 _GONE = ("offline", "disabled", "archived")
 
 
@@ -135,10 +136,12 @@ def _starts_first_window() -> ColumnElement[bool]:
     return and_(~earlier_offer, or_(
         and_(event.kind == "unblocked", event.agent == "owner", event.source_kind == HUMAN,
              event.data["auto_pickup"].as_boolean().is_(True)),
-        and_(event.kind == "watchdog_action", event.agent == "watchdog", event.source_kind == SERVICE,
-             event.data["action"].as_string() == "pm_requeue",
-             event.text.startswith("Все указанные зависимости выполнены"),
-             event.data["verify"].as_boolean().is_not(True)),
+        and_(event.kind == "watchdog_action", event.agent == "watchdog", event.source_kind == SERVICE, or_(
+            event.data["action"].as_string() == DEPENDENCY_READY,
+            and_(event.data["action"].as_string() == "pm_requeue",
+                 event.text.startswith("Все указанные зависимости выполнены"),
+                 event.data["verify"].as_boolean().is_not(True)),
+        )),
     ))
 
 

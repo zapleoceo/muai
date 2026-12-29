@@ -4,14 +4,21 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime
 
 import asyncpg
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_engine, get_session
+from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import delivered, pm_owner_choice
+from vera_shared.office.dispatch.canary import is_canary
+from vera_shared.office.dispatch.offers_repo import (
+    DEPENDENCY_READY,
+    can_receive_offer,
+)
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.janitor.prs import known_repos
 from vera_shared.office.janitor.service import pr_refs_of
@@ -20,8 +27,10 @@ from vera_shared.room.answer_requeue import PAUSE_PRIORITY
 from vera_shared.room.owner_block import owner_block
 from vera_shared.room.personal import is_personal
 from vera_shared.room.release_wait import exact_release_report
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
-from vera_shared.room.task_status import BLOCKED, DONE
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_status import BLOCKED, DONE, OPEN
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -38,15 +47,13 @@ async def _parents(room: str, child: str) -> list[str]:
             entries = func.json_each(Task.depends_on).table_valued("value")
             member = select(entries.c.value).where(entries.c.value == child).correlate(Task).exists()
         return list(await db.scalars(select(Task.task_id).where(
-            Task.room == room, Task.status == BLOCKED, Task.auto_pickup, member,
+            Task.room == room, Task.status.in_((BLOCKED, OPEN)), Task.auto_pickup, member,
             Task.task_id != child,
         ).order_by(Task.task_id)))
 
 
 async def _release_needs_coordination(db: AsyncSession, row: Task) -> bool:
     # A link alone proves nothing. Leave ambiguous submissions to the normal release path.
-    if await delivered.delivery(db, row):
-        return False
     if exact_release_report(row) or pr_refs_of(row, known_repos()):
         return True
     data = Event.data
@@ -57,10 +64,28 @@ async def _release_needs_coordination(db: AsyncSession, row: Task) -> bool:
     ).limit(1)))
 
 
+async def _wake_open(db: AsyncSession, row: Task, now: datetime) -> bool:
+    if not is_canary(row.project) or not await can_receive_offer(db, row, now, "watchdog"):
+        return False
+    if await db.scalar(select(exists().where(Offer.room == row.room, Offer.task_id == row.task_id))):
+        return False
+    if await db.scalar(select(exists().where(
+        Event.room == row.room, Event.task_id == row.task_id, Event.fencing_token == row.fencing_token,
+        Event.kind == "watchdog_action", Event.agent == "watchdog", Event.source_kind == SERVICE,
+        Event.data["action"].as_string() == DEPENDENCY_READY,
+    ))):
+        return False
+    await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
+                       agent="watchdog", source_kind=SERVICE, fencing_token=row.fencing_token,
+                       text="Все указанные зависимости выполнены",
+                       data={"action": DEPENDENCY_READY})
+    return True
+
+
 async def _recheck(room: str, parent: str, child: str) -> bool:
     async with get_session() as db:
         row = await db.get(Task, (room, parent), with_for_update={"skip_locked": True})
-        if (not row or row.status != BLOCKED or child not in (row.depends_on or ())
+        if (not row or row.status not in (BLOCKED, OPEN) or child not in (row.depends_on or ())
                 or not row.auto_pickup or row.pending_handoff_to or row.priority >= PAUSE_PRIORITY
                 or is_personal(row)):
             return False
@@ -69,8 +94,13 @@ async def _recheck(room: str, parent: str, child: str) -> bool:
             return False
         if (await owner_block(db, row)).active or await pm_owner_choice.owner_assigned(db, row):
             return False
-        if await attestation_for(db, room, parent) or await _release_needs_coordination(db, row):
+        if await attestation_for(db, room, parent):
             return False
+        proof = await delivered.delivery(db, row)
+        if not proof and await _release_needs_coordination(db, row):
+            return False
+        if row.status == OPEN:
+            return not proof and await _wake_open(db, row, now)
         label = (await attention_map(db, [row], now))[room, parent]
         # The recovery gate rechecks all dependency statuses under this parent lock,
         # including the child from the notification, and writes the ordinary wake event.
