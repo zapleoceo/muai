@@ -39,7 +39,7 @@ KEY_ENV = "OFFICE_BROKER_EXECUTOR_KEY"
 TIMEOUT_S = 20.0
 #: 409 занятого каталога: свой прогон с тем же ключом брокер вернул бы раньше этой проверки
 #: ответы, которые брокер даёт, только когда прогона с этим ключом нет: ключ он сверяет раньше
-NOT_CREATED = ((409, "project_workspace_busy"), (400, "session_id"))
+NOT_CREATED = ((409, "project_workspace_busy"), (409, "executor_slots_full"), (400, "session_id"))
 KEY_CONFLICT = "idempotency_key already used with a different payload"
 #: брокер обновляет каталог из GitHub; nonce Office живёт 60 секунд
 CHECK_TIMEOUT_S = 50.0
@@ -199,7 +199,8 @@ class HttpBrokerJobs:
                               waiting_quota=int(d.get("waiting_quota", 0)),
                               free=int(d.get("free", 0)),
                               projects=frozenset(str(p) for p in d.get("projects") or ()),
-                              account=parse_account(d.get("account")))
+                              account=parse_account(d.get("account")),
+                              path_reservations=d.get("path_reservations") is True)
 
     async def models(self) -> tuple[str, ...]:
         """Подписочные модели для нового выбора, с провайдером: `codex-sub/gpt-6.2-astra`. Без тех,
@@ -225,6 +226,8 @@ class HttpBrokerJobs:
             body |= {"base_branch": req.base_branch, "base_sha": req.base_sha}
         if req.session_id:
             body["session_id"] = req.session_id
+        if req.executor_paths:
+            body["executor_paths"] = req.executor_paths
         entry = await get_agent("office_executor", runtime=True)
         if not req.prompt.strip() or not req.task_id or not req.project_key:
             raise ValueError("Executor requires a project, task and instructions")

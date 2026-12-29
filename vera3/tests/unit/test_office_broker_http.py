@@ -48,11 +48,11 @@ async def test_submit_sends_the_profile_and_project_with_its_own_key(sqlite_db) 
     assert (body["profile"], body["project_key"], body["idempotency_key"]) == (
         "agent-executor", "office", "office:main:t1:3")
     assert body["model"] == "claude-sonnet-5-5"
-    assert not {"base_branch", "base_sha"} & set(body)
+    assert not {"base_branch", "base_sha", "executor_paths"} & set(body)
     assert "allowed_tools" not in body and seen[0].headers["X-Project-Key"] == KEY
 
 
-async def test_submit_names_the_branch_to_continue(sqlite_db) -> None:
+async def test_submit_names_the_branch_to_continue_with_its_paths(sqlite_db) -> None:
     sent: list[dict] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -60,13 +60,16 @@ async def test_submit_names_the_branch_to_continue(sqlite_db) -> None:
         return httpx.Response(202, json={"run_id": 7, "status": "pending"})
 
     await _client(handler).submit(BrokerRunRequest(
-        "agent:claude", "acc", "office", "t1", "do it", "k", base_branch="office/office/run-7", base_sha="a" * 40))
+        "agent:codex", "acc", "office", "t1", "do it", "k", base_branch="office/office/run-7",
+        base_sha="a" * 40, executor_paths=["src/widget.py"]))
+    assert sent[0]["executor_paths"] == ["src/widget.py"]
     assert (sent[0]["base_branch"], sent[0]["base_sha"]) == ("office/office/run-7", "a" * 40)
 
 
 @pytest.mark.parametrize(("status", "text", "no_run"), [
     (400, "session_id was not produced by a previous run of this project", True),
     (409, "project_workspace_busy", True),
+    (409, "executor_slots_full", True),
     (409, "session_id is in use by a run that has not finished", False),
     (409, "idempotency_key already used with a different payload", False), (502, "", False)])
 async def test_only_a_sure_answer_means_there_is_no_run(sqlite_db, status, text, no_run) -> None:
@@ -82,12 +85,14 @@ async def test_only_a_sure_answer_means_there_is_no_run(sqlite_db, status, text,
     assert sent[0]["session_id"] == "s-1" and refused.value.no_run is no_run
 
 
-async def test_capacity_and_events_are_parsed() -> None:
+@pytest.mark.parametrize("flag", [True, None, "true"])
+async def test_capacity_and_events_are_parsed(flag) -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path.endswith("/capacity"):
             return httpx.Response(200, json={"enabled": True, "slots": 2, "in_flight": 1,
                                              "waiting_quota": 0, "free": 1,
-                                             "projects": ["office"]})
+                                             "projects": ["office"],
+                                             **({"path_reservations": flag} if flag is not None else {})})
         return httpx.Response(200, json={"run_id": 7, "next_after_seq": 2, "finished": False,
                                          "events": [{"seq": 2, "ts": "2026-12-23T10:41:39.5", "type": "run.started",
                                                      "payload": {}}]})
@@ -95,6 +100,7 @@ async def test_capacity_and_events_are_parsed() -> None:
     c = _client(handler)
     cap = await c.capacity("agent:claude")
     batch = await c.events(7, 1)
+    assert cap.path_reservations is (flag is True)
     assert (cap.free, cap.projects) == (1, frozenset({"office"}))
     assert (batch.next_after_seq, batch.events[0].type) == (2, "run.started")
     assert batch.events[0].at == datetime(2026, 12, 23, 10, 41, 39, 500_000)

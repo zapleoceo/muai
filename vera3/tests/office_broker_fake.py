@@ -36,6 +36,7 @@ class FakeBroker:
         #: None — как старый брокер без поля account
         self.account: BrokerAccount | None = None
         self.capacity_calls = 0
+        self.path_reservations = False
         self.catalog: tuple[str, ...] | None = ()  # None: не отвечает
         self.forbidden_models: set[str] = set()
 
@@ -46,7 +47,7 @@ class FakeBroker:
         if self.capacity_refusal:
             raise BrokerRefused(self.capacity_refusal)  # type: ignore[arg-type]
         return BrokerCapacity(capability, self.enabled, 2, 2 - self.free, self.waiting_quota,
-                              self.free, self.projects, self.account)
+                              self.free, self.projects, self.account, self.path_reservations)
 
     async def models(self) -> tuple[str, ...]:
         if self.catalog is None:

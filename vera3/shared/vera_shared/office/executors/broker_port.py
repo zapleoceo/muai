@@ -71,6 +71,7 @@ class BrokerCapacity:
     projects: frozenset[str]
     #: None — брокер поля не прислал (старая версия), прислал null или неверный вид
     account: BrokerAccount | None = None
+    path_reservations: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,7 @@ class BrokerRunRequest:
     session_id: str | None = None
     # Private recovery data in the existing run store only. Never part of the HTTP request.
     conflicts: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
+    executor_paths: list[str] | None = None
 
 
 @dataclass(frozen=True)

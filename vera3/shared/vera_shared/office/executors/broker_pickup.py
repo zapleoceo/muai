@@ -145,7 +145,7 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
                            fencing_token=task.fencing_token,
                            data={"via": "next", "instance_id": ident.instance_id})
         picked = OfferedTask("", 0, room, task_id, task.project, task.title, task.note,
-                             await whole_step(s, room, task_id, task.next_action))
+                             await whole_step(s, room, task_id, task.next_action), paths=task.paths or None)
         prior = await open_submission(s, picked)
         picked = replace(picked, rework=(await pickup_returns(s, room, task_id)).rework_brief())
         fencing = task.fencing_token

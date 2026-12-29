@@ -73,10 +73,16 @@ async def _ready(db, broker: FakeBroker, **kw):
     return ex
 
 
-async def _offered(db, ex, task_id: str = "t1") -> str:
+async def _offered(db, ex, task_id: str = "t1", *, paths: list[str] | None = None) -> str:
+    from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.office.dispatch import live
 
     await open_task(db, task_id)
+    if paths is not None:
+        async with db() as s:
+            task = await s.get(RoomTaskRow, ("main", task_id))
+            task.paths = paths
+            await s.commit()
     assert await live.offer_due(router(), "main", task_id) == 1
     await ex.tick()
     return task_id
@@ -181,7 +187,14 @@ async def test_probe_makes_it_ready_only_while_the_broker_answers(sqlite_db, env
     assert (await _row(sqlite_db, OfficeExecutorRow, ex2.holder.instance_id)).status == "ready"
 
 
-async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, env) -> None:
+@pytest.mark.parametrize(("advertised", "paths", "reserved"), [
+    (False, ["src/worker.py"], None),
+    (True, ["src/worker.py", "./docs/**", "src/worker.py"], ["docs", "src/worker.py"]),
+    (True, ["src/worker.py", "../unknown"], None),
+])
+async def test_offer_is_accepted_with_capacity_and_submits_one_run(
+    sqlite_db, env, advertised, paths, reserved,
+) -> None:
     from vera_shared.db.models_console import ConsoleStudioItemRow
     from vera_shared.db.models_room import RoomTaskRow
 
@@ -189,10 +202,12 @@ async def test_offer_is_accepted_with_capacity_and_submits_one_run(sqlite_db, en
         db.add(ConsoleStudioItemRow(kind="inbox_agent_rules", id=PRINCIPAL, body={"text": "Проверить договор"}))
         db.add(ConsoleStudioItemRow(kind="inbox_project_rules", id="office", body={"text": "Уточнить сроки"}))
     broker = FakeBroker()
+    broker.path_reservations = advertised
     ex = await _ready(sqlite_db, broker)
-    await _offered(sqlite_db, ex)
+    await _offered(sqlite_db, ex, paths=paths)
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
     (req,) = broker.submitted
+    assert req.executor_paths == reserved
     assert (task.lease_holder, task.holder_instance) == (PRINCIPAL, ex.holder.instance_id)
     assert (req.capability, req.account_id, req.project_key) == ("agent:claude", "acc-main", "office")
     assert req.model == MODEL

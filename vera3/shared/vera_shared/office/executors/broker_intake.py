@@ -132,7 +132,8 @@ class TaskIntake(ExecutorState):
         result, run = await submit_run(h, w, self._broker, task, fencing, prior,
                                        may_start=(room.fresh if prior is None else
                                                   room.resubmits(task.room, task.task_id)),
-                                       recheck=self._recheck)
+                                       recheck=self._recheck,
+                                       path_reservations=bool(self._capacity and self._capacity.path_reservations))
         if run is not None:
             self.runs[(task.room, task.task_id)] = run
         if result not in ("accepted", "adopted"):

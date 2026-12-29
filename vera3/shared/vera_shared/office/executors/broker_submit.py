@@ -15,6 +15,7 @@ from dataclasses import asdict, replace
 
 from vera_shared.inbox.policy import load_policy
 from vera_shared.office.batch_quota import room_for_new_run
+from vera_shared.office.batches import clean_path
 from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_check import submit_keyed, unclear
 from vera_shared.office.executors.broker_config import PROVIDERS, BrokerWorker
@@ -204,9 +205,28 @@ async def _place(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, run: Act
     return await broker.submit(run.request)
 
 
+def _reserved_paths(paths: list[str] | None) -> list[str] | None:
+    """Ambiguous paths stay exclusive at the broker."""
+    reserved: set[str] = set()
+    for raw in paths or ():
+        if not isinstance(raw, str):
+            return None
+        relative = raw.strip().replace("\\", "/").rstrip("/")
+        if (not relative or relative.startswith("/") or ":" in relative
+                or any(ord(char) < 32 or ord(char) == 127 for char in relative)
+                or any(part == ".." for part in relative.split("/"))):
+            return None
+        path = clean_path(relative)
+        if not path or len(path) > 512 or any(char in path for char in "?[]"):
+            return None
+        reserved.add(path)
+    return sorted(reserved) if 0 < len(reserved) <= 64 else None
+
+
 async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task: OfferedTask,
                      fencing: int, prior: Submission | None = None, *,
-                     may_start: bool = True, recheck: Recheck | None = None) -> Result:
+                     may_start: bool = True, recheck: Recheck | None = None,
+                     path_reservations: bool = False) -> Result:
     """(исход, прогон); прогона нет — карточка уже освобождена или аренда потеряна.
     may_start=False — места новому прогону нет (broker_scale): прежний ещё можно довести.
     recheck — последняя проверка перед постановкой: причина её не делать или None."""
@@ -270,6 +290,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             publish_message=publish_message(task.task_id),
             base_branch=run.rework.branch if run.rework else None,
             base_sha=run.rework.sha if run.rework else None,
+            executor_paths=_reserved_paths(task.paths) if path_reservations else None,
             session_id=run.rework.session if run.rework and run.rework.author == w.principal else None)
         if prior is not None and (not own or _stale(prior)):
             run.request = _replacement(req, prior)
