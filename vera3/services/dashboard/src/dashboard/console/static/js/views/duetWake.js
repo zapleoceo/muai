@@ -15,9 +15,12 @@ function field(label, type) {
   return [input, h("label", { class: "field" }, h("span", { class: "faint" }, label), input)];
 }
 
-export function duetWakeSection() {
+export function duetWakeSection(cloud = false) {
+  const load = cloud ? api.cloudPickup : api.duetWake;
+  const store = cloud ? api.cloudPickupSave : api.duetWakeSave;
+  const probe = cloud ? api.cloudPickupCheck : api.duetWakeCheck;
   const dot = h("p", { class: "muted" }, "Проверяем подписку DOT…");
-  api.dotSubscription().then(({expires_at}) => {
+  if (!cloud) api.dotSubscription().then(({expires_at}) => {
     dot.textContent = expires_at ? `Подписка DOT на сообщения действует до ${when(expires_at)}.`
       : "У DOT нет действующей подписки на сообщения.";
   }).catch(() => { dot.textContent = "Не удалось проверить срок подписки DOT."; });
@@ -54,17 +57,17 @@ export function duetWakeSection() {
     const secret = token.value;
     token.value = "";
     run(async () => {
-      show(await api.duetWakeSave(address.value, secret));
+      show(await store(address.value, secret));
       address.value = "";
       return "Сохранено. Теперь нажми «Проверить».";
     });
   });
   check.addEventListener("click", () => run(async () => {
-    await api.duetWakeCheck();
+    await probe();
     return "Вызов принят. Посмотри, появился ли в Claude новый чат с текстом «проверка».";
   }));
-  api.duetWake().then(show).catch((failure) => { state.textContent = failure.message; });
-  return h("section", { "data-section": "duet-wake" }, h("h2", {}, "Будильник Duet"),
-    h("p", { class: "faint" }, "Запускает чат Duet, когда DOT ждёт ответа. Ключ после сохранения не показывается."),
-    state, form, result, h("h3", {}, "Сообщения Duet → DOT"), dot);
+  load().then(show).catch((failure) => { state.textContent = failure.message; });
+  return h("section", { "data-section": cloud ? "cloud-pickup" : "duet-wake" }, h("h2", {}, cloud ? "Облачный исполнитель Claude" : "Будильник Duet"),
+    h("p", { class: "faint" }, cloud ? "Запускает готовую карточку PM в Claude, когда серверные исполнители заняты. Ключ после сохранения не показывается." : "Запускает чат Duet, когда DOT ждёт ответа. Ключ после сохранения не показывается."),
+    state, form, result, ...(cloud ? [] : [h("h3", {}, "Сообщения Duet → DOT"), dot]));
 }
