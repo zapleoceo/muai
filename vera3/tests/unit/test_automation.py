@@ -84,10 +84,23 @@ async def test_registry_lists_every_kind_and_marks_read_only(broker):
     assert rule(data, "service:triage-poll")["schedule"]["seconds"] == 5
     assert rule(data, "service:media-poll")["schedule"]["seconds"] == 3
     assert rule(data, "service:office-closure-notices")["enabled"] is None
+    assert rule(data, "service:mcp-code-review")["schedule"]["seconds"] == 3600
+    assert rule(data, "service:voice-worker")["last"] is None
     assert rule(data, "external:duet-wake")["enabled"] is False
     counts = data["counts"]
     assert counts["on"] >= 3 and counts["paused"] >= 1 and counts["time"] >= 2 and counts["event"] >= 2
     assert counts["on"] + counts["paused"] <= counts["all"] and counts["time"] + counts["event"] == counts["all"]
+
+
+async def test_finance_service_keeps_financier_in_the_registry(sqlite_db, monkeypatch):
+    monkeypatch.setenv("FINANCE_SYNC", "service")
+    monkeypatch.setenv("FINANCIER", "on")
+    async with client(console_app()) as c:
+        rules = (await c.get(BASE)).json()["rules"]
+    for name in ("financier", "finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster"):
+        found, = (row for row in rules if row["id"] == f"loop:{name}")
+        assert "vera3-finance" in found["source"]
+        assert found["enabled"] is None and not found["can_toggle"]
 
 
 async def test_media_upkeep_shows_persisted_receipt_without_controls(broker):

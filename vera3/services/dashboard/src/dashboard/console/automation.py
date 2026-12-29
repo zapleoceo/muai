@@ -29,6 +29,8 @@ from dashboard.console.agents_dispatcher import dispatcher_runtime
 from dashboard.console.department import api as department
 from dashboard.console.department import listener, routing, store
 from dashboard.console.finance import bybit_worker, mono_sync
+from dashboard.console.finance import service as finance_service
+from dashboard.console.financier import flag as financier_flag
 from dashboard.console.studio_team import api as studio
 from dashboard.console.studio_team import engine, plans, schedule, scheduler
 from dashboard.console.studio_team import state as st
@@ -54,9 +56,28 @@ LOOPS = {  # имя цикла в `background.specs` → (название, гд
 #: Циклы других служб и внешние правила. Значения взяты из кода и docs, живой проверки у Пульта нет.
 SERVICES = [
     ("service:mcp-events", "Доставка событий MCP подписчикам", 5, "vera3/services/mcp/src/vera_mcp/events_loop.py", "docs/mcp-events.md"),
+    ("service:mcp-code-review", "Проверка кода Офисом через MCP", 3600,
+     "vera3/services/mcp/src/vera_mcp/qa_worker.py",
+     "по границе часа UTC; срочные сдачи могут разбудить цикл раньше; новые сдачи могут идти в ОТК Пульта"),
     ("service:gmail-poll", "Опрос почтовых ящиков Gmail", 10, "vera3/services/ingestor-gmail/src/ingestor_gmail/mailbox_poll.py", "GMAIL_POLL_S"),
     ("service:slack-poll", "Опрос Slack", 300, "vera3/services/ingestor-slack/src/ingestor_slack/poller.py", "SLACK_POLL_S"),
+    ("service:claude-session-worker", "Разбор очереди сессий Claude Code", 30,
+     "vera3/services/gateway/src/gateway/claude_session_worker.py", "пауза при отсутствии работы; при лимите действует отдельная отсрочка"),
     ("service:telegram-react", "Реакции Telegram-бота", 5, "vera3/services/bot-telegram/src/bot_telegram/react_loop.py", ""),
+    ("service:voice-worker", "Обработка голосовых поручений", 2,
+     "vera3/services/bot-telegram/src/bot_telegram/voice_worker.py", "при настроенном владельце, пауза при отсутствии работы"),
+    ("service:office-questions", "Доставка вопросов Офиса владельцу", 10,
+     "vera3/services/bot-telegram/src/bot_telegram/office_questions.py",
+     "при настроенном владельце; 10 с без подходящего вопроса, 1 с после обработки кандидата"),
+    ("service:voice-dispatch", "Передача голосовых поручений и задач Веранды", 2,
+     "vera3/services/bot-telegram/src/bot_telegram/dispatcher.py", "ограниченная очередь при настроенном владельце"),
+    ("service:office-dispatch-shadow", "Теневой подбор исполнителей Офиса", 1,
+     "vera3/shared/vera_shared/office/dispatch/live.py", "только при OFFICE_DISPATCH=shadow"),
+    ("service:office-broker", "Исполнение поручений Офиса через Брокер", 2,
+     "vera3/services/bot-telegram/src/bot_telegram/office_broker.py",
+     "при OFFICE_DISPATCH=shadow и настроенном исполнителе; 2 с в рабочем цикле, повтор подключения через 30 с"),
+    ("service:duet-approval", "Проверка подтверждений отправки Duet", 3,
+     "vera3/services/bot-telegram/src/bot_telegram/duet_approval.py", "при настроенном согласовании отправки"),
     ("service:office-waiting", "Напоминания об ожидающих карточках Офиса", 7200, "vera3/services/bot-telegram/src/bot_telegram/office_waiting.py", ""),
     ("service:triage-poll", "Разбор очереди событий", 5, "vera3/services/brain-triage/src/brain_triage/worker.py",
      "TRIAGE_POLL_INTERVAL_S при пустой очереди"),
@@ -171,14 +192,20 @@ def _loops() -> list[Row]:
     from dashboard import background  # поздний импорт: модуль тянет весь Пульт
 
     where = "службе vera3-pult-worker" if not background.runs_in_console() else "процессе Пульта"
+    sources = [(spec.name, where) for spec in background.specs(asyncio.Event())]
+    if not finance_service.runs_in_console():
+        names = ["finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster"]
+        if financier_flag.enabled():
+            names.append("financier")
+        sources.extend((name, "службе vera3-finance по настройке FINANCE_SYNC") for name in names)
     rules = []
-    for spec in background.specs(asyncio.Event()):
-        title, every = LOOPS.get(spec.name, (spec.name, None))
+    for name, location in sources:
+        title, every = LOOPS.get(name, (name, None))
         rules.append({
-            "id": f"loop:{spec.name}", "origin": "loop", "key": spec.name, "title": title, "agent": "system",
+            "id": f"loop:{name}", "origin": "loop", "key": name, "title": title, "agent": "system",
             "agent_name": "Пульт", "kind": "time", "enabled": None, "state": "system",
             "schedule": {"kind": "interval", "seconds": every, "tz": "UTC+7"} if every else None,
-            "event": None, "source": f"Цикл в {where}", "instruction": "", "priority": None, "audience": "shared",
+            "event": None, "source": f"Цикл в {location}", "instruction": "", "priority": None, "audience": "shared",
             "last": None, "next": None, "editable": False, "can_toggle": False, "can_test": False,
             "note": "Цикл задан кодом и не управляется из Пульта. Частота " + (f"{every} с." if every else
                                                                           "задана в самом цикле."),
