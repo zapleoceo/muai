@@ -10,7 +10,7 @@ from bot_telegram import office_questions as bot
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
-from vera_shared.office import pm_engine
+from vera_shared.office import pm_engine, question_handoff
 from vera_shared.room import questions, tasks
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
@@ -33,7 +33,8 @@ async def _ask(**fields: object) -> int:
 
 
 async def _pass(monkeypatch: pytest.MonkeyPatch, send: AsyncMock, at: datetime) -> bool:
-    monkeypatch.setattr(bot, "utc_naive_now", lambda: at)
+    for module in (bot, question_handoff):
+        monkeypatch.setattr(module, "utc_naive_now", lambda: at)
     return await bot.send_next(send, OWNER, BOT)
 
 
