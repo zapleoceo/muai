@@ -33,10 +33,12 @@ Server_Dispatcher, он возвращает свою аренду без соз
 
 ## Теневой проход
 
-`shadow_pass(router)` (`office/dispatch/shadow.py`); цикл `run_forever` (`office/dispatch/live.py`)
-раз в секунду зовёт его и боевой `live_pass`. Они и `retry_pass` идут внутри
-`pass_snapshot(router)`: реестр исполнителей читается один раз на проход, состояние кандидатов —
-перед каждой карточкой ([office-pick-discipline.md](./office-pick-discipline.md)). Шаги тени:
+`run_forever` (`office/dispatch/live.py`) выполняет теневой `shadow_pass` отдельно от боевого
+цикла `live_pass` и `retry_pass`, поэтому медленный теневой обход не задерживает оферы.
+Боевой проход проверяет готовность по правилам Room до обращения к Router и повторяет
+проверку под блокировкой перед записью офера. `pass_snapshot(router)` читает реестр исполнителей
+один раз на проход и состояние кандидатов перед каждой карточкой
+([office-pick-discipline.md](./office-pick-discipline.md)). Шаги тени:
 
 1. `shadow_repo.candidates` — задачи комнаты `main` за последние 30 мин в статусе
    `open`/`in_progress` без живой аренды исполнителя: свободные или у старого

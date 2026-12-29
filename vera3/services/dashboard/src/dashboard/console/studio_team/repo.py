@@ -60,6 +60,18 @@ async def studio_usage(s: AsyncSession) -> tuple[set[str], set[str]]:
     return await keys("attempt", "agent"), await keys("run", "plan")
 
 
+async def plan_busy(s: AsyncSession, plan: str, states: tuple[str, ...]) -> bool:
+    busy = select(Item.id).where(
+        Item.kind == "run", field("plan") == plan, field("state").in_(states)
+    ).exists()
+    return bool(await s.scalar(select(busy)))
+
+
+async def count_plan_runs(s: AsyncSession, plan: str) -> int:
+    query = select(func.count()).select_from(Item).where(Item.kind == "run", field("plan") == plan)
+    return (await s.execute(query)).scalar_one()
+
+
 async def count_attempts(s: AsyncSession, agent_id: str, since: str) -> int:
     query = select(func.count()).select_from(Item).where(
         Item.kind == "attempt", field("at") >= since, field("agent") == agent_id)
