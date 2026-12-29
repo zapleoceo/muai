@@ -2,8 +2,8 @@
 
 Automatic background checks start after a successful deployment receipt.
 The dispatch targets the current master, which may already include a later merge.
-Skip it only when the same master SHA already has a pending, running or successful
-full run. Failed, skipped and cancelled checks do not qualify. If lookup fails,
+Skip it when the same master SHA already has a pending or running full run, or
+when a completed successful run has a green `test` job. If lookup fails,
 run the checks. Each release still requires its own deployment evidence. If master
 moves between the two calls, the run skips planning; the next deployment starts another.
 A running full run is never cancelled: releases come every 10-15 minutes, so none would

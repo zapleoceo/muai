@@ -374,28 +374,42 @@ def test_browser_base_covers_coalesced_merges_and_rejects_partial_proof(repo):
     assert module["_browser_base"](REPO, head, fetch) == base
 
 
-@pytest.mark.parametrize(("change", "expected"), [
-    ({}, "yes"),
-    ({"status": "queued", "conclusion": None}, "yes"),
-    ({"status": "in_progress", "conclusion": None}, "yes"),
-    ({"conclusion": "cancelled"}, "no"),
-    ({"conclusion": "failure"}, "no"),
-    ({"conclusion": "skipped"}, "no"),
-    ({"head_sha": "b" * 40}, "no"),
-    ({"head_branch": "topic"}, "no"),
-    ({"display_title": "Superseded background dispatch"}, "no"),
+@pytest.mark.skipif(not shutil.which("bash"), reason="bash required")
+@pytest.mark.parametrize(("change", "test_passed", "dispatch"), [
+    ({}, "true", False),
+    ({}, "false", True),
+    ({"status": "queued", "conclusion": None}, "false", False),
+    ({"status": "in_progress", "conclusion": None}, "false", False),
+    ({"conclusion": "cancelled"}, "true", True),
+    ({"conclusion": "failure"}, "true", True),
+    ({"conclusion": "skipped"}, "true", True),
+    ({"head_sha": "b" * 40}, "true", True),
+    ({"head_branch": "topic"}, "true", True),
+    ({"display_title": "Superseded background dispatch"}, "true", True),
 ])
-def test_background_dispatch_reuses_only_same_full_run(change, expected):
+def test_background_dispatch_reuses_only_same_full_run(change, test_passed, dispatch):
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     step = workflow["jobs"]["full-after-merge"]["steps"][0]
-    script = step["run"].split("python3 -c '", 1)[1].split("'", 1)[0]
-    row = {"head_sha": "a" * 40, "head_branch": "master", "display_title": "Full tests of master",
+    row = {"id": 123, "head_sha": SHA, "head_branch": "master", "display_title": "Full tests of master",
            "status": "completed", "conclusion": "success"}
+    env = {**os.environ, "GITHUB_REPOSITORY": REPO, "TEST_HEAD": SHA, "TEST_PASSED": test_passed,
+           "TEST_PYTHON": Path(sys.executable).as_posix(), "TEST_RUNS": json.dumps({"workflow_runs": [row | change]})}
+    mocks = '''python3() { "$TEST_PYTHON" "$@"; }
+gh() {
+    if [ "$1 $2" = "workflow run" ]; then echo dispatched; return; fi
+    case "$2" in
+      */commits/master) printf '%s\n' "$TEST_HEAD" ;;
+      */123/jobs*) printf '%s\n' "$TEST_PASSED" ;;
+      *"event=workflow_dispatch&head_sha=$TEST_HEAD"*) printf '%s\n' "$TEST_RUNS" ;;
+      *) return 1 ;;
+    esac
+}
+'''
     response = subprocess.run(
-        [sys.executable, "-c", script, row["head_sha"]], input=json.dumps({"workflow_runs": [row | change]}),
+        ["bash", "-e", "-o", "pipefail", "-c", mocks + step["run"]], env=env,
         capture_output=True, text=True, check=True)
-    assert response.stdout.strip() == expected
+    assert ("dispatched" in response.stdout.splitlines()) is dispatch
     assert "event=workflow_dispatch&head_sha=$head" in step["run"]
     assert step["run"].index("exit 0") < step["run"].index("gh workflow run")
 
