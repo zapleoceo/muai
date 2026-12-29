@@ -6,22 +6,29 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_executor_selection, pm_owner_choice
+from vera_shared.office.auto_release import NAME as RELEASE_AGENT
 from vera_shared.office.dispatch.canary import canary_projects
 from vera_shared.office.dispatch.shadow_repo import START_EPOCH
 from vera_shared.office.executors.broker_marks import open_mark, submitter_of
+from vera_shared.office.janitor.prs import known_repos
+from vera_shared.office.janitor.service import pr_refs_of
 from vera_shared.office.routing.project_key import project_key_or_none
 from vera_shared.room.queue_checks import _still_eligible
+from vera_shared.room.release_wait import exact_release_report
 from vera_shared.room.review_guard import review_condition
+from vera_shared.room.source_kind import HUMAN, SERVICE
 from vera_shared.timeutil import utc_naive_now
 
 #: столько же живёт готовность исполнителя (enrollment.READY_TTL_S): дольше молчит — его нет
 SUBMITTER_SILENT = timedelta(minutes=3)
+DEPENDENCY_READY = "dependency_ready"
 _GONE = ("offline", "disabled", "archived")
 
 
@@ -107,13 +114,72 @@ async def offer_candidates(s: AsyncSession, room: str, *, since: datetime, now: 
                            projects: frozenset[str], limit: int) -> list[str]:
     """Apply the batch size after the canary filter, within the first offer window."""
     task = RoomTaskRow
+    event = RoomTaskEventRow
+    just_ready = select(event.task_id).where(
+        event.room == room, event.at >= since, event.at <= now, _starts_first_window(),
+    )
     rows = await s.execute(select(task.task_id, task.project).where(
         task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
-        task.created_at >= since, task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
+        or_(task.created_at >= since, task.task_id.in_(just_ready)),
+        task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now),
     ).order_by(task.priority, task.created_at, task.task_id))
     return [key for key, project in rows if project_key_or_none(project) in projects][:limit]
+
+
+def _starts_first_window() -> ColumnElement[bool]:
+    event, offer = RoomTaskEventRow, OfficeOfferRow
+    # Once the first offer is written, newer readiness events cannot restart its rounds.
+    earlier_offer = exists().where(
+        offer.room == event.room, offer.task_id == event.task_id, offer.sent_at < event.at,
+    )
+    return and_(~earlier_offer, or_(
+        and_(event.kind == "unblocked", event.agent == "owner", event.source_kind == HUMAN,
+             event.data["auto_pickup"].as_boolean().is_(True)),
+        and_(event.kind == "watchdog_action", event.agent == "watchdog", event.source_kind == SERVICE, or_(
+            event.data["action"].as_string() == DEPENDENCY_READY,
+            and_(event.data["action"].as_string() == "pm_requeue",
+                 event.text.startswith("Все указанные зависимости выполнены"),
+                 event.data["verify"].as_boolean().is_not(True)),
+        )),
+    ))
+
+
+async def has_auto_release_receipt(s: AsyncSession, task: RoomTaskRow) -> bool:
+    event = RoomTaskEventRow
+    return bool(await s.scalar(select(exists().where(
+        event.room == task.room, event.task_id == task.task_id, event.kind == "metadata_updated",
+        event.agent == RELEASE_AGENT, event.source_kind == SERVICE,
+        event.data["action"].as_string() == "auto_release",
+        event.data["step"].as_string() == "deployed",
+        func.length(event.data["merge"].as_string()) == 40,
+        event.data["deploy"].as_string().is_not(None),
+    ))))
+
+
+async def first_offer_start(s: AsyncSession, task: RoomTaskRow, now: datetime) -> datetime:
+    """Under the card lock, extend the first offer window only with proven readiness on this fence."""
+    if task.lease_holder and task.lease_until is None:
+        return task.created_at
+    event = RoomTaskEventRow
+    at = await s.scalar(select(func.max(event.at)).where(
+        event.room == task.room, event.task_id == task.task_id, event.fencing_token == task.fencing_token,
+        event.at > task.created_at, event.at <= now, _starts_first_window(),
+    ))
+    if (at is None or exact_release_report(task) or pr_refs_of(task, known_repos())
+            or await has_auto_release_receipt(s, task)):
+        return task.created_at
+    if await s.scalar(select(event.id).where(
+            event.room == task.room, event.task_id == task.task_id, or_(
+                event.kind == "qa_deployed",
+                and_(event.kind == "watchdog_action",
+                     event.data["action"].as_string() == "pr_release_wait",
+                     event.data["merge_sha"].as_string().is_not(None),
+                     event.data["deploy_run"].as_string().is_not(None)),
+            )).limit(1)):
+        return task.created_at
+    return at
 
 
 async def task_offers(s: AsyncSession, room: str, task_id: str,

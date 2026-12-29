@@ -14,6 +14,7 @@
 | `telegram_send` (`telegram:send.direct`) | отдельная галочка владельца при подключении, без кнопки на каждое сообщение |
 | `/actions/send_message` | свой секрет и список чатов, только ежемесячный отчёт |
 | Личный Zalo: `room_task_outgoing` с `channel=zalo` | второй координатор или «да» владельца, на шаге `start` отправляет сервер ([zalo-personal.md](zalo-personal.md)) |
+| Личный WhatsApp: `room_task_outgoing` с `channel=whatsapp`, только Дуэт и DOT | как у Zalo, отправляет сервер ([owner-inbox.md](owner-inbox.md)) |
 | Почта, приглашения, публикации через коннекторы самих агентов | сервер их не видит: правило памятки и запись `room_task_outgoing` |
 
 Google в хабе только читает. Остановить отправку через чужой коннектор Вера не может.

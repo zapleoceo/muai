@@ -3,7 +3,7 @@
 ## Auto-deploy
 
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
-runs the release pipeline. The `docs` and `quality` gates precede the backend
+runs the release pipeline. The static gates of the `docs` job precede the backend
 and Chromium tests. Pull requests check affected Docker images. The VPS
 builds the production images and verifies the running stack. Markdown-only
 edits under `vera3/docs/` skip this workflow on pushes and pull requests.
@@ -12,7 +12,8 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    `vera3/shared/` must be matched by a change under `vera3/docs/`; new MCP
    tools, environment variables and tables must also be named there.
    Opt-out per commit: literal `docs-not-needed`.
-2. **`quality` job** runs strict static analysis on the diff and a short monitor check.
+2. **Static gates**, in the same `docs` job (a separate job waited for a runner once more):
+   strict static analysis on the diff and a short monitor check.
    - **Secret scan** on added lines (bot tokens, `sk-…`, AWS keys, private
      keys, `ghp_…`).
    - **Ruff** with extended ruleset `E,F,W,I,B,UP,SIM,C4,RET` — no
@@ -77,7 +78,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    scheduled chain. Changes to their imports, constants, signatures, decorators,
    classes or top-level names still run Chromium. Mixed PM modules such as
    `console/office_pm.py` keep the regular interface checks.
-   Updates of a draft pull request run `docs`, `quality`, and up to 24 affected unit
+   Updates of a draft pull request run `docs` and up to 24 affected unit
    test files. Interface changes also run one Chromium job: quick selection
    includes all explicitly changed browser tests and existing mapped screen tests,
    retaining exact named cases when the multi-screen file itself is unchanged.
@@ -117,7 +118,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Dashboard Dockerfile and builds when that image changes and its profile
    is active. The release still verifies every running service.
 5. **`deploy` job** — only for a push (or manual run) on `master`;
-   `needs: [docs, quality, test-shard, test, console-e2e]`. The tests may be
+   `needs: [docs, test-shard, test, console-e2e]`. The tests may be
    skipped only when `ci_reuse_tests.py` found a green check of the merged pull request, see
    [Release batch](#release-batch). SSH to the server
    with a restricted key wired in `/root/.ssh/authorized_keys` to
@@ -139,18 +140,36 @@ Decision of the owner, 29.12.2026. A pull request gets the quick check only: the
 changed files, the tests on Postgres (`tests/integration`, `tests/pg`: all of them when server Python or
 a migration changed, otherwise the changed ones), and the affected screens in Chromium.
 Changed server code also takes the unit tests up to three imports away (at most 150 files) and the
-shared guards of `affected_tests.py`. Any change under `console/static/` runs all Chromium tests in the
+shared guards of `affected_tests.py`.
+More than 60 selected files run on two machines, split by file (`test` and `test-part-2`).
+The background run takes at most 3 server and 4 Chromium machines at a time (the account has 20 for all
+repositories), so it lasts about twice as long and leaves room for pull request checks. Any change under `console/static/` runs all Chromium tests in the
 eight groups: which tests open a screen cannot be read from the code (#1307, #1305). A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After the deploy of a merge the `full-after-merge` job starts `deploy.yml` with `background=true`: all
+After a merge, independently of deployment, the `full-after-merge` job starts `deploy.yml` with `background=true`: all
 server and Chromium groups on `master`, no deploy, nothing waits for it. One such run goes at a time and
 only the newest one waits, so it can cover several merges; a full run started for a branch has its
 own queue. `sqlite_db` creates the tables once per process and hands every test a copy of that file:
 creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
 Images are built early only when a Dockerfile or a dependency list changed; otherwise the deploy builds
 them and returns the previous ones if they fail. Migrations are never rolled back.
+
+### Changes without tests
+
+Decision of the owner, 29.12.2026. A pull request that touches only documentation, `vera3/tests/` or the
+settings listed in `ci_static_scope.py` runs the `docs` and `quality` gates, without pytest, Chromium and image
+builds. One other file in the diff brings the affected tests back; scripts, migrations and dependency lists
+are not settings. An empty or unreadable diff waives nothing. The full run on `master` and a manual recovery
+always run every test, so a test broken in such a pull request shows up there.
+
+Edits of `vera3/docs/**/*.md` alone still start nothing at all. Starting CI for them would also deploy and
+run the full suite after every merge of a page.
+
+What other repositories do after the same decision: `AIbroker` has a quick check and a background full run
+(`full-tests.yml`). `sniffer` and `veranda_my` still wait for the full run of the pull request and have no
+background one.
 
 ### Balancing the full test suite
 
@@ -160,7 +179,7 @@ into `CI_TIMING_REPORT`. Reports contain relative test file names and seconds
 only. The workflow retains `timings-server-*` and `timings-browser-*` for seven
 days. A failed upload of these optional measurements does not fail tests.
 
-During collection, the parallel quality job uses `ci_timing_history.py` to
+The `docs` job uses `ci_timing_history.py` to
 calculate a median per file from up to three distinct successful PR heads in
 this repository. It checks the last 100 successful PR runs of this workflow,
 ignoring reruns, incomplete shard sets and duplicates within a profile. On a
@@ -239,16 +258,20 @@ A batch is still possible when several changes must ship together:
    not with squash. GitHub then marks the included pull requests as merged.
 5. On `master` the `docs` job runs `ci_reuse_tests.py`. `merged_head` takes the second parent of
    the merge commit, and `passed_ci` requires a successful pull request run of `deploy.yml`
-   for exactly that commit from a branch of this repository, with `docs` and `quality` green (a red
-   test job makes the run red). The base, the resulting tree and the age of the run are not compared.
-   The normal push runs docs, quality and deployment with its health checks.
+   for exactly that commit from a branch of this repository, with `docs` green (a red
+   test job makes the run red). The run must belong to the merged PR. When GitHub omits the PR
+   number after merge, the gate uses the source receipt uploaded by its docs job.
+   The gate confirms that the same run attempt is still complete and green after reading the proof.
+   The normal push runs the static gates and deployment with its health checks.
 
 The docs job records the source pull request number, head and attempt in the
 `qa-source-pr` artifact for checks targeting `master`. This evidence remains
 available when GitHub clears the run's pull request association after merge.
 
-If the merged pull request has no such run, the
-push stops before deployment. For recovery, run `gh workflow run deploy.yml --ref master`
+The push waits up to six minutes for the source association and if its newest matching
+run is queued or running. A failed or missing matching run stops the push before
+deployment. An earlier green run does not supersede the newest matching run.
+For recovery, run `gh workflow run deploy.yml --ref master`
 to verify and deploy the current `master` revision under the production lock.
 Browser scope is compared with the last successfully deployed `master` SHA.
 If the history is unavailable, pass the last verified `deployed-sha` explicitly
@@ -258,7 +281,7 @@ back production, see [rollback](#откат-одна-команда), then rever
 (`git revert -m 1 <SHA>`) through a pull request.
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
-`deploy.yml` (`docs` 3, `quality` 10, `collect` 10, `test-shard` 35, `test` 10,
+`deploy.yml` (`docs` 15 on a master push, 10 otherwise, `collect` 10, `test-shard` 35, `test` 10,
 `console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
 not `failure` — this is not a failing test. `deploy` then does not run, so the
 new version does NOT reach production even if the PR is already merged. Open

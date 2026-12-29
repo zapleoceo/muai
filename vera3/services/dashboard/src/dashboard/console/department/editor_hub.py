@@ -1,4 +1,8 @@
-"""The editor's own client of the MCP Hub. The Hub checks its token and rights on every call."""
+"""The editor's way to the owner's Telegram: the connector of the Hub, by the internal path of the server.
+
+No key of its own. The userbot checks INTERNAL_SECRET, the switch of the connector and the editor's operations
+on every call.
+"""
 from __future__ import annotations
 
 import os
@@ -6,12 +10,12 @@ from typing import Any
 
 import httpx
 from fastapi import HTTPException
+from vera_shared import telegram_duet as duet
 
 from dashboard.console import outbound
 
-_HUB = "http://mcp-hub:8000/hub/mcp"
-_DECLINED = "Telegram operation declined: "  # vera_mcp.telegram_hub_tools: a definite answer of the adapter
-_INVALID_PARAMS = -32602  # the Hub knows no such tool for this agent
+_OPERATIONS = {"telegram_upload_part": "upload_part", "telegram_send_prepare": "prepare",
+               "telegram_send_status": "status"}
 
 
 class Refused(HTTPException):
@@ -21,33 +25,23 @@ class Refused(HTTPException):
         super().__init__(503, f"Отправка не принята ({reason})")
 
 
-def _refusal(envelope: dict[str, Any], result: dict[str, Any]) -> str | None:
-    if (envelope.get("error") or {}).get("code") == _INVALID_PARAMS:
-        return "нет права на Telegram в Хабе"
-    texts = [str(part.get("text")) for part in result.get("content") or () if isinstance(part, dict)]
-    return next((text.partition(_DECLINED)[2][:120] for text in texts if _DECLINED in text), None)
+def userbot_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=os.getenv("TELEGRAM_TOOLS_URL", "http://ingestor-telegram:8000"),
+                             timeout=httpx.Timeout(40, connect=3), trust_env=False)
 
 
 async def call(tool: str, **arguments: Any) -> dict[str, Any]:
-    token = os.getenv("EDITOR_HUB_TOKEN", "").strip()
-    if not token:
-        raise Refused("ключ редактора для Хаба не выдан")
-    async with outbound.watch("editor hub call failed", tool=tool):
-        async with httpx.AsyncClient(timeout=httpx.Timeout(40, connect=3), trust_env=False) as client:
-            reply = await client.post(_HUB, headers={
-                "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream",
-            }, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                     "params": {"name": f"personal__telegram__{tool}", "arguments": arguments}})
-        if 400 <= reply.status_code < 500:
-            raise Refused(f"Хаб ответил {reply.status_code}")
+    async with outbound.watch("editor telegram call failed", tool=tool):
+        async with userbot_client() as client:
+            reply = await client.post(f"/hub/{_OPERATIONS[tool]}", json=arguments, headers={
+                "X-Internal-Secret": os.environ.get("INTERNAL_SECRET", ""), "X-Vera-Hub-Agent": duet.EDITOR})
         try:
-            envelope = reply.raise_for_status().json()
-            result = envelope.get("result") or {}
-            reason, data = _refusal(envelope, result), result.get("structuredContent")
-        except (httpx.HTTPError, ValueError, AttributeError) as exc:
-            raise HTTPException(502, "Хаб не подтвердил операцию") from exc
-        if reason:
-            raise Refused(reason)
-        if result.get("isError") or not isinstance(data, dict):
-            raise HTTPException(502, "Хаб не подтвердил операцию")
-        return data
+            data = reply.json()
+        except ValueError:
+            data = None
+        if reply.status_code == 200 and isinstance(data, dict):
+            return data
+        # The adapter names the reason of every refusal. An answer without it leaves the outcome unknown.
+        if isinstance(data, dict) and isinstance(data.get("detail"), str):
+            raise Refused(data["detail"][:120])
+        raise HTTPException(502, "Telegram не подтвердил операцию")

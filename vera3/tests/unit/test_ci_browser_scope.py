@@ -224,8 +224,8 @@ def test_workflow_requires_premerge_and_browser_scope():
     assert '"incomplete":true' in plan
     assert '--release "$BASE" "$CI_HEAD"' in plan
     assert 'if [ "$full" = true ] || [ "$CI_EVENT" = push ]; then full_browser=true; fi' in plan
-    assert not any(step.get("name") == "Docs name-sync" for step in jobs["quality"]["steps"])
-    assert "--release" not in next(step["run"] for step in jobs["quality"]["steps"] if step.get("id") == "base")
+    assert not any(step.get("name") == "Docs name-sync" for step in jobs["docs"]["steps"])
+    assert "--release" not in next(step["run"] for step in jobs["docs"]["steps"] if step.get("id") == "base")
     verify = next(step for step in jobs["console-e2e"]["steps"] if step.get("name") == "Verify affected tests were selected")
     assert ".incomplete == true" in verify["if"] and "exit 1" in verify["run"]
 
@@ -385,3 +385,11 @@ def test_a_console_static_change_runs_every_browser_group():
     workflow = (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
     step = workflow.split("vera3/services/dashboard/src/dashboard/console/static; then")[1]
     assert step.split("fi", 1)[0].split() == ["browser=true", "full_browser=true"]
+
+
+def test_a_large_quick_selection_is_split_between_two_machines():
+    jobs = yaml.safe_load((VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))["jobs"]
+    assert jobs["docs"]["outputs"]["quick_parts"] == "${{ steps.scope.outputs.quick_parts }}"
+    assert "quick_parts" in jobs["test"]["strategy"]["matrix"]["part"]
+    run = next(step for step in jobs["test"]["steps"] if step.get("name") == "Run affected unit tests")
+    assert "strategy.job-total" in run["env"]["PYTEST_SHARD"]

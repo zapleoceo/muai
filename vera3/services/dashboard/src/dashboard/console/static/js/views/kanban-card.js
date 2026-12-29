@@ -26,11 +26,15 @@ export function doer(item) {
 
 /** «С 14:21 · осталось ≈ 2 ч»: когда взята и сколько осталось либо к какому сроку. */
 export function timing(item) {
-  if (finished(item)) return item.state_since ? "Закрыта " + moment(item.state_since) : "Закрыта";
+  if (finished(item)) {
+    const word = item.state === "cancelled" ? "Отменена" : "Закрыта";
+    return item.state_since ? `${word} ${moment(item.state_since)}` : word;
+  }
   const start = item.held_since ? "С " + moment(item.held_since) : item.created_at ? "Создана " + moment(item.created_at) : null;
   const plan = item.pm_work_estimate?.hours;
   const until = item.snoozed_until || (!item.wait_elapsed && item.waiting_until);
   const left = until ? "до " + moment(until)
+    : item.wait_elapsed && item.waiting_until ? "срок вышел " + moment(item.waiting_until)
     : item.forecast_at ? "готово к " + moment(item.forecast_at)
     : item.remaining_hours != null ? "осталось ≈ " + hoursLabel(item.remaining_hours)
     : plan != null ? "оценка ≈ " + hoursLabel(plan) : "без оценки";
@@ -45,7 +49,8 @@ export function update(item) {
     const text = facts.now ? "Мешает: " + facts.now : /^(?:жд|ожида)/i.test(facts.waits) ? facts.waits : "Ждёт: " + facts.waits;
     return { text, at: item.waits_for?.since ?? item.progress_at, kind: facts.kind };
   }
-  const stopped = !["in_progress", "answered"].includes(item.state) && !finished(item) && short(item.attention_reason);
+  const reporting = ["in_progress", "answered"].includes(item.state) || (item.state === "stale_progress" && item.progress_text);
+  const stopped = !reporting && !finished(item) && short(item.attention_reason);
   if (stopped) return { text: stopped, at: item.state_since ?? item.progress_at, kind: "stopped" };
   if (item.progress_text) return { text: short(item.progress_text), at: item.progress_at, kind: "report" };
   return { text: stage ?? (item.state === "in_progress" ? "Отчётов ещё нет" : statusText(item)), at: null, kind: "none" };

@@ -101,6 +101,8 @@ async def offer_due(router: Router, room: str, task_id: str) -> int:
             offers = []
         await _expire(s, offers, now)
         start = row.created_at if epoch == START_EPOCH else dispatch.updated_at
+        if epoch == START_EPOCH and current_round(start, now) is None:
+            start = await offers_repo.first_offer_start(s, row, now)
         round_no = current_round(start, now)
         if (any(o.state == "sent" for o in offers) or round_no is None
                 or round_no in {o.round for o in offers}):
@@ -146,6 +148,9 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
                 or current_round(start, now) != round_no
                 or any(o.round == round_no or o.state == "sent" for o in offers)):
             return 0  # пока решали: задачу взяли, канарейку сняли, окно раунда прошло
+        if (epoch == START_EPOCH and start != row.created_at
+                and start != await offers_repo.first_offer_start(s, row, now)):
+            return 0  # the task's readiness changed while the router was running
         # only in the first round: silence about the batch must not cost the companions all their offers
         if round_no == 1 and await offer_batches.goes_with_another(s, row, now):
             return 0

@@ -20,9 +20,9 @@ def env(monkeypatch):
     monkeypatch.setattr(ci_pending_green, "_last", {})
 
 
-async def pending(monkeypatch):
+async def pending(monkeypatch, **source):
     google, github, calls = await world(
-        monkeypatch, "on", run=proven(RUN, status="in_progress", conclusion=None))
+        monkeypatch, "on", run=proven(RUN, status="in_progress", conclusion=None, **source))
     await arrive()
     await settle()
     assert "UNREAD" in google.labels and not calls
@@ -68,8 +68,9 @@ async def test_unlisted_scope_prevents_recheck(sqlite_db, monkeypatch):
 
 
 async def test_real_failure_letter_after_pending_is_not_swallowed(sqlite_db, monkeypatch):
-    google, github, calls = await pending(monkeypatch)
-    github.runs[RUN] = proven(RUN)
+    source = {"event": "push", "head_branch": "master"}
+    google, github, calls = await pending(monkeypatch, **source)
+    github.runs[RUN] = proven(RUN, **source)
     await arrive(2, letter_id="def456")
     await settle()
     async with get_session() as db:
