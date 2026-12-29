@@ -52,24 +52,29 @@ def _complete(listing: dict[str, Any], required: tuple[str, ...]) -> bool:
             and all(conclusions.get(name) == "success" for name in required))
 
 
-def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch) -> bool:
-    path = f"/repos/{repo}/actions/runs/{run['id']}"
-    attempt = run["run_attempt"]
+def _source_proof(path: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch) -> bool:
     jobs = fetch(f"{path}/jobs?per_page=100")
     if not _complete(jobs, GATE_JOBS):
         return False
     docs = next(job for job in jobs["jobs"] if job["name"] == "docs")
     # A failed-jobs rerun may reuse the earlier successful docs job and its receipt.
     docs_attempt = docs["run_attempt"]
-    if not 0 < docs_attempt <= attempt or docs.get("head_sha") != topic:
+    if not 0 < docs_attempt <= run["run_attempt"] or docs.get("head_sha") != topic:
         return False
-    if not run.get("pull_requests"):
-        artifacts = fetch(f"{path}/artifacts?per_page=100")
-        receipt = f"qa-source-pr-{docs_attempt}-{pr}-{topic}"
-        if not any(not item["expired"] and item["name"] == receipt for item in artifacts["artifacts"]):
-            return False
+    if run.get("pull_requests"):
+        return True
+    artifacts = fetch(f"{path}/artifacts?per_page=100")
+    receipt = f"qa-source-pr-{docs_attempt}-{pr}-{topic}"
+    return any(not item["expired"] and item["name"] == receipt for item in artifacts["artifacts"])
+
+
+def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch) -> bool | None:
+    path = f"/repos/{repo}/actions/runs/{run['id']}"
+    proven = _source_proof(path, run, pr, topic, fetch)
     current = fetch(path)
-    return (current["run_attempt"] == attempt and current["status"] == "completed"
+    if _matches(current, repo, topic) and current["status"] in PENDING:
+        return None
+    return (proven and current["run_attempt"] == run["run_attempt"] and current["status"] == "completed"
             and current["conclusion"] == "success" and _matches(current, repo, topic))
 
 
@@ -88,9 +93,13 @@ def passed_ci(repo: str, topic: str, fetch: Fetch, *, pr: int, wait_seconds: int
             return False
         latest = max(runs, key=lambda run: run["id"])
         if latest["conclusion"] == "success":
-            return _checked_run(repo, latest, pr, topic, fetch)
+            checked = _checked_run(repo, latest, pr, topic, fetch)
+            if checked is not None:
+                return checked
+        elif latest["conclusion"] is not None or latest.get("status") not in PENDING:
+            return False
         remaining = deadline - monotonic()
-        if latest["conclusion"] is not None or latest.get("status") not in PENDING or remaining <= 0:
+        if remaining <= 0:
             return False
         sleep(min(PR_POLL_SECONDS, remaining))
 

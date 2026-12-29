@@ -142,6 +142,21 @@ def test_another_pull_request_or_a_new_attempt_is_not_a_proof():
     assert passed_ci(REPO, SHA, api(run={"run_attempt": 2}), pr=PR)
 
 
+def test_a_rerun_started_mid_check_uses_the_remaining_wait(monkeypatch):
+    clock = [0]
+    globals_ = passed_ci.__globals__
+    monkeypatch.setitem(globals_, "monotonic", lambda: clock[0])
+    monkeypatch.setitem(globals_, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    def fetch(path):
+        if clock[0] == 0:
+            return api(current={"run_attempt": 2, "status": "in_progress", "conclusion": None})(path)
+        return api(run={"run_attempt": 2})(path)
+
+    assert passed_ci(REPO, SHA, fetch, pr=PR, wait_seconds=20)
+    assert clock[0] == 15
+
+
 @pytest.mark.parametrize("run", [
     {"conclusion": "failure"}, {"conclusion": None}, {"event": "push"}, {"head_sha": "b" * 40},
     {"path": ".github/workflows/other.yml"}, {"head_repository": {"full_name": "fork/repo"}}, {"head_repository": None},
