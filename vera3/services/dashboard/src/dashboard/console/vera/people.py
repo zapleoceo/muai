@@ -17,7 +17,6 @@ from vera_shared.graph.people_map import people_map
 from vera_shared.graph.rel_canon import INVERSE
 from vera_shared.graph.rel_extract import PREDICATES
 from vera_shared.graph.repo import (
-    find_entity_by_alias,
     find_entity_by_name,
     get_entity,
     graph_snapshot,
@@ -25,8 +24,7 @@ from vera_shared.graph.repo import (
 from vera_shared.graph.search import search_entities
 from vera_shared.redact_view import redact_tree
 
-from dashboard.auth import OWNER_ID
-from dashboard.console.vera.gate import section_router
+from dashboard.console.vera.gate import owner_entity_id, section_router
 from dashboard.graph_labels import predicate_label, role_label
 from dashboard.manual_roles_ui import ROLE_TEXT
 from dashboard.render import initials_avatar_svg
@@ -41,7 +39,7 @@ _PREDICATES = ["member_of", *(p for p in PREDICATES if p not in INVERSE)]
 
 
 async def _owner_fields() -> dict[str, object]:
-    owner_id = await find_entity_by_alias("telegram", f"user:{OWNER_ID}")
+    owner_id = await owner_entity_id()
     owner = await get_entity(owner_id) if owner_id else None
     return {"owner_id": owner.id if owner else None, "owner_name": owner.name if owner else None}
 
