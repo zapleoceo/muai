@@ -5,13 +5,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow, OfficeRoutingRuleRow
 from vera_shared.office.routing.policy_lock import hold_policy
-from vera_shared.office.routing.project_key import access_key
+from vera_shared.office.routing.project_key import access_key, access_names
 
 
 class GrantVersionConflict(RuntimeError):
@@ -27,10 +27,11 @@ async def current_grant(s: AsyncSession, room: str, project: str) -> OfficeProje
 
 
 async def grant_history(s: AsyncSession, room: str, project: str) -> Sequence[OfficeProjectGrantRow]:
+    """Прежние ключи идут первыми: они только журнал, действует последняя версия access_key."""
+    row, key = OfficeProjectGrantRow, access_key(project)
     return (await s.execute(
-        select(OfficeProjectGrantRow)
-        .where(OfficeProjectGrantRow.room == room, OfficeProjectGrantRow.project == access_key(project))
-        .order_by(OfficeProjectGrantRow.version)
+        select(row).where(row.room == room, row.project.in_(access_names(project)))
+        .order_by(case((row.project == key, 1), else_=0), row.project, row.version)
     )).scalars().all()
 
 

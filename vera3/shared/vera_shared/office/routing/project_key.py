@@ -37,6 +37,12 @@ def access_key(name: str) -> str:
     return _SAME_ACCESS.get(key, key)
 
 
+def access_names(name: str) -> tuple[str, ...]:
+    """Ключ доступа и прежние ключи, под которыми остались старые записи журнала допусков."""
+    key = access_key(name)
+    return (key, *(old for old, shared in _SAME_ACCESS.items() if shared == key))
+
+
 def access_key_or_none(name: str | None) -> str | None:
     key = project_key_or_none(name)
     return access_key(key) if key is not None else None

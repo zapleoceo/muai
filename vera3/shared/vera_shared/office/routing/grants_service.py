@@ -21,6 +21,7 @@ class GrantVersion:
     changed_by: str
     reason: str
     created_at: datetime
+    project: str
 
 
 def _validate(room: str, project: str, principals: list[str], changed_by: str,
@@ -54,4 +55,4 @@ async def project_grant_history(room: str, project: str) -> list[GrantVersion]:
     async with get_session() as s:
         rows = await policy_repo.grant_history(s, room, project)
     return [GrantVersion(r.version, tuple(sorted(policy_repo.principals_of(r))),
-                         r.changed_by, r.reason, r.created_at) for r in rows]
+                         r.changed_by, r.reason, r.created_at, r.project) for r in rows]

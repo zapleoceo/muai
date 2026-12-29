@@ -23,7 +23,11 @@ from vera_shared.office.registry.access_workspaces_service import (
     register_workspace,
 )
 from vera_shared.office.registry.pg_project_access import PgProjectAccess
-from vera_shared.office.routing.grants_service import set_project_grants
+from vera_shared.office.routing import policy_repo
+from vera_shared.office.routing.grants_service import (
+    project_grant_history,
+    set_project_grants,
+)
 from vera_shared.office.routing.project_key import (
     BadProjectKey,
     access_key,
@@ -74,6 +78,20 @@ async def test_a_grant_for_either_name_is_the_same_grant(sqlite_db) -> None:
         rows = (await s.scalars(select(OfficeProjectGrantRow).order_by(OfficeProjectGrantRow.version))).all()
     assert [(r.project, r.version, r.principals) for r in rows] == [
         ("muai", 1, ["claude"]), ("muai", 2, ["claude", "dot"])]
+
+
+@pytest.mark.asyncio
+async def test_a_record_under_the_old_key_stays_in_the_history_and_gives_nothing(sqlite_db) -> None:
+    async with sqlite_db() as s:
+        s.add(OfficeProjectGrantRow(room="main", project="vera", version=1, principals=["codex"],
+                                    changed_by="dima", reason="прежний ключ"))
+        await s.commit()
+    await _granted("claude", project="muai")
+    async with sqlite_db() as s:
+        assert policy_repo.principals_of(await policy_repo.current_grant(s, "main", "Vera")) == {"claude"}
+    for name in ("Vera", "muai"):
+        assert [(g.project, g.version, g.principals) for g in await project_grant_history("main", name)] == [
+            ("vera", 1, ("codex",)), ("muai", 1, ("claude",))]
 
 
 @pytest.mark.asyncio
