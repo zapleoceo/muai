@@ -17,7 +17,9 @@ SCRIPT = VERA / "scripts" / "ci_reuse_tests.py"
 module = runpy.run_path(str(SCRIPT))
 merged_head, passed_ci = module["merged_head"], module["passed_ci"]
 REPO, SHA = "owner/repo", "a" * 40
-GATE = [{"name": name, "conclusion": "success"} for name in module["GATE_JOBS"]]
+PR = 13
+GATE = [{"name": name, "conclusion": "success", "run_attempt": 1, "head_sha": SHA}
+        for name in module["GATE_JOBS"]]
 
 
 @pytest.fixture
@@ -81,23 +83,104 @@ def test_rerun_checkout_receipt_reads_both_parents_from_a_shallow_clone(repo, tm
     assert (checkout / "output").read_text().startswith(f"name=qa-checkout-v2-2-{merge}-{base}-{topic}-{tree}-")
 
 
-def api(run=None, jobs=None, missing=0):
-    entry = {"id": 7, "event": "pull_request", "conclusion": "success", "head_sha": SHA,
-             "path": ".github/workflows/deploy.yml", "head_repository": {"full_name": REPO}} | (run or {})
+def api(run=None, jobs=None, missing=0, *, receipt_pr=PR, current=None):
+    entry = {"id": 7, "event": "pull_request", "conclusion": "success", "head_sha": SHA, "run_attempt": 1,
+             "path": ".github/workflows/deploy.yml", "status": "completed",
+             "head_repository": {"full_name": REPO}} | (run or {})
     listed = GATE if jobs is None else jobs
 
     def fetch(path):
         if path.endswith("/runs/7/jobs?per_page=100"):
             return {"total_count": len(listed) + missing, "jobs": listed}
+        if path.endswith("/runs/7/artifacts?per_page=100"):
+            receipt = {"name": f"qa-source-pr-1-{receipt_pr}-{SHA}", "expired": False}
+            return {"total_count": 1, "artifacts": [receipt]}
+        if path.endswith("/runs/7"):
+            return entry | (current or {})
         assert f"head_sha={SHA}&" in path
         return {"total_count": 1, "workflow_runs": [entry]}
     return fetch
 
 
+def test_waits_for_the_newest_matching_run_without_falling_back(monkeypatch):
+    clock, polls = [0], []
+    older = {"id": 6, "conclusion": "success"}
+    latest = {"id": 7, "conclusion": None, "status": "in_progress"}
+    globals_ = passed_ci.__globals__
+    monkeypatch.setitem(globals_, "monotonic", lambda: clock[0])
+    monkeypatch.setitem(globals_, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    def fetch(path):
+        if "/runs/7" in path:
+            return api()(path)
+        polls.append(clock[0])
+        if clock[0] >= 15:
+            latest.update(conclusion="success", status="completed")
+        prior = api(older)(path)["workflow_runs"][0]
+        current = api(latest)(path)["workflow_runs"][0]
+        return {"total_count": 2, "workflow_runs": [prior, current]}
+
+    assert not passed_ci(REPO, SHA, fetch, pr=PR, wait_seconds=10)
+    assert polls == [0, 10]
+    assert passed_ci(REPO, SHA, fetch, pr=PR, wait_seconds=20)
+
+
 def test_green_quick_run_of_the_head_is_enough():
     quick = [{"name": "test", "conclusion": "skipped"}, {"name": "test-shard", "conclusion": "skipped"}]
-    assert passed_ci(REPO, SHA, api())
-    assert passed_ci(REPO, SHA, api(jobs=[*GATE, *quick]))
+    assert passed_ci(REPO, SHA, api(), pr=PR)
+    assert passed_ci(REPO, SHA, api(jobs=[*GATE, *quick]), pr=PR)
+    assert passed_ci(REPO, SHA, api(run={"pull_requests": [{"number": PR, "base": {"ref": "master"}}]}), pr=PR)
+
+
+def test_another_pull_request_or_a_new_attempt_is_not_a_proof():
+    assert not passed_ci(REPO, SHA, api(receipt_pr=PR + 1), pr=PR)
+    assert not passed_ci(REPO, SHA, api(run={"pull_requests": [
+        {"number": PR + 1, "base": {"ref": "master"}}, {"number": PR, "base": {"ref": "staging"}},
+    ]}), pr=PR)
+    restarted = api(current={"run_attempt": 2, "status": "in_progress", "conclusion": None})
+    assert not passed_ci(REPO, SHA, restarted, pr=PR)
+    assert passed_ci(REPO, SHA, api(run={"run_attempt": 2}), pr=PR)
+
+
+def test_a_rerun_started_mid_check_uses_the_remaining_wait(monkeypatch):
+    clock = [0]
+    globals_ = passed_ci.__globals__
+    monkeypatch.setitem(globals_, "monotonic", lambda: clock[0])
+    monkeypatch.setitem(globals_, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    def fetch(path):
+        if clock[0] == 0:
+            return api(current={"run_attempt": 2, "status": "in_progress", "conclusion": None})(path)
+        return api(run={"run_attempt": 2})(path)
+
+    assert passed_ci(REPO, SHA, fetch, pr=PR, wait_seconds=20)
+    assert clock[0] == 15
+
+
+def test_a_newer_run_with_a_different_source_receipt_does_not_mask_the_pr():
+    def fetch(path):
+        if path.endswith("/runs/8/artifacts?per_page=100"):
+            return {"artifacts": [{"name": f"qa-source-pr-1-{PR + 1}-{SHA}", "expired": False}]}
+        if "head_sha=" in path:
+            matching = api()(path)["workflow_runs"][0]
+            foreign = matching | {"id": 8, "conclusion": "failure"}
+            return {"total_count": 2, "workflow_runs": [matching, foreign]}
+        return api()(path)
+
+    assert passed_ci(REPO, SHA, fetch, pr=PR)
+
+
+def test_merged_pr_can_appear_after_the_first_association_read(monkeypatch):
+    clock = [0]
+    source_number = module["_source_number"]
+    globals_ = source_number.__globals__
+    matches = [{"number": PR, "merge_commit_sha": SHA, "head": {"sha": SHA}, "base": {"ref": "master"}}]
+    monkeypatch.setitem(globals_, "monotonic", lambda: clock[0])
+    monkeypatch.setitem(globals_, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setitem(globals_, "_fetch", lambda _: matches if clock[0] else [])
+
+    assert source_number(REPO, SHA, SHA, 20) == PR
+    assert clock[0] == 15
 
 
 @pytest.mark.parametrize("run", [
@@ -105,15 +188,15 @@ def test_green_quick_run_of_the_head_is_enough():
     {"path": ".github/workflows/other.yml"}, {"head_repository": {"full_name": "fork/repo"}}, {"head_repository": None},
 ])
 def test_any_other_run_is_not_a_proof(run):
-    assert not passed_ci(REPO, SHA, api(run))
+    assert not passed_ci(REPO, SHA, api(run), pr=PR)
 
 
 @pytest.mark.parametrize("name", module["GATE_JOBS"])
 def test_a_missing_gate_job_is_not_a_proof(name):
     without = [job for job in GATE if job["name"] != name]
     for jobs in (without, [*without, {"name": name, "conclusion": "skipped"}], [*GATE, GATE[0]]):
-        assert not passed_ci(REPO, SHA, api(jobs=jobs))
-    assert not passed_ci(REPO, SHA, api(missing=1))
+        assert not passed_ci(REPO, SHA, api(jobs=jobs), pr=PR)
+    assert not passed_ci(REPO, SHA, api(missing=1), pr=PR)
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])
@@ -132,7 +215,11 @@ def test_cli_ships_two_pull_requests_merged_one_after_another(repo, monkeypatch,
     second = commit("second")
     git("checkout", "-q", "master")
     main = module["main"]
-    monkeypatch.setitem(main.__globals__, "passed_ci", lambda _, head, __: head in (first, second))
+    monkeypatch.setitem(main.__globals__, "passed_ci", lambda _, head, __, **kw: head in (first, second))
+    monkeypatch.setitem(main.__globals__, "_fetch", lambda _: [{
+        "number": PR, "merge_commit_sha": os.environ["CI_HEAD"],
+        "head": {"sha": git("rev-parse", "HEAD^2")}, "base": {"ref": "master"},
+    }])
     monkeypatch.setenv("CI_EVENT", "push")
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     for topic in (first, second):
@@ -238,7 +325,7 @@ def test_deploy_needs_the_proof_or_every_green_test():
     assert "inputs.background != true" in jobs["deploy"]["if"]
     assert "full-after-merge" not in jobs["deploy"]["needs"]
     condition = jobs["deploy"]["if"]
-    for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
+    for needed in ("needs.docs.result == 'success'",
                    "needs.docs.outputs.tested == 'true'", "github.event_name == 'workflow_dispatch'",
                    "needs['test-shard'].result == 'success'", "needs.test.result == 'success'",
                    "needs.docs.outputs.browser != 'true'", "needs['console-e2e'].result == 'success'",

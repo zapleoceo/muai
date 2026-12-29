@@ -1,6 +1,7 @@
 import {Browsers, DEFAULT_CONNECTION_CONFIG, DisconnectReason, makeWASocket} from '@whiskeysockets/baileys'
 import QRCode from 'qrcode'
-import {receiver} from './events.mjs'
+import {eventId,identity,receiver} from './events.mjs'
+import {send as transmit} from './send.mjs'
 
 // The dashboard sends the hash of its verified session. A poll never starts a socket.
 export function client(db, make=makeWASocket, clock=Date.now, bind=()=>true) {
@@ -57,6 +58,7 @@ export function client(db, make=makeWASocket, clock=Date.now, bind=()=>true) {
     on('lid-mapping.update',row=>inbox.remember({lidPnMappings:[row]}))
     for (const name of ['chats.upsert','groups.upsert']) on(name,chats=>inbox.remember({chats}))
     on('messages.upsert',batch=>inbox.collect(batch.messages,batch.type!=='notify',clock()))
+    on('messages.reaction',rows=>inbox.react(rows))
     on('connection.update',({connection,qr,lastDisconnect})=>{
       if (qr) {
         if (!attempt || linked() || attempt.until<=clock()) {
@@ -130,7 +132,22 @@ export function client(db, make=makeWASocket, clock=Date.now, bind=()=>true) {
     }
     return {...status(),check_phone}
   }
+  async function send(body) {
+    if (!sock || state!=='connected') return {result:'offline'}
+    const used=sock, account=identity(db.state.creds.me.id)
+    const {message,...outcome}=await transmit(used,db,account,body)
+    // A pairing changed during the wait must not receive the old account's record.
+    if (outcome.result!=='sent' || used!==sock) return outcome
+    if (body.mode!=='react') {
+      // The library does not report our own sends, so the history learns about them here.
+      inbox.collect([message],false,clock())
+      return outcome
+    }
+    const id=eventId(account,body.chat,body.target.id)
+    inbox.own(id,body.text)
+    return {...outcome,reaction:inbox.reactions([id])[id].find(r=>r.from_me)?.emoji || ''}
+  }
   if (linked() && bind()) connect()
-  return {status,pairing,revoke,deliveryError:bad=>{failedDelivery=bad},
+  return {status,pairing,revoke,send,reactions:ids=>inbox.reactions(ids),deliveryError:bad=>{failedDelivery=bad},
     close(){closed=true;finish();disconnect()}}
 }

@@ -9,9 +9,10 @@ const DISPATCHER = "server_dispatcher", LEGACY = "acer_dispatcher", FINAL = ["do
 // Владелец и диспетчер не модели: спрашивать у них паспорт незачем.
 const PLAIN = new Set([DISPATCHER, LEGACY, "pm", "owner", "dima"]);
 
-/** Имя из книги, а пока она не прочитана, из паспорта. Место и занятие уже в имени. */
+/** Имя из книги, а пока она не прочитана, из паспорта. Место и занятие уже в имени.
+ * Аренду без метки сессии книга знает только по учётке, поэтому там имя даёт паспорт держателя. */
 function who(id, role, holder, passport, face) {
-  const known = knownName(holder?.session ? holder.agent + "/" + holder.session : id);
+  const known = holder && !holder.session && passport?.name ? null : knownName(holder?.session ? holder.agent + "/" + holder.session : id);
   return {id, role, agent: holder?.agent ?? null, face, name: known ?? passport?.name ?? (holder ? actorName(holder) : agentName(id)),
     model: PLAIN.has(id.toLowerCase()) ? null : passport?.model ?? "модель неизвестна"};
 }

@@ -144,6 +144,19 @@ async def _hold_linked_ci(db, card: Task, live: dict) -> bool:
     return True
 
 
+def holder_can_estimate(live: dict) -> bool:
+    """Use the Room CAS or the normal first issuance, never an older non-Room preparation card."""
+    room_order = "room_event_id" in live
+    fresh_trusted = (live.get("trusted") and not live.get("estimate_pending") and live.get("event_id") is None
+                     and not live["id"].startswith("vera-inbox-"))
+    return bool((room_order or fresh_trusted) and live.get("brief_complete") is True
+                and live.get("brief") and not live.get("ci_event_id") and not private_project(live["project"]))
+
+
+def _brief_ready(live: dict) -> bool:
+    return bool(live.get("brief") and (live.get("work_estimate") or holder_can_estimate(live)))
+
+
 async def already_issued(db, live: dict) -> bool:
     """The card exists, so the assignment is issued. The card itself is not touched."""
     key = live["id"]
@@ -160,7 +173,7 @@ async def already_issued(db, live: dict) -> bool:
             if not await pm_first_pass.current(db, card, live, refresh_locked=True):
                 return True
             # Research can run with open dependencies. Keep the accepted result until delivery is safe.
-            return bool(live.get("brief") and live.get("work_estimate") and not await _deps_done(db, card))
+            return _brief_ready(live) and not await _deps_done(db, card)
         if ci and not await _ci_preparation_allowed(db, card, live):
             return True
         now = utc_naive_now()
@@ -210,8 +223,11 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     """Open the Room card with a ready brief. Joins the caller's `st.atomic()`.
 
     `unprepared`: preserve the incoming order while PM has no usable estimate."""
+    live = dict(live, work_estimate=pm_brief.valid_estimate(live.get("work_estimate")))
+    if unprepared:
+        live["brief_complete"] = False
     if await already_issued(db, live):
-        if ("room_event_id" in live and live.get("brief") and live.get("work_estimate")
+        if ("room_event_id" in live and _brief_ready(live)
                 and (saved := await st.require(KIND, live["id"]))["state"] in ACTIVE
                 and saved["attempts"] == live["attempts"] and saved.get("engine") == live.get("engine")):
             # A pause during HTTP must not discard an accepted draft or start another model turn.
@@ -229,8 +245,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         raise ValueError("preparation card changed before delivery")
     if live.get("ci_event_id") and not previous:
         return
-    live = dict(live, work_estimate=pm_brief.valid_estimate(live.get("work_estimate")))
-    if not live["work_estimate"]:
+    if not _brief_ready(live):
         if unprepared:
             live["estimate_draft"] = None
         await _prepare_estimate(db, live, refs, previous)
@@ -315,6 +330,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False,
                                                     reason=UNPREPARED if unprepared else waiting or f"{label} · ТЗ готово"))
     await st.put(KIND, key, dict(live, state="ready", responsible=target, stage=stage, estimate_pending=False,
+                                 estimate_draft=None,
                                  reason=waiting or stage + (" · " + why if why else "")))
 
 

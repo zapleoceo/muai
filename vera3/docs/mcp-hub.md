@@ -406,7 +406,7 @@ SELECT place, count(*) FROM (
 - Вход (`BearerAuthMiddleware._telegram_hub`): сервисный токен `hub`. Хаб называет агента только в
   `tools/call`; `initialize`, `notifications/initialized` и `tools/list` каталога идут без
   заголовка и проходят (они лишь открывают сессию и показывают каталог), а вызов
-  без известного агента (`claude-duet`, `dot`, для выпуска BEER AI `beer-ai-editor` с тремя инструментами, `hub_operations`) отклоняет `telegram_hub_tools._call`. Если агент назван, при каждом
+  без известного агента (`claude-duet`, `dot`, для выпуска BEER AI сам Пульт под именем `beer-ai-editor`: три операции, без строки агента и ключа, `hub_operations`) отклоняет `telegram_hub_tools._call`. Если агент назван, при каждом
   запросе `hub_agent_may` читает базу (`connector_on` — выключатель): строка `personal/telegram` включена и указывает на
   `/mcp/telegram-hub` (это и есть выключатель коннектора), агент включён, его `allow` покрывает
   `personal/telegram` (`*` тоже). Снятие права, `enabled=false` у агента или у строки действует со
@@ -530,6 +530,12 @@ Calendar API и отказа при проверке аккаунта преду
 принимает `next_page_token` через `page_token`. В ответе только идентификатор, тема,
 место, статус, начало и конец события. Текст события считается недоверенными данными.
 Без согласия возвращается `calendar_consent_required`. Операции записи отсутствуют.
+
+## Личный WhatsApp: не коннектор хаба
+
+Чтение (`room_whatsapp`) и отправка (`room_task_outgoing`, `channel=whatsapp`) живут в `vera-room`, который у Дуэта и DOT
+уже подключён. Строки в хабе и нового гранта нет, право проверяет сам инструмент. Описание в
+[owner-inbox.md](owner-inbox.md), раздел «Чтение и отправка агентами».
 
 ## Wiki в хабе — разделы и записи (`vera/wiki`)
 

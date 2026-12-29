@@ -18,8 +18,10 @@ PREPARED, CHECKED, REFUSED, STARTED = "prepared", "checked", "refused", "started
 SENT, FAILED, UNKNOWN = "sent", "failed", "unknown"
 OUTCOMES = (SENT, FAILED, UNKNOWN)
 MAX_LABEL, MAX_NOTE = 60, 300
-ZALO = "zalo"
-CHANNELS = {"telegram": "Telegram", "zalo": "Zalo", "email": "почта", "calendar": "календарь", "other": "другой канал"}
+ZALO, WHATSAPP = "zalo", "whatsapp"
+#: Отправляет сам сервер на шаге start, поэтому у заявки есть request_id.
+SERVER_SENT = (ZALO, WHATSAPP)
+CHANNELS = {"telegram": "Telegram", "zalo": "Zalo", "whatsapp": "WhatsApp", "email": "почта", "calendar": "календарь", "other": "другой канал"}
 
 
 class SendRefused(RuntimeError):
@@ -52,7 +54,7 @@ class Message:
     channel: str
     to: str
     owner_only: bool = False  # проверки агента мало: бот, обход хаба, деньги или доступы
-    request_id: str | None = None  # только Zalo: ключ повтора одной заявки, не полномочие
+    request_id: str | None = None  # только Zalo и WhatsApp: ключ повтора одной заявки, не полномочие
     fingerprint: str | None = None  # только с request_id: точный получатель и текст, с пробелами
 
 

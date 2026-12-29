@@ -1,8 +1,7 @@
 """Tell a production run whether the merged pull request passed CI on its own head.
 
 Prints `true` or `false`. Without that run, or when GitHub does not answer, the
-normal production run stops before deployment. The state of master after the merge is
-not compared: a release that breaks there is returned by deploy.sh.
+normal production run stops before deployment.
 """
 from __future__ import annotations
 
@@ -14,14 +13,19 @@ import sys
 import urllib.request
 from collections.abc import Callable
 from datetime import datetime
+from time import monotonic, sleep
 from typing import Any
 
 WORKFLOW = ".github/workflows/deploy.yml"
 #: The quick check of a pull request. A red test or browser job makes the whole run red; the full suite follows on master.
-GATE_JOBS = ("docs", "quality")
+GATE_JOBS = ("docs",)  # the static gates run inside this job
+PR_WAIT_SECONDS = 360
+PR_POLL_SECONDS = 15
+PENDING = frozenset({"requested", "waiting", "pending", "queued", "in_progress"})
 API = "https://api.github.com"
 Fetch = Callable[[str], dict[str, Any]]
 _SHA = re.compile(r"[0-9a-f]{40}")
+_SOURCE = re.compile(r"qa-source-pr-([0-9]+)-([0-9]+)-([0-9a-f]{40})")
 
 
 def _git(*args: str) -> str:
@@ -34,9 +38,9 @@ def merged_head(head: str, before: str) -> str | None:
     return parents[1] if len(parents) == 2 and parents[0] == before else None
 
 
-def _green(run: dict[str, Any], repo: str, topic: str) -> bool:
+def _matches(run: dict[str, Any], repo: str, topic: str) -> bool:
     source = run.get("head_repository") or {}
-    return (run["event"] == "pull_request" and run["conclusion"] == "success"
+    return (run["event"] == "pull_request"
             and run["path"] == WORKFLOW and run["head_sha"] == topic
             and source.get("full_name") == repo)
 
@@ -49,13 +53,74 @@ def _complete(listing: dict[str, Any], required: tuple[str, ...]) -> bool:
             and all(conclusions.get(name) == "success" for name in required))
 
 
-def passed_ci(repo: str, topic: str, fetch: Fetch) -> bool:
-    runs = fetch(f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=100")
-    return any(_complete(fetch(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"), GATE_JOBS)
-               for run in runs["workflow_runs"] if _green(run, repo, topic))
+def _source_proof(path: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch,
+                  receipts: set[str]) -> bool:
+    jobs = fetch(f"{path}/jobs?per_page=100")
+    if not _complete(jobs, GATE_JOBS):
+        return False
+    docs = next(job for job in jobs["jobs"] if job["name"] == "docs")
+    # A failed-jobs rerun may reuse the earlier successful docs job and its receipt.
+    docs_attempt = docs["run_attempt"]
+    if not 0 < docs_attempt <= run["run_attempt"] or docs.get("head_sha") != topic:
+        return False
+    if run.get("pull_requests"):
+        return True
+    return f"qa-source-pr-{docs_attempt}-{pr}-{topic}" in receipts
 
 
-def _fetch(path: str) -> dict[str, Any]:
+def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch,
+                 receipts: set[str]) -> bool | None:
+    path = f"/repos/{repo}/actions/runs/{run['id']}"
+    proven = _source_proof(path, run, pr, topic, fetch, receipts)
+    current = fetch(path)
+    if _matches(current, repo, topic) and current["status"] in PENDING:
+        return None
+    return (proven and current["run_attempt"] == run["run_attempt"] and current["status"] == "completed"
+            and current["conclusion"] == "success" and _matches(current, repo, topic))
+
+
+def _candidate(runs: list[dict[str, Any]], repo: str, pr: int, topic: str,
+               fetch: Fetch) -> tuple[dict[str, Any], set[str]] | None:
+    for run in sorted(runs, key=lambda item: item["id"], reverse=True):
+        if not _matches(run, repo, topic):
+            continue
+        if pulls := run.get("pull_requests"):
+            if any(item["number"] == pr and item["base"]["ref"] == "master" for item in pulls):
+                return run, set()
+            continue
+        listing = fetch(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")
+        receipts = {item["name"] for item in listing["artifacts"] if not item["expired"]}
+        sources = {int(match[2]) for name in receipts if (match := _SOURCE.fullmatch(name)) and match[3] == topic}
+        # An unproven newer run may still be this PR, so it cannot turn an older run green.
+        if not sources or pr in sources:
+            return run, receipts
+    return None
+
+
+def passed_ci(repo: str, topic: str, fetch: Fetch, *, pr: int, wait_seconds: float = 0) -> bool:
+    path = f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=100"
+    deadline = monotonic() + wait_seconds
+    while True:
+        listing = fetch(path)
+        if listing["total_count"] != len(listing["workflow_runs"]):
+            return False
+        candidate = _candidate(listing["workflow_runs"], repo, pr, topic, fetch)
+        if candidate is None:
+            return False
+        latest, receipts = candidate
+        if latest["conclusion"] == "success":
+            checked = _checked_run(repo, latest, pr, topic, fetch, receipts)
+            if checked is not None:
+                return checked
+        elif latest["conclusion"] is not None or latest.get("status") not in PENDING:
+            return False
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return False
+        sleep(min(PR_POLL_SECONDS, remaining))
+
+
+def _fetch(path: str) -> Any:
     request = urllib.request.Request(API + path, headers={
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"})
@@ -121,12 +186,29 @@ def _print_recovery_base() -> int:
     return 0
 
 
+def _source_number(repo: str, head: str, topic: str, deadline: float) -> int | None:
+    path = f"/repos/{repo}/commits/{head}/pulls?per_page=100"
+    while True:
+        pulls = _fetch(path)
+        numbers = {pr["number"] for pr in pulls if pr.get("merge_commit_sha") == head
+                   and pr["head"]["sha"] == topic and pr["base"]["ref"] == "master"}
+        remaining = deadline - monotonic()
+        if numbers or remaining <= 0:
+            return numbers.pop() if len(numbers) == 1 else None
+        sleep(min(PR_POLL_SECONDS, remaining))
+
+
 def main() -> None:
     result = False
     try:
         if os.environ.get("CI_EVENT") == "push":
-            topic = merged_head(os.environ["CI_HEAD"], os.environ["CI_BEFORE"])
-            result = topic is not None and passed_ci(os.environ["GITHUB_REPOSITORY"], topic, _fetch)
+            head, base = os.environ["CI_HEAD"], os.environ["CI_BEFORE"]
+            topic = merged_head(head, base)
+            if topic is not None:
+                repo = os.environ["GITHUB_REPOSITORY"]
+                deadline = monotonic() + PR_WAIT_SECONDS
+                if pr := _source_number(repo, head, topic, deadline):
+                    result = passed_ci(repo, topic, _fetch, pr=pr, wait_seconds=max(0, deadline - monotonic()))
     except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
         print(f"pull request checks: {type(exc).__name__}", file=sys.stderr)
     print("true" if result else "false")

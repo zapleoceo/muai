@@ -436,6 +436,57 @@ async def test_rounds_follow_the_current_window_and_never_offer_expired(sqlite_d
     assert rows[0].expires_at == now + timedelta(seconds=3)
 
 
+async def test_old_dependency_parent_gets_one_first_offer_when_ready(sqlite_db, canary, monkeypatch) -> None:
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+    from vera_shared.office.dispatch import live
+    from vera_shared.office.pm_recovery import recover
+    from vera_shared.room.source_kind import HUMAN
+    from vera_shared.room.task_attention import attention_map
+    from vera_shared.room.task_events import record_event
+    from vera_shared.timeutil import utc_naive_now
+
+    handle = await _ready(sqlite_db)
+    await open_task(sqlite_db, "parent")
+    now = utc_naive_now()
+    monkeypatch.setattr(live, "utc_naive_now", lambda: now)
+    key = ("main", "parent")
+    async with sqlite_db() as s:
+        parent = await s.get(RoomTaskRow, key)
+        parent.created_at = now - timedelta(days=3)
+        parent.status, parent.depends_on, parent.fencing_token = "blocked", ["child"], 1
+        s.add(RoomTaskRow(room="main", task_id="child", created_by="test"))
+        await record_event(s, room="main", task_id="parent", kind="released", fencing_token=1,
+                           text="depends_on=child", data={"status": "blocked"})
+    assert await live.live_pass(router()) == 0
+
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", "child"))).status = "done"
+    async with sqlite_db() as s:
+        parent = await s.get(RoomTaskRow, key, with_for_update=True)
+        label = (await attention_map(s, [parent], utc_naive_now()))[key]
+        assert await recover(s, parent, label, utc_naive_now())
+        stamp = await s.scalar(select(RoomTaskEventRow.at).where(
+            RoomTaskEventRow.room == "main", RoomTaskEventRow.task_id == "parent",
+            RoomTaskEventRow.kind == "watchdog_action"))
+    now = stamp + timedelta(seconds=1)
+    assert await live.live_pass(router()) == 1
+    assert await live.live_pass(router()) == 0
+
+    offer = await offered(sqlite_db, "parent", send=False)
+    assert (offer.offer_epoch, offer.round, offer.expires_at) == (1, 1, stamp + timedelta(seconds=5))
+    from vera_shared.office.dispatch.accept import office_decline
+
+    await office_decline("claude", handle, offer.offer_id, offer.offer_epoch, "busy")
+    now += timedelta(seconds=30)
+    async with sqlite_db() as s:
+        await record_event(s, room="main", task_id="parent", kind="unblocked", agent="owner",
+                           source_kind=HUMAN, fencing_token=1, at=now, data={"auto_pickup": True})
+    assert await live.live_pass(router()) == 0
+    async with sqlite_db() as s:
+        assert list(await s.scalars(select(OfficeOfferRow.state))) == ["declined"]
+
+
 async def test_rule_writes_are_versioned_with_author_and_reason(sqlite_db) -> None:
     from vera_shared.office.routing import grants_cli
     from vera_shared.office.routing.rules_service import set_routing_rule
