@@ -224,7 +224,7 @@ async def test_alarm_goes_to_the_owner_exactly_once(sqlite_db, one):
         await deliver_due(send, utc_naive_now())
     send.assert_awaited_once()
     html, plain = send.await_args.args
-    assert "#event:1" in html and "#event:1" in plain and "private 1" not in html + plain
+    assert "#event:1" in html and "#event:1" in plain and "Суть — private 1" in plain
     assert (await st.find(box.KIND, "alarm:1"))["state"] == "sent"
 
 

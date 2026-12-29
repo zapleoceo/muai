@@ -47,8 +47,6 @@ _AUTHORS = {"dot": "DOT", duet.EDITOR: "Редактор BEER AI"}
 INTERVAL_S = 3.0
 USERBOT = "http://ingestor-telegram:8000"
 Execute = Callable[[str], Awaitable[str]]
-EXPIRED_TEXT = ("Время подтверждения вышло, сообщение от твоего имени не отправлено. "
-                "Действий не требуется; если оно нужно, попроси Claude Duet подготовить его снова.")
 # Refused previews: tries and the earliest next one. In memory: a preview lives ten minutes.
 _refused: dict[str, tuple[int, datetime]] = {}
 
@@ -62,8 +60,24 @@ def _fields(item: pending.Pending) -> list[Field]:
     return [("Кому", item.chat_title or item.chat_id), *reply]
 
 
+def _author(item: pending.Pending) -> str:
+    return _AUTHORS.get(family_agent(item.grant_family) or "", "Claude Duet")
+
+
+def expired_html(item: pending.Pending) -> str:
+    """The text itself stays in the preview above: it is stored encrypted and does not enter the common mail."""
+    asked = [("Подготовлено", moment(item.created_at))] if item.created_at else []
+    fields = [*_fields(item), ("Подготовил", _author(item)), *asked]
+    if item.status == "unknown":
+        return card("Не знаю, ушло ли сообщение от твоего имени", fields,
+                    note="Отправка прервалась. Что сделать: проверь этот чат, прежде чем отправлять снова.")
+    return card("Сообщение от твоего имени не отправлено: время подтверждения вышло", fields,
+                note=f"Текст выше, в просьбе с кнопками. Действий не требуется; если оно нужно, попроси {_author(item)} "
+                     "подготовить его снова.")
+
+
 def preview_html(item: pending.Pending, *, repeat: bool = False) -> str:
-    author = _AUTHORS.get(family_agent(item.grant_family) or "", "Claude Duet")
+    author = _author(item)
     return card(f"{author} просит отправить от твоего имени", _fields(item), [Quote(item.text or "")],
                 note=f"{REPEAT_NOTE if repeat else ''}Кнопки действуют до {clock(item.expires_at)}.")
 
@@ -130,7 +144,7 @@ async def _show_original(bot: Bot, owner_id: int, item: pending.Pending) -> int 
             return None
         kind = "Фото" if meta["mode"] == "photo" else "Документ"
         label = (f"Оригинал для проверки перед отправкой. {kind} · {meta['bytes']} байт\n"
-                 f"Получатель {item.chat_id}\nSHA-256 {meta['sha256']}")
+                 f"Получатель {item.chat_title or item.chat_id}\nSHA-256 {meta['sha256']}")
         original = await bot.send_document(owner_id, FSInputFile(path, filename=meta["filename"]),
                                            caption=label, parse_mode=None, disable_content_type_detection=True)
         return original.message_id
@@ -190,7 +204,7 @@ async def _strike_expired(bot: Bot, owner_id: int) -> None:
         if not item.notice_message_id or item.notice_message_id < 0:
             continue
         async with get_session() as db:
-            await box.post(db, f"duet-expired:{item.id}", Topic.APPROVAL, EXPIRED_TEXT, utc_naive_now())
+            await box.post(db, f"duet-expired:{item.id}", Topic.APPROVAL, expired_html(item), utc_naive_now())
         await _strike(bot, owner_id, item.notice_message_id)
 
 

@@ -36,8 +36,11 @@ def _message(alarm: Alarm) -> tuple[str, str]:
         blocks.append(action)
     if alarm.login:
         blocks.append(ASK)
-    html = card(title, [("Источник" if alarm.urgent else "Что произошло", alarm.title)], blocks)
-    plain = f"{title}\n{'Источник' if alarm.urgent else 'Что произошло'} — {alarm.title}\n\n" + "\n\n".join(blocks)
+    source = "Источник" if alarm.urgent or not alarm.known else "Что произошло"
+    fields = [(name, value) for name, value in (("От кого", alarm.sender), ("Тема", alarm.subject), ("Суть", alarm.gist),
+                                                (source, alarm.title)) if value]
+    html = card(title, fields, blocks)
+    plain = "\n".join([title, *(f"{name} — {value}" for name, value in fields)]) + "\n\n" + "\n\n".join(blocks)
     tail_html, tail_plain = "", ""
     if alarm.task_id:
         task = task_link(alarm.task_id)

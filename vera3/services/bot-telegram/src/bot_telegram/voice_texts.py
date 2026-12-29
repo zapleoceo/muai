@@ -9,7 +9,21 @@ from html import escape
 from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.redact import redact_secrets
 from vera_shared.telegram_send import Send
-from vera_shared.voice_help.policy import about_it_step, in_work_window
+from vera_shared.voice_help.policy import about_it_step, in_work_window, source_trusted
+
+REQUEST_CHARS = 200
+
+
+def _short(instruction: str) -> str:
+    text = " ".join(redact_secrets(instruction).split())
+    return text if len(text) <= REQUEST_CHARS else text[:REQUEST_CHARS - 1] + "…"
+
+
+def request_line(row: VoiceCommandRow) -> str:
+    """О какой просьбе речь. Пусто при рабочем окне, теме IT STEP и неподтверждённом источнике."""
+    hidden = (not row.instruction or in_work_window(row.source) or about_it_step(row.instruction)
+              or not source_trusted(row.confidence, row.source))
+    return "" if hidden else f"\nПросьба: „{_short(row.instruction)}“."
 
 
 def stale_text(row: VoiceCommandRow, age: timedelta) -> str:
@@ -38,8 +52,5 @@ def ack_text(instruction: str) -> str:
 
 def failed_text(instruction: str) -> str:
     if instruction:
-        instruction = " ".join(redact_secrets(instruction).split())
-        if len(instruction) > 200:
-            instruction = instruction[:199] + "…"
-        return f"Не смогла выполнить поручение: „{instruction}“."
+        return f"Не смогла выполнить поручение: „{_short(instruction)}“."
     return "Не смогла выполнить голосовое поручение."
