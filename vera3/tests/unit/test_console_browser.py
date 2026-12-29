@@ -1885,7 +1885,7 @@ async def test_department_plan_run_shows_its_answer_without_a_broker_job(served,
     from studio_kit import install_staff
 
     await install_staff()
-    fixed = {"id": None, "rev": 0, "source": "schedule", "title": "Контроль", "agent": "staff-pulse", "prompt": "Отчёт"}
+    fixed = {"id": None, "rev": 0, "source": "schedule", "title": "Контроль", "agent": "staff-atlas", "prompt": "Отчёт"}
     event = await routing.accept("schedule", "plan", "hour", {}, fixed=fixed)
     await routing.record(event, "done", "result", "Готово", answer="Без изменений за час")
     plan = {**await st.require("plan", "health"), "title": "Ежечасный контроль"}

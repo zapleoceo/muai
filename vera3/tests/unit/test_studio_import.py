@@ -107,7 +107,8 @@ async def test_missing_file_and_seed_fallback(script, tmp_path, capsys):
     missing = str(tmp_path / "nothing.db")
     assert await script.run([missing]) == 2
     assert await script.run([missing, "--from-seed"]) == 0
-    assert "policy: 6 [" in capsys.readouterr().out and await st.rows("policy") == []
+    out = capsys.readouterr().out
+    assert "policy: 5 [" in out and "ожидалось" not in out and await st.rows("policy") == []
     with pytest.raises(SystemExit, match="нет профиля E9"):
         await script.run([missing, "--from-seed", "--apply"])
     assert await st.rows("plan") == []
