@@ -44,7 +44,7 @@ on:
 # полпути между rsync и compose up.
 concurrency:
   # Фоновые полные прогоны стоят своей очередью: идущий доходит до конца, ждёт только самый свежий.
-  group: ${{ inputs.background && 'ci-full-master' || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
+  group: ${{ inputs.background && format('ci-full-{0}', github.ref) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

@@ -49,6 +49,9 @@ def _fresh_vector_capability():
     forget_chunk_capability()
 
 
+_EMPTY_DATABASES: dict[frozenset[str], bytes] = {}
+
+
 @pytest_asyncio.fixture
 async def sqlite_db(tmp_path):
     """Файловая SQLite со всеми таблицами Base + чистый глобальный engine.
@@ -91,9 +94,18 @@ async def sqlite_db(tmp_path):
     engine_mod._engine = None
     engine_mod.AsyncSessionLocal = None
 
-    engine = await init_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    database = tmp_path / "test.db"
+    # Создание всех таблиц стоило 1,5 с на тест, копия готового файла — миллисекунды. Ключ по таблицам:
+    # модуль с новой моделью, загруженный позже, получит свою заготовку.
+    tables = frozenset(Base.metadata.tables)
+    ready = _EMPTY_DATABASES.get(tables)
+    if ready is not None:
+        database.write_bytes(ready)
+    engine = await init_engine(f"sqlite+aiosqlite:///{database}")
+    if ready is None:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        _EMPTY_DATABASES[tables] = database.read_bytes()
     yield get_session
     await engine.dispose()
     engine_mod._engine = None
