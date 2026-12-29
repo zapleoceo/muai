@@ -7,9 +7,10 @@ from datetime import timedelta
 
 import pytest
 import test_console_browser as browser
-from dashboard.console.inbox import mail_parts, media_source
+from dashboard.console.inbox import mail_parts
 from test_inbox_dispatch import add, event
 from test_inbox_message import telegram
+from vera_shared.inbox import media_source
 from vera_shared.timeutil import utc_naive_now
 
 served = browser.served

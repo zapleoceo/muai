@@ -14,9 +14,8 @@ from vera_shared.db.models_office_mail import OfficeMailItemRow as Mail
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_voice import VoiceCommandRow as Voice
+from vera_shared.inbox.media_source import display
 from vera_shared.office.intake_common import office_room
-
-from dashboard.console.inbox.media_source import display
 
 
 def _link(value: str) -> bool:

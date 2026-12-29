@@ -14,7 +14,11 @@ function size(bytes) {
 
 export function fileView(id, file, index) {
   // Only local paths built from the event ID and position, never a source URL.
-  const href = "api/inbox/" + encodeURIComponent(id) + "/files/" + index;
+  return fileBlock("api/inbox/" + encodeURIComponent(id) + "/files/" + index, file);
+}
+
+/** `href` is a local protected path; `file` has name, size, image and problem. */
+export function fileBlock(href, file) {
   const status = h("span", {class:"inbox-file-status", role:"status"}, file.problem);
   const link = h("a", {href, download:file.name, referrerPolicy:"no-referrer"}, file.name);
   const block = h("li", {class:"inbox-file"},

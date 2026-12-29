@@ -15,6 +15,7 @@ from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import finance_source
 from vera_shared.inbox import repo as inbox_repo
 from vera_shared.inbox.contracts import InboxItem
+from vera_shared.inbox.media_source import display
 from vera_shared.inbox.read_policy import (
     CHANNELS,
     NAMES,
@@ -35,7 +36,6 @@ from dashboard.console.areas import area_of, load_rules
 from dashboard.console.finance import inbox_results, scope
 from dashboard.console.financier.event_queue import event_results
 from dashboard.console.inbox.live_outcome import outcome, task_view
-from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.served_model import confirmed_model, same_model
 
 LIMIT = 30

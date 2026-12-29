@@ -82,7 +82,7 @@ async def _section_row(s: AsyncSession, section_id: int) -> Any:
     return (await s.execute(text(_SECTION + " WHERE id = :id"), {"id": section_id})).first()
 
 
-async def _open_section(s: AsyncSession, actor: Actor, section_id: int) -> Any:
+async def open_section(s: AsyncSession, actor: Actor, section_id: int) -> Any:
     """Раздел, который этот читатель вправе видеть. Нет такого и закрыт — один и тот же ответ."""
     require(actor)
     row = await _section_row(s, section_id)
@@ -249,7 +249,7 @@ async def _reject_duplicate(s: AsyncSession, actor: Actor, section_id: int, key:
 async def add_note(s: AsyncSession, actor: Actor, section_id: int, kind: str, body: str, source: SourceIn, *,
                    confirmed: bool) -> NoteView:
     """Повтор текста, вида и точного источника в разделе возвращает номер доступной записи."""
-    section = await _open_section(s, actor, section_id)
+    section = await open_section(s, actor, section_id)
     require_confirmed(confirmed)
     parsed, text_ = clean_kind(kind), clean_body(body)
     origin = await _checked_source(s, actor, source)
@@ -276,7 +276,7 @@ async def _note_row(s: AsyncSession, actor: Actor, note_id: str) -> Any:
     row = (await s.execute(text(_LATEST + " WHERE n.note_id = :id"), {"id": note_id})).first()
     if row is None:
         raise NotFound("no such note")
-    await _open_section(s, actor, row[1])
+    await open_section(s, actor, row[1])
     return row
 
 

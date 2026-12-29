@@ -24,7 +24,8 @@ SERVERS = {
         telegram_send_prepare telegram_send_check telegram_file telegram_upload_part""",
     "vera-google-hub": "gmail_accounts gmail_search gmail_read calendar_events",
     "vera-wiki-hub": """wiki_topics wiki_topic wiki_search wiki_section_create wiki_note_add wiki_note_edit
-        wiki_note_retract wiki_note_history""",
+        wiki_note_retract wiki_note_history wiki_attachment_list wiki_attachment_file wiki_attachment_attach
+        wiki_attachment_detach wiki_photo_section""",
 }
 MCP, MEM, TG, HUB_TG, HUB_GOOGLE, HUB_WIKI, OFFICE = (
     "/mcp", "/mcp/memory", "/mcp/telegram", "/mcp/telegram-hub", "/mcp/google-hub", "/mcp/wiki-hub",

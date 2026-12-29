@@ -46,6 +46,8 @@
 .wiki-facts p { margin: 0; }
 .wiki-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .wiki-facts button { max-width: 100%; white-space: normal; text-align: start; }
+.wiki-files p { margin: 0; overflow-wrap: anywhere; }
+.wiki-files img { display: block; max-width: 100%; max-height: 380px; }
 
 /* Согласования: флажок выбора слева от предложения. */
 .approvals-pick { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }

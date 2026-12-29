@@ -16,6 +16,7 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import owner_actions
 from vera_shared.inbox.alarm import undelivered_alarms
+from vera_shared.inbox.media_source import display
 from vera_shared.inbox.read_policy import (
     CHANNELS,
     SYSTEM,
@@ -50,7 +51,6 @@ from dashboard.console.inbox import (
     recovery,
     reply_resolution,
 )
-from dashboard.console.inbox.media_source import display
 from dashboard.console.inbox.problem_details import dependency_problem, explain_problems
 from dashboard.console.inbox.sources import tiles
 from dashboard.console.project_filter import DisplayScope, display_scope
