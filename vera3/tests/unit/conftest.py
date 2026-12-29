@@ -35,6 +35,16 @@ import pytest_asyncio  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _fresh_personal_keepers():
+    """Копия списка «кто ведёт личное» живёт на процесс: чужой тест не должен давать прав."""
+    from vera_shared.office import personal_keepers
+    from vera_shared.room import personal
+
+    personal.add_sessions(())
+    personal_keepers._read_at = float("-inf")
+
+
+@pytest.fixture(autouse=True)
 def _fresh_vector_capability():
     """Кэш «есть ли таблица кусков / её индекс» живёт на процесс. В CI
     интеграционные тесты идут раньше юнит-тестов в том же процессе и оставляют
