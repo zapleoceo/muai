@@ -38,6 +38,7 @@ STALE = "Доступ или список коннекторов изменил�
 class AccessTarget(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     client_id: Annotated[int, Field(ge=1, le=2**63 - 1)]
+    room_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     expected_rev: Annotated[int, Field(ge=0, lt=2**53)]
 
 
@@ -79,7 +80,8 @@ async def vera_hub_access_log(response: Response) -> dict[str, Any]:
 
 async def _edit(target: AccessTarget, change: Callable[[list[str], Inventory], list[str]]) -> dict[str, Any]:
     try:
-        return {"client": await edit_access(target.client_id, target.expected_rev, change)}
+        client = await edit_access(target.client_id, target.expected_rev, change, room_ref=target.room_ref)
+        return {"client": client}
     except LookupError as error:
         raise HTTPException(404, "Агент не найден") from error
     except StaleAccess as error:

@@ -15,6 +15,7 @@ from vera_shared.hub.names import access_level
 
 from dashboard.console.vera.hub_access_rules import access_via
 from dashboard.console.vera.hub_catalog import visible_in_personal_hub
+from dashboard.console.vera.room_access_guard import lock_registration
 
 Inventory = dict[str, HubUpstreamRow]
 
@@ -61,9 +62,12 @@ async def _locked(session: AsyncSession, client_id: int) -> HubAgentRow:
 
 
 async def edit_access(client_id: int, expected_rev: int,
-                      change: Callable[[list[str], Inventory], list[str]]) -> dict[str, Any]:
+                      change: Callable[[list[str], Inventory], list[str]], *,
+                      room_ref: str | None = None) -> dict[str, Any]:
     """`change` получает нынешние права и все строки хаба, возвращает новые права."""
     async with get_session() as session:
+        if room_ref is not None and not await lock_registration(session, room_ref, client_id):
+            raise StaleAccess
         row = await _locked(session, client_id)
         inventory = await _inventory(session, lock=True)
         before = client_view(row, inventory)

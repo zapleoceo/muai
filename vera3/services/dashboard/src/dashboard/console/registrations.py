@@ -17,11 +17,13 @@ from vera_shared.office import pm_presence
 from vera_shared.office.agent_names import agent_name, shown_model
 from vera_shared.office.intake_common import office_room
 from vera_shared.redact_view import redact_view
+from vera_shared.room.hub_pairing import verified_clients
 from vera_shared.room.lease_keys import RECOVERY_KEY
 
 from dashboard.console.overview_contracts import PassportView, RegisteredExecutor
 from dashboard.console.passport_view import passport_view
 from dashboard.console.presence import lease_ends, presence_now
+from dashboard.console.vera.room_access_guard import binding_ref
 
 
 def registration_reference(ident: str, epoch: int) -> str:
@@ -97,6 +99,7 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                  access.principal == Reg.principal, access.machine == Reg.machine))
              .order_by(Instance.label, Instance.instance_id, access.project_key)
              .execution_options(populate_existing=True))
+    eligible: set[tuple[str, int]] = set()
     result: dict[str, RegisteredExecutor] = {}
     for (ident, label, principal, epoch, seen, info, reg, hello, report, project, principals,
          held_until, work_until) in await s.execute(query):
@@ -131,6 +134,11 @@ async def registrations(s: AsyncSession, now: datetime) -> list[RegisteredExecut
                 claimed_projects=[name for key in claimed if isinstance(key, str) and (name := display_text(key))],
                 verified_projects=[], quota_report=quota if quota in ("ok", "low", "exhausted") else None,
                 passport=passport)
+        if current and result[ident].alive and result[ident].status not in ("disabled", "offline"):
+            eligible.add((ident, epoch))
         if current and reg.status != "disabled" and project and principal in principals:
             result[ident].verified_projects.append(project)
+    for (ident, bound_epoch), client_id in (await verified_clients(s, eligible)).items():
+        result[ident].hub_room_ref = binding_ref(ident, bound_epoch, client_id)
+        result[ident].hub_client_id = client_id
     return list(result.values())

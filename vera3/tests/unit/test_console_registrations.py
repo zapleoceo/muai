@@ -104,3 +104,36 @@ async def test_unnamed_instance_gets_stable_readable_label(sqlite_db):
     assert {label.split(" · ")[0] for label in first} == {"fixture", "shell"}
     assert all(len(label.split(" · ")[1]) == 6 for label in first)
     assert not any(bare["instance_id"] in label or named["instance_id"] in label for label in first)
+
+
+async def test_confirmed_hub_client_only_visible_in_current_registration(sqlite_db):
+    from dashboard.console.vera.room_access_guard import binding_ref, lock_registration
+    from vera_hub.auth import AgentCtx
+    from vera_hub.room_pairing import verify_response
+    from vera_shared.db.models_hub import HubAgentRow
+    from vera_shared.room.hub_pairing import begin, confirm
+    from vera_shared.room.lease_check import verified_for_update
+
+    issued = await _enroll("paired")
+    handle = issued["instance"]
+    await enrollment.office_state("fixture", handle, "busy", "ok", None)
+    async with sqlite_db() as db:
+        db.add(HubAgentRow(id=17, name="actor", token_hash="fixture"))
+        secret = await begin(db, "fixture", handle)
+        instance = await verified_for_update(db, "fixture", handle)
+        proof = await verify_response(db, instance, AgentCtx(17, "actor", ()), secret)
+        assert proof
+        before, = await registrations(db, utc_naive_now())
+        assert before.hub_client_id is None
+        assert await confirm(db, "fixture", handle, proof, same_owner=True, online=True)
+        after, = await registrations(db, utc_naive_now())
+        assert after.hub_client_id == 17
+        ref = binding_ref(instance.instance_id, instance.epoch, 17)
+        assert await lock_registration(db, ref, 17)
+        assert not await lock_registration(db, ref, 18)
+        assert secret not in after.model_dump_json()
+    await register_instance(principal="fixture", resume=handle)
+    async with sqlite_db() as db:
+        resumed, = await registrations(db, utc_naive_now())
+        assert resumed.hub_client_id is None
+        assert not await lock_registration(db, ref, 17)

@@ -86,7 +86,7 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
     const said = {none:"доступ закрыт", read:"доступ открыт", write:"чтение и запись открыты"}[level];
     return write(async () => {
       if (who.kind === "client") {
-        const answer = await api.setHubAccess({client_id:who.id, connector_id:what.id, level, expected_rev:who.rev},
+        const answer = await api.setHubAccess({...clientTarget(who), connector_id:what.id, level},
           AbortSignal.timeout(WRITE_MS));
         if (answer?.client?.id!==who.id || !Number.isSafeInteger(answer.client.rev) ||
             answer.client.access?.[what.id]?.level!==level) throw new Error("not confirmed");
@@ -138,7 +138,7 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
     const rows = missing(model, who);
     return box("toolbar",
       rows.length > 0 && button("Включить все нынешние", () => confirmAll(who, rows, () => write(
-        () => api.grantAllHubAccess({client_id:who.id, expected_rev:who.rev}, AbortSignal.timeout(WRITE_MS)),
+        () => api.grantAllHubAccess(clientTarget(who), AbortSignal.timeout(WRITE_MS)),
         `${who.label}: все нынешние включены`)), "plain"),
       button("Имя и включение", () => agentForm(who, reload), "plain"),
       button("Новый токен", () => rotateHubToken(who, reload), "plain"));
@@ -220,7 +220,17 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
     wanted = null;
   }
 
+  let roomLink = null;
+  function clientTarget(who) {
+    const target = {client_id:who.id, expected_rev:who.rev};
+    if (roomLink?.id === who.id) target.room_ref = roomLink.ref;
+    return target;
+  }
+
   async function aim(params = {}) {
+    const match = /^room:([1-9][0-9]*):([a-f0-9]{64})$/.exec(params.key || "");
+    roomLink = match ? {id:Number(match[1]), ref:match[2]} : null;
+    if (match) params = {key:"client:" + match[1]};
     wanted = params.key || params.name ? params : null;
     search.value = "";
     notice = "";

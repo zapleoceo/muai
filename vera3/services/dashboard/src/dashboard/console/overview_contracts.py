@@ -100,6 +100,8 @@ class RegisteredExecutor(BaseModel):
     """Один экземпляр, включая неактивные. Не ключ для назначения или доступа."""
     reference: str
     alive: bool = False
+    hub_client_id: int | None = None
+    hub_room_ref: str | None = None
     recovery_bound: bool = False  # есть ключ самовосстановления; сам ключ и его хеш не отдаются
     activity: list[TimelinePoint] = []
     presence: str = "offline"  # working | free | offline | unknown, см. vera_shared.office.pm_presence.presence

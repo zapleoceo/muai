@@ -124,6 +124,8 @@ async def room_executor_register(
     return {
         "ok": True,
         **issued,
+        **({"hub_delegated": {"principal": principal, "epoch": issued["epoch"]}}
+           if ctx.request_context.request.scope.get("vera.room_delegated") is True else {}),
         **await after_write(principal, issued["instance"]),
         "model": (await instance_profile(principal, issued["instance"]))["executor_model"],
         "rules": office_rules.snapshot(),

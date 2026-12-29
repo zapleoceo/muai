@@ -285,3 +285,61 @@ async def test_contact_is_written_at_most_once_a_minute(sqlite_db):
 
     assert [await after(s) for s in (50, 70)] == [False, True]
     assert not await after(70, issued["instance_id"] + "~foreign")
+
+
+@pytest.mark.parametrize("tool", ["hello", "room_executor_register"])
+async def test_binding_only_for_delegated_room_registration(office, sqlite_db, monkeypatch, tool):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from vera_hub.auth import AgentCtx
+    from vera_hub.rpc import HubRpc
+    from vera_shared.db.models_hub import HubAgentRow
+    from vera_shared.room.hub_pairing import verified_clients
+
+    monkeypatch.setitem(TOKENS, "hub", "hub-test-123456789012345678901234")
+    monkeypatch.setenv("ROOM_TOKENS", ",".join(f"{k}:{v}" for k, v in TOKENS.items()))
+    async with sqlite_db() as db:
+        db.add(HubAgentRow(id=17, name="codex", token_hash="fixture", allow=["vera"], access_generation=3))
+        await db.commit()
+    async with office() as o:
+        o.client.headers["X-Vera-Hub-Agent"] = "codex"
+        params = {"name": tool, "arguments": {"model": "fixture-1"}}
+        direct = await o.rpc("codex", "tools/call", params)
+        delegated = await o.rpc("hub", "tools/call", params)
+    assert "hub_delegated" not in direct["structuredContent"]
+    data = delegated["structuredContent"]
+    assert data["hub_delegated"]["principal"] == "codex"
+    key = data["instance"].split("~")[0]
+    async with sqlite_db() as db:
+        session = await db.get(RoomLeaseInstanceRow, key)
+        eligible = {(key, session.epoch)}
+    up = SimpleNamespace(project="vera", slug="room", id=1, url="http://mcp:8000/mcp",
+                         transport="http", auth_kind="bearer", blocker=lambda: None)
+    registry = SimpleNamespace(find=AsyncMock(return_value=up), call=AsyncMock())
+    rpc = HubRpc(registry, None)
+    monkeypatch.setattr(rpc, "_cached", AsyncMock(return_value=(None, False)))
+
+    async def check(reply, generation=3, actor="codex"):
+        registry.call.return_value = reply
+        result = await rpc._call(AgentCtx(17, actor, ("vera",), access_generation=generation), 1,
+                                 {"name": f"vera__room__{tool}", "arguments": {"hub_client_id": 18}})
+        assert result["result"] == reply
+        async with sqlite_db() as db:
+            return await verified_clients(db, eligible)
+
+    assert not await check({"structuredContent": {"instance": data["instance"], "ok": True}})
+    for owner, epoch in (("codex", 0), ("claude", session.epoch)):
+        bad = {**data, "hub_delegated": {"principal": owner, "epoch": epoch}}
+        assert not await check({"structuredContent": bad})
+    assert not await check(delegated, generation=2)
+    assert not await check(delegated, actor="claude")
+    up.url = "http://other/mcp"
+    assert not await check(delegated)
+    up.url = "http://mcp:8000/mcp"
+    assert await check(delegated) == {(key, session.epoch): 17}
+    async with sqlite_db() as db:
+        assert (await db.get(HubAgentRow, 17)).allow == ["vera"]
+        await db.execute(update(RoomLeaseInstanceRow).where(RoomLeaseInstanceRow.instance_id == key)
+                         .values(principal="different"))
+        assert not await verified_clients(db, eligible)

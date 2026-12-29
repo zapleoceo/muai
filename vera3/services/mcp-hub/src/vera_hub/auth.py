@@ -31,6 +31,7 @@ class AgentCtx:
     name: str
     allow: tuple[str, ...]
     tools_mode: str = "full"
+    access_generation: int | None = None
 
 
 Lookup = Callable[[str], Awaitable[HubAgentRow | None]]
@@ -78,7 +79,7 @@ class AgentAuth:
         else:
             row = await self._lookup(token)
             agent = AgentCtx(row.id, row.name, tuple(row.allow or ()),
-                             getattr(row, "tools_mode", None) or "full") if row else None
+                             getattr(row, "tools_mode", None) or "full", getattr(row, "access_generation", None)) if row else None
             if agent is None or cacheable(token):
                 self._remember(key, now, agent)
         last = self._touched.get(agent.id) if agent else None

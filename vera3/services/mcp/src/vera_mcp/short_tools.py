@@ -112,6 +112,7 @@ async def hello(
         passport = await _report_passport(ctx, instance, computer, cards)
     name = await shown(principal, caller.session, label)
     return {"ok": True, "instance": instance, "name": name, **filled({"recovery_key": issued.get("recovery_key")}),
+            **filled({"hub_delegated": issued.get("hub_delegated")}),
             "rules_version": office_rules.VERSION,
             **({} if known else {"rules": office_rules.TEXT}), "my_tasks": [card_line(card) for card in cards],
             **passport, "next": "task_claim по своим карточкам" if cards else new_names(invited("inbox, затем task_next"))}

@@ -62,6 +62,8 @@ class LimitBar(BaseModel):
 
 
 class AgentSession(BaseModel):
+    hub_client_id: int | None = None
+    hub_room_ref: str | None = None
     reference: str
     label: str
     session_name: str | None = None

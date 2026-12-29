@@ -92,6 +92,7 @@ def _session(r: RegisteredExecutor, work: Any, reported_at: datetime | None,
     status = "busy" if r.alive and cards and r.status in ("enrolling", "instance_only", "ready") else r.status
     missing = missing_passport(r)
     return AgentSession(
+        hub_client_id=r.hub_client_id, hub_room_ref=r.hub_room_ref,
         reference=r.reference, label=r.label, session_name=r.session_name, machine=r.machine, runtime=r.runtime,
         model=_model(r), effort=r.passport.model_effort,
         status=status, alive=r.alive, presence=r.presence, presence_until=r.presence_until,

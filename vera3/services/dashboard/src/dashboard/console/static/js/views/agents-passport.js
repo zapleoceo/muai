@@ -38,6 +38,11 @@ export function developerInfo(person, now, open, registration, changed) {
           ["Коннекторы", local[runtime.connectors] || local.unknown],
         ]) : h("small", {}, "Сессия не сообщила о промпте, инструментах и коннекторах."),
         h("small", {}, "Пульт показывает отчёт сессии. Редактирование настроек внешнего клиента здесь недоступно.")),
+      Number.isSafeInteger(p.hub_client_id) && p.hub_client_id > 0 && /^[a-f0-9]{64}$/.test(p.hub_room_ref) &&
+        h("div", {"data-key":"verified-hub:"+p.hub_room_ref},
+          h("small", {}, "Изменения прав затронут все сессии этого клиента Hub."),
+          h("button", {type:"button", class:"text", onclick:()=>open("agent-access",
+            {key:"room:"+p.hub_client_id+":"+p.hub_room_ref})}, "Доступ к коннекторам Hub")),
       registrationDetails(registration, changed),
       h("h3",{},accountLine || "Аккаунт не подтверждён"),
       ...(account?.windows?.length ? account.windows.map(bar) : [h("small",{},"Нет данных о лимитах")]),

@@ -198,3 +198,13 @@ async def test_every_revoke_changes_exactly_one_connector(allow, target):
     assert "*" not in grant_all(after, KEYS) or "*" in after
     assert all(allowed(grant_all(after, KEYS), *key.split("/")) for key in KEYS
                if key not in {"sniffer/owner", "stepan/stepan"})
+
+
+async def test_stale_room_link_cannot_change_access_with_current_revision(sqlite_db):
+    await seed(sqlite_db, ["vera"])
+    async with client(console_app()) as api:
+        rev = (await read(api))["rev"]
+        payload = {"client_id": 1, "connector_id": "sniffer/owner", "level": "read",
+                   "expected_rev": rev, "room_ref": "0" * 64}
+        assert (await api.post(PATH, json=payload)).status_code == 409
+        assert await stored(sqlite_db) == ["vera"]

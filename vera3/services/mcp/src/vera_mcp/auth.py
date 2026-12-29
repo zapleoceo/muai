@@ -275,6 +275,9 @@ class BearerAuthMiddleware:
         headers = scope.get("headers", [])
         if room_client is not None:
             scope[CLIENT_SCOPE_KEY] = delegated_client(room_client, headers)
+            scope["vera.room_delegated"] = (
+                OAUTH_CLIENT_SCOPE_KEY not in scope and scope[CLIENT_SCOPE_KEY] != room_client
+            )
             scope[REALM_SCOPE_KEY] = ROOM_REALM
         else:
             scope[CLIENT_SCOPE_KEY] = delegated_client(client or DEFAULT_CLIENT, headers)

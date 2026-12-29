@@ -211,6 +211,10 @@ class HubRpc:
             record_call(agent.name, "tools/call", status, _ms(started), error=exc.kind, **log)
             code = exc.code if exc.kind == "rpc" else UPSTREAM_FAILED
             return error(rid, code, f"{project}/{slug}: {exc}")
+        if (project, slug) == ("vera", "room") and tool in {"hello", "room_executor_register"}:
+            from vera_hub.room_pairing import bind_registration
+
+            await bind_registration(agent, up, tool, result)
         status = "tool_error" if result.get("isError") else "ok"
         record_call(agent.name, "tools/call", status, _ms(started), **log)
         record_source(agent.name, f"{project}/{slug}", purpose, _ms(started))
