@@ -54,7 +54,7 @@ async def reports(db: AsyncSession, *, ids: list[int], lock: bool = False) -> di
     return (await _split(db, ids, lock))[1]
 
 
-async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dict[str, Any]], dict[int, str]]:
+async def _split(db: AsyncSession, ids: list[int], lock: bool, *, progress_view: bool = False) -> tuple[list[dict[str, Any]], dict[int, str]]:
     query = select(Item, Event.id, Event.project, Event.source, Event.account, Event.metadata_, Event.nature,
                    Event.triage_metadata, Event.triage_status, Event.content_text, Event.occurred_at).join(
         Event, Item.source_ref == cast(Event.id, String)).where(
@@ -110,6 +110,8 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
         row["tx_id"] = row["tx_id"] or linked.get(row["event_id"])
         row["money"] = facts.get(row["event_id"], [])
         row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))
+        if progress_view:
+            row["question_status"] = questions.get(str(row["event_id"]), {}).get("status")
         if before.get("card"):
             row["card"] = before["card"]
         choice = choices.get(row["event_id"])
@@ -123,6 +125,14 @@ async def decisions(db: AsyncSession, items: list[dict]) -> dict[int, dict]:
         return {}
     return {int(key): body for key, body in await db.execute(
         select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.in_(keys)))}
+
+
+def progress_status(decision: str | None, question_status: str | None) -> str:
+    if decision == "clarify":
+        if question_status == "open":
+            return "waiting_owner"
+        return "done" if question_status in ("answered", "resolved") else "left"
+    return "left" if not decision or decision == media_wait.WAITING else "done"
 
 
 async def progress() -> dict[str, int]:
@@ -148,13 +158,13 @@ async def progress() -> dict[str, int]:
                 return count
             before = page[-1].id
             ids = [int(ref) for _, ref in page if ref.isdecimal() and int(ref) < 2**63]
-            items = await handoffs(db, ids=ids) if ids else []
+            items, _ = await _split(db, ids, False, progress_view=True) if ids else ([], {})
             docs = await decisions(db, items)
         for item in items:
             body = docs.get(item["event_id"], {})
             decided = body.get("decision") if body.get("revision") == item["revision"] else None
             count["total"] += 1
-            count["left" if not decided or decided == media_wait.WAITING else "waiting_owner" if decided == "clarify" else "done"] += 1
+            count[progress_status(decided, item.get("question_status"))] += 1
 
 
 async def event_results(ids: list[int]) -> dict[int, str]:
