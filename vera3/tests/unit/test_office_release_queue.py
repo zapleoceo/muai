@@ -418,6 +418,12 @@ async def test_a_red_ci_carries_the_remark_written_meanwhile(
     assert REMARK in broker.submitted[-1].prompt  # длинный отчёт CI не вытеснил замечание
 
 
+async def _requests(db) -> list[str]:
+    async with db() as s:
+        return list(await s.scalars(select(RoomMessageRow.message_id).where(
+            RoomMessageRow.message_id.startswith("office-release:"))))
+
+
 async def test_a_remark_written_during_ci_returns_the_card(sqlite_db, pickup, github) -> None:  # noqa: F811
     ex, broker = await _handed_in(sqlite_db)
     await _grant(PRINCIPAL, OWNER)
@@ -426,10 +432,30 @@ async def test_a_remark_written_during_ci_returns_the_card(sqlite_db, pickup, gi
     await RemarkWatch().poke()
     assert (await _card(sqlite_db)).status == "blocked"  # CI ещё идёт
     github.ci("success")
-    await _look(github)  # карточка встаёт в очередь, замечание читает следующий проход
-    await RemarkWatch().poke()
+    await _look(github)
     assert (await _card(sqlite_db)).status == "open"
     assert REMARK in (await _past(sqlite_db)).remarks[-1]
+    assert not await _requests(sqlite_db)
+
+
+async def test_a_remark_that_beats_the_request_cancels_it(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    await _grant(PRINCIPAL, OWNER)
+    await _handed_in_earlier(sqlite_db)
+    target = broker_ci.release_target
+
+    async def late(project):
+        await _remark(OWNER)
+        return await target(project)
+
+    monkeypatch.setattr(broker_ci, "release_target", late)
+    github.ci("success")
+    await _look(github)
+    row = await _card(sqlite_db)
+    assert row.status == "blocked" and not release_queue.queued(row) and not await _requests(sqlite_db)
+    monkeypatch.setattr(broker_ci, "release_target", target)
+    await _look(github)
+    assert (await _card(sqlite_db)).status == "open" and not await _requests(sqlite_db)
 
 
 async def test_a_fixed_remark_does_not_return_the_next_hand_in(sqlite_db, pickup, github) -> None:  # noqa: F811

@@ -67,25 +67,31 @@ class _ReviewBlock:
 
 async def enter(*, room: str, task_id: str, owner: str | None, pr_url: str, why: str | None = None) -> bool:
     """Свободная сданная карточка без другого ожидания встаёт в очередь выпуска. False — не встала."""
-    now = utc_naive_now()
     try:
         async with get_session() as s:
             row = await _locked(s, room, task_id)
-            if (row is None or row.status != "blocked" or row.lease_holder is not None
-                    or row.waiting_until is not None or (await owner_block(s, row)).active):
-                return False  # пауза, ожидание или вопрос владельца: очередь их не снимает
-            row.waiting_until = release_queue.due_at(owner, now)
-            row.waiting_reason = release_queue.reason(owner, pr_url, why)
-            row.updated_at = now
-            await record_event(s, room=room, task_id=task_id, kind="metadata_updated", source_kind=SERVICE,
-                               text=row.waiting_reason,
-                               data={"action": QUEUED, "owner": owner, "pr": pr_url,
-                                     "due": row.waiting_until.isoformat()})
+            if row is None or not await queue(s, row, owner, pr_url, why):
+                return False
             await s.commit()
             return True
     except Exception as exc:  # очередь не должна терять уже сданный прогон
         log.warning("release queue of %s not written: %s", task_id, type(exc).__name__)
         return False
+
+
+async def queue(s: AsyncSession, row: RoomTaskRow, owner: str | None, pr_url: str, why: str | None = None) -> bool:
+    """То же для строки под блокировкой вызывающего, он и фиксирует запись."""
+    if (row.status != "blocked" or row.lease_holder is not None or row.waiting_until is not None
+            or (await owner_block(s, row)).active):
+        return False  # пауза, ожидание или вопрос владельца: очередь их не снимает
+    now = utc_naive_now()
+    row.waiting_until = release_queue.due_at(owner, now)
+    row.waiting_reason = release_queue.reason(owner, pr_url, why)
+    row.updated_at = now
+    await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", source_kind=SERVICE,
+                       text=row.waiting_reason, data={"action": QUEUED, "owner": owner, "pr": pr_url,
+                                                      "due": row.waiting_until.isoformat()})
+    return True
 
 
 async def _hand_in(s, room: str, task_id: str) -> RoomTaskEventRow | None:
@@ -210,17 +216,32 @@ async def _return_locked(room: str, task_id: str, client: httpx.AsyncClient | No
             parts.append(f"{GITHUB}: {block.text[:MAX_REMARK]}")
         line = (f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли сообщением" if found
                 else "Проверяющий остановил PR на GitHub")
-        now = utc_naive_now()
-        clear_holder_wait(row)
-        return_to_queue(row, by=By.REMARK, now=now)
-        row.note = f"{line}. Карточка вернулась разработчику. {row.note or ''}"[:MAX_NOTE]
-        await record_event(s, room=room, task_id=task_id, kind="unblocked", agent=developer,
-                           source_kind=SERVICE, text=line,
-                           data={"action": REVIEW_REMARK, "remarks": parts[0], "more": parts[1:], "why": WHY if found else WHY_GITHUB,
-                                 "from_base": False,
-                                 "messages": [m["id"] for m in found]})
-        await s.commit()
+        await _hand_back(s, row, developer, parts, line, WHY if found else WHY_GITHUB, [m["id"] for m in found])
         return None
+
+
+async def _hand_back(s: AsyncSession, row: RoomTaskRow, developer: str, parts: list[str], line: str, why: str,
+                     message_ids: list[int]) -> None:
+    clear_holder_wait(row)
+    return_to_queue(row, by=By.REMARK, now=utc_naive_now())
+    row.note = f"{line}. Карточка вернулась разработчику. {row.note or ''}"[:MAX_NOTE]
+    await record_event(s, room=row.room, task_id=row.task_id, kind="unblocked", agent=developer,
+                       source_kind=SERVICE, text=line,
+                       data={"action": REVIEW_REMARK, "remarks": parts[0], "more": parts[1:], "why": why,
+                             "from_base": False, "messages": message_ids})
+    await s.commit()
+
+
+async def return_remarked(s: AsyncSession, row: RoomTaskRow) -> bool:
+    """Замечания, пришедшие за время CI, возвращают карточку вместо запроса на выпуск."""
+    hand_in = await _hand_in(s, row.room, row.task_id)
+    found = await _remarks(s, row, hand_in) if hand_in else []
+    if not hand_in or not found or (await pickup_returns(s, row.room, row.task_id)).reworks >= REWORK_LIMIT:
+        return False
+    await _hand_back(s, row, hand_in.agent, [_said(m) for m in found],
+                     f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли за время CI",
+                     WHY, [m["id"] for m in found])
+    return True
 
 
 class RemarkWatch:
