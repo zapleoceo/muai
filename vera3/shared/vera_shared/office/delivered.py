@@ -1,6 +1,7 @@
 """A released card that stopped on its remainder goes back for that remainder, not for a second development."""
 from __future__ import annotations
 
+import re
 from typing import Any, NamedTuple
 
 from sqlalchemy import and_, or_, select
@@ -8,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.auto_release import NAME, cards, config
+from vera_shared.office import auto_release
 from vera_shared.office.full_brief import NEXT_ACTION_MAX, whole_step
 from vera_shared.redact_view import redact_view
 from vera_shared.room import qa, qa_release, release_wait
@@ -21,20 +22,28 @@ _REST = 900
 DEPLOYED = "выкладка подтверждена, ждёт приёмки"
 
 
+_PULL = re.compile(r"https://github\.com/zapleoceo/([\w.-]+)/pull/([1-9]\d*)/?", re.I)
+
+
 class Receipt(NamedTuple):
     pr: str
     merge: str
     deployed: bool = True
 
 
+def _pull(url: object) -> tuple[str, int] | None:
+    found = _PULL.fullmatch(str(url or "").strip())
+    return (found[1].casefold(), int(found[2])) if found else None
+
+
 def _is_current(row: Task, pr: str) -> bool:
     """The card may have moved to another project or to another pull request since. The last link is the one in work."""
-    found = config.known(pr)
+    found = _pull(pr)
     project = (row.project or "").strip()
     repo = qa.system_repo(project) or (release_wait._repo(row) or "").rpartition("/")[2] or project
-    if not found or found[0].casefold() != repo.casefold():
+    if not found or found[0] != repo.casefold():
         return False
-    links = [link for ref in row.refs or () if isinstance(ref, dict) and (link := config.known(ref.get("ref") or ref.get("url")))]
+    links = [link for ref in row.refs or () if isinstance(ref, dict) and (link := _pull(ref.get("ref") or ref.get("url")))]
     return not links or links[-1] == found
 
 
@@ -44,18 +53,18 @@ async def _read_by_service(db: AsyncSession, row: Task) -> tuple[Event, Receipt]
         Event.room == row.room, Event.task_id == row.task_id, Event.source_kind == SERVICE, or_(
             and_(Event.kind == "watchdog_action", Event.agent == "watchdog",
                  Event.data["action"].as_string() == "pr_release_wait"),
-            and_(Event.kind == "metadata_updated", Event.agent == NAME, Event.data["action"].as_string() == cards.ACTION)),
+            and_(Event.kind == "metadata_updated", Event.agent == auto_release.NAME, Event.data["action"].as_string() == auto_release.ACTION)),
     ).order_by(Event.id.desc()).limit(1))
     data = event.data if event else {}
     if data.get("stage") == DEPLOYED and data.get("merge_sha") and data.get("deploy_run"):
         return event, Receipt(data["pr"], data["merge_sha"])
-    if data.get("step") == cards.DEPLOYED and data.get("merge"):
+    if data.get("step") == auto_release.DEPLOYED and data.get("merge"):
         return event, Receipt(_url(data), data["merge"], data.get("deploy") is not None)
     return None
 
 
 def _url(data: dict[str, Any]) -> str:
-    return f"https://github.com/{config.GITHUB_OWNER}/{data.get('repo')}/pull/{data.get('pr')}"
+    return f"https://github.com/zapleoceo/{data.get('repo')}/pull/{data.get('pr')}"
 
 
 async def _outdated(db: AsyncSession, row: Task, event: Event) -> bool:

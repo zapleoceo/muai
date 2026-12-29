@@ -190,7 +190,7 @@ async def test_a_new_hand_in_outdates_the_release(sqlite_db):
 
 
 async def _auto(db, row, deploy, step="deployed", pr=11):
-    await record_event(db, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=delivered.NAME,
+    await record_event(db, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=delivered.auto_release.NAME,
                        source_kind=SERVICE, fencing_token=row.fencing_token, text=step,
                        data={"action": "auto_release", "step": step, "repo": "muai", "pr": pr, "merge": "c" * 40, "deploy": deploy})
 
