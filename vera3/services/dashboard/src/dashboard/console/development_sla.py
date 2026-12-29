@@ -44,7 +44,7 @@ def _developer(event, target: str | None) -> bool:
         return role == "developer"
     # Legacy captures lack a role. A session label identifies an assignee, never a role.
     return (bool(target and (event.session or event.agent) == target)
-            or event.agent in {"dot", "codex", "claude", "claude-duet"})
+            or event.agent in {"dot", "codex", "claude", "claude-cloud", "claude-duet"})
 
 
 def _holds(events, start: datetime, end: datetime) -> float:
