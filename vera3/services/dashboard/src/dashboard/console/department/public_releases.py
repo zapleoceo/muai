@@ -17,7 +17,7 @@ class ReleaseQuery(Form):
     limit: Annotated[int, Field(ge=1, le=8)] = 5
 
 
-async def releases(repository: str, limit: int) -> list[dict[str, str]]:
+async def releases(repository: str, limit: int, *, stable_only: bool = False) -> list[dict[str, str]]:
     async with httpx.AsyncClient(base_url="https://api.github.com", timeout=10,
                                  headers={"Accept": "application/vnd.github+json"}) as client:
         try:
@@ -33,6 +33,8 @@ async def releases(repository: str, limit: int) -> list[dict[str, str]]:
     notes = []
     for entry in entries[:limit]:
         if not isinstance(entry, dict) or entry.get("draft") is not False:
+            continue
+        if stable_only and entry.get("prerelease") is not False:
             continue
         tag, published = entry.get("tag_name"), entry.get("published_at")
         if not isinstance(tag, str) or not tag or not isinstance(published, str) or not published:

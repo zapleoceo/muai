@@ -60,7 +60,7 @@ async def test_releases_come_from_the_publisher_and_interest_is_separate(web: di
     assert launch["summary"] == "About Launch"
     assert launch["interest"] == {"points": 90, "comments": 12, "url": "https://news.ycombinator.com/item?id=7"}
     assert quiet["interest"] is None
-    assert set(found["unavailable"]) == set(news.FEEDS) - {"OpenAI"}
+    assert set(found["unavailable"]) == (set(news.FEEDS) | {"n8n", "Make"}) - {"OpenAI"}
 
 
 @pytest.mark.asyncio
@@ -76,3 +76,46 @@ async def test_no_readable_feed_is_an_error(web: dict, feed: str | None) -> None
     with pytest.raises(HTTPException) as failure:
         await news.search(PLANNED)
     assert failure.value.status_code == 502 and "hn.algolia.com" not in web["hosts"]
+
+
+@pytest.mark.asyncio
+async def test_public_discovery_and_make_dates_are_distinct_from_verified_publisher_dates(web: dict) -> None:
+    reports = [
+        {"objectID": "20", "title": "AI adoption in regional companies",
+         "url": "https://www.reuters.com/technology/ai-adoption/", "created_at": "2026-12-24T09:05:00Z",
+         "points": 34, "num_comments": 7},
+        {"objectID": "21", "title": "AI adoption in regional companies",
+         "url": "https://reuters.com/technology/ai-adoption/?source=hn", "created_at": "2026-12-24T09:15:00Z",
+         "points": 20, "num_comments": 4},
+        {"objectID": "22", "title": "AI headline without a date", "url": "https://example.com/no-date",
+         "points": 99, "num_comments": 9},
+    ]
+    web["votes"].extend(reports)
+    web["feeds"]["help.make.com"] = (
+        ":::LinkArrayItem\n@December 22, 2026@\n"
+        "[New automation tools](https://help.make.com/new-tools)&#x20;\n\nNew triggers.\n:::\n"
+        ":::LinkArrayItem\n@December 26, 2026@\n"
+        "[No known time](https://help.make.com/time)\n\nUnknown publication time.\n:::\n"
+    ).replace("@", chr(96))
+
+    found = await news.search(PLANNED)
+    reuters, = (row for row in found["items"] if row["publisher"] == "Reuters")
+    make, = (row for row in found["items"] if row["publisher"] == "Make")
+    assert reuters["source"] == "discovery" and reuters["date_precision"] == "discussion"
+    assert reuters["interest"]["points"] == 34 and reuters["summary"]
+    assert make["source"] == "publisher" and make["date_precision"] == "day"
+    assert make["interest"] is None and make["topic"] == "automation"
+    assert all(row["title"] != reports[-1]["title"] for row in found["items"])
+    assert web["hosts"].count("hn.algolia.com") == 4
+
+
+@pytest.mark.asyncio
+async def test_matching_public_coverage_keeps_the_primary_source(web: dict) -> None:
+    article = item("Launch", "https://arstechnica.com/ai/launch/", "Thu, 24 Dec 2026 11:00:00 GMT")
+    web["feeds"]["arstechnica.com"] = f"<rss><channel>{article}</channel></rss>"
+
+    launch, = (row for row in (await news.search(PLANNED))["items"] if row["title"] == "Launch")
+    assert launch["source"] == "publisher" and launch["publisher"] == "OpenAI"
+    assert launch["related_reporting"] == [
+        {"publisher": "Ars Technica", "url": "https://arstechnica.com/ai/launch/"},
+    ]
