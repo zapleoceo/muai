@@ -427,15 +427,14 @@ async def test_unknown_files_are_marked_and_not_refused(sqlite_db, monkeypatch, 
         assert "Ещё у 1 карточек в работе файлы не указаны" in await _busy(sqlite_db, "second")
 
 
-async def test_cards_without_files_go_one_after_another_in_their_project(sqlite_db) -> None:
+async def test_a_card_without_files_does_not_hold_back_another_card(sqlite_db) -> None:
     await _add(sqlite_db, _card("blank"), _card("blank2"), _card("named", **FILES), _card("far", project="vera"),
                _card("own", personal=True))
     await _claim("blank")
-    assert "не указаны файлы, а карточка blank " in await _busy(sqlite_db, "blank2")
+    assert not await _busy(sqlite_db, "blank2")
     for free in ("named", "far", "own"):  # files are named, another project, no common pickup
         assert await _claim(free, "claude-duet")
-    assert "Назовите файлы в paths" in (await _claim("blank2", "codex"))["warning"]
-    assert (await _claim("blank2", "codex", paths=["lib/x.py"]))["lease_holder"] == "codex"
+    assert (await _claim("blank2", "codex"))["lease_holder"] == "codex"
     assert (await _claim("blank"))["lease_holder"]  # a renewal is never refused
 
 
@@ -451,18 +450,17 @@ async def _report(db, key, agent):
                               fencing_token=(await _row(db, key)).fencing_token)
 
 
-@pytest.mark.parametrize("fields", [{}, FILES])
 @pytest.mark.parametrize("resume", ["report", "progress", "renewal", "longer wait", "time"])
-async def test_a_waiting_card_is_still_in_work(sqlite_db, fields, resume) -> None:
+async def test_a_waiting_card_still_holds_its_named_files(sqlite_db, resume) -> None:
     """The holder may go on before the time it named, and the server learns of an edit only after it.
     So the queue gives nobody a card of the same files, before the return and after it."""
     from vera_shared.room.task_progress import progress
 
-    await _add(sqlite_db, *(_card(key, **fields) for key in "abc"))
+    await _add(sqlite_db, *(_card(key, **FILES) for key in "abc"))
     await _claim("a")
     await _park(sqlite_db, "a")
     two = await _join("Two")
-    refused = "сейчас меняет карточка a" if fields else "не указаны файлы, а карточка a"
+    refused = "сейчас меняет карточка a"
     assert (await _visit(two))["action"] == "wait"
     assert refused in await _busy(sqlite_db, "b")
     if resume == "report":
@@ -482,12 +480,12 @@ async def test_a_waiting_card_is_still_in_work(sqlite_db, fields, resume) -> Non
     assert (await _claim("b", "codex"))["lease_holder"] == "codex"
 
 
-async def test_the_queue_passes_over_a_second_card_without_files(sqlite_db) -> None:
+async def test_the_queue_keeps_urgent_priority_without_paths(sqlite_db) -> None:
     await _add(sqlite_db, _card("p2", priority=2))
     assert (await _visit(await _join("One")))["task"]["task_id"] == "p2"
     await _add(sqlite_db, _card("p0", priority=0), _card("named", priority=3, **FILES))
-    assert (await _visit(await _join("Two")))["task"]["task_id"] == "named"
-    assert "срочная p0 ждёт p2" in (await _visit(await _join("Three")))["reason"]
+    assert (await _visit(await _join("Two")))["task"]["task_id"] == "p0"
+    assert (await _visit(await _join("Three")))["task"]["task_id"] == "named"
 
 
 async def test_a_server_executor_is_refused_and_the_card_stays_as_it_was(sqlite_db, monkeypatch) -> None:

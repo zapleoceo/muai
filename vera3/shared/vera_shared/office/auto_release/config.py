@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Literal
 
 from vera_shared import flags
 
@@ -16,22 +17,30 @@ GITHUB_OWNER = "zapleoceo"
 @dataclass(frozen=True)
 class Rule:
     """ci и deploy: файлы workflow проверки PR и выкладки.
-
-    proof: чем прогон доказывает проверенное дерево. tree: квитанции checkout и полного прогона,
-    checkout: квитанцию пишет только полный прогон.
-    sim здесь нет: его CI не пишет квитанцию, и доказать, что проверено именно это слияние, нечем."""
+    full: начало имени задания с тестами, которого нет в прогоне черновика. Прогон без него слияния не разрешает.
+    None: достаточно любого успешного прогона PR.
+    after: имя (run-name) полного прогона основной ветки после слияния. None: такого прогона ещё нет.
+    paths: файлы, правка которых запускает CI и выкладку, как `paths` в workflow. None: любые."""
     repo: str
     branch: str
     ci: str
     deploy: str
-    proof: Literal["tree", "checkout"] = "tree"
+    full: str | None = None
+    after: str | None = None
+    paths: str | None = None
+
+    def skips_ci(self, files: Iterable[str]) -> bool:
+        """Ни один файл не запускает CI, значит, ждать нечего: ни прогона, ни выкладки не будет."""
+        return self.paths is not None and not any(re.fullmatch(self.paths, name) for name in files)
 
 
 RULES = {rule.repo: rule for rule in (
-    Rule("muai", "master", "deploy", "deploy"),
-    Rule("AIbroker", "master", "deploy", "deploy"),
-    Rule("sniffer", "master", "quality", "deploy", proof="checkout"),
-    Rule("veranda_my", "main", "ci", "deploy"),
+    Rule("muai", "master", "deploy", "deploy", after="Full tests of master",
+         paths=r"vera3/(?!docs/.*\.md$).+|\.github/workflows/deploy\.yml"),
+    Rule("AIbroker", "master", "deploy", "deploy", "affected", after="Full tests of master"),
+    Rule("sniffer", "master", "quality", "deploy", "ruff · mypy · pytest"),
+    Rule("veranda_my", "main", "ci", "deploy", "MCP на MariaDB"),
+    Rule("sim", "main", "ci", "ci"),
 )}
 
 
