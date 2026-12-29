@@ -1,6 +1,6 @@
 """Цикл серверных исполнителей брокера под флагом OFFICE_BROKER_EXECUTORS.
 
-Флаг читается на каждом такте: пусто — ни регистрации, ни клиента брокера, ни вызовов;
+Флаг и настройки Студии читаются на каждом такте: пусто — ни регистрации, ни клиента брокера, ни вызовов;
 снятая запись — исполнитель останавливается (прогоны отменяются, задачи возвращаются
 с чекпоинтом, статус offline). Выкладка и смена модели прогоны не отменяют: их доводит новый цикл. Сбой одного исполнителя не валит остальных. Проверка
 доступа к проекту (OFFICE_BROKER_PROJECT_ACCESS) выбирается один раз при создании цикла:
@@ -18,6 +18,7 @@ from vera_shared.office.executors.broker_config import configured_access, config
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink
 from vera_shared.office.executors.broker_port import BrokerJobs
 from vera_shared.office.executors.broker_scale import ScaleBoard
+from vera_shared.office.executors.developer_settings import current_workers
 from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry.directory import NoVerifiedAccess
 
@@ -41,7 +42,7 @@ class BrokerExecutors:
         self.board = board if board is not None else ScaleBoard()
 
     async def reconcile(self) -> dict[str, BrokerExecutor]:
-        workers = {w.principal: w for w in configured_workers()}
+        workers = {w.principal: w for w in await current_workers()}
         for principal in [p for p, ex in self.executors.items()
                           if workers.get(p) != ex.worker]:
             self.board.leave(principal)

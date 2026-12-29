@@ -17,6 +17,7 @@ from dashboard.console import (
     live,
     projects,
     prompt_proposals,
+    server_developers,
     session,
 )
 from dashboard.console.activity import ActivityView, activity_view
@@ -204,6 +205,8 @@ api.add_api_route("/agents/prompts", agent_prompts.save, methods=["POST"], depen
 api.add_api_route("/agents/prompts/compare", agent_prompts.compare, methods=["GET"])
 api.add_api_route("/agents/prompts/choice", agent_prompts.choose, methods=["POST"], dependencies=agent_prompts.WRITE)
 api.add_api_route("/agents/prompts/code-rules", code_rules, methods=["GET"])
+api.add_api_route("/agents/developers", server_developers.developers, methods=["GET"])
+api.add_api_route("/agents/developers", server_developers.save, methods=["POST"], dependencies=server_developers.WRITE)
 
 
 @api.get("/agents", response_model=AgentsScreen)

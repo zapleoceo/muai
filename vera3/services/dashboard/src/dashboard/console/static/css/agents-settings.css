@@ -109,3 +109,10 @@
 .ag-registration { border-block:1px solid var(--line); padding-block:2px; min-width:0 }
 .ag-registration[open] { padding-bottom:12px }
 .am-orbit .am-return-search { display:block; justify-self:start; font-size:var(--fs-s) }
+
+.sd-panel { padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid var(--line) }
+.sd-developer { padding-top:8px }
+.sd-developer input[type=number] { width:7em }
+.sd-models { display:grid; gap:2px; margin:0; padding:0; border:0; min-width:0 }
+.sd-models legend { padding:0; font-weight:var(--fw-semibold) }
+.sd-models label { display:flex; gap:9px; align-items:center; min-height:var(--target); overflow-wrap:anywhere }

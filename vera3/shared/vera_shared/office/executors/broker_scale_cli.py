@@ -19,7 +19,6 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.dispatch.canary import executor_projects
-from vera_shared.office.executors.broker_config import configured_workers
 from vera_shared.office.executors.broker_http import HttpBrokerJobs
 from vera_shared.office.executors.broker_port import (
     BrokerAccount,
@@ -30,6 +29,7 @@ from vera_shared.office.executors.broker_quota import Login
 from vera_shared.office.executors.broker_scale import ScaleBoard
 from vera_shared.office.executors.broker_scale_host import MIN_SAMPLES, read_host
 from vera_shared.office.executors.broker_scale_settings import configured_settings
+from vera_shared.office.executors.developer_settings import current_workers
 from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
 
@@ -64,7 +64,7 @@ async def report(samples: int, every_s: float) -> list[str]:
         board.sample(force=True)
         if i + 1 < samples:
             await asyncio.sleep(every_s)
-    workers = configured_workers()
+    workers = await current_workers()
     lines = [f"режим {settings.mode}; потолок {settings.max_total}; "
              f"оценка прогона: память {settings.run_peak_mb:g} МБ, "
              f"запас {settings.reserve_mb:g} МБ, квота "
