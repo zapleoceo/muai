@@ -1,4 +1,5 @@
-"""An offer goes only to a session whose subscription carries the card, and its acceptance checks that again."""
+"""An offer goes to a server executor only if its subscription carries the card, and its acceptance checks that again.
+A session gets it at any rest."""
 from __future__ import annotations
 
 import ast
@@ -38,6 +39,24 @@ def quota(monkeypatch):
     return known
 
 
+@pytest.fixture
+def servers(monkeypatch):
+    """Every executor of the test counts as a server one."""
+    async def _stops(_s, _instance_id):
+        return True
+
+    monkeypatch.setattr(batch_quota, "stops", _stops)
+
+
+@pytest.mark.parametrize("left", [Left(0, "reserve"), UNKNOWN], ids=lambda left: left.why)
+async def test_a_session_is_offered_and_accepts_a_card_at_any_rest(sqlite_db, canary, quota, left) -> None:  # noqa: F811
+    one, = await _sessions(sqlite_db, None)
+    quota[_id(one)] = left
+    await open_task(sqlite_db, "t1")
+    assert await live.offer_due(router(), "main", "t1") == 1
+    assert (await accept_offer(one, (await _offers(sqlite_db))[0])).task_id == "t1"
+
+
 def _id(handle):
     return handle.split("~")[0]
 
@@ -51,8 +70,8 @@ async def _untouched(db):
 
 
 @pytest.mark.parametrize("left", NOTHING, ids=lambda left: left.why)
-async def test_a_session_without_quota_gets_no_offer_and_the_card_goes_to_another(
-        sqlite_db, canary, quota, left) -> None:  # noqa: F811
+async def test_a_server_without_quota_gets_no_offer_and_the_card_goes_to_another(
+        sqlite_db, canary, quota, servers, left) -> None:  # noqa: F811
     one, two = await _sessions(sqlite_db, None, None)
     await open_task(sqlite_db, "t1")
     quota[_id(one)] = quota[_id(two)] = left
@@ -67,7 +86,7 @@ async def test_a_session_without_quota_gets_no_offer_and_the_card_goes_to_anothe
 
 @pytest.mark.parametrize("left", NOTHING, ids=lambda left: left.why)
 async def test_an_acceptance_after_the_quota_is_gone_leaves_the_card_in_the_queue(
-        sqlite_db, canary, quota, left) -> None:  # noqa: F811
+        sqlite_db, canary, quota, servers, left) -> None:  # noqa: F811
     one, two = await _sessions(sqlite_db, None, None)
     await open_task(sqlite_db, "t1")
     assert await live.offer_due(router(), "main", "t1") == 1
@@ -86,7 +105,7 @@ async def test_an_acceptance_after_the_quota_is_gone_leaves_the_card_in_the_queu
         await accept_offer(who, offer)
 
 
-async def test_a_stalled_card_is_offered_again_by_the_same_rule(sqlite_db, canary, quota) -> None:  # noqa: F811
+async def test_a_stalled_card_is_offered_again_by_the_same_rule(sqlite_db, canary, quota, servers) -> None:  # noqa: F811
     one, two = map(_id, await _sessions(sqlite_db, None, None))
     await open_task(sqlite_db, "t1")
     quota[one] = Left(0, "reserve")
@@ -103,7 +122,7 @@ async def test_a_stalled_card_is_offered_again_by_the_same_rule(sqlite_db, canar
     assert [offer.executor_id for offer in await _offers(sqlite_db)] == [two]
 
 
-async def test_a_repeated_offer_goes_to_the_first_with_quota(sqlite_db, quota, monkeypatch) -> None:
+async def test_a_repeated_offer_goes_to_the_first_with_quota(sqlite_db, quota, servers, monkeypatch) -> None:
     quota["one"] = UNKNOWN
 
     async def _as_ranked(_s, *args):

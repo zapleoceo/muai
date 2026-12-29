@@ -44,7 +44,6 @@ from vera_shared.office import (
     agent_answer,
     full_brief,
     pm_engine,
-    pm_model_fit,
     question_route,
 )
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -992,15 +991,14 @@ async def test_with_off_the_registered_role_takes_nothing(broker, monkeypatch):
     assert await to_owner_when_confirmed(qid)
 
 
-async def test_a_ready_brief_waits_while_the_quota_of_its_executor_is_low(broker, sqlite_db):
+async def test_a_ready_brief_goes_to_a_session_whose_quota_is_low(broker, sqlite_db):
     broker.replies = [BRIEF]
     await add(sqlite_db, here("Acer_Panel"), _profile("Acer_Panel", SONNET), quota("Acer_Panel", used=95))
     await order(project="Vera")
     assert (await drive())["state"] == "done"
-    assert pm_model_fit.lacking([pm_model_fit.QUOTA_LOW], ("sonnet", "sol")) in await receipt_reason()
     async with sqlite_db() as db:
         card = await db.get(RoomTaskRow, ("main", "c"))
-        assert card.responsible == PM_WAITING_ASSIGNEE and card.status == "open"
+        assert card.responsible == "Acer_Panel" and card.status == "open"
     assert len(broker.bodies) == 1
     assert (await brief_doc())["state"] == "ready"
 

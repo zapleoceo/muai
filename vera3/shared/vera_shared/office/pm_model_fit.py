@@ -80,20 +80,27 @@ def shortfall(model: str | None, models: Collection[str]) -> int:
 @dataclass(frozen=True)
 class Verdict:
     """fit: FAMILY, STRONGER, WEAKER or UNKNOWN_MODEL. quota: the share of the subscription left
-    after the card, None unknown. short: see `shortfall`."""
+    after the card, None unknown. short: see `shortfall`. stops: a low quota is a refusal, only for a
+    server executor (`batch_quota.stops`)."""
     fit: int
     quota: float | None
     short: int = 0
+    stops: bool = False
 
     @property
     def ok(self) -> bool:
-        """Only a share that is surely below QUOTA_FLOOR leaves the session out."""
-        return self.quota is None or self.quota >= QUOTA_FLOOR
+        """Only a share that is surely below QUOTA_FLOOR leaves a server executor out."""
+        return not self.stops or self.quota is None or self.quota >= QUOTA_FLOOR
 
     @property
-    def rank(self) -> tuple[int, int, bool]:
-        """Lower is better: the model first, of two weaker ones the nearer, then a known quota before an unknown one."""
-        return self.fit, self.short, self.quota is None
+    def rank(self) -> tuple[int, int, int]:
+        """Lower is better: the model first, of two weaker ones the nearer, then the quota: enough, unknown, low."""
+        return self.fit, self.short, 1 if self.quota is None else 2 if self.quota < QUOTA_FLOOR else 0
+
+    @property
+    def claim_rank(self) -> tuple[int, int, int]:
+        """The order when the executor takes the card itself. The quota of a session never makes it give way."""
+        return self.rank if self.stops else (self.fit, self.short, 0)
 
     @property
     def lack(self) -> tuple[str, ...]:
@@ -105,7 +112,7 @@ class Verdict:
         return tuple(found)
 
 
-BEST = (FAMILY, 0, False)
+BEST = (FAMILY, 0, 0)
 
 
 async def judge(db: Any, ident: str, model: str | None, models: Collection[str],
@@ -117,7 +124,7 @@ async def judge(db: Any, ident: str, model: str | None, models: Collection[str],
     from vera_shared.office import batch_quota
 
     return Verdict(model_fit(model, models), await batch_quota.share_left(db, ident, card),
-                   shortfall(model, models))
+                   shortfall(model, models), await batch_quota.stops(db, ident))
 
 
 def lacking(lack: Iterable[str], models: Collection[str]) -> str:

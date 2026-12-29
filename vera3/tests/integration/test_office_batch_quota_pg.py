@@ -241,9 +241,9 @@ async def _given(db):
 
 @pytest.mark.parametrize("order", ["broker first", "session first", "at once", "at once, reversed"])
 @pytest.mark.parametrize("autoscale", [False, True], ids=["plain", "admitted"])
-async def test_the_broker_and_a_session_do_not_take_the_last_place_both(
+async def test_the_last_place_stops_the_broker_and_not_a_session(
         pg_db, monkeypatch, autoscale, order):  # noqa: F811
-    """Room for one card in each account. If it is one subscription, two cards would break the reserve."""
+    """Room for one card in each account, maybe of one subscription: the card of a session stops the broker, not the reverse."""
     _projects(monkeypatch, pickup=True)
     cards = [*_cards("a", 2), {"task_id": "o1", "project": "Office"}, {"task_id": "o2", "project": "Office"}]
     (one,) = await _ready(pg_db, monkeypatch, cards, 1, 80)
@@ -251,19 +251,18 @@ async def test_the_broker_and_a_session_do_not_take_the_last_place_both(
     broker, session = lambda: _pick(who, autoscale), lambda: _ask(one)
     if order.startswith("at once"):
         both = [broker, session] if order == "at once" else [session, broker]
-        await asyncio.wait_for(asyncio.gather(*(ask() for ask in both)), 30)
+        got = await asyncio.wait_for(asyncio.gather(*(ask() for ask in both)), 30)
+        assert got[both.index(session)]["task"]
+        assert await _given(pg_db) == 1 + bool(got[both.index(broker)])
     elif order == "broker first":
-        assert await broker() and (await session())["limited"] == "shared"
+        assert await broker() and (await session())["task"] and await _given(pg_db) == 2
     else:
-        assert (await session())["task"] and await broker() is None
-    assert await _given(pg_db) == 1
+        assert (await session())["task"] and await broker() is None and await _given(pg_db) == 1
 
 
 @pytest.mark.parametrize("attempt", range(3))
-async def test_two_acceptances_of_one_subscription_do_not_take_the_last_place_both(
+async def test_two_acceptances_of_one_subscription_both_pass(
         pg_db, monkeypatch, attempt):  # noqa: F811
-    from vera_shared.office.ports.executor import NoQuota
-
     monkeypatch.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
     _projects(monkeypatch, pickup=False)
     await _ready(pg_db, monkeypatch, [], 0, 80)
@@ -285,9 +284,7 @@ async def test_two_acceptances_of_one_subscription_do_not_take_the_last_place_bo
             offer.executor_id = ident
     got = await asyncio.wait_for(asyncio.gather(*(
         outcome(accept_offer(who[offer.executor_id], offer)) for offer in offers)), 30)
-    refused = [one for one in got if isinstance(one, Exception)]
-    assert len(refused) == 1 and isinstance(refused[0], NoQuota) and str(refused[0]).startswith("reserve: ")
-    assert await _given(pg_db) == 1
+    assert not [one for one in got if isinstance(one, Exception)] and await _given(pg_db) == 2
 
 
 async def test_both_directions_at_once_never_wait_for_each_other(pg_db, monkeypatch):  # noqa: F811
@@ -327,14 +324,25 @@ async def test_both_directions_at_once_never_wait_for_each_other(pg_db, monkeypa
 
 
 @pytest.mark.parametrize("attempt", range(3))
-async def test_a_claim_by_number_and_the_queue_do_not_take_the_last_place_both(pg_db, monkeypatch, attempt):  # noqa: F811
+async def test_a_claim_by_number_and_the_queue_both_pass_at_the_last_place(pg_db, monkeypatch, attempt):  # noqa: F811
     from vera_shared.room import tasks
 
     one, two = await _ready(pg_db, monkeypatch, _cards("a", 3), 2, 80)
     got = await asyncio.wait_for(asyncio.gather(_ask(one), outcome(tasks.claim(
         room="main", task_id="a3", agent="dot", lease_seconds=60, instance=two))), 30)
-    assert await _given(pg_db) == 1
-    assert (got[0]["task"] is None) != isinstance(got[1], tasks.TaskBusy)
+    assert got[0]["task"] and not isinstance(got[1], Exception) and await _given(pg_db) == 2
+
+
+@pytest.mark.parametrize("attempt", range(3))
+async def test_ten_sessions_of_one_subscription_at_once_hold_ten_leases(pg_db, monkeypatch, attempt):  # noqa: F811
+    from vera_shared.room import tasks
+
+    cards = [{"task_id": f"p{n}", "paths": [f"p{n}.py"]} for n in range(10)]
+    who = await _ready(pg_db, monkeypatch, cards, 10, 90)
+    got = await asyncio.wait_for(asyncio.gather(*(outcome(tasks.claim(
+        room="main", task_id=f"p{n}", agent="dot", lease_seconds=60, instance=handle))
+        for n, handle in enumerate(who))), 60)
+    assert not [one for one in got if isinstance(one, Exception)] and await _given(pg_db) == 10
 
 
 @pytest.mark.parametrize("attempt", range(4))
@@ -347,7 +355,7 @@ async def test_two_sessions_at_once_do_not_spend_the_reserve_twice(pg_db, monkey
     assert {result["batch"].get("limited") for result in got} == {None, "reserve"}
 
 
-async def test_a_database_error_in_the_look_leaves_the_card(pg_db, monkeypatch):  # noqa: F811
+async def test_a_database_error_in_the_look_does_not_stop_a_session(pg_db, monkeypatch):  # noqa: F811
     from vera_shared.office import batch_quota
 
     async def _broken(s, *_args):
@@ -356,12 +364,12 @@ async def test_a_database_error_in_the_look_leaves_the_card(pg_db, monkeypatch):
     (one,) = await _ready(pg_db, monkeypatch, _cards("a", 3), 1, 0)
     monkeypatch.setattr(batch_quota, "_own_report", _broken)
     result = await _ask(one)
-    assert result["task"] is None and result["limited"] == "unknown" and await _given(pg_db) == 0
+    assert result["task"] and await _given(pg_db) == 1
 
 
 @pytest.mark.parametrize("status", [None, "done"])
 @pytest.mark.parametrize("attempt", range(3))
-async def test_a_clock_that_is_ahead_does_not_give_the_last_place_twice(pg_db, monkeypatch, attempt, status):  # noqa: F811
+async def test_a_clock_that_is_ahead_does_not_stop_a_session(pg_db, monkeypatch, attempt, status):  # noqa: F811
     """The measurement names a time four minutes ahead, the lease is over before it."""
     from vera_shared.room import tasks
 
@@ -377,12 +385,11 @@ async def test_a_clock_that_is_ahead_does_not_give_the_last_place_twice(pg_db, m
 
     got = await asyncio.wait_for(asyncio.gather(*(
         outcome(_take(f"a{n}", handle)) for n, handle in enumerate(who))), 30)
-    refused = [one for one in got if one is not None]
-    assert len(refused) == 1 and isinstance(refused[0], tasks.TaskBusy) and "no_quota: reserve" in str(refused[0])
+    assert got == [None, None]
 
 
 @pytest.mark.parametrize("attempt", range(3))
-async def test_a_takeover_and_the_queue_do_not_take_the_last_place_both(pg_db, monkeypatch, attempt):  # noqa: F811
+async def test_a_takeover_and_the_queue_both_pass_at_the_last_place(pg_db, monkeypatch, attempt):  # noqa: F811
     """The card in work belongs to another subscription, whoever takes it over begins to spend its own."""
     from vera_shared.room import tasks
 
@@ -391,7 +398,7 @@ async def test_a_takeover_and_the_queue_do_not_take_the_last_place_both(pg_db, m
     await tasks.claim(room="main", task_id="a2", agent="dot", lease_seconds=60, instance=other)
     got = await asyncio.wait_for(asyncio.gather(_ask(one), outcome(tasks.claim(
         room="main", task_id="a2", agent="dot", lease_seconds=60, instance=two, takeover=True))), 30)
-    assert (got[0]["task"] is None) != isinstance(got[1], tasks.TaskBusy)
+    assert got[0]["task"] and not isinstance(got[1], Exception)
 
 
 async def test_a_day_without_quota_does_not_end_the_offers(pg_db, monkeypatch):  # noqa: F811

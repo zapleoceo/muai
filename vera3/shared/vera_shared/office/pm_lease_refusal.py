@@ -49,14 +49,14 @@ async def _requested(db: Any, labels: Collection[str], skip: tuple[str, str]) ->
 
 
 async def _better_free(db: Any, known: dict[str, tuple[str, str, str | None]], ident: str,
-                       rank: tuple[int, int, bool], models: Collection[str], task: Any,
+                       rank: tuple[int, int, int], models: Collection[str], task: Any,
                        now: datetime) -> bool:
     """Another free session that would get this card suits the brief better, so this one leaves
     the card to it.
 
     Free: its leases and the cards it was asked to take leave a slot of its registration.
     Would get it: `pm_reach`, the rule of `selection.pm_routes`, then `admitted`, and with the
-    batches on a proven room in its subscription, without which the queue gives it nothing."""
+    batches on a proven room of a server executor, without which the queue gives it nothing."""
     from vera_shared.office import batch_quota, common_pool, pm_reach
     from vera_shared.office.registry import registry_repo
 
@@ -175,8 +175,8 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
                 continue
             # The session the card was handed to keeps it: it was chosen by the same order.
             handed = known[ident][1] == task.responsible
-            if (verdict.rank == pm_model_fit.BEST or handed or waited(task.created_at, now)
-                    or not await _better_free(db, known, ident, verdict.rank, models, task, now)):
+            if (verdict.claim_rank == pm_model_fit.BEST or handed or waited(task.created_at, now)
+                    or not await _better_free(db, known, ident, verdict.claim_rank, models, task, now)):
                 return None
             deferred = True
         if not deferred:
