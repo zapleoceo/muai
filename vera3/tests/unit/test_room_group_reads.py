@@ -33,7 +33,7 @@ from vera_shared.room.owner_block import (
     snooze_event,
     snooze_until,
 )
-from vera_shared.room.review_guard import REVIEW_END, SUBMISSIONS
+from vera_shared.room.review_guard import REVIEW_END
 from vera_shared.room.stall import facts_map, last_activity, stalled_tasks
 from vera_shared.room.stall_rules import ACTIVE_STATUSES, StallFacts, is_stalled
 from vera_shared.room.stall_scope import excluded_projects, off_board
