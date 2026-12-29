@@ -301,11 +301,11 @@ jobs:
           bash vera3/scripts/ci_gate_vulture.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
       - name: Install monitor test runner
-        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
+        if: steps.base.outputs.monitor == 'true' && (steps.scope.outputs.static_only != 'true' || steps.scope.outputs.full == 'true')
         run: bash vera3/scripts/ci_install.sh monitor
 
       - name: Monitor smoke (OOM and alert flapping)
-        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
+        if: steps.base.outputs.monitor == 'true' && (steps.scope.outputs.static_only != 'true' || steps.scope.outputs.full == 'true')
         working-directory: vera3
         # Эти тесты проверяют shell-скрипт с заглушками, им не нужны общие фикстуры БД.
         run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
