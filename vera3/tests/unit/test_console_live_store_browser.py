@@ -140,8 +140,11 @@ async def test_board_first_paint_delta_focus_scroll_and_no_shift(served, chromiu
     assert elapsed <= 2000, f"изменение видно через {elapsed} мс"
     await page.wait_for_load_state("networkidle")
     assert calls == ["queue/changes?since=10&active_only=true"], calls
-    assert await page.evaluate("""() => [document.activeElement === kept, kept.isConnected,
-      outside, cls]""") == [True, True, 0, 0], await page.evaluate("window.shifts")
+    focus, connected, outside, cls = await page.evaluate("""() => [
+      document.activeElement === kept, kept.isConnected, outside, cls]""")
+    assert [focus, connected, outside] == [True, True, 0]
+    # Chromium reported subpixel noise up to 0.000079 on 29.12.2026.
+    assert 0 <= cls < 0.0001, await page.evaluate("window.shifts")
     assert abs(await content.evaluate("el => el.scrollTop") - scroll) < 1
     assert await board.locator("[data-task]").count() == 41
     assert not problems
