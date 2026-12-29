@@ -17,6 +17,11 @@
 .bs-settings { display:grid; min-width:0; gap:8px; padding:12px; overflow-wrap:anywhere; }
 .bs-settings p { margin:0; }
 .bs-settings .primary { justify-self:start; white-space:normal; }
+.bs-quota { min-width:0; padding:12px; border-top:1px solid var(--separator); overflow-wrap:anywhere; }
+.bs-quota h3,.bs-quota p { margin:0; }
+.bs-quota-windows { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr)); gap:8px; }
+.bs-quota-window { padding:8px; border:1px solid var(--line); border-radius:var(--radius-card); }
+.bs-quota select { max-width:100%; }
 .bam { display:grid; gap:7px; padding-top:9px; border-top:1px solid var(--line); }
 .bam h3 { margin:0; font-size:var(--fs-base); }
 .bam-line { display:grid; gap:2px; font-size:var(--fs-m); }
