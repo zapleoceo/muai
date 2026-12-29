@@ -17,6 +17,7 @@ from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, LLMJobPending
 from vera_shared.llm.outage import is_outage_error, is_server_error
 
 from brain_triage.triage_calls import triage_group_batch, triage_one
+from brain_triage.work_memory import ScopedJobStopped, pending_job
 
 log = logging.getLogger(__name__)
 
@@ -27,8 +28,17 @@ BATCH_MISS_ERROR = "missing from batch LLM response"
 # Исходы без вины события: попытка не тратится (retry_policy.after_outage). В базе это `pending`.
 NO_CAPACITY = "no_capacity"
 JOB_RUNNING = "job_running"
+SCOPED_JOB_STOPPED = "scoped_job_stopped"
+_SCOPED_UNUSABLE = "Задание триажа IT STEP не дало пригодного результата"
 # Брокер ответил 5xx: простой это или вина события, решает server_fault.settle.
 SERVER_FAULT = "server_fault"
+
+
+def _unanswered(row: EventRow, scoped: set[int], status: str,
+                error: str) -> tuple[int, str, dict | None, str | None]:
+    if scoped:
+        return row.id, SCOPED_JOB_STOPPED, None, _SCOPED_UNUSABLE
+    return row.id, status, None, error
 
 
 async def _process_one_with_sem(
@@ -42,18 +52,29 @@ async def _process_one_with_sem(
     Пропущенное пачкой событие остаётся одиночным, пока не получит ответ: иначе ждущее задание
     на него бросили бы и отправили событие снова в составе пачки."""
     missed = BATCH_MISS_ERROR if row.triage_error == BATCH_MISS_ERROR else None
+    job, scoped = pending_job([row])
     async with sem:
         try:
             # Дольше, чем опрос Брокера (120 с): номер ждущего задания приходит с его ошибкой.
-            metadata = await asyncio.wait_for(triage_one(row), timeout=180)
+            metadata = await asyncio.wait_for(triage_one(row, request_scope=scoped), timeout=180)
             return [(row.id, "done", metadata, None)]
         except asyncio.TimeoutError:
-            return [(row.id, "pending", None, missed or "timeout")]
+            if job is not None and scoped:
+                return [(row.id, JOB_RUNNING, None, row.triage_error)]
+            return [_unanswered(row, scoped, "pending", missed or "timeout")]
+        except ScopedJobStopped as e:
+            return [(row.id, SCOPED_JOB_STOPPED, None, str(e))]
         except LLMCallFailed as e:
-            return [(row.id, _returned(e), None, missed or str(e)[:200])]
+            status, error = _returned(e), missed or str(e)[:200]
+            if isinstance(e, (LLMJobPending, LLMCoolingDown)):
+                if scoped and isinstance(e, LLMJobPending):
+                    error = str(e)[:200]
+                return [(row.id, status, None, error)]
+            return [_unanswered(row, scoped, status, error)]
         except Exception as e:
-            log.warning("Triage failed for event %s: %s", row.id, e)
-            return [(row.id, "error", None, str(e)[:500])]
+            if not scoped:
+                log.warning("Triage failed for event %s: %s", row.id, e)
+            return [_unanswered(row, scoped, "error", str(e)[:500])]
 
 
 def _no_capacity(e: LLMCallFailed) -> bool:
@@ -78,30 +99,39 @@ async def _process_group_chunk_with_sem(
     """Один групповой batch (≤TRIAGE_GROUP_BATCH_SIZE событий) под семафором —
     ОДИН LLM-вызов на весь chunk. Возвращает список результатов, по одному
     на событие — событие которое LLM не вернула (partial response) идёт
-    обратно в pending на одиночный ретрай, не теряется. Негодный ответ на всю
-    пачку — то же самое для каждого её события."""
+    обратно в pending на одиночный ретрай. Негодный ответ на всю пачку — то же
+    самое для каждого её события, кроме пачки с подсказкой IT STEP."""
+    job, scoped = pending_job(chunk)
     async with sem:
         try:
             by_id = await asyncio.wait_for(
-                triage_group_batch(chunk), timeout=180,
+                triage_group_batch(chunk, request_scope=scoped), timeout=180,
             )
             out = []
             for row in chunk:
                 metadata = by_id.get(row.id)
                 if metadata is None:
-                    out.append((row.id, "pending", None, BATCH_MISS_ERROR))
+                    out.append(_unanswered(row, scoped, "pending", BATCH_MISS_ERROR))
                 else:
                     out.append((row.id, "done", metadata, None))
             return out
         except asyncio.TimeoutError:
-            return [(row.id, "pending", None, "timeout") for row in chunk]
+            if job is not None and scoped:
+                return [(row.id, JOB_RUNNING, None, row.triage_error) for row in chunk]
+            return [_unanswered(row, scoped, "pending", "timeout") for row in chunk]
+        except ScopedJobStopped as e:
+            return [(row.id, SCOPED_JOB_STOPPED, None, str(e)) for row in chunk]
         except LLMCallFailed as e:
             error = str(e)[:200] if _no_capacity(e) else BATCH_MISS_ERROR
-            return [(row.id, _returned(e), None, error) for row in chunk]
+            status = _returned(e)
+            if isinstance(e, (LLMJobPending, LLMCoolingDown)):
+                return [(row.id, status, None, error) for row in chunk]
+            return [_unanswered(row, scoped, status, error) for row in chunk]
         except ValueError as e:   # не JSON или не та форма
-            log.warning("Group batch answer unusable (%d events, retry one by one): %s", len(chunk), e)
-            return [(row.id, "pending", None, BATCH_MISS_ERROR) for row in chunk]
+            if not scoped:
+                log.warning("Group batch answer unusable (%d events, retry one by one): %s", len(chunk), e)
+            return [_unanswered(row, scoped, "pending", BATCH_MISS_ERROR) for row in chunk]
         except Exception as e:
-            log.warning("Group batch triage failed (%d events): %s",
-                        len(chunk), e)
-            return [(row.id, "error", None, str(e)[:500]) for row in chunk]
+            if not scoped:
+                log.warning("Group batch triage failed (%d events): %s", len(chunk), e)
+            return [_unanswered(row, scoped, "error", str(e)[:500]) for row in chunk]

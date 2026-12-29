@@ -35,11 +35,17 @@ from vera_shared.graph.rel_policy import rel_extract_skip_reason
 from vera_shared.ingest.writer import storable
 from vera_shared.timeutil import utc_naive_now
 
-from brain_triage.concurrency import BATCH_MISS_ERROR, JOB_RUNNING, NO_CAPACITY
+from brain_triage.concurrency import (
+    BATCH_MISS_ERROR,
+    JOB_RUNNING,
+    NO_CAPACITY,
+    SCOPED_JOB_STOPPED,
+)
 from brain_triage.config import REL_EXTRACT_MIN_IMPORTANCE, WORKER_ID
 from brain_triage.postprocess import NATURE_BY_SOURCE
 from brain_triage.relations_queue import enqueue as enqueue_relations
 from brain_triage.retry_policy import after_failure, after_outage
+from brain_triage.work_memory import pending_job
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +113,9 @@ def _values(row: EventRow, status: str, metadata: dict | None, error: str | None
         # LLM пул занят / batch-miss — вернём в pending; ошибку пишем,
         # чтобы batch-miss ретраился одиночно (см. group_ids в worker.py)
         return {**_returned_values(row, status, error), "triage_error": error}
+    if status == SCOPED_JOB_STOPPED:
+        return {"triage_status": "dead", "triage_next_retry_at": None, "triage_error": error,
+                "triage_metadata": None}
     if status == "done":
         meta = metadata or {}
         return {"triage_status": "done", "triage_metadata": metadata,
@@ -146,7 +155,10 @@ def _reason(error: Exception) -> str:
 async def _store_failure(s: AsyncSession, row: EventRow, error: Exception) -> str | None:
     """Итог отвергнут. Возвращает записанный вместо него статус; None — не записалось и это."""
     reason = _reason(error)
-    if fault_of(error) is Fault.UNCLEAR:   # попытка потрачена; после последней — dead
+    _, scoped = pending_job([row])
+    if scoped:
+        values = _values(row, JOB_RUNNING, None, row.triage_error)
+    elif fault_of(error) is Fault.UNCLEAR:   # попытка потрачена; после последней — dead
         values = {**_returned_values(row, "pending", reason), "triage_error": reason}
     else:
         values = _values(row, "error", None, reason)

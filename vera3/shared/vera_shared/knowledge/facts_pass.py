@@ -50,6 +50,7 @@ from vera_shared.knowledge.facts_repo import (
 from vera_shared.knowledge.facts_sweep import drop_moved_on
 from vera_shared.knowledge.intake_repo import load_views
 from vera_shared.knowledge.sift import Route, SeenMutations, sift
+from vera_shared.knowledge.work_scope import WORK_MEMORY
 from vera_shared.timeutil import utc_naive_now
 
 MAX_EVENTS = 2000
@@ -96,6 +97,8 @@ def _judge(head: EventHead | None, target: Target, questions: dict[int, Question
         return "closed"
     if head.ref != target.mutation.ref:
         return "changed"
+    if head.triage.get(WORK_MEMORY) is True:
+        return "work_memory_online"
     question = questions.get(head.row_id)
     if head.row_id in questions and question is None:
         return "no_question"
