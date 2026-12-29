@@ -11,6 +11,7 @@ from vera_shared.office.auto_release.cards import (
     MERGED,
     MERGING,
     REFUSED,
+    REVIEW_BLOCK,
     Release,
     finish,
     note,
@@ -59,7 +60,12 @@ async def step(gh: GitHub, release: Release) -> None:
 async def _merge(gh: GitHub, release: Release, sha: str) -> None:
     rule = release.rule
     if await gh.review_blocks(rule, release.pr, sha):
-        log.info("merge of %s#%s waits: GitHub review blocked %s", rule.repo, release.pr, sha)
+        waiting = [card for card in release.ours
+                   if (prior := card.last(REVIEW_BLOCK)) is None or prior.data.get("sha") != sha]
+        if waiting:
+            await note(waiting, REVIEW_BLOCK,
+                       f"PR #{release.pr} удержан: в GitHub есть запрет на слияние SHA {sha}. "
+                       "Выпуск ждёт нового решения по этой версии или исправленного коммита.", sha=sha)
         return
     try:
         await note(release.ours, MERGING, f"Сливаю PR #{release.pr} на {sha}", sha=sha)

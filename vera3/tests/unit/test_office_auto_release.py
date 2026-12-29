@@ -252,6 +252,8 @@ async def test_github_veto_keeps_green_pr_in_release_until_a_new_exact_pass(sqli
                     {**review, "author_association": "NONE", "body": "VERDICT: PASS"}]
     await hub.tick()
     assert hub.calls == []
+    assert (await _steps(sqlite_db)).count("review_block") == 1
+    assert "есть запрет на слияние" in (await _card(sqlite_db)).last_progress_text
     hub.reviews.append({**review, "body": "VERDICT: PASS"})
     hub.review_status = 503
     await hub.tick()

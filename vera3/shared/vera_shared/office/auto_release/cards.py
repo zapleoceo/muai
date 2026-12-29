@@ -40,9 +40,9 @@ LEASE = timedelta(hours=4)
 CHECKPOINT = timedelta(minutes=45)
 CI, REFUSED, MERGING, MERGED = "ci", "refused", "merging", "merged"
 RETRY, RETRY_AFTER, REVERT, REVERT_CI, UNDOING = "retry", "retry_after", "revert", "revert_ci", "undoing"
-WAITING = "waiting"
+WAITING, REVIEW_BLOCK = "waiting", "review_block"
 #: шаг пишется прямо перед действием в GitHub: пауза, вопрос или передача карточки его останавливают
-ACTS = (MERGING, RETRY, RETRY_AFTER, WAITING, REVERT, UNDOING)
+ACTS = (MERGING, RETRY, RETRY_AFTER, WAITING, REVIEW_BLOCK, REVERT, UNDOING)
 #: сдачу отменяет взятие, возврат, пауза или новая работа; запись о ходе работы её не отменяет
 _NEWS = ("review", "claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
 
