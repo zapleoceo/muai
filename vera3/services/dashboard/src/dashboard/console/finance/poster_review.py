@@ -1,13 +1,15 @@
 """Решения владельца по операциям кафе и чеки, которые пока не удалось разобрать: один документ на подключение."""
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable, Mapping
 from datetime import date
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.finance import deposit_repo
-from vera_shared.finance.deposit_repo import DIVIDEND, TOPUP
+from vera_shared.finance.deposit_repo import CHARGED, DIVIDEND, TOPUP
 from vera_shared.pult_bridge import ACTOR, VIA_MCP
 
 from dashboard.console.finance import ledger
@@ -20,11 +22,11 @@ Span = tuple[date, date]
 
 
 class Decision(BaseModel):
-    """mine: true — моя операция, false — не моя, null — отменить решение. seen — отпечаток строки на экране."""
+    """mine: true — моя операция, false — не моя, null — отменить решение. seen — значение из последнего чтения."""
 
     model_config = ConfigDict(extra="forbid")
     id: str = Field(max_length=64)
-    seen: str = Field(max_length=64)
+    seen: str = Field(max_length=129)
     mine: bool | None = Field(description="true — операция владельца, false — не его, null — вернуть на проверку")
 
 
@@ -43,19 +45,29 @@ async def find_row(scope: str, ident: str) -> dict:
     raise HTTPException(404, "Операция не найдена. Обновите страницу")
 
 
+def token(row: Mapping, doc: Mapping) -> str:
+    """Что прочитано перед решением. Агенту — ещё состояние источника и записанное решение: чужой ответ он не затрёт."""
+    if not VIA_MCP.get():
+        return fingerprint(row)
+    known = [row["state"], doc.get("decisions", {}).get(key(row["op"], row["number"]))]
+    return f"{fingerprint(row)}:{hashlib.sha256(json.dumps(known, sort_keys=True).encode()).hexdigest()}"
+
+
 async def decide(scope: str, change: Decision) -> dict:
-    row = await find_row(scope, change.id)
-    if change.seen != fingerprint(row):
-        raise HTTPException(409, "Операция изменилась в Poster. Обновите страницу и проверьте её ещё раз")
     async with st.atomic():
-        doc = await load(scope)
+        row, doc = await find_row(scope, change.id), await load(scope)
+        source = fingerprint(row)
+        if change.seen.partition(":")[0] != source or VIA_MCP.get() and row["state"] != CHARGED:
+            raise HTTPException(409, "Операция изменилась в Poster. Обновите страницу и проверьте её ещё раз")
         decisions = dict(doc.get("decisions", {}))
         old = decisions.pop(key(row["op"], row["number"]), None)
+        repeated = old is None if change.mine is None else old and (old["mine"], old["seen"]) == (change.mine, source)
+        if not repeated and change.seen != token(row, doc):
+            raise HTTPException(409, "По операции уже есть другое решение. Прочитайте её ещё раз")
         if change.mine is not None:
             decisions[key(row["op"], row["number"])] = {
-                "mine": change.mine, "seen": change.seen, "comment": row["comment"], "at": st.clock(),
+                "mine": change.mine, "seen": source, "comment": row["comment"], "at": st.clock(),
                 "by": f"agent:{ACTOR.get() or 'mcp'}" if VIA_MCP.get() else OWNER}
-        repeated = old is None if change.mine is None else old and (old["mine"], old["seen"]) == (change.mine, change.seen)
         if not repeated:
             await _save(scope, doc, decisions=decisions)
     return await find_row(scope, change.id)  # пока решение сохранялось, чтение Poster могло изменить строку

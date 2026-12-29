@@ -73,7 +73,7 @@ async def test_catalog_describes_both_operations(agent):
 
 async def test_yes_no_and_reopen_are_read_back_and_touch_nothing_else(agent, cafe):
     before, facts, calls = await ledger_rows(), {k: dict(v) for k, v in cafe.rows.items()}, len(cafe.calls)
-    row = (await agent.read())["data"]
+    first = row = (await agent.read())["data"]
     assert (row["id"], row["signed_amount"], row["source_state"], row["review"], row["decision"]) == (
         ID, "9", "charged", "pending", None)
     for mine, review, owner in ((True, "decided", "self"), (False, "decided", "unknown")):
@@ -81,8 +81,9 @@ async def test_yes_no_and_reopen_are_read_back_and_touch_nothing_else(agent, caf
         assert (answered["review"], answered["account_owner"], answered["decision"]["mine"]) == (review, owner, mine)
         assert (await agent.read())["data"] == answered
         assert answered["decision"]["by"] == "agent:claude"
+        row = answered
     reopened = (await agent.decide(None, row["seen"]))["data"]
-    assert reopened == row == (await agent.read())["data"]
+    assert reopened == first == (await agent.read())["data"]
     assert (await saved())["decisions"] == {}
     assert await ledger_rows() == before and cafe.rows == facts and len(cafe.calls) == calls
 
@@ -122,6 +123,37 @@ async def test_changed_operation_needs_a_new_answer(agent, cafe):
     assert (row["signed_amount"], row["review"], row["decision"]) == ("19", "pending", None)
     assert (await agent.decide(True, seen))["status"] == 409
     assert (await agent.read())["data"] == row
+
+
+@pytest.mark.parametrize("late", [True, None])
+async def test_late_agent_does_not_overwrite_the_owner(agent, late):
+    pending = (await agent.read())["data"]["seen"]
+    if late is None:
+        pending = (await agent.decide(True, pending))["data"]["seen"]
+    await kit.decide(kit.TOPUP, "3", False)
+    doc = await saved()
+    assert (await agent.decide(late, pending))["status"] == 409
+    assert await saved() == doc
+    assert (await agent.decide(False, pending))["ok"]  # тот же ответ: писать нечего
+    assert await saved() == doc
+    fresh = (await agent.read())["data"]
+    assert fresh["decision"]["by"] == "owner"
+    assert (await agent.decide(True, fresh["seen"]))["data"]["decision"]["by"] == "agent:claude"
+
+
+@pytest.mark.parametrize("answered", [None, False])
+@pytest.mark.parametrize("mine", [True, False, None])
+async def test_operation_gone_from_the_source_is_not_decided(agent, cafe, answered, mine):
+    seen = (await agent.read())["data"]["seen"]
+    if answered is not None:
+        await kit.decide(kit.TOPUP, "3", answered)
+        seen = (await agent.read())["data"]["seen"]
+    doc = await saved()
+    cafe.rows["poster:" + poster.account_scope(), kit.TOPUP, "3"]["raw"]["state"] = "missing"
+    row = (await agent.read())["data"]
+    assert (row["source_state"], row["seen"] != seen) == ("missing", True)
+    assert [(await agent.decide(mine, s))["status"] for s in (seen, row["seen"])] == [409, 409]
+    assert await saved() == doc
 
 
 async def test_operation_of_another_client_is_not_found(agent, monkeypatch):

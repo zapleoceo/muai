@@ -71,7 +71,7 @@ async def _shown(scope: str, row: dict) -> dict:
                                 covered=None if doc.get("pending") or doc.get("unclear") else
                                 poster_coverage.verified(doc, poster.coverage_stream()))
     return {**poster_rows.item(row, owners[row["id"]]), "signed_amount": format(Decimal(str(row["amount"])), "f"),
-            "source_state": row["state"], "decision": poster_review.answer(row, doc)}
+            "source_state": row["state"], "seen": poster_review.token(row, doc), "decision": poster_review.answer(row, doc)}
 
 
 async def one(ident: str) -> dict:
