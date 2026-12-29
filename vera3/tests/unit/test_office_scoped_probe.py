@@ -74,7 +74,7 @@ async def test_real_probe_does_not_route_another_granted_project(monkeypatch, tm
                    head=checked.head, remote_head=checked.remote_head)
         now = datetime.now(UTC)
         views = await directory.snapshots(now)
-        assert len(views) == 1 and views[0].projects_available == {"vera"}
+        assert len(views) == 1 and views[0].projects_available == {"muai"}
         assert views[0].executor_id == registered["instance_id"]
         async with sqlite_db() as database:
             database.add(OfficeRoutingRuleRow(version=1, task_type="default", candidates=["primary"],

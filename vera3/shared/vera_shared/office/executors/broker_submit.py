@@ -59,7 +59,7 @@ from vera_shared.office.executors.broker_run_state import (
 )
 from vera_shared.office.pm_model_fit import is_architecture
 from vera_shared.office.ports.executor import DeclineReason
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.room.task_errors import StaleLease, TaskNotFound
 
 log = logging.getLogger(__name__)
@@ -210,7 +210,7 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
     """(исход, прогон); прогона нет — карточка уже освобождена или аренда потеряна.
     may_start=False — места новому прогону нет (broker_scale): прежний ещё можно довести.
     recheck — последняя проверка перед постановкой: причина её не делать или None."""
-    project = project_key_or_none(task.project) or ""
+    project = access_key_or_none(task.project) or ""
     run = ActiveRun(task.room, task.task_id, fencing, 0, project,
                     f"office:{task.room}:{task.task_id}:{fencing}", card=card_of(task),
                     provider=PROVIDERS.get(who.capability))

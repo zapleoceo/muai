@@ -37,7 +37,7 @@ async def accepted() -> tuple[str, str, int, datetime]:
     executor_id, handle, probe, now = await world()
     await PgAccessProbes("main").answer("claude", handle, answer(probe), now)
     epoch = probe.challenge.binding.epoch
-    assert await PgProjectAccess("main").verified(executor_id, epoch, now) == {"vera"}
+    assert await PgProjectAccess("main").verified(executor_id, epoch, now) == {"muai"}
     return executor_id, handle, epoch, now
 
 
@@ -114,7 +114,7 @@ async def test_access_reads_in_the_callers_transaction(sqlite_db) -> None:
     executor_id, _, epoch, now = await accepted()
     access = PgProjectAccess("main")
     async with sqlite_db() as s:
-        assert await access.verified(executor_id, epoch, now, session=s) == {"vera"}
+        assert await access.verified(executor_id, epoch, now, session=s) == {"muai"}
         await s.commit()
     await revoke_workspace("ws-acer", by="dima", reason="отзыв")
     async with sqlite_db() as s:

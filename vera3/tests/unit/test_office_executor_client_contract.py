@@ -194,7 +194,7 @@ async def test_v3_client_proves_own_workspace_and_rechecks_on_resume(
         assert info["executor_model"] == "claude-test-3"
         assert await PgProjectAccess("main").verified(
             executor_id, info["epoch"], datetime.now(UTC),
-        ) == {"vera"}
+        ) == {"muai"}
         await asyncio.to_thread(client.beat)
         assert wire.calls.count("office_access_probe") == 1
         await asyncio.to_thread(client._hello)

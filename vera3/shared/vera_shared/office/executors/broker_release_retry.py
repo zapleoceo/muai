@@ -23,7 +23,7 @@ from vera_shared.office.executors.broker_release import (
 )
 from vera_shared.office.executors.broker_release_queue import QUEUED, needs_rework
 from vera_shared.office.routing.policy_lock import hold_policy
-from vera_shared.office.routing.project_key import project_key
+from vera_shared.office.routing.project_key import access_key
 from vera_shared.room import release_queue
 from vera_shared.room.ci_hand_in import HandIn, wait_reason
 from vera_shared.room.ci_wait import CiCheck
@@ -80,7 +80,7 @@ async def _pending(s: AsyncSession, row: RoomTaskRow) -> _Release | None:
         return None
     check, hand_in = CiCheck(**receipt["ci"]), HandIn(**receipt["hand_in"])
     url = queued_data.get("pr")
-    if (not isinstance(url, str) or project_key(hand_in.project) != project_key(row.project or "")
+    if (not isinstance(url, str) or access_key(hand_in.project) != access_key(row.project or "")
             or full_ci(hand_in.project, url, check.head_sha) != check or wait.text != wait_reason(check)):
         return None
     return _Release(row.task_id, row.fencing_token, queued.id, wait.id, submission.id, sender, url, check, hand_in)

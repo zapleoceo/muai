@@ -16,7 +16,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office import pm_access, pm_presence
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pick.rank import limits_exhausted
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 
 # Voice requests arrive with the names spelled in Russian.
 _NAMES = {"acer": "acer", "эйсер": "acer", "асер": "acer", "asus": "asus", "асус": "asus"}  # noqa: RUF001
@@ -125,7 +125,7 @@ async def requested_machine(db, task):
     if await pm_owner_choice.owner_assigned(db, task) or await pm_owner_choice.policy_for(db, task):
         return None
     # Without a possible workspace proof nobody could ever take a bound card, not even the project's own session.
-    if not await pm_access.verifiable(db, task.project):
+    if not await pm_access.verifiable(db, task.project, on_device=True):
         return None
     from vera_shared.office.device_places import places
     wanted, either = places(*await owner_text(db, task))
@@ -135,7 +135,7 @@ async def requested_machine(db, task):
 
 
 async def machine_access(db, task, machine, ident, epoch, label, now):
-    key = project_key_or_none(task.project)
+    key = access_key_or_none(task.project)
     proof = await db.get(Proof, (task.room, ident, key))
     if (not proof or not proof.workspace_id or not await pm_access.can_execute(
             db, task.project, ident, now, workspace_id=proof.workspace_id)):

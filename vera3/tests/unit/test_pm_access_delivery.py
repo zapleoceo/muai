@@ -29,7 +29,7 @@ pytestmark = pytest.mark.asyncio
 
 
 def _grant(version, *names):
-    return Grant(room="main", project="vera", principals=list(names), version=version,
+    return Grant(room="main", project="muai", principals=list(names), version=version,
                  changed_by="owner", reason="synthetic")
 
 

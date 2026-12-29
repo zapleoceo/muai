@@ -40,7 +40,7 @@ async def assignment_view(task: dict[str, Any] | None, recipient: str) -> dict[s
     project = project_key_or_none(task["project"])
     guide: dict[str, Any] = access_guide(project)
     if task["room"] == "main" and project and project in _SECTIONS:
-        # Document anchors may have aliases. A grant for one key never covers another.
+        # Document anchors may have aliases. A grant covers one project (access_key), never another.
         try:
             async with asyncio.timeout(1), get_session() as session:
                 row = await policy_repo.current_grant(session, task["room"], project)

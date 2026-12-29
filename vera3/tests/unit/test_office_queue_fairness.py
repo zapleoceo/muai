@@ -112,7 +112,7 @@ async def test_overdue_block_requests_evidence_only(sqlite_db, mode):
             ping.message_id = name
             ping.created_at = now - timedelta(seconds=1)
             await add(sqlite_db, ping)
-        await add(sqlite_db, Grant(room="main", project="vera", principals=["dot"],
+        await add(sqlite_db, Grant(room="main", project="muai", principals=["dot"],
                                   version=1, changed_by="owner", reason="test"))
     when = utc_naive_now()
     await pm.reconcile_office(when)
