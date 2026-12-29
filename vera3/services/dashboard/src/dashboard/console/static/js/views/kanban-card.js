@@ -26,11 +26,15 @@ export function doer(item) {
 
 /** «С 14:21 · осталось ≈ 2 ч»: когда взята и сколько осталось либо к какому сроку. */
 export function timing(item) {
-  if (finished(item)) return item.state_since ? "Закрыта " + moment(item.state_since) : "Закрыта";
+  if (finished(item)) {
+    const word = item.state === "cancelled" ? "Отменена" : "Закрыта";
+    return item.state_since ? `${word} ${moment(item.state_since)}` : word;
+  }
   const start = item.held_since ? "С " + moment(item.held_since) : item.created_at ? "Создана " + moment(item.created_at) : null;
   const plan = item.pm_work_estimate?.hours;
   const until = item.snoozed_until || (!item.wait_elapsed && item.waiting_until);
   const left = until ? "до " + moment(until)
+    : item.wait_elapsed && item.waiting_until ? "срок вышел " + moment(item.waiting_until)
     : item.forecast_at ? "готово к " + moment(item.forecast_at)
     : item.remaining_hours != null ? "осталось ≈ " + hoursLabel(item.remaining_hours)
     : plan != null ? "оценка ≈ " + hoursLabel(plan) : "без оценки";

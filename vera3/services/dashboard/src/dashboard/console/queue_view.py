@@ -5,6 +5,7 @@ import base64
 import binascii
 import json
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -52,7 +53,13 @@ from dashboard.console.executor_passports import with_passports
 from dashboard.console.project_filter import display_scope
 from dashboard.console.queue_filter import queue_filter
 from dashboard.console.registrations import registration_reference
-from dashboard.console.waits import Waits, asks_owner, board_waits, card_batch
+from dashboard.console.waits import (
+    Waits,
+    asks_owner,
+    board_waits,
+    card_batch,
+    card_wait,
+)
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
     TABS,
@@ -319,9 +326,11 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         estimate = await task_estimate.task_estimate(s, row, now, journal)
         linked = await linked_cards(s, row, load_rules())
     notes = await janitor_notes([(room, task_id)], now)
-    batch = await card_batch(row, events, now)
+    waits = await card_batch(row, events, now) or Waits()
+    if wait := await card_wait(item, now, load_rules()):
+        waits = replace(waits, waits_for={(room, task_id): wait})
     live = row.lease_holder and row.lease_until and row.lease_until > now
-    shown = await with_passports([queue_item(item, now, janitor=notes.get((room, task_id)), waits=batch)], [item])
+    shown = await with_passports([queue_item(item, now, janitor=notes.get((room, task_id)), waits=waits)], [item])
     if shown[0].board_stage == "work":
         shown[0].forecast_at = estimate.ready_at
     can_close = not live and row.status not in (DONE, CANCELLED)
