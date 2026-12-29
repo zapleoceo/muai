@@ -125,7 +125,7 @@ async def test_parallel_new_failure_has_one_pm_preparation(pg_db):
     github = FakeGithub()
     await add_mail(pg_db, 1, "old", meta={"from": "x@y", "subject": "old"})
     await ci_service.run_once(github.transport())
-    github.runs[23] = run_body(23)
+    github.runs[23] = {**run_body(23), "event": "push", "head_branch": "master"}
     await add_mail(pg_db, 23, "first")
     await add_mail(pg_db, 23, "copy")
     await asyncio.gather(*(ci_service.run_once(github.transport()) for _ in range(3)))
