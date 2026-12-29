@@ -47,9 +47,26 @@ export function wikiView(root, { open } = {}) {
       item.status && tag(item.status, item.status === "подтверждён" ? "good" : "neutral")),
     item.text && h("p", {}, item.text), sourceButton(item.source), item.fact && recall(item));
 
+  /** Запись раздела: вид (факт, заметка, гипотеза) всегда виден, источник — событие или слово владельца. */
+  const noteLine = (note) => h("li", {},
+    box("wiki-head", h("b", {}, note.kind), tag(`версия ${note.version}`, "neutral")),
+    h("p", {}, note.text),
+    note.source.event_id
+      ? sourceButton(note.source)
+      : sub(`Источник: ${note.source.label}`));
+
+  /** Раздел темы. «Личное» стоит отметкой у названия: так видно, что это закрытая запись. */
+  const sectionBlock = (section) => h("section", { class: "wiki-section" },
+    box("wiki-head", h("h3", {}, section.title), section.personal && tag("Личное", "good")),
+    section.notes.length ? h("ul", { class: "rows wiki-notes" }, ...section.notes.map(noteLine))
+      : h("p", { class: "muted" }, "Записей пока нет."),
+    section.closed ? sub(`Не показано: ${plural(section.closed, "запись", "записи", "записей")}, источник недоступен.`) : null);
+
   const topicRow = (topic) => h("li", {},
     h("button", { type: "button", class: "row-link", onclick: () => show(topic.key) },
-      h("span", { class: "row-title" }, topic.title), sub(`${topic.kind} · ${factsOf(topic)} · ${stamp(topic.updated_at)}`)),
+      h("span", { class: "row-title" }, topic.title),
+      sub([topic.kind, factsOf(topic), topic.sections && plural(topic.sections, "раздел", "раздела", "разделов"),
+        topic.updated_at && stamp(topic.updated_at)].filter(Boolean).join(" · "))),
     topic.hit && sub([topic.hit.label, topic.hit.other?.title, topic.hit.text].filter(Boolean).join(" · ")));
 
   function said(data) {
@@ -124,7 +141,8 @@ export function wikiView(root, { open } = {}) {
         && button("Открыть в «Людях»", () => open("vera-people", { focus: Number(key.split(":")[1]) }), "plain");
       const title = h("h2", { tabIndex: -1 }, topic.title);
       fill(page, box("toolbar", leave, person), title, sub(`${topic.kind} · ${factsOf(topic)}`),
-        h("ul", { class: "rows wiki-facts" }, ...topic.items.map(fact)), rest);
+        h("ul", { class: "rows wiki-facts" }, ...topic.items.map(fact)), rest,
+        ...topic.sections.map(sectionBlock));
       title.focus({ preventScroll: true });
       root.closest(".content")?.scrollTo?.({ top: 0 });
     } catch (error) {

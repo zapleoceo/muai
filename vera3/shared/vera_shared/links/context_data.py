@@ -8,10 +8,12 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import bindparam, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.graph.connection_model import is_established
@@ -142,12 +144,12 @@ async def established_contacts(entity_id: int | None) -> frozenset[int]:
     return frozenset(p for p, st in stats.items() if is_established(st))
 
 
-async def owner_entity_id() -> int | None:
+async def owner_entity_id(session: AsyncSession | None = None) -> int | None:
     """Сущность владельца: алиас `telegram user:<OWNER_TELEGRAM_ID>`."""
     owner = os.environ.get("OWNER_TELEGRAM_ID", "")
     if not owner.strip("0"):
         return None
-    async with get_session() as s:
+    async with nullcontext(session) if session is not None else get_session() as s:
         return (await s.execute(text(
             "SELECT entity_id FROM entity_aliases WHERE source = 'telegram' "
             "AND identifier = :i LIMIT 1"), {"i": f"user:{owner}"})).scalar_one_or_none()
