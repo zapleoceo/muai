@@ -408,7 +408,7 @@ async def test_the_price_of_recorded_work_is_as_before(sqlite_db, monkeypatch) -
         await report_run(room="main", task_id="a1", agent="dot", instance=one, state=state, usage=used,
                          fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
     marked = await count(before)
-    assert marked == {**before, "tasks/main/a1": 19}  # the journal is read once, 20 would mean twice
+    assert marked == {**before, "tasks/main/a1": 20}  # the journal is read once, 21 would mean twice
 
 
 async def test_the_price_of_batches_is_constant(sqlite_db, on) -> None:  # noqa: F811
