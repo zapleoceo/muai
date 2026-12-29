@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import event, select, update
 from test_office_batch_queue import OTHER_PR, PR, _add, _finish, coder, on  # noqa: F401
-from test_office_self_pickup import _card, _join
+from test_office_self_pickup import _card, _join, _next
 from vera_mcp.short_views import taken_batch
 from vera_shared.db import engine as engine_module
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
@@ -95,6 +95,26 @@ async def test_related_cards_come_with_a_manifest(sqlite_db, on) -> None:  # noq
     short = taken_batch(result["batch"])["batch"]
     assert "task_finish" in short["rule"] and "room_task" not in short["rule"]
     assert short["cards"] == result["batch"]["cards"] and [t["task_id"] for t in short["tasks"]] == ["a2", "a3"]
+
+
+@pytest.mark.parametrize("project", ["SIM", "Veranda", "Vera", "AIbroker", "academy"])
+async def test_every_project_has_batches_and_independent_ones_go_in_parallel(sqlite_db, on, project) -> None:  # noqa: F811
+    """Neither of the lists of projects names these: they decide how cards are handed out, not what goes together."""
+    others = [_card(key, project, refs=OTHER_PR) for key in ("b1", "b2")]
+    await _add(sqlite_db, *_family(2, project=project), *others, _card("held", project, recovery_hold=True, refs=PR))
+    server = await _join("Server", "broker-claude")
+    assert await _next("broker-claude", server) is None  # a batch opens no project to a server executor
+    first, second = await _ask(await _join("One")), await _ask(await _join("Two"))
+    assert (_ids(first), _ids(second)) == (["a1", "a2"], ["b1", "b2"])
+    assert first["batch"]["id"] != second["batch"]["id"]
+
+
+async def test_what_was_finished_in_any_project_leads_to_its_related_card(sqlite_db, on) -> None:  # noqa: F811
+    await _add(sqlite_db, _card("a1", "SIM", priority=1, refs=PR), _card("b1", "SIM"), _card("a2", "SIM", priority=3, refs=PR))
+    one = await _join("One")
+    assert await _next(instance=one) == "a1"
+    await _finish("a1", "dot", one)
+    assert await _next(instance=one) == "a2"
 
 
 @pytest.mark.parametrize("mode", ["", "off", "shadow"])
