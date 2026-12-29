@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.office import pm_executor_profiles
@@ -23,6 +25,7 @@ log = logging.getLogger(__name__)
 
 OWNER_ENV = "OFFICE_BROKER_RELEASE_OWNER"
 MAX_NOTE = 4000
+RELEASE_CI = "Полный CI проверяется на дереве выпуска"
 
 
 def release_owner(raw: str | None = None) -> str | None:
@@ -31,16 +34,14 @@ def release_owner(raw: str | None = None) -> str | None:
     return name if name and len(name) <= 64 and not name.startswith("broker-") else None
 
 
-async def owner_live(owner: str) -> bool:
-    async with get_session() as s:
-        known = await pm_executor_profiles.profiles(s, utc_naive_now())
+async def owner_live(s: AsyncSession, owner: str) -> bool:
+    known = await pm_executor_profiles.profiles(s, utc_naive_now())
     return any(principal == owner for principal, _, _ in known.values())
 
 
-async def _owner_allowed(owner: str, project: str) -> bool:
-    async with get_session() as s:
-        grant = await policy_repo.current_grant(s, ACCESS_ROOM, project)
-        return owner in policy_repo.principals_of(grant)
+async def owner_allowed(s: AsyncSession, owner: str, project: str) -> bool:
+    grant = await policy_repo.current_grant(s, ACCESS_ROOM, project)
+    return owner in policy_repo.principals_of(grant)
 
 
 async def release_target(project: str) -> tuple[str | None, str]:
@@ -49,28 +50,33 @@ async def release_target(project: str) -> tuple[str | None, str]:
     if owner is None:
         return None, f"Выпуск никому не передан: {OWNER_ENV} не задан"
     try:
-        if not await _owner_allowed(owner, project):
-            return None, f"Выпуск никому не передан: у {owner} нет допуска к проекту {project}"
-        if not await owner_live(owner):
-            return None, f"Выпуск никому не передан: {owner} сейчас не на связи"
+        async with get_session() as s:
+            if not await owner_allowed(s, owner, project):
+                return None, f"Выпуск никому не передан: у {owner} нет допуска к проекту {project}"
+            if not await owner_live(s, owner):
+                return None, f"Выпуск никому не передан: {owner} сейчас не на связи"
     except Exception as exc:  # the finished run must still reach its release
         log.warning("release owner check: %s", type(exc).__name__)
         return None, f"Выпуск никому не передан: проверить {owner} не удалось"
     return owner, f"Запрос на выпуск получит {owner} после освобождения карточки"
 
 
+def release_body(task_id: str, pr_url: str, sha: str | None, notice: str | None) -> str:
+    first = f" {notice}." if notice else ""
+    return (f"Запрос на выпуск. Карточка {task_id}, PR {pr_url}, SHA {sha or 'неизвестен'}."
+            f"{first} Возьми карточку через room_task_claim, сдай PR в ОТК через "
+            "room_task_qa_submit и сливай только после вердикта. Нужна доработка: верни "
+            "карточку в очередь (status=open) с заметкой «Возврат на доработку: …» и замечаниями.")
+
+
 async def request_release(*, owner: str, sender: str, room: str, task_id: str, run_id: int,
                           pr_url: str, sha: str | None, notice: str | None = None) -> bool:
     """The message id is fixed per run, so a repeat never posts twice."""
-    first = f" {notice}." if notice else ""
     try:
         await post_message(
             room=room, message_id=f"office-release:{run_id}", from_agent=sender,
             to_agent=owner, task_id=task_id, status="request",
-            body=f"Запрос на выпуск. Карточка {task_id}, PR {pr_url}, SHA {sha or 'неизвестен'}."
-                 f"{first} Возьми карточку через room_task_claim, сдай PR в ОТК через "
-                 "room_task_qa_submit и сливай только после вердикта. Нужна доработка: верни "
-                 "карточку в очередь (status=open) с заметкой «Возврат на доработку: …» и замечаниями.")
+            body=release_body(task_id, pr_url, sha, notice))
     except Exception as exc:
         log.warning("release request of broker run %s: %s", run_id, type(exc).__name__)
         await _say_unsent(room, task_id, f"Запрос на выпуск для {owner} не подтверждён")
