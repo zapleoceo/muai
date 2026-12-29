@@ -64,7 +64,8 @@ class GitHub:
             return httpx.Response(200, json={"ref": "refs/heads/master", "object": {
                 "type": "commit", "sha": getattr(self, "live_base", self.pull["base"]["sha"])}})
         if path.startswith("/git/commits/"):
-            return httpx.Response(200, json={"parents": [{"sha": getattr(self, "checkout_base", BASE)}, {"sha": SHA}],
+            return httpx.Response(200, json={"sha": path.rsplit("/", 1)[1],
+                                             "parents": [{"sha": getattr(self, "checkout_base", BASE)}, {"sha": SHA}],
                                              "tree": {"sha": TREE}})
         if path.endswith("/jobs"):
             if hasattr(self, "jobs"):

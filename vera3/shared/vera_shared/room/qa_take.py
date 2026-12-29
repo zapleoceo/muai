@@ -39,6 +39,8 @@ async def take(room, task_id, revision, sha, reviewer, instance=None):
                 "developer_instance": old.data.get("developer_instance"),
                 "manual": True, "recipient": reviewer, "recipient_instance": who[1],
                 "submission": old.data.get("submission", old.id), "ci": None, "tree": None, "base": None}
+        if old.data.get("checkout_fallback") is True:
+            data["checkout_fallback"] = True
         event = await _write(db, row, "qa_fallback", data, "Ручная проверка на 20 минут", reviewer)
         return {"status": event.kind, "revision": event.id, "sha": sha, "urgent": row.priority == 0,
                 "manual_until": reserved_until(event).isoformat() + "Z"}

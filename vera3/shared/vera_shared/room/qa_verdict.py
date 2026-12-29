@@ -6,7 +6,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.redact_view import redact_view
-from vera_shared.room.qa import WORKER, _current, _server, _session, _write
+from vera_shared.room.qa import SHA, WORKER, _current, _server, _session, _write
 from vera_shared.room.qa_take import _assigned
 from vera_shared.room.task_errors import TaskBusy
 
@@ -67,6 +67,14 @@ async def finish(room, task_id, revision, approved, reason, *, reviewer=WORKER, 
                     or data.get("ci") and data["ci"] != proof["ci"]
                     or data.get("base") and data["base"] != proof.get("base")):
                 raise TaskBusy("Подтвердите CI и проверенную версию")
+            if approved and data.get("checkout_fallback") is True:
+                attempt = proof.get("ci_attempt")
+                if (type(attempt) is not int or attempt < 1
+                        or data.get("ci_attempt") and data["ci_attempt"] != attempt
+                        or data.get("tree") and data["tree"] != proof.get("tree")
+                        or not all(isinstance(proof.get(k), str) and SHA.fullmatch(proof[k]) for k in ("base", "tree"))):
+                    raise TaskBusy("Подтвердите checkout, родителей и дерево проверенной попытки CI")
+                data["ci_attempt"] = attempt
             data.update({k: proof[k] for k in ("ci", "ci_status", "base")})
             if proof.get("tree"):
                 data["tree"] = proof["tree"]

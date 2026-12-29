@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import time
 from datetime import datetime
 from typing import Any
 
 import httpx
 from vera_shared.office.mail_intake import ci_github
-from vera_shared.room import qa_landing, qa_proposal, qa_source
+from vera_shared.room import qa_checkout, qa_landing, qa_proposal, qa_source
 
 Row = dict[str, Any]
 DIFFS = 4
@@ -138,22 +137,12 @@ async def landed_tree(repo: str, pull: Row) -> str | None:
     return tree if isinstance(tree, str) and ci_github.SHA.fullmatch(tree) else None
 
 
-_RECEIPT = re.compile(r"qa-checkout-([1-9][0-9]*)-([0-9a-f]{40})-([0-9a-f]{40})-([0-9a-f]{40})-([0-9a-f]{40})")
-_JOB_RECEIPT = re.compile(r"qa-checkout-v2-([1-9][0-9]*)-([0-9a-f]{40})-([0-9a-f]{40})-([0-9a-f]{40})-([0-9a-f]{40})-([0-9a-f]{64})")
-
-
 def _at(value):
     try:
         result = datetime.fromisoformat(value)
         return result if result.tzinfo else None
     except (TypeError, ValueError):
         return None
-
-
-def _artifact_matches(a: Row, run: Row) -> bool:
-    source = a.get("workflow_run") or {}
-    return (not a.get("expired") and source.get("id") == run["id"]
-            and source.get("head_sha") == run["head_sha"])
 
 
 async def _rerun_proof(item: Row, run: Row, docs: list, receipts: list, current: list) -> tuple | None:
@@ -165,11 +154,11 @@ async def _rerun_proof(item: Row, run: Row, docs: list, receipts: list, current:
         return None
     prior_docs = [(a, m) for a, m in docs if int(m[1]) < attempt]
     valid_prior = [(a, m) for a, m in prior_docs
-                   if _artifact_matches(a, run) and (_at(a.get("created_at")) or start) < start]
+                   if qa_checkout.artifact_matches(a, run) and (_at(a.get("created_at")) or start) < start]
     older = {m.groups()[1:] for _, m in valid_prior}
     doc = current[0][0] if current else None
     if doc:
-        if not _artifact_matches(doc, run):
+        if not qa_checkout.artifact_matches(doc, run):
             return None
         proof = current[0][1].groups()[1:]
     elif len(older) == 1:
@@ -180,7 +169,7 @@ async def _rerun_proof(item: Row, run: Row, docs: list, receipts: list, current:
     for a, m in receipts:
         if int(m[1]) != attempt:
             continue
-        if not _artifact_matches(a, run) or m.groups()[1:5] != proof or m[6] in found:
+        if not qa_checkout.artifact_matches(a, run) or m.groups()[1:5] != proof or m[6] in found:
             return None
         found[m[6]] = a
     expected = set()
@@ -230,35 +219,21 @@ async def _rerun_proof(item: Row, run: Row, docs: list, receipts: list, current:
 async def _checkout(item: Row, run: Row, *, historical: bool) -> tuple[str, str] | None:
     if type(run.get("run_attempt")) is not int or run["run_attempt"] < 1:
         return None
-    path = f"/repos/zapleoceo/{item['repo']}/actions/runs/{run['id']}/artifacts"
-    page = (await _get(path, {"per_page": 100})).json()
-    if page["total_count"] > len(page["artifacts"]):
-        return None
-    prefix = f"qa-checkout-{run['run_attempt']}-"
-    job_prefix = f"qa-checkout-v2-{run['run_attempt']}-"
-    if any(a["name"].startswith(prefix) and not _RECEIPT.fullmatch(a["name"])
-           or a["name"].startswith(job_prefix) and not _JOB_RECEIPT.fullmatch(a["name"]) for a in page["artifacts"]):
-        return None
-    docs = [(a, m) for a in page["artifacts"] if (m := _RECEIPT.fullmatch(a["name"]))]
-    jobs = [(a, m) for a in page["artifacts"] if (m := _JOB_RECEIPT.fullmatch(a["name"]))]
-    current = [(a, m) for a, m in docs if int(m[1]) == run["run_attempt"]]
+
+    async def read(path: str, params: Row) -> Row:
+        return (await _get(path, params)).json()
+
     if run["run_attempt"] == 1:
-        if len(current) != 1 or current[0][0].get("expired"):
-            return None
-        if historical and (current[0][0].get("expired") is not False or not _artifact_matches(current[0][0], run)):
-            return None
-        parts = current[0][1].groups()[1:]
-    else:
-        parts = await _rerun_proof(item, run, docs, jobs, current)
-    if not parts:
+        return await qa_checkout.first_attempt(read, item, run, historical=historical)
+    source = f"/repos/zapleoceo/{item['repo']}"
+    page = await qa_checkout.artifacts(read, source, run)
+    if page is None:
         return None
-    merge, base, head, tree = parts
-    if head != item["sha"]:
-        return None
-    commit = (await _get(f"/repos/zapleoceo/{item['repo']}/git/commits/{merge}")).json()
-    if [p["sha"] for p in commit["parents"]] != [base, head] or commit["tree"]["sha"] != tree:
-        return None
-    return base, tree
+    docs = [(a, m) for a in page if (m := qa_checkout.RECEIPT.fullmatch(a["name"]))]
+    jobs = [(a, m) for a in page if (m := qa_checkout.JOB_RECEIPT.fullmatch(a["name"]))]
+    current = [(a, m) for a, m in docs if int(m[1]) == run["run_attempt"]]
+    parts = await _rerun_proof(item, run, docs, jobs, current)
+    return await qa_checkout.checked_tree(read, source, item["sha"], parts) if parts else None
 
 
 async def diff(repo: str, base: str, sha: str) -> str:
