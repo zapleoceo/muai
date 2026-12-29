@@ -14,7 +14,7 @@ def _decision(review: Row) -> str | None:
         return "block"
     if "VERDICT: PASS" in lines:
         return "pass"
-    return "block" if "BLOCK" in text else None
+    return None
 
 
 def last_decision(reviews: list[Row], sha: str) -> tuple[str, str]:

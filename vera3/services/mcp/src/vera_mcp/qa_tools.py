@@ -31,10 +31,13 @@ async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Rep
                               pr: Positive, sha: Sha, ctx: Context, room: Room = "main",
                               instance: Instance = None) -> dict[str, Any]:
     """Отдать код на независимый ОТК по номеру PR и полному SHA, сохранив аренду."""
-    if problem := await hand_in_problem(repo, pr, sha):
+    lease: dict[str, Any] = {"room": _room(room), "task_id": task_id, "agent": client_of(ctx),
+                            "fencing_token": fencing_token, "repo": repo, "instance": instance}
+    if await qa_submit.may_read_pr(**lease) and (problem := await hand_in_problem(repo, pr, sha)):
+        if not await qa_submit.may_read_pr(**lease):
+            raise TaskBusy("Карточка изменилась. Проверьте аренду и повторите сдачу.")
         raise TaskBusy(f"{problem} ОТК не запускался, карточка осталась у тебя.")
-    result = await qa_submit.submit(room=_room(room), task_id=task_id, agent=client_of(ctx),
-                                    fencing_token=fencing_token, repo=repo, pr=pr, sha=sha, instance=instance)
+    result = await qa_submit.submit(**lease, pr=pr, sha=sha)
     if result.pop("urgent", False):
         wake_review()
     return result

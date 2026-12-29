@@ -1,9 +1,11 @@
 """The server reviewer reads the whole diff of the exact revision or names why it cannot. Never a pass on doubt."""
 import httpx
 import pytest
-from vera_mcp import qa_worker
-from vera_shared.room import qa_coverage
-from vera_shared.room.task_errors import TaskBusy
+from vera_mcp import qa_tools, qa_worker
+from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.room import qa_coverage, tasks
+from vera_shared.room.qa import latest
+from vera_shared.room.task_errors import StaleLease, TaskBusy
 
 BASE = "b" * 40
 HEAD = "a" * 40
@@ -271,16 +273,35 @@ async def test_github_that_does_not_answer_never_stops_a_hand_in(monkeypatch, an
 
 
 @pytest.mark.asyncio
-async def test_a_refused_hand_in_writes_nothing(monkeypatch):
-    from vera_mcp import qa_tools
+@pytest.mark.parametrize(("case", "error", "match", "read"), [
+    ("draft", TaskBusy, "черновик", True),
+    ("wrong_fence", StaleLease, "no lease", False),
+    ("wrong_repo", ValueError, "не соответствует", False),
+    ("lost_lease_on_draft", StaleLease, "no lease", True),
+    ("lost_lease_on_ready", StaleLease, "no lease", True),
+])
+async def test_a_refused_hand_in_writes_nothing(sqlite_db, monkeypatch, case, error, match, read):
+    key = {"room": "main", "task_id": "t1"}
+    holder = {**key, "agent": "dot"}
+    await tasks.open_task(**holder, title="Fix", project="Vera", paths=None)
+    claim = await tasks.claim(**holder, lease_seconds=900)
+    fencing = claim["fencing_token"]
+    reads = []
 
-    async def draft(*_):
-        return "PR ещё черновик."
+    async def read_pr(repo, pr, sha):
+        reads.append((repo, pr, sha))
+        if case.startswith("lost_lease"):
+            await tasks.release(**holder, fencing_token=fencing, status="open")
+            await tasks.claim(**{**key, "agent": "another"}, lease_seconds=900)
+        return None if case == "lost_lease_on_ready" else "PR ещё черновик."
 
-    async def submit(**_):
-        raise AssertionError("must not be recorded")
-
-    monkeypatch.setattr(qa_tools, "hand_in_problem", draft)
-    monkeypatch.setattr(qa_tools.qa_submit, "submit", submit)
-    with pytest.raises(TaskBusy, match="черновик"):
-        await qa_tools.room_task_qa_submit("t1", 1, "muai", 12, HEAD, None)
+    monkeypatch.setattr(qa_tools, "hand_in_problem", read_pr)
+    monkeypatch.setattr(qa_tools, "client_of", lambda _ctx: "dot")
+    repo = "AIbroker" if case == "wrong_repo" else "muai"
+    fence = fencing + 1 if case == "wrong_fence" else fencing
+    with pytest.raises(error, match=match):
+        await qa_tools.room_task_qa_submit("t1", fence, repo, 12, HEAD, None)
+    assert reads == ([("muai", 12, HEAD)] if read else [])
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "t1"))
+        assert await latest(db, row) is None

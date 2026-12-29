@@ -114,8 +114,15 @@ async def block_remarks(client: httpx.AsyncClient, repo: str, number: int, sha: 
         reviews.extend(rows)
         if len(rows) < 100:
             break
+    else:
+        return None  # The newest decision may be outside this page budget.
     decision, text = last_decision(reviews, sha)
-    return redact_view(text) or "Причина в отзыве не указана" if decision == "block" else None
+    if decision != "block":
+        return None
+    pull = await _json(client, f"{repo}/pulls/{number}")
+    if pull["state"] != "open" or pull.get("draft") or pull["head"]["sha"] != sha:
+        return None
+    return redact_view(text) or "Причина в отзыве не указана"
 
 
 def _passing(r: httpx.Response) -> bool:

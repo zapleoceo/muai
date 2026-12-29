@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import REPOS, SHA, _guard, _write, latest, system_repo
 from vera_shared.room.qa_independence import LEASE, reserve_over, reserved_until
@@ -24,15 +25,34 @@ def _same_version(event, data):
             and all(old.get(k) == data[k] for k in ("repo", "pr", "sha", "project")))
 
 
+def _expected_repo(row: RoomTaskRow, repo: str) -> str | None:
+    expected = system_repo(row.project)
+    if row.room == "main" and expected and expected != repo:
+        raise ValueError("Репозиторий PR не соответствует проекту карточки")
+    return expected
+
+
+async def may_read_pr(*, room: str, task_id: str, agent: str, fencing_token: int, repo: str,
+                      instance: str | None = None) -> bool:
+    """Authorize GitHub diagnostics for this submission without keeping a lease renewal or lock."""
+    async with get_session() as db:
+        row = await held_row(db, room, task_id, agent, fencing_token, instance)
+        expected = _expected_repo(row, repo)
+        allowed = row.room == "main" and expected == repo and not is_personal(row)
+        if allowed:
+            await _guard(db, row)
+        # A late holder may qualify for ordinary submission, but this lookup alone must not extend the lease.
+        await db.rollback()
+        return allowed
+
+
 async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance=None):
     if repo not in REPOS or not SHA.fullmatch(sha) or type(pr) is not int or pr < 1:
         raise ValueError("Нужны репозиторий, номер PR и полный SHA")
     async with get_session() as db:
         row = await held_row(db, room, task_id, agent, fencing_token, instance)
+        expected = _expected_repo(row, repo)
         previous = await latest(db, row)
-        expected = system_repo(row.project)
-        if room == "main" and expected and expected != repo:
-            raise ValueError("Репозиторий PR не соответствует проекту карточки")
         if (not previous or (previous.data or {}).get("qa_required") is False) and room == "main" and expected and not is_personal(row):
             # An explicit code submission by the lease holder also covers cards created outside PM.
             await _guard(db, row)
