@@ -32,7 +32,7 @@ from vera_shared.db import duet_media
 from vera_shared.db import duet_pending as pending
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow
-from vera_shared.db.models_hub import HubAgentRow
+from vera_shared.db.models_hub import HubUpstreamRow
 from vera_shared.telegram_text import hidden_links
 
 pytestmark = pytest.mark.asyncio
@@ -62,7 +62,7 @@ async def editor(monkeypatch, *, permit: str = "on"):
     monkeypatch.setenv(FLAG, permit)
     monkeypatch.setattr(duet_standing, "_now", lambda: NOW)
     async with apps(monkeypatch) as a:
-        for name in (duet.EDITOR, "dot", OTHER):
+        for name in ("dot", OTHER):
             await add_agent(name, allow=("personal/telegram",))
         a.telegram.upload_file = AsyncMock(return_value="file")
         a.telegram.send_file = AsyncMock(return_value=SimpleNamespace(id=42))
@@ -80,9 +80,9 @@ async def prepare(a, ident, agent=duet.EDITOR, **kw):
         "chat_id": CHANNEL, "text": TEXT, "request_id": THIS, "attachment_id": ident, **kw})
 
 
-async def set_agent(**values):
+async def set_connector(**values):
     async with get_session() as db:
-        await db.execute(update(HubAgentRow).where(HubAgentRow.name == duet.EDITOR).values(**values))
+        await db.execute(update(HubUpstreamRow).values(**values))
 
 
 async def test_current_edition_goes_out_once_without_a_button(sqlite_db, monkeypatch) -> None:
@@ -102,7 +102,7 @@ async def test_current_edition_goes_out_once_without_a_button(sqlite_db, monkeyp
 async def test_second_post_of_the_edition_is_refused_even_after_a_new_grant(sqlite_db, monkeypatch) -> None:
     async with editor(monkeypatch) as a:
         await prepare(a, await staged(a))
-        await set_agent(access_generation=7)
+        await set_connector(access_generation=7)
         ident = await staged(a)
         await save(caption=TEXT + "b")
         assert "request_id_reused" in refused(await prepare(a, ident, text=TEXT + "b"))
@@ -250,11 +250,10 @@ async def test_other_agents_get_no_permit(sqlite_db, monkeypatch, agent) -> None
         a.telegram.send_file.assert_not_awaited()
 
 
-async def test_editor_needs_an_enabled_row_with_the_grant(sqlite_db, monkeypatch) -> None:
+async def test_editor_needs_the_connector_switched_on(sqlite_db, monkeypatch) -> None:
     async with editor(monkeypatch) as a:
-        for values in ({"enabled": False}, {"enabled": True, "allow": ["vera"]}):
-            await set_agent(**values)
-            assert (await prepare(a, "0" * 64)).status_code == 403
+        await set_connector(enabled=False)
+        assert (await prepare(a, "0" * 64)).status_code == 403
 
 
 async def _left_approved(a, monkeypatch) -> str:
@@ -281,7 +280,7 @@ async def test_approved_post_is_revoked_before_sending(sqlite_db, monkeypatch, s
     async with editor(monkeypatch) as a:
         key = await _left_approved(a, monkeypatch)
         if stop == "agent":
-            await set_agent(enabled=False)
+            await set_connector(enabled=False)
         elif stop == "window":
             monkeypatch.setattr(duet_standing, "_now", lambda: datetime(2026, 12, 27, tzinfo=ICT))
         elif stop == "next edition":
@@ -318,7 +317,7 @@ async def test_whole_way_from_the_editor_to_the_receipt(sqlite_db, monkeypatch, 
     install(monkeypatch)
     async with editor(monkeypatch) as a:
         await forget()
-        hub = Hub(a)
+        hub = Hub(a, monkeypatch)
         hub.lose = lost
         monkeypatch.setattr(editor_hub, "call", hub.call)
         await ready_cover()

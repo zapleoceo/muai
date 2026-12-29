@@ -82,9 +82,9 @@ async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
     if pull["base"]["ref"] != rule.branch:
         await back(release, f"слит ({merge}) в {pull['base']['ref']}, а выкладка идёт из {rule.branch}.")
         return
-    if await gh.skips_ci(rule, release.pr):
+    if said := await gh.why_no_deploy(rule, release.pr):
         for card in release.ours:
-            await finish(card, merge=merge, said="выкладка не нужна, эти файлы её не запускают", pull_body=pull.get("body"))
+            await finish(card, merge=merge, said=said, pull_body=pull.get("body"))
         return
     out = await gh.deployed(rule, merge)
     if out.state == "running":
