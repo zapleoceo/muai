@@ -48,6 +48,7 @@ from vera_shared.room.attention import (
     attention_dict,
     released_wait,
 )
+from vera_shared.room.claim_refusals import ACTION as CLAIM_REFUSED
 from vera_shared.room.dependency_facts import dependency_facts
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.owner_block import (
@@ -294,12 +295,13 @@ async def _release_actions(s: AsyncSession, cards: dict[Key, RoomTaskRow],
     e = RoomTaskEventRow
     for part in key_parts(candidates):
         # Filter the author after the latest change: a newer decision cancels the old signal.
-        # GitHub refreshes can arrive after a reminder without changing the assignment.
+        # GitHub refreshes and refused claims can arrive after a reminder without changing the assignment.
         latest = select(func.max(e.id)).where(
             of_keys(e.room, e.task_id, part), e.id > min(candidates[k][0] for k in part),
             e.kind != "heartbeat",
             or_(e.kind != "metadata_updated", e.agent != "office_dashboard",
                 func.coalesce(e.data["action"].as_string(), "") != "git_revision_changed"),
+            or_(e.kind != "watchdog_action", func.coalesce(e.data["action"].as_string(), "") != CLAIM_REFUSED),
         ).group_by(e.room, e.task_id)
         query = select(e.room, e.task_id, e.id, e.fencing_token, e.data).where(
             e.id.in_(latest), e.kind == "watchdog_action",

@@ -241,9 +241,9 @@ async def _given(db):
 
 @pytest.mark.parametrize("order", ["broker first", "session first", "at once", "at once, reversed"])
 @pytest.mark.parametrize("autoscale", [False, True], ids=["plain", "admitted"])
-async def test_the_last_place_stops_the_broker_and_not_a_session(
+async def test_the_broker_and_a_session_take_a_card_each(
         pg_db, monkeypatch, autoscale, order):  # noqa: F811
-    """Room for one card in each account, maybe of one subscription: the card of a session stops the broker, not the reverse."""
+    """Room for one card in each account. These are two subscriptions of one provider, neither spends the other."""
     _projects(monkeypatch, pickup=True)
     cards = [*_cards("a", 2), {"task_id": "o1", "project": "Office"}, {"task_id": "o2", "project": "Office"}]
     (one,) = await _ready(pg_db, monkeypatch, cards, 1, 80)
@@ -253,11 +253,12 @@ async def test_the_last_place_stops_the_broker_and_not_a_session(
         both = [broker, session] if order == "at once" else [session, broker]
         got = await asyncio.wait_for(asyncio.gather(*(ask() for ask in both)), 30)
         assert got[both.index(session)]["task"]
-        assert await _given(pg_db) == 1 + bool(got[both.index(broker)])
+        assert got[both.index(broker)]
     elif order == "broker first":
-        assert await broker() and (await session())["task"] and await _given(pg_db) == 2
+        assert await broker() and (await session())["task"]
     else:
-        assert (await session())["task"] and await broker() is None and await _given(pg_db) == 1
+        assert (await session())["task"] and await broker()
+    assert await _given(pg_db) == 2
 
 
 @pytest.mark.parametrize("attempt", range(3))

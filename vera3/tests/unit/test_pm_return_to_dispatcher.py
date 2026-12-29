@@ -113,7 +113,8 @@ async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlit
                            "executor_instance": "Acer_Panel", "executor_epoch": 1}
             assert not await offers_repo.can_receive_offer(db, task, now, "dot")
             assert await pm_lease_refusal.refusal(
-                db, task, now, "dot", "Acer_Vera", None, explicit=True) == pm_owner_choice.PM_WAITING_PICK
+                db, task, now, "dot", "Acer_Vera", None) == pm_owner_choice.PM_WAITING_PICK
+            assert await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Vera", None, explicit=True) is None
         pm.body = waiting
         task.responsible = PM_WAITING_ASSIGNEE
         await delivery._advance(db, ticket, task, now)
@@ -125,6 +126,12 @@ async def test_pm_timeout_returns_once_and_next_candidate_gets_new_request(sqlit
         assert await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Vera", correct) is None
         for wrong in (LeaseIdentity("Acer_Vera", 2), LeaseIdentity("Acer_Panel", 1)):
             assert await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Vera", wrong)
+        # Another session names the card itself: the choice of PM does not stop it.
+        db.add_all([_profile("Acer_Other", SONNET), here("Acer_Other")])
+        await db.flush()
+        other = LeaseIdentity("Acer_Other", 1)
+        assert "другому экземпляру" in await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Other", other)
+        assert await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Other", other, explicit=True) is None
         bound = pm.body
         pm.body = {key: value for key, value in bound.items() if key not in {"executor_instance", "executor_epoch"}}
         assert await pm_lease_refusal.refusal(db, task, now, "dot", "Acer_Vera", correct) is None
