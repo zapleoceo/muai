@@ -8,11 +8,12 @@ from datetime import timedelta
 from typing import Any
 
 from vera_shared.office.auto_release.cards import (
-    MERGING,
+    MERGED,
     RETRY,
     RETRY_AFTER,
     REVERT,
     REVERT_CI,
+    UNDOING,
     Release,
     note,
 )
@@ -24,6 +25,8 @@ Row = dict[str, Any]
 
 #: сколько ждать, пока починят чужую правку, на которой падают выкладки
 OTHERS = timedelta(hours=3)
+#: попыток слить отмену
+MAX_UNDOING = 5
 MIGRATED = " В правке была миграция: базу назад никто не откатывал, проверьте её отдельно."
 
 
@@ -53,8 +56,9 @@ FULL_RUN = Failure("полный прогон после слияния крас
 
 async def failed(gh: GitHub, release: Release, pull: Row, out: Outcome, what: Failure) -> None:
     rule, link = release.rule, out.run["html_url"]
-    if not release.step(MERGING):  # слил человек, он и решает, отменять ли
-        await _stop(gh, release, f"слит не сервером, {what.said}: {link}. {_by_hand(pull)}")
+    ours = release.step(MERGED)
+    if ours is None or ours.data["merge"] != pull["merge_commit_sha"]:  # слил человек, он и решает, отменять ли
+        await _stop(gh, release, f"слияние сделал не сервер, {what.said}: {link}. {_by_hand(pull)}")
         return
     if not out.first:
         if utc_naive_now() - at(pull["merged_at"]) > OTHERS:
@@ -114,6 +118,10 @@ async def revert(gh: GitHub, release: Release, pull: Row) -> None:
     elif undone.get("mergeable") is False:
         await _stop(gh, release, f"{why}. PR #{number} с отменой не сливается: конфликт.")
     elif await ci_ready(gh, release, undone, REVERT_CI) and undone.get("mergeable"):
+        if release.count(UNDOING) >= MAX_UNDOING:
+            await _stop(gh, release, f"{why}. GitHub {MAX_UNDOING} раз не слил PR #{number} с отменой. {_by_hand(pull)}")
+            return
+        await note(release.ours, UNDOING, f"Сливаю PR #{number} с отменой PR #{release.pr}", revert=number)
         answer = await gh.merge(rule, number, undone["head"]["sha"])
         if answer.state == "denied":
             await no_right(rule, "слить PR", answer.why, "Contents: Read and write")

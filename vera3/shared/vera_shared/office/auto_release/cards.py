@@ -41,7 +41,9 @@ ACTION = "auto_release"
 LEASE = timedelta(hours=4)
 CHECKPOINT = timedelta(minutes=45)
 CI, REFUSED, MERGING, MERGED, DEPLOYED = "ci", "refused", "merging", "merged", "deployed"
-RETRY, RETRY_AFTER, REVERT, REVERT_CI = "retry", "retry_after", "revert", "revert_ci"
+RETRY, RETRY_AFTER, REVERT, REVERT_CI, UNDOING = "retry", "retry_after", "revert", "revert_ci", "undoing"
+#: шаг пишется прямо перед действием в GitHub: пауза, вопрос или передача карточки его останавливают
+ACTS = (MERGING, RETRY, RETRY_AFTER, REVERT, UNDOING)
 #: сдачу отменяет взятие, возврат, пауза или новая работа; запись о ходе работы её не отменяет
 _NEWS = ("review", "claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
 _PULL = re.compile(rf"https://github\.com/{GITHUB_OWNER}/([\w.-]+)/pull/([1-9]\d*)/?")
@@ -207,7 +209,7 @@ async def note(cards: Iterable[Card], step: str, text: str, **data: Any) -> None
             row = await _locked(s, ACCESS_ROOM, card.task_id)
             if row is None or row.lease_holder != NAME or row.fencing_token != card.fence:
                 raise TaskBusy(f"карточка {card.task_id} изменилась")
-            if step == MERGING:  # последняя проверка перед слиянием, той же транзакцией
+            if step in ACTS:
                 await qa._guard(s, row)
             now = utc_naive_now()
             _report(row, text, now)

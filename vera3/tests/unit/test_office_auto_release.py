@@ -338,6 +338,7 @@ async def test_paths_that_start_ci_match_the_workflow() -> None:
     assert not any(rule.skips_ci(["vera3/docs/a.md", name]) for name in (
         "vera3/docs/a.png", "vera3/shared/a.md", ".github/workflows/deploy.yml"))
     assert not RULES["sim"].skips_ci(["README.md"])
+    assert f"run-name: ${{{{ inputs.background && '{rule.after}' || '' }}}}" in text
 
 
 async def test_fresh_red_check_beats_an_older_green_one(sqlite_db, quick) -> None:
@@ -522,6 +523,35 @@ async def test_merge_made_by_a_person_is_never_reverted(sqlite_db, hub) -> None:
     hub.deploy("failure")
     await _ticks(hub, 2)
     assert not {"retry", "revert"} & set(hub.calls) and f"git revert -m 1 {MERGE}" in (await _card(sqlite_db)).note
+
+
+async def test_human_merge_after_a_refused_server_one_is_never_reverted(sqlite_db, hub) -> None:
+    await _handed(sqlite_db)
+    hub.run("success")
+    hub.merge_answer = 405
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge"]
+    hub.pr.update(merged=True, state="closed")
+    hub.deploy("failure")
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge"] and f"git revert -m 1 {MERGE}" in (await _card(sqlite_db)).note
+
+
+@pytest.mark.parametrize("moment", ["retry", "revert", "merge undo"])
+async def test_owner_pause_stops_the_undo_at_any_moment(sqlite_db, hub, moment) -> None:
+    run = await _merged(sqlite_db, hub)
+    done = ["merge"]
+    if moment != "retry":
+        await hub.tick()
+        run.update(status="completed", conclusion="failure")
+        done.append("retry")
+    if moment == "merge undo":
+        await hub.tick()
+        hub.run("success", sha=UNDO)
+        done.append("revert")
+    await _record(sqlite_db, "paused", agent="owner", data={"by": "owner"}, source_kind="human")
+    await _ticks(hub, 2)
+    assert hub.calls == done and (await _card(sqlite_db)).lease_holder == NAME
 
 
 async def test_missing_retry_right_is_told_and_nothing_is_reverted(sqlite_db, hub) -> None:
