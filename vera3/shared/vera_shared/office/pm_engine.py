@@ -23,6 +23,7 @@ from sqlalchemy import (
 from vera_shared import flags
 from vera_shared.db.models_room import RoomMessageRow as Reply
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
+from vera_shared.room.personal import added_sessions
 from vera_shared.voice_help.policy import AGENT as VOICE
 
 PM = "pm"  # `answered_by` of the role. Never counts as the owner.
@@ -119,7 +120,7 @@ def confirmation() -> ScalarSelect[Any]:
 def _from_curator() -> ColumnElement[bool]:
     return and_(Reply.room == Question.room, Reply.task_id == Question.task_id,
                 Reply.from_agent.in_(PRIVATE_RECIPIENTS), Reply.from_agent != Question.asked_by,
-                or_(Reply.from_agent != "dot", Reply.from_session == "DOT"))
+                or_(Reply.from_agent != "dot", Reply.from_session.in_(sorted({"DOT", *added_sessions()}))))
 
 
 def _to_request() -> ColumnElement[bool]:
