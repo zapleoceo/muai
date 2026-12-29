@@ -304,14 +304,14 @@ def quick_tests(base: str, head: str) -> dict:
         "unit": [path.removeprefix("vera3/") for path in unit] + _postgres_tests(changed, timings),
         "browser": [path.removeprefix("vera3/") for path in browser]
         or [SMOKE_FALLBACK.removeprefix("vera3/")],
-        "full_browser": screens is None or len(browser) > BROWSER_MACHINES * BROWSER_FILES,
+        "full_browser": screens is None or len(browser) > BROWSER_LIMIT,
         "browser_parts": list(range(1, min(BROWSER_MACHINES, -(-len(browser) // BROWSER_FILES) or 1) + 1)),
     }
 
 
 CHAIN_STEPS, CHAIN_FILES = 3, 150
-# The full set is about 17 files a machine; a pull request takes at most half of those machines.
-BROWSER_FILES, BROWSER_MACHINES = 15, 4
+# Agent screens take near a minute a file (22 files ran 20 minutes of machine time), so six files a machine.
+BROWSER_FILES, BROWSER_MACHINES, BROWSER_LIMIT = 6, 6, 48
 
 
 def _chain_and_guards(changed: list[str], tests: dict[str, str]) -> list[str]:

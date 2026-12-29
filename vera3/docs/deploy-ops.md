@@ -147,9 +147,9 @@ repositories), so it lasts about twice as long and leaves room for pull request 
 
 A change of one console screen takes that screen's test files. The screen comes from the explicit table
 of `ci_browser_scope.py`, or else from `js/apps.js` and the import graph (`ci_screen_tests.py`): the files
-that address its sections as `#section`. They run on one machine per 15 files, four at most. Code shared by
+that address its sections as `#section`. They run on one machine per 6 files, six at most. Code shared by
 every screen (the shell, shared styles, `kit.js`, removed lines of `api.js`), an asset nothing can place or a
-selection over 60 files takes the whole set in the eight groups. Added lines of `api.js` follow the screen
+selection over 48 files takes the whole set in the eight groups. Added lines of `api.js` follow the screen
 changed with them. A test that opens a screen only by clicking is not selected; the full run on master
 after the merge is what catches it. A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
