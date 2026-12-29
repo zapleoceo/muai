@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timedelta
 
 from sqlalchemy import select
@@ -106,6 +106,9 @@ async def offer_due(router: Router, room: str, task_id: str) -> int:
         round_no = current_round(start, now)
         if (any(o.state == "sent" for o in offers) or round_no is None
                 or round_no in {o.round for o in offers}):
+            await s.commit()
+            return 0
+        if not await offers_repo.can_receive_offer(s, row, now, DISPATCHER_AGENT):
             await s.commit()
             return 0
         project = row.project
@@ -238,21 +241,30 @@ async def _expire(s: AsyncSession, offers: Iterable[OfficeOfferRow], now: dateti
                                data=offer_data(offer))
 
 
-async def run_forever(router: Router) -> None:
-    """При OFFICE_DISPATCH=shadow (проверка — у вызывающего): тень каждый проход, оферы и
-    повторы (раз в RETRY_EVERY_S) — только при непустой канарейке. Сбой одного прохода не
-    валит другой."""
-    retry_at = time.monotonic()
+async def _run_pass(name: str, one_pass: Callable[[Router], Awaitable[int]], router: Router) -> None:
+    try:
+        await one_pass(router)
+    except Exception:
+        log.exception("office dispatcher: %s pass failed", name)
+
+
+async def _shadow_forever(router: Router) -> None:
     while True:
-        passes = [("shadow", shadow_pass), ("live", live_pass)]
-        if time.monotonic() >= retry_at:
-            passes.append(("retry", retry_pass))
-            retry_at = time.monotonic() + RETRY_EVERY_S
-        for name, one_pass in passes:
-            try:
-                await one_pass(router)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("office dispatcher: %s pass failed", name)
+        await _run_pass("shadow", shadow_pass, router)
         await asyncio.sleep(PASS_INTERVAL_S)
+
+
+async def run_forever(router: Router) -> None:
+    """Боевые оферы и повторы идут своим циклом, независимо от скорости тени."""
+    shadow = asyncio.create_task(_shadow_forever(router))
+    retry_at = time.monotonic()
+    try:
+        while True:
+            await _run_pass("live", live_pass, router)
+            if time.monotonic() >= retry_at:
+                retry_at = time.monotonic() + RETRY_EVERY_S
+                await _run_pass("retry", retry_pass, router)
+            await asyncio.sleep(PASS_INTERVAL_S)
+    finally:
+        shadow.cancel()
+        await asyncio.gather(shadow, return_exceptions=True)
