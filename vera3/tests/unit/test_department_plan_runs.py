@@ -34,7 +34,7 @@ from vera_shared.room.task_metadata import correct_metadata
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
-AGENT = "staff-pulse"
+AGENT = "staff-atlas"
 OTHER = "staff-iris"
 READ = {"tool": "knowledge.read", "args": {"id": "notes"}}
 LIST = {"tool": "knowledge.list", "args": {}}

@@ -29,16 +29,16 @@ async def broker(sqlite_db, monkeypatch):
 async def _morning_in_review(broker: FakeBroker) -> st.Row:
     req = api.Launch(request_id=str(uuid4()), rev=1)
     await api.start("morning", req)
-    for _ in range(4):
+    for _ in range(2):
         await scheduler.tick()
     run = await api.run_detail(req.request_id)
-    assert run["state"] == "review" and run["jobs"] == [1, 2]
+    assert run["state"] == "review" and run["jobs"] == [1]
     return run
 
 
 async def test_templates_are_not_identified_by_name_or_id_alone(broker):
     data = await api.team()
-    assert len(data["templates"]["agents"]) == 6
+    assert len(data["templates"]["agents"]) == 5
     assert data["templates"]["plans"] == ["health", "morning", "report"]
     agent = data["agents"][0]
     agent["policy"]["limit"] = 8
@@ -67,31 +67,30 @@ async def test_launched_template_remains_visible_even_after_leaving_recent_histo
     data = await api.team()
     assert not data["runs"]
     assert "morning" not in data["templates"]["plans"]
-    assert {"staff-prism", "staff-pulse", "staff-iris", "staff-atlas"}.isdisjoint(data["templates"]["agents"])
+    assert {"staff-prism", "staff-iris", "staff-atlas"}.isdisjoint(data["templates"]["agents"])
 
 
 async def test_pipeline(broker):
     data = await api.team()
-    assert len(data["agents"]) == 6 and len(data["plans"]) == 3
+    assert len(data["agents"]) == 5 and len(data["plans"]) == 3
     assert not any(p["enabled"] or p["next"] for p in data["plans"])
     assert data["scheduler_enabled"] is False
     assert all(a["policy"]["limit"] is None for a in data["agents"])
     run = await _morning_in_review(broker)
-    assert "RESULT-1" in broker.calls[1][1] and "counts" in broker.calls[1][1]
-    yes = api.Decision(index=1, action="continue")
+    yes = api.Decision(index=0, action="continue")
     await api.decision(run["id"], yes)
     with pytest.raises(HTTPException):
         await api.decision(run["id"], yes)
     await scheduler.tick()
     await scheduler.tick()
-    assert len(broker.calls) == 3 and "RESULT-2" in broker.calls[2][1]
+    assert len(broker.calls) == 2 and "RESULT-1" in broker.calls[1][1] and "counts" in broker.calls[1][1]
     assert (await api.run_detail(run["id"]))["state"] == "done"
-    assert len((await api.team())["attempts"]) == 3
+    assert len((await api.team())["attempts"]) == 2
 
 
 async def test_handoff_text_is_capped(broker, monkeypatch):
     async def long_detail(job_id, *, cancel=False):
-        return {"agent": "staff-pulse", "status": "done", "text": "x" * 30_000}
+        return {"agent": "staff-atlas", "status": "done", "text": "x" * 30_000}
 
     monkeypatch.setattr(studio_broker, "job_detail", long_detail)
     agent = await plans.current("staff-iris")
@@ -111,14 +110,14 @@ async def test_invalid_grants_and_stale_plan(broker):
     assert (await api.run_detail(launch.request_id))["state"] == "failed"
     with pytest.raises(HTTPException):
         await api.start("morning", api.Launch(request_id=str(uuid4()), rev=1))
-    await api.policy("staff-pulse", await policy("staff-pulse", peers=[]))
+    await api.policy("staff-iris", await policy("staff-iris", peers=[]))
     with pytest.raises(HTTPException, match="не может передать"):
         await plans.validate(await st.require("plan", "morning"), await plans.roster(), pin=True)
     assert not broker.calls
 
 
 async def test_daily_cap_is_off_by_default_and_applies_when_set(broker):
-    k = "staff-pulse"
+    k = "staff-prism"
     agent = await plans.current(k)
     for _ in range(9):
         await engine.send(agent, "Text", "batch", str(uuid4()))
@@ -135,8 +134,8 @@ async def test_daily_cap_is_off_by_default_and_applies_when_set(broker):
 
 
 async def test_parallel_sends_reserve_one_slot(broker):
-    await api.policy("staff-pulse", await policy("staff-pulse", limit=1))
-    agent = await plans.current("staff-pulse")
+    await api.policy("staff-prism", await policy("staff-prism", limit=1))
+    agent = await plans.current("staff-prism")
     results = await asyncio.gather(*(engine.send(agent, "Text", "batch", str(uuid4()))
                                      for _ in range(3)), return_exceptions=True)
     assert sum(isinstance(r, HTTPException) for r in results) == 2 and len(broker.calls) == 1
@@ -145,11 +144,11 @@ async def test_parallel_sends_reserve_one_slot(broker):
 async def test_approve_and_stop_cannot_both_win(broker):
     run = await _morning_in_review(broker)
     results = await asyncio.gather(
-        api.decision(run["id"], api.Decision(index=1, action="continue")),
-        api.decision(run["id"], api.Decision(index=1, action="stop")), return_exceptions=True)
+        api.decision(run["id"], api.Decision(index=0, action="continue")),
+        api.decision(run["id"], api.Decision(index=0, action="stop")), return_exceptions=True)
     assert sum(isinstance(r, HTTPException) and r.status_code == 409 for r in results) == 1
     final = await api.run_detail(run["id"])
-    assert (final["state"], final["index"]) in (("queued", 2), ("cancelled", 1))
+    assert (final["state"], final["index"]) in (("queued", 1), ("cancelled", 0))
 
 
 async def test_stop_while_job_completes_stays_cancelled(broker):
@@ -168,22 +167,20 @@ async def test_stop_while_job_completes_stays_cancelled(broker):
     broker.hold_detail = None
     await scheduler.tick()
     final = await api.run_detail(run["id"])
-    assert final["state"] == "cancelled" and len(broker.calls) == 3
-    assert broker.cancelled == [3]
+    assert final["state"] == "cancelled" and len(broker.calls) == 2
+    assert broker.cancelled == [2]
 
 
 async def test_handoff_revoked_during_model_fetch_sends_nothing(broker):
-    req = api.Launch(request_id=str(uuid4()), rev=1)
-    await api.start("morning", req)
-    await scheduler.tick()
-    await scheduler.tick()
+    req = await _morning_in_review(broker)
+    await api.decision(req["id"], api.Decision(index=0, action="continue"))
     broker.hold_model = asyncio.Event()
     dispatching = asyncio.create_task(scheduler.tick())
     await broker.waiting.wait()
-    await api.policy("staff-pulse", await policy("staff-pulse", peers=[]))
+    await api.policy("staff-iris", await policy("staff-iris", peers=[]))
     broker.hold_model.set()
     await dispatching
-    run = await api.run_detail(req.request_id)
+    run = await api.run_detail(req["id"])
     assert run["state"] == "failed" and len(broker.calls) == 1
     attempts = (await api.team())["attempts"]
     assert [a["status"] for a in attempts if a["index"] == 1] == ["error"]
@@ -236,7 +233,7 @@ async def test_flag_off_never_triggers_but_manual_runs_progress(broker):
         await scheduler.tick()
     runs = await st.rows("run")
     assert [r["plan"] for r in runs] == ["health"] and len(broker.calls) == 1
-    assert runs[0]["state"] == "review"
+    assert runs[0]["state"] == "done"
 
 
 async def test_worker_always_starts_schedules_follow_the_flag(monkeypatch):
