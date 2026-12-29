@@ -22,14 +22,17 @@ from vera_shared.db.models_inbox import InboxItemRow as Item
 from vera_shared.db.models_money import EventMoneyRow as Money
 from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
-from vera_shared.inbox.clarification import answer_fields
+from vera_shared.inbox.clarification import answer_fields, is_answered
 from vera_shared.inbox.policy import verified_projects
 from vera_shared.inbox.project_rules import inbox_project_key
+from vera_shared.office.intake_common import office_room
 from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
+from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import flag, media_wait
 from dashboard.console.financier.suggestions import fingerprint
+from dashboard.console.inbox import clarifications
 
 KIND = "finance_event_result"
 LABELS = {"include": "Учесть", "exclude": "Исключить", "clarify": "Уточнить"}
@@ -54,7 +57,8 @@ async def reports(db: AsyncSession, *, ids: list[int], lock: bool = False) -> di
     return (await _split(db, ids, lock))[1]
 
 
-async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dict[str, Any]], dict[int, str]]:
+async def _split(db: AsyncSession, ids: list[int], lock: bool, *,
+                 progress_view: bool = False) -> tuple[list[dict[str, Any]], dict[int, str]]:
     query = select(Item, Event.id, Event.project, Event.source, Event.account, Event.metadata_, Event.nature,
                    Event.triage_metadata, Event.triage_status, Event.content_text, Event.occurred_at).join(
         Event, Item.source_ref == cast(Event.id, String)).where(
@@ -109,7 +113,16 @@ async def _split(db: AsyncSession, ids: list[int], lock: bool) -> tuple[list[dic
                 row["media"] = state
         row["tx_id"] = row["tx_id"] or linked.get(row["event_id"])
         row["money"] = facts.get(row["event_id"], [])
-        row["revision"] = fingerprint(row, answers.get(str(row["event_id"])))
+        key = str(row["event_id"])
+        revision = fingerprint(row, answers.get(key))
+        if progress_view:
+            question = questions.get(key, {})
+            if question.get("room") == office_room() and question.get("event_id") == row["event_id"]:
+                if is_answered(question, row["event_id"]):
+                    # The answer alone invalidates the review revision, even when nothing else changed.
+                    row["before_answer_revision"] = fingerprint(row, None)
+                row["progress_question"] = question
+        row["revision"] = revision
         if before.get("card"):
             row["card"] = before["card"]
         choice = choices.get(row["event_id"])
@@ -123,6 +136,25 @@ async def decisions(db: AsyncSession, items: list[dict]) -> dict[int, dict]:
         return {}
     return {int(key): body for key, body in await db.execute(
         select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.in_(keys)))}
+
+
+def progress_status(item: dict, review: dict, visible: dict[str, str]) -> str:
+    current = review.get("revision") == item["revision"]
+    decision = review.get("decision")
+    if decision != "clarify":
+        return "done" if current and decision and decision != media_wait.WAITING else "left"
+    question = item.get("progress_question", {})
+    prompt = redact_view(str(review.get("reason") or "").strip())
+    if review.get("waiting") is not True or not prompt or prompt != question.get("question"):
+        return "left"
+    status = question.get("status")
+    if status == "open" and current and visible.get(str(item["event_id"])) == prompt:
+        return "waiting_owner"
+    if status == "resolved":
+        return "done" if current else "left"
+    if before_answer := item.get("before_answer_revision"):
+        return "done" if current or review.get("revision") == before_answer else "left"
+    return "left"
 
 
 async def progress() -> dict[str, int]:
@@ -148,13 +180,13 @@ async def progress() -> dict[str, int]:
                 return count
             before = page[-1].id
             ids = [int(ref) for _, ref in page if ref.isdecimal() and int(ref) < 2**63]
-            items = await handoffs(db, ids=ids) if ids else []
+            items, _ = await _split(db, ids, False, progress_view=True) if ids else ([], {})
             docs = await decisions(db, items)
+        open_ids = [item["event_id"] for item in items if item.get("progress_question", {}).get("status") == "open"]
+        visible = {question["event_id"]: question["question"] for question in await clarifications.pending(ids=open_ids)}
         for item in items:
-            body = docs.get(item["event_id"], {})
-            decided = body.get("decision") if body.get("revision") == item["revision"] else None
             count["total"] += 1
-            count["left" if not decided or decided == media_wait.WAITING else "waiting_owner" if decided == "clarify" else "done"] += 1
+            count[progress_status(item, docs.get(item["event_id"], {}), visible)] += 1
 
 
 async def event_results(ids: list[int]) -> dict[int, str]:

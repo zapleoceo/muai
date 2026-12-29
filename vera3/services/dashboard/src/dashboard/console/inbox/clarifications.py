@@ -31,12 +31,16 @@ REFUSED_BUSY = ("Ответ не записан: база данных заня�
                 "Текст остался в поле, нажмите «Ответить в Пульте» ещё раз.")
 
 
-async def pending(scope: DisplayScope | None = None, chats: set[str] | None = None) -> list[dict]:
+async def pending(scope: DisplayScope | None = None, chats: set[str] | None = None, *,
+                  ids: list[int] | None = None) -> list[dict]:
+    query = select(Item.body).where(Item.kind == KIND, Item.body["room"].as_string() == office_room(),
+                                    Item.body["status"].as_string() == "open")
+    if ids is not None:
+        if not ids:
+            return []
+        query = query.where(Item.id.in_([str(ident) for ident in ids]))
     async with get_session() as db:
-        rows = list(await db.scalars(select(Item.body).where(
-            Item.kind == KIND, Item.body["room"].as_string() == office_room(),
-            Item.body["status"].as_string() == "open",
-        ).order_by(Item.body["at"].as_string(), Item.id)))
+        rows = list(await db.scalars(query.order_by(Item.body["at"].as_string(), Item.id)))
     if not rows:
         return []
     events = await repo.events(ids=[q["event_id"] for q in rows], sources=CHANNELS + SYSTEM)

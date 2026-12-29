@@ -128,7 +128,7 @@ def _check(row: dict) -> list[Check] | None:
     number, status = str(int(row["transaction_id"])), str(row["status"])
     if status != _CLOSED:
         # Незнакомый статус ничего не говорит о списании: прежние данные остаются.
-        return [Check(number, _STATES[status], op=op) for op in (OP_TYPE, ORDER)] if status in _STATES else []
+        return [Check(number, _STATES[status], op=op) for op in (OP_TYPE, ORDER)] if status in _STATES else None
     if (fiscal := row.get("print_fiscal")) is None:
         return None
     if str(fiscal) == _REFUND:
@@ -201,6 +201,10 @@ def reads(op: str) -> bool:
     return bool(_ids(_CATEGORIES[op]))
 
 
+def coverage_stream() -> str:
+    return "cashflow:" + ",".join(sorted(_ids("TOPUP_CATEGORIES")))
+
+
 def cashflow_enabled() -> bool:
     return any(map(reads, _CATEGORIES))
 
@@ -214,20 +218,22 @@ def _payees() -> list[str]:
     return sorted({plain for text in _env("PAYEE").split("|") if (plain := _spaced(text).casefold())})
 
 
-def _reason(op: str, comment: str, client: str) -> str | None:
+def _reason(op: str, comment: str, client: tuple[str, str]) -> str | None:
     """Чем операция похожа на операцию владельца. Поля клиента в ответе нет, поэтому судим по комментарию."""
+    name = " ".join(filter(None, client))
     if op == TOPUP and (topped := _TOPPED.fullmatch(comment)):
-        if topped[1] != client:
+        if topped[1] != name:
             return None
-        return BY_CLIENT if " " in client else BY_MENTION  # одно имя без фамилии бывает у нескольких клиентов
+        return BY_CLIENT if all(client) else BY_MENTION
     plain, payees = comment.casefold(), _payees()
-    if op == DIVIDEND and is_only_payee(comment, payees):
+    if (op == DIVIDEND and all(client) and name.casefold() in payees
+            and is_only_payee(comment, name.casefold())):
         return BY_PAYEE
     named = "|".join(map(re.escape, payees))
     return BY_MENTION if named and re.search(rf"(?<!\w)(?:{named})(?!\w)", plain) else None
 
 
-def _operation(op: str, category: str, row: dict, client: str, account: str | None, old: Mapping | None,
+def _operation(op: str, category: str, row: dict, client: tuple[str, str], account: str | None, old: Mapping | None,
                asked: bool) -> Check | None:
     number, comment = str(int(row["transaction_id"])), _spaced(row["comment"])
     # Хеш вместо текста: по нему видно, что комментарий не меняли, а чужие слова не сохраняются.
@@ -235,7 +241,7 @@ def _operation(op: str, category: str, row: dict, client: str, account: str | No
     reason = _reason(op, comment, client)
     if reason is None and old and old["comment"] == digest:
         # Имя сменили в карточке клиента, сама операция прежняя. Получатель, которого убрали из настройки, уже не он.
-        reason = BY_MENTION if old["proof"] == BY_PAYEE else old["proof"]
+        reason = BY_MENTION if old["proof"] in ("payee", "sole_payee", BY_PAYEE) else old["proof"]
     if reason is None and asked:
         reason = BY_ID
     if reason is None:
@@ -254,7 +260,7 @@ async def cashflow(start: date, end: date, stored: Mapping[str, Mapping[str, Map
     asked — операции, которые владелец уже признал своими: их видно, даже если комментарий теперь о другом.
     """
     me = await _client()
-    client = _spaced(f"{me['firstname'] or ''} {me['lastname'] or ''}")
+    client = _spaced(me["firstname"]), _spaced(me["lastname"])
     paid_from = {str(a["account_id"]): _PAID_FROM.get(str(a["type"])) for a in await _request(ACCOUNTS)}
     result = Cashflow()
     for op, setting in _CATEGORIES.items():

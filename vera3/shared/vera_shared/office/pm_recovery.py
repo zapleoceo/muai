@@ -66,9 +66,11 @@ async def _blocked_by_dependency(db: AsyncSession, rows: list[Task]) -> set[str]
             if any(reason.get(row.task_id) == f"depends_on={key}" for key in row.depends_on or ())}
 
 
-async def _scheduled_return(db, row):
+async def _scheduled_return(db, row, now: datetime):
     """An unattended developer timer must belong to this exact work cycle."""
-    if (row.status != "in_progress" or row.owner or row.lease_holder or row.pending_handoff_to
+    if row.lease_holder and (not row.lease_until or row.lease_until > now or _early(row, now)):
+        return False
+    if (row.status != "in_progress" or row.owner or row.pending_handoff_to
             or not row.holder_session or row.holder_session != row.responsible
             or row.waiting_decision_owner or not auto_pickup()
             or (row.project or "").casefold() not in {"office", "vera", "muai", "academy"}
@@ -260,7 +262,7 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
     previous = row.lease_holder
     if parked:
         row.fencing_token += 1  # the earlier parked worker cannot resume this lease
-    if (expired or early) and not row.auto_pickup and await _scheduled_return(db, row):
+    if (expired or early) and not row.auto_pickup and await _scheduled_return(db, row, now):
         row.auto_pickup = True
         reason += ". Возврат в автоматический подбор после наблюдения"
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")

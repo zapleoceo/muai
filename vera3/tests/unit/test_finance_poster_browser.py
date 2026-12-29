@@ -41,7 +41,8 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
         await row.wait_for(state="detached")
         await view.get_by_role("button", name="Баланс", exact=True).click()
         await row.get_by_role("button", name="Вернуть на проверку", exact=True).wait_for()
-        assert await row.get_attribute("data-direction") == "income"
+        assert await row.get_attribute("data-direction") == "unknown"
+        assert "дивиденд" not in (await row.inner_text()).lower()
         assert (await rows_of(DIVIDEND))["6"]["account_owner"] == "self"
         # Своя по правилу: вопроса нет, но ошибку можно поправить и вернуть.
         auto = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-4"]')

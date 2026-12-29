@@ -24,6 +24,7 @@ from dashboard.console.finance import (
     balances,
     ledger,
     poster,
+    poster_coverage,
     poster_names,
     poster_owner,
     poster_review,
@@ -34,7 +35,7 @@ from dashboard.loops import pause
 log = logging.getLogger(__name__)
 HOUR = 3600
 RETRY = 600
-BEGIN = date(2023, 1, 1)
+BEGIN = poster_coverage.BEGIN
 WINDOW = timedelta(days=366)
 OVERLAP = timedelta(days=31)  # запись могли исправить или удалить уже после закрытия
 PAUSE = 1  # между шагами загрузки истории
@@ -79,9 +80,12 @@ def _end_ms(end: date) -> int:
 
 async def _checks(start: date, end: date, scope: str, asked: Iterable[str] = ()) -> SyncResult:
     """Неразобранный чек уходит в список ожидания, поэтому курсор двигается всегда. asked — повтор чеков из списка."""
+    ticket = await poster_coverage.begin(scope, "checks", start, end)
     answer = await poster.checks(start, end)
     written = await _save(scope, answer.found, poster.CHECKS)
     left = await poster_review.remember(scope, answer.skipped, answer.clear)
+    await poster_coverage.finish(scope, "checks", ticket, complete=not answer.skipped,
+                                history_cursor=None if asked else _end_ms(end))
     return SyncResult(ok=True, imported=written, cursor_ms=None if asked else _end_ms(end), ret_msg=f"skipped:{left}")
 
 
@@ -100,6 +104,8 @@ async def _cashflow(start: date, end: date, scope: str) -> SyncResult:
     decisions = (await poster_review.load(scope)).get("decisions", {})
     asked = {(op, n) for op, rows in stored.items() for n in rows
             if (d := decisions.get(poster_owner.key(op, n))) and d["mine"]}
+    stream = poster.coverage_stream()
+    ticket = await poster_coverage.begin(scope, stream, start, end)
     flow = await poster.cashflow(start, end, stored, asked)
     known, everywhere = {(c.op, c.number) for c in flow.found}, set().union(*flow.seen.values())
     for op, rows in stored.items():
@@ -112,6 +118,7 @@ async def _cashflow(start: date, end: date, scope: str) -> SyncResult:
                 n, MISSING, op=op, method=r["method"], proof=r["proof"], category=r["category"], comment=r["comment"]))
     written = await _save(scope, flow.found, poster.CASHFLOW)
     left = await poster_review.unclear_flow(scope, flow.unclear, everywhere, afresh=start == BEGIN)
+    await poster_coverage.finish(scope, stream, ticket, complete=poster.reads(TOPUP) and not flow.unclear)
     return SyncResult(ok=True, imported=written, cursor_ms=_end_ms(end), ret_msg=f"skipped:{left}")
 
 
@@ -129,7 +136,7 @@ async def _history(endpoint: str, scope: str, step: Callable[[date, date, str], 
     """Вся история окнами по году от сохранённого курсора; его двигает сам шаг, поэтому обрыв продолжается с того же места."""
     today = ledger.today()
     cursor = (_flow_cursor.get(scope) if endpoint == poster.CASHFLOW
-              else (await repo.sync_position(poster_names.SOURCE, scope, endpoint)).cursor_ms)
+              else (await poster_review.load(scope)).get("checks_history_cursor"))
     while True:
         start = datetime.fromtimestamp(cursor / 1000, st.TZ).date() - OVERLAP if cursor else BEGIN
         end = min(start + WINDOW, today)
