@@ -9,6 +9,7 @@ from vera_shared.office import pm_engine
 from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
+from vera_shared.office.pm_recovery import stopped
 from vera_shared.redact_view import redact_view
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_cancel import apply_cancel
@@ -94,7 +95,11 @@ async def cancelled(db: AsyncSession, task: Task, last: Event) -> Task | None:
 
 
 async def read_again(db: AsyncSession, task: Task, lack: Task) -> None:
-    """The card gets a new block and PM reads it again."""
+    """The card gets a new block and PM reads it again: why the work stood and why the improvement was not needed."""
+    first = await db.scalar(select(Event.text).where(
+        Event.room == task.room, Event.task_id == task.task_id, Event.agent != pm_engine.PM, stopped(Event),
+    ).order_by(Event.id.desc()).limit(1))
     await record_event(db, room=task.room, task_id=task.task_id, kind="blocked", agent=pm_engine.PM,
                        source_kind=SERVICE, fencing_token=task.fencing_token,
-                       text=f"Доработка {lack.task_id} отменена, а без неё работа стояла: {lack.title}")
+                       text=f"Доработка {lack.task_id} отменена: {redact_view(lack.note or 'причина не указана')}\n"
+                            f"Раньше работа остановилась так: {redact_view(first or lack.title)}")
