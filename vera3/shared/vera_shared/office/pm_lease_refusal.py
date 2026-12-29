@@ -86,9 +86,9 @@ async def _better_free(db: Any, known: dict[str, tuple[str, str, str | None]], i
 
 
 def waiting(private: bool = False) -> str:
-    if private:
-        return "Личные и семейные карточки берут только Дуэт и DOT. Нужна их свободная сессия, которая слушает Room."
-    return "Нужен свободный зарегистрированный исполнитель. Подбор повторится автоматически."
+    need = ("Личные и семейные карточки берут только Дуэт и DOT. Нужна их свободная сессия, которая слушает Room."
+            if private else "Нужен свободный зарегистрированный исполнитель.")
+    return f"{need} Подбор повторится автоматически."
 
 
 async def private_refusal(db, task, agent, session, identity) -> str | None:
