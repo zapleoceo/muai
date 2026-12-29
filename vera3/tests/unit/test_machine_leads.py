@@ -71,7 +71,7 @@ async def test_hello_names_the_lead_of_the_computer(sqlite_db):
 
 @pytest.mark.asyncio
 async def test_hello_of_the_lead_of_a_silent_lead_and_of_an_unknown_computer(sqlite_db):
-    lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=11))
+    lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=31))
     second = await _enter(sqlite_db, "Second")
     duty = await machine_tools.duty_note("claude", second["instance"])
     assert duty["handout"] == "server_pm" and "серверный PM" in duty["no_card"] and "task_next" in duty["no_card"]
@@ -117,7 +117,7 @@ async def test_one_session_with_two_entries_is_one_row_and_the_fresh_entry_count
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("pulse", "silent"), [(1, False), (11, True)])
+@pytest.mark.parametrize(("pulse", "silent"), [(1, False), (31, True)])
 async def test_a_server_executor_is_heard_by_its_registry_pulse(sqlite_db, pulse, silent):
     """Он обращается к комнате один раз при старте, дальше обновляется только строка реестра."""
     issued = await _enter(sqlite_db, "Claude Sonnet", "Hetzner", principal="broker-claude", silent=timedelta(hours=1))
@@ -132,15 +132,15 @@ async def test_a_server_executor_is_heard_by_its_registry_pulse(sqlite_db, pulse
 
 
 @pytest.mark.asyncio
-async def test_silence_starts_after_ten_minutes_and_tells_each_session_once(sqlite_db):
-    lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=9))
+async def test_silence_starts_after_half_an_hour_and_tells_each_session_once(sqlite_db):
+    lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=29))
     await _enter(sqlite_db, "Known")
     await _enter(sqlite_db, "Fresh", principal="codex")
     await _enter(sqlite_db, "Gone", principal="dot", silent=timedelta(hours=3))
     await messages.post_message(room="main", message_id="hi", from_agent="claude", body="Здесь", from_session="Known")
     await machine_watch.check_leads()
     assert not await _news(sqlite_db)
-    await _seen(sqlite_db, lead, timedelta(minutes=11))
+    await _seen(sqlite_db, lead, timedelta(minutes=31))
     await machine_watch.check_leads()
     await machine_watch.check_leads()
     told = await _news(sqlite_db)
@@ -151,14 +151,14 @@ async def test_silence_starts_after_ten_minutes_and_tells_each_session_once(sqli
 
 @pytest.mark.asyncio
 async def test_a_returned_lead_gets_its_duty_back_and_flapping_is_not_repeated(sqlite_db, monkeypatch):
-    lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=11))
+    lead = await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=31))
     worker = await _enter(sqlite_db, "Known")
     await machine_watch.check_leads()
     assert len(await _news(sqlite_db)) == 1
     await _seen(sqlite_db, lead, timedelta())
     await machine_watch.check_leads()
     assert (await machine_tools.duty_note("claude", worker["instance"]))["handout"] == "lead"
-    await _seen(sqlite_db, lead, timedelta(minutes=11))
+    await _seen(sqlite_db, lead, timedelta(minutes=31))
     await machine_watch.check_leads()
     assert len(await _news(sqlite_db)) == 1
     monkeypatch.setattr(machine_watch, "REPEAT_AFTER", timedelta())
@@ -180,3 +180,19 @@ async def test_the_console_shows_and_changes_the_lead(sqlite_db, monkeypatch):
         assert (await api.put(PATH + "/toaster", json={"session": "x"})).status_code == 422
     second = await _enter(sqlite_db, "Second")
     assert (await machine_tools.duty_note("claude", second["instance"]))["lead"] == "New-lead"
+
+
+@pytest.mark.asyncio
+async def test_the_owner_changes_the_silence_limit(sqlite_db):
+    await _enter(sqlite_db, ACER_LEAD, silent=timedelta(minutes=21))
+    second = await _enter(sqlite_db, "Second")
+    async with client(console_app()) as api:
+        before = (await api.get(PATH)).json()
+        assert before["silent_minutes"] == 30 and not before["items"][0]["silent"]
+        after = (await api.put(PATH + "/silence", json={"minutes": 20})).json()
+        assert after["silent_minutes"] == 20 and after["items"][0]["silent"]
+        for wrong in (0, 1441, "20"):
+            assert (await api.put(PATH + "/silence", json={"minutes": wrong})).status_code == 422
+    assert "больше 20 мин" in (await machine_tools.duty_note("claude", second["instance"]))["no_card"]
+    await machine_watch.check_leads()
+    assert all("больше 20 мин" in row.body for row in await _news(sqlite_db))

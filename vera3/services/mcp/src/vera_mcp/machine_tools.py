@@ -27,7 +27,7 @@ def _advice(lead: machine_leads.Lead, own: bool, silent: bool) -> str:
     if own:
         return SELF
     if silent:
-        return (f"Дежурный {lead.session} молчит больше 10 минут, выдачу ведёт серверный PM. "
+        return (f"Дежурный {lead.session} молчит больше {lead.minutes} мин, выдачу ведёт серверный PM. "
                 "Нет карточки: возьми верхнюю через task_next.")
     return f"Нет карточки: возьми верхнюю через task_next или напиши дежурному: post, to={lead.session}."
 

@@ -20,7 +20,10 @@ from vera_shared.office.live_signal import last_heard
 from vera_shared.room.lease_keys import SESSION_KEY
 
 KIND = "office_machine_lead"
-SILENT_AFTER = timedelta(minutes=10)
+RULE_KIND, SILENCE = "office_machine_rule", "silence"
+#: Дежурный обходит Офис раз в 20 минут, порог короче объявлял бы живого молчащим.
+SILENT_MINUTES = 30
+MAX_SILENT_MINUTES = 24 * 60
 MAX_SESSION = 128
 ACER, ASUS, SERVER = "acer", "asus", "server"
 TITLES = {ACER: "Acer", ASUS: "Asus", SERVER: "Сервер"}
@@ -37,10 +40,11 @@ class Lead(NamedTuple):
     computer: str
     session: str
     heard: datetime | None = None
+    minutes: int = SILENT_MINUTES
 
     def silent(self, now: datetime) -> bool:
         """Ни разу не входивший дежурный тоже молчит."""
-        return self.heard is None or now - self.heard > SILENT_AFTER
+        return self.heard is None or now - self.heard > timedelta(minutes=self.minutes)
 
     @property
     def title(self) -> str:
@@ -91,9 +95,14 @@ async def assigned(s: AsyncSession) -> dict[str, str]:
     return {computer: saved.get(computer) or session for computer, session in DEFAULTS.items()}
 
 
+async def silent_minutes(s: AsyncSession) -> int:
+    row = await s.get(Item, (RULE_KIND, SILENCE))
+    return row.body["minutes"] if row else SILENT_MINUTES
+
+
 async def leads(s: AsyncSession, now: datetime) -> dict[str, Lead]:
     """Дежурные и время их последнего обращения. Из нескольких входов одной метки важен самый свежий."""
-    names = await assigned(s)
+    names, minutes = await assigned(s), await silent_minutes(s)
     wanted: dict[str, list[str]] = {}
     for computer, session in names.items():
         wanted.setdefault(session.casefold(), []).append(computer)
@@ -105,17 +114,28 @@ async def leads(s: AsyncSession, now: datetime) -> dict[str, Lead]:
         for computer in {c for name in own for c in wanted.get(name, ())}:
             at = min(last_heard(inst.client_info, seen_at(inst, reg)), now)
             heard[computer] = max(heard.get(computer, at), at)
-    return {computer: Lead(computer, session, heard.get(computer)) for computer, session in names.items()}
+    return {computer: Lead(computer, session, heard.get(computer), minutes) for computer, session in names.items()}
 
 
 async def assign(computer: str, session: str) -> None:
     """Выбор владельца в Пульте."""
     if computer not in DEFAULTS:
         raise ValueError(f"unknown computer: {computer}")
+    await _save(KIND, computer, {"session": session})
+
+
+async def set_silent_minutes(minutes: int) -> None:
+    """Порог молчания, один на все компьютеры."""
+    if not 1 <= minutes <= MAX_SILENT_MINUTES:
+        raise ValueError(f"minutes must be 1..{MAX_SILENT_MINUTES}")
+    await _save(RULE_KIND, SILENCE, {"minutes": minutes})
+
+
+async def _save(kind: str, ident: str, body: dict[str, str | int]) -> None:
     async with get_session() as s:
-        row = await s.get(Item, (KIND, computer), with_for_update=True)
+        row = await s.get(Item, (kind, ident), with_for_update=True)
         if row is None:
-            s.add(Item(kind=KIND, id=computer, body={"session": session}))
+            s.add(Item(kind=kind, id=ident, body=body))
         else:
-            row.body = {**row.body, "session": session}
+            row.body = body
         await s.commit()
