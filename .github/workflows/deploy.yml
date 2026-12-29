@@ -835,6 +835,7 @@ jobs:
           exit 15
 
       - name: Name the change to revert
+        id: failed
         if: failure()
         env:
           CODE: ${{ steps.restricted.outputs.code }}
