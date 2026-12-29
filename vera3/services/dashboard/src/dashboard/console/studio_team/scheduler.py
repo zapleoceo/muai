@@ -47,7 +47,7 @@ async def poll(row: st.Row) -> None:
     result = await studio_broker.job_detail(row["jobs"][-1])
     if result.get("status") == "done":
         await save_receipt("vera-studio", row["jobs"][-1], result, agent=result.get("agent"))
-        if row["plan"] == "architect-review":
+        if row.get("plan") == "architect-review":
             await engine.finish_review(row, result.get("text") or "", row["jobs"])
         else:
             await engine.advance(row)
