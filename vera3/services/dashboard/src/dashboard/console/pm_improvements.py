@@ -20,6 +20,7 @@ from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 PREFIX = "pm-lack-"
+CANCELLED_RECHECK = "pm_improvement_cancelled"
 MAX_LACK = 1000
 _SOURCE = "room_task:"
 _RIGHTS = ("Выдачу прав, деньги и сообщения людям решает владелец: если без этого нельзя, задайте ему один вопрос "
@@ -94,12 +95,15 @@ async def cancelled(db: AsyncSession, task: Task, last: Event) -> Task | None:
     return lack if lack and lack.status == "cancelled" else None
 
 
-async def read_again(db: AsyncSession, task: Task, lack: Task) -> None:
-    """The card gets a new block and PM reads it again: why the work stood and why the improvement was not needed."""
-    first = await db.scalar(select(Event.text).where(
-        Event.room == task.room, Event.task_id == task.task_id, Event.agent != pm_engine.PM, stopped(Event),
+async def read_again(db: AsyncSession, task: Task, link_event: int) -> None:
+    """Keep the original blocker available without copying another card's contents."""
+    original = await db.scalar(select(Event.text).where(
+        Event.room == task.room, Event.task_id == task.task_id, Event.id < link_event,
+        Event.agent != pm_engine.PM, stopped(Event),
     ).order_by(Event.id.desc()).limit(1))
+    text = "Связанная доработка отменена. Уточните, что осталось выполнить в исходной карточке."
+    if original:
+        text += f"\nИсходная причина остановки: {redact_view(original)[:MAX_LACK]}"
     await record_event(db, room=task.room, task_id=task.task_id, kind="blocked", agent=pm_engine.PM,
-                       source_kind=SERVICE, fencing_token=task.fencing_token,
-                       text=f"Доработка {lack.task_id} отменена: {redact_view(lack.note or 'причина не указана')}\n"
-                            f"Раньше работа остановилась так: {redact_view(first or lack.title)}")
+                       source_kind=SERVICE, fencing_token=task.fencing_token, text=text,
+                       data={"action": CANCELLED_RECHECK, "link_event": link_event})
