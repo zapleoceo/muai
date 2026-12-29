@@ -89,3 +89,19 @@ def test_malformed_row(tmp_path: Path, suffix: str) -> None:
     path.write_text(lines[0] + "\n" + row + "\n")
     with pytest.raises(ValueError, match="Malformed"):
         corpus.read_corpus(path)
+
+
+def test_manual_reviews_cover_candidates_once() -> None:
+    path = corpus.CORPUS.with_name("manual-review.md")
+    lines = [line for line in path.read_text().splitlines() if line.startswith("| [")]
+    ids = [line.split("]", 1)[0].split("[", 1)[1] for line in lines]
+    candidates = {
+        row["id"] for row in corpus.read_corpus(corpus.CORPUS)
+        if row["kind"] == "editorial-candidate"
+    }
+    assert len(ids) == len(set(ids))
+    assert set(ids) == candidates
+    assert all(
+        line.split("|")[2].strip() in {"принять", "исключить", "контекст"}
+        for line in lines
+    )
