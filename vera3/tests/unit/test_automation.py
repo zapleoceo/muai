@@ -13,6 +13,8 @@ from dashboard.console.department import routing, store, worker
 from dashboard.console.studio_team import plans, scheduler
 from dashboard.console.studio_team import state as st
 from studio_kit import FakeBroker, install_staff, patch_broker, policy
+from vera_shared import media_requeue
+from vera_shared.control import set_control
 from vera_shared.inbox import live_dispatcher
 from vera_shared.office.agents import builder
 from vera_shared.office.agents.draft import AgentDraft
@@ -79,10 +81,35 @@ async def test_registry_lists_every_kind_and_marks_read_only(broker):
         if r["origin"] in ("loop", "service", "external"):
             assert not (r["can_toggle"] or r["can_test"] or r["editable"]), r["id"]
     assert rule(data, "loop:room-watchdog")["schedule"]["seconds"] == 60
+    assert rule(data, "service:triage-poll")["schedule"]["seconds"] == 5
+    assert rule(data, "service:media-poll")["schedule"]["seconds"] == 3
+    assert rule(data, "service:office-closure-notices")["enabled"] is None
     assert rule(data, "external:duet-wake")["enabled"] is False
     counts = data["counts"]
     assert counts["on"] >= 3 and counts["paused"] >= 1 and counts["time"] >= 2 and counts["event"] >= 2
     assert counts["on"] + counts["paused"] <= counts["all"] and counts["time"] + counts["event"] == counts["all"]
+
+
+async def test_media_upkeep_shows_persisted_receipt_without_controls(broker):
+    key = "service:media-upkeep"
+    async with client(console_app()) as c:
+        initial = rule((await c.get(BASE)).json(), key)
+        assert initial["enabled"] is None and not initial["can_test"] and not initial["can_toggle"]
+        assert initial["last"] is None and initial["next"] is None
+
+        finished = datetime.now(UTC) - timedelta(hours=1)
+        await set_control(media_requeue.LAST_RUN_KEY, finished.replace(tzinfo=None).isoformat())
+        observed = rule((await c.get(BASE)).json(), key)
+        assert observed["last"] == {"at": finished.isoformat(), "state": "done"}
+        assert observed["next"] == (finished + media_requeue.EVERY).isoformat()
+        lines = (await c.get(BASE + "/journal")).json()["lines"]
+        assert [(line["rule"], line["at"], line["state"], line["source"]) for line in lines] == [
+            (key, finished.isoformat(), "done", "service"),
+        ]
+
+        await set_control(media_requeue.LAST_RUN_KEY, "unavailable")
+        assert rule((await c.get(BASE)).json(), key)["last"] is None
+        assert (await c.get(BASE + "/journal")).json()["lines"] == []
 
 
 async def test_registry_reports_dispatcher_result_separately_from_pulse(broker, monkeypatch):
