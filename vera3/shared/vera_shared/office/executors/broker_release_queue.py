@@ -80,7 +80,7 @@ async def enter(s: AsyncSession, row: RoomTaskRow, owner: str | None, pr_url: st
     return True
 
 
-async def _hand_in(s, room: str, task_id: str) -> RoomTaskEventRow | None:
+async def last_hand_in(s, room: str, task_id: str) -> RoomTaskEventRow | None:
     """Последняя сдача серверного исполнителя. None, если после неё карточку отпустил кто-то другой."""
     ev = RoomTaskEventRow
     last = await s.scalar(select(ev).where(
@@ -112,7 +112,7 @@ async def _remarks(s, row: RoomTaskRow, hand_in: RoomTaskEventRow) -> list[dict]
     return [m for m in found if m["from"] in allowed][-MAX_REMARKS:]
 
 
-def _waits(row: RoomTaskRow) -> bool:
+def waits(row: RoomTaskRow) -> bool:
     """Сданная карточка ждёт выпуска: в очереди или без всякого ожидания, когда её никто не ведёт."""
     return release_queue.queued(row) or bool(row.status == "blocked" and not row.lease_holder
                                              and not row.waiting_until and not row.waiting_reason)
@@ -127,7 +127,7 @@ async def releasable(s: AsyncSession, row: RoomTaskRow) -> bool:
 
 
 async def _returnable(s: AsyncSession, row: RoomTaskRow) -> bool:
-    return _waits(row) and await releasable(s, row)
+    return waits(row) and await releasable(s, row)
 
 
 async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | None) -> _ReviewBlock | None:
@@ -139,7 +139,7 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
         if row is None or not await _returnable(s, row):
             return None
         past = await pickup_returns(s, room, task_id)
-        hand_in = await _hand_in(s, room, task_id)
+        hand_in = await last_hand_in(s, room, task_id)
         handed: Handed | None = past.handed
         found = _PULL.fullmatch(handed.pr or "") if handed else None
         if not (past.submitted and past.by_broker) or hand_in is None or handed is None or not found or not handed.sha:
@@ -162,7 +162,7 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
 
 async def remarks_since(s, row: RoomTaskRow) -> list[str]:
     """Что проверяющие написали после последней сдачи серверного исполнителя."""
-    hand_in = await _hand_in(s, row.room, row.task_id)
+    hand_in = await last_hand_in(s, row.room, row.task_id)
     return [_said(m) for m in await _remarks(s, row, hand_in)] if hand_in else []
 
 
@@ -191,7 +191,7 @@ async def _return_locked(room: str, task_id: str, client: httpx.AsyncClient | No
         if row is None or not await _returnable(s, row):
             return None
         past = await pickup_returns(s, room, task_id)
-        hand_in = await _hand_in(s, room, task_id)
+        hand_in = await last_hand_in(s, room, task_id)
         if not (past.submitted and past.by_broker) or hand_in is None:
             return None  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
         developer = hand_in.agent
@@ -234,7 +234,7 @@ async def return_remarked(s: AsyncSession, row: RoomTaskRow) -> bool:
     until = await snooze_until(s, row.room, row.task_id)
     if (until and until > utc_naive_now()) or (await owner_block(s, row)).active or not await needs_rework(s, row):
         return False
-    hand_in = await _hand_in(s, row.room, row.task_id)
+    hand_in = await last_hand_in(s, row.room, row.task_id)
     found = await _remarks(s, row, hand_in) if hand_in else []
     if not hand_in or not found:
         return False

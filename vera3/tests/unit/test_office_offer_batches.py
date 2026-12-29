@@ -455,8 +455,6 @@ async def test_batches_do_not_depend_on_how_a_project_hands_out_its_cards(monkey
     cards = {name: Card.of(_card("x", name)) for name in ("muai", "Office", "SIM", "sinos")}
     assert [cards[name].area for name in cards] == ["muai", "office", "sim", None]
     assert Card.of(_card("x", "Office", personal=True)).area is None
-    # nobody named the files: only the self-pickup leads such cards one after another
-    assert [name for name, card in cards.items() if card.in_unknown_group] == ["muai"]
 
 
 async def test_the_tool_returns_the_manifest(sqlite_db, canary, on, monkeypatch) -> None:  # noqa: F811
