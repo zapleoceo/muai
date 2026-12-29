@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.auto_release.cards import lease, pull_of
+from vera_shared.office.auto_release.cards import lease
+from vera_shared.office.auto_release.config import pull_of
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
+from vera_shared.office.executors.broker_instructions import PROPOSED
+from vera_shared.office.executors.broker_release_queue import last_hand_in, waits
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.room import qa, release_queue
 from vera_shared.room.task_errors import TaskBusy
@@ -21,9 +24,11 @@ log = logging.getLogger(__name__)
 async def _take(task_id: str) -> None:
     async with get_session() as s:
         row = await _locked(s, ACCESS_ROOM, task_id)
-        if row is None or not release_queue.queued(row):
-            return
+        if row is None or not waits(row) or PROPOSED in (row.note or ""):
+            return  # неприменённый патч применяет человек
         past = await pickup_returns(s, row.room, row.task_id)
+        if not release_queue.queued(row) and not (past.submitted and await last_hand_in(s, row.room, row.task_id)):
+            return  # отпустил её уже не серверный исполнитель, например сам выпуск с остатком работы
         pull = pull_of(past.handed.pr) if past.handed and past.by_broker else None
         if pull is None:
             return
@@ -37,7 +42,9 @@ async def sweep() -> None:
     async with get_session() as s:
         queued = list(await s.scalars(select(Task.task_id).where(
             Task.room == ACCESS_ROOM, Task.status == "blocked", Task.lease_holder.is_(None),
-            Task.waiting_reason.startswith(release_queue.QUEUE_MARK, autoescape=True)).order_by(Task.waiting_until)))
+            # без причины ожидания лежит сдача проекта, CI которого серверный исполнитель не ждёт
+            or_(Task.waiting_reason.is_(None),
+                Task.waiting_reason.startswith(release_queue.QUEUE_MARK, autoescape=True))).order_by(Task.updated_at)))
     for task_id in queued:
         try:
             await _take(task_id)
