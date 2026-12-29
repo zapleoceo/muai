@@ -26,6 +26,15 @@ async def test_owner_changes_the_lead_in_the_team_section(served, chromium, monk
     await expect(field).to_have_value("New-lead")
     async with get_session() as db:
         assert (await machine_leads.assigned(db))["acer"] == "New-lead"
+    limit = block.locator("[data-silence]")
+    await expect(limit.get_by_label("Молчание, минут")).to_have_value("30")
+    await limit.get_by_label("Молчание, минут").fill("45")
+    await limit.get_by_role("button", name="Сохранить").click()
+    await expect(page.locator("#toast")).to_contain_text("Порог сохранён")
+    await expect(limit.get_by_label("Молчание, минут")).to_have_value("45")
+    async with get_session() as db:
+        assert await machine_leads.silent_minutes(db) == 45
+    await limit.scroll_into_view_if_needed()
     assert await page.evaluate("() => document.documentElement.scrollWidth <= innerWidth + 2")
     await shot(page, f"{width}-machine-leads")
     assert not problems
@@ -35,6 +44,6 @@ async def test_owner_changes_the_lead_in_the_team_section(served, chromium, monk
 @pytest.mark.asyncio
 async def test_the_agents_screen_holds_the_same_block(served, chromium):
     page, problems = await open_console(chromium, served, 1280, "#agents-live")
-    await expect(window(page, "team").locator(".ag-leads form")).to_have_count(3)
+    await expect(window(page, "team").locator(".ag-leads form")).to_have_count(4)
     assert not problems
     await page.context.close()
