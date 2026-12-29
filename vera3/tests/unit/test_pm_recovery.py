@@ -218,11 +218,11 @@ async def test_review_not_counted_against_pickup_batch_limit(sqlite_db, monkeypa
 
 
 @pytest.mark.parametrize("stage", ["qa_submitted", "qa_fallback"])
-async def test_pm_respects_hourly_qa_and_reservation(sqlite_db, stage):
-    await claim("hourly", 7200)
+async def test_pm_does_not_remind_about_advice(sqlite_db, stage):
+    await claim("advice", 7200)
     async with get_session() as db:
-        event = await record_event(db, room="main", task_id="hourly", kind=stage,
+        event = await record_event(db, room="main", task_id="advice", kind=stage,
                                    fencing_token=1, agent="dot", data={"manual": stage == "qa_fallback"})
-        due = pm.pm_review_wait.next_hour(event.at + (pm.pm_review_wait.RESERVE if stage == "qa_fallback" else 0 * MIN)) + 15 * MIN
-    assert not await pm.reconcile_office(due - MIN)
-    assert await pm.reconcile_office(due + MIN) == ["hourly"]
+        row = await db.get(RoomTaskRow, ("main", "advice"))
+        row.next_checkpoint_at = event.at + 90 * MIN  # the plan of the card, which a hand-in would override
+    assert not await pm.reconcile_office(event.at + 16 * MIN)

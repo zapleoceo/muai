@@ -31,9 +31,8 @@ from vera_shared.room.qa import WORKER
 
 pytestmark = pytest.mark.asyncio
 LATER = (0, 20, 61, 200, 420)
-#: the first pass at commit 14b99282, before the change; the review engine is off and on
-FIRST = {False: [["block", "again"], ["old", "question", "qa", "review"]],
-         True: [["block", "again"], ["old", "question", "review", "queue"]]}
+#: the first two passes; a submission for advice (`qa`) is not in a hurry
+FIRST = [["block", "again"], ["old", "question", "review", "queue"]]
 
 
 def _cards() -> list:
@@ -76,11 +75,9 @@ async def _both(monkeypatch, rows, prepare=None) -> dict:
     return found[0]
 
 
-@pytest.mark.parametrize("engine", [False, True])
-async def test_decisions_do_not_change(sqlite_db, monkeypatch, engine) -> None:
-    monkeypatch.setattr(pm.pm_review_wait, "engine_on", lambda: engine)
+async def test_decisions_do_not_change(sqlite_db, monkeypatch) -> None:
     made = await _both(monkeypatch, _cards, lambda: ask_owner("question", 300))
-    assert made["taken"][:2] == FIRST[engine]
+    assert made["taken"][:2] == FIRST
     warned = {key for key, *_ in made["events"]}
     assert {"wait", "waited", "question", "block", "again", "known", "review", "old"} <= warned
     assert "paused" not in warned
@@ -88,7 +85,6 @@ async def test_decisions_do_not_change(sqlite_db, monkeypatch, engine) -> None:
 
 @pytest.mark.parametrize("seed", range(4))
 async def test_random_histories_give_the_same_decisions(sqlite_db, monkeypatch, seed) -> None:
-    monkeypatch.setattr(pm.pm_review_wait, "engine_on", lambda: seed % 2 == 0)
     made = await _both(monkeypatch, lambda: random_cards(40, 25, seed))
     assert made["messages"]
 
@@ -128,20 +124,10 @@ async def _read(monkeypatch, read) -> tuple:
             return short, await read(db)
 
 
-@pytest.mark.parametrize("engine", [False, True])
-async def test_every_pair_of_events_gives_the_same_signals(sqlite_db, monkeypatch, engine) -> None:
-    monkeypatch.setattr(pm.pm_review_wait, "engine_on", lambda: engine)
+async def test_every_pair_of_events_gives_the_same_signals(sqlite_db, monkeypatch) -> None:
     keys = [row.task_id for row in await _histories(SHORT, 2)]
     short, whole = await _read(monkeypatch, lambda db: pm._signals(db, "main", keys))
     assert short == whole and len(whole) > 900
-
-
-async def test_a_red_check_of_another_commit_does_not_hide_the_submitted_one(sqlite_db, monkeypatch) -> None:
-    monkeypatch.setattr(pm.pm_review_wait, "engine_on", lambda: True)
-    await store([card("t"), event("t", "qa_submitted", 90, {"sha": SHA}), event("t", "ci_failed", 80, {"sha": SHA}, WORKER),
-                 event("t", "ci_failed", 70, {"sha": OLD_SHA}, WORKER)])
-    async with engine_mod.get_session() as db:
-        assert (await pm._signals(db, "main", ["t"]))["t"][pm.pm_review_wait.RED_CI]
 
 
 async def test_every_three_events_give_the_same_episode(sqlite_db, monkeypatch) -> None:
