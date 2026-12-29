@@ -18,7 +18,7 @@ from typing import Any
 
 WORKFLOW = ".github/workflows/deploy.yml"
 #: The quick check of a pull request. A red test or browser job makes the whole run red; the full suite follows on master.
-GATE_JOBS = ("docs", "quality")
+GATE_JOBS = ("docs",)  # the static gates run inside this job
 PR_WAIT_SECONDS = 360
 PR_POLL_SECONDS = 15
 PENDING = frozenset({"requested", "waiting", "pending", "queued", "in_progress"})
