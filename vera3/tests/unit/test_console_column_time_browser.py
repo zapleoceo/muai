@@ -87,14 +87,13 @@ async def test_titles_follow_the_board(served, chromium, width, monkeypatch) -> 
         await shows("work", "В работе (15 мин — 2 ч)", 3)
         await shows("waiting", "Ждут (10 мин — 3 дн)", 3)
         await expect(root.locator("[data-column=me]")).to_have_count(0)
-        roles = {"new": "PM", "work": "профильный исполнитель", "check": "ОТК", "release": "CI/CD",
+        roles = {"new": "PM", "work": "профильный исполнитель", "check": "исполнитель", "release": "CI/CD",
                  "waiting": "PM", "stuck": "PM", "paused": "владелец"}
         for column, role in roles.items():
             await expect(root.locator(f"[data-column={column}] .kcol-role")).to_have_text("Роль: " + role)
         hints = {
             "work": "Профильный исполнитель ведёт работу при поддержке PM.",
-            "release": ("PM координирует выпуск. ОТК или уполномоченный выпускающий "
-                        "сливает изменения и проверяет выкладку."),
+            "release": "Выпуск идёт сам после зелёного полного CI. PM следит за выкладкой.",
             "paused": "Решение принимает владелец, PM сопровождает.",
         }
         for column, hint in hints.items():
@@ -104,7 +103,7 @@ async def test_titles_follow_the_board(served, chromium, width, monkeypatch) -> 
         release_head = root.locator("[data-column=release] .kcol-head")
         release_detail = release_head.locator(".kcol-role-detail")
         await expect(release_detail).to_have_text(
-            "PM координирует\nОТК или выпускающий · слияние и проверка", use_inner_text=True)
+            "Сам после зелёного CI\nPM следит за выкладкой", use_inner_text=True)
         await release_detail.scroll_into_view_if_needed()
         await expect(release_detail).to_be_in_viewport()
         await expect(release_detail).to_be_visible()

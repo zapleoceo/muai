@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Select, and_, case, func, or_, select
+from sqlalchemy import Select, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
@@ -27,6 +27,7 @@ from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import answered_instead
 from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.review_guard import (
+    REJECTED,
     REVIEW_END,
     SUBMISSIONS,
     under_review,
@@ -43,8 +44,6 @@ from dashboard import (
     pm_blockers,
     pm_completion,
     pm_ready_retries,
-    pm_release_review,
-    pm_review_wait,
     pm_sweep,
     pm_waiting,
 )
@@ -58,6 +57,8 @@ _MANAGER = selection.PM
 _TERMINAL = ("done", "cancelled")
 _ACTIONS = ("blocked_dispatch", "pm_followup")
 _GRACE = timedelta(minutes=2)
+_STAGE_GRACE = timedelta(minutes=15)
+DEPLOYED = "qa_deployed"  # automatic release writes it too
 _LIMIT = 4
 _CHECK_LIMIT = 12  # include locked rechecks that produce no notice
 _AUTO_LIMIT = 32
@@ -78,17 +79,10 @@ def _history(room: str, keys: list[str]) -> Select[Any]:
     """The last event of every kind on a card, and of every watchdog action. Older ones decide nothing."""
     kinds = (*SUBMISSIONS, *REVIEW_END, "watchdog_action", "blocked", "released", "answered",
              "review", "waiting", "question", "ack_answer", "handoff_offer", "rebind", "lease_expired")
-    detailed = ["watchdog_action", "qa_fallback"]
-    wanted, part = Event.kind.in_(kinds), (Event.kind == "watchdog_action", Event.data["action"].as_string())
-    parts = [part]
-    if pm_review_wait.engine_on():
-        detailed += ["qa_submitted", "qa_running", pm_review_wait.RED]
-        # A red CI belongs to its SHA, so each one stays.
-        wanted = or_(wanted, and_(Event.kind == pm_review_wait.RED, Event.agent == pm_review_wait.WORKER))
-        parts.append((Event.kind == pm_review_wait.RED, Event.data["sha"].as_string()))
-    last = select(func.max(Event.id)).where(Event.room == room, Event.task_id.in_(keys), wanted).group_by(
-        Event.task_id, Event.kind, case(*parts))
-    detail = case((Event.kind.in_(detailed), Event.data))
+    action = case((Event.kind == "watchdog_action", Event.data["action"].as_string()))
+    last = select(func.max(Event.id)).where(Event.room == room, Event.task_id.in_(keys), Event.kind.in_(kinds)).group_by(
+        Event.task_id, Event.kind, action)
+    detail = case((Event.kind == "watchdog_action", Event.data))
     return select(Event.task_id, Event.id, Event.kind, detail, Event.at, Event.agent, Event.fencing_token).where(
         Event.id.in_(last)).order_by(Event.id.desc())
 
@@ -107,31 +101,20 @@ def _verification_history(room: str, keys: list[str]) -> Select[Any]:
 
 
 async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, dict[str, Any]]:
-    # A new QA revision resets escalation, while ordinary heartbeats do not.
+    # A new hand-in resets escalation, while ordinary heartbeats do not. Advice of the code review is not a stage.
     result: dict[str, dict[str, Any]] = {}
     stages: dict[str, tuple[str, datetime]] = {}
     reviews: dict[str, datetime] = {}
     changes: dict[str, tuple[str, datetime]] = {}
-    manual: set[str] = set()
     resumed: set[str] = set()
-    red: set[tuple[str, str]] = set()
-    submitted: dict[str, dict[str, Any]] = {}
-    replies: dict[str, tuple[int, int, int]] = {}
+    advised: set[str] = set()
     marked = await _verification_keys(db, keys)
     verification = dict((await db.execute(_verification_history(room, marked))).all()) if marked else {}
-    releases, fences = {}, {}
+    releases: dict[str, tuple[Any, ...]] = {}
     for key, ident, kind, data, at, agent, fence in await db.execute(_history(room, keys)):
-        if kind == "watchdog_action" and agent == "watchdog" and (data or {}).get("action") == block_review_reply.RELEASE_REPLY:
-            replies[key] = (data.get("qa_revision"), fence, data.get("reply_id"))
-            result.setdefault(key, {"at": at, "id": ident, "release_review": True})
-            continue
         if (kind == "watchdog_action" and agent == "watchdog" and (data or {}).get("action") == "pr_release_wait"
                 and key not in resumed and ident > verification.get(key, 0)):
             releases.setdefault(key, (data, at, fence))
-        if kind == pm_review_wait.RED:
-            if sha := pm_review_wait.red_sha(kind, agent, data):
-                red.add((key, sha))
-            continue
         if kind == "watchdog_action" and (data or {}).get("action") == "owner_question_review":
             reviews.setdefault(key, _time(data.get("checked_at")) or at)
             continue
@@ -139,16 +122,12 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
             changes.setdefault(key, (kind, at))
             if kind in ("question", "ack_answer"):
                 continue
-        if kind in REVIEW_END:
+        if kind in REVIEW_END or kind == REJECTED:
             resumed.add(key)
-        if ident > verification.get(key, 0) and (kind in SUBMISSIONS or kind == "review" and key not in resumed):
-            if key not in stages and kind == "qa_fallback" and (data or {}).get("manual"):
-                manual.add(key)
-            if key not in stages:
-                submitted[key] = data or {}
-                fences[key] = fence
-                if kind == "qa_passed" and key in replies and replies[key][0] == ident:
-                    result[key].update(reply_fence=replies[key][1], release_reply=replies[key][2])
+        if kind in SUBMISSIONS and kind != DEPLOYED:
+            advised.add(key)  # a newer submitted version makes an older release out of date
+        if ident > verification.get(key, 0) and (kind == DEPLOYED and key not in advised
+                                                 or kind == "review" and key not in resumed):
             stages.setdefault(key, (kind, at))
         if key in result:
             continue
@@ -163,10 +142,7 @@ async def _signals(db: AsyncSession, room: str, keys: list[str]) -> dict[str, di
     for key, evidence in releases.items():
         result.setdefault(key, {})["release"] = evidence
     for key, (stage, at) in stages.items():
-        result[key].update(stage=stage, stage_at=at, manual=key in manual, review_fence=fences[key])
-        if pm_review_wait.engine_on():
-            result[key].update({"run": submitted[key].get("run"),
-                                pm_review_wait.RED_CI: (key, submitted[key].get("sha")) in red})
+        result[key].update(stage=stage, stage_at=at)
     for key, checked in reviews.items():
         result.setdefault(key, {})["checked"] = checked
     for key, change in changes.items():
@@ -251,16 +227,16 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
     # A heartbeat alone is not progress. A timed plan is a deadline, not a permanent exemption.
     if label.state == "answered":
         due = (label.since or row.updated_at) + _GRACE
-    elif prior.get("stage_at") and not pm_review_wait.with_developer(prior):
-        due = pm_review_wait.due(prior, row.last_progress_at, urgent=row.priority == 0)
+    elif prior.get("stage_at"):
+        due = max(prior["stage_at"], row.last_progress_at or prior["stage_at"]) + _STAGE_GRACE
         if row.lease_holder and row.lease_until:
             due = min(due, row.lease_until)
         if row.next_checkpoint_at and row.next_checkpoint_at >= prior["stage_at"]:
             due = max(due, row.next_checkpoint_at)
     elif label.state == "in_progress":
-        if row.next_checkpoint_at or pm_review_wait.with_developer(prior):
+        if row.next_checkpoint_at:
             return None
-        due = (label.since or prior.get("at") or row.created_at) + pm_review_wait.GRACE
+        due = (label.since or prior.get("at") or row.created_at) + _STAGE_GRACE
     elif label.state in ("blocked", "paused", "unassigned") and row.next_checkpoint_at:
         due = row.next_checkpoint_at
     elif label.state in ("lease_expired", "stale_progress"):
@@ -274,11 +250,6 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
         due = (label.since or row.updated_at) + _GRACE
     if prior.get("notified"):
         due = max(due, prior["at"] + timedelta(minutes=15))
-    if (prior.get("stage") == "qa_passed" and prior.get("noticed_stage") == "qa_passed"
-            and prior.get("parked") in pm_waiting.QUIET
-            and label.state in {"unassigned", "lease_expired"}):
-        # Backoff belongs to reminders, not to finding a listener for a stranded release.
-        return due if due <= now else None
     if prior.get("action") in _ACTIONS:
         if (row.auto_pickup and label.state == "unassigned" and not prior.get("stage_at")
                 and prior.get("state") == "unassigned" and not row.waiting_reason
@@ -299,13 +270,7 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
 
 _STEPS = {
     "review": "Уточни, кто принял работу на проверку и срок заключения.",
-    "qa_submitted": "Проверь запуск ОТК по сданному SHA.",
-    "qa_running": "Проверь результат запущенного ОТК, не запускай дубликат.",
-    "qa_fallback": "Проверь, принял ли резервный проверяющий ОТК.",
-    "qa_passed": ("ОТК пройден. Проверь CI и допуски, сразу проведи штатный выпуск и сверь фактическую версию. Уже слитый PR повторно не выпускать. "
-                  + pm_completion.CLOSE),
-    "qa_rejected": "Проверь возврат разработчику замечаний ОТК и срок нового SHA.",
-    "qa_deployed": pm_completion.ACCEPT,
+    DEPLOYED: pm_completion.ACCEPT,
     "release_check": pm_completion.ACCEPT,
     "handoff_pending": "Получи подтверждение приёма передачи или подбери замену.",
     "answered": "Проверь, что исполнитель подтвердил ответ владельца.",
@@ -398,14 +363,13 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             return await _request_review(db, row, now, external, prior)
         checked_wait = row.waiting_until if row.waiting_until and row.waiting_until <= now else None
         self_queue = is_self_pickup(row.project)
-        if prior.get("stage") == "qa_deployed" and not await pm_completion.current_delivery(db, row):
+        if prior.get("stage") == DEPLOYED and not await pm_completion.current_delivery(db, row):
             if self_queue:
                 return False
             # A stale delivery can require a check but never an acceptance request.
             prior["stage"] = "review"
-        acceptance = prior.get("stage") in ("qa_deployed", "release_check")
-        release = prior.get("stage") == "qa_passed"
-        recovered = None if external or self_queue or acceptance or release else await recover(db, row, label, now)
+        acceptance = prior.get("stage") in (DEPLOYED, "release_check")
+        recovered = None if external or self_queue or acceptance else await recover(db, row, label, now)
         review = not self_queue and not acceptance and _expired_block(row, label, prior, now)
         if review:
             due = now + timedelta(minutes=15)
@@ -441,7 +405,7 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             elif recovered:
                 action = f"{recovered}. Карточка открыта. Подбор продолжается."
             elif stage in _STEPS:
-                action = (pm_review_wait.step(prior) or _STEPS[stage]) + " Сохрани исходную карточку и действующую аренду."
+                action = _STEPS[stage] + " Сохрани исходную карточку и действующую аренду."
             elif self_queue or stage == "in_progress":
                 action = pm_completion.PROGRESS
         recipient, message_status = holder, "request"
@@ -466,28 +430,14 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
             else:
                 action = (f"Ответ {instead or 'владельца'} получен. Пока нет доступного исполнителя, который может "
                           "подтвердить его. Подбери замену по правилам проекта.")
-        backup = None
-        if (release and stage == "qa_passed" and not external and prior.get("release_reply")
-                and prior.get("reply_fence") == row.fencing_token):
-            action = (f"Получен отчёт о проверке №{prior['release_reply']}. Сверь факты и назначь следующий шаг. "
-                      "Отчёт не подтверждает приёмку или выпуск.")
-        elif (release and stage == "qa_passed" and not external
-              and label.state in {"unassigned", "lease_expired"}):
-            backup = await pm_release_review.backup(db, row, now, prior)
-            if backup:
-                target, recipient, message_status = backup.name, backup.principal, "request"
-                action, due = backup.instruction, now + timedelta(minutes=15)
-            elif prior.get("release_review"):
-                # Leave the overdue check visible instead of repeating the unanswered request.
-                return False
         silent = parked is not None
-        if not (silent or reviewer or addressed or backup):
+        if not (silent or reviewer or addressed):
             # The holder is asked once per stage, a card without one only keeps the visible reason.
             parked = pm_waiting.HOLDER if holder else pm_waiting.PM
         if (not recovered and prior.get("noticed_stage") in (None, stage)
                 and pm_waiting.unchanged(prior, parked, label.state)):
             return False
-        if (not backup and not handoff and not row.responsible and not external and not is_personal(row)
+        if (not handoff and not row.responsible and not external and not is_personal(row)
                 and not recovered and label.state != "answered"):
             row.responsible = pm_owner_choice.PM_WAITING_ASSIGNEE
         # A silent recheck must not move the deadline without a new recorded decision.
@@ -501,10 +451,6 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
         data = {"action": "pm_followup", "due": due.isoformat(), "state": label.state,
                 "responsible": row.responsible, "attempt": attempt, "dispatcher": target,
                 "stage": stage, "recovered": bool(recovered)}
-        if backup:
-            data.update(release_review=True, reviewer=backup.name, reviewer_instance=backup.instance,
-                        reviewer_epoch=backup.epoch,
-                        reviewer_principal=backup.principal, qa_revision=backup.revision)
         if pickup:
             data["pickup"] = True
         if parked:

@@ -349,8 +349,8 @@ async def test_review_place_is_the_last_word_of_the_reviewer(sqlite_db, kinds, p
     assert "review" not in board["none"].model_dump()
     changed = next(i for i in (await queue_changes(0, now, active_only=True)).items if i.task_id == "T")
     assert changed.review == place
-    stage = {"check": "check", "passed": "release", None: "work"}[place]
-    assert board["T"].board_stage == changed.board_stage == stage
+    # Совет виден на карточке, но колонку не меняет.
+    assert board["T"].board_stage == changed.board_stage == "work"
 
 
 async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sqlite_db):
@@ -370,16 +370,17 @@ async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sq
                                              data={"manual": True, "recipient": "former-reviewer"}),
                 _card("queued", now), _event("queued", "qa_submitted", before),
                 _card("engine", now), _event("engine", "qa_running", before, data={"run": "review-run"}),
-                _card("release", now), _event("release", "qa_passed", before),
+                _card("handed", now), _event("handed", "review", before),
+                _card("release", now), _event("release", "qa_deployed", before),
                 _card("pack", now, project="muai", lease_holder=None, waiting_until=now + timedelta(hours=1),
                       waiting_reason="Выпуск PR https://github.com/zapleoceo/muai/pull/52"), _event("pack", "waiting", before),
                 Snapshot(repo="muai", number=52, checked=now, attempted=now, facts={"ci": "success", "review": "pass"}),
-                _card("moved", now, project="muai"), _event("moved", "qa_passed", before, data=reviewed),
+                _card("moved", now, project="muai"), _event("moved", "qa_deployed", before, data=reviewed),
                 Snapshot(repo="muai", number=51, checked=now, attempted=now, facts={"sha": "b" * 40}),
                 _card("pause", now), _event("pause", "qa_passed", before))
     await pause_by_owner(room="main", task_id="pause", reason="подождать")
     expected = {"event": "waiting", "owner": "me", "helper": "waiting",
-                "review": "check", "expired": "check", "queued": "check", "engine": "check",
+                "review": "work", "expired": "work", "queued": "work", "engine": "work", "handed": "check",
                 "release": "release", "pack": "release", "moved": "check", "pause": "paused"}
     board = await _board(now)
     assert {key: item.board_stage for key, item in board.items()} == expected
@@ -387,12 +388,11 @@ async def test_board_delta_and_room_distinguish_wait_review_release_and_pause(sq
     assert actions["owner"]["actor"] == "owner" and board["owner"].asks_owner
     assert actions["helper"]["actor"] == board["helper"].question_with
     assert actions["helper"]["role"] == "Ответ" and not board["helper"].asks_owner
-    assert actions["review"]["actor"] == "reviewer" and actions["review"]["availability"] == "reserved"
-    assert actions["expired"]["actor"] is None and actions["expired"]["availability"] == "unknown"
-    assert actions["queued"]["actor"] is None and actions["queued"]["availability"] == "unknown"
-    assert actions["engine"]["actor"] == "Движок департаментов" and actions["engine"]["availability"] == "reserved"
+    assert actions["review"] == actions["expired"] == actions["queued"] == actions["engine"]
+    assert actions["review"]["role"] == "Исполнитель"
+    assert actions["handed"]["role"] == "Проверка" and actions["handed"]["actor"] is None
     assert actions["release"]["role"] == "Координатор выпуска" and actions["release"]["actor"] is None
-    assert actions["moved"]["condition"] == "Повторно проверить изменившийся SHA"
+    assert actions["moved"]["condition"] == "Проверить CI изменившегося SHA"
     assert actions["pause"]["actor"] == "owner"
     delta = await queue_changes(0, now, active_only=True)
     assert {item.task_id: item.board_stage for item in delta.items} == expected
