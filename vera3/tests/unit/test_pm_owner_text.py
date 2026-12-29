@@ -11,7 +11,13 @@ from dashboard.console import pm_blocks, pm_owner_text, pm_withdraw
 from dashboard.console.department import roles
 from question_kit import for_the_owner
 from sqlalchemy import select
-from test_pm_blocks import _block, _event, _reply, _row, engine  # noqa: F401 — the fixture
+from test_pm_blocks import (  # noqa: F401 — the fixture
+    _block,
+    _event,
+    _reply,
+    _row,
+    engine,
+)
 from test_pm_server_role import _finish, _run
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow
