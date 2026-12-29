@@ -11,7 +11,7 @@ ICT = ZoneInfo("Asia/Ho_Chi_Minh")
 WEEK = timedelta(weeks=1)
 POST_KIND = "editor_post"  # the saved post in console_studio_items
 OWNER, CHANNEL = "owner", "@aibeernhatrang"
-CAPTION = (900, 1024)  # visible UTF-16 units, the upper bound is Telegram's
+CAPTION = (700, 1024)  # visible UTF-16 units, the upper bound is Telegram's
 SOURCE_UNITS = 3500  # with the addresses of hidden links, as the Hub accepts
 _OPEN_ADDRESS = re.compile(r"https?://|www\.|\]\(", re.I)
 
