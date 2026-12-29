@@ -79,6 +79,7 @@ jobs:
       full_browser: ${{ steps.scope.outputs.full_browser }}
       base: ${{ steps.scope.outputs.base }}
       quick: ${{ steps.scope.outputs.quick }}
+      quick_parts: ${{ steps.scope.outputs.quick_parts }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -169,6 +170,8 @@ jobs:
             browser=true
             full_browser=true
           fi
+          # Крупный отбор идёт двумя машинами: #1326 шёл одной 12,5 минуты.
+          echo "quick_parts=$(python3 -c 'import json,sys; print("[1,2]" if len(json.loads(sys.argv[1])["unit"]) > 60 else "[1]")' "$quick")" >> "$GITHUB_OUTPUT"
           echo "profile=$profile" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
@@ -494,6 +497,8 @@ jobs:
   # Сводка покрытия всех шардов: пакетные пороги и diff-cover — те же, что
   # были при одном прогоне pytest.
   test:
+    # Первая часть называется test: по этому имени CI исходного PR ищет брокер.
+    name: ${{ matrix.part == 1 && 'test' || 'test-part-2' }}
     needs: [docs, quality, collect, test-shard]
     if: >-
       !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
@@ -501,6 +506,10 @@ jobs:
       && needs.test-shard.result == 'success')
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
       && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.docs.outputs.quick_parts || '[1]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # Затронутым тестам на Postgres нужна база; образ тот же, что у частей полного прогона.
@@ -522,7 +531,7 @@ jobs:
       - uses: ./.github/actions/qa-checkout-proof
         if: github.event_name == 'pull_request'
         with:
-          job-name: test
+          job-name: ${{ matrix.part == 1 && 'test' || 'test-part-2' }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -551,6 +560,7 @@ jobs:
           TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
           PYTEST_WORKER_DATABASES: "1"
           PYTHONHASHSEED: "0"
+          PYTEST_SHARD: ${{ strategy.job-total > 1 && format('{0}/{1}', matrix.part, strategy.job-total) || '' }}
         run: |
           python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "-n", "auto", "--dist", "loadfile", "--", *json.loads(os.environ["TEST_FILES"])]))'
       - uses: actions/download-artifact@v8
