@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
+from vera_shared.office import personal_keepers
 from vera_shared.room.lease_check import instance_profile
 from vera_shared.room.personal import private_recipient
 
@@ -44,14 +45,13 @@ def personal_reader(agent: str, instance: str | None, profile: dict[str, Any]) -
     """The answer of `privacy.reader`, taken from a profile already read: Duet always, DOT by its verified session."""
     if private_recipient(agent, None):
         return True
-    if not instance or not private_recipient(agent, "DOT"):
-        return False
-    return private_recipient(agent, profile.get("session"))
+    return bool(instance) and private_recipient(agent, profile.get("session"))
 
 
 async def collect_caller(agent: str, instance: str | None) -> Caller:
     """One read of the profile. A stale or foreign handle raises here, as the first read of the call did before."""
     profile = await instance_profile(agent, instance) if instance else {}
+    await personal_keepers.refresh()
     return Caller(agent, instance, profile, personal_reader(agent, instance, profile), time.monotonic())
 
 
