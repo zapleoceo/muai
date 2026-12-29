@@ -229,7 +229,11 @@ async def test_no_offer_leaves_no_binding(sqlite_db, monkeypatch, reason):
             async def insufficient(*args, **kwargs):
                 return 4.0
 
+            async def server(*args):
+                return True
+
             monkeypatch.setattr(batch_quota, "share_left", insufficient)
+            monkeypatch.setattr(batch_quota, "stops", server)
         if reason == "competitor":
             db.add(listening(_profile("Acer_Office", "claude-opus-5-6"), now))
         if reason == "race":

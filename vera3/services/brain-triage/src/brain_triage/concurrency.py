@@ -70,7 +70,7 @@ async def _process_one_with_sem(
                 if scoped and isinstance(e, LLMJobPending):
                     error = str(e)[:200]
                 return [(row.id, status, None, error)]
-            return [_unanswered(row, scoped, status, error)]
+            return [(row.id, status, None, error)]  # остановленное задание — ScopedJobStopped
         except Exception as e:
             if not scoped:
                 log.warning("Triage failed for event %s: %s", row.id, e)
@@ -126,7 +126,7 @@ async def _process_group_chunk_with_sem(
             status = _returned(e)
             if isinstance(e, (LLMJobPending, LLMCoolingDown)):
                 return [(row.id, status, None, error) for row in chunk]
-            return [_unanswered(row, scoped, status, error) for row in chunk]
+            return [(row.id, status, None, error) for row in chunk]
         except ValueError as e:   # не JSON или не та форма
             if not scoped:
                 log.warning("Group batch answer unusable (%d events, retry one by one): %s", len(chunk), e)

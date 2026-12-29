@@ -206,6 +206,21 @@ async def test_first_scoped_batch_stops_unanswered_rows_without_legacy_retry(mon
         assert out[1][1] == "done" and out[1][2]["signals"] == [signal]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", ["broker 503: unavailable", "ConnectTimeout", "broker 429: no capacity"])
+async def test_a_broker_outage_before_the_job_is_retried(monkeypatch, error):
+    """Задания ещё нет, подменять нечего: короткий сбой не должен навсегда закрывать событие."""
+    rows = [_row(key, "telegram", "userbot", "-1003889942420") for key in (1, 2)]
+    monkeypatch.setattr(work_memory, "guidance", AsyncMock(return_value=("Сохраняй решения.", {1})))
+    monkeypatch.setattr(triage_calls, "chat_async", AsyncMock(side_effect=client.LLMCallFailed(error)))
+    monkeypatch.setattr(triage_calls, "load_owner_context", AsyncMock(return_value=None))
+    monkeypatch.setattr(triage_calls, "resolve_triage_capability", AsyncMock(return_value="chat:fast"))
+    one = await concurrency._process_one_with_sem(asyncio.Semaphore(1), rows[0])
+    pack = await concurrency._process_group_chunk_with_sem(asyncio.Semaphore(1), rows)
+    assert [key for key, *_ in one + pack] == [1, 1, 2]
+    assert concurrency.SCOPED_JOB_STOPPED not in [outcome for _, outcome, *_ in one + pack]
+
+
 def test_only_canonical_final_project_is_marked_and_archive_pass_skips_scoped_signals():
     other, work = {"project": "other", WORK_MEMORY: True}, {"project": "itstep"}
     for result in (other, work):

@@ -6,10 +6,11 @@ import base64
 import httpx
 import pytest
 from console_kit import client, console_app
-from dashboard.console.inbox import mail_parts, media_source
+from dashboard.console.inbox import mail_parts
 from test_inbox_dispatch import add, event
 from vera_shared.crypto import encrypt
 from vera_shared.db.models_sources import GmailAccountRow
+from vera_shared.inbox import media_source
 
 pytestmark = pytest.mark.asyncio
 ROOT = "/console/api/inbox/"

@@ -284,9 +284,10 @@ async def test_nobody_with_quota_is_said_once_and_stays_on_the_card(sqlite_db, m
     monkeypatch.setattr(batch_quota, "cards_left", _left)
     await _add(sqlite_db, _card("c1"), _card("c2"))
     assert {card.reason for card in (await _waiting(sqlite_db)).values()} == {None}  # nobody is connected at all
-    ident = (await register_instance(principal="dot", label="One", session="One"))["instance"].split("~")[0]
+    ident = (await register_instance(principal="broker-claude"))["instance"].split("~")[0]
     async with sqlite_db() as db:
-        db.add(OfficeExecutorRow(executor_id=ident, principal="dot", machine="", runtime="claude", epoch=1))
+        db.add(OfficeExecutorRow(executor_id=ident, principal="broker-claude", machine="", runtime="aibroker-claude",
+                                 epoch=1))
     room = 1
     assert {card.reason for card in (await _waiting(sqlite_db)).values()} == {None}
     room, send = 0, AsyncMock(return_value=11)

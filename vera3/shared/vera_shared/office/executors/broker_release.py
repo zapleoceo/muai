@@ -7,6 +7,7 @@ QA and merges it. Nothing here merges, claims or skips QA.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,10 @@ log = logging.getLogger(__name__)
 OWNER_ENV = "OFFICE_BROKER_RELEASE_OWNER"
 MAX_NOTE = 4000
 RELEASE_CI = "Полный CI проверяется на дереве выпуска"
+
+
+class Superseded(Exception):
+    """The card changed or got a remark, so nobody is asked to release it."""
 
 
 def release_owner(raw: str | None = None) -> str | None:
@@ -70,13 +75,18 @@ def release_body(task_id: str, pr_url: str, sha: str | None, notice: str | None)
 
 
 async def request_release(*, owner: str, sender: str, room: str, task_id: str, run_id: int,
-                          pr_url: str, sha: str | None, notice: str | None = None) -> bool:
-    """The message id is fixed per run, so a repeat never posts twice."""
+                          pr_url: str, sha: str | None, notice: str | None = None,
+                          settle: Callable[[AsyncSession], Awaitable[None]] | None = None) -> bool:
+    """The message id is fixed per run, so a repeat never posts twice.
+
+    `settle` changes the card in the same transaction; Superseded from it cancels the request."""
     try:
         await post_message(
             room=room, message_id=f"office-release:{run_id}", from_agent=sender,
             to_agent=owner, task_id=task_id, status="request",
-            body=release_body(task_id, pr_url, sha, notice))
+            body=release_body(task_id, pr_url, sha, notice), settle=settle)
+    except Superseded:
+        raise
     except Exception as exc:
         log.warning("release request of broker run %s: %s", run_id, type(exc).__name__)
         await _say_unsent(room, task_id, f"Запрос на выпуск для {owner} не подтверждён")

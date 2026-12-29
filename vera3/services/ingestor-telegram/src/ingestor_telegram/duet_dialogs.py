@@ -14,6 +14,7 @@ from vera_shared.db.duet_grants import DuetGrant
 from vera_shared.db.duet_usage import Denied
 from vera_shared.office.policy.action import GuardAction, GuardFacts
 from vera_shared.office.policy.service import check_action
+from vera_shared.telegram_text import hidden_links
 
 from ingestor_telegram.duet_pages import DialogPages
 
@@ -139,6 +140,8 @@ async def send_attachment(client: TelegramClient, item: duet_pending.Pending,
         await check_account(client)
         dialog = await _send_target(client, item.chat_id)
         await last_check()
-        sent = await client.send_file(dialog.input_entity, media, caption=item.text or "",
-                                      parse_mode=None, reply_to=item.reply_to)
+        caption, links = hidden_links(item.text or "")
+        options = {"formatting_entities": [types.MessageEntityTextUrl(*link) for link in links]} if links else {}
+        sent = await client.send_file(dialog.input_entity, media, caption=caption,
+                                      parse_mode=None, reply_to=item.reply_to, **options)
         return int(sent.id)

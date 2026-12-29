@@ -127,6 +127,7 @@
 | `PULT_LOOPS` | mode | `inproc` | inproc, service | постоянный | dashboard | Где идут фоновые циклы Пульта: в процессе экранов или в vera3-pult-worker. |
 | `CONSOLE_STUDIO_SCHEDULER` | toggle | `off` | on, off | постоянный | dashboard | Процессы Студии по расписанию. |
 | `TELEGRAM_REACT_ENABLED` | toggle | `off` | on, off | постоянный | bot-telegram, ingestor-telegram | Реакция Веры на входящие Telegram. |
+| `BEER_AI_STANDING_POST` | toggle | `off` | on, off | постоянный | ingestor-telegram | Выпуск BEER AI уходит в канал без кнопки владельца, один раз в неделю. |
 | `TELEGRAM_REACT_NOTIFY_PER_HOUR` | number | `60` | число | постоянный | bot-telegram | Уведомлений о входящих в час. |
 | `TELEGRAM_REACT_DRAFT_PER_HOUR` | number | `20` | число | постоянный | bot-telegram | Черновиков ответа в час. |
 | `TELEGRAM_REACT_MAX_AGE_MINUTES` | number | `60` | число | постоянный | bot-telegram | Сообщения старше не вызывают реакции, минут. |

@@ -439,13 +439,14 @@ async def test_the_queue_passes_over_a_second_card_without_files(sqlite_db) -> N
     assert "срочная p0 ждёт p2" in (await _visit(await _join("Three")))["reason"]
 
 
-async def test_a_refusal_leaves_no_trace_in_the_journal(sqlite_db) -> None:
+async def test_a_refusal_leaves_the_card_as_it_was_and_only_its_reason_in_the_journal(sqlite_db) -> None:
     await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
     await _claim("first")
     with pytest.raises(TaskBusy):
         await _claim("second", "codex", title="changed")
     async with sqlite_db() as s:
-        assert not (await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "second"))).all()
+        (event,) = (await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "second"))).all()
+    assert event.data["action"] == "claim_refused" and "files_busy" in event.text
     assert (await _row(sqlite_db, "second")).title is None
 
 

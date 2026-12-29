@@ -148,7 +148,7 @@ async def _quota(s: AsyncSession, task: RoomTaskRow, ident: LeaseIdentity) -> Le
     if batch_mode() != "on":
         return None
     left = await batch_quota.cards_left(s, ident.instance_id, (task.room, task.task_id))
-    if not left.cards:
+    if not left.cards and await batch_quota.stops(s, ident.instance_id):
         raise NoQuota(REASONS[left.why])
     return left
 

@@ -23,10 +23,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared import crypto
+from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_media
 from vera_shared.db.duet_grants import family_may_send
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
+from vera_shared.hub.telegram import family_agent
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.send_policy import CLAIM_TIMEOUT, MAX_RESULT_AGE
 
@@ -109,13 +111,17 @@ class RequestIdReused(RuntimeError):
 
 
 def prepare_key(grant_family: str, request_id: str) -> str:
+    if family_agent(grant_family) == duet.EDITOR:
+        # Rights given again must not open a second post of the same edition.
+        grant_family = duet.HUB_FAMILY + duet.EDITOR
     return hashlib.sha256(f"prepare\x00{grant_family}\x00{request_id}".encode()).hexdigest()[:32]
 
 
 async def create(client_id: str, grant_family: str, chat_id: int, chat_title: str,
                  reply_to: int | None, text: str, request_id: str | None = None, *,
                  status: str = "pending", attachment_id: str | None = None) -> Pending:
-    """New row for the owner's button, for another coordinator (CHECKING) or for the bot (OWN_QUEUED).
+    """New row for the owner's button, for another coordinator (CHECKING), for the bot (OWN_QUEUED),
+    or already approved by a standing decision of the owner ("approved").
 
     With a request_id a retry finds the first row instead of adding one.
     """
@@ -128,8 +134,8 @@ async def create(client_id: str, grant_family: str, chat_id: int, chat_title: st
                           text=crypto.encrypt(text, secret=_key()),
                           attachment_id=crypto.encrypt(attachment_id, secret=_key()) if attachment_id else None,
                           payload_hash=payload_hash(chat_id, reply_to, text, attachment_id),
-                          status=status, created_at=now,
-                          expires_at=now + (TTL if status == "pending" else CHECK_TTL))
+                          status=status, created_at=now, decided_at=now if status == "approved" else None,
+                          expires_at=now + (TTL if status in ("pending", "approved") else CHECK_TTL))
     try:
         async with get_session() as db:
             db.add(row)

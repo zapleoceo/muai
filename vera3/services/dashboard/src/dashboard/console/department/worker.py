@@ -34,11 +34,18 @@ async def _send(row: st.Row) -> None:
     await sending.deliver(call, lambda: decision.submit(row, call))
 
 
-async def _call(action: st.Row, ticket: str, grants: st.Row) -> tuple[st.Row, str]:
+def planned(row: st.Row) -> datetime:
+    """The moment the event stands for. A late start or a repeat of the step does not move it."""
+    at = row["data"]["payload"].get("scheduled_at") if row["source"] == "schedule" else None
+    return datetime.fromisoformat(at or row["created"])
+
+
+async def _call(row: st.Row, action: st.Row, ticket: str, grants: st.Row) -> tuple[st.Row, str]:
     """A failed read becomes a result for the agent. A failed write or refused access stops the event."""
     try:
         result = await mcp.call(action["tool"], action["args"], ticket,
-                                document_ids=grants["documents"], allowed=grants["tools"])
+                                document_ids=grants["documents"], allowed=grants["tools"],
+                                scheduled_at=planned(row))
     except HTTPException as exc:
         if factories.is_write(action["tool"]) or exc.status_code in (403, 409):
             raise
@@ -82,7 +89,7 @@ async def _execute(row: st.Row, actions: list[st.Row], *, prefetch: bool = False
             ticket = str(uuid5(NAMESPACE_URL, f"tool:{row['id']}:{len(row['actions'])}"))
             row = await routing.record(row, "executing", "tool", action["tool"],
                                        actions=[*row["actions"], receipt])
-        outcome, note = await _call(action, ticket, grants)
+        outcome, note = await _call(row, action, ticket, grants)
         async with st.atomic():
             if not await store.current(row):
                 return
