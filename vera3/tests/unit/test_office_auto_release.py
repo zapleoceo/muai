@@ -57,7 +57,8 @@ class Hub:
         kind = self.ci if event == "pull_request" else self.deploy
         run = {"id": number, "run_number": number, "run_attempt": 1, "event": event, "head_sha": sha,
                "status": "completed" if conclusion else "in_progress", "conclusion": conclusion,
-               "path": f".github/workflows/{kind}.yml", "created_at": _iso(shift), "html_url": f"https://ci/{number}"}
+               "path": f".github/workflows/{kind}.yml", "created_at": _iso(shift),
+               "run_started_at": _iso(shift + number), "html_url": f"https://ci/{number}"}
         self.runs.append(run)
         names = [f"qa-checkout-1-{'9' * 40}-{base or self.tip}-{sha}-{TREE}"]
         self.artifacts[number] = [*names, *([f"tested-tree-{TREE}-no-browser"] if full else [])]
@@ -101,7 +102,8 @@ class Hub:
                 for name in self.artifacts[number]]})
         if path.startswith("compare/"):
             names = self.since if path.startswith(f"compare/{MERGE}...") else ["menu.py"]
-            return httpx.Response(200, json={"status": "ahead", "files": [{"filename": name} for name in names]})
+            status = "behind" if path.endswith(f"...{OLD}") else "ahead"
+            return httpx.Response(200, json={"status": status, "files": [{"filename": name} for name in names]})
         assert path.endswith("/jobs"), path
         failed = next(r for r in self.runs if r["id"] == int(path.split("/")[2]))["conclusion"] != "success"
         return httpx.Response(200, json={"jobs": [
@@ -314,6 +316,38 @@ async def test_newer_deploy_that_contains_the_merge_counts(sqlite_db, hub) -> No
     await _ticks(hub, 2)
     hub.run("cancelled", event="push", sha=MERGE)
     hub.run("success", event="push", sha="7" * 40)
+    await hub.tick()
+    assert (await _card(sqlite_db)).status == "done"
+
+
+@pytest.mark.parametrize(("later", "since", "status"), [
+    ("7" * 40, "menu.py", "open"), ("7" * 40, "later.py", "done"), (OLD, "later.py", "open")])
+async def test_card_is_judged_by_what_is_on_prod_now_not_by_its_own_past_deploy(
+        sqlite_db, hub, later, since, status) -> None:
+    await _passed(sqlite_db)
+    hub.run("success")
+    await _ticks(hub, 2)
+    hub.since = [since]
+    hub.run("success", event="push", sha=MERGE)
+    hub.run("success", event="push", sha=later)  # правка поверх, чужие файлы или прежняя версия
+    await hub.tick()
+    card = await _card(sqlite_db)
+    assert card.status == status
+    assert status == "done" or "изменены или отменены" in card.note
+
+
+@pytest.mark.parametrize("ours", ["none", "failed"])
+async def test_deploy_in_progress_is_waited_for(sqlite_db, hub, ours) -> None:
+    await _passed(sqlite_db)
+    hub.run("success", event="push", sha=OLD)  # прежняя версия, на проде до слияния
+    hub.run("success")
+    await _ticks(hub, 2)
+    if ours == "failed":
+        hub.run("cancelled", event="push", sha=MERGE)
+    run = hub.run(None, event="push", sha="7" * 40)
+    await hub.tick()
+    assert (await _card(sqlite_db)).lease_holder == NAME
+    run.update(status="completed", conclusion="success")
     await hub.tick()
     assert (await _card(sqlite_db)).status == "done"
 

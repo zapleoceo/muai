@@ -141,28 +141,32 @@ class GitHub:
         return Merge("refused", why=why)
 
     async def deployed(self, rule: Rule, merge: Row) -> Outcome:
-        """green: задание выкладки прошло на этом слиянии или на более новой основной ветке, где файлы PR те же.
-        over: на проде более новая ветка, но файлы этого PR в ней уже изменены или отменены."""
+        """На проде стоит последняя успешная выкладка ветки, по ней и судим.
+        green: это само слияние или более новая ветка, где файлы PR те же.
+        over: слияние уже выкладывали или обогнали, но сейчас на проде файлы PR другие."""
         rows = (await self._get(rule, "actions/runs", branch=rule.branch, per_page=30))["workflow_runs"]
-        runs = [r for r in rows if r["path"] == f".github/workflows/{rule.deploy}.yml"
-                and r["event"] in ("push", "workflow_dispatch")]
-        sha = merge["sha"]
-        own = max((r for r in runs if r["head_sha"] == sha), key=lambda r: r["run_number"], default=None)
-        if own and own["status"] != "completed":
-            return Outcome("running", own)
-        if own and await self._deploy_job(rule, own):
-            return Outcome("green", own)
+        # повторный запуск сохраняет номер прогона, поэтому порядок по времени старта
+        runs = sorted((r for r in rows if r["path"] == f".github/workflows/{rule.deploy}.yml"
+                       and r["event"] in ("push", "workflow_dispatch")), key=lambda r: at(r["run_started_at"]), reverse=True)
+        sha, going = merge["sha"], None
+        own = next((r for r in runs if r["head_sha"] == sha), None)
         for run in runs:
-            if own and run["run_number"] <= own["run_number"] or run["head_sha"] == sha:
-                continue
-            since = await self._get(rule, f"compare/{sha}...{run['head_sha']}", per_page=1)
-            if since["status"] != "ahead":
-                continue
             if run["status"] != "completed":
-                return Outcome("running", run)
-            if await self._deploy_job(rule, run):
+                going = going or run
+                continue
+            if not await self._deploy_job(rule, run):
+                continue
+            if run["head_sha"] == sha:
+                return Outcome("green", run)
+            since = await self._get(rule, f"compare/{sha}...{run['head_sha']}", per_page=1)
+            if since["status"] == "ahead":
                 ours = await self._get(rule, f"compare/{merge['parents'][0]['sha']}...{sha}", per_page=1)
                 return Outcome("green" if _apart(ours, since) else "over", run)
+            if own and own is not run and own["status"] == "completed" and await self._deploy_job(rule, own):
+                return Outcome("over", run)  # после нашей выкладки на прод вернули код без этого слияния
+            break
+        if going:
+            return Outcome("running", going)
         return Outcome("red" if own else "none", own)
 
     async def _deploy_job(self, rule: Rule, run: Row) -> bool:
