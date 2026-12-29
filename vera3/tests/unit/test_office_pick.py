@@ -107,7 +107,8 @@ class Directory:
 
 @pytest.mark.asyncio
 async def test_router_answers_like_the_router_port():
-    router = PickRouter(room="main", rules=Rules(), directory=Directory(cand("a"), cand("b")))
+    router = PickRouter(room="main", rules=Rules(), directory=Directory(
+        cand("a", projects=frozenset({"muai"})), cand("b", projects=frozenset({"muai"}))))
     ctx = RouteContext("main", "t", "Vera", "default", 1)
     outcome = await router.decide(ctx, NOW)
     assert (outcome.reason, outcome.rule_version, outcome.executor_ids) == ("picked", 3, ("a", "b"))
@@ -138,7 +139,7 @@ async def test_directory_reads_registry_with_proven_access_only(sqlite_db, monke
                                     max_parallel=2, limits=[{"percent_used": 10}, "junk"]))
     items = await PgPickDirectory("main", Access()).candidates(datetime.now(UTC))
     by_id = {c.executor_id: c for c in items}
-    assert by_id["li_ok"].projects == frozenset({"vera"}) and by_id["li_none"].projects == frozenset()
+    assert by_id["li_ok"].projects == frozenset({"muai"}) and by_id["li_none"].projects == frozenset()
     assert by_id["li_ok"].tier == "opus" and by_id["li_ok"].limits == ({"percent_used": 10},)
     router = PickRouter(room="main", rules=Rules(), directory=PgPickDirectory("main", Access()))
     assert (await router.choose("Vera", datetime.now(UTC))).ranked == ("li_ok",)
