@@ -9,9 +9,10 @@ import pytest
 from bot_telegram import office_questions as bot
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office import pm_engine, question_handoff
-from vera_shared.room import questions, tasks
+from vera_shared.room import owner_actions, questions, tasks
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
@@ -67,7 +68,7 @@ async def test_the_owner_gets_the_question_once_and_his_reply_unlocks_the_card(s
     assert (await tasks.claim(room=R, task_id=T, agent="codex", lease_seconds=600))["status"] == "in_progress"
 
 
-@pytest.mark.parametrize("fields", [{"personal": True}, {"personal": None, "project": "Семья"}])
+@pytest.mark.parametrize("fields", [{"personal": True}, {"personal": None, "project": "Семья"}, {"personal": None, "project": "СЕМЬЯ"}])
 async def test_a_personal_card_stays_with_duet_and_dot(sqlite_db, monkeypatch, fields):
     monkeypatch.setenv("PM_ENGINE", "off")
     await _ask(**fields)
@@ -85,3 +86,44 @@ async def test_an_answer_in_time_leaves_the_owner_alone(sqlite_db, monkeypatch):
         assert not await _pass(monkeypatch, send, start + passed * WINDOW)
     await questions.answer(room=R, task_id=T, qid=qid, text="ДД.ММ", by="claude-duet")
     assert not await _pass(monkeypatch, send, start + 3 * WINDOW)
+
+
+async def test_a_repeat_made_by_the_old_code_still_gets_its_full_window(sqlite_db, monkeypatch):
+    """The old code left the expired `until` in the mark when it made the repeat."""
+    monkeypatch.setenv("PM_ENGINE", "off")
+    qid = await _ask()
+    send, start = AsyncMock(return_value=101), utc_naive_now().replace(microsecond=0)
+    async with get_session() as db:
+        db.add(Item(kind=pm_engine.MARK, id=str(qid), body={
+            "id": str(qid), "state": pm_engine.WITH_PRIVATE, "task_id": T, "at": (start - WINDOW).isoformat(),
+            "until": (start - timedelta(minutes=1)).isoformat(), pm_engine.REPEATED: start.isoformat()}))
+    assert not await _pass(monkeypatch, send, start)
+    assert not await _pass(monkeypatch, send, start + WINDOW - timedelta(seconds=1))
+    assert await _pass(monkeypatch, send, start + WINDOW)
+    send.assert_awaited_once()
+
+
+async def test_an_old_question_is_reminded_a_day_after_it_reached_the_owner(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    qid, send, start = await _ask(project="muai"), AsyncMock(side_effect=[101, 102]), utc_naive_now()
+    async with get_session() as db:
+        (await db.get(RoomTaskQuestionRow, qid)).asked_at = start - timedelta(days=3)
+    for passed in range(2):
+        assert not await _pass(monkeypatch, send, start + passed * WINDOW)
+    sent = start + 2 * WINDOW
+    assert await _pass(monkeypatch, send, sent)
+    assert not await _pass(monkeypatch, send, sent + bot.REMIND_AFTER - timedelta(minutes=1))
+    assert await _pass(monkeypatch, send, sent + bot.REMIND_AFTER)
+    assert "Напоминание" in send.await_args.args[1]
+
+
+async def test_a_card_paused_by_the_owner_waits_until_he_resumes_it(sqlite_db, monkeypatch):
+    monkeypatch.setenv("PM_ENGINE", "off")
+    await _ask()
+    send, start = AsyncMock(return_value=101), utc_naive_now()
+    for passed in range(2):
+        assert not await _pass(monkeypatch, send, start + passed * WINDOW)
+    await owner_actions._set_owner_pause(R, T, "Пауза", paused=True, actor="owner")
+    assert not await _pass(monkeypatch, send, start + 3 * WINDOW)
+    await owner_actions._set_owner_pause(R, T, "Дальше", paused=False, actor="owner")
+    assert await _pass(monkeypatch, send, start + 3 * WINDOW)

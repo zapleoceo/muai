@@ -136,14 +136,14 @@ async def _claim() -> Delivery | None:
 
 
 async def _claim_reminder(db: AsyncSession, jira: list[int]) -> Delivery | None:
-    """Self-pickup projects: one more message about a question that is open for a day."""
+    """Self-pickup projects: one more message a day after the question was sent to the owner."""
     now = utc_naive_now()
     found = (await db.execute(
         select(Question, Task.title, Task.refs, Item)
         .join(Task, and_(Task.room == Question.room, Task.task_id == Question.task_id))
         .join(Item, and_(Item.kind == KIND, Item.id == cast(Question.qid, String)))
         .where(Question.room == office_room(), Question.status == "open", Task.status.not_in(CLOSED),
-               Question.qid.not_in(jira), in_self_pickup(Task.project), Question.asked_at <= now - REMIND_AFTER,
+               Question.qid.not_in(jira), in_self_pickup(Task.project), Item.body["at"].as_string() <= (now - REMIND_AFTER).isoformat(),
                Item.body["state"].as_string().in_(("sent", "unknown")), Item.body[REMINDED].as_string().is_(None))
         .order_by(Question.qid).limit(1).with_for_update(of=Question, skip_locked=True))).first()
     if not found:
