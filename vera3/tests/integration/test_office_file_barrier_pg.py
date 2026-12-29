@@ -1,8 +1,7 @@
-"""The barrier of files on PostgreSQL: of two requests at one moment for a shared file exactly one wins."""
+"""The barrier of files on PostgreSQL: who names a card always gets it, the queue never takes a busy file."""
 from __future__ import annotations
 
 import asyncio
-import itertools
 import statistics
 import sys
 import time
@@ -59,14 +58,14 @@ def _slow_check(monkeypatch):
     """Without the common lock both requests would be between the check and the lease here."""
     from vera_shared.office import file_barrier
 
-    refusal = file_barrier.refusal
+    verdict = file_barrier.verdict
 
     async def _slow(*args, **kwargs):
-        found = await refusal(*args, **kwargs)
+        found = await verdict(*args, **kwargs)
         await asyncio.sleep(0.4)
         return found
 
-    monkeypatch.setattr(file_barrier, "refusal", _slow)
+    monkeypatch.setattr(file_barrier, "verdict", _slow)
 
 
 async def _live(db):
@@ -119,7 +118,7 @@ async def _request(db, way, key, who, monkeypatch):
     ("claim", "claim"), ("claim", "next"), ("claim", "handoff"), ("handoff", "handoff"), ("handoff", "next"),
     ("offer", "claim"), ("offer", "handoff"), ("offer", "next"), ("server", "claim"), ("server", "handoff")],
     ids="-".join)
-async def test_one_of_two_requests_at_one_moment_wins(pg_db, env, monkeypatch, ways):  # noqa: F811
+async def test_of_two_requests_at_one_moment_only_the_queue_gives_way(pg_db, env, monkeypatch, ways):  # noqa: F811
     monkeypatch.setattr("vera_shared.office.dispatch.shadow.ROUTER_TIMEOUT_S", 10.0)
     _rule_on(monkeypatch)
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "office" if "server" in ways else "muai")
@@ -133,8 +132,10 @@ async def test_one_of_two_requests_at_one_moment_wins(pg_db, env, monkeypatch, w
                 for n, way in enumerate(ways)]
     _slow_check(monkeypatch)
     got = await asyncio.wait_for(asyncio.gather(*map(_outcome, requests)), 30)
-    assert sorted(got) == [False, True], got
-    assert len(await _live(pg_db)) == 1
+    named = [way in ("claim", "handoff") for way in ways]
+    assert all(won for won, by_name in zip(got, named, strict=True) if by_name), got
+    assert any(named) or sorted(got) == [False, True], got
+    assert len(await _live(pg_db)) == sum(got)
 
 
 async def test_free_files_do_not_stop_each_other(pg_db, monkeypatch):  # noqa: F811
@@ -144,13 +145,12 @@ async def test_free_files_do_not_stop_each_other(pg_db, monkeypatch):  # noqa: F
 
 
 @pytest.mark.parametrize("mode", ["shadow", "on"])
-async def test_mixed_load_has_no_deadlock_and_no_second_writer(pg_db, monkeypatch, mode):  # noqa: F811
+async def test_mixed_load_has_no_deadlock(pg_db, monkeypatch, mode):  # noqa: F811
     """Claims, renewals, moves, handoffs and pickups of the same cards in every order."""
     from vera_shared.db.models_room import RoomTaskRow as Task
     from vera_shared.room import handoff, tasks
     from vera_shared.room.handoff import HandoffError
     from vera_shared.room.tasks import StaleLease, TaskBusy
-    from vera_shared.timeutil import utc_naive_now
 
     _rule_on(monkeypatch)
     monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
@@ -179,17 +179,6 @@ async def test_mixed_load_has_no_deadlock_and_no_second_writer(pg_db, monkeypatc
             broken.append(exc)
         await _ask(who[n])
 
-    async def _watch():
-        while True:
-            async with pg_db() as s:
-                rows = (await s.execute(select(Task.paths, Task.lease_holder, Task.holder_instance).where(
-                    Task.lease_until > utc_naive_now()))).all()
-            for one, two in itertools.combinations(rows, 2):
-                same = one.lease_holder == two.lease_holder == "dot" and one.holder_instance == two.holder_instance
-                if one.paths == two.paths and not same:
-                    broken.append((one, two))
-            await asyncio.sleep(0.01)
-
     async def _run(n):
         for turn in range(12):
             await _step(n, turn)
@@ -197,10 +186,8 @@ async def test_mixed_load_has_no_deadlock_and_no_second_writer(pg_db, monkeypatc
                 await s.execute(update(Task).where(Task.holder_instance == names[n]).values(
                     status="open", lease_holder=None, lease_until=None, holder_instance=None))
 
-    watch = asyncio.create_task(_watch())
     await asyncio.wait_for(asyncio.gather(*(_run(n) for n in range(3))), 60)
-    watch.cancel()
-    assert not broken if mode == "on" else not [item for item in broken if isinstance(item, Exception)]
+    assert not broken
 
 
 async def test_the_barrier_takes_its_lock_before_any_row(pg_db, monkeypatch):  # noqa: F811
@@ -245,10 +232,12 @@ async def test_a_claim_among_300_cards_stays_quick(pg_db, monkeypatch):  # noqa:
 
 @pytest.mark.parametrize("late_first", [True, False])
 @pytest.mark.parametrize("freed", [True, False])
-async def test_late_write_and_a_claim_over_its_files_never_both_win(pg_db, monkeypatch, late_first, freed):  # noqa: F811
-    """Two cards, two connections: the rows differ, so only the barrier can tell them apart."""
+async def test_a_late_write_and_a_claim_over_its_files_both_pass_with_one_note(
+        pg_db, monkeypatch, late_first, freed):  # noqa: F811
+    """Two cards, two connections: the second one sees the first and says so in its own card."""
     from vera_shared.db.models_room import RoomTaskEventRow as Event
     from vera_shared.db.models_room import RoomTaskRow as Task
+    from vera_shared.office import file_barrier
     from vera_shared.room import tasks, watchdog
     from vera_shared.timeutil import utc_naive_now
 
@@ -264,11 +253,9 @@ async def test_late_write_and_a_claim_over_its_files_never_both_win(pg_db, monke
     first, second = (late, _claim("theirs", "codex")) if late_first else (_claim("theirs", "codex"), late)
     one = asyncio.create_task(first)
     await asyncio.sleep(0.15)
-    results = await asyncio.gather(one, second, return_exceptions=True)
-    assert isinstance(results[0], dict), results
-    assert "files_busy" in str(results[1])
-    assert await _live(pg_db) == (["mine"] if late_first else ["theirs"])
-    if not late_first:
-        assert isinstance(results[1], tasks.StaleLease)
-        async with pg_db() as s:
-            assert await s.scalar(select(Event.data).where(Event.text == "поздний итог")) == {"late_text": True}
+    await asyncio.gather(one, second)
+    assert await _live(pg_db) == ["mine", "theirs"]
+    async with pg_db() as s:
+        noted = list(await s.scalars(select(Event.task_id).where(
+            Event.data["action"].as_string() == file_barrier.SHARED)))
+    assert noted == ["theirs" if late_first else "mine"]
