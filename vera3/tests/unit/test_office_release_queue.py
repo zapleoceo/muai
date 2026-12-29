@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -30,16 +31,18 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.office import pm_lease_refusal
 from vera_shared.office.executors import broker_ci, broker_release_queue
 from vera_shared.office.executors.broker_release_queue import RemarkWatch
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
 from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.office.routing.grants_service import set_project_grants
-from vera_shared.room import release_queue
+from vera_shared.room import release_queue, tasks
 from vera_shared.room.attention import attention
 from vera_shared.room.messages import post_message
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.owner_task_actions import snooze_by_owner
+from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -356,6 +359,17 @@ async def test_a_block_over_the_limit_calls_the_coordinator_once(
     await _poke(_review())
     alerts = [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
     assert len(alerts) == 1 and (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_the_release_owner_takes_a_card_briefed_for_the_developer(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    monkeypatch.setattr(pm_lease_refusal.pm_owner_choice, "policy_for", AsyncMock(return_value={"stage": "issued"}))
+    monkeypatch.setattr(pm_lease_refusal.pm_owner_choice, "selected_target", lambda *_: (PRINCIPAL, "Developer"))
+    with pytest.raises(TaskBusy):
+        await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
+    await tasks.claim(room="main", task_id="t1", agent=OWNER, lease_seconds=600)
+    assert (await _card(sqlite_db)).lease_holder == OWNER
 
 
 async def test_the_coordinator_is_called_after_the_card_is_unlocked(

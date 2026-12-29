@@ -32,7 +32,7 @@ from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_hea
 from vera_shared.office.executors.broker_release import MAX_NOTE, release_target, request_release
 from vera_shared.office.executors.broker_release_queue import RemarkWatch, enter, remarks_since
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
-from vera_shared.office.executors.broker_returns import pickup_returns
+from vera_shared.office.executors.broker_returns import REMARKS_MAX, pickup_returns
 from vera_shared.room import ci_hand_in
 from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.ci_wait import OWNER, CiCheck
@@ -132,7 +132,7 @@ async def _give_back(card: _Card, remarks: str, *, from_base: bool = False) -> N
         s, row = held
         past = await pickup_returns(s, card.room, card.task_id)
         # Возврат по CI закрывает эту сдачу: замечания проверяющих уходят вместе с ним, иначе они потеряются.
-        written = await remarks_since(s, row)
+        written = (await remarks_since(s, row))[1 - REMARKS_MAX:]  # отчёт CI тоже должен поместиться
         if past.reworks < REWORK_LIMIT:
             clear_holder_wait(row)
             return_to_queue(row, by=By.CI, now=utc_naive_now())

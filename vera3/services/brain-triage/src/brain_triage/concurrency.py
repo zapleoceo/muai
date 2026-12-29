@@ -70,7 +70,7 @@ async def _process_one_with_sem(
                 if scoped and isinstance(e, LLMJobPending):
                     error = str(e)[:200]
                 return [(row.id, status, None, error)]
-            return [(row.id, status, None, error)]  # задания нет: сбой Брокера повторяется как обычно
+            return [(row.id, status, None, error)]  # остановленное задание — ScopedJobStopped
         except Exception as e:
             if not scoped:
                 log.warning("Triage failed for event %s: %s", row.id, e)
