@@ -316,3 +316,53 @@ async def test_hint_tells_how_to_write_the_mark(sqlite_db):
     await change(DEP, personal=True, status="in_progress")
     with reading_as(False):
         assert DEP not in (await wait(f"жду {DEP}"))["wait_hint"]
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_claim_milestone_requires_a_real_lease_and_wakes_once(sqlite_db, expired):
+    await held(CARD)
+    await tasks.open_task(room=R, task_id=DEP, agent="dot", project="muai", title=DEP,
+                          paths=None, responsible="claude", auto_pickup=True, next_action="do")
+    await wait(f"claimed={DEP}")
+    now = utc_naive_now() + timedelta(minutes=11 if expired else 1)
+    assert not await free_ready_cards(now)
+    assert (await card()).waiting_until
+    await tasks.claim(task_id=DEP, lease_seconds=14400, **WHO)
+    assert await free_ready_cards(now) == [CARD]
+    assert not await free_ready_cards(now)
+    row = await card()
+    assert not row.waiting_until and not row.waiting_reason
+    if expired:
+        assert row.status == "open" and row.lease_holder is None
+    else:
+        assert row.status == "in_progress" and row.lease_holder == "claude"
+        assert row.fencing_token == 1 and row.next_checkpoint_at <= row.lease_until
+
+
+@pytest.mark.parametrize("case", ["paused", "hold", "new_lease", "pending", "expired", "prose"])
+async def test_claim_wait_safeguards(sqlite_db, case):
+    await held(DEP)
+    await held(CARD)
+    await wait(("See " if case == "prose" else "") + f"claimed={DEP}")
+    now = utc_naive_now() + timedelta(minutes=1)
+    if case == "paused":
+        await change(CARD, waiting_decision_owner="owner")
+    if case == "hold":
+        await change(CARD, recovery_hold=True)
+    if case == "new_lease":
+        await change(CARD, fencing_token=2)
+    if case == "pending":
+        await change(CARD, pending_handoff_to="other")
+    if case == "expired":
+        await change(DEP, lease_until=now)
+    assert not await free_ready_cards(now)
+    assert (await card()).waiting_until
+
+
+async def test_claim_wait_cannot_target_personal_or_self(sqlite_db):
+    await held(CARD)
+    await held(DEP, personal=True)
+    for key in (CARD, DEP):
+        with pytest.raises(ValueError, match="visible active"):
+            await wait(f"claimed={key}")
+    assert not (await card()).waiting_until
