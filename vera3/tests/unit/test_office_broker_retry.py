@@ -547,20 +547,66 @@ async def test_ordinary_executor_is_not_offered_again(sqlite_db, env, monkeypatc
     assert (await _row(sqlite_db, RoomTaskRow, KEY)).note is None
 
 
-async def test_retry_pass_runs_beside_the_others(monkeypatch) -> None:
+async def test_live_and_retry_do_not_wait_for_shadow(monkeypatch) -> None:
     seen: list[str] = []
+    shadow_started = asyncio.Event()
+    shadow_stopped = asyncio.Event()
 
-    def one(name: str, exc: type[BaseException] | None = None):
-        async def run(_router) -> int:
-            seen.append(name)
-            if exc is not None:
-                raise exc
-            return 0
-        return run
+    async def shadow(_router) -> int:
+        shadow_started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            shadow_stopped.set()
+        return 0
 
-    monkeypatch.setattr(live, "shadow_pass", one("shadow"))
-    monkeypatch.setattr(live, "live_pass", one("live", RuntimeError))
-    monkeypatch.setattr(live, "retry_pass", one("retry", asyncio.CancelledError))
+    async def live_once(_router) -> int:
+        await shadow_started.wait()
+        seen.append("live")
+        if len(seen) == 1:
+            raise RuntimeError("a failed live pass must not skip retry")
+        raise asyncio.CancelledError
+
+    async def retry_once(_router) -> int:
+        seen.append("retry")
+        return 0
+
+    monkeypatch.setattr(live, "PASS_INTERVAL_S", 0)
+    monkeypatch.setattr(live, "shadow_pass", shadow)
+    monkeypatch.setattr(live, "live_pass", live_once)
+    monkeypatch.setattr(live, "retry_pass", retry_once)
     with pytest.raises(asyncio.CancelledError):
-        await live.run_forever(router())
-    assert seen == ["shadow", "live", "retry"]
+        async with asyncio.timeout(2):
+            await live.run_forever(router())
+    assert seen == ["live", "retry", "live"]
+    assert shadow_stopped.is_set()
+
+
+async def test_live_does_not_route_until_dependency_is_done(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    from office_e4_synthetic import set_policy
+
+    monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", "claude:primary")
+    await ready_executor()
+    await set_policy(sqlite_db, ["claude"])
+    await open_task(sqlite_db, "prerequisite")
+    await open_task(sqlite_db, "t1")
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, KEY)).depends_on = ["prerequisite"]
+        await s.commit()
+
+    calls: list[str] = []
+    decide = live.decide_bounded
+
+    async def record_decision(router, context, now):
+        calls.append(context.task_id)
+        return await decide(router, context, now)
+
+    monkeypatch.setattr(live, "decide_bounded", record_decision)
+    assert await live.offer_due(router(), "main", "t1") == 0
+    assert calls == []
+
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, ("main", "prerequisite"))).status = "done"
+        await s.commit()
+    assert await live.offer_due(router(), "main", "t1") == 1
+    assert calls == ["t1"]

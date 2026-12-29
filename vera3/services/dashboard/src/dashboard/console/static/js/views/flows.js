@@ -39,27 +39,39 @@ export function flowLine(ctx,p){
     route(ctx,p),box("row between wrap",sub(p.enabled?scheduleText(p):p.trigger==="manual"?"Без расписания":"Автозапуск выключен · "+scheduleText(p)),
       box("row wrap",button("Изменить",()=>editFlow(ctx,p),"plain","edit"),!invalid&&button("Запустить",()=>launch(ctx,p),"primary","play"))));
 }
-export function editFlow(ctx,p,first){
+const architectReview = {
+  id: "architect-review",
+  title: "Архитектурный обзор",
+  trigger: "interval",
+  interval_minutes: 360,
+  prompt: "Проверь недавние изменения по модулям, метрики, CI и инциденты. Оцени SOLID/DRY, скорость, безопасность и логику. Читай только разрешённые матрицей личные проекты, кроме IT STEP. Сверь карточки, PR и паузы. Только для доказанного упрощения укажи факт, файл, эффект, критерий, минимальное ТЗ, оценку, тест и откат. Предложения ждут одобрения владельца в личном Telegram. Ничего не передавай PM самостоятельно. При отсутствии находок оставь результат в журнале. Не создавай дубли и пустые задачи. Не меняй код и не выкладывай.",
+};
+export function editFlow(ctx,p,first,preset){
   if(!ctx.agents.length){toast("Сначала добавьте агента");return;}
-  const fresh=()=>({agent:"",prompt:"",review:true});
-  const steps=p?p.steps.map(({agent,prompt,review})=>({agent,prompt,review})):[{...fresh(),agent:first||""}];
-  const title=input("Например, обзор за неделю",{value:p?.title||"",maxLength:80,required:true});
-  const trigger=select([["manual","Вручную"],...TIMED_KINDS],p?.trigger||"manual");
-  const timing=scheduleFields(p || undefined);
+  const fresh=()=>({agent:"",prompt:preset?.prompt||"",review:true,read_only:!!preset});
+  const steps=p?p.steps.map(({agent,prompt,review,models,read_only})=>({agent,prompt,review,models,read_only})):[{...fresh(),agent:first||""}];
+  const title=input("Например, обзор за неделю",{value:p?.title||preset?.title||"",maxLength:80,required:true});
+  const trigger=select([["manual","Вручную"],...TIMED_KINDS],p?.trigger||preset?.trigger||"manual");
+  const timing=scheduleFields(p || preset);
   const enabled=h("input",{type:"checkbox",checked:!!p?.enabled&&!stale(ctx,p)});
   const priority=select([["batch","Общая очередь"],["interactive","Сразу"]],p?.priority||"batch");
-  const id=p?.id||crypto.randomUUID(),stepsNode=box("stack");
+  const id=p?.id||preset?.id||crypto.randomUUID(),stepsNode=box("stack");
   const scheduleNode=box("stack",timing.node,h("label",{class:"check"},enabled,"Включить автозапуск"),
     !planned(ctx)&&box("note",PLANNER_OFF));
   trigger.onchange=()=>{scheduleNode.hidden=trigger.value==="manual";timing.sync(trigger.value,!scheduleNode.hidden);};
   trigger.onchange();
   const add=button("Добавить этап",()=>{if(steps.length<8){steps.push(fresh());draw();}},"plain","plus");
   function draw(){
-    add.disabled=steps.length>=8||steps.length>=ctx.agents.length;
+    add.disabled=id===architectReview.id||steps.length>=8||steps.length>=ctx.agents.length;
     stepsNode.replaceChildren(...steps.map((step,i)=>{
       const agent=select([["","Выберите сотрудника"],...ctx.agents.map(a=>[a.agent_def_id,a.name+" · "+a.policy.role+(a.active?"":" (черновик)")])],step.agent);
       agent.required=true;
       const prompt=h("textarea",{rows:2,required:true,value:step.prompt,maxLength:5000,placeholder:"Что сотрудник должен сделать и вернуть?"});
+      const models=input("ID моделей через запятую",{value:(step.models||[]).join(", ")});
+      models.oninput=()=>{step.models=[...new Set(models.value.split(",").map(id=>id.trim()).filter(Boolean))];};
+      const readOnly=h("input",{type:"checkbox",checked:!!step.read_only});
+      readOnly.disabled=id===architectReview.id;
+      readOnly.onchange=()=>step.read_only=readOnly.checked;
       const gate=h("input",{type:"checkbox",checked:step.review});
       agent.onchange=()=>{step.agent=agent.value;draw();};prompt.oninput=()=>step.prompt=prompt.value;gate.onchange=()=>step.review=gate.checked;
       const allowed=i===0?null:person(ctx,steps[i-1].agent)?.policy.peers;
@@ -69,7 +81,7 @@ export function editFlow(ctx,p,first){
         i<steps.length-1&&button("Ниже",()=>move(1),"text"),steps.length>1&&tool("Удалить этап","close",()=>{steps.splice(i,1);draw();})),
         agent,allowed&&sub("Могут принять · "+(allowed.map(k=>name(ctx,k)).join(", ")||"никто")),
         warning&&box("error","Передача не разрешена. Измените получателей у предыдущего сотрудника."),
-        prompt,i<steps.length-1&&h("label",{class:"check"},gate,"Согласовать передачу со мной"));
+        prompt,h("label",{class:"check"},readOnly,"Только чтение"),label("Модели",models,"Пусто — модель сотрудника. Несколько моделей чередуются по запускам."),i<steps.length-1&&h("label",{class:"check"},gate,"Согласовать передачу со мной"));
     }));
   }
   draw();
@@ -98,7 +110,7 @@ function showRun(ctx,row){
     }catch(err){slot.replaceChildren(errorPanel(err,refresh));}
   }
   function paint(r){
-    const review=r.state==="review",result=box("note","Получаем результат…"),err=box("error");
+    const audit=r.plan===architectReview.id,review=r.state==="review",result=box("note","Получаем результат…"),err=box("error");
     async function decide(action){
       const controls=[...slot.querySelectorAll("button")];
       controls.forEach(b=>b.disabled=true);
@@ -110,13 +122,15 @@ function showRun(ctx,row){
     const yes=button("Подтвердить передачу",()=>decide("continue"),"primary","check");yes.disabled=true;
     const no=button("Остановить",()=>decide("stop"),"plain danger","pause");
     if(review||r.state==="done")(r.department?api("studio/runs/"+r.id).then(x=>({text:x.answer,status:x.state})):api("studio/jobs/"+r.jobs.at(-1))).then(j=>{
-      result.textContent=j.text||"Результат пуст";if(r.state==="done"&&j.text)result.after(button("Создать задачу в Офисе",()=>ctx.draft(r.title,j.text),"plain","tasks"));yes.disabled=!j.text||j.status!=="done";
+      result.textContent=j.text||"Результат пуст";if(!audit&&r.state==="done"&&j.text)result.after(button("Создать задачу в Офисе",()=>ctx.draft(r.title,j.text),"plain","tasks"));yes.disabled=!j.text||j.status!=="done";
     }).catch(e=>result.textContent=e.message);
     slot.replaceChildren(box("stack",box("row between",sub(stamp(r.at)+" · версия "+r.revision),state(r)),
-      ...r.steps.map((s,i)=>box("row",face(s.agent),box("copy",h("b",{},(i+1)+". "+name(ctx,s.agent)),sub(s.prompt)),r.jobs[i]&&button("№"+r.jobs[i],()=>ctx.job(r.jobs[i],ctx.team.attempts.find(x=>x.job_id===r.jobs[i])),"text"),i===r.index&&state(r))),
+      ...r.steps.map((s,i)=>box("row",face(s.agent),box("copy",h("b",{},(i+1)+". "+name(ctx,s.agent)),sub(s.prompt)),i===r.index&&state(r))),
+      box("row wrap",...r.jobs.map(job=>button("№"+job,()=>ctx.job(job,ctx.team.attempts.find(x=>x.job_id===job)),"text"))),
       (review||r.state==="done")&&result,
-      review&&box("note",name(ctx,r.steps[r.index].agent)+" → "+name(ctx,r.steps[r.index+1].agent)+" · будет передано до 24 000 символов."),
-      box("row wrap",review&&yes,["queued","running","review"].includes(r.state)&&no,tool("Обновить","refresh",refresh)),err,
+      review&&audit&&box("note","Решение по каждой версии принимается в личном Telegram Веры."),
+      review&&!audit&&box("note",name(ctx,r.steps[r.index].agent)+" → "+name(ctx,r.steps[r.index+1].agent)+" · будет передано до 24 000 символов."),
+      box("row wrap",review&&!audit&&yes,["queued","running","review"].includes(r.state)&&no,tool("Обновить","refresh",refresh)),err,
       h("h3",{},"События"),...r.events.slice().reverse().map(e=>box("row wrap",sub(stamp(e.at)),h("b",{},name(ctx,r.steps[e.index].agent)),span(e.message)))));
     clearTimeout(slot.timer);if(live(r))slot.timer=setTimeout(refresh,4000);
   }
@@ -129,7 +143,9 @@ export function attemptList(ctx,rows){
 }
 export function flowView(ctx,k,data){
   const add=ctx.agents.length?button("Новый процесс",()=>editFlow(ctx),"primary","plus"):button("К агентам",()=>ctx.open("team","agents-live"),"plain","team");
-  if(k==="flows")return box("pad",box("row wrap between",h("h1",{},"Процессы"),add),data.plans.length>0&&box("row wrap",sub("→ Передать автоматически"),sub("✓ → Запросить согласование"),sub("Итог доступен в журнале")),
+  const reviewSetup=ctx.agents.length>0&&!data.plans.some(p=>p.id===architectReview.id)&&
+    button("Настроить архитектурный обзор",()=>editFlow(ctx,null,null,architectReview),"plain");
+  if(k==="flows")return box("pad",box("row wrap between",h("h1",{},"Процессы"),add,reviewSetup),data.plans.length>0&&box("row wrap",sub("→ Передать автоматически"),sub("✓ → Запросить согласование"),sub("Итог доступен в журнале")),
     ...data.plans.map(p=>flowLine(ctx,p)),!data.plans.length&&empty("Нет настроенных процессов."));
   if(k==="schedule"){
     const daily=data.schedules||[], rules=data.duty_rules||[];
@@ -151,7 +167,7 @@ export function flowView(ctx,k,data){
       const first=run.events?.find(event=>event.state==="running");
       if(run.trigger==="schedule"&&first&&!last.has(run.plan))last.set(run.plan,{started_at:first.at,state:run.state});
     }
-    return box("pad stack",box("row between wrap",h("h1",{},"Расписания и правила"),add),
+    return box("pad stack",box("row between wrap",h("h1",{},"Расписания и правила"),add,reviewSetup),
       sub("Следующие запуски показаны в поясах правил"),!planned(ctx)&&box("note",PLANNER_OFF),
       box("row wrap",button("Центр автоматизации",()=>ctx.open("team","automation"),"primary","settings"),
         button("Роли и дежурства",()=>ctx.open("duties"),"plain","links")),

@@ -49,6 +49,17 @@ async def rows(kind: str, limit: int | None = None, *, pending: bool = False, st
         return await repo.list_bodies(s, kind, limit, ACTIVE if pending else states)
 
 
+async def plan_busy(plan: str) -> bool:
+    async with _use() as session:
+        states = ACTIVE if plan == "architect-review" else (*ACTIVE, "review")
+        return await repo.plan_busy(session, plan, states)
+
+
+async def count_plan_runs(plan: str) -> int:
+    async with _use() as session:
+        return await repo.count_plan_runs(session, plan)
+
+
 async def recent_runs() -> list[Row]:
     async with _use() as s:
         latest = await repo.list_bodies(s, "run", RECENT_RUNS)

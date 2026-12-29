@@ -17,7 +17,9 @@ def templates(agents: list[Row], plans: list[Row], used: set[str], launched: set
         original["rev"] = 1
         for step in original["steps"]:
             step.update(version=1, policy=1)
-        if {k: v for k, v in plan.items() if k not in {"id", "at", "next"}} == original:
+        saved = {k: v for k, v in plan.items() if k not in {"id", "at", "next"}}
+        saved["steps"] = [{"models": [], "read_only": False, **step} for step in plan["steps"]]
+        if saved == original:
             paused.add(key)
     required = used | {step["agent"] for p in plans if p["id"] not in paused for step in p["steps"]}
     roles = {"staff-" + slug: (name, f"Зона ответственности: {zone}\n{prompt}")

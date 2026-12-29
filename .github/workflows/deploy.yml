@@ -808,11 +808,24 @@ jobs:
       contents: read
     steps:
       - name: Start the full tests of master
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         # Свежий master, а не SHA выкладки: слитая следом документация прогон не запускает, а чужой SHA его пропустил бы.
         run: |
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?event=workflow_dispatch&head_sha=$head&per_page=100"
+          if same="$(gh api "$runs" | python3 -c '
+          import json, sys
+          runs = json.load(sys.stdin)["workflow_runs"]
+          same = any(r["head_sha"] == sys.argv[1] and r["head_branch"] == "master"
+                     and r["display_title"] == "Full tests of master"
+                     and (r["status"] != "completed" or r["conclusion"] == "success") for r in runs)
+          print("yes" if same else "no")
+          ' "$head")" && [ "$same" = yes ]; then
+            echo "Full checks already running or successful for $head"
+            exit 0
+          fi
           gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true -f receipt_sha="$head"
 
   # ─── 5. Deploy ───────────────────────────────────────────────────────────

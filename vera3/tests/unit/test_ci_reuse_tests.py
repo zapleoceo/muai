@@ -374,6 +374,32 @@ def test_browser_base_covers_coalesced_merges_and_rejects_partial_proof(repo):
     assert module["_browser_base"](REPO, head, fetch) == base
 
 
+@pytest.mark.parametrize(("change", "expected"), [
+    ({}, "yes"),
+    ({"status": "queued", "conclusion": None}, "yes"),
+    ({"status": "in_progress", "conclusion": None}, "yes"),
+    ({"conclusion": "cancelled"}, "no"),
+    ({"conclusion": "failure"}, "no"),
+    ({"conclusion": "skipped"}, "no"),
+    ({"head_sha": "b" * 40}, "no"),
+    ({"head_branch": "topic"}, "no"),
+    ({"display_title": "Superseded background dispatch"}, "no"),
+])
+def test_background_dispatch_reuses_only_same_full_run(change, expected):
+    workflow = yaml.safe_load(
+        (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    step = workflow["jobs"]["full-after-merge"]["steps"][0]
+    script = step["run"].split("python3 -c '", 1)[1].split("'", 1)[0]
+    row = {"head_sha": "a" * 40, "head_branch": "master", "display_title": "Full tests of master",
+           "status": "completed", "conclusion": "success"}
+    response = subprocess.run(
+        [sys.executable, "-c", script, row["head_sha"]], input=json.dumps({"workflow_runs": [row | change]}),
+        capture_output=True, text=True, check=True)
+    assert response.stdout.strip() == expected
+    assert "event=workflow_dispatch&head_sha=$head" in step["run"]
+    assert step["run"].index("exit 0") < step["run"].index("gh workflow run")
+
+
 def test_deploy_needs_the_proof_or_every_green_test():
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
