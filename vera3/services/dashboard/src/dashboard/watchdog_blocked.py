@@ -1,4 +1,4 @@
-"""One dispatcher signal per unresolved personal block, in the existing watchdog."""
+"""One decision per unresolved block: back to the queue, a question to its holder, or a visible reason."""
 from __future__ import annotations
 
 import logging
@@ -11,8 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.inbox.delivery import coordinator
-from vera_shared.office.dispatcher_names import DISPATCHER
+from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_recovery import recover
 from vera_shared.office.self_pickup import is_self_pickup
@@ -25,7 +24,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
-from dashboard import pm_waiting
+from dashboard import pm_blockers, pm_waiting
 from dashboard.console.areas import PERSONAL, AreaRules, area_of, load_rules
 
 log = logging.getLogger(__name__)
@@ -88,13 +87,11 @@ async def _send(room: str, key: str, now: datetime, rules: AreaRules | None = No
             return False
         if await recover(db, row, label, now):
             return True
-        pick = await coordinator.choose(db, now, DISPATCHER)
-        target = pick.name
         due = now + _CONTROL
         # Self-pickup: the signal must not name an owner or delay a dependency recovery.
         own = is_self_pickup(row.project)
-        if not own and pick.owner and not (row.responsible or "").strip():
-            row.responsible = pick.owner
+        if not own and not (row.responsible or "").strip():
+            row.responsible = SERVER_DISPATCHER
         if is_personal(row):
             # The coordinators share the developer account. The card keeps one visible reason instead.
             await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
@@ -103,26 +100,44 @@ async def _send(room: str, key: str, now: datetime, rules: AreaRules | None = No
                                data={"action": "blocked_dispatch", "state": "blocked", "due": due.isoformat(),
                                      "parked": pm_waiting.PRIVATE, "responsible": row.responsible})
             return True
-        if not pick.recipient:
-            return False  # every coordinator is gone, the signal waits for the first one to return
+        held = pm_blockers.held(row, now)
         if not own:
             if not row.next_checkpoint_at or row.next_checkpoint_at <= now:
                 row.next_checkpoint_at = due
             else:
                 due = min(due, row.next_checkpoint_at)
             row.updated_at = now
-        body = (f"{target}, до {due:%d.%m %H:%M} UTC проверь блокировку, "
-                "помоги ответственному или передай задачу свободному исполнителю. "
-                "Запиши результат и следующий шаг в этой карточке.")
+        target = (row.holder_session or row.lease_holder) if held else SERVER_DISPATCHER
+        body = (f"{target}, карточка заблокирована. До {due:%d.%m %H:%M} UTC запиши, что мешает и что нужно "
+                "для продолжения. Если помеха снята, продолжай работу. Если нет, верни карточку в очередь."
+                if held else pm_waiting.REASONS[pm_waiting.PM])
         await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
                            fencing_token=row.fencing_token, source_kind=SERVICE, text=body,
                            data={"action": "blocked_dispatch", "dispatcher": target,
-                                 "due": due.isoformat(), "responsible": row.responsible})
-        # The recipient is a Room agent. Its watcher uses status=blocked to deliver to the coordinator.
+                                 "due": due.isoformat(), "responsible": row.responsible, "state": "blocked",
+                                 "parked": pm_waiting.HOLDER if held else pm_waiting.PM})
+        if not held:
+            return True
         digest = sha256(f"{key}|{row.fencing_token}|{episode[0]}".encode()).hexdigest()[:32]
         await add_message(db, room=room, task_id=key, message_id=f"watchdog-block-{digest}",
-                          from_agent="watchdog", to_agent=pick.recipient, body=body, status="blocked")
+                          from_agent="watchdog", to_agent=row.lease_holder, body=body, status="request")
         return True
+
+
+async def _return_remarks(keys: list[str], room: str, now: datetime) -> list[str]:
+    """QA may refuse the work long after the block was signalled, so this does not depend on the episode."""
+    returned = []
+    for key in keys:
+        try:
+            async with get_session() as db:
+                row = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
+                if row and _eligible(row, now) and not await attestation_for(db, room, key):
+                    label = (await attention_map(db, [row], now))[room, key]
+                    if await pm_blockers.requeue(db, row, label, now):
+                        returned.append(key)
+        except Exception:
+            log.exception("Blocked card %s/%s: remarks were not returned", room, key)
+    return returned
 
 
 async def dispatch_blocked(now: datetime | None = None) -> list[str]:
@@ -135,11 +150,15 @@ async def dispatch_blocked(now: datetime | None = None) -> list[str]:
                 if _eligible(r, now) and area_of(r, rules) == PERSONAL]
         if not rows:
             return []
+    sent = await _return_remarks([r.task_id for r in rows if not pm_blockers.held(r, now)], room, now)
+    async with get_session() as db:
+        rows = [r for r in rows if r.task_id not in sent]
+        if not rows:
+            return sent
         attention = await attention_map(db, rows, now)
         rows = [r for r in rows if attention[room, r.task_id].state == "blocked"]
         episodes = await _episodes(db, rows) if rows else {}
     due = sorted((at, key) for key, (_, at) in episodes.items() if at <= now - _GRACE)
-    sent = []
     due.sort(key=lambda item: now - item[0] >= 2 * _GRACE)
     for at, key in due:
         try:
