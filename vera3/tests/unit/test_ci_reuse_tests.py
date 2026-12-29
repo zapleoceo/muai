@@ -384,7 +384,7 @@ def _gh(tools: Path, heads: dict[int, str], reviews: dict[int, list[dict[str, st
     gh.write_text(f'#!/usr/bin/env bash\necho "${{*//[[:space:]]/ }}" >> "{at}/calls"\n'
                   'if [ "$2" = --paginate ]; then pr="${3%/reviews}"; pr="${pr##*/}"\n'
                   f'  jq -r "$5" "{at}/reviews-$pr.json" && [ "$pr" != {cut} ]; exit; fi\n'
-                  f'case "$2" in\n{cases}  *) exit 1;;\nesac\n', encoding="utf-8")
+                  f'case "$2" in\n{cases}  *) exit 1;;\nesac\n', encoding="utf-8", newline="\n")
     gh.chmod(0o755)
     return dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
 
