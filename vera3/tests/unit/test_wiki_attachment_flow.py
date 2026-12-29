@@ -68,6 +68,33 @@ async def test_live_rights_canonical_identity_and_stale_reference(database):
         assert src.original == b"original"
 
 
+@pytest.mark.parametrize("operation,waits", [("attach", "resolve"), ("listing", "resolve"), ("preview", "resolve"),
+                                             ("preview", "read"), ("download", "resolve"), ("download", "read")])
+@pytest.mark.asyncio
+async def test_section_closed_while_the_source_answers(database, operation, waits):
+    src = SyntheticMedia()
+    with database.begin() as conn:
+        conn.execute(text("CREATE TABLE entity_aliases (entity_id INTEGER, source TEXT, identifier TEXT)"))
+    with Session(database) as db:
+        api = Attachments(TestSessionAdapter(db), DOT, src)
+        if operation != "attach":
+            await api.attach(1, "mock-alias", "", "", True)
+            db.commit()
+        answer = getattr(src, waits)
+
+        async def closing(*args):
+            with database.begin() as other:
+                other.execute(text("UPDATE wiki_sections SET personal=1 WHERE id=1"))
+            return await answer(*args)
+
+        setattr(src, waits, closing)
+        call = {"attach": lambda: api.attach(1, "mock-alias", "", "", True),
+                "listing": lambda: api.listing(1, 0, 10)}.get(operation, lambda: api.content(1, "mock:1", operation))
+        with pytest.raises(NotFound, match="no such section"):
+            await call()
+        assert db.scalar(text("SELECT count(*) FROM wiki_attachments")) == (operation != "attach")
+
+
 @pytest.mark.parametrize("kind,size,accept", [("image", MAX_BYTES+1, False), ("script", 1, False),
                                              ("document", 0, True), ("link", 0, True), ("image", None, True)])
 @pytest.mark.asyncio

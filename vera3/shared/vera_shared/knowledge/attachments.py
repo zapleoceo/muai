@@ -63,6 +63,7 @@ class Attachments:
         media = await self.source.resolve(self.actor, reference, "attach")
         if media is None or not available(media):
             raise NotFound("attachment unavailable")
+        await open_section(self.db, self.actor, section)  # it may have been closed while the source answered
         await repo.attach(self.db, section, media.asset_id, caption, purpose, media.revision)
         if await repo.bound_revision(self.db, section, media.asset_id) != media.revision:
             raise NotFound("existing attachment requires renewal")
@@ -85,6 +86,7 @@ class Attachments:
             if media and available(media) and (media.asset_id, media.revision) == (asset_id, revision):
                 items.append({**asdict(media), "date": media.date.isoformat(), "caption": caption,
                               "purpose": purpose})
+        await open_section(self.db, self.actor, section)
         return {"attachments": items, "closed": len(rows[:limit]) - len(items),
                 "next_offset": offset + limit if len(rows) > limit else None}
 
@@ -103,4 +105,5 @@ class Attachments:
         data = await self.source.read(self.actor, asset_id, revision, action, MAX_BYTES)
         if data is None or len(data) > MAX_BYTES:
             raise NotFound("attachment unavailable")
+        await open_section(self.db, self.actor, section)
         return media, data
