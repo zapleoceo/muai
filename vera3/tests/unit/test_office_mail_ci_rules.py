@@ -164,3 +164,10 @@ async def test_answer_that_is_not_json_counts_as_unavailable():
     async with ci_github.client(page) as http:
         with pytest.raises(ci_github.GithubUnavailable):
             await ci_github.fetch_run(http, "zapleoceo/muai", 19)
+
+
+def test_a_failure_after_the_merge_names_the_commit_to_revert():
+    command = f"git revert -m 1 {SHA}"
+    assert command in summary(run(event="push", head_branch="master"), (191,), ("deploy",))
+    assert command not in summary(run(), (191,), ("deploy",))
+    assert command not in summary(run(event="push", head_branch="fix/duet"), (), ("deploy",))

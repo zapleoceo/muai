@@ -1,4 +1,4 @@
-"""Production may reuse the required premerge checks for the exact tested tree."""
+"""Production ships a merged pull request that passed the full CI on its own head."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,6 @@ import runpy
 import shutil
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -16,11 +15,9 @@ import yaml
 VERA = Path(__file__).resolve().parents[2]
 SCRIPT = VERA / "scripts" / "ci_reuse_tests.py"
 module = runpy.run_path(str(SCRIPT))
-head_of, already_tested = module["tested_head"], module["already_tested"]
-NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)
-REPO, SHA, TREE = "owner/repo", "a" * 40, "d" * 40
-JOBS = ["typecheck", *module["REQUIRED"]]
-CORE_JOBS = [{"name": name, "conclusion": "success"} for name in module["CORE_JOBS"]]
+merged_head, passed_full_ci = module["merged_head"], module["passed_full_ci"]
+REPO, SHA = "owner/repo", "a" * 40
+FULL_RUN = [{"name": name, "conclusion": "success"} for name in module["FULL_RUN_JOBS"]]
 
 
 @pytest.fixture
@@ -46,10 +43,21 @@ def repo(tmp_path, monkeypatch):
     return git, commit, before, topic
 
 
-def test_merge_commit_with_the_same_tree_names_the_tested_commit(repo):
-    git, _, before, topic = repo
-    git("merge", "-q", "--no-ff", "-m", "release", topic)
-    assert head_of(git("rev-parse", "HEAD"), before) == topic
+def test_merge_names_the_pull_request_commit_even_if_master_moved(repo):
+    git, commit, before, topic = repo
+    git("merge", "-q", "--no-ff", "-m", "first", topic)
+    assert merged_head(git("rev-parse", "HEAD"), before) == topic
+    git("reset", "-q", "--hard", before)
+    moved = commit("other")
+    git("merge", "-q", "--no-ff", "-m", "second", topic)
+    assert merged_head(git("rev-parse", "HEAD"), moved) == topic
+
+
+def test_a_push_that_is_not_one_merge_names_nothing(repo):
+    git, commit, before, topic = repo
+    assert merged_head(commit("direct"), before) is None
+    git("merge", "-q", "--no-ff", "-m", "after a direct commit", topic)
+    assert merged_head(git("rev-parse", "HEAD"), before) is None
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
@@ -73,114 +81,43 @@ def test_rerun_checkout_receipt_reads_both_parents_from_a_shallow_clone(repo, tm
     assert (checkout / "output").read_text().startswith(f"name=qa-checkout-v2-2-{merge}-{base}-{topic}-{tree}-")
 
 
-def test_squash_moved_master_and_edited_merge_run_every_test(repo):
-    git, commit, before, topic = repo
-    git("merge", "-q", "--squash", topic)
-    git("commit", "-qm", "squash")
-    assert head_of(git("rev-parse", "HEAD"), before) is None
-    git("reset", "-q", "--hard", before)
-    git("merge", "-q", "--no-ff", "--no-commit", topic)
-    (Path.cwd() / "feature").write_text("changed while merging")
-    git("add", ".")
-    git("commit", "-qm", "edited")
-    assert head_of(git("rev-parse", "HEAD"), before) is None
-    git("reset", "-q", "--hard", before)
-    moved = commit("other")
-    git("merge", "-q", "--no-ff", "-m", "release", topic)
-    head = git("rev-parse", "HEAD")
-    assert head_of(head, moved) is None
-    assert head_of(head, before) is None
-
-
-def api(run=None, jobs=None, trees=(TREE,), missing=0, *, runs_count=1, copies=1, artifacts_missing=0):
+def api(run=None, jobs=None, missing=0):
     entry = {"id": 7, "event": "pull_request", "conclusion": "success", "head_sha": SHA,
-             "path": ".github/workflows/deploy.yml", "head_branch": "release/1",
-             "head_repository": {"full_name": REPO}, "updated_at": "2026-12-24T11:00:00Z"}
-    entry.update(run or {})
-    listed = [{"name": name, "conclusion": "success"} for name in JOBS] if jobs is None else jobs
+             "path": ".github/workflows/deploy.yml", "head_repository": {"full_name": REPO}} | (run or {})
+    listed = FULL_RUN if jobs is None else jobs
 
     def fetch(path):
-        if path.endswith("/jobs?per_page=100"):
+        if path.endswith("/runs/7/jobs?per_page=100"):
             return {"total_count": len(listed) + missing, "jobs": listed}
-        if path.endswith("/artifacts?per_page=100"):
-            names = ["coverage-1", *(f"tested-tree-{tree}" for tree in trees)]
-            return {"total_count": len(names) + artifacts_missing, "artifacts": [{"name": name} for name in names]}
-        return {"total_count": runs_count, "workflow_runs": [entry] * copies}
+        assert f"head_sha={SHA}&" in path
+        return {"total_count": 1, "workflow_runs": [entry]}
     return fetch
 
 
-def test_green_release_run_is_reused():
-    assert already_tested(REPO, SHA, TREE, api(), NOW)
+def test_green_full_run_of_the_head_is_enough():
+    chromium = [{"name": "console-e2e", "conclusion": "skipped"}, {"name": "typecheck", "conclusion": "success"}]
+    assert passed_full_ci(REPO, SHA, api())
+    assert passed_full_ci(REPO, SHA, api(jobs=[*FULL_RUN, *chromium]))
 
 
 @pytest.mark.parametrize("run", [
     {"conclusion": "failure"}, {"conclusion": None}, {"event": "push"}, {"head_sha": "b" * 40},
-    {"path": ".github/workflows/other.yml"}, {"head_branch": "claude/x"},
-    {"head_repository": {"full_name": "fork/repo"}}, {"head_repository": None},
-    {"updated_at": (NOW - timedelta(hours=25)).isoformat()},
+    {"path": ".github/workflows/other.yml"}, {"head_repository": {"full_name": "fork/repo"}}, {"head_repository": None},
 ])
 def test_any_other_run_is_not_a_proof(run):
-    assert not already_tested(REPO, SHA, TREE, api(run), NOW)
+    assert not passed_full_ci(REPO, SHA, api(run))
 
 
-@pytest.mark.parametrize("name", module["REQUIRED"])
-def test_a_missing_skipped_or_doubled_job_is_not_a_proof(name):
-    jobs = [{"name": job, "conclusion": "skipped" if job == name else "success"} for job in JOBS]
-    green = [{**job, "conclusion": "success"} for job in jobs]
-    for listing in (jobs, [job for job in green if job["name"] != name],
-                    [*green, {"name": name, "conclusion": "success"}]):
-        assert not already_tested(REPO, SHA, TREE, api(jobs=listing), NOW)
-
-
-def test_a_cut_listing_or_another_tree_is_not_a_proof():
-    assert not already_tested(REPO, SHA, TREE, api(missing=1), NOW)
-    for trees in ((), ("e" * 40,), (TREE, "e" * 40)):
-        assert not already_tested(REPO, SHA, TREE, api(trees=trees), NOW)
-
-
-@pytest.mark.parametrize(("suffix", "all_jobs", "browser_required", "expected"), [
-    ("-browser", True, True, True),
-    ("-browser", True, False, True),
-    ("-browser", False, False, False),
-    ("-no-browser", False, False, True),
-    ("-no-browser", False, True, False),
-    ("-no-browser", True, True, False),
-    ("", True, False, False),
-])
-def test_explicit_profile_on_a_same_repo_topic_branch(suffix, all_jobs, browser_required, expected):
-    fetch = api({"head_branch": "claude/x"}, jobs=None if all_jobs else CORE_JOBS, trees=(TREE + suffix,))
-    assert already_tested(REPO, SHA, TREE, fetch, NOW, browser_required=browser_required) is expected
-
-
-def test_legacy_release_proof_always_requires_browser_jobs():
-    assert already_tested(REPO, SHA, TREE, api(), NOW, browser_required=False)
-    assert not already_tested(REPO, SHA, TREE, api(jobs=CORE_JOBS), NOW, browser_required=False)
-
-
-@pytest.mark.parametrize("missing_job", module["CORE_JOBS"])
-def test_no_browser_proof_still_requires_every_core_job(missing_job):
-    jobs = [job for job in CORE_JOBS if job["name"] != missing_job]
-    fetch = api(jobs=jobs, trees=(TREE + "-no-browser",))
-    assert not already_tested(REPO, SHA, TREE, fetch, NOW, browser_required=False)
-
-
-@pytest.mark.parametrize("fixture_args", [
-    {"run": {"head_repository": {"full_name": "fork/repo"}}},
-    {"runs_count": 2},
-    {"runs_count": 2, "copies": 2},
-    {"artifacts_missing": 1},
-    {"trees": (TREE + "-no-browser", TREE + "-no-browser")},
-    {"trees": (TREE + "-no-browser", TREE + "-browser")},
-    {"trees": (TREE + "-no-browser", TREE)},
-    {"trees": (TREE + "-unknown",)},
-])
-def test_an_incomplete_or_ambiguous_profile_is_not_a_proof(fixture_args):
-    options = {"jobs": CORE_JOBS, "trees": (TREE + "-no-browser",)} | fixture_args
-    assert not already_tested(REPO, SHA, TREE, api(**options), NOW, browser_required=False)
+@pytest.mark.parametrize("name", module["FULL_RUN_JOBS"])
+def test_a_quick_run_or_a_missing_job_is_not_a_full_run(name):
+    without = [job for job in FULL_RUN if job["name"] != name]
+    for jobs in (without, [*without, {"name": name, "conclusion": "skipped"}], [*FULL_RUN, FULL_RUN[0]]):
+        assert not passed_full_ci(REPO, SHA, api(jobs=jobs))
+    assert not passed_full_ci(REPO, SHA, api(missing=1))
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])
-def test_cli_answers_false_when_it_cannot_prove(repo, event):
+def test_cli_answers_false_when_it_cannot_ask_github(repo, event):
     git, _, before, topic = repo
     git("merge", "-q", "--no-ff", "-m", "release", topic)
     env = dict(os.environ, CI_EVENT=event, CI_HEAD=git("rev-parse", "HEAD"), CI_BEFORE=before)
@@ -189,22 +126,21 @@ def test_cli_answers_false_when_it_cannot_prove(repo, event):
     assert answer.strip() == "false"
 
 
-@pytest.mark.parametrize(("flag", "answer"), [(None, "false"), ("true", "false"),
-                                              ("false", "true"), ("False", "false")])
-def test_cli_requires_browser_unless_the_push_explicitly_allows_no_browser(monkeypatch, capsys, flag, answer):
-    fetch = api({"updated_at": datetime.now(UTC).isoformat()}, jobs=CORE_JOBS, trees=(TREE + "-no-browser",))
+def test_cli_ships_two_pull_requests_merged_one_after_another(repo, monkeypatch, capsys):
+    git, commit, before, first = repo
+    git("checkout", "-qb", "second", before)
+    second = commit("second")
+    git("checkout", "-q", "master")
     main = module["main"]
-    monkeypatch.setitem(main.__globals__, "tested_head", lambda *_: SHA)
-    monkeypatch.setitem(main.__globals__, "_git", lambda *_: TREE)
-    monkeypatch.setitem(main.__globals__, "_fetch", fetch)
-    for key, value in {"CI_EVENT": "push", "CI_HEAD": "merge", "CI_BEFORE": "base", "GITHUB_REPOSITORY": REPO}.items():
-        monkeypatch.setenv(key, value)
-    if flag is None:
-        monkeypatch.delenv("CI_BROWSER_REQUIRED", raising=False)
-    else:
-        monkeypatch.setenv("CI_BROWSER_REQUIRED", flag)
-    main()
-    assert capsys.readouterr().out.strip() == answer
+    monkeypatch.setitem(main.__globals__, "passed_full_ci", lambda _, head, __: head in (first, second))
+    monkeypatch.setenv("CI_EVENT", "push")
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    for topic in (first, second):
+        monkeypatch.setenv("CI_BEFORE", git("rev-parse", "HEAD"))
+        git("merge", "-q", "--no-ff", "-m", "release", topic)
+        monkeypatch.setenv("CI_HEAD", git("rev-parse", "HEAD"))
+        main()
+        assert capsys.readouterr().out == "true\n"
 
 
 def _production_run(run_id, sha, **overrides):
@@ -295,11 +231,8 @@ def test_deploy_needs_the_proof_or_every_green_test():
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
-    browser_matrix = jobs["console-e2e"]["strategy"]["matrix"]["shard"]
-    assert browser_matrix == "${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5]' || '[1]') }}"
-    expected = [f"test-shard ({n})" for n in jobs["test-shard"]["strategy"]["matrix"]["shard"]]
-    expected.extend(f"console-e2e ({n})" for n in range(1, 6))
-    assert [name for name in module["REQUIRED"] if "(" in name] == expected
+    shards = [f"test-shard ({n})" for n in jobs["test-shard"]["strategy"]["matrix"]["shard"]]
+    assert [name for name in module["FULL_RUN_JOBS"] if "(" in name] == shards
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'", "needs.quality.result == 'success'",
                    "needs.docs.outputs.tested == 'true'", "github.event_name == 'workflow_dispatch'",
@@ -431,14 +364,16 @@ def test_release_train_keeps_deferred_migrations_for_after_the_merge(repo, tmp_p
     assert "201_later.sql" in later and "200_now.sql" not in later
 
 
-def test_affected_receipt_requires_exact_scope_tree_and_green_job():
-    profile = "affected-" + "a" * 64
-    jobs = [*CORE_JOBS, {"name": "console-e2e (1)", "conclusion": "success"}]
-    receipt = TREE + "-" + profile
-    fetch = api({"run_attempt": 1}, jobs=jobs, trees=(receipt,))
-    assert already_tested(REPO, SHA, TREE, fetch, NOW, browser_profile=profile)
-    assert not already_tested(REPO, SHA, TREE, fetch, NOW)
-    assert not already_tested(REPO, SHA, TREE, fetch, NOW, browser_profile="affected-" + "b" * 64)
-    assert not already_tested(REPO, SHA, "e" * 40, fetch, NOW, browser_profile=profile)
-    assert not already_tested(REPO, SHA, TREE, api({"run_attempt": 1}, jobs=CORE_JOBS, trees=(receipt,)), NOW, browser_profile=profile)
-    assert not already_tested(REPO, SHA, TREE, api({"run_attempt": 2}, jobs=jobs, trees=(receipt,)), NOW, browser_profile=profile)
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+@pytest.mark.parametrize(("code", "words"), [("12", "вернулся на прошлую версию"), ("22", "на проде прошлая"),
+                                             ("21", "ВОЗВРАТ НЕ УДАЛСЯ"), ("", "надо проверить")])
+def test_failed_deploy_says_what_runs_and_what_to_revert(tmp_path, code, words):
+    workflow = yaml.safe_load((VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    step = next(s for s in workflow["jobs"]["deploy"]["steps"] if s.get("id") == "failed")
+    assert step["if"] == "failure()"
+    subprocess.run(["bash", "-e", "-c", step["run"]], check=True, env=dict(
+        os.environ, CODE=code, GITHUB_SHA=SHA, GITHUB_OUTPUT=(tmp_path / "out").as_posix(),
+        GITHUB_STEP_SUMMARY=(tmp_path / "summary").as_posix()))
+    summary = (tmp_path / "summary").read_text(encoding="utf-8")
+    assert words in (tmp_path / "out").read_text(encoding="utf-8") and words in summary
+    assert f"git revert -m 1 {SHA}" in summary

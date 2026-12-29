@@ -207,7 +207,7 @@ def test_workflow_requires_premerge_and_browser_scope():
     jobs = workflow["jobs"]
     assert "ready_for_review" in triggers
     assert "release/" in workflow["env"]["CI_PREMERGE"]
-    assert "ready_for_review" in workflow["env"]["CI_PREMERGE"]
+    assert "!github.event.pull_request.draft" in workflow["env"]["CI_PREMERGE"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
     browser = jobs["console-e2e"]["if"]
     assert "needs.docs.outputs.browser == 'true'" in browser

@@ -51,8 +51,7 @@ def history(tmp_path_factory):
 
 def _diff_base(repo, head, base, topic, **overrides):
     env = dict(os.environ, CI_HEAD=head, CI_PR_BASE=base, CI_PR_HEAD=topic,
-               CI_EVENT="pull_request", GITHUB_REF="refs/pull/123/merge", CI_BEFORE="",
-               CI_PREMERGE="false", GITHUB_BASE_REF="master")
+               CI_EVENT="pull_request", GITHUB_REF="refs/pull/123/merge", CI_BEFORE="")
     env.update(overrides)
     return subprocess.check_output(
         ["bash", (SCRIPTS / "ci_diff_base.sh").as_posix()], cwd=repo, env=env, text=True,
@@ -77,25 +76,6 @@ def test_only_a_verified_pr_merge_can_override_event_base(history):
     assert _diff_base(repo, merge, old, "") == old
     assert _diff_base(repo, merge, old, topic, GITHUB_REF="refs/heads/main") == old
     assert _diff_base(repo, topic, base, topic) == base
-
-
-def test_premerge_requires_the_current_master(history, tmp_path):
-    repo, old, topic, base, merge = history
-    upstream = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(upstream)], check=True)
-    subprocess.run(["git", "remote", "add", "origin", upstream.as_posix()], cwd=repo, check=True)
-    subprocess.run(["git", "push", "-q", "origin", f"{base}:refs/heads/master"], cwd=repo, check=True)
-
-    assert _diff_base(repo, merge, old, topic, CI_PREMERGE="true") == base
-    with pytest.raises(subprocess.CalledProcessError) as unverified:
-        _diff_base(repo, topic, base, topic, CI_PREMERGE="true")
-    assert "requires a verified PR merge ref" in unverified.value.stderr
-
-    subprocess.run(["git", "push", "-q", "origin", f"{merge}:refs/heads/master"], cwd=repo, check=True)
-    with pytest.raises(subprocess.CalledProcessError) as stale:
-        _diff_base(repo, merge, old, topic, CI_PREMERGE="true")
-    assert f"current master is {merge}" in stale.value.stderr
-    assert _diff_base(repo, merge, old, topic) == base
 
 
 def test_push_keeps_before_across_multiple_commits(history):
