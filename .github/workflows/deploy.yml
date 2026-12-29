@@ -65,7 +65,7 @@ jobs:
   # A pull request gets the quick checks; the full suite runs on master after the merge.
   docs:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: ${{ github.event_name == 'push' && 8 || 3 }}
     permissions:
       contents: read
       actions: read
@@ -197,7 +197,7 @@ jobs:
           path: browser-scope
           if-no-files-found: error
           retention-days: 2
-      - name: Require a green full run of the merged pull request
+      - name: Wait for green CI on the merged pull request head
         id: reuse
         if: github.event_name == 'push'
         env:
@@ -206,7 +206,7 @@ jobs:
           tested=$(python3 vera3/scripts/ci_reuse_tests.py)
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
           if [ "$tested" != true ]; then
-            echo '::error::The merged pull request has no green full run on its own head. Follow the recovery procedure in deploy-ops.md.'
+            echo '::error::The merged pull request has no green CI on its own head. Follow the recovery procedure in deploy-ops.md.'
             exit 1
           fi
 

@@ -14,11 +14,15 @@ import sys
 import urllib.request
 from collections.abc import Callable
 from datetime import datetime
+from time import monotonic, sleep
 from typing import Any
 
 WORKFLOW = ".github/workflows/deploy.yml"
 #: The quick check of a pull request. A red test or browser job makes the whole run red; the full suite follows on master.
 GATE_JOBS = ("docs", "quality")
+PR_WAIT_SECONDS = 360
+PR_POLL_SECONDS = 15
+PENDING = frozenset({"requested", "waiting", "pending", "queued", "in_progress"})
 API = "https://api.github.com"
 Fetch = Callable[[str], dict[str, Any]]
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -34,9 +38,9 @@ def merged_head(head: str, before: str) -> str | None:
     return parents[1] if len(parents) == 2 and parents[0] == before else None
 
 
-def _green(run: dict[str, Any], repo: str, topic: str) -> bool:
+def _matches(run: dict[str, Any], repo: str, topic: str) -> bool:
     source = run.get("head_repository") or {}
-    return (run["event"] == "pull_request" and run["conclusion"] == "success"
+    return (run["event"] == "pull_request"
             and run["path"] == WORKFLOW and run["head_sha"] == topic
             and source.get("full_name") == repo)
 
@@ -49,10 +53,22 @@ def _complete(listing: dict[str, Any], required: tuple[str, ...]) -> bool:
             and all(conclusions.get(name) == "success" for name in required))
 
 
-def passed_ci(repo: str, topic: str, fetch: Fetch) -> bool:
-    runs = fetch(f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=100")
-    return any(_complete(fetch(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"), GATE_JOBS)
-               for run in runs["workflow_runs"] if _green(run, repo, topic))
+def passed_ci(repo: str, topic: str, fetch: Fetch, *, wait_seconds: int = 0) -> bool:
+    path = f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=100"
+    deadline = monotonic() + wait_seconds
+    while True:
+        listing = fetch(path)
+        runs = [run for run in listing["workflow_runs"] if _matches(run, repo, topic)]
+        if not runs or listing["total_count"] != len(listing["workflow_runs"]):
+            return False
+        latest = max(runs, key=lambda run: run["id"])
+        if latest["conclusion"] == "success":
+            jobs = fetch(f"/repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100")
+            return _complete(jobs, GATE_JOBS)
+        remaining = deadline - monotonic()
+        if latest["conclusion"] is not None or latest.get("status") not in PENDING or remaining <= 0:
+            return False
+        sleep(min(PR_POLL_SECONDS, remaining))
 
 
 def _fetch(path: str) -> dict[str, Any]:
@@ -126,7 +142,8 @@ def main() -> None:
     try:
         if os.environ.get("CI_EVENT") == "push":
             topic = merged_head(os.environ["CI_HEAD"], os.environ["CI_BEFORE"])
-            result = topic is not None and passed_ci(os.environ["GITHUB_REPOSITORY"], topic, _fetch)
+            result = topic is not None and passed_ci(
+                os.environ["GITHUB_REPOSITORY"], topic, _fetch, wait_seconds=PR_WAIT_SECONDS)
     except (OSError, subprocess.CalledProcessError, KeyError, TypeError, ValueError) as exc:
         print(f"pull request checks: {type(exc).__name__}", file=sys.stderr)
     print("true" if result else "false")

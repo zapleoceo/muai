@@ -94,6 +94,30 @@ def api(run=None, jobs=None, missing=0):
     return fetch
 
 
+def test_waits_for_the_newest_matching_run_without_falling_back(monkeypatch):
+    clock, polls = [0], []
+    older = {"id": 6, "conclusion": "success"}
+    latest = {"id": 7, "conclusion": None, "status": "in_progress"}
+    globals_ = passed_ci.__globals__
+    monkeypatch.setitem(globals_, "monotonic", lambda: clock[0])
+    monkeypatch.setitem(globals_, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    def fetch(path):
+        if "/jobs?" in path:
+            assert path.endswith("/runs/7/jobs?per_page=100")
+            return api()(path)
+        polls.append(clock[0])
+        if clock[0] >= 15:
+            latest.update(conclusion="success", status="completed")
+        prior = api(older)(path)["workflow_runs"][0]
+        current = api(latest)(path)["workflow_runs"][0]
+        return {"total_count": 2, "workflow_runs": [prior, current]}
+
+    assert not passed_ci(REPO, SHA, fetch, wait_seconds=10)
+    assert polls == [0, 10]
+    assert passed_ci(REPO, SHA, fetch, wait_seconds=20)
+
+
 def test_green_quick_run_of_the_head_is_enough():
     quick = [{"name": "test", "conclusion": "skipped"}, {"name": "test-shard", "conclusion": "skipped"}]
     assert passed_ci(REPO, SHA, api())
@@ -132,7 +156,7 @@ def test_cli_ships_two_pull_requests_merged_one_after_another(repo, monkeypatch,
     second = commit("second")
     git("checkout", "-q", "master")
     main = module["main"]
-    monkeypatch.setitem(main.__globals__, "passed_ci", lambda _, head, __: head in (first, second))
+    monkeypatch.setitem(main.__globals__, "passed_ci", lambda _, head, __, **kw: head in (first, second))
     monkeypatch.setenv("CI_EVENT", "push")
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
     for topic in (first, second):

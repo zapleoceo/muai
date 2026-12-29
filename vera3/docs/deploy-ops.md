@@ -221,8 +221,10 @@ A batch is still possible when several changes must ship together:
    test job makes the run red). The base, the resulting tree and the age of the run are not compared.
    The normal push runs docs, quality and deployment with its health checks.
 
-If the merged pull request has no such run, the
-push stops before deployment. For recovery, run `gh workflow run deploy.yml --ref master`
+The push waits up to six minutes if the newest matching pull request run is already
+queued or running. A failed or missing matching run stops the push before deployment.
+An earlier green run does not supersede the newest matching run. For recovery,
+run `gh workflow run deploy.yml --ref master`
 to verify and deploy the current `master` revision under the production lock.
 Browser scope is compared with the last successfully deployed `master` SHA.
 If the history is unavailable, pass the last verified `deployed-sha` explicitly
@@ -232,7 +234,7 @@ back production, see [rollback](#откат-одна-команда), then rever
 (`git revert -m 1 <SHA>`) through a pull request.
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
-`deploy.yml` (`docs` 3, `quality` 10, `collect` 10, `test-shard` 35, `test` 10,
+`deploy.yml` (`docs` 8 on a master push, 3 otherwise, `quality` 10, `collect` 10, `test-shard` 35, `test` 10,
 `console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
 not `failure` — this is not a failing test. `deploy` then does not run, so the
 new version does NOT reach production even if the PR is already merged. Open
