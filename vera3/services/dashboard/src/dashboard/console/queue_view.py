@@ -34,6 +34,7 @@ from vera_shared.timeutil import utc_naive_now
 from dashboard import tasks_repo
 from dashboard.console import live_repo, pm_handoff, task_effort, task_estimate
 from dashboard.console.areas import Area, AreaRules, area_of, load_rules
+from dashboard.console.card_links import linked_cards
 from dashboard.console.contracts import (
     AnswerView,
     CompletedQueue,
@@ -138,7 +139,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         snoozed_until=item.attention.snoozed_until, next_checkpoint_at=row.next_checkpoint_at,
         age_s=_age(row.created_at, now),
         progress_text=_text(row.last_progress_text),
-        progress_age_s=_age(row.last_progress_at, now),
+        progress_age_s=_age(row.last_progress_at, now), progress_at=row.last_progress_at if row.last_progress_text else None,
         holder=holder, responsible=_text(row.responsible), next_step=_text(row.next_action),
         remaining_hours=None if row.status in (DONE, CANCELLED) else row.estimate_hours,
         janitor=JanitorNote(**{**janitor, "reason": redact_view(janitor["reason"])})
@@ -146,6 +147,8 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         waits_for=waits_for,
         held_since=waits.held_since.get((row.room, row.task_id)) if waits else None,
         batch=waits.batch.get((row.room, row.task_id)) if waits else None,
+        batch_id=waits.batch_id.get((row.room, row.task_id)) if waits else None,
+        depends_on=waits.depends_on.get((row.room, row.task_id)) if waits else None,
         review=waits.review.get((row.room, row.task_id)) if waits else None,
         wait_basis=basis)
 
@@ -314,6 +317,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         journal = list(await task_effort.load_events(s, room, task_id, now))
         effort = await task_effort.task_effort(s, room, task_id, now, journal)
         estimate = await task_estimate.task_estimate(s, row, now, journal)
+        linked = await linked_cards(s, row, load_rules())
     notes = await janitor_notes([(room, task_id)], now)
     batch = await card_batch(row, events, now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
@@ -322,7 +326,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         shown[0].forecast_at = estimate.ready_at
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
-        task_number=number, **effort,
+        task_number=number, linked=linked, **effort,
         estimate_hours=row.estimate_hours, estimate=estimate,
         handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),

@@ -2,32 +2,33 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.auto_release import NAME
-from vera_shared.office.auto_release.config import Rule, rule_for
+from vera_shared.office.auto_release.config import GITHUB_OWNER, RULES, Rule, rule_for
 from vera_shared.office.auto_release.words import RETURN, owner_text
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
-from vera_shared.room import qa, qa_release
+from vera_shared.room import qa
 from vera_shared.room.messages import add_message
-from vera_shared.room.review_guard import verification_after
+from vera_shared.room.personal import is_personal
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait
 from vera_shared.room.task_lifecycle import release_held
-from vera_shared.room.task_status import HELD_STATUSES, IN_PROGRESS
+from vera_shared.room.task_status import HELD_STATUSES, IN_PROGRESS, OPEN
 from vera_shared.room.task_store import _locked
 from vera_shared.room.transitions import By, give_lease, move
 from vera_shared.timeutil import utc_naive_now
@@ -39,7 +40,28 @@ ACTION = "auto_release"
 #: Пульт перезапускается дольше такта; карточка не должна уйти в очередь посреди выкладки
 LEASE = timedelta(hours=4)
 CHECKPOINT = timedelta(minutes=45)
-FULL_CI, REFUSED, MERGING, MERGED = "full_ci", "refused", "merging", "merged"
+CI, REFUSED, MERGING, MERGED, DEPLOYED = "ci", "refused", "merging", "merged", "deployed"
+RETRY, RETRY_AFTER, REVERT, REVERT_CI, UNDOING = "retry", "retry_after", "revert", "revert_ci", "undoing"
+#: шаг пишется прямо перед действием в GitHub: пауза, вопрос или передача карточки его останавливают
+ACTS = (MERGING, RETRY, RETRY_AFTER, REVERT, UNDOING)
+#: сдачу отменяет взятие, возврат, пауза или новая работа; запись о ходе работы её не отменяет
+_NEWS = ("review", "claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
+_PULL = re.compile(rf"https://github\.com/{GITHUB_OWNER}/([\w.-]+)/pull/([1-9]\d*)/?")
+
+Pull = tuple[str, int]
+
+
+def pull_of(url: object) -> Pull | None:
+    """PR из ссылки, если его репозиторий выпускает сервер."""
+    found = _PULL.fullmatch(str(url or "").strip())
+    return (found[1], int(found[2])) if found and rule_for(found[1], int(found[2])) else None
+
+
+def handed_pull(row: Task) -> Pull | None:
+    """Последняя ссылка на PR в refs карточки: её добавляют при сдаче, прежние PR стоят раньше."""
+    urls = [str(ref.get("ref") or ref.get("url") or "") for ref in row.refs or () if isinstance(ref, dict)]
+    pulls = [url for url in urls if (found := _PULL.fullmatch(url.strip())) and found[1] in RULES]
+    return pull_of(pulls[-1]) if pulls and not is_personal(row) else None
 
 
 @dataclass(frozen=True)
@@ -52,12 +74,11 @@ class Step:
 @dataclass(frozen=True)
 class Card:
     task_id: str
-    revision: int
+    fence: int
     priority: int
     ours: bool
     repo: str
     pr: int
-    sha: str
     steps: tuple[Step, ...] = ()
 
     def last(self, name: str) -> Step | None:
@@ -66,25 +87,14 @@ class Card:
 
 @dataclass(frozen=True)
 class Release:
-    """Один PR на одном SHA и все карточки, которые он закрывает."""
+    """Один PR и все карточки, которые он закрывает."""
     rule: Rule
     pr: int
-    sha: str
     cards: tuple[Card, ...] = field(default_factory=tuple)
 
     @property
     def ours(self) -> tuple[Card, ...]:
         return tuple(card for card in self.cards if card.ours)
-
-    @property
-    def started(self) -> bool:
-        """Слияние уже просили: этот PR ведут первым, пока выкладка не кончится."""
-        return any(card.last(MERGING) for card in self.ours)
-
-    @property
-    def order(self) -> tuple[bool, bool, int, int]:
-        return (not self.started, not self.ours, min(c.priority for c in self.cards),
-                min(c.revision for c in self.cards))
 
     def step(self, name: str) -> Step | None:
         found = [step for card in self.ours if (step := card.last(name))]
@@ -94,51 +104,57 @@ class Release:
         return max((sum(step.name == name for step in card.steps) for card in self.ours), default=0)
 
 
-async def _steps(s: AsyncSession, room: str, revisions: dict[str, int]) -> dict[str, tuple[Step, ...]]:
-    found: dict[str, list[Step]] = {}
-    for event in await s.scalars(select(Event).where(
-            Event.room == room, Event.task_id.in_(revisions), Event.kind == "metadata_updated", Event.agent == NAME,
-            Event.data["action"].as_string() == ACTION).order_by(Event.id)):
-        if event.data["revision"] == revisions[event.task_id]:
-            found.setdefault(event.task_id, []).append(Step(event.data["step"], event.at, event.data))
-    return {task_id: tuple(steps) for task_id, steps in found.items()}
+async def _taken(s: AsyncSession, room: str) -> list[tuple[Task, Pull, tuple[Step, ...]]]:
+    """Карточки сервера: PR записан при взятии, шаги считаются от него же."""
+    rows = (await s.execute(select(Task, Event).join(Event, and_(
+        Event.room == Task.room, Event.task_id == Task.task_id, Event.fencing_token == Task.fencing_token,
+        Event.agent == NAME, Event.kind.in_(("claimed", "metadata_updated")))).where(
+        Task.room == room, Task.lease_holder == NAME, Task.status.in_(HELD_STATUSES)).order_by(Event.id))).all()
+    pulls: dict[str, tuple[Task, Pull]] = {}
+    steps: dict[str, list[Step]] = {}
+    for row, event in rows:
+        data = event.data or {}
+        if event.kind == "claimed" and data.get("via") == ACTION:
+            pulls[row.task_id] = row, (data["repo"], data["pr"])
+        elif data.get("action") == ACTION:
+            steps.setdefault(row.task_id, []).append(Step(data["step"], event.at, data))
+    return [(row, pull, tuple(steps.get(task_id, ()))) for task_id, (row, pull) in pulls.items()]
+
+
+def _handed(room: str) -> Any:
+    """Карточки, которые исполнитель сдал: последнее решающее событие review."""
+    last = select(func.max(Event.id)).where(Event.room == room, Event.kind.in_(_NEWS)).group_by(Event.task_id)
+    return select(Task).join(Event, and_(Event.room == Task.room, Event.task_id == Task.task_id)).where(
+        Event.id.in_(last), Event.kind == "review", Task.room == room,
+        or_(and_(Task.status.in_(HELD_STATUSES), Task.lease_holder.is_not(None), Task.lease_holder != NAME),
+            and_(Task.status == OPEN, Task.lease_holder.is_(None))))  # аренда кончилась, сдача осталась
 
 
 async def releases() -> list[Release]:
-    """Принятые ОТК PR включённых репозиториев, по порядку выпуска."""
-    room = ACCESS_ROOM
+    """Сданные PR включённых репозиториев, срочные первыми."""
     async with get_session() as s:
-        latest = select(func.max(Event.id)).where(Event.room == room, Event.kind.in_(qa.KINDS)).group_by(Event.task_id)
-        rows = (await s.execute(select(Event, Task).join(
-            Task, (Task.room == Event.room) & (Task.task_id == Event.task_id)).where(
-            Event.id.in_(latest), Event.kind == "qa_passed", Task.status.in_(HELD_STATUSES),
-            Task.lease_holder.is_not(None), ~verification_after(Event.id, Event.room, Event.task_id)))).all()
-        passed = [(event, row) for event, row in rows if rule_for(event.data["repo"], event.data["pr"])]
-        steps = await _steps(s, room, {row.task_id: event.id for event, row in passed})
-        groups: dict[tuple[str, int, str], list[Card]] = {}
-        for event, row in passed:
-            data = event.data
-            groups.setdefault((data["repo"], data["pr"], data["sha"]), []).append(Card(
-                row.task_id, event.id, row.priority if row.priority is not None else 2, row.lease_holder == NAME,
-                data["repo"], data["pr"], data["sha"], steps.get(row.task_id, ())))
-    found = [Release(rule, pr, sha, tuple(cards)) for (repo, pr, sha), cards in groups.items()
-             if (rule := rule_for(repo, pr))]
-    return sorted(found, key=lambda release: release.order)
+        found = await _taken(s, ACCESS_ROOM)
+        found += [(row, pull, ()) for row in await s.scalars(_handed(ACCESS_ROOM)) if (pull := handed_pull(row))]
+        groups: dict[Pull, list[Card]] = {}
+        for row, pull, steps in found:
+            groups.setdefault(pull, []).append(Card(
+                row.task_id, row.fencing_token, row.priority if row.priority is not None else 2,
+                row.lease_holder == NAME, *pull, steps))
+    ready = [Release(rule, pr, tuple(cards)) for (repo, pr), cards in groups.items() if (rule := rule_for(repo, pr))]
+    return sorted(ready, key=lambda release: min(card.priority for card in release.cards))
 
 
 @asynccontextmanager
-async def held(card: Card, *, ours: bool = True) -> AsyncIterator[tuple[AsyncSession, Task, Event]]:
-    """Карточка под блокировкой с тем же заключением. Пауза, вопрос и передача останавливают выпуск: TaskBusy."""
+async def held(card: Card) -> AsyncIterator[tuple[AsyncSession, Task]]:
+    """Та же аренда карточки под блокировкой. Пауза, вопрос и передача останавливают выпуск: TaskBusy."""
     async with get_session() as s:
         row = await _locked(s, ACCESS_ROOM, card.task_id)
-        event = await qa.latest(s, row) if row else None
-        if (row is None or event is None or event.id != card.revision or event.kind != "qa_passed"
-                or row.status not in HELD_STATUSES or not row.lease_holder or (row.lease_holder == NAME) is not ours):
+        if row is None or row.fencing_token != card.fence or (row.lease_holder == NAME) is not card.ours:
             raise TaskBusy(f"карточка {card.task_id} изменилась")
         await qa._guard(s, row)
         if await attestation_for(s, row.room, row.task_id):
             raise TaskBusy(f"карточку {card.task_id} закрывает подтверждение владельца")
-        yield s, row, event
+        yield s, row
 
 
 def _report(row: Task, text: str, now: datetime) -> None:
@@ -146,7 +162,7 @@ def _report(row: Task, text: str, now: datetime) -> None:
     row.next_checkpoint_at, row.updated_at = now + CHECKPOINT, now
 
 
-async def lease(s: AsyncSession, row: Task, text: str) -> None:
+async def lease(s: AsyncSession, row: Task, pull: Pull, text: str) -> None:
     """Аренда переходит серверу: ноутбук прежнего держателя больше не нужен. Строку заблокировал вызывающий."""
     now, before = utc_naive_now(), (row.lease_holder, row.holder_instance)
     clear_holder_wait(row)
@@ -155,24 +171,35 @@ async def lease(s: AsyncSession, row: Task, text: str) -> None:
     _report(row, text, now)
     await record_event(s, room=row.room, task_id=row.task_id, kind="claimed", agent=NAME, source_kind=SERVICE,
                        fencing_token=row.fencing_token, text=text,
-                       data={"via": ACTION, "from": before[0], "from_instance": before[1]})
+                       data={"via": ACTION, "repo": pull[0], "pr": pull[1], "from": before[0],
+                             "from_instance": before[1]})
 
 
 async def take(card: Card) -> bool:
     try:
-        async with held(card, ours=False) as (s, row, event):
-            await qa_release.require_review(s, row)
+        async with held(card) as (s, row):
+            if not await s.scalar(_handed(row.room).where(Task.task_id == row.task_id).with_only_columns(Task.task_id)) \
+                    or handed_pull(row) != (card.repo, card.pr):
+                raise TaskBusy("сдачу отменили")
             holder = row.lease_holder
             text = f"Выпуск PR #{card.pr} ведёт сервер"
-            await lease(s, row, text)
-            await add_message(s, room=row.room, task_id=row.task_id, message_id=f"auto-release-{event.id}",
-                              from_agent=NAME, to_agent=holder, status="info",
-                              body=f"{text}: слияние, выкладка и закрытие карточки. Сам не сливай. "
-                                   "Не получится, карточка вернётся в очередь с причиной.")
+            await lease(s, row, (card.repo, card.pr), text)
+            if holder:
+                await add_message(s, room=row.room, task_id=row.task_id,
+                                  message_id=f"auto-release-{row.task_id[:80]}-{row.fencing_token}",
+                                  from_agent=NAME, to_agent=holder, status="info",
+                                  body=f"{text}: слияние, выкладка и закрытие карточки. Сам не сливай. "
+                                       "Не получится, карточка вернётся в очередь с причиной.")
             return True
     except TaskBusy as exc:
         log.info("release of %s waits: %s", card.task_id, exc)
         return False
+
+
+async def _journal(s: AsyncSession, row: Task, card: Card, step: str, text: str, now: datetime, data: dict) -> None:
+    await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=NAME, at=now,
+                       source_kind=SERVICE, fencing_token=row.fencing_token, text=text,
+                       data={"action": ACTION, "step": step, "repo": card.repo, "pr": card.pr, **data})
 
 
 async def note(cards: Iterable[Card], step: str, text: str, **data: Any) -> None:
@@ -180,20 +207,14 @@ async def note(cards: Iterable[Card], step: str, text: str, **data: Any) -> None
     async with get_session() as s:
         for card in sorted(cards, key=lambda c: c.task_id):
             row = await _locked(s, ACCESS_ROOM, card.task_id)
-            if row is None or row.lease_holder != NAME:
+            if row is None or row.lease_holder != NAME or row.fencing_token != card.fence:
                 raise TaskBusy(f"карточка {card.task_id} изменилась")
-            if step == MERGING:  # последняя проверка перед слиянием, той же транзакцией
-                event = await qa.latest(s, row)
-                if event is None or event.id != card.revision:
-                    raise TaskBusy(f"карточка {card.task_id} изменилась")
+            if step in ACTS:
                 await qa._guard(s, row)
             now = utc_naive_now()
             _report(row, text, now)
             row.lease_until = now + LEASE
-            await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=NAME, at=now,
-                               source_kind=SERVICE, fencing_token=row.fencing_token, text=text,
-                               data={"action": ACTION, "step": step, "revision": card.revision,
-                                     "repo": card.repo, "pr": card.pr, "sha": card.sha, **data})
+            await _journal(s, row, card, step, text, now, data)
 
 
 async def renew(cards: Iterable[Card]) -> None:
@@ -204,19 +225,17 @@ async def renew(cards: Iterable[Card]) -> None:
                 row.lease_until = utc_naive_now() + LEASE
 
 
-async def finish(card: Card, *, merge: str, deploy: int, link: str, pull_body: str | None) -> bool:
-    """Выкладка подтверждена: записать её и закрыть карточку. False: закрыть пока нельзя, повторит следующий такт."""
+async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, deploy: int | None = None) -> bool:
+    """Правка вышла: записать её и закрыть карточку. False: закрыть пока нельзя, повторит следующий такт."""
     try:
-        async with held(card) as (s, row, event):
-            text = f"Слито {merge}, выкладка подтверждена: {link}"
-            await record_event(s, room=row.room, task_id=row.task_id, kind="qa_deployed", agent=NAME,
-                               source_kind=SERVICE, fencing_token=row.fencing_token, text=text,
-                               data={**event.data, "merge": merge, "deploy": deploy})
-            said, rest = await owner_text(s, row, pull_body)
+        async with held(card) as (s, row):
+            text = f"Слито {merge}, {said}"
+            await _journal(s, row, card, DEPLOYED, text, utc_naive_now(), {"merge": merge, "deploy": deploy})
+            result, rest = await owner_text(s, row, pull_body)
             if rest:
                 await release_held(s, row, status="blocked", note=f"{text}. Карточка не закрыта, осталось: {rest}")
             else:
-                await release_held(s, row, status="done", note=text, owner_result=said)
+                await release_held(s, row, status="done", note=text, owner_result=result)
             return True
     except TaskBusy as exc:
         log.warning("release of %s is out, the card stays: %s", card.task_id, exc)
@@ -224,12 +243,9 @@ async def finish(card: Card, *, merge: str, deploy: int, link: str, pull_body: s
 
 
 async def give_back(card: Card, reason: str) -> bool:
-    """Карточка снова в очереди. Отказ технический: код не осуждён, тот же SHA можно сдать ещё раз."""
+    """Карточка снова в очереди с причиной. Тот же PR можно сдать ещё раз."""
     try:
-        async with held(card) as (s, row, event):
-            await record_event(s, room=row.room, task_id=row.task_id, kind="qa_rejected", agent=NAME,
-                               source_kind=SERVICE, fencing_token=row.fencing_token, text=f"Выпуск не прошёл. {reason}",
-                               data={k: v for k, v in event.data.items() if k != "review"})
+        async with held(card) as (s, row):
             await _return(s, row, f"{RETURN} {reason}")
             return True
     except TaskBusy as exc:

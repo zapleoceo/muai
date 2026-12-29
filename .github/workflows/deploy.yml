@@ -1,4 +1,6 @@
 name: Deploy vera3 to Hetzner
+# По этому названию автовыпуск отличает фоновый прогон от выкладки (Rule.after в office/auto_release/config.py).
+run-name: ${{ inputs.background && 'Full tests of master' || '' }}
 
 # Единый воркфлоу Vera 3: быстрые проверки PR, полный прогон перед слиянием и выпуск.
 # Предслияние проверяет затронутые образы. VPS собирает production-образы
@@ -774,7 +776,7 @@ jobs:
     # то есть тихий провал, который уведомление раньше не ловило.
     timeout-minutes: 25
     outputs:
-      state: ${{ steps.failed.outputs.state }}
+      code: ${{ steps.restricted.outputs.code }}
     env:
       HOST: ${{ secrets.HETZNER_HOST }}
       PORT: ${{ secrets.HETZNER_PORT || '9617' }}
@@ -855,7 +857,6 @@ jobs:
             21) state='ВОЗВРАТ НЕ УДАЛСЯ, нужен человек';;
             *) state="код ${CODE:-неизвестен}, версию на проде надо проверить";;
           esac
-          echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "::error::Выкладка $GITHUB_SHA не принята: $state"
           {
             echo "### Выкладка не принята: $state"
@@ -892,33 +893,46 @@ jobs:
       && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-latest
     steps:
-      - name: Написать владельцу, что и где упало
+      - name: Назвать упавшее и команду отмены в журнале
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          {
+            echo "### Не прошло"
+            jq -r 'to_entries[] | select(.value.result | IN("failure", "cancelled")) | "- \(.key): \(.value.result)"' <<< "$RESULTS"
+            echo "Исправьте новым PR или отмените слияние через PR. Миграции базы назад не откатываются."
+            echo '```'
+            echo "git revert -m 1 $GITHUB_SHA"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Написать владельцу
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN_VERA }}
           OWNER_ID: ${{ secrets.OWNER_TELEGRAM_ID }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          R_DOCS: ${{ needs.docs.result }}
-          R_QUALITY: ${{ needs.quality.result }}
-          R_COLLECT: ${{ needs.collect.result }}
-          R_SHARDS: ${{ needs['test-shard'].result }}
-          R_TEST: ${{ needs.test.result }}
-          R_E2E: ${{ needs['console-e2e'].result }}
           R_DEPLOY: ${{ needs.deploy.result }}
-          STATE: ${{ needs.deploy.outputs.state }}
+          CODE: ${{ needs.deploy.outputs.code }}
         run: |
           [ -z "$BOT_TOKEN" ] && exit 0
           [ -z "$OWNER_ID" ] && exit 0
-          FAILED=""
-          for pair in "docs:$R_DOCS" "quality:$R_QUALITY" "collect:$R_COLLECT" "test-shard:$R_SHARDS" "test:$R_TEST" "console-e2e:$R_E2E" "deploy:$R_DEPLOY"; do
-            case "${pair#*:}" in
-              failure) FAILED="$FAILED ${pair%%:*}";;
-              cancelled) FAILED="$FAILED ${pair%%:*}(cancelled)";;
-            esac
-          done
+          what="новая версия не вышла."
+          case "$R_DEPLOY:$CODE" in
+            success:*)
+              what="новая версия вышла, но одна из проверок не прошла."
+              now="Новая версия остаётся в работе.";;
+            skipped:*) now="Она не прошла проверки перед выпуском. Работает прежняя версия.";;
+            *:22) now="Установка остановилась до запуска. Работает прежняя версия.";;
+            *:12) now="При установке нашлась ошибка. Сервер возвращал прежнюю версию, агенты проверят, что она работает.";;
+            *:21) now="При установке нашлась ошибка, а прежняя версия не вернулась. Пульт может не работать, это срочно.";;
+            *) now="Установка прервалась. Какая версия сейчас работает, нужно проверить.";;
+          esac
+          if [ "$CI_BACKGROUND" = true ]; then
+            what="проверки после выпуска не прошли."
+            now="Новая версия остаётся в работе, но что-то в ней может работать неправильно."
+          fi
+          text="Вера: $what
+          $now
+          Чинят агенты, задачу в Офисе они получают сами.
+          Подробности: $RUN_URL"
           curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-               -d "chat_id=${OWNER_ID}" \
-               --data-urlencode "text=vera3: деплой НЕ прошёл. Упало:${FAILED}${STATE:+
-          На проде: $STATE.
-          Отменить правку: git revert -m 1 ${GITHUB_SHA:0:12}}
-          ${RUN_URL}" \
-               -o /dev/null || true
+               -d "chat_id=${OWNER_ID}" --data-urlencode "text=$text" -o /dev/null || true

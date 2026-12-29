@@ -188,24 +188,30 @@ async def test_a_real_signal_wakes_only_the_addressee(pg_db, monkeypatch):
     monkeypatch.setattr(w, "RECHECK_S", 60)
     monkeypatch.setattr(room_wake, "configured_agents", lambda: {"claude", "codex", "dot"})
     reads: list[str] = []
+    initial_reads_done = asyncio.Event()
     real = w.messages.first_unread
 
     async def counted(**kw):
+        unread = await real(**kw)
         reads.append(kw["agent"])
-        return await real(**kw)
+        if set(reads) == {"claude", "codex"}:
+            initial_reads_done.set()
+        return unread
 
     monkeypatch.setattr(w.messages, "first_unread", counted)
     mine, other = (asyncio.create_task(w.room_inbox_wait(_ctx(name), timeout_s=60)) for name in ("claude", "codex"))
-    async with asyncio.timeout(20):
-        while len(reads) < 2:
-            await asyncio.sleep(0.05)
-    from vera_shared.room.messages import post_message
+    try:
+        await asyncio.wait_for(initial_reads_done.wait(), 20)
+        from vera_shared.room.messages import post_message
 
-    await post_message(room="main", message_id="m", from_agent="dot", body="hello", to_agent="claude")
-    result = await asyncio.wait_for(mine, 10)
-    assert [m["body"] for m in result["messages"]] == ["hello"]
-    assert sorted(reads) == ["claude", "claude", "codex"] and not other.done()
-    other.cancel()
+        await post_message(room="main", message_id="m", from_agent="dot", body="hello", to_agent="claude")
+        result = await asyncio.wait_for(mine, 10)
+        assert [m["body"] for m in result["messages"]] == ["hello"]
+        assert sorted(reads) == ["claude", "claude", "codex"] and not other.done()
+    finally:
+        mine.cancel()
+        other.cancel()
+        await asyncio.gather(mine, other, return_exceptions=True)
 
 
 async def test_the_journal_trigger_reports_a_new_free_card(pg_db, monkeypatch):

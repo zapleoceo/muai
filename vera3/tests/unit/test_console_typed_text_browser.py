@@ -79,7 +79,7 @@ async def test_session_end_keeps_typed_text_under_one_notice(served, chromium, w
     await expect(notice).to_have_count(0)
     await ask.get_by_role("button", name="Ответить").click()
     await expect(ask).to_have_count(0)
-    await expect(card.locator(".story-text").filter(has_text="Черновик ответа").first).to_be_visible()
+    await expect(card.locator(".story-text").filter(has_text="Черновик ответа").first).to_be_attached()
     assert await page.evaluate("window.__sameTab") == 1
     await page.context.close()
 
@@ -154,7 +154,7 @@ async def test_answer_added_while_request_in_flight_remains(served, chromium, wi
     await asyncio.wait_for(started.wait(), 10)
     await answer.fill("Следующая правка")
     resume.set()
-    await expect(card.locator(".story-text").filter(has_text="Отправлено").first).to_be_visible()
+    await expect(card.locator(".story-text").filter(has_text="Отправлено").first).to_be_attached()
     await expect(answer).to_have_value("Следующая правка")
     await expect(answer).to_have_attribute("readonly", "")
     await page.context.close()
@@ -180,7 +180,7 @@ async def test_ambiguous_answer_keeps_other_reason_and_later_text(served, chromi
     late.before.set()
     await asyncio.wait_for(late.done.wait(), 10)
     await page.clock.run_for(31000)
-    await expect(card.locator(".story-text").filter(has_text="Отправленный ответ").first).to_be_visible()
+    await expect(card.locator(".story-text").filter(has_text="Отправленный ответ").first).to_be_attached()
     await expect(ask).to_have_count(1)
     await expect(reason).to_have_value("Независимый черновик причины")
     await expect(reason).not_to_be_editable()
@@ -196,6 +196,7 @@ async def test_card_action_keeps_other_drafts_focus_and_scroll(served, chromium,
     answer = ask.get_by_label("Ответ", exact=True)
     reason = card.get_by_label(REASON)
     note = card.get_by_label("Замечание", exact=True)
+    await card.locator("[data-key=details] > summary").click()  # короткой карточке прокручивать нечего
     await card.get_by_text("Добавить замечание", exact=True).click()
     await note.fill("Черновик замечания")
     await reason.fill("ждём поставщика")
@@ -227,7 +228,7 @@ async def test_card_action_keeps_other_drafts_focus_and_scroll(served, chromium,
     await expect(card.get_by_role("status").filter(has_text="Замечание сохранено")).to_be_visible()
     await expect(note).to_have_value("")
     await expect(note).to_be_editable()
-    await expect(card.locator(".story-text").filter(has_text="Черновик замечания").first).to_be_visible()
+    await expect(card.locator(".story-text").filter(has_text="Черновик замечания").first).to_be_attached()
     await expect(reason).to_have_value("проверю завтра")
     assert await no_sideways_scroll(page)
     await page.context.close()

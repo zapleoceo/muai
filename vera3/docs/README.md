@@ -172,7 +172,9 @@
 | [pm-release-fairness.md](./pm-release-fairness.md) | Очерёдность проверки PR в ожидании выпуска |
 | [tasks/office-pm-completion-agents-tokens-20261228.md](./tasks/office-pm-completion-agents-tokens-20261228.md) | Проверка результата и следующего действия в Офисе |
 | [office-qa.md](./office-qa.md) | ОТК разработки |
-| [office-auto-release.md](./office-auto-release.md) | Выпуск после ОТК без выпускающего: слияние, выкладка, закрытие карточки |
+| [ci-incident-routing.md](./ci-incident-routing.md) | Когда сбой GitHub Actions становится задачей Офиса |
+| [evidence/ci-flaky-tests-20261229.md](./evidence/ci-flaky-tests-20261229.md) | Нестабильные тесты CI, 29.12.2026: разбор |
+| [office-auto-release.md](./office-auto-release.md) | Выпуск по зелёному CI без выпускающего: слияние, выкладка, отмена упавшего, закрытие карточки |
 | [office-github-board.md](./office-github-board.md) | Состояние PR, CI и выпуска в карточке |
 | [office-guards.md](./office-guards.md) | Ограничители off/observe/enforce |
 | [office-janitor.md](./office-janitor.md) | Сторож брошенных карточек |
@@ -191,6 +193,7 @@
 | [office-hourly.md](./office-hourly.md) | Часовой отчёт |
 | [office-journal.md](./office-journal.md) | Журнал работы Офиса |
 | [office-wait-reason.md](./office-wait-reason.md) | Причина ожидания на карточке |
+| [console-board-cards.md](./console-board-cards.md) | Карточка на доске и связки карточек |
 | [office-kanban.md](./office-kanban.md) | Доска Офиса |
 | [office-telemetry.md](./office-telemetry.md) | Дашборд Офиса по фактам |
 | [task-effort.md](./task-effort.md) | Исполнители, время и токены в карточке |

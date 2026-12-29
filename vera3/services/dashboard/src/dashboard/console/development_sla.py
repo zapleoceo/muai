@@ -37,11 +37,12 @@ def development(task, events, brief) -> bool:
 def _developer(event, target: str | None) -> bool:
     if event.kind not in CAPTURE_KINDS or not event.agent or event.agent in {"vera", "owner", "office_dashboard"}:
         return False
-    if _COORDINATOR.search(event.agent) or _COORDINATOR.search(event.session or ""):
+    if _COORDINATOR.search(event.agent):
         return False
     role = (event.data or {}).get("role")
     if role:
         return role == "developer"
+    # Legacy captures lack a role. A session label identifies an assignee, never a role.
     return (bool(target and (event.session or event.agent) == target)
             or event.agent in {"dot", "codex", "claude", "claude-duet"})
 

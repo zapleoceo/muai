@@ -1,4 +1,7 @@
-"""Проход приёма CI: письма после курсора → сверка с GitHub → событие карточки или новая карточка.
+"""Письма CI сверяются с GitHub и направляются держателю исходной карточки.
+
+При отсутствии карточки инцидент создаётся для основной ветки или упавшей выкладки.
+Обычный сбой рабочей ветки остаётся в журнале с причиной branch_without_card.
 
 Включается `OFFICE_MAIL_INTAKE=on`; `dry` — сухой прогон: всё то же, но вместо события, побудки
 и карточки только запись в журнал «что сделал бы». Первый проход ставит курсор на последнее письмо.
@@ -85,6 +88,19 @@ def _concerns(card, verified: Verified, wanted: set[str], revision: dict | None)
     return repo.qa_matches(card, verified.run.repo, verified.run.head_sha, verified.prs, revision)
 
 
+def _incident(v: Verified) -> bool:
+    """A workflow named Deploy may also run ordinary PR tests. Use failed jobs, not its title."""
+    run = v.run
+    if run.event in {"deployment", "deployment_status"} or any(
+        job.strip().casefold() == "deploy" for job in v.jobs
+    ):
+        return True
+    if run.event.startswith("pull_request") or run.event == "merge_group":
+        return False
+    default = "main" if run.repo.casefold() in {"zapleoceo/sim", "zapleoceo/veranda_my"} else "master"
+    return run.head_branch == default
+
+
 async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: bool,
                  ) -> tuple[str, list[str], str | None]:
     text = ci_rules.summary(v.run, v.prs, v.jobs)
@@ -103,6 +119,8 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
         new_id = ci_rules.task_id_for(v.run, v.prs)
         if is_jira_only(ci_rules.project_of(v.run.repo), new_id):
             return "ignored", [], JIRA_ONLY_REASON
+        if not _incident(v):
+            return "ignored", [], "branch_without_card"
         return "would_open_card", [new_id], None
     touched: list[str] = []
     for card in hits[:MAX_CARDS]:
@@ -120,6 +138,10 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
         touched.append(row.task_id)
     if touched:
         return "notified", touched, None
+    if is_jira_only(ci_rules.project_of(v.run.repo), ci_rules.task_id_for(v.run, v.prs)):
+        return "ignored", [], JIRA_ONLY_REASON
+    if not _incident(v):
+        return "ignored", [], "branch_without_card"
     row = await repo.open_card(
         s, task_id=ci_rules.task_id_for(v.run, v.prs), title=ci_rules.card_title(v.run, v.prs),
         project=ci_rules.project_of(v.run.repo), refs=ci_rules.card_refs(v.run, v.prs),

@@ -463,8 +463,8 @@ def test_failed_deploy_says_what_runs_and_what_to_revert(tmp_path, code, words):
     step = next(s for s in workflow["jobs"]["deploy"]["steps"] if s.get("id") == "failed")
     assert step["if"] == "failure()"
     subprocess.run(["bash", "-e", "-c", step["run"]], check=True, env=dict(
-        os.environ, CODE=code, GITHUB_SHA=SHA, GITHUB_OUTPUT=(tmp_path / "out").as_posix(),
+        os.environ, CODE=code, GITHUB_SHA=SHA,
         GITHUB_STEP_SUMMARY=(tmp_path / "summary").as_posix()))
     summary = (tmp_path / "summary").read_text(encoding="utf-8")
-    assert words in (tmp_path / "out").read_text(encoding="utf-8") and words in summary
+    assert words in summary
     assert f"git revert -m 1 {SHA}" in summary

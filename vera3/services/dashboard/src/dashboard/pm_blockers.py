@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,7 +43,7 @@ async def requeue(db: AsyncSession, row: Task, label: Attention, now: datetime) 
     A block with any other reason stays: a lack of access is not solved by handing the card to somebody else."""
     if (row.status != "blocked" or not row.auto_pickup or held(row, now) or row.pending_handoff_to
             or row.waiting_decision_owner or row.waiting_until and row.waiting_until > now
-            or _held_back(row, label, now) or not _event_counts(row, label)):
+            or _held_back(row, label, now, control=False) or not _event_counts(row, label)):
         return None
     if not await _remarks(db, row) or await _busy_elsewhere(db, row, now):
         return None
@@ -50,7 +51,7 @@ async def requeue(db: AsyncSession, row: Task, label: Attention, now: datetime) 
     return REMARKS
 
 
-async def give_back(db: AsyncSession, row: Task, now: datetime, text: str, data: dict[str, str]) -> None:
+async def give_back(db: AsyncSession, row: Task, now: datetime, text: str, data: dict[str, Any]) -> None:
     """The card returns to the queue with the reason in its journal. The caller has checked the guards."""
     previous = row.lease_holder
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")

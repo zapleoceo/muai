@@ -119,9 +119,42 @@ async def test_old_red_after_newer_green_does_not_wake(sqlite_db, github):
     assert await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.kind == "office_pm") == []
 
 
-async def test_unmatched_failure_opens_a_card_with_refs(sqlite_db, github):
+def _master(run_id):
+    return {**run_body(run_id), "event": "push", "head_branch": "master"}
+
+
+@pytest.mark.parametrize("repo,branch,event,jobs,expected", [
+    ("zapleoceo/sim", "main", "push", (), True),
+    ("zapleoceo/sim", "master", "push", (), False),
+    ("zapleoceo/veranda_my", "main", "push", (), True),
+    (REPO, "feature", "workflow_dispatch", ("deploy",), True),
+    (REPO, "feature", "deployment", (), True),
+    (REPO, "feature", "pull_request", ("test",), False),
+])
+async def test_incident_uses_branch_and_actual_deployment(repo, branch, event, jobs, expected):
+    from types import SimpleNamespace
+
+    run = SimpleNamespace(repo=repo, head_branch=branch, event=event)
+    assert ci_service._incident(ci_service.Verified(run, (), None, jobs)) is expected
+
+
+@pytest.mark.parametrize("mode", ["on", "dry"])
+@pytest.mark.parametrize("event, branch", [("pull_request", "master"), ("push", "feature")])
+async def test_unmatched_branch_failure_only_journalled(sqlite_db, github, monkeypatch, mode, event, branch):
+    monkeypatch.setenv("OFFICE_MAIL_INTAKE", mode)
     await start(sqlite_db, github)
-    github.runs[15] = run_body(15)
+    github.runs[15] = {**run_body(15), "name": "Deploy", "event": event, "head_branch": branch}
+    await add_mail(sqlite_db, 15, "unmatched")
+    assert (await ci_service.run_once(github.transport()))["ignored"] == 1
+    assert not await rows(sqlite_db, RoomTaskRow)
+    assert not await rows(sqlite_db, RoomMessageRow)
+    [entry] = await rows(sqlite_db, OfficeMailItemRow)
+    assert entry.reason == "branch_without_card"
+
+
+async def test_unmatched_master_failure_opens_a_card_with_refs(sqlite_db, github):
+    await start(sqlite_db, github)
+    github.runs[15] = _master(15)
     await add_mail(sqlite_db, 15, "g15")
     assert (await ci_service.run_once(github.transport()))["card_opened"] == 1
     async with sqlite_db() as s:
@@ -204,7 +237,7 @@ async def test_dry_run_journals_what_it_would_do_and_writes_nothing_else(
     await start(sqlite_db, github)
     await card("fix-191", holder="claude")
     github.runs[22] = run_body(22)
-    github.runs[23] = {**run_body(23), "pull_requests": [{"number": 7}]}
+    github.runs[23] = {**_master(23), "pull_requests": [{"number": 7}]}
     await add_mail(sqlite_db, 22, "g22")
     last = await add_mail(sqlite_db, 23, "g23")
     result = await ci_service.run_once(github.transport())
@@ -237,7 +270,7 @@ async def test_only_allowed_ci_fetches_text(sqlite_db, github):
     await add_mail(sqlite_db, 25, "ordinary", meta={**meta, "subject": "hello"})
     await add_mail(sqlite_db, 25, "foreign", repo=f"{REPO}-other")
     accepted = await add_mail(sqlite_db, 25, "allowed", account=MAILBOX.upper())
-    github.runs[25] = run_body(25)
+    github.runs[25] = _master(25)
     engine = get_engine().sync_engine
     queries = []
 
@@ -368,7 +401,7 @@ async def test_never_started_run_is_closed_by_a_later_green_one(sqlite_db, githu
 
 async def _unmatched(db, github):
     await start(db, github)
-    github.runs[60] = run_body(60)
+    github.runs[60] = _master(60)
     await add_mail(db, 60, "first")
     await add_mail(db, 60, "copy")
     assert await ci_service.run_once(github.transport()) == {"mode": "on", "card_opened": 1, "duplicate": 1}
@@ -450,12 +483,12 @@ async def test_ci_current_qa_without_url_never_uses_stale_revision(sqlite_db, gi
                            data={**data, **changes[latest]}, source_kind="agent")
     github.runs[61] = run_body(61)
     await add_mail(sqlite_db, 61, "new")
-    expected = "notified" if latest == "exact" else "card_opened"
+    expected = "notified" if latest == "exact" else "ignored"
     assert (await ci_service.run_once(github.transport()))[expected] == 1
     pms = await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.kind == "office_pm")
-    assert len(pms) == (0 if latest == "exact" else 1)
-    [failure] = await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed")
-    assert failure.task_id == ("dev" if latest == "exact" else "ci-muai-pr191-61")
+    assert not pms
+    failures = await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed")
+    assert [failure.task_id for failure in failures] == (["dev"] if latest == "exact" else [])
 
 
 @pytest.mark.parametrize("marked_at", ["scan", "lock"])
@@ -485,7 +518,7 @@ async def test_personal_qa_card_does_not_consume_a_project_ci_failure(sqlite_db,
 
         monkeypatch.setattr(repository, "lock_card", lock_after_mark)
 
-    github.runs[61] = run_body(61)
+    github.runs[61] = _master(61)
     await add_mail(sqlite_db, 61, "new")
     assert (await ci_service.run_once(github.transport()))["card_opened"] == 1
     [failure] = await rows(sqlite_db, RoomTaskEventRow, RoomTaskEventRow.kind == "ci_failed")
@@ -498,7 +531,7 @@ async def test_pm_intake_failure_rolls_back_card_and_cursor(sqlite_db, github, m
     from vera_shared.office.mail_intake import repository
 
     await start(sqlite_db, github)
-    github.runs[62] = run_body(62)
+    github.runs[62] = _master(62)
     event_id = await add_mail(sqlite_db, 62, "new")
     actual = repository.prepare_ci
 

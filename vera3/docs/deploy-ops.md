@@ -128,8 +128,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Migrations are never rolled back.
 6. **`notify` job** — if ANY job above failed or was cancelled on a
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
-   `OWNER_TELEGRAM_ID`) with the names of the failed jobs, the state of production
-   and the revert command. The Office incident card carries the same command
+   `OWNER_TELEGRAM_ID`) in plain Russian: what failed, which version works, who fixes it, the link.
+   The names of the failed jobs and the revert command stay in the run summary. The Office incident
+   card carries the same command
    ([office-mail-intake.md](office-mail-intake.md)).
 
 ### What gates a release, and where the full suite runs
@@ -170,6 +171,22 @@ The browser environment also resolves packages in one pass. Both still use
 the pinned constraints, verify installed versions and use the shared pip cache.
 Compare the last finishing shard, overall elapsed time and runner minutes
 across comparable full runs after the first timing reports are available.
+
+### Проверка стабилизации CI от 29.12.2026
+
+В `test_pm_waiting.py` память пауз изолируется для каждой новой тестовой БД.
+В проверке обновления доски `test_console_live_store_browser.py` допустим
+только CLS < 0.0001 (наблюдавшийся шум Chromium до 0.000079); фокус,
+сохранность элемента и отсутствие посторонних изменений DOM проверяются точно.
+Это адресный допуск для этого сценария, не общий порог браузерных тестов.
+
+В текущем workflow уже шесть серверных частей с лимитом 35 минут и раскладкой
+по времени. Старый случай остановки за 21 минуту на 74% не требует повторного
+увеличения лимита без новых измерений. После применения исправлений нужен
+полный CI, независимое ревью и пять последовательных полных прогонов master
+без утечки состояния PM, превышения указанного CLS и таймаута test-shard.
+Зафиксировать SHA, ссылки, время каждой части и результат выпуска; локальные
+проверки сами по себе этот критерий не закрывают.
 
 ### Release batch
 
@@ -223,10 +240,14 @@ A batch is still possible when several changes must ship together:
    The gate confirms that the same run attempt is still complete and green after reading the proof.
    The normal push runs docs, quality and deployment with its health checks.
 
-The push waits up to six minutes if the newest matching pull request run is already
-queued or running. A failed or missing matching run stops the push before deployment.
-An earlier green run does not supersede the newest matching run. For recovery,
-run `gh workflow run deploy.yml --ref master`
+The docs job records the source pull request number, head and attempt in the
+`qa-source-pr` artifact for checks targeting `master`. This evidence remains
+available when GitHub clears the run's pull request association after merge.
+
+The push waits up to six minutes for the source association and if its newest matching
+run is queued or running. A failed or missing matching run stops the push before
+deployment. An earlier green run does not supersede the newest matching run.
+For recovery, run `gh workflow run deploy.yml --ref master`
 to verify and deploy the current `master` revision under the production lock.
 Browser scope is compared with the last successfully deployed `master` SHA.
 If the history is unavailable, pass the last verified `deployed-sha` explicitly

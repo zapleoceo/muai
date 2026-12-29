@@ -81,8 +81,8 @@ async def test_inbox_answer_browser(chromium, served):
         await message.wait_for(state="detached")
         await page.evaluate("location.hash='tasks'")
         board = view(page, "tasks")
-        await board.locator('[data-task="T-free"] .status', has_text="◷ Отложено вами").wait_for()
-        await board.locator('[data-task="T-held"] .status', has_text="? Нужен ваш ответ").wait_for()
+        await board.locator('[data-task="T-free"] .klast[data-kind=pause]').wait_for()
+        await board.locator('[data-task="T-held"] .klast[data-kind=owner]', has_text="ответа Дмитрия").wait_for()
         assert not problems
     finally:
         await page.context.close()

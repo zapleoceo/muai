@@ -16,11 +16,15 @@ VIEWS = pages.STATIC_DIR / "js" / "views"
 EXPORTS = {
     "task.js": ["taskView"],
     "task-actions.js": ["actions"],
+    "task-brief.js": ["brief"],
+    "task-details.js": ["taskDetails"],
     "task-handoff.js": ["effort", "handoff"],
+    "task-linked.js": ["linkedCards", "linkedList"],
     "task-note.js": ["noteForm"],
     "task-question.js": ["ANSWERABLE", "otherwise", "question"],
     "task-reread.js": ["newest", "reread", "sentAndReread"],
     "task-story.js": ["story"],
+    "task-summary.js": ["fold", "label", "portrait", "stateLine", "taskSummary", "worked"],
 }
 _EXPORT = re.compile(r"^export (?:async )?(?:function|const|let|class) (\w+)", re.MULTILINE)
 _DEFINED = re.compile(r"^(?:export )?(?:async )?(?:function|const|let|class) (\w+)", re.MULTILINE)
@@ -47,7 +51,7 @@ def test_parts_are_small_and_export_the_same_surface():
 
 def test_mutable_state_lives_in_one_module():
     maps = {name: _text(name).count("new Map(") for name in EXPORTS}
-    assert {name: n for name, n in maps.items() if n} == {"task-reread.js": 1, "task-actions.js": 1}
+    assert {name: n for name, n in maps.items() if n} == {"task-reread.js": 1, "task-actions.js": 1, "task-details.js": 1, "task-linked.js": 1}
     assert re.search(r"^export const newest = new Map\(\);$", _text("task-reread.js"), re.MULTILINE)
     assert re.search(r"^const recent = new Map\(\);$", _text("task-actions.js"), re.MULTILINE)
 
@@ -93,6 +97,9 @@ async def test_card_uses_the_same_modules_and_shows_every_part(served, chromium,
         # части, собранные из разных модулей, на месте (разметка — из task-*.js)
         assert await card.locator("[data-key='actions'] [data-action]").count() >= 1
         await card.locator("[data-key='owner-note'] > summary").filter(has_text="Добавить замечание").wait_for()
+        details = card.locator("[data-key='details']")
+        assert not await details.evaluate("e => e.open")  # длинное закрыто, пока его не попросили
+        await details.locator("> summary").filter(has_text="Подробности").click()
         await card.get_by_role("heading", name="Ход работы").wait_for()
         assert await card.locator("ul.timeline").count() == 1
         assert await card.locator("[data-key='service'] > summary").text_content() == "Служебное"

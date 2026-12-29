@@ -1,4 +1,6 @@
 """A check that nobody can answer ends in one visible reason, not in repeated messages."""
+from __future__ import annotations
+
 from datetime import timedelta
 
 import pytest
@@ -9,7 +11,11 @@ from office_pm_helpers import coordinator_on, listening
 from sqlalchemy import select
 from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomMessageRow,
+    RoomTaskEventRow,
+    RoomTaskRow,
+)
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.delivery import coordinator, selection
 from vera_shared.office.dispatcher_names import LEGACY_DISPATCHER, SERVER_DISPATCHER
@@ -20,6 +26,12 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 KEY = "stopped"
 HOUR = timedelta(hours=1)
+
+
+@pytest.fixture(autouse=True)
+def isolate_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each SQLite database is new; scheduling state must not survive its test.
+    monkeypatch.setattr(pm.pm_waiting, "_quiet", {})
 
 
 async def _blocked(sqlite_db, project=None):

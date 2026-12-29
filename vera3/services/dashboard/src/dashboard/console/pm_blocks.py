@@ -10,15 +10,16 @@ from typing import Any, NamedTuple
 
 from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import block_rules, pm_engine
+from vera_shared.office import block_rules, delivered, pm_engine
 from vera_shared.office.block_rules import Rule
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_consent import names_owner_matter
-from vera_shared.office.pm_recovery import _dependency_block, ready_for_event
+from vera_shared.office.pm_recovery import _dependency_block, ready_for_event, stopped
 from vera_shared.office.question_route import jira_only
 from vera_shared.redact_view import redact_view
 from vera_shared.room.messages import add_message
@@ -56,7 +57,7 @@ class Found(NamedTuple):
 
 async def _last_block(db: AsyncSession, task: Task) -> Event | None:
     return await db.scalar(select(Event).where(
-        Event.room == task.room, Event.task_id == task.task_id, Event.kind == "blocked",
+        Event.room == task.room, Event.task_id == task.task_id, stopped(Event),
         Event.fencing_token == task.fencing_token).order_by(Event.id.desc()).limit(1))
 
 
@@ -74,7 +75,8 @@ async def _find(db: AsyncSession, key: str, block: int, *, lock: bool = False) -
             Question.room == task.room, Question.task_id == key, Question.status.in_(("open", "answered"))).limit(1)):
         return None
     label = (await attention_map(db, [task], now))[task.room, key]
-    if not await ready_for_event(db, task, label, now):
+    # The watchdog moves the next check forward all the time, PM does not wait for it.
+    if not await ready_for_event(db, task, label, now, control=False):
         return None
     used = set(await db.scalars(select(Event.data["rule"].as_string()).where(
         Event.room == task.room, Event.task_id == key, Event.kind == "watchdog_action",
@@ -104,16 +106,16 @@ async def intake() -> None:
     if not pm_engine.takes_new():
         return
     await _cancelled()
-    now, later = utc_naive_now(), Event.__table__.alias()
+    now, later = utc_naive_now(), aliased(Event)
     async with st._use() as db:
         rows = list(await db.execute(select(Task.task_id, Event.id, Task.priority).join(Event, (
             Event.room == Task.room) & (Event.task_id == Task.task_id) & (Event.fencing_token == Task.fencing_token)).where(
             Task.room == office_room(), Task.status == "blocked", Task.auto_pickup.is_(True),
             Task.pending_handoff_to.is_(None), Task.waiting_decision_owner.is_(None),
             or_(Task.lease_holder.is_(None), Task.lease_until <= now),
-            Event.kind == "blocked", ~exists().where(
-                later.c.room == Task.room, later.c.task_id == Task.task_id, later.c.kind == "blocked",
-                later.c.fencing_token == Task.fencing_token, later.c.id > Event.id)).order_by(Event.id)))
+            stopped(Event), ~exists().where(
+                later.room == Task.room, later.task_id == Task.task_id, stopped(later),
+                later.fencing_token == Task.fencing_token, later.id > Event.id)).order_by(Event.id)))
         taken = set(await db.scalars(select(Run.external_id).where(
             Run.source == SOURCE, Run.kind == BLOCK, Run.external_id.in_([f"{row.task_id}:{row.id}" for row in rows]))))
         ready = [row for row in rows if f"{row.task_id}:{row.id}" not in taken and await _find(db, row.task_id, row.id)]
@@ -218,6 +220,7 @@ def _improve(key: str, block: int, ref: str, lack: str) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if found := await _locked_find(db, key, block):
+                await delivered.only_rest(db, found.task, found.reason)
                 await pm_improvements.link(db, found.task, block, ref, lack, found.reason)
 
     return roles.Done("Нехватка исполнителя стала доработкой", effect)
@@ -227,10 +230,11 @@ def _lift(key: str, block: int, ident: str, rule: Rule) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if found := await _locked_find(db, key, block):
+                verify = await delivered.only_rest(db, found.task, found.reason)
                 await pm_blockers.give_back(
                     db, found.task, utc_naive_now(),
                     f"PM снял блокировку по правилу: {rule.text}. Источник: {rule.source}, версия {rule.version}.",
-                    {"from": "blocked", "block": "rule", "rule": ident, "version": rule.version})
+                    {"from": "blocked", "block": "rule", "rule": ident, "version": rule.version, **verify})
 
     return roles.Done("Блокировка снята по правилу", effect)
 
@@ -239,6 +243,7 @@ def _question(key: str, block: int, text: str) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if found := await _locked_find(db, key, block):
+                await delivered.only_rest(db, found.task, found.reason)
                 await _ask(db, found, redact_view(text) or
                            f"Работа остановлена: {redact_view(found.reason)[:1500]} Как снять эту блокировку?")
 
