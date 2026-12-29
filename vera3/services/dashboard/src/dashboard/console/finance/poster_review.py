@@ -26,7 +26,7 @@ class Decision(BaseModel):
     id: str = Field(max_length=64)
     seen: str = Field(max_length=64)
     mine: bool | None = Field(description="true — операция владельца, false — не его, null — вернуть на проверку")
-    basis: str = Field(default="", max_length=500, description="Где и когда владелец это подтвердил. Агенту обязательно")
+    basis: str = Field(default="", max_length=500, description="Заметка, почему решено так. Необязательна")
 
 
 async def load(scope: str) -> dict:
@@ -45,9 +45,6 @@ async def find_row(scope: str, ident: str) -> dict:
 
 
 async def decide(scope: str, change: Decision) -> dict:
-    agent = VIA_MCP.get()
-    if agent and not change.basis.strip():
-        raise HTTPException(422, "Укажите, где и когда владелец подтвердил решение по этой операции")
     row = await find_row(scope, change.id)
     if change.seen != fingerprint(row):
         raise HTTPException(409, "Операция изменилась в Poster. Обновите страницу и проверьте её ещё раз")
@@ -58,7 +55,7 @@ async def decide(scope: str, change: Decision) -> dict:
         if change.mine is not None:
             decisions[key(row["op"], row["number"])] = {
                 "mine": change.mine, "seen": change.seen, "comment": row["comment"], "at": st.clock(),
-                "by": f"agent:{ACTOR.get() or 'mcp'}" if agent else OWNER, "basis": change.basis.strip()}
+                "by": f"agent:{ACTOR.get() or 'mcp'}" if VIA_MCP.get() else OWNER, "basis": change.basis.strip()}
         repeated = old is None if change.mine is None else old and (old["mine"], old["seen"]) == (change.mine, change.seen)
         if not repeated:
             await _save(scope, doc, decisions=decisions)

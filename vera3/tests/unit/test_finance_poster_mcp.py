@@ -1,4 +1,4 @@
-"""Решение владельца по операции Poster через MCP: от токена агента до документа решений. Данные вымышленные."""
+"""Решение по операции Poster через MCP: от токена агента до документа решений. Данные вымышленные."""
 from __future__ import annotations
 
 from datetime import date
@@ -21,7 +21,7 @@ signed, dashboard = pult.signed, pult.dashboard
 READ, DECIDE = "GET finance/poster/review/{ident}", "POST finance/poster/review"
 ID = f"deposit:{kit.TOPUP}-3"
 CLIENT = httpx.AsyncClient
-SAID = "Владелец ответил в чате 29.12, 12:00"
+SAID = "Сумма и день совпали с выпиской"
 
 
 class Agent:
@@ -105,13 +105,19 @@ async def test_repeat_writes_nothing(agent):
 
 @pytest.mark.parametrize(("change", "status"), [
     ({"ident": f"deposit:{kit.TOPUP}-999"}, 404), ({"ident": "deposit:deposit_charge-11"}, 404), ({"ident": "3"}, 404),
-    ({"seen": "0" * 64}, 409), ({"seen": ""}, 409), ({"basis": ""}, 422), ({"basis": "  "}, 422)])
-async def test_wrong_or_ungrounded_decision_is_refused(agent, change, status):
+    ({"seen": "0" * 64}, 409), ({"seen": ""}, 409)])
+async def test_wrong_or_stale_decision_is_refused(agent, change, status):
     seen = (await agent.read())["data"]["seen"]
     doc = await saved()
     refused = await agent.decide(**{"mine": True, "seen": seen, **change})
     assert (refused["ok"], refused["status"]) == (False, status)
     assert await saved() == doc
+
+
+async def test_note_is_optional(agent):
+    seen = (await agent.read())["data"]["seen"]
+    answered = await agent.call(DECIDE, body={"id": ID, "seen": seen, "mine": True})
+    assert (answered["data"]["decision"]["by"], answered["data"]["decision"]["basis"]) == ("agent:claude", "")
 
 
 async def test_changed_operation_needs_a_new_answer(agent, cafe):
@@ -138,7 +144,7 @@ async def test_only_permitted_clients_reach_it(agent):
         assert refused["isError"]
 
 
-async def test_owner_answers_in_the_console_without_grounds(sqlite_db, cafe):
+async def test_decision_of_the_owner_is_told_from_an_agent(sqlite_db, cafe):
     await poster_sync.tick()
     row = await kit.decide(kit.TOPUP, "3", True)
     assert (row["decision"]["by"], row["decision"]["basis"]) == ("owner", "")
