@@ -291,7 +291,8 @@ def quick_tests(base: str, head: str) -> dict:
         fallback = ranked(unmapped, {path: tests[path] for path in browser_files}, timings)
         # Mixed diffs also keep a bounded heuristic for the unowned changes.
         related += [path for path in fallback if path not in explicit and path not in mapped][:budget]
-    screens = screen_tests(base, head, changed, _STATIC, {path: tests[path] for path in browser_files}, _screen_tests)
+    screens = screen_tests(base, head, changed, _STATIC, {path: tests[path] for path in browser_files},
+                           lambda path: (_screen_tests(path) or ()) + _QUICK_EXTRA.get(path.removeprefix(_STATIC), ()))
     # A named case keeps its large multi-screen file out here too.
     owners = [path for path in screens or [] if "::" in path or path not in scoped]
     selected = list(dict.fromkeys(explicit + mapped + related + owners))
