@@ -344,5 +344,5 @@ async def test_crashed_model_process_repeats_only_the_turn(broker, monkeypatch, 
 
 async def test_wrong_caption_is_corrected_before_anything_is_ordered():
     with pytest.raises(HTTPException) as error:
-        factories.validate("editor.text_photo", {"target": "owner", "caption": "[a](https://openai.com/a) коротко"})
-    assert error.value.status_code == 422 and "сейчас 9" in error.value.detail
+        factories.validate("editor.text_photo", {"target": "owner", "caption": "[a](https://openai.com/a)" + "б" * 1024})
+    assert error.value.status_code == 422 and "сейчас 1025" in error.value.detail
