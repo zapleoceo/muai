@@ -294,10 +294,26 @@ def quick_tests(base: str, head: str) -> dict[str, list[str]]:
     whole = {path for path in selected if "::" not in path}
     browser = [path for path in selected if "::" not in path or path.split("::", 1)[0] not in whole]
     return {
-        "unit": [path.removeprefix("vera3/") for path in matches if path not in browser_files][:24],
+        "unit": [path.removeprefix("vera3/") for path in matches if path not in browser_files][:24]
+        + _postgres_tests(changed, timings),
         "browser": [path.removeprefix("vera3/") for path in browser]
         or [SMOKE_FALLBACK.removeprefix("vera3/")],
     }
+
+
+def _postgres_tests(changed: list[str], timings: dict[str, float]) -> list[str]:
+    """Every Postgres test when server code or a migration changed, otherwise the changed tests.
+
+    Picking by imports is no use here: #1280 broke a test that reaches the changed file through a
+    chain, and such chains reach 147 of the 159 files."""
+    from affected_tests import ranked
+
+    tests = {file.as_posix(): file.read_text(encoding="utf-8")
+             for folder in ("integration", "pg") for file in Path("vera3/tests", folder).rglob("test_*.py")}
+    server = any(path.startswith(("vera3/shared/", "vera3/services/")) and path.endswith(".py")
+                 or path.startswith("vera3/infra/migrations/") for path in changed)
+    chosen = sorted(tests) if server else ranked(changed, tests, timings)
+    return [path.removeprefix("vera3/") for path in chosen]
 
 
 # Explicit screen ownership. Shared CSS, shell/bootstrap and unknown backend

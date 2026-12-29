@@ -209,9 +209,8 @@ async def test_a_bot_with_an_old_read_sends_nothing(sqlite_db, monkeypatch, case
             claim = await db.get(office.Item, (office.KIND, str(q["qid"])))
             claim.body = {**claim.body, **({"retry_at": "2000-01-01"} if case == "refused" else {})}
             (await db.get(RoomTaskRow, ("main", "order"))).project = "muai"
-            question = await db.get(office.Question, q["qid"])
             if case == "reminder":
-                question.asked_at = question.asked_at - office.REMIND_AFTER
+                claim.body = {**claim.body, "at": PAST}
     execute, passes = AsyncSession.execute, []
 
     async def slow(self, statement, *args, **kwargs):
@@ -312,8 +311,8 @@ async def test_question_open_for_a_day_gets_one_reminder(sqlite_db):
     async with get_session() as db:
         for project, info in asked.items():
             (await db.get(RoomTaskRow, ("main", project))).project = project
-            question = await db.get(office.Question, info["qid"])
-            question.asked_at = question.asked_at - office.REMIND_AFTER
+            claim = await db.get(office.Item, (office.KIND, str(info["qid"])))
+            claim.body = {**claim.body, "at": PAST}
     assert await office.send_next(sender, OWNER, BOT)
     assert not await office.send_next(sender, OWNER, BOT)
     _, plain = sender.await_args.args
@@ -419,6 +418,6 @@ async def test_question_and_its_reminder_come_at_any_hour_once(sqlite_db, owner_
     assert await office.send_next(sender, OWNER, BOT) and not await office.send_next(sender, OWNER, BOT)
     async with get_session() as db:
         (await db.get(RoomTaskRow, ("main", "muai"))).project = "muai"
-        (await db.get(office.Question, asked["qid"])).asked_at = owner_night - office.REMIND_AFTER
+    await patch_receipt(asked["qid"], at=(owner_night - office.REMIND_AFTER).isoformat())
     assert await office.send_next(sender, OWNER, BOT) and not await office.send_next(sender, OWNER, BOT)
     assert "Напоминание" in sender.await_args.args[1]

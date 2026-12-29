@@ -7,7 +7,7 @@
 Server_Dispatcher, он возвращает свою аренду без создания новой карточки.
 Подтверждённая передача продолжается в исходном маршруте.
 
-Статус: боевые оферы (E4) для проектов `OFFICE_DISPATCH_CANARY` (в проде 25.12.2026 `aibroker,muai`, `muai` исключён самоподбором), для остальных тень. Контракт — [office-ports.md](./office-ports.md),
+Статус: боевые оферы (E4) для проектов `OFFICE_DISPATCH_CANARY` (в проде 29.12.2026 `aibroker,muai,office,sim,veranda,sniffer,academy,zapleo,webworms,vera`, `muai` исключён самоподбором), для остальных тень. Контракт — [office-ports.md](./office-ports.md),
 аренда экземпляров — [office-lease-identity.md](./office-lease-identity.md),
 маршрутизация — поток SOL A (`office/routing`, PR #134); с O1 тень и оферы идут на
 `agents.pick` v2 (`pick_router()`) — [office-pick-discipline.md](./office-pick-discipline.md).
@@ -177,7 +177,9 @@ aware-времени в `route()` не ослаблена.
 (`canary_projects`, `is_canary`, `office/dispatch/canary.py`). Флаг читается из окружения
 процесса на каждом проходе, в каждом `office_wait` и в каждом `office_accept`. Пусто — ни
 одного офера. Новое значение действует, как только процесс его перечитал: в контейнере это
-пересоздание `mcp` и `bot-telegram` с новым `.env`, не мгновенно во всех процессах (#8917).
+пересоздание `mcp`, `bot-telegram`, `dispatcher`, `dashboard` и `pult-worker` с новым `.env`,
+не мгновенно во всех процессах (#8917); `pult-worker` наследует окружение `dashboard`.
+Сервис `finance` тоже получает этот флаг, но в проде не запущен — поднимать его не нужно.
 С этого момента новые accept получают `offer_lost`, не дожидаясь срока открытых оферов.
 Уже выданные аренды завершаются штатно. `OFFICE_DISPATCH` остаётся `shadow`; тень пишется
 и для канареечных задач.

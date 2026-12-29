@@ -25,7 +25,10 @@ export function financierCard(financier, open, saved, inline = false) {
       ...backlogFacts(financier.backlog),
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
       ...(forecast ? [["Сальдо плана на 30 дней", forecastTotal], ["Период", forecast.from + " – " + forecast.through]] : []),
-    ]), !inline && queueEditor("agent.office", saved), h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы"));
+    ]), !inline && queueEditor("agent.office", saved),
+    financier.backlog?.events?.waiting_owner > 0
+      && h("button", { class: "text", type: "button", onclick: () => open("inbox") }, "Уточнения во Входящих"),
+    h("button", { class: "text", type: "button", onclick: () => open("finance") }, "Открыть Финансы"));
   if (inline) return content;
   return h("details", { class: "ag-node", "data-key": "financier" },
     h("summary", { class: "ag-node-head" }, avatar("finance"),
