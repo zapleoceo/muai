@@ -7,7 +7,7 @@ DEPLOY_LOG_KEEP_DAYS="${DEPLOY_LOG_KEEP_DAYS:-30}"
 # Удаляет журналы старше срока. Только файлы с именем, которое даёт private_log: чужое не трогаем.
 prune_private_logs() {
     find "${DEPLOY_LOG_DIR:-/var/log/vera3-deploy}" -maxdepth 1 -type f -regextype posix-extended \
-        -regex '.*/(deploy|rollback|gateway|pre-migration-backup|migration-[0-9A-Za-z_]+)-[0-9]{8}-[0-9]{6}-[0-9]+\.log' \
+        -regex '.*/(deploy|rollback|gateway|front-[a-z-]+|pre-migration-backup|migration-[0-9A-Za-z_]+)-[0-9]{8}-[0-9]{6}-[0-9]+\.log' \
         -mtime +"$DEPLOY_LOG_KEEP_DAYS" -delete
 }
 

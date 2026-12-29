@@ -23,6 +23,7 @@ NON_IMAGE_FILES = {
     "vera3/infra/deploy_entrypoint.sh",
     "vera3/infra/deploy_lock.sh",
     "vera3/infra/deploy_rollback.sh",
+    "vera3/infra/deploy_rolling.sh",
     "vera3/infra/deploy_verify.sh",
 }
 COMPOSE_ALIASES = {"dashboard": ("finance", "pult-worker")}
