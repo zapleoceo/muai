@@ -7,7 +7,7 @@ const ZONE = "Asia/Ho_Chi_Minh";
 const STATES = { done: "Готово", failed: "Ошибка", queued: "В очереди", sending: "Отправка", running: "Выполняется",
   executing: "Выполняется", review: "Ждёт подтверждения", unmatched: "Без исполнителя", cancelled: "Остановлено" };
 const TONES = { done: "good", failed: "critical", unmatched: "warning", cancelled: "neutral", review: "warning" };
-const TRIGGERS = { schedule: "по времени", owner: "вручную", test: "проба", manual: "вручную" };
+const TRIGGERS = { schedule: "по времени", owner: "вручную", test: "проба", manual: "вручную", service: "Квитанция службы" };
 const when = value => value ? new Date(value).toLocaleString("ru", { day: "numeric", month: "short", hour: "2-digit",
   minute: "2-digit", timeZone: ZONE }) : "—";
 const state = value => tag(STATES[value] || "Статус неизвестен", TONES[value] || "neutral");

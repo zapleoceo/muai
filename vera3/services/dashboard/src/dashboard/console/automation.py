@@ -16,10 +16,11 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import Field
 from sqlalchemy import select
-from vera_shared import flags
+from vera_shared import flags, media_requeue
+from vera_shared.control import get_control
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_events import RoomEventSubscriptionRow
-from vera_shared.timeutil import utc_naive_now
+from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 
 from dashboard import watchdog_loop
 from dashboard.console import session
@@ -57,7 +58,40 @@ SERVICES = [
     ("service:slack-poll", "Опрос Slack", 300, "vera3/services/ingestor-slack/src/ingestor_slack/poller.py", "SLACK_POLL_S"),
     ("service:telegram-react", "Реакции Telegram-бота", 5, "vera3/services/bot-telegram/src/bot_telegram/react_loop.py", ""),
     ("service:office-waiting", "Напоминания об ожидающих карточках Офиса", 7200, "vera3/services/bot-telegram/src/bot_telegram/office_waiting.py", ""),
+    ("service:triage-poll", "Разбор очереди событий", 5, "vera3/services/brain-triage/src/brain_triage/worker.py",
+     "TRIAGE_POLL_INTERVAL_S при пустой очереди"),
+    ("service:triage-watchdog", "Возврат зависших событий в очередь разбора", 60,
+     "vera3/services/brain-triage/src/brain_triage/background_loops.py", ""),
+    ("service:triage-retry", "Повтор разбора событий после ошибки", 120,
+     "vera3/services/brain-triage/src/brain_triage/retry_loop.py", ""),
+    ("service:triage-reembed", "Индексация событий без вектора", 600,
+     "vera3/services/brain-triage/src/brain_triage/reembed.py", "TRIAGE_REEMBED_INTERVAL_S"),
+    ("service:triage-pair-stats", "Проверка свежести статистики контактов", 600,
+     "vera3/services/brain-triage/src/brain_triage/pair_stats_loop.py", "пересчёт при устаревании"),
+    ("service:triage-links", "Связи событий с сущностями", 60,
+     "vera3/services/brain-triage/src/brain_triage/links_loop.py", "TRIAGE_LINKS_INTERVAL_S"),
+    ("service:triage-pair-roles", "Уточнение ролей по истории переписки", 1800,
+     "vera3/services/brain-triage/src/brain_triage/pair_roles_loop.py", "при TRIAGE_PAIR_ROLES_ENABLED"),
+    ("service:triage-knowledge", "Обновление очереди знаний", 10,
+     "vera3/services/brain-triage/src/brain_triage/knowledge_loop.py", "при включённом KNOWLEDGE_QUEUE"),
+    ("service:triage-facts", "Разбор фактов из очереди знаний", 10,
+     "vera3/services/brain-triage/src/brain_triage/facts_loop.py",
+     "при включённой очереди знаний и настроенных правилах и дате разбора фактов"),
+    ("service:triage-relations", "Извлечение связей из событий", 10,
+     "vera3/services/brain-triage/src/brain_triage/relations_loop.py", "пауза при пустой очереди"),
+    ("service:media-poll", "Разбор очереди фото и аудио", 3,
+     "vera3/services/media-worker/src/media_worker/__main__.py", "MEDIA_POLL_S при пустой очереди"),
+    ("service:office-alarms", "Проверка сигналов Офиса", 5,
+     "vera3/services/bot-telegram/src/bot_telegram/office_alarms.py", "при настроенном владельце"),
+    ("service:owner-mail", "Доставка уведомлений о почте", 2,
+     "vera3/services/bot-telegram/src/bot_telegram/owner_mail_worker.py", "при настроенном владельце"),
+    ("service:office-closures", "Проверка завершённых задач Офиса", 10,
+     "vera3/services/bot-telegram/src/bot_telegram/office_closures.py", "при настроенном владельце"),
+    ("service:office-closure-notices", "Доставка итогов задач Офиса", 10,
+     "vera3/services/bot-telegram/src/bot_telegram/office_notice_worker.py", "при включённом новом пути доставки"),
 ]
+MEDIA_UPKEEP_ID = "service:media-upkeep"
+MEDIA_UPKEEP_TITLE = "Обслуживание очереди медиа"
 EXTERNAL = [
     {"id": "external:dot-room", "title": "DOT проверяет комнату Офиса", "agent": "dot", "kind": "time",
      "trigger": "каждые 10 минут", "enabled": None, "source": "docs/duet-wake.md",
@@ -158,9 +192,31 @@ def _services() -> list[Row]:
              "schedule": {"kind": "interval", "seconds": every, "tz": "UTC+7"}, "event": None,
              "source": "Цикл службы · " + path, "instruction": "", "priority": None, "audience": "shared",
              "last": None, "next": None, "editable": False, "can_toggle": False, "can_test": False,
-             "note": "Значение взято из кода" + (f" ({hint})" if hint else "")
+             "note": "Интервал по умолчанию из кода" + (f" ({hint})" if hint else "")
              + ". Живого состояния и управления из Пульта нет."}
             for rid, title, every, path, hint in SERVICES]
+
+
+async def _media_upkeep_receipt(now: datetime) -> datetime | None:
+    value = await get_control(media_requeue.LAST_RUN_KEY)
+    try:
+        finished = parse_iso_naive(value)
+    except ValueError:
+        return None
+    return finished if finished <= now else None
+
+
+async def _media_upkeep_rule() -> Row:
+    now = utc_naive_now()
+    finished = await _media_upkeep_receipt(now)
+    due = finished + media_requeue.EVERY if finished else None
+    return {"id": MEDIA_UPKEEP_ID, "origin": "service", "key": MEDIA_UPKEEP_ID, "title": MEDIA_UPKEEP_TITLE,
+            "agent": "system", "agent_name": "Служба", "kind": "time", "enabled": None, "state": "system",
+            "schedule": {"kind": "interval", "seconds": int(media_requeue.EVERY.total_seconds()), "tz": "UTC+7"},
+            "event": None, "source": "Цикл службы · media-worker", "instruction": "", "priority": None,
+            "audience": "shared", "last": {"at": _iso(finished), "state": "done"} if finished else None,
+            "next": _iso(due) if due and due > now else None, "editable": False, "can_toggle": False,
+            "can_test": False, "note": "Срок проверяется раз в 10 мин. Квитанция общая для службы и ручного запуска."}
 
 
 async def _dispatcher_rule() -> Row:
@@ -259,7 +315,8 @@ async def registry() -> list[Row]:
     rules = [_duty_rule(d, names, last, on) for d in team["duties"]]
     rules += [_plan_rule(p, names, last, on) for p in team["plans"]
               if p["trigger"] != "manual" and p["id"] not in hidden["plans"]]
-    return [*rules, *_loops(), *_services(), await _dispatcher_rule(), *_external(), *await _subscriptions()]
+    return [*rules, *_loops(), *_services(), await _media_upkeep_rule(), await _dispatcher_rule(),
+            *_external(), *await _subscriptions()]
 
 
 def _counts(rules: list[Row]) -> Row:
@@ -346,5 +403,9 @@ async def journal() -> Row:
                       "agent": run["steps"][run["index"]]["agent"] if run.get("steps") else None, "source": run["trigger"],
                       "kind": "plan", "state": run["state"],
                       "message": run["events"][-1]["message"] if run.get("events") else run["title"]})
+    if finished := await _media_upkeep_receipt(utc_naive_now()):
+        lines.append({"id": MEDIA_UPKEEP_ID, "journal": "service", "at": _iso(finished),
+                      "rule": MEDIA_UPKEEP_ID, "agent": "system", "source": "service",
+                      "kind": "service", "state": "done", "message": MEDIA_UPKEEP_TITLE})
     lines.sort(key=lambda line: (line["at"] or "", line["id"]), reverse=True)
     return {"lines": lines[:120]}
