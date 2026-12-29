@@ -252,7 +252,26 @@ services:
   # Один MCP-вход для агентов: https://dima.veranda.my/hub/mcp. Апстримы, агенты и
   # права — в БД (админка /hub дашборда). Отдельный контейнер, а не мир внутри mcp:
   # зависший апстрим или stdio-процесс не задевает комнату и личную память.
+  torrent-search:
+    build:
+      context: ..
+      dockerfile: services/torrent-search/Dockerfile
+    networks: [torrent-search]
+    environment:
+      EXCLUDE_SOURCES: nyaa.si,yts.mx,eztvx.to,fitgirl-repacks.site,subsplease.org,uindex.org,1337x.to
+      HOME: /tmp
+    read_only: true
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 48
+    restart: unless-stopped
+    logging: *default-logging
+
   mcp-hub:
+    networks: [default, torrent-search]
     build:
       context: ..
       dockerfile: services/mcp-hub/Dockerfile
@@ -939,6 +958,9 @@ services:
     mem_limit: 64m
     restart: unless-stopped
     logging: *default-logging
+
+networks:
+  torrent-search: {}
 
 volumes:
   wa_control:
