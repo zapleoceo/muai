@@ -5,7 +5,7 @@
 Срок один, SILENT_AFTER: от последнего обращения, сообщения в Room или конца последней аренды, что позже. Живая аренда и
 неотвеченный офер держат запись. Открытая карточка не держит: она уходит в общую очередь (forgotten_cards.py).
 Прежние записи серверного исполнителя (`broker-*`) удаляются, как только его сменила новая и они ничего не держат.
-Остаются имена с правами (personal.PERMANENT_NAMES) и отключённые владельцем. Вернувшийся регистрируется заново.
+Остаются имена с правами (personal.rights_names) и отключённые владельцем. Вернувшийся регистрируется заново.
 
 Срок выбран по журналу 24.12: ежедневные сессии молчат чуть больше суток, а дольше двух суток молчал и вернулся
 один экземпляр из 303.
@@ -32,6 +32,7 @@ from vera_shared.db.models_office_registry import (
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
+from vera_shared.office import personal_keepers
 from vera_shared.office.absence import not_writing_since
 from vera_shared.office.executors.broker_account_store import ACCOUNT_KEY
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
@@ -40,7 +41,7 @@ from vera_shared.office.pm_presence import PULSE_TTL_S
 from vera_shared.room.forgotten_cards import FINAL, count_cards, held_by, return_cards
 from vera_shared.room.lease_keys import SESSION_KEY
 from vera_shared.room.lease_names import lock_names
-from vera_shared.room.personal import PERMANENT_NAMES
+from vera_shared.room.personal import rights_names
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -93,7 +94,7 @@ def _allowed(now: datetime) -> Any:
     """Живой офер и предложенная другому карточка держат запись, пока на них не ответят."""
     name = func.lower(func.coalesce(Instance.client_info[SESSION_KEY].as_string(), ""))
     return and_(
-        name.not_in(sorted(PERMANENT_NAMES)),
+        name.not_in(sorted(rights_names())),
         ~exists().where(Reg.executor_id == Instance.instance_id, Reg.status == "disabled"),
         ~exists().where(Offer.executor_id == Instance.instance_id, Offer.state == "sent", Offer.expires_at > now),
         ~exists().where(Task.pending_handoff_to.is_not(None), Task.status.not_in(FINAL), _held()))
@@ -171,6 +172,7 @@ async def forget_step() -> dict[str, int]:
     mode = forget_mode()
     if mode == "off":
         return {}
+    await personal_keepers.refresh()
     done = await count_silent() if mode == "dry_run" else await forget_silent()
     if done:
         log.info("%s=%s: %s", ENV, mode, done)

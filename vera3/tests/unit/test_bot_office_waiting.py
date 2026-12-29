@@ -71,8 +71,8 @@ async def test_old_cards_make_one_message_after_the_first_pause(sqlite_db):
     assert not await _send(send, NOW - HOUR)
     assert await _send(send, NOW)
     html, plain = send.await_args.args
-    assert "Офиса: 8" in plain and plain.count("•") == 5 and "Ещё задач: 2" in plain
-    assert "Личных и семейных: 1" in plain and "подарок" not in html + plain
+    assert "Офиса: 7" in plain and plain.count("•") == 5 and "Ещё задач: 2" in plain
+    assert "ичных" not in plain and "подарок" not in html + plain  # they have their own line
     assert '<a href="https://my.zapleo.com/#task:main:c0">Задача c0</a>' in html
     assert not await _send(send, NOW + 3 * HOUR)
     send.assert_awaited_once()
@@ -153,7 +153,7 @@ async def test_words_of_other_people_and_private_projects_stay_in_office(sqlite_
     send = AsyncMock(return_value=11)
     assert await _send(send, NOW)
     html, plain = send.await_args.args
-    assert "Тайный" not in html + plain and "Личных и семейных: 1" in plain
+    assert "Тайный" not in html + plain and "Офиса: 2" in plain
     assert "Входящее, проект Vera" in plain and "Голосовая просьба, проект Vera" in plain
 
 

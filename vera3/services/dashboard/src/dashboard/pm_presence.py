@@ -25,7 +25,7 @@ from vera_shared.office.pm_presence import (
 from vera_shared.office.pm_recovery import recover
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
-from vera_shared.room.personal import PERMANENT_NAMES
+from vera_shared.room.personal import rights_names
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_status import FINAL_STATUSES
@@ -147,7 +147,7 @@ async def _ask(db, client, reg, seen, now, key=None):
     manager = _manager(info, reg)
     session = info.get("session") or client.label
     if (not manager or not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", session)
-            or session.casefold() in PERMANENT_NAMES):
+            or session.casefold() in rights_names()):
         return False
     previous = info.get(KEY) or {}
     if previous.get("epoch") == client.epoch and previous.get("seen") == seen.isoformat():

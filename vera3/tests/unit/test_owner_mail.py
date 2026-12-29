@@ -40,7 +40,7 @@ DAY = datetime(2026, 12, 25, 5)  # noon for the owner
 NIGHT = datetime(2026, 12, 25, 16)  # 23:00 for the owner
 LATE_NIGHT = datetime(2026, 12, 25, 19)  # 02:00 for the owner
 MORNING = datetime(2026, 12, 26, 1)  # 08:00 for the owner
-DIGESTS = [Topic.CLOSURE, Topic.WAITING_CARDS, Topic.INCOMING_DIGEST]
+DIGESTS = [Topic.CLOSURE, Topic.WAITING_CARDS, Topic.PERSONAL_WAIT, Topic.INCOMING_DIGEST]
 
 
 async def post(key, topic=Topic.ORDER_DONE, now=DAY, **extra):

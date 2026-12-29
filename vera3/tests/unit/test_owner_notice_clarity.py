@@ -93,13 +93,6 @@ def test_waiting_list_gives_a_step_and_a_link_per_card():
     assert "откройте Claude" not in plain
 
 
-def test_only_private_waiting_cards_need_no_action_from_the_owner():
-    cards = [WaitingCard("p", 1, "Подарок", True, NOW - timedelta(hours=3), None)]
-    _, plain = office_waiting._message(cards, "main", NOW)
-    assert "Личных и семейных: 1" in plain and "Действий от вас не требуется" in plain
-    assert "откройте Claude" not in plain
-
-
 def test_expired_approval_says_nothing_was_sent_and_nothing_is_needed():
     assert "не отправлено" in duet_approval.EXPIRED_TEXT and "Действий не требуется" in duet_approval.EXPIRED_TEXT
     assert "подготовить его снова" in duet_approval.EXPIRED_TEXT

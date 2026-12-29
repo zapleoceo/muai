@@ -101,7 +101,10 @@ handle чата возвращает владелец.
 
 Если у сессии нет ключа и она потеряла последний instance, вернуться сама она не может: старый
 handle отвечает `stale_instance`, новая регистрация с тем же именем отвечает
-`registration_conflict`. Имя освобождает только владелец в Пульте, в панели
+`registration_conflict`. Если прежняя запись молчит дольше суток (`ABSENT_AFTER`) и ничего не держит, вход сам снимает с неё
+имя (`name_takeover.py`, `free_silent`, запись `session_freed` с `by: silence`). Это не касается имён с правами
+(`rights_names`): DOT, Duet и сессий, которым владелец доверил личные карточки. Под учёткой DOT работают и разработчики,
+и любой из них получил бы личные письма. Такое имя, а также имя недавней записи освобождает только владелец в Пульте, в панели
 агента на карте, кнопкой «Освободить имя сессии» (`session_release.py`, `free_session`,
 `POST /console/api/registrations/free-session`). Действие требует входа в Пульт и
 запроса со страницы Пульта. Инструмента MCP для него нет, `owner_only` отклоняет и
@@ -181,7 +184,8 @@ ChatGPT по документации OpenAI передаёт с вызовом 
 
 **Кто не удаляется** (условие `forgettable`, такие записи не попадают в выборку):
 
-- имена с правами `PERMANENT_NAMES` (`room/personal.py`): DOT, Duet, claude-duet, Claude Duet, owner, dima. Имя остаётся занятым,
+- имена с правами `rights_names` (`room/personal.py`): DOT, Duet, claude-duet, Claude Duet, owner, dima и добавленные владельцем
+  сессии ([office-personal-contour.md](./office-personal-contour.md)). Имя остаётся занятым,
   чужая сессия его не получает;
 - `disabled`, решение владельца.
 
