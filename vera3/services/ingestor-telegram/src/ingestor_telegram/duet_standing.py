@@ -66,14 +66,18 @@ async def _is_saved_post(args: Prepare) -> bool:
                 beer_ai.photo_name(edition), "photo", saved["sha256"]))
 
 
-def _open(chat_id: int) -> bool:
-    """The standing decision holds now: switched on, this channel, Saturday from 11:00 to midnight ICT."""
-    return flags.on("BEER_AI_STANDING_POST") and _is_channel(chat_id) and beer_ai.in_posting_window(_now())
+def _open(chat_id: int, family: str, key: str) -> bool:
+    """The standing decision holds now for this row: switched on, this channel, Saturday from 11:00 to midnight ICT,
+    and the row id is the one of the edition current at this very moment."""
+    now = _now()
+    return (flags.on("BEER_AI_STANDING_POST") and _is_channel(chat_id) and beer_ai.in_posting_window(now)
+            and key == pending.prepare_key(family, beer_ai.post_request_id(beer_ai.edition_of(now), chat_id)))
 
 
 def permits(args: Prepare, family: str) -> bool:
-    """True when this send needs no button: the editor's post, already checked, in the channel."""
-    return family_agent(family) == duet.EDITOR and _open(args.chat_id)
+    """True when this send needs no button. The edition is compared again: 11:00 may pass after `check_arguments`."""
+    return (family_agent(family) == duet.EDITOR and args.request_id is not None
+            and _open(args.chat_id, family, pending.prepare_key(family, args.request_id)))
 
 
 def is_standing(item: pending.Pending) -> bool:
@@ -83,7 +87,7 @@ def is_standing(item: pending.Pending) -> bool:
 
 
 def withdrawn(item: pending.Pending) -> bool:
-    return is_standing(item) and not _open(item.chat_id)
+    return is_standing(item) and not _open(item.chat_id, item.grant_family, item.id)
 
 
 async def deliver(result: dict[str, Any], execute: Callable[[str], Awaitable[Any]]) -> dict[str, Any]:

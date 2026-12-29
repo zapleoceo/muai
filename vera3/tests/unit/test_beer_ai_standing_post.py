@@ -187,6 +187,24 @@ async def test_permit_holds_only_on_saturday_from_eleven(sqlite_db, monkeypatch,
         assert a.telegram.send_file.await_count == (status == "sent")
 
 
+async def test_old_edition_gets_no_permit_when_eleven_passes_during_the_preview(sqlite_db, monkeypatch) -> None:
+    async with editor(monkeypatch) as a:
+        old = "2026-12-19"
+        await save(edition=old)
+        monkeypatch.setattr(duet_standing, "_now", lambda: datetime(2026, 12, 26, 10, 59, 50, tzinfo=ICT))
+        ident = await staged(a, filename=photo_name(old))
+        dialogs = a.telegram.iter_dialogs
+
+        async def slow():
+            monkeypatch.setattr(duet_standing, "_now", lambda: datetime(2026, 12, 26, 11, 0, 5, tzinfo=ICT))
+            async for dialog in dialogs():
+                yield dialog
+        a.telegram.iter_dialogs = slow
+        assert payload(await prepare(a, ident, request_id=PAST))["status"] == "pending"
+        assert duet_standing._now().hour == 11
+        a.telegram.send_file.assert_not_awaited()
+
+
 async def test_editor_reaches_only_two_chats_and_only_with_a_photo_post(sqlite_db, monkeypatch) -> None:
     async with editor(monkeypatch) as a:
         ident = await staged(a)
@@ -258,7 +276,7 @@ async def test_repeat_finishes_a_post_left_by_a_restart(sqlite_db, monkeypatch) 
         a.telegram.send_file.assert_awaited_once()
 
 
-@pytest.mark.parametrize("stop", ["agent", "flag", "channel", "window"])
+@pytest.mark.parametrize("stop", ["agent", "flag", "channel", "window", "next edition"])
 async def test_approved_post_is_revoked_before_sending(sqlite_db, monkeypatch, stop) -> None:
     async with editor(monkeypatch) as a:
         key = await _left_approved(a, monkeypatch)
@@ -266,6 +284,8 @@ async def test_approved_post_is_revoked_before_sending(sqlite_db, monkeypatch, s
             await set_agent(enabled=False)
         elif stop == "window":
             monkeypatch.setattr(duet_standing, "_now", lambda: datetime(2026, 12, 27, tzinfo=ICT))
+        elif stop == "next edition":
+            monkeypatch.setattr(duet_standing, "_now", lambda: datetime(2027, 1, 2, 11, 5, tzinfo=ICT))
         else:
             monkeypatch.setenv(*((FLAG, "off") if stop == "flag" else ("BEER_AI_CHANNEL_ID", "-33")))
         with pytest.raises(duet_standing.Denied):
