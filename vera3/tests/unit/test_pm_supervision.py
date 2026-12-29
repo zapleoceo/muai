@@ -85,7 +85,7 @@ async def test_unassigned_expired_and_failed_signal_retry(sqlite_db, monkeypatch
     assert not await pm.reconcile_office(now)
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "returned"))
-        assert row.responsible == "Server_Dispatcher" and row.next_checkpoint_at > now
+        assert row.responsible == "PM" and row.next_checkpoint_at > now
         assert not list(await db.scalars(select(RoomMessageRow)))
 
 

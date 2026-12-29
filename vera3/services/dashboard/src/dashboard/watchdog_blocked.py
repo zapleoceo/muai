@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.office.pm_recovery import recover
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
@@ -90,8 +90,8 @@ async def _send(room: str, key: str, now: datetime, rules: AreaRules | None = No
         due = now + _CONTROL
         # Self-pickup: the signal must not name an owner or delay a dependency recovery.
         own = is_self_pickup(row.project)
-        if not own and not (row.responsible or "").strip():
-            row.responsible = SERVER_DISPATCHER
+        if not own and not is_personal(row) and not (row.responsible or "").strip():
+            row.responsible = PM_WAITING_ASSIGNEE
         if is_personal(row):
             # The coordinators share the developer account. The card keeps one visible reason instead.
             await record_event(db, room=room, task_id=key, kind="watchdog_action", agent="watchdog",
@@ -107,7 +107,7 @@ async def _send(room: str, key: str, now: datetime, rules: AreaRules | None = No
             else:
                 due = min(due, row.next_checkpoint_at)
             row.updated_at = now
-        target = (row.holder_session or row.lease_holder) if held else SERVER_DISPATCHER
+        target = (row.holder_session or row.lease_holder) if held else PM_WAITING_ASSIGNEE
         body = (f"{target}, карточка заблокирована. До {due:%d.%m %H:%M} UTC запиши, что мешает и что нужно "
                 "для продолжения. Если помеха снята, продолжай работу. Если нет, верни карточку в очередь."
                 if held else pm_waiting.REASONS[pm_waiting.PM])

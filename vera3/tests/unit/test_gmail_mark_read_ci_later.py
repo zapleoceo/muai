@@ -63,7 +63,7 @@ async def test_name_written_by_the_supervision_is_not_a_holder(sqlite_db, monkey
     _, _, calls = await unheld(monkeypatch)
     assert await reconcile_office(utc_naive_now() + timedelta(minutes=4)) == ["active-pr"]
     async with get_session() as db:
-        assert (await db.get(RoomTaskRow, ("main", "active-pr"))).responsible == "Server_Dispatcher"
+        assert (await db.get(RoomTaskRow, ("main", "active-pr"))).responsible == "PM"
     await settle()
     assert not calls
 

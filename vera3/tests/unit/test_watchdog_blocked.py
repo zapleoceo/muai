@@ -44,7 +44,7 @@ async def test_one_signal_per_block(sqlite_db):
     assert not await wd.dispatch_blocked(late)
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "b"))
-        assert row.responsible == "Server_Dispatcher"
+        assert row.responsible == "PM"
         assert row.next_checkpoint_at == late + timedelta(minutes=15)
         assert row.status == "blocked" and row.fencing_token == 1 and row.lease_holder == "claude"
         msg = (await db.scalars(select(RoomMessageRow))).one()
@@ -108,7 +108,7 @@ async def test_direct_release_and_rollback(sqlite_db, monkeypatch, caplog):
         assert event.data["parked"] == "pm" and "Нужно решение" in event.text
 
 
-async def _refused(key, now, *, verdict="qa_rejected", **fields):
+async def _refused(key, now, *, verdict="qa_rejected", review="fix it", **fields):
     """Handed in, blocked, judged by QA. Then the lease ran out."""
     await _block(key, now)
     async with get_session() as db:
@@ -117,7 +117,7 @@ async def _refused(key, now, *, verdict="qa_rejected", **fields):
         for name, value in fields.items():
             setattr(row, name, value)
         await record_event(db, room="main", task_id=key, kind=verdict, agent="office-qa", fencing_token=1,
-                           source_kind="service", data={"sha": "a" * 40, "review": "fix it"})
+                           source_kind="service", data={"sha": "a" * 40, "review": review})
 
 
 async def test_remarks_return_after_the_signal_once_the_holder_is_gone(sqlite_db):
@@ -142,7 +142,7 @@ async def test_remarks_return_after_the_signal_once_the_holder_is_gone(sqlite_db
 
 
 @pytest.mark.parametrize("why", [
-    {"verdict": "qa_passed"}, {"verdict": "qa_running"}, {"project": "personal"}, {"recovery_hold": True},
+    {"review": None}, {"verdict": "qa_passed"}, {"verdict": "qa_running"}, {"project": "personal"}, {"recovery_hold": True},
     {"waiting_decision_owner": "owner"}, {"pending_handoff_to": "dot"}, {"auto_pickup": False},
     {"priority": 3}, {"depends_on": ["absent"]}])
 async def test_remarks_never_open_a_protected_card(sqlite_db, why):

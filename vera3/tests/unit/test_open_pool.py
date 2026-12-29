@@ -15,7 +15,7 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import jobs
 from vera_shared.inbox.delivery import delivery, selection
-from vera_shared.office import pm_presence
+from vera_shared.office import pm_owner_choice, pm_presence
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import office_rules, task_queue
 from vera_shared.room.lease_instances import register_instance
@@ -53,9 +53,9 @@ def _grant(project, *names):
                  changed_by="owner", reason="synthetic")
 
 
-async def _offer(sqlite_db, key="work", project="Vera"):
+async def _offer(sqlite_db, key="work", project="Vera", responsible=SERVER_DISPATCHER):
     row = task(key)
-    row.project, row.responsible = project, SERVER_DISPATCHER
+    row.project, row.responsible = project, responsible
     await add(sqlite_db, row)
     now = utc_naive_now()
     async with sqlite_db() as db:
@@ -63,7 +63,7 @@ async def _offer(sqlite_db, key="work", project="Vera"):
         item = Item(kind=jobs.DELIVERY, id=key, body={
             "id": key, "room": "main", "task": key, "state": "queued", "at": jobs.stamp(now)})
         db.add(item)
-        await delivery._advance(db, item, row, now, server_dispatcher=True)
+        await delivery._advance(db, item, row, now, server_dispatcher=responsible == SERVER_DISPATCHER)
         return row.responsible, item.body["state"]
 
 
@@ -99,6 +99,14 @@ async def test_cards_of_every_project_reach_the_pool(sqlite_db, key, project, gr
     taken = await task_queue.next_task(room="main", agent="claude", project=None, session="Fresh",
                                        account=None, instance=joined["instance"], lease_seconds=120)
     assert taken["task_id"] == key
+
+
+@pytest.mark.parametrize("listener", [True, False])
+async def test_a_card_pm_has_led_goes_to_a_free_executor_and_never_to_a_coordinator(sqlite_db, listener):
+    if listener:
+        await _join(sqlite_db, "claude", "Fresh")
+    expected = ("Fresh", "sent") if listener else (SERVER_DISPATCHER, "waiting_executor")
+    assert await _offer(sqlite_db, responsible=pm_owner_choice.PM_WAITING_ASSIGNEE) == expected
 
 
 async def test_voice_request_keeps_its_own_intake(sqlite_db):
