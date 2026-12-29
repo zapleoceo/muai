@@ -486,7 +486,7 @@ jobs:
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
       && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     # Затронутым тестам на Postgres нужна база; образ тот же, что у частей полного прогона.
     services:
       postgres:

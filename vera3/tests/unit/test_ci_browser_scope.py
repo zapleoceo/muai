@@ -356,6 +356,9 @@ def test_quick_check_takes_the_affected_postgres_tests(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(VERA / "scripts"))
     select = scope["_postgres_tests"]
-    assert select(["vera3/shared/vera_shared/office/batch_quota.py"], {}) == ["tests/integration/test_quota_pg.py"]
-    assert select(["vera3/infra/migrations/999_x.sql"], {})[0] == "tests/integration/test_migration_chain_pg.py"
+    every = ["tests/integration/test_migration_chain_pg.py", "tests/integration/test_quota_pg.py",
+             "tests/pg/test_other_pg.py"]
+    assert select(["vera3/shared/vera_shared/office/batch_quota.py"], {}) == every
+    assert select(["vera3/infra/migrations/999_x.sql"], {}) == every
+    assert select(["vera3/tests/integration/test_quota_pg.py"], {}) == ["tests/integration/test_quota_pg.py"]
     assert select(["vera3/docs/x.md"], {}) == []

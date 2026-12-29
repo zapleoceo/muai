@@ -135,8 +135,8 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 ### What gates a release, and where the full suite runs
 
 Decision of the owner, 29.12.2026. A pull request gets the quick check only: the tests affected by the
-changed files, with the affected tests on Postgres (`tests/integration`, `tests/pg`; at most 16 files,
-and the migration chain whenever a migration changed), and the affected screens in Chromium. A green
+changed files, the tests on Postgres (`tests/integration`, `tests/pg`: all of them when server Python or
+a migration changed, otherwise the changed ones), and the affected screens in Chromium. A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 

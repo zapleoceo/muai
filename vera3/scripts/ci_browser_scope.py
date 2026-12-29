@@ -302,15 +302,17 @@ def quick_tests(base: str, head: str) -> dict[str, list[str]]:
 
 
 def _postgres_tests(changed: list[str], timings: dict[str, float]) -> list[str]:
-    """Affected tests on Postgres: without them #1280 passed the quick check and broke two in the full one."""
+    """Every Postgres test when server code or a migration changed, otherwise the changed tests.
+
+    Picking by imports is no use here: #1280 broke a test that reaches the changed file through a
+    chain, and such chains reach 147 of the 159 files."""
     from affected_tests import ranked
 
     tests = {file.as_posix(): file.read_text(encoding="utf-8")
              for folder in ("integration", "pg") for file in Path("vera3/tests", folder).rglob("test_*.py")}
-    chosen = ranked(changed, tests, timings)[:16]
-    chain = "vera3/tests/integration/test_migration_chain_pg.py"
-    if chain in tests and any(path.startswith("vera3/infra/migrations/") for path in changed):
-        chosen = [chain, *(path for path in chosen if path != chain)]
+    server = any(path.startswith(("vera3/shared/", "vera3/services/")) and path.endswith(".py")
+                 or path.startswith("vera3/infra/migrations/") for path in changed)
+    chosen = sorted(tests) if server else ranked(changed, tests, timings)
     return [path.removeprefix("vera3/") for path in chosen]
 
 
