@@ -391,16 +391,22 @@ def mine_of(rows, points=(), decisions=None):
 
 
 async def test_topup_is_proven_by_the_change_of_the_deposit():
-    # Депозит кончился на втором чеке: всё списанное с нуля равно пополнению.
-    rows = [entry("t", TOPUP, 0, 500), spent("a", 1, 300, 300), spent("b", 2, 200, 900)]
+    # Оба чека с доплатой подтверждают нулевой остаток на границах интервала.
+    start = spent("opening", -1, 100, 300)
+    rows = [start, entry("t", TOPUP, 0, 500), spent("a", 1, 300, 300), spent("b", 2, 200, 900)]
     assert mine_of(rows)["t"] is True
-    assert mine_of([*rows, entry("other", TOPUP, 1, 70)]) | {"a": 0, "b": 0} == {"t": True, "other": None, "a": 0, "b": 0}
+    ownership = mine_of([*rows, entry("other", TOPUP, 1, 70)])
+    assert (ownership["t"], ownership["other"]) == (True, None)
+    # Полное покрытие импорта не доказывает ноль до первого известного остатка.
+    assert mine_of(rows[1:])["t"] is None
+    candidate = entry("unknown", TOPUP, 0, 100)
+    assert mine_of([candidate], [(AT + DAY, Decimal(100))])["unknown"] is None
     # Два одинаковых пополнения не различить, пропавшая операция и лишний донг ничего не доказывают.
     assert mine_of([*rows, entry("twin", TOPUP, 1, 500)])["t"] is None
     assert mine_of([*rows, entry("gone", TOPUP, 1, 9, state="missing")])["t"] is None
-    assert mine_of([entry("t", TOPUP, 0, 501), *rows[1:]])["t"] is None
+    assert mine_of([start, entry("t", TOPUP, 0, 501), *rows[2:]])["t"] is None
     # Чек оплачен полностью: был ли после него ноль, неизвестно.
-    assert mine_of([*rows[:2], spent("b", 2, 200, 200)])["t"] is None
+    assert mine_of([*rows[:-1], spent("b", 2, 200, 200)])["t"] is None
 
 
 async def test_topup_is_proven_between_two_readings():
@@ -848,7 +854,8 @@ async def test_transition_ignores_a_check_that_never_charged():
 async def test_single_candidate_competes_with_signed_combinations():
     for alternatives in ((40, 60), (140, -40), (10, -10), (100,)):
         rows = [entry(str(i), TOPUP, 1, n) for i, n in enumerate((100, *alternatives))]
-        assert all(v is None for v in mine_of(rows, [(AT + 2 * DAY, Decimal(100))]).values())
+        points = [(AT, Decimal(0)), (AT + 2 * DAY, Decimal(100))]
+        assert all(v is None for v in mine_of(rows, points).values())
 
 
 async def test_withdrawal_and_shared_payment_preserve_six_answers(sqlite_db, cafe):

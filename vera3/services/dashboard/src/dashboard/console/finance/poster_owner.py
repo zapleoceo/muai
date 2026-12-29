@@ -81,9 +81,7 @@ def _proven(rows: Iterable[Mapping], verdicts: Mapping[object, bool | None], poi
             covered: poster_coverage.Window) -> set[object]:
     """Пополнения, без которых остаток не сходится: между двумя известными остатками не хватает ровно этой суммы."""
     rows = [r for r in rows if r["op"] in (OP_TYPE, TOPUP) and r["state"] in (CHARGED, MISSING)]
-    # Карточка клиента заводится с пустым депозитом, поэтому до первой операции на нём ноль.
-    known = sorted([(poster_coverage.ORIGIN, Decimal(0)), *points,
-                    *((r["at"], Decimal(0)) for r in rows if _drained(r))])
+    known = sorted([*points, *((r["at"], Decimal(0)) for r in rows if _drained(r))])
     times, windows = [at for at, _ in known], defaultdict(list)
     for row in rows:
         windows[bisect_left(times, row["at"])].append(row)

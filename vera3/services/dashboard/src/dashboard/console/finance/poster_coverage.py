@@ -9,7 +9,6 @@ from dashboard.console.studio_team import state as st
 
 STORE = "finance_poster"
 BEGIN = date(2023, 1, 1)
-ORIGIN = datetime.combine(BEGIN, time(), st.TZ)
 Window = Callable[[datetime, datetime], bool]
 
 
