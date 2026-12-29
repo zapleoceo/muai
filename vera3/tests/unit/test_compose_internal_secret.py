@@ -38,3 +38,9 @@ def test_dashboard_reaches_search_with_the_secret():
     env = _services()["dashboard"]["environment"]
     assert env["SEARCH_URL"].startswith("http://brain-search:")
     assert "INTERNAL_SECRET" in env
+
+
+def test_wiki_server_recognizes_the_telegram_account_and_reaches_its_files():
+    """Без номера основной аккаунт закрыт, и вложения Telegram агентам недоступны."""
+    env = _services()["mcp"]["environment"]
+    assert "TELEGRAM_PHONE" in env and env["TELEGRAM_TOOLS_URL"] == "http://ingestor-telegram:8000"

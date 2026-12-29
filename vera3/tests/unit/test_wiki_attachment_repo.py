@@ -17,6 +17,9 @@ class TestSessionAdapter:
     async def execute(self, *args, **kwargs):
         return self.session.execute(*args, **kwargs)
 
+    async def commit(self):
+        self.session.commit()
+
 
 @pytest.mark.asyncio
 async def test_section_references_preserve_source_and_first_caption() -> None:
@@ -37,10 +40,9 @@ async def test_section_references_preserve_source_and_first_caption() -> None:
                 text("INSERT INTO synthetic_assets VALUES ('mock:1', 'original')")
             )
             db.execute(text("CREATE TABLE" + ddl))
-            db.execute(text("ALTER TABLE wiki_attachments ADD COLUMN revision TEXT"))
-            await attach(adapter, 1, "mock:1", "first", "reference")
-            await attach(adapter, 1, "mock:1", "repeat", "other")
-            await attach(adapter, 2, "mock:1", "second", "")
+            await attach(adapter, 1, "mock:1", "first", "reference", "v1")
+            await attach(adapter, 1, "mock:1", "repeat", "other", "v1")
+            await attach(adapter, 2, "mock:1", "second", "", "v1")
             assert (
                 db.scalar(
                     text("SELECT caption FROM wiki_attachments WHERE section_id=1")

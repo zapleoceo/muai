@@ -9,7 +9,7 @@ from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from vera_shared.db.engine import get_session
-from vera_shared.knowledge.attachments import Attachments, PrivateMedia
+from vera_shared.knowledge.attachments import PHOTO_SECTION, Attachments, PrivateMedia
 from vera_shared.knowledge.notes import NoteError, Refused
 
 from vera_mcp.wiki_hub_tools import (
@@ -19,7 +19,6 @@ from vera_mcp.wiki_hub_tools import (
     _actor,
     _fail,
     wiki_section_create,
-    wiki_topic,
 )
 
 Section = Annotated[int, Field(ge=1)]
@@ -37,13 +36,6 @@ def register_attachment_tools(server: Any, source: PrivateMedia) -> None:
         except (NoteError, Refused) as error:
             raise _fail(error) from None
 
-    async def topic(ctx: Context, key: TopicKey, offset: Offset = 0, limit: Limit = 50) -> dict:
-        page = await wiki_topic(ctx, key, offset, limit)
-        for section in page["sections"]:
-            section["attachments"] = {"tool": "wiki_attachment_list",
-                                      "arguments": {"section_id": section["section_id"]}}
-        return page
-
     async def wiki_attachment_list(ctx: Context, section_id: Section, offset: Offset = 0,
                                    limit: Limit = 20) -> dict:
         """List currently readable canonical assets attached to this Wiki section."""
@@ -54,12 +46,14 @@ def register_attachment_tools(server: Any, source: PrivateMedia) -> None:
                                   action: Literal["preview", "download"]) -> dict:
         """Read a protected preview or download through the authenticated session."""
         async with session(ctx, "wiki_attachment_file") as service:
-            data = await service.content(section_id, asset_id, action)
-        return {"encoding": "base64", "data": b64encode(data).decode("ascii")}
+            media, data = await service.content(section_id, asset_id, action)
+        return {"name": media.name, "mime": media.mime, "encoding": "base64", "data": b64encode(data).decode("ascii")}
 
     async def wiki_attachment_attach(ctx: Context, section_id: Section, reference: Reference,
                                      confirmed: bool, caption: Annotation = "", purpose: Annotation = "") -> dict:
-        """Bind an approved private media reference after the person's confirmation."""
+        """Attach a file or link of a stored event to a section after the person's confirmation. `reference` is
+        `event:<event id>` (its first file), `event:<event id>:<file index>` or `event:<event id>:link:<link
+        index>`. Nothing is copied: the original stays in its source."""
         async with session(ctx, "wiki_attachment_attach") as service:
             canonical = await service.attach(section_id, reference, caption, purpose, confirmed)
         return {"asset_id": canonical}
@@ -73,11 +67,9 @@ def register_attachment_tools(server: Any, source: PrivateMedia) -> None:
 
     async def wiki_photo_section(ctx: Context, owner_topic: TopicKey, confirmed: bool) -> dict:
         """Open or create the personal photo section on the server-verified owner's Wiki topic."""
-        return await wiki_section_create(ctx, owner_topic, "Фото и визуальные референсы",
-                                         personal=True, confirmed=confirmed)
+        return await wiki_section_create(ctx, owner_topic, PHOTO_SECTION, personal=True, confirmed=confirmed)
 
     read = ToolAnnotations(readOnlyHint=True)
-    server.tool(name="wiki_topic", annotations=read)(topic)
     for tool in (wiki_attachment_list, wiki_attachment_file):
         server.tool(annotations=read)(tool)
     for tool in (wiki_attachment_attach, wiki_attachment_detach, wiki_photo_section):

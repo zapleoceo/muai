@@ -38,6 +38,10 @@ _TABLES = (
     " IS NOT NULL) OR (source_kind = 'owner_statement' AND source_label IS NOT NULL)))",
     "CREATE TABLE IF NOT EXISTS wiki_journal (id INTEGER PRIMARY KEY AUTOINCREMENT, at TIMESTAMP NOT NULL,"
     " actor TEXT NOT NULL, action TEXT NOT NULL, section_id INTEGER NOT NULL, note_id TEXT, version INTEGER)",
+    # Миграция 154.
+    "CREATE TABLE IF NOT EXISTS wiki_attachments (section_id INTEGER NOT NULL REFERENCES wiki_sections (id)"
+    " ON DELETE CASCADE, asset_id TEXT NOT NULL, revision TEXT NOT NULL, caption TEXT NOT NULL,"
+    " purpose TEXT NOT NULL, PRIMARY KEY (section_id, asset_id))",
 )
 
 _FACT_COLUMNS = ("fact_id, version, current, event_key, revision, seq, entity_id, attribute, value, unit, author,"

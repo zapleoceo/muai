@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def attach(
-    db: AsyncSession, section_id: int, asset_id: str, caption: str, purpose: str, revision: str | None = None
+    db: AsyncSession, section_id: int, asset_id: str, caption: str, purpose: str, revision: str
 ) -> None:
     await db.execute(
         text("""

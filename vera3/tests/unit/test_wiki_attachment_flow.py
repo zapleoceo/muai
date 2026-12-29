@@ -27,7 +27,6 @@ def database(tmp_path):
         conn.execute(text("INSERT INTO wiki_sections VALUES (1,'project:test','Example',0,NULL,'2026-01-01')"))
         ddl = (migrations / "154_wiki_attachments.sql").read_text().split("CREATE TABLE", 1)[1].split(";")[0]
         conn.execute(text("CREATE TABLE" + ddl))
-        conn.execute(text("ALTER TABLE wiki_attachments ADD COLUMN revision TEXT"))
     yield engine
     engine.dispose()
 
@@ -48,8 +47,8 @@ async def test_live_rights_canonical_identity_and_stale_reference(database):
             assert await api.attach(1, ref, "sample", "reference", True) == "mock:1"
         [item] = (await api.listing(1, 0, 10))["attachments"]
         assert item["asset_id"] == "mock:1" and item["purpose"] == "reference"
-        assert await api.content(1, "mock:1", "preview") == b"thumbnail"
-        assert await api.content(1, "mock:1", "download") == b"original"
+        assert await api.content(1, "mock:1", "preview") == (src.meta, b"thumbnail")
+        assert await api.content(1, "mock:1", "download") == (src.meta, b"original")
         src.allowed.remove("download")
         with pytest.raises(NotFound):
             await api.content(1, "mock:1", "download")
@@ -70,7 +69,7 @@ async def test_live_rights_canonical_identity_and_stale_reference(database):
 
 
 @pytest.mark.parametrize("kind,size,accept", [("image", MAX_BYTES+1, False), ("script", 1, False),
-                                             ("document", 0, True), ("link", 0, True)])
+                                             ("document", 0, True), ("link", 0, True), ("image", None, True)])
 @pytest.mark.asyncio
 async def test_asset_validation(database, kind, size, accept):
     src = SyntheticMedia()

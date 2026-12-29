@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 
 import httpx
+
 from vera_shared.inbox.read_policy import Row
 from vera_shared.redact_view import redact_view
 from vera_shared.telegram_accounts import SLOT, telegram_account

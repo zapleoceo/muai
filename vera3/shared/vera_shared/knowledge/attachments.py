@@ -13,6 +13,7 @@ from vera_shared.knowledge.notes_repo import open_section
 
 Action = Literal["list", "attach", "preview", "download"]
 MAX_BYTES = 8 * 1024 * 1024
+PHOTO_SECTION = "Фото и визуальные референсы"
 
 
 @dataclass(frozen=True)
@@ -21,8 +22,10 @@ class Media:
     revision: str
     source: str
     kind: Literal["document", "image", "link"]
+    name: str
+    mime: str
     date: datetime
-    size: int
+    size: int | None  # None: the source tells it only with the file itself
     checksum: str | None
     rights: str
     origin: Literal["original", "generated"]
@@ -44,7 +47,7 @@ class PrivateMedia(Protocol):
 def available(media: Media | None) -> bool:
     return bool(media and media.revision and media.asset_id.strip() == media.asset_id
                 and 0 < len(media.asset_id) <= 256 and media.kind in {"image", "document", "link"}
-                and 0 <= media.size <= MAX_BYTES and media.origin in {"original", "generated"})
+                and 0 <= (media.size or 0) <= MAX_BYTES and media.origin in {"original", "generated"})
 
 
 class Attachments:
@@ -56,6 +59,7 @@ class Attachments:
         require_confirmed(confirmed)
         if max(len(caption), len(purpose)) > 1000:
             raise ValueError("annotation too long")
+        await self.db.commit()  # the source may be slow: no connection is held while it answers
         media = await self.source.resolve(self.actor, reference, "attach")
         if media is None or not available(media):
             raise NotFound("attachment unavailable")
@@ -74,25 +78,29 @@ class Attachments:
         if offset < 0 or not 1 <= limit <= 50:
             raise ValueError("invalid page")
         rows = await repo.references(self.db, section, offset, limit + 1)
+        await self.db.commit()
         items = []
         for asset_id, revision, caption, purpose in rows[:limit]:
             media = await self.source.resolve(self.actor, asset_id, "list")
             if media and available(media) and (media.asset_id, media.revision) == (asset_id, revision):
                 items.append({**asdict(media), "date": media.date.isoformat(), "caption": caption,
                               "purpose": purpose})
-        return {"attachments": items, "next_offset": offset + limit if len(rows) > limit else None}
+        return {"attachments": items, "closed": len(rows[:limit]) - len(items),
+                "next_offset": offset + limit if len(rows) > limit else None}
 
-    async def content(self, section: int, asset_id: str, action: Literal["preview", "download"]) -> bytes:
+    async def content(self, section: int, asset_id: str, action: Literal["preview", "download"],
+                      ) -> tuple[Media, bytes]:
         await open_section(self.db, self.actor, section)
         if action not in {"preview", "download"}:
             raise Refused("unsupported operation")
         revision = await repo.bound_revision(self.db, section, asset_id)
         if revision is None:
             raise NotFound("attachment unavailable")
+        await self.db.commit()
         media = await self.source.resolve(self.actor, asset_id, action)
         if not media or not available(media) or (media.asset_id, media.revision) != (asset_id, revision):
             raise NotFound("attachment unavailable")
         data = await self.source.read(self.actor, asset_id, revision, action, MAX_BYTES)
         if data is None or len(data) > MAX_BYTES:
             raise NotFound("attachment unavailable")
-        return data
+        return media, data

@@ -224,6 +224,9 @@ services:
       MCP_RO_DATABASE_URL: ${MCP_RO_DATABASE_URL:-}
       # search → brain-search; remember → эмбеддинг через брокер
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
+      # Wiki: по номеру узнаётся основной аккаунт телеграма, файл события отдаёт его приёмник
+      TELEGRAM_PHONE: ${TELEGRAM_PHONE:-}
+      TELEGRAM_TOOLS_URL: http://ingestor-telegram:8000
       SEARCH_URL: http://brain-search:8000
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}

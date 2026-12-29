@@ -8,7 +8,7 @@ from vera_shared.knowledge.attachments import Media
 
 class SyntheticMedia:
     def __init__(self) -> None:
-        self.meta = Media("mock:1", "v1", "mock-source", "image", datetime(2026, 1, 1, tzinfo=UTC),
+        self.meta = Media("mock:1", "v1", "mock-source", "image", "photo.jpg", "image/jpeg", datetime(2026, 1, 1, tzinfo=UTC),
                           8, None, "owner only", "original")
         self.allowed = {"attach", "list", "preview", "download"}
         self.original = b"original"

@@ -2,14 +2,11 @@
 from __future__ import annotations
 
 from base64 import b64decode
-from pathlib import Path
 
 import pytest
 import telegram_duet_support
-from sqlalchemy import text
 from test_wiki_hub import call, payload, refused, seed, wiki_app
 from vera_mcp.server import build_app
-from vera_shared.db.engine import get_session
 from vera_shared.knowledge.entity_keys import entity_key
 from wiki_kit import add_owner_person
 from wiki_media_fixture import SyntheticMedia
@@ -23,10 +20,6 @@ async def test_photo_navigation_and_protected_content(monkeypatch, sqlite_db):
         await seed("dot", "worker")
         person = await add_owner_person(monkeypatch)
         topic_key = entity_key(person)
-        ddl = (Path(__file__).resolve().parents[2] / "infra/migrations/154_wiki_attachments.sql").read_text()
-        async with get_session() as db:
-            await db.execute(text("CREATE TABLE" + ddl.split("CREATE TABLE", 1)[1].split(";")[0]))
-            await db.execute(text("ALTER TABLE wiki_attachments ADD COLUMN revision TEXT"))
         section = payload(await call(app, "wiki_photo_section", owner_topic=topic_key, confirmed=True))
         assert section["personal"] and section["title"] == "Фото и визуальные референсы"
         args = {"section_id": section["section_id"]}

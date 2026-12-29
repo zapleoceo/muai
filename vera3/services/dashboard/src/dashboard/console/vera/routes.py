@@ -17,10 +17,12 @@ from dashboard.console.vera import (
     progress,
     search,
     wiki,
+    wiki_attachments,
 )
 
 ROUTERS: tuple[APIRouter, ...] = (
     search.router, events.router, people.router, people_edit.router, duplicates.router,
     approvals.router, progress.router, hub_admin.router, hub_access.router, hub_login.router,
     connect.router, deploy_params.router, wiki.router,
+    wiki_attachments.router,
 )
