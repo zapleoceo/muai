@@ -73,6 +73,7 @@ async def wait_held(s: AsyncSession, row: RoomTaskRow, *, until_seconds: int, re
         if ci or owner:
             raise ValueError("claimed requires a single wait condition")
         await validate_target(s, row, target)
+        reason = f"claimed={target}"
     if not ci and not owner and not has_mark(reason) and row.auto_pickup and quota_only(reason):
         # The current holder is the only party that may cooperatively release this live lease.
         result = await release_held(s, row, status="open", executor_quota_seconds=until_seconds,

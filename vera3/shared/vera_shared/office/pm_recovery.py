@@ -113,8 +113,11 @@ def _held_back(row: Task, label: Attention, now: datetime, *, check_live: bool =
 
 def _taken(room: Any, task_id: Any, now: datetime) -> Any:
     """Handed in for review, delivered by an attestation, or already offered."""
+    return or_(review_condition(room, task_id), _reserved(room, task_id, now))
+
+
+def _reserved(room: Any, task_id: Any, now: datetime) -> Any:
     return or_(
-        review_condition(room, task_id),
         exists().where(Event.room == room, Event.task_id == task_id, Event.kind == "delegated_attestation"),
         exists().where(Offer.room == room, Offer.task_id == task_id, Offer.state == "sent", Offer.expires_at > now))
 
@@ -178,8 +181,14 @@ async def worth_locking(db: AsyncSession, rows: list[Task], labels: dict[tuple[s
             or row.waiting_decision_owner in (row.depends_on or ())]
     if not rows:
         return set()
+    # Only notifying the current holder is compatible with a pending review.
+    wake = [row.task_id for row in rows if row.lease_holder and row.lease_until
+            and row.lease_until > now and _early(row, now) and claim_target(row.waiting_reason)]
+    review = review_condition(Task.room, Task.task_id)
     return set(await db.scalars(select(Task.task_id).where(
-        Task.room == room, Task.task_id.in_([row.task_id for row in rows]), ~_taken(Task.room, Task.task_id, now))))
+        Task.room == room, Task.task_id.in_([row.task_id for row in rows]),
+        ~_reserved(Task.room, Task.task_id, now),
+        or_(~review, Task.task_id.in_(wake)) if wake else ~review)))
 
 
 async def _parked_for_quota(db: AsyncSession, row: Task, label: Attention, now: datetime) -> bool:
@@ -222,7 +231,8 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         if not wait:
             return None
         if row.lease_holder and (not row.lease_until or row.lease_until > now):
-            if not row.lease_until or await _busy_elsewhere(db, row, now):
+            if (not row.lease_until or not await _deps_done(db, row)
+                    or await db.scalar(select(_reserved(row.room, row.task_id, now)))):
                 return None
             return await wake_holder(db, row, now, wait.id)
         early = "Связанную карточку взяли в работу"

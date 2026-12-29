@@ -366,3 +366,43 @@ async def test_claim_wait_cannot_target_personal_or_self(sqlite_db):
         with pytest.raises(ValueError, match="visible active"):
             await wait(f"claimed={key}")
     assert not (await card()).waiting_until
+
+
+@pytest.mark.parametrize("kind", ["qa_passed", "qa_deployed"])
+@pytest.mark.parametrize("expired", [False, True])
+async def test_claim_notice_does_not_requeue_review(sqlite_db, kind, expired):
+    from vera_shared.room.review_guard import under_review
+    from vera_shared.room.task_events import record_event
+
+    await held(DEP)
+    await held(CARD)
+    async with get_session() as db:
+        await record_event(db, room=R, task_id=CARD, kind=kind, agent="office-qa",
+                           source_kind="service", fencing_token=1)
+    await wait(f"claimed={DEP}")
+    now = utc_naive_now() + timedelta(minutes=11 if expired else 1)
+    assert await free_ready_cards(now) == ([] if expired else [CARD])
+    assert not await free_ready_cards(now)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, (R, CARD))
+        assert await under_review(db, row)
+        assert row.status == "in_progress" and row.lease_holder == "claude"
+        assert bool(row.waiting_until) == expired and row.fencing_token == 1
+
+
+async def test_claim_wait_canonical_whitespace_and_target_reconnect(sqlite_db):
+    from vera_shared.room.lease_instances import register_instance
+
+    await held(CARD)
+    await tasks.open_task(room=R, task_id=DEP, agent="dot", project="muai", title=DEP,
+                          paths=None, responsible="claude", auto_pickup=True, next_action="do")
+    await wait(f"  claimed={DEP}  ")
+    assert (await card()).waiting_reason == f"claimed={DEP}"
+    session = await register_instance(principal="claude", label="test")
+    for i in range(2):
+        if i:
+            session = await register_instance(principal="claude", resume=session["instance"])
+        await tasks.claim(task_id=DEP, lease_seconds=3600, instance=session["instance"], **WHO)
+    assert (await card(DEP)).fencing_token == 2
+    assert await free_ready_cards(utc_naive_now()) == [CARD]
+    assert not (await card()).waiting_until

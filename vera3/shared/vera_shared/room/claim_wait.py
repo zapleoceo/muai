@@ -46,10 +46,17 @@ async def claimed(db: AsyncSession, row: Task, now: datetime) -> Event | None:
         return None
     if target.lease_until is None or target.lease_until <= now:
         return None
-    accepted = await db.scalar(select(Event.id).where(
-        Event.room == row.room, Event.task_id == key, Event.kind.in_(("claimed", "handoff_accept")),
+    accepted = await db.scalar(select(Event).where(
+        Event.room == row.room, Event.task_id == key, Event.kind.in_(("claimed", "handoff_accept", "rebind")),
         Event.fencing_token == target.fencing_token, Event.agent == target.lease_holder,
     ).limit(1))
+    if accepted and accepted.kind == "rebind":
+        data = accepted.data or {}
+        if (not target.holder_instance or data.get("mode") != "rebind"
+                or data.get("from_instance") != target.holder_instance
+                or data.get("to_instance") != target.holder_instance
+                or data.get("epoch") != target.holder_epoch):
+            return None
     return wait if accepted else None
 
 
