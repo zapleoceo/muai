@@ -23,6 +23,7 @@ from vera_shared.room.qa import (
 from vera_shared.room.qa_independence import (
     LEASE,
     RESERVE,
+    checkout_fallback,
     free_for_person,
     require_independent,
     reserved_by,
@@ -39,7 +40,8 @@ from vera_shared.timeutil import utc_naive_now
 
 async def requires_checkout_receipt(db: AsyncSession, event: Event) -> bool:
     data = event.data or {}
-    if data.get("checkout_fallback") is True:
+    if (data.get("checkout_fallback") is True
+            or event.source_kind == SERVICE and checkout_fallback(event)):
         return True
     submission = data.get("submission")
     if data.get("manual") is not True or type(submission) is not int or not 0 < submission < event.id:
@@ -56,8 +58,7 @@ async def requires_checkout_receipt(db: AsyncSession, event: Event) -> bool:
                 or any(payload.get(k) != data.get(k) for k in ("project", "repo", "pr", "sha"))):
             break
         if payload.get("manual") is not True:
-            return (prior.agent == WORKER and prior.source_kind == SERVICE
-                    and payload.get("checkout_fallback") is True)
+            return prior.source_kind == SERVICE and checkout_fallback(prior)
     return False
 
 
