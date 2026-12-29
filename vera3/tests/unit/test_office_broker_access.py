@@ -227,7 +227,7 @@ async def test_workspace_id_fits_the_registry_pattern() -> None:
     assert WORKSPACE_RE.fullmatch(WORKSPACE)
 
 
-async def test_checks_run_only_in_attested_mode(monkeypatch, env) -> None:  # noqa: F811
+async def test_checks_run_only_in_attested_mode(sqlite_db, monkeypatch, env) -> None:  # noqa: F811
     from vera_shared.office.executors.broker_config import ACCESS_ENV
     from vera_shared.office.executors.broker_runner import BrokerExecutors
 

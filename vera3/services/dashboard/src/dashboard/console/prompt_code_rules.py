@@ -33,7 +33,6 @@ CODE_RULES = tuple(CodeRule(*row) for row in (
     ("pm", "Ответ на вопрос исполнителя", "dashboard.console.pm_role:_QUESTION"),
     ("pm", "Снятие блокировки", "dashboard.console.pm_role:_BLOCK"),
     ("office_executor", "Рабочий каталог", "vera_shared.office.executors.broker_prompt:WORKSPACE_RULES"),
-    ("office_executor", "Правила CI", "vera_shared.office.executors.broker_prompt:CI_RULES"),
     ("office_executor", "Карточка после другого исполнителя", "vera_shared.office.executors.broker_prompt:RETAKEN"),
     ("choose-tool", "Чтение из коннектора", "vera_shared.hub.connector_reads:_PROTOCOL"),
     ("studio", "Исполнение обязанности", "dashboard.console.department.decision:_PROTOCOL"),

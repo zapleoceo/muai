@@ -161,6 +161,7 @@
 | [office-reliable-pickup.md](./office-reliable-pickup.md) | Возврат в очередь и приём задачи |
 | [office-batches.md](./office-batches.md) | Смежные карточки берутся пачкой |
 | [office-broker-executors.md](./office-broker-executors.md) | Исполнители брокера на сервере (вариант D) |
+| [server-developers.md](./server-developers.md) | Настройки серверных разработчиков в Студии |
 | [office-workspace-access.md](./office-workspace-access.md) | Проверка доступа к проекту самим исполнителем |
 | [office-access-library.md](./office-access-library.md) | Справочник доступов: роли по проектам, запрос доступа |
 | [pm-project-access.md](./pm-project-access.md) | Допуск проекта при приёме задач |

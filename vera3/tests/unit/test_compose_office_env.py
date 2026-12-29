@@ -60,12 +60,14 @@ def test_forgetting_sessions_is_off_by_default_and_only_on_the_dashboard() -> No
 
 
 def test_broker_executor_settings_are_opt_in_and_only_on_bot():
+    """The dashboard also knows who the executors are, to show their settings. It gets no key and no address."""
     services = _services()
     for key in ("EXECUTORS", "PROJECT_ACCESS", "URL", "EXECUTOR_KEY", "RELEASE_OWNER"):
         name = f"OFFICE_BROKER_{key}"
         default = "none" if key == "PROJECT_ACCESS" else ""
         assert services["bot-telegram"]["environment"][name] == "${" + name + ":-" + default + "}"
-        assert all(name not in (s.get("environment") or {}) for k, s in services.items() if k != "bot-telegram")
+        users = {k for k, s in services.items() if name in (s.get("environment") or {})}
+        assert users == ({"bot-telegram", "dashboard"} if key == "EXECUTORS" else {"bot-telegram"})
 
 
 def test_broker_autoscale_is_off_by_default_and_only_on_bot() -> None:
