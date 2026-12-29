@@ -11,6 +11,7 @@ import { liveView } from "../view.js";
 import { agentAccessView } from "./agent-access.js";
 import { studioSourceMatrix } from "./studio-source-matrix.js";
 import { agentDirectory } from "./agent-directory.js";
+import { machineLeads } from "./machine-leads.js";
 import { agentExtras } from "./agents-extras.js";
 import { recordHeading, recordPanel } from "./agent-record.js";
 import { identity, profileId, registeredId } from "./agents-participants.js";
@@ -51,6 +52,7 @@ export function agentsView(root, ctx) {
   // Each embedded view is mounted once; polling the page never replaces its focused controls.
   const rightsHost=h("div",{class:"ag-rights-host","data-key":"rights-host"});
   const sourcesHost=h("div",{class:"ag-sources-host","data-key":"sources-host"});
+  const leads=machineLeads();
   const rights=agentAccessView(rightsHost,{...ctx,params:{}},{matrix:true});
   const sources=studioSourceMatrix(sourcesHost,ctx);
   let pending = ctx.params, rightsReadAt=Date.now();
@@ -167,7 +169,7 @@ export function agentsView(root, ctx) {
       const slot=root.querySelector(".ag-routes");
       if(slot && !slot.contains(route.root))slot.append(route.root);
       const matrix=root.querySelector(".ag-access-matrices");
-      if(matrix && !matrix.contains(rightsHost))matrix.append(rightsHost,sourcesHost);
+      if(matrix && !matrix.contains(rightsHost))matrix.append(leads,rightsHost,sourcesHost);
     });
     return [h("div", { class: "page ag-screen" },
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
