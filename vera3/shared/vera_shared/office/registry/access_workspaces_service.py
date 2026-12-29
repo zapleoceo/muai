@@ -14,7 +14,7 @@ from vera_shared.db.models_office_access import OfficeAccessWorkspaceRow
 from vera_shared.office.registry import access_repo as repo
 from vera_shared.office.routing.grants_service import PRINCIPAL_RE, ROOM_RE
 from vera_shared.office.routing.policy_lock import hold_policy
-from vera_shared.office.routing.project_key import project_key
+from vera_shared.office.routing.project_key import access_key
 from vera_shared.timeutil import utc_naive_now
 
 REPO_RE = re.compile(r"^[a-z0-9_.-]{1,100}/[a-z0-9_.-]{1,100}$")
@@ -53,7 +53,7 @@ def _clean(w: WorkspaceGrant) -> WorkspaceGrant:
             and 0 < len(machine) <= 128 and len(path) <= 400 and ABSOLUTE_RE.match(path)):
         raise ValueError(f"bad workspace {w.workspace_id!r}: check id, room, repo owner/name, "
                          "principal, machine and an absolute path")
-    return WorkspaceGrant(w.workspace_id, w.room, project_key(w.project), repo_name,
+    return WorkspaceGrant(w.workspace_id, w.room, access_key(w.project), repo_name,
                           w.principal, machine, path)
 
 

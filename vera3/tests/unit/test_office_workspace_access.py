@@ -39,14 +39,14 @@ async def test_the_runners_answer_puts_the_project_into_the_snapshot(sqlite_db) 
     executor_id, handle, probe, now = await world()
     b = probe.challenge.binding
     assert (b.room, b.project_key, b.repo, b.principal, b.workspace_id, b.instance_id,
-            b.grant_version) == ("main", "vera", REPO, "claude", "ws-acer", executor_id, 1)
+            b.grant_version) == ("main", "muai", REPO, "claude", "ws-acer", executor_id, 1)
     assert probe.path == PATH
     access = PgProjectAccess("main")
     assert isinstance(access, ProjectAccess)
     assert await _nothing(executor_id, b.epoch, now)
     att = await PgAccessProbes("main").answer("claude", handle, answer(probe), now)
     assert att.expires_at == now + timedelta(minutes=30)
-    assert await access.verified(executor_id, b.epoch, now) == {"vera"}
+    assert await access.verified(executor_id, b.epoch, now) == {"muai"}
     assert await _nothing(executor_id, b.epoch + 1, now)
     assert await PgProjectAccess("other").verified(executor_id, b.epoch, now) == frozenset()
 
@@ -64,7 +64,7 @@ async def test_the_snapshot_asks_once_for_all_executors(sqlite_db) -> None:
     alone = await access.proven({executor_id: epoch}, now)
     single = len(seen)
     crowd = {executor_id: epoch, **{f"li_old{i}": 1 for i in range(200)}}
-    assert await access.proven(crowd, now) == alone == {executor_id: frozenset({"vera"})}
+    assert await access.proven(crowd, now) == alone == {executor_id: frozenset({"muai"})}
     assert len(seen) == 2 * single
     assert await access.proven({executor_id: epoch + 1}, now) == {}
     assert await access.proven({executor_id: epoch}, now + timedelta(hours=1)) == {}

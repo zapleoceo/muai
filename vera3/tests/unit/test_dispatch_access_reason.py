@@ -34,7 +34,7 @@ async def _texts(sqlite_db, text):
 
 @pytest.mark.parametrize("name", ["Worker", "broker-claude"])
 @pytest.mark.parametrize(("grants", "listed"), [
-    ((("vera", "broker-claude"), ("aibroker", "broker-claude"), ("veranda", "codex")), "aibroker, vera"),
+    ((("muai", "broker-claude"), ("aibroker", "broker-claude"), ("veranda", "codex")), "aibroker, muai"),
     ((), "нет действующих допусков"),
 ])
 async def test_named_executor_without_access_is_told_plainly(sqlite_db, name, grants, listed):
@@ -85,7 +85,7 @@ async def test_named_executor_off_line_keeps_the_old_text(sqlite_db, presence):
 
 async def test_card_without_a_named_executor_keeps_the_old_text(sqlite_db):
     await _join(sqlite_db, "broker-claude", "Worker")
-    await add(sqlite_db, _grant("vera", "broker-claude"))
+    await add(sqlite_db, _grant("muai", "broker-claude"))
     now = await _card(sqlite_db, SERVER_DISPATCHER)
     for wait in (0, 30):
         assert await _step(sqlite_db, now + timedelta(seconds=wait)) == (SERVER_DISPATCHER, "waiting_executor")

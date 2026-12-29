@@ -183,8 +183,8 @@ async def test_shadow_with_sol_router_writes_only_the_shadow_table(pg_db):
     class Policy:
         async def authorized(self, room, project):
             from vera_shared.office.ports.routing_policy import Authorization
-            # порт получает канонический ключ проекта (project_key), не сырое имя задачи
-            return Authorization(frozenset({"li_a"}) if project == "vera" else frozenset(), 3)
+            # порт получает общий ключ доступа (access_key), не сырое имя задачи
+            return Authorization(frozenset({"li_a"}) if project == "muai" else frozenset(), 3)
 
     class Rules:
         async def rules(self, task_type):
@@ -335,7 +335,7 @@ async def test_shadow_with_pick_router_writes_only_the_shadow_table(pg_db):
             return tuple(PickCandidate(eid, "opus", "ready", ready, "ok", "claude-code", 0, 2,
                                        projects)
                          for eid, projects in (("li_other", frozenset({"sim"})),
-                                               ("li_vera", frozenset({"vera"}))))
+                                               ("li_vera", frozenset({"muai"}))))
 
     await _task(pg_db, "picked")
     async with pg_db() as s:

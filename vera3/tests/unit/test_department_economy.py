@@ -26,8 +26,8 @@ from studio_kit import FakeBroker, install_staff, patch_broker
 from vera_shared.db.models_department import DepartmentPrefetchRow
 
 pytestmark = pytest.mark.asyncio
-AGENT = "staff-pulse"
-DUTY = {"title": "Пульс", "prompt": "Отчёт по Офису", "priority": 100, "rev": 0, "source": "schedule",
+AGENT = "staff-atlas"
+DUTY = {"title": "Отчёт", "prompt": "Отчёт по Офису", "priority": 100, "rev": 0, "source": "schedule",
         "kind": "daily", "time": "12:00", "enabled": True, "agent": AGENT}
 READ = {"tool": "knowledge.read", "args": {"id": "notes"}}
 LIST = {"tool": "knowledge.list", "args": {}}
@@ -46,7 +46,7 @@ async def broker(sqlite_db, monkeypatch):
                 "text": json.dumps(answers.get(job, {"answer": "Готово"}), ensure_ascii=False)}
     monkeypatch.setattr(studio_broker, "job_detail", result)
     await documents.save("notes", documents.Edit(title="Заметки", text="Очередь пуста", rev=0))
-    await api.save_duty("pulse", api.Duty(**DUTY))
+    await api.save_duty("report", api.Duty(**DUTY))
     return fake, answers
 
 
@@ -62,9 +62,9 @@ async def grant(prefetch: list[dict] | None, rev: int = 0) -> st.Row:
 
 async def fire() -> st.Row:
     """One scheduled run of the duty, driven to its end."""
-    duty = await st.require(routing.DUTY, "pulse")
+    duty = await st.require(routing.DUTY, "report")
     due = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
-    await st.put(routing.DUTY, "pulse", {**duty, "next": due})
+    await st.put(routing.DUTY, "report", {**duty, "next": due})
     for _ in range(8):
         await worker.tick(schedule=True)
     return sorted(await store.rows(), key=lambda r: r["created"])[-1]

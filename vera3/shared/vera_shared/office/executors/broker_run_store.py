@@ -30,7 +30,7 @@ from vera_shared.office.executors.broker_return_kinds import Rework
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder, ModelPick
 from vera_shared.office.registry.registry_repo import executor_for_update
 from vera_shared.office.routing import policy_repo
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.room.claim_gate import FINAL_STATUSES, check_new_lease
 from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.task_errors import StaleLease
@@ -190,7 +190,7 @@ def _active(row: Run, task: RoomTaskRow) -> ActiveRun:
     age = (utc_naive_now() - row.started_at).total_seconds()
     return ActiveRun(
         row.room, row.task_id, task.fencing_token, row.run_id or 0,
-        project_key_or_none(task.project) or "", row.key, repo=c.get("repo"), adopted=True,
+        access_key_or_none(task.project) or "", row.key, repo=c.get("repo"), adopted=True,
         started=time.monotonic() - age, provider=c.get("provider"), card=c.get("card"),
         rework=rework_of(c.get("rework")), retaken=bool(c.get("retaken")),
         pick=ModelPick(**c["pick"]) if c.get("pick") else None, submitter=row.principal,

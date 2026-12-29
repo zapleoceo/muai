@@ -10,7 +10,7 @@ from typing import Protocol
 from vera_shared.office.pick.rank import Pick, PickCandidate, current_rule, pick
 from vera_shared.office.ports.router import DEFAULT_TASK_TYPE, RouteContext, RouteOutcome
 from vera_shared.office.ports.routing_policy import RulesSource
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 
 
 class PickDirectory(Protocol):
@@ -30,7 +30,7 @@ class PickRouter:
                      task_type: str = DEFAULT_TASK_TYPE) -> Pick:
         # Room timestamps are naive UTC. Normalize before the directory reads leases and proofs.
         now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
-        key = project_key_or_none(project)
+        key = access_key_or_none(project)
         rule = current_rule(await self._rules.rules(task_type), task_type)
         if key is None:
             return pick(None, (), rule, now=now)

@@ -763,6 +763,9 @@ GitHub», хотя сам прогон `completed`. Карточка остаё�
 
 ## Запрос на выпуск
 
+В репозиториях из `OFFICE_AUTO_RELEASE` запроса нет: сервер сам сдаёт PR в ОТК, сливает и закрывает карточку
+([автовыпуск](office-auto-release.md)). Ниже порядок для остальных.
+
 После открытия PR `release_target` (`broker_release.py`) проверяет получателя: он задан, имеет
 допуск к проекту и на связи. Иначе заметка прямо говорит, чего не хватает. Запрос уходит после
 зелёного полного CI. У проекта без известного CI он уходит сразу после освобождения карточки: раньше
@@ -926,7 +929,9 @@ bad_request/git_failed/timeout, и `retry_after_s` из `Retry-After`). `workspa
 
 1. На брокере: профиль `agent-executor` с репозиторием в `AGENT_EXECUTOR_REPOS`, deploy key,
    `project_ids` проекта ключа Офиса, разрешённая модель, версия с `workspace-check`.
-2. Настройки Офиса, `<project>` совпадает с ключом в `AGENT_EXECUTOR_REPOS`:
+2. Настройки Офиса, `<project>` совпадает с ключом в `AGENT_EXECUTOR_REPOS`. Для карточек `Vera` ключ на
+   Брокере, в допуске, рабочей папке и `OFFICE_BROKER_GITHUB_REPOS` — `muai` (`access_key`), а в
+   `OFFICE_DISPATCH_CANARY` пишется `vera`. Списки проектов перечисляются через запятую:
 
 ```
 OFFICE_DISPATCH=shadow

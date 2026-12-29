@@ -58,7 +58,7 @@ async def test_blocked_reply_only_suppresses_its_own_wait(sqlite_db, monkeypatch
     row = task(KEY, status="blocked", waiting_until=old_wait, waiting_reason="synthetic blocker",
                next_checkpoint_at=now - timedelta(minutes=1))
     row.project, row.auto_pickup = "Vera", False
-    await add(sqlite_db, row, Grant(room=ROOM, project="vera", principals=["dot"],
+    await add(sqlite_db, row, Grant(room=ROOM, project="muai", principals=["dot"],
                                   version=1, changed_by="owner", reason="synthetic fixture"))
     await routeable_reviewers(sqlite_db, now, registrations)
     assert await pm.reconcile_office(now) == [KEY]

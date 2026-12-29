@@ -21,7 +21,13 @@ from sqlalchemy import select, update
 from test_office_broker_executor import _ready, env  # noqa: F401
 from test_office_self_pickup import _card, _join, _next
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import batch_quota, file_barrier, fitness, quota_order
+from vera_shared.office import (
+    batch_quota,
+    file_barrier,
+    fitness,
+    pm_access,
+    quota_order,
+)
 from vera_shared.office.files_in_work import files_busy
 from vera_shared.office.ports.executor import OfferLost
 from vera_shared.office.waiting_cards import FILES_BUSY, waiting_cards
@@ -35,7 +41,7 @@ from vera_shared.room import (
     watchdog,
 )
 from vera_shared.room.lease_instances import register_instance
-from vera_shared.room.tasks import StaleLease, TaskBusy
+from vera_shared.room.tasks import TaskBusy
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -80,6 +86,20 @@ async def _set(db, key, **values):
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == key).values(**values))
 
 
+async def _busy(db, key):
+    """What the queue and a server executor are told: they still pass over such a card."""
+    async with db() as s:
+        return await file_barrier.refusal(s, await s.get(RoomTaskRow, ("main", key)),
+                                          file_barrier.Taker("broker-claude"), via="next")
+
+
+async def _notes(db, key):
+    async with db() as s:
+        return [event.text for event in await s.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == key, RoomTaskEventRow.kind == "watchdog_action").order_by(RoomTaskEventRow.id))
+            if event.data["action"] == file_barrier.SHARED]
+
+
 async def _visit(instance):
     return await visit.visit_work(room="main", agent="dot", instance=instance, project=None, lease_seconds=60,
                                   session=None, account=None)
@@ -93,8 +113,7 @@ async def test_an_urgent_card_waits_for_a_live_less_urgent_one(sqlite_db, end) -
     dot = await _join("Two")
     answer = await _visit(dot)
     assert answer["action"] == "wait" and "срочная p0 ждёт p2" in answer["reason"]
-    with pytest.raises(TaskBusy, match="сейчас меняет карточка p2"):
-        await _claim("p0", "dot", instance=dot)
+    assert "сейчас меняет карточка p2" in await _busy(sqlite_db, "p0")
     assert (await _row(sqlite_db, "p0")).fencing_token == 0
 
     if end == "expired":
@@ -164,19 +183,25 @@ async def _try(way, db, key="second"):
 
 
 @pytest.mark.parametrize("way", WAYS)
-async def test_a_busy_file_refuses_and_a_free_one_does_not(sqlite_db, way) -> None:
+async def test_a_busy_file_is_a_note_for_who_names_the_card_and_stops_the_queue(sqlite_db, way) -> None:
     await _add(sqlite_db, _card("first", **FILES))
     await _claim("first")
     await _add(sqlite_db, _card("second", paths=["src"]))
-    reason = await _try(way, sqlite_db)
-    assert (await _row(sqlite_db, "second")).lease_holder == ("gemini" if way == "handoff" else None)
-    assert way not in REFUSED or reason.startswith("files_busy: ") and "карточка first" in reason
-    await _set(sqlite_db, "second", paths=["docs"])
-    if way == "handoff":
-        await handoff.accept(room="main", task_id="second", agent="codex")
-    else:
+    assert await _try(way, sqlite_db) is None
+    notes, named = await _notes(sqlite_db, "second"), way in REFUSED
+    assert (await _row(sqlite_db, "second")).lease_holder == ("codex" if named else None)
+    assert notes == (["Те же файлы сейчас меняет карточка first. Согласуйте правки с её исполнителем."] if named else [])
+    if not named:
+        await _set(sqlite_db, "second", paths=["docs"])
         assert await _try(way, sqlite_db) is None
-    assert (await _row(sqlite_db, "second")).lease_holder == ("vera" if way == "relay" else "codex")
+        assert (await _row(sqlite_db, "second")).lease_holder == ("vera" if way == "relay" else "codex")
+
+
+async def test_the_holder_reads_the_note_in_the_answer(sqlite_db) -> None:
+    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES), _card("third", paths=["docs"]))
+    assert "Те же файлы" not in (await _claim("first")).get("warning", "")
+    assert "Те же файлы сейчас меняет карточка first" in (await _claim("second", "codex"))["warning"]
+    assert "Те же файлы" not in (await _claim("third", "gemini")).get("warning", "")
 
 
 @pytest.mark.parametrize("way", WAYS)
@@ -303,45 +328,74 @@ async def test_the_card_that_holds_the_files_can_be_handed_over(sqlite_db) -> No
     assert (await handoff.accept(room="main", task_id="first", agent="codex"))["lease_holder"] == "codex"
 
 
-async def test_an_own_card_is_resumed_after_its_lease_unless_the_files_were_taken(sqlite_db) -> None:
+async def test_an_own_card_is_resumed_after_its_lease_even_if_the_files_were_taken(sqlite_db) -> None:
     late = {"status": "blocked", "lease_holder": "claude", "lease_until": utc_naive_now() - timedelta(minutes=1)}
     await _add(sqlite_db, _card("first", **FILES, **late))
     assert (await _claim("first"))["fencing_token"] == 1
     await _set(sqlite_db, "first", **late)
     await _add(sqlite_db, _card("second", **FILES))
     await _claim("second", "codex")
-    with pytest.raises(TaskBusy, match="карточка second"):
-        await _claim("first")
+    assert "карточка second" in (await _claim("first"))["warning"]
 
 
 async def test_one_session_leads_its_cards_in_turn_but_an_unnamed_one_is_nobody(sqlite_db) -> None:
-    await _add(sqlite_db, *(_card(key, **FILES) for key in ("a", "b", "c")))
+    await _add(sqlite_db, *(_card(key, **FILES) for key in ("a", "b", "c", "d")))
     await _claim("a", session="S1")
-    assert (await _claim("b", session="S1"))["lease_holder"] == "claude"
-    for session in ("S2", None):
-        with pytest.raises(TaskBusy, match="files_busy"):
-            await _claim("c", session=session)
+    await _claim("b", session="S1")
+    assert not await _notes(sqlite_db, "b")
+    for key, session in (("c", "S2"), ("d", None)):
+        assert "Те же файлы" in (await _claim(key, session=session))["warning"]
 
 
-async def test_a_holder_cannot_add_busy_files_or_move_onto_them(sqlite_db) -> None:
+async def test_a_holder_adds_busy_files_or_moves_onto_them_with_a_note(sqlite_db) -> None:
     await _add(sqlite_db, _card("first", **FILES), _card("second", paths=["docs"]))
     await _claim("first")
     await _claim("second", "codex")
-    with pytest.raises(TaskBusy, match="карточка first"):
-        await _claim("second", "codex", paths=["docs", "src"])
     assert (await _claim("second", "codex", paths=["docs", "lib"]))["paths"] == ["docs", "lib"]
+    assert not await _notes(sqlite_db, "second")
+    assert "карточка first" in (await _claim("second", "codex", paths=["docs", "src"]))["warning"]
+    await tasks.release(room="main", task_id="second", agent="codex", fencing_token=1, status="done")
     await _claim("fresh", "gemini", title="New", paths=["src/a.py"])  # no project yet: nothing to compare with
-    with pytest.raises(TaskBusy, match="карточка first"):
-        await tasks.update(room="main", task_id="fresh", agent="gemini", fencing_token=1, project="muai")
-    moved = await tasks.update(room="main", task_id="fresh", agent="gemini", fencing_token=1, project="vera")
-    assert moved["project"] == "vera"
+    assert not await _notes(sqlite_db, "fresh")
+    moved = await tasks.update(room="main", task_id="fresh", agent="gemini", fencing_token=1, project="muai")
+    (note,) = await _notes(sqlite_db, "fresh")
+    assert moved["project"] == "muai" and "карточка first" in note
 
 
 async def test_an_empty_list_does_not_hide_the_files_of_a_card(sqlite_db) -> None:
     await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
     await _claim("first")
-    with pytest.raises(TaskBusy, match="files_busy"):
-        await _claim("second", "codex", paths=[])
+    assert "карточка first" in (await _claim("second", "codex", paths=[]))["warning"]
+
+
+@pytest.mark.parametrize("agent", ["dot", "broker-claude"])
+async def test_no_event_of_a_public_card_names_a_personal_holder(sqlite_db, monkeypatch, agent) -> None:
+    async def _allowed(*_args):
+        return False
+
+    async def _warning(*_args):
+        return "общее предупреждение"
+
+    monkeypatch.setattr(pm_access, "server_barred", _allowed)
+    monkeypatch.setattr(fitness, "claim_warning", _warning)
+    await _add(sqlite_db, _card("secret-7", personal=True, **FILES), _card("open-card", **FILES))
+    await _set(sqlite_db, "secret-7", status="in_progress", lease_holder="claude-duet",
+               lease_until=utc_naive_now() + timedelta(hours=1))
+    with privacy.reading_as(True):
+        if agent == "dot":
+            told = (await _claim("open-card", agent))["warning"]
+            assert "secret-7" in told and "общее предупреждение" in told
+        else:
+            with pytest.raises(TaskBusy, match="другая карточка"):
+                await _claim("open-card", agent)
+    async with sqlite_db() as s:
+        events = (await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "open-card"))).all()
+    assert events and not any("secret-7" in f"{event.text} {event.data}" for event in events)
+    if agent == "dot":
+        (claimed,) = (event for event in events if event.kind == "claimed")
+        assert claimed.data["warning"] == "общее предупреждение"
+        (note,) = await _notes(sqlite_db, "open-card")
+        assert "другая карточка" in note
 
 
 @pytest.mark.parametrize(("reads", "agent", "named"), [(True, "codex", True), (False, "codex", False),
@@ -353,7 +407,7 @@ async def test_a_personal_holder_is_named_only_to_its_readers(sqlite_db, caplog,
     with privacy.reading_as(reads), caplog.at_level(logging.INFO, logger=file_barrier.__name__):
         async with sqlite_db() as s:
             reason = await file_barrier.refusal(s, await s.get(RoomTaskRow, ("main", "open-card")),
-                                                file_barrier.Taker(agent), via="claim")
+                                                file_barrier.Taker(agent), via="next")
         answer = await _visit(await _join("Two"))
     assert ("secret-7" in reason) == named and "сейчас меняет" in reason
     assert ("secret-7" in answer["reason"]) == reads
@@ -370,18 +424,17 @@ async def test_unknown_files_are_marked_and_not_refused(sqlite_db, monkeypatch, 
         await _claim("first", "codex")
         assert "file barrier unknown: via=claim card=first files=named in_work_without_files=1" in caplog.text
     if mode == "on":
-        with pytest.raises(TaskBusy, match="Ещё у 1 карточек в работе файлы не указаны"):
-            await _claim("second", "gemini")
+        assert "Ещё у 1 карточек в работе файлы не указаны" in await _busy(sqlite_db, "second")
 
 
 async def test_cards_without_files_go_one_after_another_in_their_project(sqlite_db) -> None:
     await _add(sqlite_db, _card("blank"), _card("blank2"), _card("named", **FILES), _card("far", project="vera"),
                _card("own", personal=True))
     await _claim("blank")
-    with pytest.raises(TaskBusy, match="не указаны файлы, а карточка blank .*Назовите файлы в paths"):
-        await _claim("blank2", "codex")
+    assert "не указаны файлы, а карточка blank " in await _busy(sqlite_db, "blank2")
     for free in ("named", "far", "own"):  # files are named, another project, no common pickup
         assert await _claim(free, "claude-duet")
+    assert "Назовите файлы в paths" in (await _claim("blank2", "codex"))["warning"]
     assert (await _claim("blank2", "codex", paths=["lib/x.py"]))["lease_holder"] == "codex"
     assert (await _claim("blank"))["lease_holder"]  # a renewal is never refused
 
@@ -402,7 +455,7 @@ async def _report(db, key, agent):
 @pytest.mark.parametrize("resume", ["report", "progress", "renewal", "longer wait", "time"])
 async def test_a_waiting_card_is_still_in_work(sqlite_db, fields, resume) -> None:
     """The holder may go on before the time it named, and the server learns of an edit only after it.
-    So nobody else gets a card of the same files, before the return and after it."""
+    So the queue gives nobody a card of the same files, before the return and after it."""
     from vera_shared.room.task_progress import progress
 
     await _add(sqlite_db, *(_card(key, **fields) for key in "abc"))
@@ -411,8 +464,7 @@ async def test_a_waiting_card_is_still_in_work(sqlite_db, fields, resume) -> Non
     two = await _join("Two")
     refused = "сейчас меняет карточка a" if fields else "не указаны файлы, а карточка a"
     assert (await _visit(two))["action"] == "wait"
-    with pytest.raises(TaskBusy, match=refused):
-        await _claim("b", "codex")
+    assert refused in await _busy(sqlite_db, "b")
     if resume == "report":
         await _report(sqlite_db, "a", "claude")
     elif resume == "progress":
@@ -425,8 +477,7 @@ async def test_a_waiting_card_is_still_in_work(sqlite_db, fields, resume) -> Non
     else:
         await _set(sqlite_db, "a", waiting_until=utc_naive_now() - timedelta(seconds=1))
     assert (await _visit(two))["action"] == "wait"
-    with pytest.raises(TaskBusy, match=refused):
-        await _claim("c", "codex")
+    assert refused in await _busy(sqlite_db, "c")
     await tasks.release(room="main", task_id="a", agent="claude", status="done", note="готово", fencing_token=1)
     assert (await _claim("b", "codex"))["lease_holder"] == "codex"
 
@@ -439,55 +490,25 @@ async def test_the_queue_passes_over_a_second_card_without_files(sqlite_db) -> N
     assert "срочная p0 ждёт p2" in (await _visit(await _join("Three")))["reason"]
 
 
-async def test_a_refusal_leaves_the_card_as_it_was_and_only_its_reason_in_the_journal(sqlite_db) -> None:
+async def test_a_server_executor_is_refused_and_the_card_stays_as_it_was(sqlite_db, monkeypatch) -> None:
+    async def _allowed(*_args):
+        return False
+
+    monkeypatch.setattr(pm_access, "server_barred", _allowed)
     await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
     await _claim("first")
     with pytest.raises(TaskBusy):
-        await _claim("second", "codex", title="changed")
+        await _claim("second", "broker-claude", title="changed")
     async with sqlite_db() as s:
         (event,) = (await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "second"))).all()
     assert event.data["action"] == "claim_refused" and "files_busy" in event.text
-    assert (await _row(sqlite_db, "second")).title is None
-
-
-async def test_a_late_holder_does_not_come_back_onto_busy_files(sqlite_db) -> None:
-    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
-    await _claim("first")
-    assert (await watchdog.run_once(utc_naive_now() + timedelta(hours=9)))["actions"]
-    await _claim("second", "codex")
-    late = {"room": "main", "task_id": "first", "agent": "claude", "fencing_token": 1, "note": "late"}
-    with pytest.raises(StaleLease, match="second"):
-        await tasks.update(**late)
-    assert (await _row(sqlite_db, "first")).lease_holder is None
-    await tasks.release(room="main", task_id="second", agent="codex", fencing_token=1, status="done")
-    assert (await tasks.update(**late))["lease_holder"] == "claude"
-
-
-@pytest.mark.parametrize("write", ["update", "progress", "cancel_offer"])
-async def test_a_late_write_does_not_renew_a_held_card_over_busy_files(sqlite_db, write) -> None:
-    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
-    await _claim("first")
-    held = {"room": "main", "task_id": "first", "agent": "claude", "fencing_token": 1}
-    await handoff.offer(**held, to_agent="dot")
-    await _set(sqlite_db, "first", lease_until=utc_naive_now() - timedelta(minutes=1))
-    await _claim("second", "codex")
-    calls = {"update": lambda: tasks.update(**held, note="итог"),
-             "progress": lambda: task_progress.progress(**held, result="итог"),
-             "cancel_offer": lambda: handoff.cancel(**held)}
-    with pytest.raises(StaleLease, match="files_busy.*second"):
-        await calls[write]()
-    row = await _row(sqlite_db, "first")
-    assert row.lease_until < utc_naive_now() and (row.status, row.note) == ("in_progress", None)
-    async with sqlite_db() as db:
-        kept = list(await db.scalars(select(RoomTaskEventRow.text).where(RoomTaskEventRow.text == "итог")))
-    assert len(kept) == (write != "cancel_offer")
-    await tasks.release(room="main", task_id="second", agent="codex", fencing_token=1, status="done")
-    assert (await tasks.update(**held, note="итог"))["lease_holder"] == "claude"
+    row = await _row(sqlite_db, "second")
+    assert row.title is None and row.lease_holder is None
 
 
 @pytest.mark.parametrize("freed", [True, False])
-@pytest.mark.parametrize("status", ["open", "done", "blocked"])
-async def test_a_late_holder_returns_or_closes_the_card_over_busy_files(sqlite_db, status, freed) -> None:
+@pytest.mark.parametrize("write", ["update", "progress", "claim"])
+async def test_a_late_holder_goes_on_over_busy_files_with_a_note(sqlite_db, write, freed) -> None:
     await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
     await _claim("first")
     await _set(sqlite_db, "first", lease_until=utc_naive_now() - timedelta(minutes=1))
@@ -496,17 +517,31 @@ async def test_a_late_holder_returns_or_closes_the_card_over_busy_files(sqlite_d
         assert (await _row(sqlite_db, "first")).status == "open"
     await _claim("second", "codex")
     held = {"room": "main", "task_id": "first", "agent": "claude", "fencing_token": 1}
-    with pytest.raises(StaleLease, match="files_busy"):
-        await tasks.update(**held, note="ещё")
-    row = await tasks.release(**held, status=status, note="итог")
-    assert (row["status"], row["lease_holder"], row["note"]) == (status, None, "итог")
+    await {"update": lambda: tasks.update(**held, note="итог"),
+           "progress": lambda: task_progress.progress(**held, result="итог"),
+           "claim": lambda: _claim("first")}[write]()
+    row = await _row(sqlite_db, "first")
+    assert row.lease_holder == "claude" and row.lease_until > utc_naive_now()
+    (note,) = await _notes(sqlite_db, "first")
+    assert "карточка second" in note
     assert (await _row(sqlite_db, "second")).lease_holder == "codex"
+
+
+@pytest.mark.parametrize("status", ["open", "done", "blocked"])
+async def test_a_late_holder_returns_or_closes_the_card_without_a_note(sqlite_db, status) -> None:
+    await _add(sqlite_db, _card("first", **FILES), _card("second", **FILES))
+    await _claim("first")
+    await _set(sqlite_db, "first", lease_until=utc_naive_now() - timedelta(minutes=1))
+    await _claim("second", "codex")
+    row = await tasks.release(room="main", task_id="first", agent="claude", fencing_token=1, status=status, note="итог")
+    assert (row["status"], row["lease_holder"], row["note"]) == (status, None, "итог")
+    assert not await _notes(sqlite_db, "first")
 
 
 async def test_no_code_writes_a_holder_past_the_barrier() -> None:
     """A new path to a lease must call the barrier: both `enter` and the check, in the same function.
     A function inside a function runs in the transaction of the outer one, so it is judged with it."""
-    checks, givers = {"refusal", "allows"}, {"apply_claim", "give_lease", "resume_lease"}
+    checks, givers = {"refusal", "verdict", "allows"}, {"apply_claim", "give_lease", "resume_lease"}
     takes, enters = {}, set()
     root = SHARED.parents[1]
     for path in (*SHARED.rglob("*.py"), *root.glob("services/*/src/**/*.py")):
@@ -522,6 +557,8 @@ async def test_no_code_writes_a_holder_past_the_barrier() -> None:
                 and not _clears(node) for node in ast.walk(fn))
             if givers & calls and fn.name != "apply_claim" or writes and fn.name not in givers:
                 takes[f"{path.stem}.{fn.name}"] = "enter" in calls and bool(checks & calls)
+    # the release lease changes no files, so `files_in_work.in_work` does not count it and it waits for nobody
+    assert takes.pop("cards.lease") is False
     assert takes == dict.fromkeys(
         ("task_take.claim", "queue_picker.picker", "broker_pickup._take", "accept.office_accept",
          "handoff.accept", "late_renewal.regain", "broker_run_store.take_over"), True)

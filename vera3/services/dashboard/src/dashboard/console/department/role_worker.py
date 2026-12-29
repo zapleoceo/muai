@@ -86,6 +86,8 @@ async def payload(role: roles.Role, row: Row, request: roles.Request, ticket: st
         options["key_tier"] = "free"
     elif role.billing == "subscription_only":
         options |= only_these(role.models)
+    elif request.models:
+        options |= only_these(request.models)
     else:
         options["no_paid"] = True
     return await prepare_payload(role.id, {

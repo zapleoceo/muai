@@ -31,7 +31,7 @@ from vera_shared.office.executors.broker_run_state import ActiveRun
 from vera_shared.office.executors.broker_runs import release_run, report
 from vera_shared.office.executors.broker_submit import submit_run
 from vera_shared.office.ports.executor import DeclineReason, NotAllowed, OfferLost
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
 from vera_shared.room.personal import is_personal
 
@@ -88,7 +88,7 @@ class TaskIntake(ExecutorState):
         run = ActiveRun(task.room if task else "main", acc.task_id, acc.fencing_token, run_id=0)
         # проект может быть занят прежним прогоном самой карточки: сначала разбирается он
         if task is None or (prior is None
-                            and project_key_or_none(task.project) not in cap.projects):
+                            and access_key_or_none(task.project) not in cap.projects):
             self._claim_at = 0.0
             await release_run(h, run, "open", "checkpoint: no broker workspace for the project",
                               "busy")
@@ -137,7 +137,7 @@ class TaskIntake(ExecutorState):
             self.runs[(task.room, task.task_id)] = run
         if result not in ("accepted", "adopted"):
             await note_refusal(self._faults, h, task.room, task.task_id,
-                               project_key_or_none(task.project) or "", result)
+                               access_key_or_none(task.project) or "", result)
             await self._save_pauses()
         elif run is not None:
             try:

@@ -18,6 +18,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.auto_release import NAME as SERVER
+from vera_shared.office.auto_release.config import rule_for
 from vera_shared.office.dispatch.retry_repo import CI_RED
 from vera_shared.office.executors.broker_alerts import post_alert
 from vera_shared.office.executors.broker_ci_github import (
@@ -138,6 +140,13 @@ async def _request(card: _Card, line: str, notice: str | None, *, verified_green
         if held is None or not await releasable(*held):
             return  # на паузе и при вопросе владельцу карточка дальше ждёт этот CI, даже если срок вышел
         if verified_green and await return_remarked(*held):
+            return
+        if PROPOSED not in (card.hand_in.notice or "") and rule_for(card.check.repo, card.check.pr):
+            # полный CI на текущей основной ветке выпуск запускает сам, поэтому итог исходного прогона ему не нужен
+            s, row = held
+            await _checked(s, row, f"{line}. Выпуск ведёт сервер")
+            if await enter(s, row, SERVER, card.url):
+                await s.commit()
             return
     owner, said = await release_target(card.hand_in.project)
     reached, settled = None, False

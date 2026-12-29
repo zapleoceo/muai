@@ -112,7 +112,7 @@ async def test_a_workspace_revoke_waits_for_a_shared_policy_hold(pg_db):
         pending = asyncio.create_task(revoke_workspace("ws-acer", by="test", reason="отзыв"))
         await asyncio.sleep(0.5)
         assert not pending.done()
-        assert await access.verified(executor_id, epoch, now, session=s) == {"vera"}
+        assert await access.verified(executor_id, epoch, now, session=s) == {"muai"}
         await s.commit()
     assert await asyncio.wait_for(pending, 5) is True
     async with pg_db() as s:

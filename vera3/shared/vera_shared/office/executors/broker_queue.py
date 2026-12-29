@@ -19,7 +19,7 @@ from vera_shared.office.executors.broker_marks import has_live_mark
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
 from vera_shared.office.executors.broker_return_state import OVER_LIMIT, PickupReturns
 from vera_shared.office.executors.broker_returns import pickup_returns
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.personal import is_personal
@@ -52,7 +52,7 @@ def _held_back(row: Any, now: datetime, free: frozenset[str]) -> str | None:
     if not row.auto_pickup:
         return "автоподбор выключен"
     # каталог проекта может быть занят прежним прогоном самой карточки: её это не останавливает
-    if not row.running and project_key_or_none(row.project) not in free:
+    if not row.running and access_key_or_none(row.project) not in free:
         return "каталог проекта занят"
     return None
 
@@ -71,7 +71,7 @@ async def candidates(s: AsyncSession, principal: str, room: str, granted: frozen
     ).order_by(task.priority, task.created_at, task.task_id))
     found: dict[str, bool] = {}
     for row in rows.all():
-        if project_key_or_none(row.project) not in granted:
+        if access_key_or_none(row.project) not in granted:
             continue
         why = _held_back(row, now, free)
         if why is None and row.review and not (await pickup_returns(s, room, row.task_id)).rework:

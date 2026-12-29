@@ -178,7 +178,7 @@ async def test_a_run_that_ended_in_nothing_gives_no_right_to_another(sqlite_db, 
     assert (await _task(sqlite_db)).fencing_token == 2 and len(broker.submitted) == 1
 
     async def _room(*_args):
-        return batch_quota._Known(view := QuotaView("ok", {"5h": 0.0, "week": 0.0}, ""), view)
+        return batch_quota._Known(QuotaView("ok", {"5h": 0.0, "week": 0.0}, ""))
 
     monkeypatch.setattr(batch_quota, "_server", _room)
     await ex.tick()

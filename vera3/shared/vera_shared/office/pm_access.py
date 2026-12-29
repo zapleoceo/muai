@@ -16,35 +16,43 @@ from vera_shared.office.registry.access_probes import binding_of
 from vera_shared.office.registry.access_truth import binding_holds
 from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.policy_lock import hold_policy
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key_or_none
 
 # broker_config accepts only such accounts for executors that run on the server without a person.
 _SERVER = "broker-"
+# Their workspaces live on the server (broker_hello.MACHINE), never on a person's computer.
+_SERVER_MACHINE = "server"
 
 
-async def _workspace_policy(db, room, key):
+async def _workspace_policy(db, room, key, *, on_device=False):
     # A revoked workspace must never silently downgrade the project to grant-only access.
-    return await db.scalar(select(exists().where(Workspace.room == room, Workspace.project_key == key)))
+    where = [Workspace.room == room, Workspace.project_key == key]
+    if on_device:
+        where.append(Workspace.machine != _SERVER_MACHINE)
+    return await db.scalar(select(exists().where(*where)))
 
 
 async def configured(db: AsyncSession, project: str | None) -> bool:
     """The project has its own list of executors. They are asked first, see common_pool.own_executor."""
-    room, key = office_room(), project_key_or_none(project)
+    room, key = office_room(), access_key_or_none(project)
     if not key:
         return False
     return bool(await policy_repo.current_grant(db, room, key) or await _workspace_policy(db, room, key))
 
 
-async def verifiable(db: AsyncSession, project: str) -> bool:
-    """A workspace proof can exist only with both a grant and a registered workspace."""
-    room, key = office_room(), project_key_or_none(project)
-    return bool(key and await policy_repo.current_grant(db, room, key) and await _workspace_policy(db, room, key))
+async def verifiable(db: AsyncSession, project: str, *, on_device: bool = False) -> bool:
+    """A workspace proof can exist only with both a grant and a registered workspace.
+    on_device: on a person's computer. A workspace of the server proves nothing about Acer or Asus."""
+    room, key = office_room(), access_key_or_none(project)
+    return bool(key and await policy_repo.current_grant(db, room, key)
+                and await _workspace_policy(db, room, key, on_device=on_device))
 
 
 async def can_execute(db: AsyncSession, project: str, instance_id: str, now: datetime, *,
                       workspace_id: str | None = None) -> bool:
-    """The project's grant names this account. A project with workspaces also needs a verified checkout."""
-    room, key = office_room(), project_key_or_none(project)
+    """The project's grant names this account. A project with workspaces also needs a verified checkout.
+    A workspace of the server binds only server executors, a person's session cannot prove it."""
+    room, key = office_room(), access_key_or_none(project)
     if not key or workspace_id is not None and (not isinstance(workspace_id, str) or not workspace_id):
         return False
     await hold_policy(db, exclusive=False)
@@ -52,7 +60,8 @@ async def can_execute(db: AsyncSession, project: str, instance_id: str, now: dat
     instance = await db.get(Instance, instance_id, populate_existing=True) if grant else None
     if not instance or instance.principal not in policy_repo.principals_of(grant):
         return False
-    if workspace_id is None and not await _workspace_policy(db, room, key):
+    if workspace_id is None and not await _workspace_policy(
+            db, room, key, on_device=not is_server(instance.principal)):
         return True
     # Same order as office_accept. Hold the machine and proof through the lease commit.
     executor = await db.get(Executor, instance_id, with_for_update={"read": True}, populate_existing=True)
@@ -65,6 +74,13 @@ async def can_execute(db: AsyncSession, project: str, instance_id: str, now: dat
                 and proof.verified_at <= at < proof.expires_at
                 and (workspace_id is None or proof.workspace_id == workspace_id)
                 and await binding_holds(db, binding_of(proof)))
+
+
+async def has_checkout(db: AsyncSession, project: str, instance_id: str, now: datetime) -> bool:
+    """A verified checkout of this project where this session works. A grant alone proves no tools."""
+    instance = await db.get(Instance, instance_id)
+    return bool(instance and await verifiable(db, project, on_device=not is_server(instance.principal))
+                and await can_execute(db, project, instance_id, now))
 
 
 def is_server(principal: str) -> bool:
@@ -81,5 +97,5 @@ async def server_barred(db: AsyncSession, project: str | None, principal: str, i
 async def granted_projects(db: AsyncSession, instance_id: str, now: datetime) -> list[str]:
     """Projects this session may execute now, by the check of server_barred. Grants nothing."""
     query = select(Grant.project).where(Grant.room == office_room()).distinct()
-    keys = set(await db.scalars(query))
+    keys = {key for name in await db.scalars(query) if (key := access_key_or_none(name))}
     return sorted([key for key in keys if await can_execute(db, key, instance_id, now)])

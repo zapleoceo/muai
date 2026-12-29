@@ -23,7 +23,7 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 SHARED = Path(batch_quota.__file__).resolve().parents[1]
-NOTHING = [Left(0, "reserve"), Left(0, "shared"), UNKNOWN]
+NOTHING = [Left(0, "reserve"), UNKNOWN]
 
 
 @pytest.fixture

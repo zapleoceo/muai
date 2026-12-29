@@ -89,7 +89,7 @@ async def test_only_one_handle_can_probe_and_no_offers(monkeypatch, sqlite_db, o
                        {"binding": {**reply["binding"], "repo": "org/other"}}):
             await _call(client, token, "office_access_result", denied=True, **{**reply, **change})
         result = await _call(client, token, "office_access_result", **reply)
-        assert result["ok"] and result["project"] == "vera"
+        assert result["ok"] and result["project"] == "muai"
         await _call(client, token, "office_access_result", denied=True, **reply)
         async with sqlite_db() as db:
             row = await db.get(OfficeExecutorRow, issued["instance_id"])

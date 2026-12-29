@@ -56,7 +56,7 @@ async def _run(args: argparse.Namespace) -> None:
         print(f"rule {args.task_type} v{version}: {args.candidates}")
         return
     for g in await project_grant_history(args.room, args.project):
-        print(f"v{g.version} {g.created_at:%Y-%m-%d %H:%M} {g.changed_by}: "
+        print(f"{g.project} v{g.version} {g.created_at:%Y-%m-%d %H:%M} {g.changed_by}: "
               f"{', '.join(g.principals) or '—'} ({g.reason})")
 
 

@@ -125,7 +125,7 @@ async def test_card_that_turns_out_personal_closes_the_offer_before_the_lease(sq
 async def test_late_grant_keeps_the_offer(sqlite_db, name):
     joined = await _join(sqlite_db, "claude", "Fresh")
     assert await _offer(sqlite_db) == ("Fresh", "sent")
-    await add(sqlite_db, _grant("vera", name))
+    await add(sqlite_db, _grant("muai", name))
     assert await _step(sqlite_db, utc_naive_now() + timedelta(seconds=5)) == ("Fresh", "sent")
     assert (await _claim(joined))["lease_holder"] == "claude"
 
@@ -145,7 +145,7 @@ async def test_published_pm_card_records_the_pool_and_survives_a_late_grant(sqli
     async with sqlite_db() as db:
         assert (await db.get(RoomTaskRow, ("main", "studio-1"))).responsible == "Fresh"
         assert (await db.get(Item, (jobs.DELIVERY, "studio-1"))).body["pool"]["project"] == "vera"
-    await add(sqlite_db, _grant("vera", "codex"))
+    await add(sqlite_db, _grant("muai", "codex"))
     assert (await _claim(joined, "studio-1"))["lease_holder"] == "claude"
 
 

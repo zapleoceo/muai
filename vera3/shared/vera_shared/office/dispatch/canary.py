@@ -10,7 +10,7 @@ mcp и bot-telegram с новым .env, не мгновенно во всех п
 from __future__ import annotations
 
 from vera_shared import flags
-from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.office.routing.project_key import access_key, project_key_or_none
 from vera_shared.office.self_pickup import self_pickup_projects
 
 ENV = "OFFICE_DISPATCH_CANARY"
@@ -43,5 +43,5 @@ def accepts_offers(project: str | None) -> bool:
 
 
 def executor_projects() -> frozenset[str]:
-    """Проекты серверных исполнителей: и по оферам, и по самоподбору."""
-    return _listed() | self_pickup_projects()
+    """Ключи доступа проектов серверных исполнителей: и по оферам, и по самоподбору."""
+    return frozenset(map(access_key, _listed() | self_pickup_projects()))

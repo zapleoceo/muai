@@ -1,4 +1,6 @@
-"""One rule for every way a card gets a holder: nobody starts over files that another holder changes now.
+"""One rule for every way a card gets a holder: the queue, an offer and a server executor pass over a card whose files
+another holder changes now. A session that names the card itself takes it, and the card says who shares its files
+(decision of the owner, 29.12).
 
 Each path that writes a lease calls `enter` first in its transaction and `refusal` before the lease
 (docs/office-batches.md lists them). The switch is the one of the batches: off, shadow or on."""
@@ -18,11 +20,16 @@ from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.files_in_work import in_work
 from vera_shared.room.personal import is_personal
 from vera_shared.room.privacy import may_name
+from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 LOCK_KEY = 7_365_020_402
 Via = Literal["claim", "next", "offer", "handoff", "move"]
+#: a session has named the card itself, nobody has chosen it for the session
+_NAMED = ("claim", "handoff", "move")
+SHARED = "files_shared"
 
 
 @dataclass(frozen=True)
@@ -56,6 +63,7 @@ class Work:
     busy: list[Card]
     running: frozenset[str]
     named: frozenset[str]
+    personal: frozenset[str] = frozenset()
 
     @property
     def cards(self) -> list[Card]:
@@ -71,7 +79,8 @@ class Work:
             if not taker.shares_with(row):
                 busy.append(card)
         return cls(held, others, busy, frozenset(row.task_id for row in rows if row.running),
-                   frozenset(row.task_id for row in rows if taker.may_name(row)))
+                   frozenset(row.task_id for row in rows if taker.may_name(row)),
+                   frozenset(row.task_id for row in rows if is_personal(row)))
 
     def holder(self, card: Card) -> Card | None:
         """The card in work that keeps the files of this one, a card that may be named first."""
@@ -99,24 +108,48 @@ async def enter_now(s: AsyncSession) -> bool:
     return bool(await s.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": LOCK_KEY}))
 
 
+@dataclass(frozen=True)
+class Verdict:
+    """refusal: the card stays where it is. note: the card is given, and this is what its holder has to know."""
+    refusal: str | None = None
+    note: str | None = None
+
+
 async def refusal(s: AsyncSession, row: RoomTaskRow, taker: Taker, *, via: Via, card: Card | None = None,
                   work: Work | None = None, mode: BatchMode | None = None) -> str | None:
-    """Why the card may not get this holder now. card: the card as it will be, if the call changes it.
+    """Why the card may not get this holder now. A note goes only to the journal of the card."""
+    return (await verdict(s, row, taker, via=via, card=card, work=work, mode=mode)).refusal
+
+
+async def verdict(s: AsyncSession, row: RoomTaskRow, taker: Taker, *, via: Via, card: Card | None = None,
+                  work: Work | None = None, mode: BatchMode | None = None) -> Verdict:
+    """card: the card as it will be, if the call changes it.
 
     A renewal of a live lease does not come here. The card itself never stands in its own way."""
     mode = mode or batch_mode()
     if mode == "off":
-        return None
+        return Verdict()
     changed, card = card is not None, card or Card.of(row)
     if mode == "on":
-        return _judge(card, work or await _work(s, row.room, card, taker), via, "refused", changed)
+        work = work or await _work(s, row.room, card, taker)
+        given = via in _NAMED and not taker.agent.startswith(BROKER_PREFIX)
+        holder = _judge(card, work, via, "noted" if given else "refused", changed)
+        if holder is None:
+            return Verdict()
+        if not given:
+            return Verdict(refusal=_refused(card, holder, work))
+        # the journal is read by those who may not know of a personal card
+        await record_event(
+            s, room=row.room, task_id=row.task_id, kind="watchdog_action", agent=taker.agent, session=taker.session,
+            source_kind=SERVICE, text=_shared(card, holder, holder.task_id not in work.personal), data={"action": SHARED})
+        return Verdict(note=_shared(card, holder, holder.task_id in work.named))
     await s.flush()  # an error of the caller's own rows belongs to the caller
     try:
         async with s.begin_nested():  # a failed look must not break the transaction of the lease
             _judge(card, await _work(s, row.room, card, taker), via, "would refuse", changed)
     except Exception as exc:
         log.warning("file barrier failed: %s", type(exc).__name__)
-    return None
+    return Verdict()
 
 
 async def _work(s: AsyncSession, room: str, card: Card, taker: Taker) -> Work:
@@ -125,7 +158,8 @@ async def _work(s: AsyncSession, room: str, card: Card, taker: Taker) -> Work:
     return Work.of(await in_work(s, room, utc_naive_now(), card.project), taker)
 
 
-def _judge(card: Card, work: Work, via: Via, verdict: str, changed: bool) -> str | None:
+def _judge(card: Card, work: Work, via: Via, outcome: str, changed: bool) -> Card | None:
+    """The card in work that keeps the files."""
     if card.task_id in work.running and not changed:
         return None  # its broker run already changes these files, the new holder only finishes it
     holder, unknown = work.holder(card), work.unknown(card)
@@ -135,8 +169,23 @@ def _judge(card: Card, work: Work, via: Via, verdict: str, changed: bool) -> str
                      via, _public(card), "named" if card.names_files else "unknown", unknown)
         return None
     log.info("file barrier %s: via=%s card=%s holder=%s in_work_without_files=%d",
-             verdict, via, _public(card), _public(holder), unknown)
-    who = f"карточка {holder.task_id}" if holder.task_id in work.named else "другая карточка"
+             outcome, via, _public(card), _public(holder), unknown)
+    return holder
+
+
+def _who(holder: Card, named: bool) -> str:
+    return f"карточка {holder.task_id}" if named else "другая карточка"
+
+
+def _shared(card: Card, holder: Card, named: bool) -> str:
+    who = _who(holder, named)
+    if not card.names_files:
+        return f"У этой карточки не указаны файлы, а {who} без файлов уже в работе. Назовите файлы в paths и согласуйте правки."
+    return f"Те же файлы сейчас меняет {who}. Согласуйте правки с её исполнителем."
+
+
+def _refused(card: Card, holder: Card, work: Work) -> str:
+    who, unknown = _who(holder, holder.task_id in work.named), work.unknown(card)
     more = f" Ещё у {unknown} карточек в работе файлы не указаны." if unknown else ""
     if not card.names_files:
         return (f"files_busy: у этой карточки не указаны файлы, а {who} без файлов уже в работе. Такие карточки "

@@ -255,7 +255,11 @@ async def main():
     if office_mode == "shadow":
         workers.append(asyncio.create_task(office_dispatch.run_forever(pick_router()),
                                            name="office-dispatch-shadow"))
+        from vera_shared.office.auto_release import loop as auto_release
+
         from bot_telegram import office_broker
+
+        workers.append(asyncio.create_task(auto_release.run_forever(), name="office-auto-release"))
 
         if office_broker.configured():
             workers.append(asyncio.create_task(office_broker.run_forever(), name="office-broker"))

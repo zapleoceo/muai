@@ -17,6 +17,7 @@ from vera_shared.inbox import jobs
 from vera_shared.inbox.delivery import delivery, selection
 from vera_shared.office import pm_presence
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
+from vera_shared.office.routing.project_key import access_key
 from vera_shared.room import office_rules, task_queue
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.timeutil import utc_naive_now
@@ -94,7 +95,7 @@ async def test_incomplete_or_service_session_stays_out(sqlite_db, principal, nam
 async def test_cards_of_every_project_reach_the_pool(sqlite_db, key, project, granted):
     joined = await _join(sqlite_db, "claude", "Fresh")
     if granted and project:
-        await add(sqlite_db, _grant(project.casefold(), "codex"))
+        await add(sqlite_db, _grant(access_key(project), "codex"))
     assert await _offer(sqlite_db, key, project) == ("Fresh", "sent")
     taken = await task_queue.next_task(room="main", agent="claude", project=None, session="Fresh",
                                        account=None, instance=joined["instance"], lease_seconds=120)
@@ -109,7 +110,7 @@ async def test_voice_request_keeps_its_own_intake(sqlite_db):
 async def test_project_grant_ranks_first_and_blocks_nobody(sqlite_db):
     await _join(sqlite_db, "claude", "Fresh")
     await _join(sqlite_db, "codex", "Zeta")
-    await add(sqlite_db, _grant("vera", "codex"))
+    await add(sqlite_db, _grant("muai", "codex"))
     for flags, expected in (({}, ["Zeta"]), ({"common_pool": True}, ["Zeta", "Fresh"]),
                             ({"standby": True}, ["Zeta", "Fresh"])):
         async with sqlite_db() as db:
@@ -119,7 +120,7 @@ async def test_project_grant_ranks_first_and_blocks_nobody(sqlite_db):
 async def test_server_executor_stays_in_its_configured_projects(sqlite_db):
     await _join(sqlite_db, "broker-claude", "Worker")
     assert await _offer(sqlite_db) == (SERVER_DISPATCHER, "waiting_executor")
-    await add(sqlite_db, _grant("vera", "broker-claude"))
+    await add(sqlite_db, _grant("muai", "broker-claude"))
     assert await _offer(sqlite_db, "foreign", "SIM") == (SERVER_DISPATCHER, "waiting_executor")
     assert await _offer(sqlite_db, "configured") == ("Worker", "sent")
 

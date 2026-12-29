@@ -150,7 +150,7 @@ async def test_explicit_project_list_compares_canonical_keys(sqlite_db) -> None:
 async def test_broken_grant_row_means_nobody(sqlite_db) -> None:
     from vera_shared.db.models_office_routing import OfficeProjectGrantRow
     async with sqlite_db() as s:
-        s.add(OfficeProjectGrantRow(room="main", project="vera", version=1,
+        s.add(OfficeProjectGrantRow(room="main", project="muai", version=1,
                                     principals={"claude": True}, changed_by="x", reason="r"))
         await s.commit()
     assert await GrantPolicy(Index({"claude": "li_c"})).authorized("main", "Vera") == Authorization(
