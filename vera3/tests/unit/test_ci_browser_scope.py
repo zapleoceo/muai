@@ -362,3 +362,26 @@ def test_quick_check_takes_the_affected_postgres_tests(tmp_path, monkeypatch):
     assert select(["vera3/infra/migrations/999_x.sql"], {}) == every
     assert select(["vera3/tests/integration/test_quota_pg.py"], {}) == ["tests/integration/test_quota_pg.py"]
     assert select(["vera3/docs/x.md"], {}) == []
+
+
+def test_quick_check_reaches_tests_through_imports_and_takes_the_guards(tmp_path, monkeypatch):
+    files = {"vera3/shared/vera_shared/low.py": "", "vera3/shared/vera_shared/high.py": "from vera_shared import low\n",
+             "vera3/tests/unit/test_far.py": "from vera_shared import high\n",
+             "vera3/tests/unit/test_docs_index.py": "", "vera3/tests/unit/test_alien.py": ""}
+    for name, text in files.items():
+        file = tmp_path / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(VERA / "scripts"))
+    tests = {name: text for name, text in files.items() if "/tests/" in name}
+    assert scope["_chain_and_guards"](["vera3/shared/vera_shared/low.py"], tests) == [
+        "vera3/tests/unit/test_far.py", "vera3/tests/unit/test_docs_index.py"]
+
+
+def test_a_console_static_change_runs_every_browser_group():
+    workflow = (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
+    step = workflow.split("vera3/services/dashboard/src/dashboard/console/static; then")[1]
+    assert step.split("fi", 1)[0].split() == ["browser=true", "full_browser=true"]
