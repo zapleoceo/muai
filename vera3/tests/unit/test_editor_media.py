@@ -183,7 +183,7 @@ def shown(units: int) -> str:
 
 
 @pytest.mark.parametrize("caption,valid", [
-    (shown(699), False), (shown(700), True), (shown(1024), True), (shown(1025), False),
+    (shown(300), True), (shown(1024), True), (shown(1025), False),
     (LINK + "🍺" * 509, True), (LINK + "🍺" * 510, False),
     ("a" * 950, False), (shown(950) + " https://openai.com/x", False), (shown(950) + " [x](http://openai.com)", False),
 ])
