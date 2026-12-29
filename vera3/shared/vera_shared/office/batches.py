@@ -11,7 +11,6 @@ from typing import Any, Literal
 
 from vera_shared import flags
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.personal import is_personal
 from vera_shared.room.stall_scope import jira_tracked
@@ -60,7 +59,6 @@ class Card:
     files: frozenset[str] = frozenset()
     links: frozenset[str] = frozenset()
     project: str | None = None  # files collide inside one project, whoever may see the card
-    self_pickup: bool = False
 
     @classmethod
     def of(cls, row: Any) -> Card:
@@ -69,7 +67,7 @@ class Card:
                 if isinstance(ref, dict) and ref.get("kind") == "url" and isinstance(ref.get("ref"), str)}
         cards = {f"card:{key}" for key in (row.task_id, *(row.depends_on or ()))}
         return cls(row.task_id, _area(row), row.priority, row.created_at, clean_files(row.paths),
-                   frozenset(urls | cards), project_key_or_none(row.project), is_self_pickup(row.project))
+                   frozenset(urls | cards), project_key_or_none(row.project))
 
     @property
     def queue_key(self) -> tuple[int, datetime, str]:
@@ -78,16 +76,6 @@ class Card:
     @property
     def names_files(self) -> bool:
         return bool(self.project and self.files)
-
-    @property
-    def in_unknown_group(self) -> bool:
-        """Nobody said what the card changes. Not personal or Jira ones, and only where cards are taken by themselves:
-        in other projects such a card is often not about code, and a common queue would stop it for nothing."""
-        return self.self_pickup and self.area is not None and not self.files
-
-    @property
-    def may_wait(self) -> bool:
-        return self.names_files or self.in_unknown_group
 
 
 def _inside(path: str, place: str) -> bool:
@@ -99,12 +87,6 @@ def share_files(one: Card, two: Card) -> bool:
     if one.project is None or one.project != two.project:
         return False
     return any(_inside(a, b) or _inside(b, a) for a in one.files for b in two.files)
-
-
-def collide(one: Card, two: Card) -> bool:
-    """Two executors must not lead these at the same time. Cards without files form one queue in their area,
-    cards that name files neither wait for that queue nor stop it."""
-    return share_files(one, two) or one.in_unknown_group and two.in_unknown_group and one.area == two.area
 
 
 def one_after_another(one: Card, two: Card) -> bool:
@@ -140,7 +122,7 @@ def bonds(card: Card, others: Iterable[Card]) -> list[str]:
 
 def waits_for_files(card: Card, busy: Iterable[Card]) -> bool:
     """Priority gives a place in the queue, never a second writer: a P0 waits like any other card."""
-    return any(collide(card, other) for other in busy)
+    return any(share_files(card, other) for other in busy)
 
 
 def ahead(card: Card, queue: Iterable[Card], in_work: Collection[Card]) -> Iterator[Card]:
