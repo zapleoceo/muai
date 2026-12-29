@@ -60,7 +60,6 @@ FUNCTIONS = {
     },
     "qa_release": {
         "preserve_review_lease": "async db, row, previous",
-        "require_review": "async db, row",
         "delivery": "async room, task_id, revision, sha, merge, tree, ci, deploy, probe",
     },
 }
@@ -68,7 +67,6 @@ CONSTANTS = {
     "qa": {"KINDS", "WORKER", "REPOS", "SHA"},
     "qa_switch": {"TRIAL"},
     "qa_no_code": {"NO_CODE"},
-    "qa_release": {"REVIEW_REQUIRED"},
 }
 #: Review modules that existed before the split and are not part of it.
 OTHERS = {"qa_authors", "qa_broker", "qa_coverage", "qa_independence", "qa_landing", "qa_proposal", "qa_source"}
