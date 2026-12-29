@@ -51,4 +51,6 @@ async def test_pm_keeps_scope_and_brief_format(sqlite_db, monkeypatch):
     system, data = _context(broker, "pm")
     assert system.index("Верни объект JSON") < system.index("pm-policy") and terms(owner=False) in system
     assert all(key in system for key in pm_brief.FIELDS)
+    assert "обязательные критерии владельца и требуемую приёмку" in system
+    assert "пассивное наблюдение" in system and "владелец явно перенёс на прод" in system
     assert not json.loads(data)["trusted"]

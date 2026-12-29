@@ -24,6 +24,7 @@ FUNCTIONS = {
         "engine_takes": "task_id, state, data",
     },
     "qa_submit": {
+        "may_read_pr": "async *, room, task_id, agent, fencing_token, repo, instance=None",
         "submit": "async *, room, task_id, agent, fencing_token, repo, pr, sha, instance=None",
     },
     "qa_checkout": {

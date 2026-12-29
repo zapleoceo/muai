@@ -59,11 +59,12 @@ async def test_delivered_needs_acceptance_without_reassignment(sqlite_db, paused
 
 
 @pytest.mark.parametrize("project", ["muai", "vera"])
-async def test_passive_release_preserves_owner_goal(sqlite_db, monkeypatch, project):
+@pytest.mark.parametrize("delay", [-10, 240])
+async def test_passive_release_preserves_owner_goal(sqlite_db, monkeypatch, project, delay):
     now = utc_naive_now()
     async with sqlite_db() as db:
         db.add(Task(room="main", task_id=KEY[1], created_by="office_dashboard", status="open",
-                    project=project, auto_pickup=False, waiting_until=now-10*MIN,
+                    project=project, auto_pickup=False, waiting_until=now+delay*MIN,
                     waiting_reason="Выпуск PR https://github.com/zapleoceo/muai/pull/10",
                     next_action="Проверьте результат запуска"))
 
@@ -71,12 +72,15 @@ async def test_passive_release_preserves_owner_goal(sqlite_db, monkeypatch, proj
         return dict.fromkeys(refs, PrStatus(True, True, "c"*40, "https://github.com/zapleoceo/muai/actions/runs/22"))
 
     monkeypatch.setattr(pm_release_wait, "pr_statuses", deployed)
-    assert await pm.reconcile_office(now + 20*MIN) == [KEY[1]]
+    assert await pm.reconcile_office(now + MIN) == [KEY[1]]
+    assert not await pm.reconcile_office(now + 2*MIN)
     async with sqlite_db() as db:
         row = await db.get(Task, KEY)
         assert row.next_action == "Проверьте результат запуска" and not row.auto_pickup
         event = await db.scalar(select(Event).where(Event.kind == "watchdog_action").order_by(Event.id.desc()))
         assert event.data["stage"] == "release_check"
+        assert "обязательные CI и ОТК" in event.text and "целевой SHA" in event.text
+        assert "требуемой приёмкой" in event.text and "лишь наблюдение" in event.text
         assert row.next_checkpoint_at and row.responsible
 
 

@@ -12,15 +12,22 @@ from vera_shared.room.attention import Attention
 from vera_shared.room.personal import is_personal
 from vera_shared.room.release_wait import release_reason, release_ref
 
-#: Waiting for a rare event kept released work open for days, taken and released again without a change.
-CLOSE = ("Если ОТК пройден, выпуск подтверждён и версия работает, закрой карточку с доказательством. "
-         "Случай, который ещё не произошёл сам (письмо, выдача, ночной запуск), закрытие не держит: "
-         "назови его в итоге, при сбое откроется новая карточка.")
-ACCEPT = (f"Сверь результат на выпущенной версии с критериями карточки. {CLOSE} "
-          "Если осталась доработка или решение владельца, укажи, что осталось, "
-          "исполнителя, препятствие и срок следующей проверки.")
+CLOSE = ("Сверь результат на выпущенной версии с критериями карточки и требуемой приёмкой. "
+          "Подтверди точный целевой SHA, обязательные CI и ОТК, выкладку и все технические критерии. "
+          "Одного CD недостаточно даже без ссылки на PR. При нехватке подтверждений не закрывай, "
+          "назначь следующий шаг с исполнителем и сроком. Иначе закрой с доказательствами. "
+          "Не жди письма, запуска или отзыва, если это лишь наблюдение или владелец явно "
+          "перенёс проверку на прод.")
+ACCEPT = CLOSE + " Отметь непроверенный сценарий в итоге, при сбое открой новую карточку."
+DEPLOYED = "выкладка подтверждена, ждёт приёмки"
 PROGRESS = ("Проверь фактический результат и связь с исполнителем. Зафиксируй оставшийся шаг, "
             "кто его выполняет и когда проверишь результат. Не запускай повторную выдачу.")
+
+
+def deployment_hint(row: RoomTaskRow) -> bool:
+    """Only admit candidates to evidence lookup. The text alone cannot trigger acceptance."""
+    reason = row.waiting_reason or ""
+    return release_reason(reason, DEPLOYED) == reason and release_ref(row) is not None
 
 
 async def current_delivery(db: AsyncSession, row: RoomTaskRow) -> bool:
@@ -50,7 +57,7 @@ def supervise(row: RoomTaskRow, label: Attention, prior: dict[str, Any]) -> bool
         reason = row.waiting_reason or ""
         # Match the actual stage written by the GitHub reader, not a PR mentioned in prose.
         if (fence == row.fencing_token and data.get("merge_sha") and data.get("deploy_run")
-                and data.get("stage") == "выкладка подтверждена, ждёт приёмки"
+                and data.get("stage") == DEPLOYED
                 and release_reason(reason, data["stage"]) == reason
                 and (ref := release_ref(row)) and ref.url == data.get("pr")):
             prior.update(stage="release_check", stage_at=at)

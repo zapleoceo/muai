@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from dashboard.console import stuck
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from test_office_broker_ci import (  # noqa: F401
     OWNER,
     PRINCIPAL,
@@ -38,6 +38,7 @@ from vera_shared.room import release_queue
 from vera_shared.room.attention import attention
 from vera_shared.room.messages import post_message
 from vera_shared.room.owner_actions import pause_by_owner
+from vera_shared.room.owner_task_actions import snooze_by_owner
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -173,6 +174,9 @@ async def _hold(sqlite_db, kind: str) -> None:
     if kind == "pause":
         await pause_by_owner(room="main", task_id="t1", reason="пауза владельца")
         return
+    if kind == "snooze":
+        await snooze_by_owner(room="main", task_id="t1", reason="отложено владельцем")
+        return
     async with sqlite_db() as s:
         s.add(RoomTaskQuestionRow(room="main", task_id="t1", asked_by=PRINCIPAL, question="?", status="open"))
         await s.commit()
@@ -188,7 +192,7 @@ async def test_an_owner_block_before_entry_keeps_the_card_out_of_the_queue(sqlit
     assert not release_queue.queued(card) and card.waiting_until is None
 
 
-@pytest.mark.parametrize("kind", ["pause", "question"])
+@pytest.mark.parametrize("kind", ["pause", "question", "snooze"])
 async def test_an_owner_block_after_entry_stops_the_remark_return(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
     await _queued(sqlite_db, github)
     await _grant(PRINCIPAL, OWNER)
@@ -228,12 +232,15 @@ async def _snapshot(db, review: str, sha: str = SHA, state: str = "open") -> Non
         await s.commit()
 
 
-async def _poke(*reviews: dict, status: int = 200) -> list[str]:
+async def _poke(*reviews: dict, status: int = 200, live_state: str = "open", live_sha: str = SHA) -> list[str]:
     asked: list[str] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
         asked.append(request.url.path)
-        return httpx.Response(status, json=list(reviews))
+        body = list(reviews) if request.url.path.endswith("/reviews") else {
+            "state": live_state, "head": {"sha": live_sha},
+        }
+        return httpx.Response(status, json=body)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
         await RemarkWatch().poke(client)
@@ -255,7 +262,7 @@ async def test_a_block_on_github_returns_the_card_with_its_text(sqlite_db, picku
     if stranded:
         await _strand(sqlite_db)
     await _snapshot(sqlite_db, "block")
-    assert await _poke(_review()) == ["/repos/zapleoceo/muai/pulls/833/reviews"]
+    assert await _poke(_review()) == ["/repos/zapleoceo/muai/pulls/833/reviews", "/repos/zapleoceo/muai/pulls/833"]
     card = await _card(sqlite_db)
     assert card.status == "open" and "остановил PR на GitHub" in card.note
     past = await _past(sqlite_db)
@@ -270,8 +277,9 @@ async def test_a_block_on_github_returns_the_card_with_its_text(sqlite_db, picku
     ("block", "e" * 40, [_review()], 200),  # снимок другой версии
     ("block", SHA, [_review(), _review("VERDICT: PASS")], 200),  # решение уже изменили
     ("block", SHA, [_review(author_association="NONE")], 200),  # посторонний
+    ("block", SHA, [_review("Старый BLOCK исправлен")], 200),  # обычный комментарий
     ("block", SHA, [], 502),
-], ids=["pass", "other_sha", "changed", "outsider", "no_answer"])
+], ids=["pass", "other_sha", "changed", "outsider", "comment", "no_answer"])
 async def test_other_github_answers_leave_the_card(
         sqlite_db, pickup, github, review, sha, reviews, status) -> None:  # noqa: F811
     await _queued(sqlite_db, github)
@@ -287,6 +295,32 @@ async def test_a_finished_pull_request_is_not_reworked(sqlite_db, pickup, github
     await _snapshot(sqlite_db, "block", state=state)
     assert await _poke(_review()) == []
     assert (await _card(sqlite_db)).status == "blocked"
+
+
+@pytest.mark.parametrize(("state", "head"), [("closed", SHA), ("open", "e" * 40)], ids=["closed", "moved"])
+async def test_live_pr_state_overrules_a_cached_block(sqlite_db, pickup, github, state, head) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _snapshot(sqlite_db, "block")
+    await _poke(_review(), live_state=state, live_sha=head)
+    assert release_queue.queued(await _card(sqlite_db))
+
+
+async def test_github_review_does_not_revert_a_new_hand_in(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _snapshot(sqlite_db, "block")
+
+    async def newer_hand_in(*_args):
+        async with sqlite_db() as s:
+            ev = RoomTaskEventRow
+            last = await s.scalar(select(ev).where(ev.kind == "released").order_by(ev.id.desc()).limit(1))
+            await record_event(s, room="main", task_id="t1", kind="released", agent=last.agent,
+                               fencing_token=last.fencing_token, text=last.text, data=last.data)
+            await s.commit()
+        return BLOCKED
+
+    monkeypatch.setattr(broker_release_queue, "block_remarks", newer_hand_in)
+    await _poke(_review())
+    assert release_queue.queued(await _card(sqlite_db))
 
 
 async def test_a_card_another_agent_blocked_stays_blocked(sqlite_db, pickup, github) -> None:  # noqa: F811

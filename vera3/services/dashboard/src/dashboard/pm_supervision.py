@@ -220,7 +220,7 @@ def _too_early(row: Task, label: Attention, now: datetime) -> bool:
     if label.state == "answered":
         return (label.since or row.updated_at) + _GRACE > now
     if row.waiting_until:
-        return row.waiting_until > now
+        return row.waiting_until > now and not pm_completion.deployment_hint(row)
     if _owner_review(row, label) or not row.next_checkpoint_at or row.next_checkpoint_at <= now:
         return False
     # An unassigned card in the common queue keeps its own delivery deadlines in the history.
@@ -234,6 +234,10 @@ def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> d
         return None  # PM, Duet or DOT has the question. They were asked for it already, a third message would add nothing
     if _owner_review(row, label):
         return _review_due(row, label, prior, now)
+    if (prior.get("stage") == "release_check" and prior.get("stage_at")
+            and label.state != "answered" and not row.pending_handoff_to
+            and (not prior.get("at") or prior["at"] < prior["stage_at"])):
+        return prior["stage_at"]
     if row.waiting_until and row.waiting_until > now and label.state != "answered":
         return None
     if (_expired_block(row, label, prior, now)
@@ -298,7 +302,7 @@ _STEPS = {
     "qa_submitted": "Проверь запуск ОТК по сданному SHA.",
     "qa_running": "Проверь результат запущенного ОТК, не запускай дубликат.",
     "qa_fallback": "Проверь, принял ли резервный проверяющий ОТК.",
-    "qa_passed": ("Проверь CI, выпуск и фактическую версию. Уже слитый PR повторно не выпускать. "
+    "qa_passed": ("ОТК пройден. Проверь CI и допуски, сразу проведи штатный выпуск и сверь фактическую версию. Уже слитый PR повторно не выпускать. "
                   + pm_completion.CLOSE),
     "qa_rejected": "Проверь возврат разработчику замечаний ОТК и срок нового SHA.",
     "qa_deployed": pm_completion.ACCEPT,

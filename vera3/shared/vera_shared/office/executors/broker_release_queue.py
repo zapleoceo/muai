@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 
 import httpx
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
@@ -32,7 +34,7 @@ from vera_shared.office.revision_snapshot import read_snapshots
 from vera_shared.office.routing import policy_repo
 from vera_shared.redact_view import redact_view
 from vera_shared.room import messages, release_queue
-from vera_shared.room.owner_block import owner_block
+from vera_shared.room.owner_block import owner_block, snooze_until
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait
@@ -53,6 +55,14 @@ MAX_REMARKS, MAX_REMARK = 5, 1500
 ASKING = ("request", "blocked")
 #: столько сообщений карточки читается за проход
 READ_LIMIT = 50
+
+
+@dataclass(frozen=True)
+class _ReviewBlock:
+    version: Handed
+    hand_in_id: int
+    fence: int
+    text: str
 
 
 async def enter(*, room: str, task_id: str, owner: str | None, pr_url: str, why: str | None = None) -> bool:
@@ -123,24 +133,32 @@ def _waits(row: RoomTaskRow) -> bool:
                                              and not row.waiting_until and not row.waiting_reason)
 
 
-async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | None) -> tuple[str, str] | None:
-    """(SHA, текст отзыва), если PR карточки остановлен на GitHub. Читается до блокировки карточки."""
+async def _returnable(s: AsyncSession, row: RoomTaskRow) -> bool:
+    if row.lease_holder is not None or row.pending_handoff_to or row.recovery_hold or not _waits(row):
+        return False
+    until = await snooze_until(s, row.room, row.task_id)
+    return (until is None or until <= utc_naive_now()) and not (await owner_block(s, row)).active
+
+
+async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | None) -> _ReviewBlock | None:
+    """Read the exact submission and its review before locking the card for the return."""
     if client is None:
         return None
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (room, task_id))
+        if row is None or not await _returnable(s, row):
+            return None
         past = await pickup_returns(s, room, task_id)
-        if row is None or await _hand_in(s, room, task_id) is None or (await owner_block(s, row)).active:
-            return None  # вернуть её всё равно нельзя: GitHub не спрашиваем
+        hand_in = await _hand_in(s, room, task_id)
         handed: Handed | None = past.handed
         found = _PULL.fullmatch(handed.pr or "") if handed else None
-        if not found or not handed.sha:
+        if not (past.submitted and past.by_broker) or hand_in is None or handed is None or not found or not handed.sha:
             return None
+        hand_in_id, fence = hand_in.id, row.fencing_token
         pair = (found[1], int(found[2]))
         snap = (await read_snapshots(s, [pair])).get(pair)
-        facts = (snap.facts or {}) if snap else {}
-    # Снимок обновляет Пульт. Текст читается, только если решение по этому SHA уже BLOCK.
-    # Слитый или закрытый PR не переделывают.
+        facts = (snap.facts or {}) if snap and snap.checked else {}
+    # The snapshot is a hint to limit GitHub requests, never permission to return a card.
     if (facts.get("review") != "block" or facts.get("sha") != handed.sha
             or facts.get("state") not in ("open", "draft")):
         return None
@@ -149,7 +167,7 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
     except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
         log.warning("review of card %s not read: %s", task_id, type(exc).__name__)
         return None
-    return (handed.sha, text) if text else None
+    return _ReviewBlock(handed, hand_in_id, fence, text) if text else None
 
 
 async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = None) -> None:
@@ -157,17 +175,16 @@ async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = N
     block = await _github_block(room, task_id, client)
     async with get_session() as s:
         row = await _locked(s, room, task_id)
-        if row is None or not _waits(row):
+        if row is None or not await _returnable(s, row):
             return
-        if (await owner_block(s, row)).active:
-            return  # блок владельца снимает только владелец: ничего не меняем
         past = await pickup_returns(s, room, task_id)
         hand_in = await _hand_in(s, room, task_id)
         if not (past.submitted and past.by_broker) or hand_in is None:
             return  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
         developer = hand_in.agent
         found = await _remarks(s, row, hand_in)
-        stopped = block is not None and past.handed is not None and past.handed.sha == block[0]
+        stopped = (block is not None and past.handed == block.version
+                   and hand_in.id == block.hand_in_id and row.fencing_token == block.fence)
         if not found and not stopped:
             return
         if past.reworks >= REWORK_LIMIT:
@@ -178,8 +195,8 @@ async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = N
                 "больше серверные исполнители сами не берут. Решите, кто её доведёт.", room=room, task_id=task_id)
             return
         parts = [f"{m['from']}: {redact_view(m['body'].strip())[:MAX_REMARK]}" for m in found]
-        if stopped:
-            parts.append(f"{GITHUB}: {block[1][:MAX_REMARK]}")
+        if block is not None and stopped:
+            parts.append(f"{GITHUB}: {block.text[:MAX_REMARK]}")
         text = "\n".join(parts)
         line = (f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли сообщением" if found
                 else "Проверяющий остановил PR на GitHub")
