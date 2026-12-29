@@ -31,6 +31,7 @@ CODE_RULES = tuple(CodeRule(*row) for row in (
     ("finance", "Формат ответа", "dashboard.console.financier.agent:PROTOCOL"),
     ("finance", "Учитывать ли событие", "dashboard.console.financier.event_review:_PROMPT"),
     ("pm", "Ответ на вопрос исполнителя", "dashboard.console.pm_role:_QUESTION"),
+    ("pm", "Снятие блокировки", "dashboard.console.pm_role:_BLOCK"),
     ("office_executor", "Рабочий каталог", "vera_shared.office.executors.broker_prompt:WORKSPACE_RULES"),
     ("office_executor", "Правила CI", "vera_shared.office.executors.broker_prompt:CI_RULES"),
     ("office_executor", "Карточка после другого исполнителя", "vera_shared.office.executors.broker_prompt:RETAKEN"),

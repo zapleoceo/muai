@@ -1,5 +1,4 @@
 """Delivery to Room is durable. One step of a ticket under its task lock chooses the next action."""
-
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -89,8 +88,10 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         rerouted = await delivery_reroute._reroute(db, item, task, now, policy)
         if rerouted is not None:
             return rerouted
-    # Server_Dispatcher is a queue. Inheriting a ticket preserves its checks and ACK clock.
+    # Server_Dispatcher is a queue, also for a card PM led while it was stopped. A ticket keeps its checks and ACK clock.
     automatic = not policy and task.auto_pickup and not await pm_owner_choice.owner_assigned(db, task)
+    if automatic and task.responsible == pm_owner_choice.PM_WAITING_ASSIGNEE:
+        task.responsible = SERVER_DISPATCHER
     private = is_personal(task)
     grant = bool(automatic and await pm_access.configured(db, task.project))
     addressed = bool(recipient and details.get("sent_at") and details.get("deadline"))
