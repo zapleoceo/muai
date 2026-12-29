@@ -856,6 +856,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       code: ${{ steps.restricted.outputs.code }}
+      outside: ${{ steps.failed.outputs.outside }}
     env:
       HOST: ${{ secrets.HETZNER_HOST }}
       PORT: ${{ secrets.HETZNER_PORT || '9617' }}
@@ -1012,16 +1013,19 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           R_DEPLOY: ${{ needs.deploy.result }}
           CODE: ${{ needs.deploy.outputs.code }}
+          OUTSIDE: ${{ needs.deploy.outputs.outside }}
         run: |
           [ -z "$BOT_TOKEN" ] && exit 0
           [ -z "$OWNER_ID" ] && exit 0
+          # Автовыпуск повторяет такую выкладку каждые 15 минут, владельцу хватит одного сообщения.
+          if [ -n "$OUTSIDE" ] && [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then exit 0; fi
           what="новая версия не вышла."
           case "$R_DEPLOY:$CODE" in
             success:*)
               what="новая версия вышла, но одна из проверок не прошла."
               now="Новая версия остаётся в работе.";;
             skipped:*) now="Она не прошла проверки перед выпуском. Работает прежняя версия.";;
-            *:22) now="Установка остановилась до запуска. Работает прежняя версия.";;
+            *:22|*:24) now="Установка остановилась до запуска. Работает прежняя версия.";;
             *:12) now="При установке нашлась ошибка. Сервер возвращал прежнюю версию, агенты проверят, что она работает.";;
             *:21) now="При установке нашлась ошибка, а прежняя версия не вернулась. Пульт может не работать, это срочно.";;
             *) now="Установка прервалась. Какая версия сейчас работает, нужно проверить.";;
