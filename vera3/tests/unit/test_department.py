@@ -317,8 +317,9 @@ async def test_broker_failure_shows_reason(broker, monkeypatch, code, shown):
     assert result["state"] == "failed" and shown in result["error"]
 
 
-@pytest.mark.parametrize(("crashes", "state"), [(1, "done"), (worker.REPAIRS + 1, "failed")])
-async def test_crashed_model_process_repeats_only_the_turn(broker, monkeypatch, crashes, state):
+@pytest.mark.parametrize(("crashes", "state", "code"), [
+    (1, "done", "cli_error"), (1, "done", "sandbox_unavailable"), (worker.REPAIRS + 1, "failed", "cli_error")])
+async def test_crashed_model_process_repeats_only_the_turn(broker, monkeypatch, crashes, state, code):
     fake, answers = broker
     await api.save_grants(DUTY["agent"], api.Grants(rev=0, tools=["knowledge.save"], documents=[]))
     await api.save_duty("duty", api.Duty(**DUTY))
@@ -330,7 +331,7 @@ async def test_crashed_model_process_repeats_only_the_turn(broker, monkeypatch, 
     async def crashed(job, *, cancel=False):
         if len(fake.calls) > 1 and len(lost) < crashes:
             lost.append(job)
-            return {"agent": "staff-iris", "status": "error", "error_code": "cli_error"}
+            return {"agent": "staff-iris", "status": "error", "error_code": code}
         return await detail(job, cancel=cancel)
     monkeypatch.setattr(studio_broker, "job_detail", crashed)
     monkeypatch.setattr(sending, "PAUSE", -1)
