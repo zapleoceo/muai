@@ -75,13 +75,26 @@ def pending() -> bool:
     return probe is not None and probe.request is not None
 
 
+async def _version(db: AsyncSession, row: Task) -> int | None:
+    return await db.scalar(select(func.max(Event.id)).where(
+        Event.room == row.room, Event.task_id == row.task_id))
+
+
+async def before_renewal(db: AsyncSession, row: Task) -> None:
+    """Capture every committed event, including real rebinds, before our provisional rebind.
+
+    Each pass has its own session. PostgreSQL advances the sequence even on rollback.
+    """
+    db.info[("qa_before_renewal", row.room, row.task_id)] = await _version(db, row)
+
+
 async def read(db: AsyncSession, row: Task, repo: str, pr: int, source: Source, fork: str | None,
                delivered: str | None) -> qa_inventory.Snapshot | None:
     probe = _probe.get()
     if probe is None:
         return await qa_inventory.read(repo, pr, source, fork, delivered)
-    version = await db.scalar(select(func.max(Event.id)).where(
-        Event.room == row.room, Event.task_id == row.task_id))
+    key = ("qa_before_renewal", row.room, row.task_id)
+    version = db.info.pop(key) if key in db.info else await _version(db, row)
     identity = (row.room, row.task_id, row.project, row.status, row.fencing_token, row.lease_holder,
                 row.holder_instance, row.holder_epoch, version)
     request = Request(identity, repo, pr, source, fork, delivered)

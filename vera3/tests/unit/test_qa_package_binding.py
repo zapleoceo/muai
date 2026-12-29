@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 import pytest
+from sqlalchemy import event, select
 from test_office_auto_release import SHA, _card, _handed, _record, hub
 from test_office_qa import HELD, KEY, setup_dev
 from test_qa_batch import A, B, api, latest, submit
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import qa_inventory, qa_submit, qa_take, qa_verdict
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.task_errors import TaskBusy
+from vera_shared.timeutil import utc_naive_now
 
 __all__ = ["api", "hub"]
 pytestmark = pytest.mark.asyncio
@@ -116,3 +119,43 @@ async def test_read_outside_lock_rechecks_state_before_writing(sqlite_db, api, m
     after = await latest(sqlite_db)
     assert after.kind == "qa_required"
     assert (after.id > before.id) == (race == "qa_required")
+
+
+@pytest.mark.parametrize("raced", [None, "progress", "rebind"])
+async def test_rolled_back_renewal_consumes_a_sequence_value(sqlite_db, api, monkeypatch, raced):
+    """PostgreSQL does not recycle sequence numbers after rolling back a tentative rebind."""
+    await setup_dev(sqlite_db)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", KEY["task_id"]))
+        row.lease_until = utc_naive_now() - timedelta(minutes=5)
+    await _record(sqlite_db, "lease_expired", KEY["task_id"], agent="watchdog", fencing_token=1,
+                  data={"holder": "dot", "holder_instance": None, "holder_epoch": None})
+    ids = []
+
+    def sequence(_mapper, _connection, target):
+        if target.kind == "rebind" and target.task_id == KEY["task_id"]:
+            target.id = 10000 + len(ids)
+            ids.append(target.id)
+
+    read = qa_inventory.read
+
+    async def intervening(*args):
+        if raced:
+            await _record(sqlite_db, raced, KEY["task_id"], agent="dot", fencing_token=1)
+        return await read(*args)
+
+    monkeypatch.setattr(qa_inventory, "read", intervening)
+    event.listen(RoomTaskEventRow, "before_insert", sequence)
+    try:
+        if raced:
+            with pytest.raises(TaskBusy, match="изменилось"):
+                await submit()
+        else:
+            assert (await submit())["status"] == "qa_submitted"
+    finally:
+        event.remove(RoomTaskEventRow, "before_insert", sequence)
+    assert ids == [10000, 10001]
+    async with sqlite_db() as db:
+        committed = await db.scalars(select(RoomTaskEventRow.id).where(
+            RoomTaskEventRow.task_id == KEY["task_id"], RoomTaskEventRow.kind == "rebind"))
+        assert list(committed) == ([] if raced == "progress" else [10001])

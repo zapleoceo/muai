@@ -54,7 +54,8 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
     if repo not in REPOS or not SHA.fullmatch(sha) or type(pr) is not int or pr < 1:
         raise ValueError("Нужны репозиторий, номер PR и полный SHA")
     async with get_session() as db:
-        row = await held_row(db, room, task_id, agent, fencing_token, instance)
+        row = await held_row(db, room, task_id, agent, fencing_token, instance,
+                             before_late=qa_probe.before_renewal)
         expected = _expected_repo(row, repo)
         previous = await latest(db, row)
         first = not previous or (previous.data or {}).get("qa_required") is False

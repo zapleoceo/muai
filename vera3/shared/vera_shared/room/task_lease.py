@@ -2,6 +2,7 @@
 проверка живой аренды (principal × instance × epoch × fencing), снятие ожидания держателя."""
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -160,7 +161,8 @@ async def require_lease(s: AsyncSession, row: RoomTaskRow | None, room: str, tas
 
 async def held_row(s: AsyncSession, room: str, task_id: str, agent: str, fencing_token: int,
                    instance: str | None, *, renew: bool = True, files: bool = True,
-                   text: str | None = None) -> RoomTaskRow:
+                   text: str | None = None,
+                   before_late: Callable[[AsyncSession, RoomTaskRow], Awaitable[None]] | None = None) -> RoomTaskRow:
     """Строка под блокировкой с арендой именно этого (principal, instance, epoch).
 
     Зовут первым в транзакции. text: запись агента, при отказе опоздавшему она остаётся в истории.
@@ -177,9 +179,12 @@ async def held_row(s: AsyncSession, room: str, task_id: str, agent: str, fencing
         identity = await resolve_instance(s, agent, instance)
         row, now = await _locked(s, room, task_id), utc_naive_now()
     try:
-        if late and row is not None and row.fencing_token == fencing_token and (
-                reason := await regain(s, row, agent, identity, files=files)):
-            raise LateRefused(f"lease on {task_id!r} expired and the card may not be continued: {reason}")
+        if late and row is not None and row.fencing_token == fencing_token:
+            # The barrier may have required a rollback above. Only this lock is final.
+            if before_late is not None:
+                await before_late(s, row)
+            if reason := await regain(s, row, agent, identity, files=files):
+                raise LateRefused(f"lease on {task_id!r} expired and the card may not be continued: {reason}")
         return await require_lease(s, row, room, task_id, agent, fencing_token, identity, renew=renew,
                                    files=files, now=now)
     except LateRefused as exc:
