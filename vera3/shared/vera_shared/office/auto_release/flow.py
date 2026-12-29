@@ -58,6 +58,9 @@ async def step(gh: GitHub, release: Release) -> None:
 
 async def _merge(gh: GitHub, release: Release, sha: str) -> None:
     rule = release.rule
+    if await gh.review_blocks(rule, release.pr, sha):
+        log.info("merge of %s#%s waits: GitHub review blocked %s", rule.repo, release.pr, sha)
+        return
     try:
         await note(release.ours, MERGING, f"Сливаю PR #{release.pr} на {sha}", sha=sha)
     except TaskBusy as exc:

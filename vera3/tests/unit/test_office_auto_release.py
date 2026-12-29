@@ -65,6 +65,8 @@ class Hub:
         self.merge_answer, self.retry_answer, self.revert_answer = 200, 201, "ok"
         self.since, self.files = [""], ["vera3/menu.py"]
         self.runs: list[dict] = []
+        self.reviews: list[dict] = []
+        self.review_status = 200
         self.short: set[int] = set()
         self.outside: set[int] = set()
         self.before = OLD
@@ -138,6 +140,8 @@ class Hub:
                 return self._merge(pull, sent)
             if path == f"pulls/{pull['number']}" and method == "GET":
                 return httpx.Response(200, json=pull)
+            if path == f"pulls/{pull['number']}/reviews":
+                return httpx.Response(self.review_status, json=self.reviews if pull is self.pr else [])
         if path == "pulls":
             assert request.url.params["head"] == "zapleoceo:revert-7-topic"
             return httpx.Response(200, json=[self.undo] if self.undo else [])
@@ -232,6 +236,29 @@ async def _ticks(hub: Hub, count: int) -> None:
 
 async def _steps(db) -> list[str]:
     return [e.data["step"] for e in await _events(db, "metadata_updated") if e.data.get("action") == "auto_release"]
+
+
+async def test_github_veto_keeps_green_pr_in_release_until_a_new_exact_pass(sqlite_db, hub: Hub) -> None:
+    await _handed(sqlite_db)
+    await _record(sqlite_db, "qa_passed", agent="office-qa", fencing_token=1,
+                  data={"project": "muai", "repo": "muai", "pr": 7, "sha": SHA})
+    hub.run("success")
+    review = {"state": "COMMENTED", "author_association": "OWNER", "commit_id": SHA}
+    hub.reviews = [{**review, "body": "VERDICT: BLOCK"}]
+    await _ticks(hub, 2)
+    fence = (await _card(sqlite_db)).fencing_token
+    assert hub.calls == [] and (await _card(sqlite_db)).lease_holder == NAME
+    hub.reviews += [{**review, "commit_id": OLD, "body": "VERDICT: PASS"},
+                    {**review, "author_association": "NONE", "body": "VERDICT: PASS"}]
+    await hub.tick()
+    assert hub.calls == []
+    hub.reviews.append({**review, "body": "VERDICT: PASS"})
+    hub.review_status = 503
+    await hub.tick()
+    assert hub.calls == [] and (await _card(sqlite_db)).fencing_token == fence
+    hub.review_status = 200
+    await hub.tick()
+    assert hub.calls == ["merge"]
 
 
 @pytest.mark.parametrize("repo", [name for name, rule in RULES.items() if rule.deploy])

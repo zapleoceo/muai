@@ -144,17 +144,36 @@ async def failures(client: httpx.AsyncClient, on: CiCheck, run: Row) -> str:
     return _report([str(job["name"]) for job in red] or ["не названы"], logs)
 
 
-async def block_remarks(client: httpx.AsyncClient, repo: str, number: int, sha: str) -> str | None:
-    """Текст отзыва GitHub, который остановил этот SHA. None: последнее решение не BLOCK. Секреты скрыты."""
+class ReviewHistoryIncomplete(ValueError):
+    """The last decision cannot be determined from the pages GitHub returned."""
+
+
+async def review_decision(
+    client: httpx.AsyncClient, repo: str, number: int, sha: str,
+) -> tuple[str, str]:
+    """Последнее решение доверенного проверяющего на точном SHA, если прочитана вся история."""
     reviews: list[Row] = []
     for page in range(1, 6):
         rows = await _json(client, f"{repo}/pulls/{number}/reviews", per_page=100, page=page)
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict)
+            or not all(isinstance(row.get(key), str) for key in ("state", "commit_id", "author_association"))
+            or (row.get("body") is not None and not isinstance(row["body"], str))
+            for row in rows
+        ):
+            raise ReviewHistoryIncomplete("invalid GitHub review history")
         reviews.extend(rows)
         if len(rows) < 100:
-            break
-    else:
-        return None  # The newest decision may be outside this page budget.
-    decision, text = last_decision(reviews, sha)
+            return last_decision(reviews, sha)
+    raise ReviewHistoryIncomplete("GitHub review history exceeds the page budget")
+
+
+async def block_remarks(client: httpx.AsyncClient, repo: str, number: int, sha: str) -> str | None:
+    """Текст отзыва GitHub, который остановил этот SHA. None: последнее решение не BLOCK. Секреты скрыты."""
+    try:
+        decision, text = await review_decision(client, repo, number, sha)
+    except ReviewHistoryIncomplete:
+        return None
     if decision != "block":
         return None
     pull = await _json(client, f"{repo}/pulls/{number}")

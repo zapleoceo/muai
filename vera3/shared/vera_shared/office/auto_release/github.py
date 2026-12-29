@@ -14,6 +14,7 @@ from vera_shared.office.auto_release.config import GITHUB_OWNER, OUTSIDE, Rule
 from vera_shared.office.executors.broker_ci_github import (
     changed_files,
     failures,
+    review_decision,
     skips_ci,
     skips_deploy,
 )
@@ -115,6 +116,10 @@ class GitHub:
 
     async def why_red(self, rule: Rule, pull: int, run: Row) -> str:
         return await failures(self._http, CiCheck(rule.repo, pull, rule.ci, run["head_sha"]), run)
+
+    async def review_blocks(self, rule: Rule, number: int, sha: str) -> bool:
+        decision, _ = await review_decision(self._http, rule.repo, number, sha)
+        return decision == "block"
 
     async def merge(self, rule: Rule, number: int, sha: str) -> Answer:
         """GitHub сливает, только если последний коммит PR всё ещё `sha`."""
