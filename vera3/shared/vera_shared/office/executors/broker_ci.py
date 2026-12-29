@@ -142,7 +142,7 @@ async def _request(card: _Card, line: str, notice: str | None, *, verified_green
         if verified_green and await return_remarked(*held):
             return
         if PROPOSED not in (card.hand_in.notice or "") and rule_for(card.check.repo, card.check.pr):
-            # полный CI на текущей основной ветке выпуск запускает сам, поэтому итог исходного прогона ему не нужен
+            # выпуск сам проверит CI этого PR и вернёт карточку, если он красный
             s, row = held
             await _checked(s, row, f"{line}. Выпуск ведёт сервер")
             if await enter(s, row, SERVER, card.url):

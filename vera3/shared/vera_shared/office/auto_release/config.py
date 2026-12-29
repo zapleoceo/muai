@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Literal
 
 from vera_shared import flags
 
@@ -16,22 +15,23 @@ GITHUB_OWNER = "zapleoceo"
 @dataclass(frozen=True)
 class Rule:
     """ci и deploy: файлы workflow проверки PR и выкладки.
-
-    proof: чем прогон доказывает проверенное дерево. tree: квитанции checkout и полного прогона,
-    checkout: квитанцию пишет только полный прогон.
-    sim здесь нет: его CI не пишет квитанцию, и доказать, что проверено именно это слияние, нечем."""
+    full: выкладка этого репозитория ещё требует полный прогон PR; начало имени задания, которого в коротком нет.
+    None: достаточно любого успешного прогона PR.
+    after: имя (run-name) полного прогона основной ветки после слияния. None: такого прогона ещё нет."""
     repo: str
     branch: str
     ci: str
     deploy: str
-    proof: Literal["tree", "checkout"] = "tree"
+    full: str | None = None
+    after: str | None = None
 
 
 RULES = {rule.repo: rule for rule in (
-    Rule("muai", "master", "deploy", "deploy"),
-    Rule("AIbroker", "master", "deploy", "deploy"),
-    Rule("sniffer", "master", "quality", "deploy", proof="checkout"),
-    Rule("veranda_my", "main", "ci", "deploy"),
+    Rule("muai", "master", "deploy", "deploy", after="Full tests of master"),
+    Rule("AIbroker", "master", "deploy", "deploy", "integration"),
+    Rule("sniffer", "master", "quality", "deploy", "ruff · mypy · pytest"),
+    Rule("veranda_my", "main", "ci", "deploy", "MCP на MariaDB"),
+    Rule("sim", "main", "ci", "ci"),
 )}
 
 

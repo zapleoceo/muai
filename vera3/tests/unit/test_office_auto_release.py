@@ -1,8 +1,9 @@
-"""Выпуск после ОТК без человека: слияние, выкладка, закрытие карточки и возврат на каждом отказе."""
+"""Выпуск без человека по зелёному CI: слияние, выкладка, закрытие карточки, отмена и возврат с причиной."""
 from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -17,102 +18,148 @@ from test_office_broker_ci import (  # noqa: F401
 )
 from test_office_broker_ci import _look as _ci_pass
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.office.auto_release import NAME, flow, hand_in, loop, words
-from vera_shared.office.auto_release.config import ENV, rule_for
+from vera_shared.office.auto_release import (
+    NAME,
+    cards,
+    flow,
+    hand_in,
+    loop,
+    steps,
+    undo,
+    words,
+)
+from vera_shared.office.auto_release.config import ENV, RULES, rule_for
 from vera_shared.office.executors import broker_pr
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
-from vera_shared.room import qa
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
-SHA, MERGE, TREE, OLD = "a" * 40, "d" * 40, "e" * 40, "f" * 40
-TIP = "c" * 40
+SHA, MERGE, OLD = "a" * 40, "d" * 40, "f" * 40
+UNDO, LATER = "b" * 40, "7" * 40
 
 
 def _iso(shift: float = 0) -> str:
     return (datetime.now(UTC) + timedelta(seconds=shift)).isoformat()
 
 
-class Hub:
-    """Один PR, основная ветка, прогоны CI и выкладки. Полный прогон появляется после снятия черновика."""
+def _pull(number: int, sha: str) -> dict:
+    return {"number": number, "node_id": f"PR_{number}", "state": "open", "draft": False, "merged": False,
+            "mergeable": True, "merge_commit_sha": MERGE, "merged_at": _iso(-60), "body": "",
+            "head": {"sha": sha, "ref": "topic"}, "base": {"ref": "master"}}
 
-    def __init__(self, repo: str = "muai", branch: str = "master", ci: str = "deploy", deploy: str = "deploy") -> None:
-        self.repo, self.branch, self.ci, self.deploy = repo, branch, ci, deploy
-        self.head, self.tip = SHA, TIP
-        self.state, self.draft, self.merged, self.mergeable = "open", False, False, True
-        self.body, self.merge_answer = "", 200
-        self.merge_base, self.merge_tree, self.target = TIP, TREE, branch
-        self.since = ["later.py"]
+
+class Hub:
+    """Один PR, прогоны CI, выкладки и отмена. Полный прогон появляется после снятия черновика."""
+
+    def __init__(self, repo: str = "muai") -> None:
+        self.rule = RULES[repo]
+        self.pr = _pull(7, SHA)
+        self.pr["base"]["ref"] = self.rule.branch
+        self.undo: dict | None = None
+        self.merge_answer, self.retry_answer, self.revert_answer = 200, 201, "ok"
+        self.since, self.files = [""], ["menu.py"]
         self.runs: list[dict] = []
-        self.artifacts: dict[int, list[str]] = {}
+        self.short: set[int] = set()
+        self.before = OLD
         self.calls: list[str] = []
         self.next_run: str | None = "success"
 
-    def run(self, conclusion: str | None, *, event: str = "pull_request", sha: str = SHA, base: str | None = None,
-            full: bool = True, shift: float = 0) -> dict:
+    def run(self, conclusion: str | None, *, event: str = "pull_request", sha: str = SHA, full: bool = True) -> dict:
         number = len(self.runs) + 1
-        kind = self.ci if event == "pull_request" else self.deploy
+        kind = self.rule.ci if event == "pull_request" else self.rule.deploy
         run = {"id": number, "run_number": number, "run_attempt": 1, "event": event, "head_sha": sha,
                "status": "completed" if conclusion else "in_progress", "conclusion": conclusion,
-               "path": f".github/workflows/{kind}.yml", "created_at": _iso(shift),
-               "run_started_at": _iso(shift + number), "html_url": f"https://ci/{number}"}
+               "path": f".github/workflows/{kind}.yml", "created_at": _iso(), "run_started_at": _iso(number),
+               "html_url": f"https://ci/{number}", "display_title": "Правка меню"}
         self.runs.append(run)
-        names = [f"qa-checkout-1-{'9' * 40}-{base or self.tip}-{sha}-{TREE}"]
-        self.artifacts[number] = [*names, *([f"tested-tree-{TREE}-no-browser"] if full else [])]
+        if not full:
+            self.short.add(number)
         return run
+
+    def deploy(self, conclusion: str | None, sha: str = MERGE) -> dict:
+        return self.run(conclusion, event="push", sha=sha)
+
+    def after(self, conclusion: str | None, sha: str = MERGE) -> dict:
+        """Полный прогон основной ветки после слияния."""
+        run = self.run(conclusion, event="workflow_dispatch", sha=sha)
+        run["display_title"] = self.rule.after
+        return run
+
+    def _graphql(self, query: str, asked: dict) -> dict:
+        if "revertPullRequest" in query:
+            self.calls.append("revert")
+            if self.revert_answer == "conflict":
+                return {"errors": [{"message": "cannot be reverted"}]}
+            self.undo = _pull(8, UNDO)
+            return {"errors": [{"message": "timeout"}]} if self.revert_answer == "lost" else {
+                "data": {"revertPullRequest": {"revertPullRequest": {"number": 8}}}}
+        pull = self.pr if asked["id"] == "PR_7" else self.undo
+        pull["draft"] = "convertPullRequestToDraft" in query
+        self.calls.append("draft" if pull["draft"] else "ready")
+        if not pull["draft"] and self.next_run != "nothing":
+            self.run(self.next_run, sha=pull["head"]["sha"])
+        return {"data": {}}
+
+    def _merge(self, pull: dict, sent: dict) -> httpx.Response:
+        assert sent == {"sha": pull["head"]["sha"], "merge_method": "merge"}
+        self.calls.append("merge" if pull is self.pr else "merge undo")
+        if self.merge_answer != 200:
+            return httpx.Response(self.merge_answer, json={
+                "message": "Resource not accessible by token" if self.merge_answer == 403 else "Not mergeable"})
+        pull.update(merged=True, state="closed")
+        return httpx.Response(200, json={"sha": MERGE, "merged": True})
+
+    def _jobs(self, number: int) -> list[dict]:
+        run = self.runs[number - 1]
+        if run["event"] != "pull_request":
+            return [{"id": 1, "name": "Deploy production", "conclusion": run["conclusion"]}]
+        full = "skipped" if number in self.short else run["conclusion"]
+        if self.rule.full is None:
+            return [{"id": 1, "name": "docs", "conclusion": run["conclusion"]}]
+        return [{"id": 1, "name": "docs", "conclusion": run["conclusion"]},
+                {"id": 2, "name": f"{self.rule.full} (1)", "conclusion": full}]
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
+        sent = json.loads(request.content) if request.content else {}
         if path == "/graphql":
-            query = json.loads(request.content)["query"]
-            self.draft = "convertPullRequestToDraft" in query
-            self.calls.append("draft" if self.draft else "ready")
-            if not self.draft and self.next_run != "nothing":
-                self.run(self.next_run)
-            return httpx.Response(200, json={"data": {}})
-        path = path.removeprefix(f"/repos/zapleoceo/{self.repo}/")
-        if path == "pulls/7/merge":
-            assert json.loads(request.content) == {"sha": SHA, "merge_method": "merge"}
-            self.calls.append("merge")
-            if self.merge_answer != 200:
-                return httpx.Response(self.merge_answer, json={"message": "Resource not accessible by token"
-                                                               if self.merge_answer == 403 else "Not mergeable"})
-            self.merged, self.state = True, "closed"
-            return httpx.Response(200, json={"sha": MERGE, "merged": True})
-        if path == "pulls/7" and method == "GET":
-            return httpx.Response(200, json=self.pull())
-        if path == f"git/ref/heads/{self.branch}":
-            return httpx.Response(200, json={"object": {"sha": self.tip}})
-        if path.startswith("git/commits/"):
-            assert path.endswith(MERGE), path
-            return httpx.Response(200, json={"sha": MERGE, "tree": {"sha": self.merge_tree},
-                                             "parents": [{"sha": self.merge_base}, {"sha": self.head}]})
+            return httpx.Response(200, json=self._graphql(sent["query"], sent["variables"]))
+        path = path.removeprefix(f"/repos/zapleoceo/{self.rule.repo}/")
+        for pull in filter(None, (self.pr, self.undo)):
+            if path == f"pulls/{pull['number']}/merge":
+                return self._merge(pull, sent)
+            if path == f"pulls/{pull['number']}" and method == "GET":
+                return httpx.Response(200, json=pull)
+        if path == "pulls":
+            assert request.url.params["head"] == "zapleoceo:revert-7-topic"
+            return httpx.Response(200, json=[self.undo] if self.undo else [])
+        if path == f"commits/{MERGE}":
+            return httpx.Response(200, json={"parents": [{"sha": self.before}, {"sha": SHA}]})
+        if path == "pulls/7/files":
+            return httpx.Response(200, json=[{"filename": name} for name in self.files])
         if path == "actions/runs":
             asked = request.url.params
             rows = [r for r in self.runs if (r["event"] == "pull_request" and r["head_sha"] == asked["head_sha"]
                                              if "head_sha" in asked else r["event"] != "pull_request")]
             return httpx.Response(200, json={"workflow_runs": rows})
-        if path.endswith("/artifacts"):
-            number = int(path.split("/")[2])
-            return httpx.Response(200, json={"artifacts": [
-                {"name": name, "expired": False, "workflow_run": {"id": number, "head_sha": SHA}}
-                for name in self.artifacts[number]]})
         if path.startswith("compare/"):
-            names = self.since if path.startswith(f"compare/{MERGE}...") else ["menu.py"]
-            status = "behind" if path.endswith(f"...{OLD}") else "ahead"
-            return httpx.Response(200, json={"status": status, "files": [{"filename": name} for name in names]})
+            assert path.startswith(f"compare/{MERGE}...")
+            status = "behind" if path.endswith(OLD) else "ahead"
+            return httpx.Response(200, json={"status": status, "commits": [
+                {"commit": {"message": said}} for said in self.since]})
+        if path.endswith("/logs"):
+            return httpx.Response(200, text="FAILED tests/unit/test_menu.py::test_opens")
+        number = int(path.split("/")[2])
+        if path.endswith("/rerun-failed-jobs"):
+            self.calls.append("retry")
+            if self.retry_answer == 201:
+                self.runs[number - 1].update(status="queued", conclusion=None, run_attempt=2)
+            return httpx.Response(self.retry_answer, json={"message": "Resource not accessible by token"})
         assert path.endswith("/jobs"), path
-        failed = next(r for r in self.runs if r["id"] == int(path.split("/")[2]))["conclusion"] != "success"
-        return httpx.Response(200, json={"jobs": [
-            {"id": 1, "name": "deploy", "conclusion": "cancelled" if failed else "success"}]})
-
-    def pull(self) -> dict:
-        return {"number": 7, "node_id": "PR_7", "state": self.state, "draft": self.draft, "merged": self.merged,
-                "mergeable": self.mergeable, "merge_commit_sha": MERGE, "merged_at": _iso(-60), "body": self.body,
-                "head": {"sha": self.head}, "base": {"ref": self.target}}
+        return httpx.Response(200, json={"jobs": self._jobs(number)})
 
     async def tick(self) -> None:
         await loop.tick(httpx.MockTransport(self))
@@ -124,23 +171,29 @@ def hub(sqlite_db, monkeypatch, tmp_path) -> Hub:
     token.write_text("t0ken", encoding="utf-8")
     monkeypatch.setenv(broker_pr.TOKEN_FILE_ENV, str(token))
     monkeypatch.setenv(ENV, "muai")
+    monkeypatch.setitem(RULES, "muai", replace(RULES["muai"], full="test-shard", after=None))
     return Hub()
 
 
-async def _passed(db, task_id: str = "t1", *, repo: str = "muai", project: str = "muai", title: str = "Правка меню",
-                  holder: str = "claude", progress: str | None = None) -> None:
+async def _record(db, kind: str, task_id: str = "t1", *, agent: str = "claude", **extra) -> None:
+    async with db() as s:
+        await record_event(s, room="main", task_id=task_id, kind=kind, agent=agent, **extra)
+        await s.commit()
+
+
+async def _handed(db, task_id: str = "t1", *, repo: str = "muai", holder: str | None = "claude",
+                  progress: str | None = None, refs: list[dict] | None = None, project: str = "muai") -> None:
+    """Исполнитель указал PR в карточке и сдал её: state=review."""
     now = utc_naive_now()
     async with db() as s:
-        s.add(RoomTaskRow(room="main", task_id=task_id, title=title, created_by="dima", status="in_progress",
-                          fencing_token=1, paths=[], project=project, auto_pickup=True, lease_holder=holder,
-                          lease_until=now + timedelta(hours=1), created_at=now))
-        await s.flush()
-        if progress:
-            await record_event(s, room="main", task_id=task_id, kind="progress", agent=holder, text=progress)
-        await record_event(s, room="main", task_id=task_id, kind="qa_passed", agent=qa.WORKER, fencing_token=1, data={
-            "repo": repo, "pr": 7, "sha": SHA, "project": project, "developer": holder, "ci": 5, "tree": TREE,
-            "base": TIP, "review": "Верно", "reviewer": qa.WORKER})
+        s.add(RoomTaskRow(room="main", task_id=task_id, title="Правка меню", created_by="dima",
+                          status="in_progress" if holder else "open", fencing_token=1, paths=[], project=project,
+                          auto_pickup=True, lease_holder=holder, lease_until=now + timedelta(hours=1), created_at=now,
+                          refs=refs or [{"kind": "pr", "ref": f"https://github.com/zapleoceo/{repo}/pull/7"}]))
         await s.commit()
+    if progress:
+        await _record(db, "progress", task_id, text=progress)
+    await _record(db, "review", task_id, fencing_token=1)
 
 
 async def _card(db, task_id: str = "t1") -> RoomTaskRow:
@@ -164,75 +217,165 @@ async def _ticks(hub: Hub, count: int) -> None:
         await hub.tick()
 
 
-async def test_accepted_pr_is_merged_deployed_and_closed(sqlite_db, hub) -> None:
-    await _passed(sqlite_db, progress="Готово.\nИтог для владельца: Меню открывается с первого нажатия.")
+async def _steps(db) -> list[str]:
+    return [e.data["step"] for e in await _events(db, "metadata_updated") if e.data.get("action") == "auto_release"]
+
+
+@pytest.mark.parametrize("repo", list(RULES))
+async def test_handed_in_pr_is_merged_deployed_and_closed_without_qa(sqlite_db, hub, monkeypatch, repo) -> None:
+    monkeypatch.setenv(ENV, repo)
+    hub = Hub(repo)
+    await _handed(sqlite_db, repo=repo, progress="Готово.\nИтог для владельца: Меню открывается с первого нажатия.")
+    hub.run("success")
     await hub.tick()
     card = await _card(sqlite_db)
     assert card.lease_holder == NAME and card.fencing_token == 2 and hub.calls == []
     assert [m.to_agent for m in await _messages(sqlite_db)] == ["claude"]
-    await _ticks(hub, 2)  # полный прогон, затем слияние
-    assert hub.calls == ["draft", "ready", "merge"]
-    await hub.tick()
-    assert (await _card(sqlite_db)).status == "in_progress"  # выкладки ещё нет
-    hub.run("success", event="push", sha=MERGE)
-    await hub.tick()
-    assert (await _card(sqlite_db)).status == "done"
-    (done,), (out,) = await _events(sqlite_db, "done"), await _events(sqlite_db, "qa_deployed")
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge"] and (await _card(sqlite_db)).status == "in_progress"  # выкладки ещё нет
+    hub.deploy("success")
+    await _ticks(hub, 2)
+    assert (await _card(sqlite_db)).status == "done" and hub.calls == ["merge"]
+    (done,) = await _events(sqlite_db, "done")
     assert done.data["owner_result"] == "Меню открывается с первого нажатия."
-    assert out.data["merge"] == MERGE and out.data["deploy"] == 2
+    assert await _steps(sqlite_db) == ["merging", "merged", "deployed"]
+    async with sqlite_db() as s:
+        kinds = set(await s.scalars(select(RoomTaskEventRow.kind)))
+    assert not [kind for kind in kinds if kind.startswith("qa_")]
+
+
+async def test_short_run_is_not_enough_and_the_full_one_is_started(sqlite_db, hub) -> None:
+    await _handed(sqlite_db)
+    hub.run("success", full=False)
+    await _ticks(hub, 2)
+    assert hub.calls == ["draft", "ready"]
     await hub.tick()
-    assert hub.calls.count("merge") == 1
+    assert hub.calls == ["draft", "ready", "merge"]
 
 
-async def test_ready_full_run_on_current_master_is_not_repeated(sqlite_db, hub) -> None:
-    await _passed(sqlite_db)
+async def test_green_full_run_counts_even_if_a_later_run_is_short_or_red(sqlite_db, hub) -> None:
+    await _handed(sqlite_db)
     hub.run("success")
+    hub.run("failure", full=False)
     await _ticks(hub, 2)
     assert hub.calls == ["merge"]
 
 
-@pytest.mark.parametrize("stale", ["short", "old_base"])
-async def test_short_run_or_moved_master_needs_a_new_full_run(sqlite_db, hub, stale) -> None:
-    await _passed(sqlite_db)
-    hub.run("success", full=stale != "short", base=OLD if stale == "old_base" else None)
-    await _ticks(hub, 2)
-    assert hub.calls == ["draft", "ready"]
+@pytest.fixture
+def quick(hub, monkeypatch) -> Hub:
+    """Репозиторий, где PR выпускает короткая проверка, а полный прогон идёт после слияния."""
+    hub.rule = replace(RULES["muai"], full=None, after="Full tests of master")
+    monkeypatch.setitem(RULES, "muai", hub.rule)
+    return hub
 
 
-@pytest.mark.parametrize("case", ["red", "conflict", "moved", "closed", "deploy_failed", "no_deploy", "refused",
-                                  "cancelled", "retargeted", "other_merged", "moved_base", "other_tree", "reverted",
-                                  "too_many_files"])
-async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monkeypatch, case) -> None:
-    await _passed(sqlite_db)
+async def test_short_check_is_enough_and_the_card_waits_for_the_full_run(sqlite_db, quick) -> None:
+    await _handed(sqlite_db)
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    assert quick.calls == ["merge"]
+    quick.deploy("success")
+    run = quick.after(None)
+    await _ticks(quick, 2)
+    assert (await _card(sqlite_db)).lease_holder == NAME
+    run.update(status="completed", conclusion="success")
+    await quick.tick()
+    assert (await _card(sqlite_db)).status == "done" and quick.calls == ["merge"]
+
+
+async def test_red_full_run_after_the_merge_is_retried_once_then_reverted(sqlite_db, quick) -> None:
+    await _handed(sqlite_db)
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.after("success", OLD)
+    quick.deploy("success")
+    run = quick.after("failure")
+    await quick.tick()
+    assert quick.calls == ["merge", "retry"]
+    run.update(status="completed", conclusion="failure")
+    await quick.tick()
+    quick.run("success", sha=UNDO)
+    await _ticks(quick, 3)
+    assert quick.calls == ["merge", "retry", "revert", "merge undo"]
+    card = await _card(sqlite_db)
+    assert card.status == "open" and "полный прогон после слияния красный дважды" in card.note
+
+
+@pytest.mark.parametrize("case", ["earlier_red", "shared_run", "no_own_run"])
+async def test_merge_is_not_reverted_when_the_culprit_is_unknown(sqlite_db, quick, case) -> None:
+    await _handed(sqlite_db)
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.after("success", OLD)
+    if case == "earlier_red":
+        quick.after("failure", UNDO)
+    elif case == "shared_run":
+        quick.before = UNDO  # между зелёным прогоном и этим слиянием было ещё одно
+    quick.deploy("success")
+    quick.after("failure", LATER if case == "no_own_run" else MERGE)
+    await _ticks(quick, 3)
+    assert quick.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+
+
+async def test_red_full_run_is_not_a_failed_deploy(sqlite_db, quick) -> None:
+    await _handed(sqlite_db)
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.after("failure")
+    await _ticks(quick, 2)
+    assert quick.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME  # выкладки ещё не было
+
+
+async def test_new_commit_needs_its_own_green_run(sqlite_db, hub) -> None:
+    await _handed(sqlite_db)
+    hub.run("success")
     await hub.tick()
-    said = {"red": "красный", "conflict": "конфликт", "moved": "новый коммит", "closed": "закрыт без слияния",
-            "deploy_failed": "выкладка не прошла", "no_deploy": "выкладка не началась", "refused": "отказался слить",
-            "cancelled": "не дал итога", "retargeted": "направлен в dev", "other_merged": "ОТК принял",
-            "moved_base": "проверял не этот код", "other_tree": "проверял не этот код",
-            "reverted": "изменены или отменены", "too_many_files": "изменены или отменены"}[case]
+    hub.pr["head"]["sha"] = OLD
+    run = hub.run(None, sha=OLD)
+    await _ticks(hub, 2)
+    assert hub.calls == []
+    run.update(status="completed", conclusion="success")
+    await hub.tick()
+    assert hub.calls == ["merge"]
+
+
+async def test_two_green_prs_are_merged_in_one_tick(sqlite_db, hub, monkeypatch) -> None:
+    await _handed(sqlite_db)
+    await _handed(sqlite_db, "t2", refs=[{"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/8"}])
+    hub.undo = _pull(8, UNDO)  # второй обычный PR
+    hub.run("success")
+    hub.run("success", sha=UNDO)
+    await _ticks(hub, 2)
+    assert sorted(hub.calls) == ["merge", "merge undo"]
+
+
+@pytest.mark.parametrize("case", ["red", "conflict", "closed", "no_deploy", "refused", "cancelled", "retargeted",
+                                  "reverted", "rolled_back", "drafted"])
+async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monkeypatch, case) -> None:
+    await _handed(sqlite_db)
+    await hub.tick()
+    said = {"red": "CI красный", "conflict": "конфликт", "closed": "закрыт без слияния",
+            "no_deploy": "выкладка не началась", "refused": "отказался слить", "cancelled": "не дал итога",
+            "retargeted": "направлен в dev", "reverted": "без этой правки", "rolled_back": "без этой правки",
+            "drafted": "в черновик"}[case]
     if case in ("red", "cancelled"):
         hub.next_run = "failure" if case == "red" else "cancelled"
     elif case == "conflict":
-        hub.mergeable = False
-    elif case == "moved":
-        hub.head = OLD
+        hub.pr["mergeable"] = False
     elif case == "closed":
-        hub.state = "closed"
+        hub.pr["state"] = "closed"
     elif case == "refused":
         hub.merge_answer = 405
-    elif case == "deploy_failed":
-        hub.run("failure", event="push", sha=MERGE)
     elif case == "retargeted":
-        hub.target = "dev"
-    elif case == "other_merged":  # человек дописал и слил сам, пока карточка у сервера
-        hub.head, hub.merged, hub.state = OLD, True, "closed"
-        hub.run("success", event="push", sha=MERGE)
-    elif case in ("moved_base", "other_tree"):
-        hub.merge_base, hub.merge_tree = (OLD, TREE) if case == "moved_base" else (TIP, OLD)
-        hub.run("success", event="push", sha=MERGE)
-    elif case in ("reverted", "too_many_files"):
-        hub.since = ["menu.py"] if case == "reverted" else [f"{n}.py" for n in range(300)]
-        hub.run("success", event="push", sha="7" * 40)
+        hub.pr["base"]["ref"] = "dev"
+    elif case == "drafted":
+        hub.pr["draft"] = True
+    elif case == "reverted":
+        hub.since = ["ещё правка", f'Revert "меню"\n\nThis reverts commit {MERGE}, reversing changes']
+        hub.deploy("success", LATER)
+    elif case == "rolled_back":
+        hub.deploy("success")
+        hub.deploy("success", OLD)
     else:
         monkeypatch.setattr(flow, "STARTS", timedelta(0))
     await _ticks(hub, 8)
@@ -241,31 +384,108 @@ async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monk
     assert card.note.startswith(words.RETURN) and said in card.note
     back = (await _messages(sqlite_db))[-1]
     assert back.to_agent == "claude" and back.status == "request" and said in back.body
-    assert (await _events(sqlite_db, "qa_rejected"))[-1].data.get("review") is None
     assert hub.calls.count("merge") == {
-        "deploy_failed": 1, "no_deploy": 1, "moved_base": 1, "other_tree": 1, "reverted": 1, "too_many_files": 1,
-        "refused": flow.MAX_REFUSED}.get(case, 0)
+        "no_deploy": 1, "reverted": 1, "rolled_back": 1, "refused": flow.MAX_REFUSED}.get(case, 0)
 
 
-@pytest.mark.parametrize("intact", [False, True])
-async def test_a_package_merged_by_someone_else_closes_the_card_only_with_the_tested_tree(
-        sqlite_db, hub, intact) -> None:
-    """GitHub помечает PR слитым и тогда, когда пакет убрал его код."""
-    await _passed(sqlite_db)
+async def _merged(db, hub) -> dict:
+    """PR слит сервером, выкладка упала."""
+    await _handed(db)
     hub.run("success")
-    await hub.tick()  # карточка уже у сервера, сам он ещё не сливал
-    hub.merged, hub.state, hub.merge_tree = True, "closed", TREE if intact else OLD
-    hub.run("success", event="push", sha=MERGE)
+    await _ticks(hub, 2)
+    return hub.deploy("failure")
+
+
+@pytest.mark.parametrize("migration", [False, True])
+async def test_failed_deploy_is_retried_once_then_reverted(sqlite_db, hub, migration) -> None:
+    hub.files = ["infra/migrations/155_x.sql"] if migration else ["menu.py"]
+    run = await _merged(sqlite_db, hub)
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge", "retry"]
+    run.update(status="completed", conclusion="failure")
     await hub.tick()
+    assert hub.calls[-1] == "revert"
+    hub.run("success", sha=UNDO)
+    await _ticks(hub, 3)
+    assert hub.calls == ["merge", "retry", "revert", "merge undo"]
     card = await _card(sqlite_db)
-    assert hub.calls == [] and card.lease_holder is None
-    assert card.status == ("done" if intact else "open")
-    assert intact or "проверял не этот код" in card.note
-    assert bool(await _events(sqlite_db, "qa_deployed")) is intact
+    assert card.status == "open" and card.lease_holder is None and "отменено в PR #8" in card.note
+    assert ("базу назад никто не откатывал" in card.note) is migration
+
+
+async def test_successful_retry_closes_the_card(sqlite_db, hub) -> None:
+    run = await _merged(sqlite_db, hub)
+    await hub.tick()
+    run.update(status="completed", conclusion="success")
+    await hub.tick()
+    assert (await _card(sqlite_db)).status == "done" and hub.calls == ["merge", "retry"]
+
+
+@pytest.mark.parametrize("answer", ["conflict", "lost", "red"])
+async def test_revert_is_opened_once_whatever_github_answers(sqlite_db, hub, answer) -> None:
+    hub.revert_answer = answer
+    run = await _merged(sqlite_db, hub)
+    await hub.tick()
+    run.update(status="completed", conclusion="failure")
+    if answer == "red":
+        hub.next_run = "failure"
+    await _ticks(hub, 6)
+    card = await _card(sqlite_db)
+    assert hub.calls.count("revert") == 1 and hub.calls.count("merge undo") == (answer == "lost")
+    assert card.status == "open" and {"conflict": "cannot be reverted", "lost": "отменено в PR #8",
+                                      "red": "отмена PR #8: CI красный"}[answer] in card.note
+
+
+async def test_revert_is_found_after_a_restart(sqlite_db, hub, monkeypatch) -> None:
+    run = await _merged(sqlite_db, hub)
+    await hub.tick()
+    run.update(status="completed", conclusion="failure")
+
+    async def crash(*_args) -> int:
+        hub.undo = _pull(8, UNDO)
+        raise httpx.ReadTimeout("no answer")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("vera_shared.office.auto_release.github.GitHub.revert", crash)
+        await hub.tick()
+    hub.run("success", sha=UNDO)
+    await _ticks(hub, 3)
+    assert hub.calls == ["merge", "retry", "merge undo"] and "отменено в PR #8" in (await _card(sqlite_db)).note
+
+
+async def test_neighbour_is_not_reverted_for_an_earlier_failure(sqlite_db, hub, monkeypatch) -> None:
+    await _handed(sqlite_db)
+    hub.run("success")
+    await _ticks(hub, 2)
+    hub.deploy("success", OLD)
+    hub.deploy("failure", LATER)  # чужая правка сломала выкладку раньше
+    hub.deploy("failure")
+    await _ticks(hub, 3)
+    assert hub.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+    monkeypatch.setattr(undo, "OTHERS", timedelta(0))
+    await hub.tick()
+    assert "более ранней правки" in (await _card(sqlite_db)).note and hub.calls == ["merge"]
+
+
+async def test_merge_made_by_a_person_is_never_reverted(sqlite_db, hub) -> None:
+    await _handed(sqlite_db)
+    await hub.tick()  # карточка у сервера, сам он не сливал
+    hub.pr.update(merged=True, state="closed")
+    hub.deploy("failure")
+    await _ticks(hub, 2)
+    assert not {"retry", "revert"} & set(hub.calls) and f"git revert -m 1 {MERGE}" in (await _card(sqlite_db)).note
+
+
+async def test_missing_retry_right_is_told_and_nothing_is_reverted(sqlite_db, hub) -> None:
+    hub.retry_answer = 403
+    await _merged(sqlite_db, hub)
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge", "retry"] and "GitHub не дал" in (await _card(sqlite_db)).note
+    assert [m for m in await _messages(sqlite_db) if "Actions: Read and write" in m.body]
 
 
 async def test_missing_right_keeps_the_card_and_is_told_once(sqlite_db, hub) -> None:
-    await _passed(sqlite_db)
+    await _handed(sqlite_db)
     hub.run("success")
     hub.merge_answer = 403
     await _ticks(hub, 4)
@@ -274,86 +494,74 @@ async def test_missing_right_keeps_the_card_and_is_told_once(sqlite_db, hub) -> 
 
 
 async def test_owner_pause_stops_the_merge(sqlite_db, hub) -> None:
-    await _passed(sqlite_db)
+    await _handed(sqlite_db)
     hub.run("success")
     await hub.tick()
-    async with sqlite_db() as s:
-        await record_event(s, room="main", task_id="t1", kind="paused", agent="owner", data={"by": "owner"},
-                           source_kind="human")
-        await s.commit()
+    await _record(sqlite_db, "paused", agent="owner", data={"by": "owner"}, source_kind="human")
     await _ticks(hub, 2)
     assert hub.calls == [] and (await _card(sqlite_db)).lease_holder == NAME
 
 
-@pytest.mark.parametrize("case", ["off", "other_repo", "other_pr", "merged_by_hand"])
+@pytest.mark.parametrize("case", ["off", "other_repo", "other_pr", "merged_by_hand", "draft", "resumed", "older_ref",
+                                  "personal"])
 async def test_what_the_server_does_not_release(sqlite_db, hub, monkeypatch, case) -> None:
-    await _passed(sqlite_db)
+    url = "https://github.com/zapleoceo/{}/pull/7"
+    refs = [{"kind": "pr", "ref": url.format("muai")}, {"kind": "pr", "ref": url.format("AIbroker")}]
+    await _handed(sqlite_db, refs=refs if case == "older_ref" else None,
+                  project="personal" if case == "personal" else "muai")
     hub.run("success")
     if case in ("off", "other_repo", "other_pr"):
         monkeypatch.setenv(ENV, {"off": "", "other_repo": "AIbroker", "other_pr": "muai#8"}[case])
-    else:
-        hub.merged, hub.state = True, "closed"
+    elif case == "merged_by_hand":
+        hub.pr.update(merged=True, state="closed")
+    elif case == "draft":
+        hub.pr["draft"] = True
+    elif case == "resumed":
+        await _record(sqlite_db, "resumed")
     await _ticks(hub, 3)
     card = await _card(sqlite_db)
     assert card.lease_holder == "claude" and card.fencing_token == 1 and hub.calls == []
 
 
-async def test_one_pr_closes_all_its_cards_and_the_rest_is_kept(sqlite_db, hub) -> None:
-    await _passed(sqlite_db)
-    await _passed(sqlite_db, "t2", progress="Не закрывать: вторая часть про отчёт")
+@pytest.mark.parametrize("case", ["progress", "expired"])
+async def test_hand_in_survives_a_progress_note_and_a_lost_lease(sqlite_db, hub, case) -> None:
+    await _handed(sqlite_db, holder="claude" if case == "progress" else None)
+    await _record(sqlite_db, "progress" if case == "progress" else "lease_expired", text="CI зелёный")
     hub.run("success")
     await _ticks(hub, 2)
-    hub.run("success", event="push", sha=MERGE)
+    assert hub.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+
+
+async def test_one_pr_closes_all_its_cards_and_the_rest_is_kept(sqlite_db, hub) -> None:
+    await _handed(sqlite_db)
+    await _handed(sqlite_db, "t2", progress="Не закрывать: вторая часть про отчёт")
+    hub.run("success")
+    await _ticks(hub, 2)
+    hub.deploy("success")
     await hub.tick()
     first, second = await _card(sqlite_db), await _card(sqlite_db, "t2")
     assert first.status == "done" and hub.calls == ["merge"]
     assert second.status == "blocked" and "вторая часть про отчёт" in second.note and second.lease_holder is None
 
 
-async def test_newer_deploy_that_contains_the_merge_counts(sqlite_db, hub) -> None:
-    await _passed(sqlite_db)
+@pytest.mark.parametrize("ours", ["none", "cancelled", "failure"])
+async def test_newer_deploy_that_contains_the_merge_is_waited_for_and_counts(sqlite_db, hub, ours) -> None:
+    hub.deploy("success", OLD)  # на проде до слияния
+    await _handed(sqlite_db)
     hub.run("success")
     await _ticks(hub, 2)
-    hub.run("cancelled", event="push", sha=MERGE)
-    hub.run("success", event="push", sha="7" * 40)
-    await hub.tick()
-    assert (await _card(sqlite_db)).status == "done"
-
-
-@pytest.mark.parametrize(("later", "since", "status"), [
-    ("7" * 40, "menu.py", "open"), ("7" * 40, "later.py", "done"), (OLD, "later.py", "open")])
-async def test_card_is_judged_by_what_is_on_prod_now_not_by_its_own_past_deploy(
-        sqlite_db, hub, later, since, status) -> None:
-    await _passed(sqlite_db)
-    hub.run("success")
-    await _ticks(hub, 2)
-    hub.since = [since]
-    hub.run("success", event="push", sha=MERGE)
-    hub.run("success", event="push", sha=later)  # правка поверх, чужие файлы или прежняя версия
-    await hub.tick()
-    card = await _card(sqlite_db)
-    assert card.status == status
-    assert status == "done" or "изменены или отменены" in card.note
-
-
-@pytest.mark.parametrize("ours", ["none", "failed"])
-async def test_deploy_in_progress_is_waited_for(sqlite_db, hub, ours) -> None:
-    await _passed(sqlite_db)
-    hub.run("success", event="push", sha=OLD)  # прежняя версия, на проде до слияния
-    hub.run("success")
-    await _ticks(hub, 2)
-    if ours == "failed":
-        hub.run("cancelled", event="push", sha=MERGE)
-    run = hub.run(None, event="push", sha="7" * 40)
+    if ours != "none":
+        hub.deploy(ours)
+    run = hub.deploy(None, LATER)
     await hub.tick()
     assert (await _card(sqlite_db)).lease_holder == NAME
     run.update(status="completed", conclusion="success")
     await hub.tick()
-    assert (await _card(sqlite_db)).status == "done"
+    assert (await _card(sqlite_db)).status == "done" and hub.calls == ["merge"]
 
 
 async def test_released_card_does_not_keep_its_files(sqlite_db, hub) -> None:
-    await _passed(sqlite_db)
+    await _handed(sqlite_db)
     async with sqlite_db() as s:
         assert len(await in_work(s, "main", utc_naive_now(), "muai")) == 1
     await hub.tick()
@@ -361,7 +569,7 @@ async def test_released_card_does_not_keep_its_files(sqlite_db, hub) -> None:
         assert await in_work(s, "main", utc_naive_now(), "muai") == []
 
 
-async def test_server_developer_card_goes_to_qa_without_a_person(
+async def test_server_developer_card_is_taken_from_the_queue_and_returned_for_rework(
         sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
     monkeypatch.setenv(ENV, "muai")
     await _handed_in(sqlite_db)
@@ -372,22 +580,17 @@ async def test_server_developer_card_goes_to_qa_without_a_person(
     await _ci_pass(github)
     assert await _messages(sqlite_db) == []
     await hand_in.sweep()
-    card, (sent,) = await _card(sqlite_db), await _events(sqlite_db, "qa_submitted")
-    assert card.lease_holder == NAME and card.status == "in_progress"
-    assert (sent.data["repo"], sent.data["pr"], sent.data["sha"]) == ("muai", 833, SHA)
-    await hand_in.sweep()
-    assert len(await _events(sqlite_db, "qa_submitted")) == 1
-    async with sqlite_db() as s:
-        await record_event(s, room="main", task_id="t1", kind="qa_rejected", agent=qa.WORKER,
-                           fencing_token=card.fencing_token, text="ОТК: нет теста",
-                           data={**sent.data, "review": "Добавьте тест"})
-        await s.commit()
-    await hand_in.sweep()
     card = await _card(sqlite_db)
-    assert card.status == "open" and card.lease_holder is None and "нет теста" in card.note
+    assert card.lease_holder == NAME and card.status == "in_progress"
+    (release,) = await cards.releases()
+    assert (release.rule.repo, release.pr) == ("muai", 833) and release.ours
+    await steps.back(release, "CI красный")
+    card = await _card(sqlite_db)
+    assert card.status == "open" and card.lease_holder is None
     async with sqlite_db() as s:
         past = await pickup_returns(s, "main", "t1")
-    assert past.rework and past.reworks == 1 and past.remarks == ("Добавьте тест",)
+    assert past.rework and past.reworks == 1 and "CI красный" in past.remarks[0]
+    assert await _events(sqlite_db, "qa_submitted") == []
 
 
 @pytest.mark.parametrize("value", ["", None])
@@ -411,7 +614,7 @@ async def test_empty_switch_touches_neither_the_base_nor_github(monkeypatch, val
 
 @pytest.mark.parametrize("holder", [None, "claude", "broker-claude"])
 async def test_every_other_lease_keeps_its_files_as_before(sqlite_db, holder) -> None:
-    await _passed(sqlite_db)
+    await _handed(sqlite_db)
     async with sqlite_db() as s:
         await s.execute(update(RoomTaskRow).values(lease_holder=holder))
         await s.commit()
@@ -421,7 +624,8 @@ async def test_every_other_lease_keeps_its_files_as_before(sqlite_db, holder) ->
 async def test_switch_names_repositories_and_single_prs(monkeypatch) -> None:
     monkeypatch.setenv(ENV, "sniffer#320, muai, chess, sim, AIbroker#x")
     assert rule_for("muai", 1) and rule_for("sniffer", 320)
-    assert not (rule_for("sim", 321) or rule_for("chess", 1) or rule_for("AIbroker", 1) or rule_for(None, None))
+    assert rule_for("sim", 321)
+    assert not (rule_for("chess", 1) or rule_for("AIbroker", 1) or rule_for(None, None))
 
 
 async def test_owner_never_gets_technical_words() -> None:

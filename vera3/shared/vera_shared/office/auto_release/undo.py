@@ -1,0 +1,119 @@
+"""После слияния упала выкладка или полный прогон: один повтор, затем PR с отменой своего слияния.
+
+Миграции базы назад не откатываются."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+from vera_shared.office.auto_release.cards import (
+    MERGING,
+    RETRY,
+    RETRY_AFTER,
+    REVERT,
+    REVERT_CI,
+    Release,
+    note,
+)
+from vera_shared.office.auto_release.github import GitHub, Outcome, at
+from vera_shared.office.auto_release.steps import APPEARS, back, ci_ready, no_right
+from vera_shared.timeutil import utc_naive_now
+
+Row = dict[str, Any]
+
+#: сколько ждать, пока починят чужую правку, на которой падают выкладки
+OTHERS = timedelta(hours=3)
+MIGRATED = " В правке была миграция: базу назад никто не откатывал, проверьте её отдельно."
+
+
+async def _stop(gh: GitHub, release: Release, reason: str) -> None:
+    await back(release, reason + (MIGRATED if await gh.has_migration(release.rule, release.pr) else ""))
+
+
+def _by_hand(pull: Row) -> str:
+    return f"Отмените слияние сами: git revert -m 1 {pull['merge_commit_sha']}, или почините новым PR."
+
+
+def _attempt(run: Row) -> str:
+    return f"{run['id']}/{run['run_attempt']}"
+
+
+@dataclass(frozen=True)
+class Failure:
+    """Что упало после слияния."""
+    said: str
+    again: str
+    mark: str
+
+
+DEPLOY = Failure("выкладка не прошла", "Повторяю выкладку", RETRY)
+FULL_RUN = Failure("полный прогон после слияния красный", "Повторяю упавшие задания полного прогона", RETRY_AFTER)
+
+
+async def failed(gh: GitHub, release: Release, pull: Row, out: Outcome, what: Failure) -> None:
+    rule, link = release.rule, out.run["html_url"]
+    if not release.step(MERGING):  # слил человек, он и решает, отменять ли
+        await _stop(gh, release, f"слит не сервером, {what.said}: {link}. {_by_hand(pull)}")
+        return
+    if not out.first:
+        if utc_naive_now() - at(pull["merged_at"]) > OTHERS:
+            await _stop(gh, release, f"{what.said} с более ранней правки, чья она, сервер не определил: {link}. "
+                                     f"{_by_hand(pull)}")
+        return
+    retried = release.step(what.mark)
+    if retried is None:
+        await note(release.ours, what.mark, f"{what.again} один раз: {link}", run=_attempt(out.run))
+        answer = await gh.retry(rule, out.run)
+        if answer.state == "denied":
+            await no_right(rule, "повторить упавший прогон", answer.why, "Actions: Read and write")
+        if answer.state != "done":
+            await _stop(gh, release, f"{what.said}: {link}. Повторить GitHub не дал: {answer.why}. {_by_hand(pull)}")
+        return
+    if _attempt(out.run) != retried.data["run"]:
+        why = f"{what.said} дважды: {link}"
+        await note(release.ours, REVERT, f"Отменяю PR #{release.pr}: {why}", why=why)
+        await _open(gh, release, pull, why)
+    elif utc_naive_now() - retried.at > APPEARS:
+        await _stop(gh, release, f"{what.said}, а повтор не начался: {link}. {_by_hand(pull)}")
+
+
+async def _open(gh: GitHub, release: Release, pull: Row, why: str) -> None:
+    body = (f"PR #{release.pr}: {why}. Сервер отменяет слияние {pull['merge_commit_sha']}, чтобы основная ветка "
+            "снова работала.")
+    try:
+        number = await gh.revert(pull, f"Отмена PR #{release.pr}", body)
+    except ValueError as exc:  # отказ мог прийти и после того, как GitHub открыл PR
+        number, refusal = await gh.find_revert(release.rule, pull), exc
+    if number is None:
+        await _stop(gh, release, f"{why}. Отменить слияние не вышло: {refusal}. {_by_hand(pull)}")
+        return
+    await _opened(release, number, why)
+
+
+async def _opened(release: Release, number: int, why: str) -> None:
+    await note(release.ours, REVERT, f"Открыт PR #{number} с отменой PR #{release.pr}", why=why, revert=number)
+
+
+async def revert(gh: GitHub, release: Release, pull: Row) -> None:
+    """Довести отмену до слияния. Второй раз её не открываем: ответ GitHub мог потеряться, а PR остаться."""
+    rule, asked = release.rule, release.step(REVERT)
+    why, number = asked.data["why"], asked.data.get("revert")
+    if number is None:
+        number = await gh.find_revert(rule, pull)
+        if number is not None:
+            await _opened(release, number, why)
+        elif utc_naive_now() - asked.at > APPEARS:
+            await _stop(gh, release, f"{why}. PR с отменой не появился. {_by_hand(pull)}")
+        return
+    undone = await gh.pull(rule, number)
+    if undone.get("merged"):
+        await _stop(gh, release, f"слит, но {why}. Слияние отменено в PR #{number}. Исправьте причину и сдайте новый PR.")
+    elif undone["state"] != "open":
+        await _stop(gh, release, f"{why}. PR #{number} с отменой закрыт. {_by_hand(pull)}")
+    elif undone.get("mergeable") is False:
+        await _stop(gh, release, f"{why}. PR #{number} с отменой не сливается: конфликт.")
+    elif await ci_ready(gh, release, undone, REVERT_CI) and undone.get("mergeable"):
+        answer = await gh.merge(rule, number, undone["head"]["sha"])
+        if answer.state == "denied":
+            await no_right(rule, "слить PR", answer.why, "Contents: Read and write")
