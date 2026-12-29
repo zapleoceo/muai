@@ -7,6 +7,7 @@ from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox import routing_gate as gate
 from vera_shared.inbox.clarification import owner_answer
 from vera_shared.inbox.delivery import selection
+from vera_shared.inbox.dispatch_core.owner_rules import DEFAULT_RULES
 from vera_shared.inbox.read_policy import (
     NAMES,
     Row,
@@ -33,7 +34,6 @@ from vera_shared.room.jira_only import is_jira_only
 from dashboard.console.studio_team import state as st
 
 ROLES = fitness.ROLE_LABELS
-DEFAULT_RULES = "Рабочие сообщения по SinOS и IT STEP: разбирать и показывать во Входящих, задачи в Офисе не создавать."
 
 
 async def owner_rules() -> str:

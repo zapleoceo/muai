@@ -12,6 +12,8 @@ import httpx
 import pytest
 from brain_triage import concurrency, result_write, triage_calls, work_memory
 from vera_shared.db.models import EventRow, ProjectMembershipRow
+from vera_shared.db.models_console import ConsoleStudioItemRow
+from vera_shared.inbox.project_rules import PROJECT_RULES_KIND
 from vera_shared.knowledge import facts_pass, facts_worker, processing
 from vera_shared.knowledge.accounts import Link, SourceAccounts
 from vera_shared.knowledge.events_view import EventView
@@ -49,6 +51,25 @@ async def test_work_sources_require_open_accounts_and_an_unambiguous_chat(sqlite
         s.add(ProjectMembershipRow(project="veranda", kind="chat", key="3889942420", source="fixture"))
         await s.flush()
         assert await known_work_rows(s, rows, ACCOUNTS) == {1, 2}
+
+
+@pytest.mark.asyncio
+async def test_work_fact_selection_comes_only_from_the_project_prompt(sqlite_db, monkeypatch):
+    monkeypatch.setenv("KNOWLEDGE_QUEUE", "shadow")
+    monkeypatch.setenv("KNOWLEDGE_FACTS", "rules")
+    monkeypatch.setenv("KNOWLEDGE_FACTS_SINCE", "2026-12-28")
+    monkeypatch.setattr(work_memory, "known_work_rows", AsyncMock(return_value={1}))
+    monkeypatch.setattr(work_memory, "load_contexts", AsyncMock(return_value={1: EventContext("itstep")}))
+    rows = [_row(1, "slack", "work/reader")]
+    policy, ids = await work_memory.guidance(rows)
+    assert "даты и числа" in policy and ids == {1}
+    custom = "Сохраняй только подтверждённые сроки набора."
+    async with sqlite_db() as db:
+        db.add(ConsoleStudioItemRow(kind=PROJECT_RULES_KIND, id="itstep", body={"text": custom}))
+        await db.commit()
+    edited = work_memory.instruction(*await work_memory.guidance(rows))
+    assert custom in edited and "даты и числа" not in edited
+    assert "только к полю signals" in edited and "Не меняй доступ" in edited
 
 
 @pytest.mark.asyncio
