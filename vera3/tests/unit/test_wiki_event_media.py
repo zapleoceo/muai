@@ -13,6 +13,7 @@ from test_wiki_hub import call, payload, refused, seed, wiki_app
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_sources import TelegramSessionRow
+from vera_shared.inbox.media_source import File
 from vera_shared.knowledge.attachments import PHOTO_SECTION
 from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.event_media import EventMedia
@@ -96,6 +97,24 @@ async def test_a_file_needs_its_own_open_source(sqlite_db):
         assert await source.resolve(OWNER, reference, "attach") is None, reference
     assert await source.resolve(Actor("x", Reader.WORK), "event:4", "attach") is None
     assert (await source.resolve(OWNER, "event:4", "attach")).asset_id == "event:4:0"
+
+
+@pytest.mark.parametrize("change", [{"triage_status": "hidden"}, {"metadata_": {**META, "msg_id": 53, "media_meta": "new"}}])
+async def test_a_source_closed_or_replaced_during_the_read_gives_nothing(sqlite_db, change):
+    await message()
+
+    async def files(row, index):
+        async with get_session() as s:
+            await s.execute(update(EventRow).where(EventRow.id == 7).values(**change))
+        return [File("photo.jpg", "image/jpeg")], PHOTO if index is not None else None
+
+    before = await EventMedia(files=_photo).resolve(OWNER, "event:7", "download")
+    assert await EventMedia(files=_photo).read(OWNER, "event:7:0", before.revision, "download", 100) == PHOTO
+    assert await EventMedia(files).read(OWNER, "event:7:0", before.revision, "download", 100) is None
+
+
+async def _photo(row, index):
+    return [File("photo.jpg", "image/jpeg")], PHOTO if index is not None else None
 
 
 async def test_recognized_text_keeps_the_reference_and_another_file_does_not(sqlite_db):

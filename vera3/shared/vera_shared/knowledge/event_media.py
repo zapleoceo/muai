@@ -82,6 +82,10 @@ class EventMedia:
                 item = files[index]
                 kind = "image" if item.mime.startswith("image/") else "document"
                 asset, revision = f"event:{match[1]}:{index}", _revision(row, index)
+                # The source may have been closed, or its file replaced, while it was being read.
+                current = await _event(actor, int(match[1]))
+                if current is None or _revision(current, index) != revision:
+                    return None
         except _FAILED:
             return None
         if item.problem:
