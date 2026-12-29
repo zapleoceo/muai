@@ -19,7 +19,8 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize("mode", ["timer", "manual", "dependency", "fence"])
-async def test_deadline(sqlite_db, mode):
+@pytest.mark.parametrize("expired_holder", [False, True])
+async def test_deadline(sqlite_db, mode, expired_holder):
     with writing_as(AGENT):
         await tasks.open_task(room="main", task_id="timer", agent="claude", title="Review", paths=[],
                               project="Vera", auto_pickup=False if mode == "manual" else None)
@@ -30,7 +31,10 @@ async def test_deadline(sqlite_db, mode):
         row = await db.get(Task, ("main", "timer"))
         due = row.waiting_until
         row.responsible = "Review"
-        row.lease_holder = row.lease_until = None
+        if expired_holder:
+            row.lease_until = due - timedelta(seconds=1)
+        else:
+            row.lease_holder = row.lease_until = None
         row.next_checkpoint_at = due + timedelta(hours=3)
         if mode == "dependency":
             row.depends_on = ["unfinished"]
@@ -90,7 +94,12 @@ async def test_renewal_after_the_wait_cancels_the_timed_return(sqlite_db):
         await task_wait.wait(**held, until_seconds=120, reason="collect metrics")
     async with sqlite_db() as db:
         row = await db.get(Task, ("main", "timer"))
-        row.responsible, row.lease_holder = "Review", None
-        assert await _scheduled_return(db, row)
+        row.responsible = "Review"
+        due = row.waiting_until
+        assert not await _scheduled_return(db, row, due)
+        row.lease_until = None
+        assert not await _scheduled_return(db, row, due)
+        row.lease_holder = None
+        assert await _scheduled_return(db, row, due)
         row.holder_seen_at = utc_naive_now() + timedelta(seconds=1)
-        assert not await _scheduled_return(db, row)
+        assert not await _scheduled_return(db, row, due)
