@@ -113,12 +113,19 @@ async def test_drift_requires_actual_pm_estimate(sqlite_db, github, monkeypatch)
     assert (await card(sqlite_db)).status == "done"
 
 
-async def test_drift_reframes_unclaimed_pm_brief(sqlite_db, github, monkeypatch):
+@pytest.mark.parametrize("case", ["sim", "muai", "newer_failed", "reassigned", "owner"])
+async def test_drift_reframes_unclaimed_pm_brief(sqlite_db, github, monkeypatch, case):
     async def no_route(*_args):
         return None
 
     monkeypatch.setattr(office_pm, "executor", no_route)
-    await setup_sim(sqlite_db, github)
+    if case == "sim":
+        await setup_sim(sqlite_db, github)
+    else:
+        await incident(sqlite_db, github)
+        github.at_head = "22" * 20
+        github.merge()
+        github.newest = [dict(github.green[0], conclusion="failure")] if case == "newer_failed" else github.green
     before = await card(sqlite_db)
     next_action = "Found the previous deployment receipt"
     await change(next_action=next_action)
@@ -133,12 +140,22 @@ async def test_drift_reframes_unclaimed_pm_brief(sqlite_db, github, monkeypatch)
                                "after": {"next_action": next_action, "responsible": "PM"},
                            })
         await office_pm.issue(s, issued)
+        if case != "sim":
+            await record_event(s, room="main", task_id=CARD, kind="metadata_updated",
+                               agent="owner" if case == "owner" else "dot", source_kind="agent",
+                               data={"before": {"next_action": next_action,
+                                                "responsible": "Other" if case == "reassigned" else "PM"},
+                                     "after": {"next_action": "Verify later deployment", "responsible": "PM"}})
         await record_event(s, room="main", task_id=CARD, kind="metadata_updated", agent="watchdog",
                            source_kind="service", data={"action": "pm_followup"})
     issued = await st.require(KIND, CARD)
     assert issued["stage"] == CHOOSING and not issued["estimate_pending"]
     before = await card(sqlite_db)
     assert before.auto_pickup and before.estimate_hours is None and before.fencing_token == 0
+    if case in {"newer_failed", "reassigned", "owner"}:
+        assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
+        assert await st.require(KIND, CARD) == issued
+        return
 
     assert (await ci_close.run_once(github.transport()))["pm_review"] == 1
     review = await st.require(KIND, CARD)

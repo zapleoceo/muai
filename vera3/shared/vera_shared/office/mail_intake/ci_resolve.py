@@ -34,7 +34,8 @@ RECEIPTS_ENV = "OFFICE_CI_DEPLOY_RECEIPTS"
 # SIM prints the server revision but does not compare it in the workflow.
 RESTRICTED = (".github/workflows/deploy.yml", "deploy", "Trigger restricted deploy")
 SIM = "zapleoceo/sim"
-DEPLOY_RECEIPTS = {"zapleoceo/muai": RESTRICTED, AIBROKER_REPO: RESTRICTED,
+MUAI = "zapleoceo/muai"
+DEPLOY_RECEIPTS = {MUAI: RESTRICTED, AIBROKER_REPO: RESTRICTED,
                    SIM: (".github/workflows/ci.yml", "Deploy production", "Readiness smoke")}
 NOT_DEPLOYED = ("vera3/docs/", "vera3/tests/")
 PAGE = 100
@@ -224,7 +225,12 @@ async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
     for number, merge, count in merges:
         differences: list[str] = []
         if not await _carries(http, repo, number, merge, count, head, deployed, differences):
-            if review and differences and repo in (AIBROKER_REPO, SIM):
+            if review and differences and repo == MUAI:
+                # The success-only lookup above cannot rule out a later failed attempt.
+                latest = await ci_attempts.latest_deploy(http, repo, workflow, base, failures)
+                if not latest or any(latest.get(k) != run[k] for k in ("id", "run_attempt", "head_sha")):
+                    return None
+            if review and differences and repo in (AIBROKER_REPO, SIM, MUAI):
                 return DeployDrift(merge, head, run["id"], run["run_attempt"], len(differences))
             return None
     return run["id"]
