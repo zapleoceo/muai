@@ -281,6 +281,13 @@ def test_brief_request_carries_the_messages_of_the_brief():
     assert request.options == {"temperature": 0.1}
 
 
+def test_empty_research_routes_to_a_short_check():
+    related = [{"dependencies": {}, "files": 0, "unknown": 0}, {"similar_titles": {}}]
+    request = pm_role.brief_request(ORDER, "Правила", {}, related=related)
+    assert "короткую сверку README" in request.messages[0]["content"]
+    assert json.loads(request.messages[1]["content"])["related"] == related
+
+
 ORDER = {"id": "c", "event_id": 5, "project": "Vera", "title": "Пульт", "goal": "Добавить поле", "trusted": False}
 MARKS = {"complexity": "standard", "model": "sonnet", "qa_required": True, "decision_reason": "Обычная доработка"}
 

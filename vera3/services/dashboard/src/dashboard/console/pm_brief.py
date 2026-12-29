@@ -106,8 +106,7 @@ def decision(row, data):
             or not isinstance(reason, str) or len(reason.strip()) < 5
             or type(data.get("qa_required")) is not bool):
         level, reason = "complex", "Есть риск или недостаточно сведений для безопасного назначения."
-    elif level == "simple" and (data["qa_required"] or not _COSMETIC.search(goal)
-                               or _LOGIC.search(scope)):
+    elif level == "simple" and (not _COSMETIC.search(goal) or _LOGIC.search(scope)):
         level, reason = "complex", "Не подтверждено, что правка только визуальная и безопасная."
     allowed = pm_model_fit.CLASSES[level]
     return {"complexity": level, "models": sorted(allowed, key=lambda m: m != model),
