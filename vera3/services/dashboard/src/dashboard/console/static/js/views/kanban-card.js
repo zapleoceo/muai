@@ -45,7 +45,8 @@ export function update(item) {
     const text = facts.now ? "Мешает: " + facts.now : /^(?:жд|ожида)/i.test(facts.waits) ? facts.waits : "Ждёт: " + facts.waits;
     return { text, at: item.waits_for?.since ?? item.progress_at, kind: facts.kind };
   }
-  const stopped = !["in_progress", "answered"].includes(item.state) && !finished(item) && short(item.attention_reason);
+  const reporting = ["in_progress", "answered"].includes(item.state) || (item.state === "stale_progress" && item.progress_text);
+  const stopped = !reporting && !finished(item) && short(item.attention_reason);
   if (stopped) return { text: stopped, at: item.state_since ?? item.progress_at, kind: "stopped" };
   if (item.progress_text) return { text: short(item.progress_text), at: item.progress_at, kind: "report" };
   return { text: stage ?? (item.state === "in_progress" ? "Отчётов ещё нет" : statusText(item)), at: null, kind: "none" };
