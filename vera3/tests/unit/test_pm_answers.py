@@ -41,6 +41,12 @@ pytestmark = pytest.mark.asyncio
 R, T = "main", "t"
 
 
+@pytest.fixture(autouse=True)
+def _own_words(monkeypatch):
+    """The text that PM writes for the owner is checked in test_pm_owner_text."""
+    monkeypatch.setattr(bot.owner_text, "pm_writes", lambda *_: False)
+
+
 async def _ask(text="Какой формат даты?", *, expired=True, **fields):
     claim = await tasks.claim(room=R, task_id=T, agent="claude", lease_seconds=600)
     asked = await questions.ask(room=R, task_id=T, agent="claude", fencing_token=claim["fencing_token"], question=text)

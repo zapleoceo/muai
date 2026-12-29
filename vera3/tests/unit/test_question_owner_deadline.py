@@ -61,8 +61,8 @@ async def test_the_owner_gets_the_question_once_and_his_reply_unlocks_the_card(s
         assert not await _pass(monkeypatch, send, start + 2 * WINDOW + later)
     send.assert_awaited_once()
     assert len(await _requests()) == 4
-    for text in send.await_args.args:  # the number and the link, the text stays in the dashboard
-        assert "Какой формат" not in text and "Исходное" not in text and task_link(T, R) in text
+    for text in send.await_args.args:  # without PM: the question itself, never an empty notice
+        assert "Какой формат" in text and task_link(T, R) in text
 
     chat = NS(id=OWNER, type="private")
     sent = NS(chat=chat, message_id=101, from_user=NS(id=BOT), text=send.await_args.args[1])
@@ -117,7 +117,7 @@ async def test_an_old_question_is_reminded_a_day_after_it_reached_the_owner(sqli
     assert await _pass(monkeypatch, send, sent)
     assert not await _pass(monkeypatch, send, sent + bot.REMIND_AFTER - timedelta(minutes=1))
     assert await _pass(monkeypatch, send, sent + bot.REMIND_AFTER)
-    assert "Напоминание" in send.await_args.args[1] and "Какой формат" not in send.await_args.args[1]
+    assert "Напоминание" in send.await_args.args[1] and "Какой формат" in send.await_args.args[1]
 
 
 async def test_a_card_paused_by_the_owner_waits_until_he_resumes_it(sqlite_db, monkeypatch):
