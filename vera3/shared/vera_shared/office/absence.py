@@ -15,7 +15,7 @@ from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.office.live_signal import last_heard, signal_of
 from vera_shared.office.pm_presence import KEY
-from vera_shared.room.personal import PERMANENT_NAMES
+from vera_shared.room.personal import rights_names
 
 ABSENT_AFTER = timedelta(days=1)
 
@@ -31,7 +31,7 @@ def _archived(inst: Instance, now: datetime) -> bool:
 
 async def _former(db: AsyncSession, names: set[str]) -> set[str]:
     """Unregistered names that worked in Room as sessions: their registrations were removed, see session_forget."""
-    names = {name for name in names if name != SERVER_DISPATCHER and name.casefold() not in PERMANENT_NAMES}
+    names = {name for name in names if name != SERVER_DISPATCHER and name.casefold() not in rights_names()}
     if not names:
         return set()
     return {name for column in (Event.session, Message.from_session)
