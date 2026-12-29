@@ -5,6 +5,7 @@ from typing import Any
 
 Row = dict[str, Any]
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+PUBLISHED = ("APPROVED", "CHANGES_REQUESTED", "COMMENTED")
 
 
 def _decision(review: Row) -> str | None:
@@ -21,7 +22,7 @@ def last_decision(reviews: list[Row], sha: str) -> tuple[str, str]:
     """(pending, pass or block; the text of the review that decided it). The last decision on this SHA counts."""
     result = ("pending", "")
     for review in reviews:
-        if (review.get("commit_id") != sha or review.get("state") == "DISMISSED"
+        if (review.get("commit_id") != sha or review.get("state") not in PUBLISHED
                 or review.get("author_association") not in TRUSTED):
             continue
         if decided := _decision(review):

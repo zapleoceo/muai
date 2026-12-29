@@ -14,7 +14,7 @@ from vera_shared.office.executors.broker_pr import API, _number, github_repos
 from vera_shared.redact_view import redact_view
 from vera_shared.room import qa_source
 from vera_shared.room.ci_wait import OWNER, CiCheck
-from vera_shared.room.github_review import last_decision
+from vera_shared.room.github_review import PUBLISHED, last_decision
 
 log = logging.getLogger(__name__)
 Row = dict[str, Any]
@@ -157,8 +157,11 @@ async def review_decision(
         rows = await _json(client, f"{repo}/pulls/{number}/reviews", per_page=100, page=page)
         if not isinstance(rows, list) or any(
             not isinstance(row, dict)
-            or not all(isinstance(row.get(key), str) for key in ("state", "commit_id", "author_association"))
-            or (row.get("body") is not None and not isinstance(row["body"], str))
+            or not isinstance(row.get("state"), str)
+            or (row["state"] in PUBLISHED and (
+                not all(isinstance(row.get(key), str) for key in ("commit_id", "author_association"))
+                or (row.get("body") is not None and not isinstance(row["body"], str))
+            ))
             for row in rows
         ):
             raise ReviewHistoryIncomplete("invalid GitHub review history")

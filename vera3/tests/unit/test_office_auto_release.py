@@ -249,12 +249,14 @@ async def test_github_veto_keeps_green_pr_in_release_until_a_new_exact_pass(sqli
     fence = (await _card(sqlite_db)).fencing_token
     assert hub.calls == [] and (await _card(sqlite_db)).lease_holder == NAME
     hub.reviews += [{**review, "commit_id": OLD, "body": "VERDICT: PASS"},
-                    {**review, "author_association": "NONE", "body": "VERDICT: PASS"}]
+                    {**review, "author_association": "NONE", "body": "VERDICT: PASS"},
+                    {**review, "state": "PENDING", "body": "VERDICT: PASS"}]
     await hub.tick()
     assert hub.calls == []
     assert (await _steps(sqlite_db)).count("review_block") == 1
     assert "есть запрет на слияние" in (await _card(sqlite_db)).last_progress_text
-    hub.reviews.append({**review, "body": "VERDICT: PASS"})
+    hub.reviews += [{**review, "body": "VERDICT: PASS"},
+                    {**review, "state": "PENDING", "body": "VERDICT: BLOCK"}]
     hub.review_status = 503
     await hub.tick()
     assert hub.calls == [] and (await _card(sqlite_db)).fencing_token == fence
