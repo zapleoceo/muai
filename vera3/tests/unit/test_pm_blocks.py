@@ -96,6 +96,31 @@ async def test_a_line_of_the_rules_lifts_the_block_and_is_named_on_the_card(sqli
     assert again is not event and _sent(await pm_blocks.prepare(again))["rules"] == []
 
 
+async def _finish_blocked(key, note, **fields):
+    claim = await tasks.claim(room="main", task_id=key, agent="claude", title="Сборка", lease_seconds=600)
+    await tasks.release(room="main", task_id=key, agent="claude", fencing_token=claim["fencing_token"],
+                        status="blocked", note=note)
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", key))
+        for name, value in ({"project": "muai", "auto_pickup": True, "priority": 2} | fields).items():
+            setattr(row, name, value)
+
+
+async def test_a_card_finished_as_blocked_is_read_before_its_next_check(sqlite_db, engine):
+    await _rules(f"Блокировка PM: {LINE}")
+    await _finish_blocked("t", REASON, next_checkpoint_at=utc_naive_now() + timedelta(minutes=15))
+    event = await _event(engine)
+    sent = _sent(await pm_blocks.prepare(event))
+    assert REASON in json.dumps(sent, ensure_ascii=False)
+    await _finish(await _run(event, _reply("rule", sent["rules"][0]["id"])))
+    assert (await _row()).status == "open"
+
+
+async def test_a_card_finished_as_blocked_on_a_dependency_waits_for_it(sqlite_db, engine):
+    await _finish_blocked("t", "depends_on=other", depends_on=["other"])
+    assert await _event(engine) is None
+
+
 @pytest.mark.parametrize("by", ["owner", "claude-duet", "dot"])
 async def test_a_new_case_is_one_question_and_the_answer_becomes_a_rule(sqlite_db, engine, by):
     await _block()

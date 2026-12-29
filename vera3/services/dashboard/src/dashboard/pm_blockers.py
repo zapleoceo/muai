@@ -42,7 +42,7 @@ async def requeue(db: AsyncSession, row: Task, label: Attention, now: datetime) 
     A block with any other reason stays: a lack of access is not solved by handing the card to somebody else."""
     if (row.status != "blocked" or not row.auto_pickup or held(row, now) or row.pending_handoff_to
             or row.waiting_decision_owner or row.waiting_until and row.waiting_until > now
-            or _held_back(row, label, now) or not _event_counts(row, label)):
+            or _held_back(row, label, now, control=False) or not _event_counts(row, label)):
         return None
     if not await _remarks(db, row) or await _busy_elsewhere(db, row, now):
         return None
