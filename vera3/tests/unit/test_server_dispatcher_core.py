@@ -244,7 +244,7 @@ async def test_project_guidance_is_scoped_to_the_confirmed_text_card():
     runtime = ports(queue, Clock(T0))
     for project in ("IT STEP", "vera"):
         await decide(item(), runtime, project=project, idem_prefix=project)
-    work, other = [call[0][0]["content"] for call in queue.calls]
+    work, other = (call[0][0]["content"] for call in queue.calls)
     assert "даты и числа" in work and "только в Jira" in work
     assert "даты и числа" not in other and "только в Jira" not in other
     assert "Рабочие сообщения по SinOS и IT STEP" not in other
