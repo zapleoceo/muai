@@ -27,6 +27,8 @@ FLAGS = (
          ("inproc", "service")),
     Flag("CONSOLE_STUDIO_SCHEDULER", "toggle", "off", "Процессы Студии по расписанию", ("dashboard",)),
     Flag("TELEGRAM_REACT_ENABLED", "toggle", "off", "Реакция Веры на входящие Telegram", ("bot-telegram", "ingestor-telegram")),
+    Flag("BEER_AI_STANDING_POST", "toggle", "off", "Выпуск BEER AI уходит в канал без кнопки владельца, один раз в неделю",
+         ("ingestor-telegram",)),
     Flag("TELEGRAM_REACT_NOTIFY_PER_HOUR", "number", "60", "Уведомлений о входящих в час", _BOT),
     Flag("TELEGRAM_REACT_DRAFT_PER_HOUR", "number", "20", "Черновиков ответа в час", _BOT),
     Flag("TELEGRAM_REACT_MAX_AGE_MINUTES", "number", "60", "Сообщения старше не вызывают реакции, минут", _BOT),

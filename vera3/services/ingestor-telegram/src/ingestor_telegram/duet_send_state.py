@@ -12,7 +12,7 @@ from vera_shared.db import duet_usage as usage
 from vera_shared.db.duet_grants import DuetGrant
 from vera_shared.hub.telegram import family_agent
 
-from ingestor_telegram import duet_check, duet_own
+from ingestor_telegram import duet_check, duet_own, duet_standing
 from ingestor_telegram.duet_requests import Prepare
 
 _NEXT = "The owner approves or cancels in Vera's Telegram bot; poll telegram_send_status."
@@ -42,6 +42,8 @@ async def status(pending_id: str, grant: DuetGrant) -> dict[str, Any]:
 def _next(item: pending.Pending) -> str:
     if duet_own.is_owner(item.chat_id):
         return duet_own.NEXT
+    if duet_standing.is_standing(item):
+        return duet_standing.NEXT
     return _NEXT_CHECK if item.status == pending.CHECKING else _NEXT
 
 
@@ -65,6 +67,8 @@ async def queued(args: Prepare, preview: dict[str, Any], family: str) -> dict[st
                 args.chat_id, args.text, preview["chat_title"], family_agent(family), to_bot,
                 attachment_id=args.attachment_id, filename=preview.get("attachment", {}).get("filename", "")):
             status = pending.CHECKING
+        elif duet_standing.permits(args, family):
+            status = "approved"
         item = await pending.create(duet.pinned_client(), family, args.chat_id,
                                     preview["chat_title"], args.reply_to, args.text,
                                     args.request_id, status=status, attachment_id=args.attachment_id)

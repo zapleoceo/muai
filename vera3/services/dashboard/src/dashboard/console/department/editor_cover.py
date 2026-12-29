@@ -16,11 +16,11 @@ from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from PIL import Image, ImageOps
 from pydantic import Field
+from vera_shared.beer_ai import edition_of
 from vera_shared.llm.agent_registry import prepare_payload
 from vera_shared.llm.subscription_route import only_these
 
 from dashboard.console import studio_broker
-from dashboard.console.department.public_news import edition_of
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.plans import Form
 

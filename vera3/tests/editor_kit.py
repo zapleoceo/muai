@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 from dashboard.console import studio_broker
 from dashboard.console.department import editor_cover, editor_media
-from dashboard.console.department.public_news import ICT
 from dashboard.console.studio_team import state as st
 from PIL import Image
+from vera_shared.beer_ai import ICT
 
 PLANNED = datetime(2026, 12, 26, 11, tzinfo=ICT)
 EDITION = "2026-12-26"

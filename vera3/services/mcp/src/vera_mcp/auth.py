@@ -302,8 +302,8 @@ class BearerAuthMiddleware:
                         DUET_SCOPES_KEY: frozenset(grant.scopes)}, receive, send)
 
     async def _telegram_hub(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """`/mcp/telegram-hub`: only the hub's service token, for Duet and DOT, only while the
-        hub still lets that agent use the Telegram connector (read on every request)."""
+        """`/mcp/telegram-hub`: only the hub's service token, for Duet, DOT and the BEER AI editor, only
+        while the hub still lets that agent use the Telegram connector (read on every request)."""
         from vera_shared.db.engine import get_session
         from vera_shared.hub.telegram import hub_agent_may
 
@@ -322,7 +322,7 @@ class BearerAuthMiddleware:
             # six tools. A call without an agent is refused in telegram_hub_tools._call.
             scope[CLIENT_SCOPE_KEY] = service
         else:
-            if agent not in duet.HUB_AGENTS:
+            if not duet.hub_operations(agent):
                 await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
                 return
             async with get_session() as db:

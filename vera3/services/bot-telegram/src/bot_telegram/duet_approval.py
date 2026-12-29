@@ -22,6 +22,7 @@ from aiogram.exceptions import (
     TelegramServerError,
 )
 from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
+from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_direct as direct
 from vera_shared.db import duet_media
 from vera_shared.db import duet_pending as pending
@@ -40,6 +41,7 @@ from bot_telegram.message_style import Field, Quote, card, clock, moment
 
 log = logging.getLogger(__name__)
 PREFIX = "td:"
+_AUTHORS = {"dot": "DOT", duet.EDITOR: "Редактор BEER AI"}
 # The bot has no inbound HTTP and the agent waits on the owner's phone, so a short poll
 # of a tiny indexed table is the cheapest way to show a preview within seconds.
 INTERVAL_S = 3.0
@@ -61,7 +63,7 @@ def _fields(item: pending.Pending) -> list[Field]:
 
 
 def preview_html(item: pending.Pending, *, repeat: bool = False) -> str:
-    author = "DOT" if family_agent(item.grant_family) == "dot" else "Claude Duet"
+    author = _AUTHORS.get(family_agent(item.grant_family) or "", "Claude Duet")
     return card(f"{author} просит отправить от твоего имени", _fields(item), [Quote(item.text or "")],
                 note=f"{REPEAT_NOTE if repeat else ''}Кнопки действуют до {clock(item.expires_at)}.")
 

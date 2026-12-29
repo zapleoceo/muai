@@ -26,9 +26,9 @@ from editor_kit import (
 )
 from fastapi import HTTPException
 from test_telegram_duet_approval import OWNER
-from test_telegram_hub import APPROVAL, apps, call, payload
-from test_telegram_hub_check import both
+from test_telegram_hub import APPROVAL, add_agent, apps, call, payload
 from test_telegram_upload import Files, parts
+from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_pending as pending
 
 pytestmark = pytest.mark.asyncio
@@ -44,7 +44,7 @@ class Hub:
 
     async def call(self, tool: str, **args: object) -> dict:
         self.calls.append(tool)
-        reply = await call(self.a, tool, **args)
+        reply = await call(self.a, tool, agent=duet.EDITOR, **args)
         result = reply.json()["result"]
         if self.lose == tool:
             self.lose = None
@@ -58,7 +58,7 @@ class Hub:
 async def running(monkeypatch):
     install(monkeypatch)
     async with apps(monkeypatch) as a:
-        await both(a)
+        await add_agent(duet.EDITOR, allow=("personal/telegram",))
         double = Hub(a)
         monkeypatch.setattr(editor_hub, "call", double.call)
         await ready_cover()

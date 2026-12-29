@@ -15,12 +15,12 @@ from typing import Literal
 
 import httpx
 from fastapi import HTTPException
+from vera_shared.beer_ai import edition_of, post_request_id
 from vera_shared.db.duet_media import CHUNK
 from vera_shared.telegram_text import hidden_links, utf16_len
 
 from dashboard.console.department import editor_cover, editor_hub
 from dashboard.console.department.editor_cover import POLL, WAIT, after
-from dashboard.console.department.public_news import edition_of
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -109,7 +109,7 @@ async def _prepare(row: st.Row) -> None:
             return
     try:
         sent = await editor_hub.call("telegram_send_prepare", chat_id=chat, text=row["caption"],
-                                     attachment_id=row["attachment"], request_id=f"beer-ai:{row['edition']}:{chat}")
+                                     attachment_id=row["attachment"], request_id=post_request_id(row["edition"], chat))
     except editor_hub.Refused as exc:
         # After a lost reply a refusal does not tell whether the first request had been accepted.
         await _move(row, "queued" if fresh else "unconfirmed", error=str(exc.detail), due=after(WAIT))

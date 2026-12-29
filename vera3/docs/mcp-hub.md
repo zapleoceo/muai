@@ -406,7 +406,7 @@ SELECT place, count(*) FROM (
 - Вход (`BearerAuthMiddleware._telegram_hub`): сервисный токен `hub`. Хаб называет агента только в
   `tools/call`; `initialize`, `notifications/initialized` и `tools/list` каталога идут без
   заголовка и проходят (они лишь открывают сессию и показывают каталог), а вызов
-  без `claude-duet` или `dot` отклоняет `telegram_hub_tools._call`. Если агент назван, при каждом
+  без известного агента (`claude-duet`, `dot`, для выпуска BEER AI `beer-ai-editor` с тремя инструментами, `hub_operations`) отклоняет `telegram_hub_tools._call`. Если агент назван, при каждом
   запросе `hub_agent_may` читает базу (`connector_on` — выключатель): строка `personal/telegram` включена и указывает на
   `/mcp/telegram-hub` (это и есть выключатель коннектора), агент включён, его `allow` покрывает
   `personal/telegram` (`*` тоже). Снятие права, `enabled=false` у агента или у строки действует со

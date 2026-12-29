@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -11,11 +11,9 @@ from xml.etree import ElementTree
 
 import httpx
 from fastapi import HTTPException
-from zoneinfo import ZoneInfo
+from vera_shared.beer_ai import ICT, WEEK, edition_end
 
 Row = dict[str, Any]
-ICT = ZoneInfo("Asia/Ho_Chi_Minh")
-WEEK = timedelta(weeks=1)
 LIMIT = 15
 # Publisher -> (its official feed, the host of its own articles).
 FEEDS = {
@@ -27,18 +25,6 @@ FEEDS = {
 }
 _HN = "https://hn.algolia.com/api/v1/search_by_date"
 _FAILURES = (httpx.HTTPError, ElementTree.ParseError, ValueError, KeyError, TypeError)
-
-
-def edition_end(moment: datetime) -> datetime:
-    """The latest Saturday 11:00 ICT at `moment`, the planned time of the edition."""
-    local = moment.astimezone(ICT)
-    end = local.replace(hour=11, minute=0, second=0, microsecond=0)
-    end -= timedelta(days=(end.weekday() - 5) % 7)
-    return end if end <= local else end - WEEK
-
-
-def edition_of(moment: datetime) -> str:
-    return edition_end(moment).date().isoformat()
 
 
 def _address(url: str) -> str:
