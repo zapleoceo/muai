@@ -152,8 +152,8 @@ class Hub:
             return httpx.Response(200, json={"workflow_runs": rows})
         if path == f"compare/{OLD}...{MERGE}":
             return httpx.Response(200, json={"status": "ahead", "commits": [{"commit": {"message": said}} for said in (
-                "Merge pull request #5 from zapleoceo/other\n\nСчётчик", "правка внутри PR",
-                "Merge pull request #7 from zapleoceo/topic\n\nПравка меню")]})
+                "Merge pull request #1305 from zapleoceo/codex/ci-mail-branch-only\n\nОфис · Не создавать отдельные инциденты", "правка внутри PR",
+                "Merge pull request #1307 from zapleoceo/claude/reverent-elgamal-ae04d0\n\nfeat: связки карточек на доске")]})
         if path.startswith("compare/"):
             assert path.startswith(f"compare/{MERGE}...")
             status = "behind" if path.endswith(OLD) else "ahead"
@@ -416,7 +416,7 @@ async def test_red_run_of_several_merges_goes_to_the_agents_first_in_the_queue(s
     quick.run("success", full=False)
     await _ticks(quick, 2)
     quick.after("success", OLD)
-    quick.before = UNDO  # между зелёным прогоном и этим слиянием было ещё одно, его прогон снят
+    quick.before = UNDO  # как в muai 29.12.2026: красный прогон cfb6f6c1f проверял #1305 и #1307, прогон первого снят
     quick.after("cancelled", UNDO)
     quick.deploy("success")
     run = quick.after("failure")
@@ -427,7 +427,7 @@ async def test_red_run_of_several_merges_goes_to_the_agents_first_in_the_queue(s
     card = await _card(sqlite_db)
     assert quick.calls == ["merge", "retry"] and card.status == "open" and card.lease_holder is None
     assert (card.priority, card.auto_pickup) == (0, True)
-    assert "#5 Счётчик; #7 Правка меню" in card.note and "test_opens" in card.note
+    assert "#1305 Офис · Не создавать отдельные инциденты; #1307 feat: связки карточек на доске" in card.note and "test_opens" in card.note
 
 
 async def test_retry_does_not_move_the_blame_to_the_next_merge(sqlite_db, hub) -> None:
