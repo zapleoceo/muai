@@ -207,6 +207,32 @@ async def test_timer_fires_once_after_repeat_and_shows_in_registry_and_journal(b
         assert [(x["rule"], x["state"], x["source"]) for x in lines] == [("duty:tick", "done", "schedule")]
 
 
+async def test_due_rules_skip_removed_rows_and_admit_remaining_slots_once(broker, monkeypatch):
+    async with client(console_app()) as c:
+        duty = (await c.post(f"{BASE}/rules/duty/surviving", json=DUTY)).json()
+        plan = (await c.post("/console/api/studio/plans/surviving", json=PLAN)).json()
+
+    now = st.clock()
+    await st.put(routing.DUTY, "surviving", {**duty, "next": now})
+    await st.put("plan", "surviving", {**plan, "enabled": True, "next": now})
+    load_rows = st.rows
+
+    async def inventory(kind, *args, **kwargs):
+        rows = await load_rows(kind, *args, **kwargs)
+        if kind == "plan" or kind == routing.DUTY:
+            return [{"id": "removed", "enabled": True, "source": "schedule", "next": now}, *rows]
+        return rows
+
+    monkeypatch.setattr(st, "rows", inventory)
+    await scheduler.due()
+    await routing.due(st.clock())
+    await scheduler.due()
+    await routing.due(st.clock())
+    assert [row["plan"] for row in await st.rows("run")] == ["surviving"]
+    assert [row["duty"] for row in await store.rows()] == ["surviving"]
+    assert broker.calls == []
+
+
 @pytest.mark.parametrize("timing", [
     {"kind": "interval", "interval_minutes": 1},
     {"kind": "cron", "cron": "15 9 * * MON-FRI"},
