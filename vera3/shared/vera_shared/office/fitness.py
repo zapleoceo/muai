@@ -22,6 +22,7 @@ from vera_shared.office.agent_names import place_title
 from vera_shared.office.device_places import places
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_estimates import pm_rows
 from vera_shared.room.personal import is_personal
 from vera_shared.timeutil import utc_naive_now
 
@@ -107,8 +108,15 @@ async def card_needs(db: AsyncSession, task: Task) -> Needs:
     if task.room != office_room() or task.task_id.startswith(VOICE) or is_personal(task):
         return Needs()
     text = "\n".join(part for part in await device_route.owner_text(db, task) if part)
-    return text_needs(text, inbox_profile(task) or direct_role(text), refs=task.refs, paths=task.paths,
-                      project=task.project)
+    needs = text_needs(text, inbox_profile(task) or direct_role(text), refs=task.refs, paths=task.paths,
+                       project=task.project)
+    if needs.code and not task.paths and task.created_by == "intake":
+        policy = (await pm_rows(db, [task])).get((task.room, task.task_id), {})
+        review = policy.get("ci_deploy_review")
+        if isinstance(review, dict) and review.get("ci_event_id") == policy["ci_event_id"]:
+            # The server already turned this incident into a release check. PR links are proof for reading.
+            return replace(needs, code=False)
+    return needs
 
 
 def computer(reg: Reg) -> str:

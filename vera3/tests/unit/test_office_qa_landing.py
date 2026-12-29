@@ -409,11 +409,18 @@ async def test_manual_checkout_fallback_records_the_tested_tree(engine, github, 
     else:
         await qa_verdict.missing_checkout("main", "code", revision, github.pull["base"]["sha"])
     fallback = (await events(engine, "qa_fallback"))[-1]
+    if legacy:
+        async with engine() as db:
+            technical = await db.get(RoomTaskEventRow, fallback.id)
+            technical.data = {key: value for key, value in technical.data.items() if key != "checkout_fallback"}
+            technical.text = "Привязка сборки не подтверждена."
+            await db.commit()
     taken = await qa_take.take("main", "code", fallback.id, SHA, "claude-duet")
     if legacy:
         async with engine() as db:
             reserve = await db.get(RoomTaskEventRow, taken["revision"])
             assert reserve.data["submission"] == revision
+            assert reserve.data["checkout_fallback"] is True
             reserve.data = {key: value for key, value in reserve.data.items() if key != "checkout_fallback"}
         with pytest.raises(TaskBusy, match="checkout"):
             await qa_verdict.finish("main", "code", taken["revision"], True, "Проверен исходный PR",

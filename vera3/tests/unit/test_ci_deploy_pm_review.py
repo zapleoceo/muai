@@ -15,6 +15,7 @@ from test_office_ci_incident_close import (
     rows,
 )
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.office import fitness
 from vera_shared.office.mail_intake import ci_close, ci_github, ci_resolve
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE
 from vera_shared.office.pm_intake import KIND
@@ -55,6 +56,9 @@ async def test_drift_requires_actual_pm_estimate(sqlite_db, github, monkeypatch)
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "sim")
     broker = subscription(monkeypatch, registered=False)
     await setup_sim(sqlite_db, github)
+    original = await card(sqlite_db)
+    async with sqlite_db() as s:
+        assert (await fitness.card_needs(s, original)).code
     old = await st.require(KIND, CARD)
     await st.put(KIND, CARD, dict(old, estimate_draft="Implement the old fix"))
     async with ci_github.client(github.transport()) as http:
@@ -81,6 +85,21 @@ async def test_drift_requires_actual_pm_estimate(sqlite_db, github, monkeypatch)
     assert doc["goal"] in result["brief"] and "штатный CI/CD" not in result["brief"]
     row = await card(sqlite_db)
     assert row.status == "open" and row.auto_pickup and not row.lease_holder
+    async with sqlite_db() as s:
+        needs = await fitness.card_needs(s, row)
+        assert not needs.code and needs.project == "SIM"
+
+    async def check_pick(_db, _now, project, goal, *, needs, **_changes):
+        assert project == "SIM" and "PR #191" in goal
+        assert needs is not None and not needs.code and needs.project == "SIM"
+        return {}
+
+    with monkeypatch.context() as check_first_pick:
+        check_first_pick.setenv("OFFICE_SELF_PICKUP", "muai")
+        check_first_pick.setattr(office_pm.selection, "pm_routes", check_pick)
+        async with sqlite_db() as s:
+            assert await office_pm.executor(s, result) is None
+
     assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
     events = await rows(sqlite_db, Event, Event.kind == "metadata_updated")
     assert sum(e.data.get("action") == "ci_deploy_review" for e in events) == 1

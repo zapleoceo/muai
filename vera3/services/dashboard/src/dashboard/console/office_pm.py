@@ -98,8 +98,11 @@ async def executor(db, live: dict, lacking: Counter | None = None) -> tuple[str,
     project, goal = live["project"], live["title"] + " " + live["goal"]
     pool = (None if common_pool.device_closed(project, live["title"], live["goal"])
             else common_pool.evidence(project, live["id"], private_project(project)))
+    needs = None
+    if live.get("ci_deploy_review") and (card := await db.get(Task, (office_room(), live["id"]))):
+        needs = await fitness.card_needs(db, card)
     routes = await selection.pm_routes(db, utc_naive_now(), project, goal, common_pool=bool(pool),
-                                       skip_task=live["id"], models=live.get("models") or (),
+                                       skip_task=live["id"], needs=needs, models=live.get("models") or (),
                                        lacking=lacking)
     target = next((name for name in routes if name != selection.PM), None)
     return (target, routes[target], pool if routes[target].pooled else None) if target else None
