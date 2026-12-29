@@ -71,8 +71,8 @@ async def test_old_cards_make_one_message_after_the_first_pause(sqlite_db):
     assert not await _send(send, NOW - HOUR)
     assert await _send(send, NOW)
     html, plain = send.await_args.args
-    assert "Офиса: 8" in plain and plain.count("•") == 5 and "Ещё задач: 2" in plain
-    assert "Личных и семейных: 1" in plain and "подарок" not in html + plain
+    assert "Офиса: 7" in plain and plain.count("•") == 5 and "Ещё задач: 2" in plain
+    assert "ичных" not in plain and "подарок" not in html + plain  # they have their own line
     assert '<a href="https://my.zapleo.com/#task:main:c0">Задача c0</a>' in html
     assert not await _send(send, NOW + 3 * HOUR)
     send.assert_awaited_once()
@@ -147,14 +147,14 @@ async def test_an_answer_of_pm_is_not_shown_as_yours(sqlite_db):
     assert (await _waiting(sqlite_db))["c"].reason.startswith("PM ответил")
 
 
-async def test_words_of_other_people_and_private_projects_stay_in_office(sqlite_db):
-    await _add(sqlite_db, _card("vera-inbox-7", title="Тайный бриф"), _card("help-vc-1", title="Тайный бриф"),
+async def test_owner_sees_what_a_card_is_about_and_private_projects_stay_in_office(sqlite_db):
+    await _add(sqlite_db, _card("vera-inbox-7", title="Счёт от Марии"), _card("help-vc-1", title="Код входа 483920"),
                _card("pc", title="Тайный бриф", project="dot-pc"))
     send = AsyncMock(return_value=11)
     assert await _send(send, NOW)
     html, plain = send.await_args.args
-    assert "Тайный" not in html + plain and "Личных и семейных: 1" in plain
-    assert "Входящее, проект Vera" in plain and "Голосовая просьба, проект Vera" in plain
+    assert "Тайный" not in html + plain and "Офиса: 2" in plain
+    assert "Счёт от Марии" in plain and "483920" not in html + plain and "текст не показан" in plain
 
 
 async def test_pass_is_bounded_and_goes_on_from_the_same_place(sqlite_db, monkeypatch):

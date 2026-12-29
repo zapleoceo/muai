@@ -48,7 +48,7 @@ def test_static_plan_overrides_only_quick_checks():
     assert '[ "$static_only" != true ]' in plan
     assert 'quick=\'{"unit":[],"browser":[]}\'' in plan
     assert "static_only != 'true'" in jobs["image-plan"]["if"]
-    smoke = next(step for step in jobs["quality"]["steps"] if step.get("name", "").startswith("Monitor smoke"))
+    smoke = next(step for step in jobs["docs"]["steps"] if step.get("name", "").startswith("Monitor smoke"))
     assert "static_only != 'true'" in smoke["if"]
     assert "outputs.full == 'true'" in smoke["if"]
     assert "full-after-merge" not in jobs["deploy"]["needs"]

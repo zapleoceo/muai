@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 from starlette.routing import compile_path
+from vera_shared.office import personal_keepers
 from vera_shared.pult_bridge import ACTOR, SEAT, VIA_MCP
 from vera_shared.redact_view import redact_tree
 
@@ -130,6 +131,7 @@ class ConsoleAPI:
         request = httpx.Request(verb, origin + path, params=data["query"], json=data["body"],
                                 headers={"Origin": origin})
         log.info("Owner MCP actor=%s operation=%s", actor, operation)
+        await personal_keepers.refresh()  # the reads below ask whether this agent runs personal cards
         async with httpx.ASGITransport(app=self._local) as transport:
             marker, caller, seat = VIA_MCP.set(True), ACTOR.set(actor), SEAT.set(data.get("seat"))
             try:
