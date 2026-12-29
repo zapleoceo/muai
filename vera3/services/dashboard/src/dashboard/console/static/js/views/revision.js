@@ -39,11 +39,11 @@ function confirmedStage(r) {
   return "Проверки пройдены · ждём слияния";
 }
 
-function line(r, detail) {
-  const base = "https://github.com/zapleoceo/" + r.repo;
-  const link = (path, text) => h("a", {href: base + path, target:"_blank", rel:"noopener noreferrer"}, text);
-  const title = r.repo + " #" + r.pr;
-  const name = detail ? link("/pull/" + r.pr, title) : title;
+const linkOf = (r) => (path, text) => h("a", {href: "https://github.com/zapleoceo/" + r.repo + path, target:"_blank", rel:"noopener noreferrer"}, text);
+const titleOf = (r) => r.repo + " #" + r.pr;
+
+function line(r) {
+  const link = linkOf(r), title = titleOf(r), name = link("/pull/" + r.pr, title);
   const report = r.sha && [
     r.sha.slice(0, 8), r.ci_run ? link("/actions/runs/" + r.ci_run, "CI " + CI[r.ci]) : "CI " + CI[r.ci],
     "Ревью " + REVIEW[r.review], r.deploy_run && link("/actions/runs/" + r.deploy_run, RELEASE[r.release]),
@@ -51,25 +51,31 @@ function line(r, detail) {
   ];
   const facts = [r.qa && "ОТК · " + QA[r.qa], r.expected && "В задаче " + r.expected.slice(0, 8),
     ...(report || [])].filter(Boolean);
-  return h("div", {class:detail ? "task-step" : "kmeta", "data-key": title},
+  return h("div", {class:"task-step", "data-key": title},
     h("b", {}, name), " · " + stage(r),
-    detail && facts.length ? h("small", {class:"task-by"}, ...facts.flatMap((x,i) => i ? [" · ", x] : [x])) : null);
+    facts.length ? h("small", {class:"task-by"}, ...facts.flatMap((x,i) => i ? [" · ", x] : [x])) : null);
 }
 
-export function revisions(item, detail = false) {
+/** Проверки, версии и прогоны каждого PR: для «Подробностей». */
+export function revisions(item) {
   const rows = item.revisions;
   if (!rows?.length) return null;
   return h("div", {"data-key":"revisions", "aria-label":"GitHub"},
-    rows.length > 1 ? h("b", {}, "Несколько PR · сверить связь с задачей") : null,
-    ...(detail ? rows : rows.slice(0, 2)).map(r => line(r, detail)),
-    !detail && rows.length > 2 ? "Ещё " + (rows.length - 2) : null);
+    rows.length > 1 ? h("b", {}, "Несколько PR · сверить связь с задачей") : null, ...rows.map(line));
+}
+
+/** Ссылки на PR и выкладку и этап словами, без версий и номеров прогонов. */
+export function revisionLinks(item) {
+  return (item.revisions ?? []).map((r) => h("li", {"data-key": titleOf(r)},
+    linkOf(r)("/pull/" + r.pr, titleOf(r)), h("span", {}, stage(r)),
+    r.deploy_run ? linkOf(r)("/actions/runs/" + r.deploy_run, "выкладка") : null));
 }
 
 /** The cache can change without a task event. Keep quiet refreshes away from hidden windows. */
 export function watchRevisions(root, refresh) {
   const timer = setInterval(() => {
     if (!root.isConnected) clearInterval(timer);
-    else if (!document.hidden && root.getClientRects().length && root.querySelector('[data-key="revisions"]')) {
+    else if (!document.hidden && root.getClientRects().length && root.querySelector('[data-key="revisions"], [data-revisions]')) {
       void refresh();
     }
   }, 90000);

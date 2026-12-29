@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 from contextlib import asynccontextmanager
@@ -237,3 +238,49 @@ async def test_the_journal_trigger_reports_a_new_free_card(pg_db, monkeypatch):
             await s.flush()
             await record_event(s, room="main", task_id="fresh", kind="created", agent="dot")
         assert await room_wake.wait_since(waiter, 10) and room_wake.version("Acer")
+
+
+async def test_dependency_done_signal_is_transactional_and_only_fires_on_transition(pg_db):
+    import asyncpg
+    from dashboard.dependency_ready import CHANNEL
+    from knowledge_pg_kit import DSN, run_sql
+    from vera_shared.db.models_room import RoomTaskRow
+
+    child = {"room": "project-room", "task_id": "child-17"}
+    update_status = text("UPDATE room_tasks SET status = :status WHERE room = :room AND task_id = :task_id")
+    heard: asyncio.Queue[str] = asyncio.Queue()
+    listener = await asyncpg.connect(DSN)
+
+    async def no_task_notification() -> None:
+        # A notification barrier on the same channel rules out already committed messages
+        # without a race-prone sleep. The callback queues messages in received order.
+        await listener.execute("SELECT pg_notify($1, 'test-barrier')", CHANNEL)
+        assert await asyncio.wait_for(heard.get(), NO_WAIT_S) == "test-barrier"
+
+    try:
+        await run_sql(listener, "156_office_dependency_done.sql")
+        await listener.add_listener(CHANNEL, lambda *args: heard.put_nowait(args[-1]))
+        async with pg_db() as s:
+            s.add(RoomTaskRow(**child, created_by="codex"))
+            await s.flush()
+            await s.execute(update_status, child | {"status": "in_progress"})
+        await no_task_notification()
+
+        async with _open(pg_db, undo=True) as s:
+            await s.execute(update_status, child | {"status": "done"})
+            await no_task_notification()
+        await no_task_notification()
+
+        async with pg_db() as s:
+            await s.execute(update_status, child | {"status": "done"})
+            await no_task_notification()
+        assert json.loads(await asyncio.wait_for(heard.get(), NO_WAIT_S)) == ["project-room", "child-17"]
+        await no_task_notification()
+
+        async with pg_db() as s:
+            await s.execute(update_status, child | {"status": "done"})
+            await s.execute(text("UPDATE room_tasks SET title = 'renamed' WHERE room = :room AND task_id = :task_id"),
+                            child)
+        await no_task_notification()
+    finally:
+        await listener.close()

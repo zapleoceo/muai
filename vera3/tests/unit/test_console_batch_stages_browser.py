@@ -55,33 +55,33 @@ async def test_every_stage_is_named(served, chromium, sqlite_db, on, width) -> N
         def card(key: str, column: str):
             return board.locator(f"[data-column={column}] [data-task={key}]")
 
-        for key, column, status, stage in (
-                ("st-1", "work", "в работе", "Начата"),
-                ("st-2", "waiting", "ждёт очереди", "ждёт карточку st-1"),
-                ("st-3", "waiting", "выдана, не начата", "вместе с другими, отчётов ещё нет"),
-                ("st-4", "new", "вернули в очередь", "отчётов о работе не было")):
-            await expect(card(key, column).locator(".status")).to_contain_text(status)
-            await expect(card(key, column).locator("[data-batch]")).to_contain_text(stage)
-            await expect(card(key, column).locator("[data-batch]")).to_contain_text(":")  # the time
+        for key, column, stage in (
+                ("st-2", "waiting", "ждёт карточку st-1"),
+                ("st-3", "waiting", "вместе с другими, отчётов ещё нет"),
+                ("st-4", "new", "отчётов о работе не было")):
+            await expect(card(key, column).locator(".klast")).to_contain_text(stage)
+        await expect(card("st-1", "work").locator(".klast .kfoot")).to_contain_text(":")  # the time of the report
         for key in ("st-2", "st-3"):
             await expect(card(key, "waiting")).not_to_contain_text("в работе")
             await expect(card(key, "waiting")).not_to_contain_text("Контроль не назначен")
             assert "в работе" not in await card(key, "waiting").get_attribute("title")
-        await expect(card("st-4", "new")).not_to_contain_text("Исполнитель")
-        await expect(board.locator("[data-task=T-held] [data-batch]")).to_have_count(0)
+        await expect(card("st-4", "new").locator(".kwho")).to_have_text("Не назначен")
+        await expect(board.locator("[data-task=T-held] .klink")).to_have_count(0)
+        for key, column in (("st-1", "work"), ("st-2", "waiting"), ("st-3", "waiting")):  # одна пачка
+            await expect(card(key, column).locator(".klink")).to_have_text("А · 3")
+        await expect(card("st-4", "new").locator(".klink")).to_have_count(0)  # возвращённая из пачки вышла
         column = board.locator("[data-column=waiting]")
         await expect(column.locator(".kcol-title")).to_have_text("Ждут")
         await expect(column.locator(".count")).to_have_text("3")
-        await expect(board.locator("[data-column=work] [data-batch]")).to_have_count(1)
         await card("st-2", "waiting").scroll_into_view_if_needed()
-        for line in await board.locator("[data-batch]").all():
+        for line in await board.locator(".klast > p:not(.kfoot)").all():
             assert await line.evaluate("node => node.scrollWidth <= node.clientWidth")
         assert await browser.no_sideways_scroll(page)
         await browser.shot(page, f"{width}-batch-board")
 
         # the journal has an event about st-1 only, the card behind it changes too, without its number
         await mark_card(room="main", task_id="st-1", personal=True, agent="owner")
-        await expect(card("st-2", "waiting").locator("[data-batch]")).to_contain_text("ждёт другую карточку")
+        await expect(card("st-2", "waiting").locator(".klast")).to_contain_text("ждёт другую карточку")
         await expect(card("st-2", "waiting")).not_to_contain_text("st-1")
 
         await card("st-3", "waiting").click()
@@ -90,7 +90,7 @@ async def test_every_stage_is_named(served, chromium, sqlite_db, on, width) -> N
         await expect(state).to_contain_text("отчётов ещё нет")
         assert "tone-wait" in await state.get_attribute("class")
         people = page.locator('[data-card="task:main:st-3"] .task-people')
-        await expect(people.locator(".task-now .task-label")).to_have_text("Назначен")
+        await expect(people.locator("dt").first).to_have_text("Назначен")
         await expect(people).not_to_contain_text("В работе")
         await browser.shot(page, f"{width}-batch-card")
         assert errors == []

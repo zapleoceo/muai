@@ -147,7 +147,7 @@ async def test_answer_done_without_answer_closes_the_question(served, chromium, 
     await asyncio.wait_for(late.done.wait(), 10)
     await page.clock.run_for(31000)
     await expect(ask).to_have_count(0)
-    await expect(card.locator(".story-text").filter(has_text="Да, берём").first).to_be_visible()
+    await expect(card.locator(".story-text").filter(has_text="Да, берём").first).to_be_attached()
     await expect(card.get_by_text(UNKNOWN)).to_have_count(0)
     late.free.set()
 
@@ -175,7 +175,7 @@ async def test_note_done_without_answer_leaves_no_draft(served, chromium, width)
     await card.get_by_role("button", name="Сохранить замечание").click()
     await asyncio.wait_for(late.done.wait(), 10)
     await page.clock.run_for(31000)
-    await expect(card.locator(".story-text").filter(has_text="Проверить на телефоне")).to_be_visible()
+    await expect(card.locator(".story-text").filter(has_text="Проверить на телефоне")).to_be_attached()
     await expect(card.get_by_label("Замечание", exact=True)).to_have_value("")
     await expect(card.get_by_text(UNKNOWN)).to_have_count(0)
     late.free.set()
@@ -274,7 +274,7 @@ async def test_question_close_without_answer(served, chromium, width, done):
     await ask.get_by_role("button", name="Снять вопрос").click()
     if done:
         await expect(ask).to_have_count(0)
-        await expect(card.locator(".story-text").filter(has_text="Уже решили сами")).to_be_visible()
+        await expect(card.locator(".story-text").filter(has_text="Уже решили сами")).to_be_attached()
         return
     await expect(ask.get_by_text(UNKNOWN)).to_be_visible()
     await answer_from_elsewhere()

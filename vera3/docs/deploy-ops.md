@@ -128,21 +128,27 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Migrations are never rolled back.
 6. **`notify` job** — if ANY job above failed or was cancelled on a
    non-PR run, DMs the owner via the bot (`TELEGRAM_BOT_TOKEN_VERA`,
-   `OWNER_TELEGRAM_ID`) with the names of the failed jobs, the state of production
-   and the revert command. The Office incident card carries the same command
+   `OWNER_TELEGRAM_ID`) in plain Russian: what failed, which version works, who fixes it, the link.
+   The names of the failed jobs and the revert command stay in the run summary. The Office incident
+   card carries the same command
    ([office-mail-intake.md](office-mail-intake.md)).
 
 ### What gates a release, and where the full suite runs
 
 Decision of the owner, 29.12.2026. A pull request gets the quick check only: the tests affected by the
 changed files, the tests on Postgres (`tests/integration`, `tests/pg`: all of them when server Python or
-a migration changed, otherwise the changed ones), and the affected screens in Chromium. A green
+a migration changed, otherwise the changed ones), and the affected screens in Chromium.
+Changed server code also takes the unit tests up to three imports away (at most 150 files) and the
+shared guards of `affected_tests.py`. Any change under `console/static/` runs all Chromium tests in the
+eight groups: which tests open a screen cannot be read from the code (#1307, #1305). A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
 After the deploy of a merge the `full-after-merge` job starts `deploy.yml` with `background=true`: all
 server and Chromium groups on `master`, no deploy, nothing waits for it. One such run goes at a time and
-only the newest one waits, so it can cover several merges. A red one reaches the owner through `notify`.
+only the newest one waits, so it can cover several merges; a full run started for a branch has its
+own queue. `sqlite_db` creates the tables once per process and hands every test a copy of that file:
+creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
 Images are built early only when a Dockerfile or a dependency list changed; otherwise the deploy builds
 them and returns the previous ones if they fail. Migrations are never rolled back.
 
@@ -236,6 +242,10 @@ A batch is still possible when several changes must ship together:
    for exactly that commit from a branch of this repository, with `docs` and `quality` green (a red
    test job makes the run red). The base, the resulting tree and the age of the run are not compared.
    The normal push runs docs, quality and deployment with its health checks.
+
+The docs job records the source pull request number, head and attempt in the
+`qa-source-pr` artifact for checks targeting `master`. This evidence remains
+available when GitHub clears the run's pull request association after merge.
 
 If the merged pull request has no such run, the
 push stops before deployment. For recovery, run `gh workflow run deploy.yml --ref master`

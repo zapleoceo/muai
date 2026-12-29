@@ -110,10 +110,9 @@ async def test_titles_follow_the_board(served, chromium, width, monkeypatch) -> 
         await expect(release_detail).to_be_visible()
         await expect(root.locator("[data-column=done] .kcol-role")).to_have_count(0)
         wait = root.locator("[data-column=waiting]")
-        await expect(wait.locator("[data-task=t-1] [data-wait-what]")).to_contain_text("Проверки GitHub")
-        await expect(wait.locator("[data-task=t-1] [data-wait-next]")).to_contain_text("Срок")
-        await expect(wait.locator("[data-task=t-owner] [data-wait-what]")).to_contain_text("ответа Дмитрия")
-        await expect(wait.locator("[data-task=t-owner] [data-wait-by]")).to_contain_text("Ответ Дмитрия")
+        await expect(wait.locator("[data-task=t-1] .klast")).to_contain_text("Ждёт: Проверки GitHub")
+        await expect(wait.locator("[data-task=t-1] .ktime")).to_contain_text("до ")
+        await expect(wait.locator("[data-task=t-owner] .klast")).to_contain_text("ответа Дмитрия")
         for column in ("new", "stuck", "done"):
             await expect(root.locator(f"[data-column={column}] .kcol-range")).to_have_count(0)
         columns = await root.locator(".board > .kcol").evaluate_all("""nodes => nodes.map(node => {

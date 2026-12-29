@@ -52,6 +52,7 @@ async def test_source_in_place(served, chromium, sqlite_db, width):
     try:
         requests = []
         page.on("request", lambda req: requests.append(req.url))
+        await page.locator("[data-key=details] > summary").click()
         source = page.locator(".task-source").first
         summary = source.locator(":scope > summary")
         await summary.wait_for()
@@ -106,6 +107,7 @@ async def test_source_safe_content_and_unavailable(served, chromium, sqlite_db):
             return None
 
         await page.route("**/api/inbox/*/message", respond)
+        await page.locator("[data-key=details] > summary").click()
         source = page.locator(".task-source").first
         await source.locator(":scope > summary").click()
         first = source.get_by_text("Сообщение 1")

@@ -389,7 +389,7 @@ async def test_a_single_card_and_the_queries_are_as_before(sqlite_db, monkeypatc
 
 
 async def test_the_price_of_recorded_work_is_as_before(sqlite_db, monkeypatch) -> None:
-    """Counted without recorded work; one query of the card reads the executor's passport."""
+    """Counted without recorded work; one query of the card reads the executor's passport, one the cards that wait for it."""
     async def count(paths) -> dict:
         found = {}
         for path in paths:
@@ -398,7 +398,7 @@ async def test_the_price_of_recorded_work_is_as_before(sqlite_db, monkeypatch) -
         return found
 
     monkeypatch.delenv("OFFICE_PM_BATCHES", raising=False)
-    before = {"desktop/gantt": 5, "agent-usage": 3, "tasks/main/a1": 18}
+    before = {"desktop/gantt": 5, "agent-usage": 3, "tasks/main/a1": 19}
     await _add(sqlite_db, *_family(2))
     one = await _join("One")
     await _ask(one)
@@ -408,7 +408,7 @@ async def test_the_price_of_recorded_work_is_as_before(sqlite_db, monkeypatch) -
         await report_run(room="main", task_id="a1", agent="dot", instance=one, state=state, usage=used,
                          fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
     marked = await count(before)
-    assert marked == {**before, "tasks/main/a1": 19}  # the journal is read once, 20 would mean twice
+    assert marked == {**before, "tasks/main/a1": 20}  # the journal is read once, 21 would mean twice
 
 
 async def test_the_price_of_batches_is_constant(sqlite_db, on) -> None:  # noqa: F811

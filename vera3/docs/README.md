@@ -193,6 +193,7 @@
 | [office-hourly.md](./office-hourly.md) | Часовой отчёт |
 | [office-journal.md](./office-journal.md) | Журнал работы Офиса |
 | [office-wait-reason.md](./office-wait-reason.md) | Причина ожидания на карточке |
+| [console-board-cards.md](./console-board-cards.md) | Карточка на доске и связки карточек |
 | [office-kanban.md](./office-kanban.md) | Доска Офиса |
 | [office-telemetry.md](./office-telemetry.md) | Дашборд Офиса по фактам |
 | [task-effort.md](./task-effort.md) | Исполнители, время и токены в карточке |

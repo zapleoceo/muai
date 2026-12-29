@@ -38,7 +38,7 @@ async def test_pause_in_one_click_with_undo(served, chromium):  # noqa: F811
     await card.locator("[data-action='resume']").wait_for()
     await no_reason_form(card)
     await card.get_by_role("status").filter(has_text="Задача на паузе").wait_for()
-    await card.locator(".story-text").filter(has_text=DEFAULT).first.wait_for()
+    await card.locator(".story-text").filter(has_text=DEFAULT).first.wait_for(state="attached")
     await card.get_by_role("button", name="Вернуть как было", exact=True).click()
     await card.locator("[data-action='pause']").wait_for()
     await card.get_by_role("status").filter(has_text="Действие отменено. Пауза снята").wait_for()

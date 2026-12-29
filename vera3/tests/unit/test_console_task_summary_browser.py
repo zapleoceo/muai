@@ -121,7 +121,13 @@ async def test_revision_summary(served, chromium, width):
                 "sha": "b" * 40, "ci": "success", "review": "pass", "qa": "qa_submitted", "checked": _at(minutes=-2)}
     page, card, errors = await _open(chromium, served, width, {"case": "work", "revisions": [revision]})
     try:
+        links = card.locator(".task-links")
+        await expect(links.locator("a").first).to_have_attribute("href", "https://github.com/zapleoceo/muai/pull/1033")
+        await expect(links).to_contain_text("Выпущено · сверить с ОТК")
+        await expect(links).not_to_contain_text("bbbbbbb")  # версия и номера прогонов ниже
         facts = card.locator("[data-key=revisions]")
+        await expect(facts).to_be_hidden()
+        await card.locator("[data-key=details] > summary").click()
         await expect(facts).to_contain_text("Выпущено · сверить с ОТК")
         await expect(facts.locator("a")).to_have_attribute("href", "https://github.com/zapleoceo/muai/pull/1033")
         await expect(facts).to_contain_text("Ревью PASS")
@@ -161,6 +167,7 @@ async def test_state_line_and_path(served, chromium, case, width):
             await expect(card.locator("[data-key=step-next]")).to_have_count(0)
         if case == "work":
             await expect(card.locator("[data-key=step-next]")).to_contain_text("Подключить адрес")
+        await expect(current).to_be_hidden()
         if case == "done":  # одобрение без записи о выкладке не рисуется пройденным выпуском
             marks = await card.locator(".task-path li").evaluate_all("rows => rows.map(r => r.dataset.mark)")
             assert marks == ["past", "past", "past", "unknown", "now"]
@@ -171,14 +178,14 @@ async def test_state_line_and_path(served, chromium, case, width):
             await expect(card.locator("[data-key=step-done] .task-text")).to_have_text(
                 "Чтение репозиториев через Хаб работает. Запись пока закрыта.")
             seen = await card.locator(".task-head, .task-summary").evaluate_all("nodes => nodes.map(n => n.innerText).join(' ')")
-            for noise in ("broker", "51636207235", "c11aaf7", "|", "Первая оценка", "не отмечено", "Подтверждённая"):
+            for noise in ("broker", "51636207235", "c11aaf7", "|", "Первая оценка", "не отмечено", "Подтверждённая", "Токены"):
                 assert noise not in seen, noise
             full = card.locator("[data-key=state] .task-full")
             await expect(full).to_be_hidden()
             assert await full.text_content() == BLOCK
         if case == "new":
             for part in ("time", "step-done", "step-next", "performers"):
-                await expect(card.locator(f".task-summary [data-key={part}]")).to_have_count(0)
+                await expect(card.locator(f"[data-key={part}]")).to_have_count(0)
         assert await card.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
         assert await browser.no_sideways_scroll(page)
         await browser.shot(page, f"{case}-dark-{width}")
@@ -198,24 +205,20 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
     state = {"case": "work"}
     page, card, errors = await _open(chromium, served, 1280, state)
     try:
-        people = card.locator(".task-people").first
-        person = people.locator(":scope > .task-person")
-        now = people.locator(".task-now")
-        await expect(person).to_have_count(3)
-        await expect(now).to_have_count(1)
-        await expect(now).to_contain_text("Исполнитель")
-        await expect(now.locator(".executor-pill")).to_contain_text("Claude, Acer: Запуск сайта Claude Opus 5.6")
-        await expect(people.locator("[data-key=Duet_Night]")).to_contain_text("–")
+        people = card.locator(".task-people")
+        assert await people.locator("dt").all_inner_texts() == ["Исполнитель", "Взята", "Осталось"]
+        await expect(people.locator(".executor-pill")).to_contain_text("Claude, Acer: Запуск сайта Claude Opus 5.6")
+        details = card.locator("[data-key=details]")
+        await details.locator("> summary").focus()
+        await page.keyboard.press("Enter")
+        assert await details.evaluate("e => e.open")
+        formers = card.locator("[data-key=formers]")
+        await expect(formers.locator(":scope > .task-person")).to_have_count(3)
+        await expect(formers.locator("[data-key=Duet_Night]")).to_contain_text("–")
         label = (await card.locator(".task-time [role=img]").get_attribute("aria-label")).replace("\xa0", " ")
         assert label == "Время с карточкой: работа 2 ч 12 мин, ожидание 2 ч 30 мин, нет данных от 1 ч 18 мин"
         totals = (await card.locator(".task-totals").inner_text()).replace("\xa0", " ").split("\n")
-        assert [t for t in totals if t.strip()] == ["Потрачено времени", "не меньше 2 ч 12 мин", "Осталось", "не больше 48 мин",
-                                                    "Токены", "≥ 1 250 400"]
-
-        folded = card.locator("[data-key=step-done]")
-        await folded.locator("summary").focus()
-        await page.keyboard.press("Enter")
-        assert await folded.evaluate("e => e.open")
+        assert [t for t in totals if t.strip()] == ["Потрачено времени", "не меньше 2 ч 12 мин", "Токены", "≥ 1 250 400"]
         others = card.locator("[data-key=performers]")
         await others.locator("summary", has_text="ещё 5").click()
         await expect(others).to_contain_text("Codex")
@@ -231,7 +234,7 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
         await expect(card.locator(".task-state .status")).to_have_text("Ждёт")
         await expect(card.locator(".task-bar i")).to_have_count(2)
         await expect(inner).not_to_contain_text("Отвечает")  # второго имени нет и при чужом responsible
-        for key in ("step-done", "performers", "service"):
+        for key in ("details", "performers", "service"):
             assert await card.locator(f"[data-key={key}]").evaluate("e => e.open"), key
         assert errors == []
     finally:
@@ -278,13 +281,12 @@ async def test_server_agent_without_passport_has_a_name(served, chromium, holder
     """Код broker-claude не виден ни у нынешнего исполнителя, ни среди прежних."""
     page, card, errors = await _open(chromium, served, 1280, {"case": "server" if holder is None else "server-before"})
     try:
-        people = card.locator(".task-people").first
         if holder is None:
-            await expect(people.locator(".task-now .executor-pill")).to_have_text(
-                "Claude, сервер модель неизвестна")
-        before = people.locator("[data-key=broker-codex]")
-        await expect(before.locator("b")).to_have_text("Codex, сервер")
-        await expect(people).not_to_contain_text("broker-")
+            await expect(card.locator(".task-people .executor-pill")).to_have_text("Claude, сервер модель неизвестна")
+        formers = card.locator("[data-key=formers]")
+        await expect(formers.locator("[data-key=broker-codex] b")).to_have_text("Codex, сервер")
+        for part in (formers, card.locator(".task-people")):
+            await expect(part).not_to_contain_text("broker-")
         assert errors == []
     finally:
         await page.context.close()
@@ -297,7 +299,7 @@ def _row(ident: str, state: str, label: str, responsible: str | None = None, hol
 
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_board_names_the_executor_once(served, chromium, width):
-    """На доске одна плашка исполнителя, а ожидание срока отличается цветом от других состояний."""
+    """На карточке доски одно имя: кто делает или за кем ход."""
     me = {"agent": "claude", "session": "Acer_Project_Cleanup", "account": None, "lease_until": _at(hours=1),
           "passport": {"name": "Claude, Acer: Порядок", "model": "Claude Opus 5.6"}}
     items = [
@@ -314,23 +316,16 @@ async def test_board_names_the_executor_once(served, chromium, width):
         await page.evaluate("location.hash = '#tasks'")
         await page.reload()
         board = browser.view(page, "tasks").locator(".board")
-        for ident, lines in {
-            "same": ["Исполнитель Claude, Acer: Порядок Claude Opus 5.6"],
-            "two": ["Исполнитель Claude, Acer: Порядок Claude Opus 5.6"],
-            "until": ["Назначен Codex Asus модель неизвестна"],
-            "free": ["Требуется назначение PM"], "stop": ["Назначен Дима"],
+        for ident, name in {
+            "same": "Claude, Acer: Порядок", "two": "Claude, Acer: Порядок", "until": "Codex Asus",
+            "free": "Не назначен", "stop": "Дима",
         }.items():
-            await expect(board.locator(f"[data-task={ident}] .executor-line")).to_have_text(lines)
+            await expect(board.locator(f"[data-task={ident}] .kwho")).to_have_text(name)
         await expect(board).not_to_contain_text("Acer_Project_Cleanup")
         await expect(board).not_to_contain_text("Отвечает")
         await expect(board.locator("[data-task=two]")).not_to_contain_text("Дот")
-        await expect(board.locator("[data-task=review] .executor-line")).to_have_count(0)
-        await expect(board.locator("[data-task=review]")).not_to_contain_text("Исполнитель не назначен")
         for theme in ("dark", "light"):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", theme == "dark")
-            colours = await board.locator(".status").evaluate_all("nodes => nodes.map(n => [n.closest('[data-task]').dataset.task, getComputedStyle(n).color])")
-            found = {ident: colour for ident, colour in colours if ident not in ("two", "review")}
-            assert len(found) == len(set(found.values())) == 4, found
             await browser.shot(page, f"board-{theme}-{width}")
             await board.locator("[data-task=until]").scroll_into_view_if_needed()
             await browser.shot(page, f"board-wait-{theme}-{width}")
