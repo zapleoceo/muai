@@ -20,8 +20,10 @@ from vera_shared.finance.deposit_repo import (
     TOPUP,
 )
 
+from dashboard.console.finance import poster_coverage
+
 # Основание хранится в raw.proof. Своей операцию делают client и payee, остальное — повод спросить.
-BY_CLIENT, BY_PAYEE, BY_MENTION, BY_ID = "client", "sole_payee", "mention", "listed"
+BY_CLIENT, BY_PAYEE, BY_MENTION, BY_ID = "client", "verified_full_payee", "mention", "listed"
 Point = tuple[datetime, Decimal]
 # Всё, что в комментарии выплаты не называет получателя. Назначение расхода оставляем для проверки.
 _NOT_A_PAYEE = [re.compile(pattern) for pattern in (
@@ -33,12 +35,12 @@ _NOT_A_PAYEE = [re.compile(pattern) for pattern in (
 )]
 
 
-def is_only_payee(comment: str, names: Collection[str]) -> bool:
+def is_only_payee(comment: str, verified_name: str) -> bool:
     """В комментарии выплаты один получатель, и это владелец. Любое лишнее слово — уже не «только он»."""
     rest = comment.casefold()
     for pattern in _NOT_A_PAYEE:
         rest = pattern.sub(" ", rest)
-    return " ".join(rest.split()) in names
+    return len(verified_name.split()) >= 2 and " ".join(rest.split()) == verified_name
 
 
 @dataclass(frozen=True)
@@ -75,18 +77,19 @@ def _drained(row: Mapping) -> bool:
             and Decimal(str(row["check_sum"])) > -Decimal(str(row["amount"])) > 0)
 
 
-def _proven(rows: Iterable[Mapping], verdicts: Mapping[object, bool | None], points: Iterable[Point]) -> set[object]:
+def _proven(rows: Iterable[Mapping], verdicts: Mapping[object, bool | None], points: Iterable[Point],
+            covered: poster_coverage.Window) -> set[object]:
     """Пополнения, без которых остаток не сходится: между двумя известными остатками не хватает ровно этой суммы."""
     rows = [r for r in rows if r["op"] in (OP_TYPE, TOPUP) and r["state"] in (CHARGED, MISSING)]
     # Карточка клиента заводится с пустым депозитом, поэтому до первой операции на нём ноль.
-    known = sorted([(datetime.min.replace(tzinfo=UTC), Decimal(0)), *points,
+    known = sorted([(poster_coverage.ORIGIN, Decimal(0)), *points,
                     *((r["at"], Decimal(0)) for r in rows if _drained(r))])
     times, windows = [at for at, _ in known], defaultdict(list)
     for row in rows:
         windows[bisect_left(times, row["at"])].append(row)
     found = set()
     for n, inside in windows.items():
-        if n == len(known) or any(r["state"] == MISSING for r in inside):
+        if not n or n == len(known) or not covered(times[n - 1], times[n]) or any(r["state"] == MISSING for r in inside):
             continue
         amounts = {r["id"]: Decimal(str(r["amount"])) for r in inside}
         gap = known[n][1] - known[n - 1][1] - sum(amounts[r["id"]] for r in inside if verdicts[r["id"]])
@@ -112,12 +115,12 @@ def _proven(rows: Iterable[Mapping], verdicts: Mapping[object, bool | None], poi
 
 
 def owners(rows: Collection[Mapping], decisions: Mapping[str, Mapping], points: Iterable[Point],
-           *, complete: bool = True) -> dict[object, Owner]:
+           *, covered: poster_coverage.Window | None = None) -> dict[object, Owner]:
     """Чеки Poster отдаёт по id клиента. Для операций кафе решение владельца сильнее правила."""
     rule = {r["id"]: (r["op"] in (OP_TYPE, ORDER) or (r["op"], r["proof"]) in
                       ((TOPUP, BY_CLIENT), (DIVIDEND, BY_PAYEE))) for r in rows}
     answers = {r["id"]: decided(r, decisions) for r in rows}
     verdicts = {ident: answers[ident] if answers[ident] is not None else sure or None for ident, sure in rule.items()}
-    proven = _proven(rows, verdicts, points) if complete else set()
+    proven = _proven(rows, verdicts, points, covered) if covered else set()
     return {ident: Owner(True if ident in proven else mine, rule[ident] or ident in proven)
             for ident, mine in verdicts.items()}

@@ -17,6 +17,7 @@ from vera_shared.finance.deposit_repo import (
 from dashboard.console.finance import (
     balances,
     poster,
+    poster_coverage,
     poster_names,
     poster_owner,
     poster_review,
@@ -42,6 +43,8 @@ async def _reconciled(rows: list[dict], doc: dict, owners: dict, state: dict[str
     inside = [(r, owners[r["id"]].mine) for r in rows if r["op"] in (OP_TYPE, TOPUP) and start < r["at"] <= end]
     read = {name: state.get(name) for name in (poster.CLIENT, poster_names.CHECKS, poster.CASHFLOW)}
     gaps = [text for text, missing in (
+        ("не весь срок прочитан по чекам и пополнениям",
+         not poster_coverage.verified(doc, poster.coverage_stream())(start, end)),
         ("остаток давно не читался", not poster_status.fresh(read[poster.CLIENT])),
         ("чеки не прочитаны до конца срока", not poster_status.covers(read[poster_names.CHECKS], end) or not poster_status.has(rows, OP_TYPE, ORDER)),
         ("пополнения не читаются", not poster.reads(TOPUP)),
@@ -67,7 +70,8 @@ async def decide(change: poster_review.Decision) -> dict:
     doc = await poster_review.load(scope)
     rows = await deposit_repo.entries(poster_names.SOURCE + ":" + scope)
     owners = poster_owner.owners([*(r for r in rows if r["id"] != row["id"]), row], doc.get("decisions", {}), await _points(),
-                                complete=not (doc.get("pending") or doc.get("unclear")))
+                                covered=None if doc.get("pending") or doc.get("unclear") else
+                                poster_coverage.verified(doc, poster.coverage_stream()))
     return poster_rows.item(row, owners[row["id"]])
 
 
@@ -81,7 +85,8 @@ async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
     doc = await poster_review.load(scope)
     history, flow = await deposit_repo.entries(poster_names.SOURCE + ":" + scope), state.get(poster.CASHFLOW)
     owners = poster_owner.owners(history, doc.get("decisions", {}), await _points(),
-                                complete=not (doc.get("pending") or doc.get("unclear")))
+                                covered=None if doc.get("pending") or doc.get("unclear") else
+                                poster_coverage.verified(doc, poster.coverage_stream()))
     rows = [r for r in history if str(r["day"]) <= through]
     connection = {"account": poster_names.ACCOUNT, "currency": poster.CURRENCY, "connection": "Poster",
                   "contact": contact.replace(tzinfo=UTC).isoformat() if contact else None}
