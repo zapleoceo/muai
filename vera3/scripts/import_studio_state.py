@@ -88,7 +88,7 @@ async def pin_seed_steps(found: dict[str, list[Row]]) -> None:
         for step in plan["steps"]:
             if step["agent"] not in agents:
                 raise SystemExit(f"нет профиля E9 {step['agent']}: перенос отменён")
-            step.update(version=agents[step["agent"]]["version"], policy=revs[step["agent"]])
+            step["policy"] = revs[step["agent"]]
 
 
 async def merge(found: dict[str, list[Row]], *, write: bool) -> dict[str, list[str]]:

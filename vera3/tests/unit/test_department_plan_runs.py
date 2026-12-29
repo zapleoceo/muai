@@ -25,7 +25,7 @@ from dashboard.console.sla import summarize
 from dashboard.console.studio_team import api, engine, plans, scheduler, sources
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
-from studio_kit import FakeBroker, install_staff, patch_broker
+from studio_kit import FakeBroker, edit_agent, install_staff, patch_broker
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_registry import OfficeExecutorEventRow
 from vera_shared.db.models_room import RoomTaskEventRow
@@ -96,6 +96,16 @@ async def fire() -> st.Row:
 
 async def limit(value: int | None) -> None:
     await st.put("policy", AGENT, {**await st.policy(AGENT), "limit": value})
+
+
+async def test_scheduled_plan_uses_the_current_agent_version(broker):
+    """The agent was edited after the plan was saved, as with the BEER AI edition of 2027-01-02."""
+    fake, _ = broker
+    await edit_agent(AGENT, "Новая инструкция")
+    run = await fire()
+    assert run["state"] == "done", run["events"]
+    assert "Новая инструкция" in fake.calls[0][0]["persona"]
+    assert (await st.require("plan", "control"))["enabled"]
 
 
 async def test_scheduled_rotation_recovers_after_terminal_quota(broker, monkeypatch):

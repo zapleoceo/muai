@@ -53,7 +53,7 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
     !editing&&label("Шаблон",template),box("cols",label("Имя",name),label("ID агента",id,"От 2 символов, латиница")),
     label("Промпт агента",persona),
     label("Модель Брокера",model),free,h("label",{class:"row check"},active,"Активировать агента"),hint,
-    editing&&sub("После изменения проверьте и пересохраните процессы этого агента.")));
+    editing&&sub("Процессы этого агента со следующего этапа возьмут новую версию.")));
   function fill(){
     const options=catalog.filter(m=>m.eligible&&m.offered!==false).map(m=>[m.id,m.id]);
     const kept=catalog.some(m=>m.id===a.model&&m.eligible);

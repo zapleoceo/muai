@@ -121,5 +121,5 @@ async def test_seed_apply_pins_steps_to_e9(script, tmp_path):
             await st.put(kind, row["id"], {**row, "rev": 0})
     assert await script.run([str(tmp_path / "nothing.db"), "--from-seed", "--apply"]) == 0
     plan = await st.require("plan", "morning")
-    assert not plan["enabled"] and all(s["version"] == 1 and s["policy"] == 1 for s in plan["steps"])
+    assert not plan["enabled"] and all(s["policy"] == 1 for s in plan["steps"])
     assert (await st.policy("staff-atlas"))["limit"] is None

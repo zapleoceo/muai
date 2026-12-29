@@ -111,12 +111,11 @@ async def validate(plan: st.Row, agents: dict[str, st.Row], *, pin: bool = False
         agent = agents[key]
         if not agent["active"] and (not pin or plan["enabled"]):
             raise HTTPException(409, f"Включите агента «{agent['name']}»")
-        version = agent["version"]
         rev = (await st.policy(key))["rev"]
         if pin:
-            step.update(version=version, policy=rev)
-        elif step.get("version") != version or step.get("policy") != rev:
-            raise HTTPException(409, "Изменились агент или права. Проверьте и пересохраните процесс")
+            step["policy"] = rev
+        elif step.get("policy") != rev:
+            raise HTTPException(409, "Изменились права агента. Проверьте и пересохраните процесс")
         seen.add(key)
         previous = key
 
