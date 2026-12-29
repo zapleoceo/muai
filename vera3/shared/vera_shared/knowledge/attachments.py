@@ -106,4 +106,6 @@ class Attachments:
         if data is None or len(data) > MAX_BYTES:
             raise NotFound("attachment unavailable")
         await open_section(self.db, self.actor, section)
+        if await repo.bound_revision(self.db, section, asset_id) != revision:
+            raise NotFound("attachment unavailable")
         return media, data

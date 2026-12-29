@@ -95,6 +95,26 @@ async def test_section_closed_while_the_source_answers(database, operation, wait
         assert db.scalar(text("SELECT count(*) FROM wiki_attachments")) == (operation != "attach")
 
 
+@pytest.mark.parametrize("change", ["DELETE FROM wiki_attachments", "UPDATE wiki_attachments SET revision='v2'"])
+@pytest.mark.asyncio
+async def test_attachment_detached_or_rebound_while_the_source_answers(database, change):
+    src = SyntheticMedia()
+    with Session(database) as db:
+        api = Attachments(TestSessionAdapter(db), DOT, src)
+        await api.attach(1, "mock-alias", "", "", True)
+        db.commit()
+        read = src.read
+
+        async def changing(*args):
+            with database.begin() as other:
+                other.execute(text(change))
+            return await read(*args)
+
+        src.read = changing
+        with pytest.raises(NotFound, match="attachment unavailable"):
+            await api.content(1, "mock:1", "download")
+
+
 @pytest.mark.parametrize("kind,size,accept", [("image", MAX_BYTES+1, False), ("script", 1, False),
                                              ("document", 0, True), ("link", 0, True), ("image", None, True)])
 @pytest.mark.asyncio
