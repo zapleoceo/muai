@@ -53,9 +53,14 @@ async def test_prepare_retry_after_lost_reply() -> None:
         assert name == "telegram_send_status"
         return {"status": "sent", "message_id": 321}
 
-    args = dict(target="@aibeernhatrang", owner_id=123, channel_id=-123,
-                scheduled_at=datetime(2026, 12, 26, 11, tzinfo=ICT),
-                cover=cover.getvalue(), caption="Weekly")
+    args = {
+        "target": "@aibeernhatrang",
+        "owner_id": 123,
+        "channel_id": -123,
+        "scheduled_at": datetime(2026, 12, 26, 11, tzinfo=ICT),
+        "cover": cover.getvalue(),
+        "caption": "Weekly",
+    }
     with pytest.raises(TimeoutError):
         await prepare(hub, **args)
     assert (await prepare(hub, **args))["message_id"] == 321
@@ -65,8 +70,13 @@ async def test_prepare_retry_after_lost_reply() -> None:
 @pytest.mark.asyncio
 async def test_deny_unapproved_chat_and_invalid_cover() -> None:
     hub = AsyncMock()
-    args = dict(owner_id=123, channel_id=-123, scheduled_at=datetime.now(ICT),
-                cover=b"invalid", caption="Weekly")
+    args = {
+        "owner_id": 123,
+        "channel_id": -123,
+        "scheduled_at": datetime.now(ICT),
+        "cover": b"invalid",
+        "caption": "Weekly",
+    }
     for target, code in [("12345", 403), ("owner", 422)]:
         with pytest.raises(HTTPException) as error:
             await prepare(hub, target=target, **args)
@@ -101,7 +111,7 @@ async def test_editor_chain(editorial_store: dict, monkeypatch: pytest.MonkeyPat
                         AsyncMock(return_value=('{"accent":"lime","rings":3}', {})))
     item, = await public_news.search("AI")
     edition = (await editor_cover.cover("trigger"))["edition"]
-    args = dict(edition=edition, target="owner", caption=item["title"])
+    args = {"edition": edition, "target": "owner", "caption": item["title"]}
     draft = await editor_media.queue(**args, request_id="first")
     assert await editor_media.queue(**args, request_id="second") == draft
     with pytest.raises(HTTPException) as conflict:
@@ -109,7 +119,7 @@ async def test_editor_chain(editorial_store: dict, monkeypatch: pytest.MonkeyPat
     assert conflict.value.status_code == 409
     hub = AsyncMock(side_effect=[{"attachment_id": "d" * 64}, {"pending_id": "opaque"},
                                  {"status": "sent", "message_id": 88}])
-    delivery = dict(edition=edition, target="owner", owner_id=123, channel_id=-123)
+    delivery = {"edition": edition, "target": "owner", "owner_id": 123, "channel_id": -123}
     receipt = await editor_media.deliver(hub, **delivery)
     assert receipt["message_id"] == 88
     assert receipt == await editor_media.deliver(hub, **delivery)
@@ -124,7 +134,7 @@ async def test_uncertain_prepare_is_never_replayed(editorial_store: dict) -> Non
     await studio_state.put("editor_cover", edition, {"accent": "coral", "rings": 2})
     await editor_media.queue("owner", edition, "Local caption", "first")
     hub = AsyncMock(side_effect=[{"attachment_id": "a" * 64}, TimeoutError()])
-    delivery = dict(edition=edition, target="owner", owner_id=123, channel_id=-123)
+    delivery = {"edition": edition, "target": "owner", "owner_id": 123, "channel_id": -123}
     with pytest.raises(TimeoutError):
         await editor_media.deliver(hub, **delivery)
     assert (await editor_media.deliver(hub, **delivery))["state"] == "unconfirmed"
