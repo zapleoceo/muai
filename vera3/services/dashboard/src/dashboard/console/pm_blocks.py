@@ -17,6 +17,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import block_rules, delivered, pm_engine
 from vera_shared.office.block_rules import Rule
+from vera_shared.office.full_brief import whole_step
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_consent import names_owner_matter
 from vera_shared.office.pm_recovery import _dependency_block, ready_for_event, stopped
@@ -32,7 +33,7 @@ from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import pm_blockers
-from dashboard.console import office_pm, pm_improvements, pm_role
+from dashboard.console import office_pm, pm_finished, pm_improvements, pm_role
 from dashboard.console.department import roles
 from dashboard.console.pm_brief_role import SOURCE
 from dashboard.console.studio_team import state as st
@@ -40,6 +41,7 @@ from dashboard.console.studio_team import state as st
 log = logging.getLogger(__name__)
 BLOCK = "block"
 FAILURES = 3
+STEP = 4000
 WAIT_S = 600
 GONE = "Карточка уже не ждёт PM"
 Row = dict[str, Any]
@@ -113,6 +115,8 @@ async def intake() -> None:
     if not pm_engine.takes_new():
         return
     await _cancelled()
+    async with st.atomic(), st._use() as db:
+        await pm_improvements.withdraw_unneeded(db)
     now, later = utc_naive_now(), aliased(Event)
     async with st._use() as db:
         rows = list(await db.execute(select(Task.task_id, Event.id, Task.priority).join(Event, (
@@ -190,8 +194,10 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Wait:
             return _question(key, block, "")
         policy = await office_pm._policy(found.task.project, db)
         rules = await _rules(db, found, policy.project_rules)
+        step = await whole_step(db, found.task.room, key, found.task.next_action) or ""
         return pm_role.block_request(
-            {k: getattr(found.task, k) for k in ("project", "task_id", "title")}, redact_view(found.reason),
+            {**{k: getattr(found.task, k) for k in ("project", "task_id", "title")}, "task": redact_view(step)[:STEP]},
+            redact_view(found.reason),
             policy.prompt if policy.allowed else "", rules, await _asked(db, found.task.project),
             await pm_improvements.open_ones(db, found.task.project) if pm_improvements.may_open(found.task) else None,
             correction=event.get("correction"))
@@ -208,6 +214,8 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
     verdict = pm_role.block_verdict(answer.text)
     if verdict is None:
         return roles.Again("Ответ не по форме")
+    if verdict.kind == "finished":
+        return _finished(key, block, verdict.text)
     if verdict.kind == "rule":
         if not (rule := rules.get(verdict.ref)):
             return roles.Again("Такого правила нет в списке")
@@ -221,6 +229,15 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
             return roles.Again("Такой открытой доработки нет в списке")
         return _improve(key, block, verdict.ref, verdict.text)
     return _question(key, block, verdict.text)
+
+
+def _finished(key: str, block: int, result: str) -> roles.Done:
+    async def effect() -> None:
+        async with st._use() as db:
+            if found := await _locked_find(db, key, block):
+                await pm_finished.hand_over(db, found.task, block, redact_view(result))
+
+    return roles.Done("Работа по заданию закончена, постановщику передано закрыть карточку", effect)
 
 
 def _improve(key: str, block: int, ref: str, lack: str) -> roles.Done:

@@ -3,13 +3,13 @@ from datetime import timedelta
 
 import pytest
 from dashboard import pm_supervision
-from dashboard.console import pm_blocks
+from dashboard.console import pm_blocks, pm_finished
 from dashboard.console.department import roles
 from sqlalchemy import select
 from test_pm_blocks import _block, _event, _questions, _reply, _row, _sent
 from test_pm_server_role import _finish, _run
 from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import pm_owner_choice
 from vera_shared.timeutil import utc_naive_now
 
@@ -129,3 +129,37 @@ async def test_an_improvement_asks_instead_of_opening_another(sqlite_db, events)
     await _finish(await _run(event, _reply("lack", text=LACK)))
     question, = await _questions()
     assert question.task_id == lack and not (await _row(lack)).depends_on
+
+
+async def test_finished_work_goes_to_its_author_and_opens_nothing(sqlite_db, events):
+    await _block("t", reason="Проба завершена: 234 passed", next_action="Запусти тесты, назови числа. Карточку отменит claude")
+    event = await _event(events, "t")
+    assert _sent(await pm_blocks.prepare(event))["task"].startswith("Запусти тесты")
+    await _finish(await _run(event, _reply("finished", text="тесты прогнаны, числа в отчёте")))
+    row = await _row("t")
+    assert row.status == "blocked" and not row.depends_on and not await _questions()
+    async with get_session() as db:
+        message, = await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == "t"))
+    assert (message.from_agent, message.to_agent, message.status) == ("pm", "claude", "request")
+    count = len(events)
+    await pm_blocks.intake()
+    assert len(events) == count
+
+
+@pytest.mark.parametrize("author", ["office_dashboard", "intake", "svc-client", None])
+def test_a_card_of_a_service_is_closed_by_dot(author):
+    assert pm_finished.closer(RoomTaskRow(created_by=author)) == "dot"
+
+
+@pytest.mark.parametrize("status", ["done", "cancelled"])
+async def test_an_improvement_goes_with_the_last_card_that_needs_it(sqlite_db, events, status):
+    lack = await _open(events)
+    await _block("second")
+    await _finish(await _run(await _event(events, "second"), _reply("lack", lack, LACK)))
+    await _close("t", status)
+    await pm_blocks.intake()
+    assert (await _row(lack)).status == "open"
+    await _close("second", status)
+    await pm_blocks.intake()
+    row = await _row(lack)
+    assert row.status == "cancelled" and "second" in row.note and not row.lease_holder
