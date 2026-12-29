@@ -1,0 +1,75 @@
+"""An executor lacks what he should have: PM opens the card that fixes it, and the stopped card waits for that one."""
+from __future__ import annotations
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office import pm_engine
+from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
+from vera_shared.redact_view import redact_view
+from vera_shared.room.source_kind import SERVICE
+from vera_shared.room.task_events import record_event
+from vera_shared.room.task_fields import MAX_DEPENDS_ON
+from vera_shared.room.task_open import open_in_session
+from vera_shared.room.task_status import FINAL_STATUSES
+from vera_shared.timeutil import utc_naive_now
+
+PREFIX = "pm-lack-"
+_RIGHTS = ("Выдачу прав, деньги и сообщения людям решает владелец: если без этого нельзя, задайте ему один вопрос "
+           "в этой карточке.")
+
+
+def may_open(task: Task) -> bool:
+    """The card of an improvement does not open another one: its own block is a question."""
+    return not task.task_id.startswith(PREFIX) and len(task.depends_on or ()) < MAX_DEPENDS_ON
+
+
+async def open_ones(db: AsyncSession, project: str | None) -> dict[str, str]:
+    rows = await db.execute(select(Task.task_id, Task.title).where(
+        Task.room == office_room(), Task.project == project, Task.task_id.startswith(PREFIX, autoescape=True),
+        Task.status.not_in(FINAL_STATUSES)).order_by(Task.task_id))
+    return dict(rows.tuples().all())
+
+
+async def link(db: AsyncSession, task: Task, block: int, ref: str, lack: str, reason: str) -> str:
+    """Under the lock of the stopped card. `pm_recovery.recover` returns it once the improvement is done."""
+    key = ref or f"{PREFIX}{block}"
+    if not ref:
+        lack = redact_view(lack)
+        await open_in_session(
+            db, room=task.room, task_id=key, agent=pm_engine.PM, title=f"Доработка: {lack}"[:200],
+            project=task.project, priority=task.priority, auto_pickup=True, responsible=PM_WAITING_ASSIGNEE,
+            next_action=(f"Исполнителю карточки {task.task_id} не хватает: {lack}\n"
+                         f"Причина остановки: {redact_view(reason)[:1500]}\n"
+                         "Сделать так, чтобы это было у исполнителей и дальше, а не только для одной карточки. "
+                         f"Готово, когда {task.task_id} можно продолжить, и это проверено. {_RIGHTS}"),
+            refs=[{"kind": "source", "ref": f"room_task:{task.task_id}"}])
+    now = utc_naive_now()
+    task.depends_on = [*(task.depends_on or ()), *([] if key in (task.depends_on or ()) else [key])]
+    task.updated_at = now
+    await record_event(db, room=task.room, task_id=task.task_id, kind="metadata_updated", agent=pm_engine.PM,
+                       source_kind=SERVICE, fencing_token=task.fencing_token,
+                       text=f"PM завёл доработку {key}. Карточка вернётся в очередь, когда доработка будет готова."
+                       if not ref else f"Нехватку уже устраняет доработка {key}. Карточка вернётся в очередь после неё.",
+                       data={"action": "pm_improvement", "card": key})
+    # The text is the contract of `pm_recovery`: the last block names its own dependency.
+    await record_event(db, room=task.room, task_id=task.task_id, kind="blocked", agent=pm_engine.PM,
+                       source_kind=SERVICE, fencing_token=task.fencing_token, text=f"depends_on={key}", at=now)
+    return key
+
+
+async def release_cancelled(db: AsyncSession, task: Task, last: Event) -> bool:
+    """A cancelled improvement never becomes done. The card gets a new block and PM reads it again."""
+    key = (last.text or "").removeprefix("depends_on=")
+    if last.agent != pm_engine.PM or key == last.text or key not in (task.depends_on or ()):
+        return False
+    lack = await db.get(Task, (task.room, key))
+    if lack is None or lack.status != "cancelled":
+        return False
+    task.depends_on = [dep for dep in task.depends_on if dep != key]
+    await record_event(db, room=task.room, task_id=task.task_id, kind="blocked", agent=pm_engine.PM,
+                       source_kind=SERVICE, fencing_token=task.fencing_token,
+                       text=f"Доработка {key} отменена, а без неё работа стояла: {lack.title}")
+    return True

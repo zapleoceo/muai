@@ -31,7 +31,7 @@ from vera_shared.room.task_store import _locked
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import pm_blockers
-from dashboard.console import office_pm, pm_role
+from dashboard.console import office_pm, pm_improvements, pm_role
 from dashboard.console.department import roles
 from dashboard.console.pm_brief_role import SOURCE
 from dashboard.console.studio_team import state as st
@@ -103,6 +103,7 @@ async def intake() -> None:
     """Every new block without a holder becomes one event of PM. An old event is not repeated."""
     if not pm_engine.takes_new():
         return
+    await _cancelled()
     now, later = utc_naive_now(), Event.__table__.alias()
     async with st._use() as db:
         rows = list(await db.execute(select(Task.task_id, Event.id, Task.priority).join(Event, (
@@ -122,6 +123,21 @@ async def intake() -> None:
                                 {"task_id": row.task_id, "block": row.id}, rank=row.priority)
         except Exception as exc:  # one card must not hold the others
             log.warning("Block of %s was not taken: %s", row.task_id, type(exc).__name__)
+
+
+async def _cancelled() -> None:
+    lack = Task.__table__.alias()
+    async with st._use() as db:
+        gone = list(await db.scalars(select(lack.c.task_id).where(
+            lack.c.room == office_room(), lack.c.status == "cancelled",
+            lack.c.task_id.startswith(pm_improvements.PREFIX, autoescape=True))))
+        stopped = [] if not gone else [task.task_id for task in await db.scalars(select(Task).where(
+            Task.room == office_room(), Task.status == "blocked")) if set(gone) & set(task.depends_on or ())]
+    for key in stopped:
+        async with st.atomic(), st._use() as db:
+            task = await _locked(db, office_room(), key)
+            if task and task.status == "blocked" and (last := await _last_block(db, task)):
+                await pm_improvements.release_cancelled(db, task, last)
 
 
 def _of(event: Row) -> tuple[str, int]:
@@ -161,6 +177,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Wait:
         return pm_role.block_request(
             {k: getattr(found.task, k) for k in ("project", "task_id", "title")}, redact_view(found.reason),
             policy.prompt if policy.allowed else "", rules, await _asked(db, found.task.project),
+            await pm_improvements.open_ones(db, found.task.project) if pm_improvements.may_open(found.task) else None,
             correction=event.get("correction"))
 
 
@@ -171,6 +188,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
             return await _not_now(db, key, block)
         policy = await office_pm._policy(found.task.project, db)
         rules, open_ = await _rules(db, found, policy.project_rules), await _asked(db, found.task.project)
+        improvements = await pm_improvements.open_ones(db, found.task.project)
     verdict = pm_role.block_verdict(answer.text)
     if verdict is None:
         return roles.Again("Ответ не по форме")
@@ -182,7 +200,20 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
         if verdict.ref.isdecimal() and int(verdict.ref) in open_:
             return roles.Wait(f"Такой же вопрос №{verdict.ref} уже задан, PM ждёт ответа", WAIT_S)
         return roles.Again("На такой же вопрос уже ответили", memo={"answered": verdict.ref})
+    if verdict.kind == "lack" and pm_improvements.may_open(found.task):
+        if verdict.ref and verdict.ref not in improvements:
+            return roles.Again("Такой открытой доработки нет в списке")
+        return _improve(key, block, verdict.ref, verdict.text)
     return _question(key, block, verdict.text)
+
+
+def _improve(key: str, block: int, ref: str, lack: str) -> roles.Done:
+    async def effect() -> None:
+        async with st._use() as db:
+            if found := await _find(db, key, block, lock=True):
+                await pm_improvements.link(db, found.task, block, ref, lack, found.reason)
+
+    return roles.Done("Нехватка исполнителя стала доработкой", effect)
 
 
 def _lift(key: str, block: int, ident: str, rule: Rule) -> roles.Done:
