@@ -124,6 +124,13 @@
 | [delegated-attestation-operations.md](./delegated-attestation-operations.md) | Delegated attestation: operational review package |
 | [ai-department.md](./ai-department.md) | ИИ-департамент в пульте |
 | [beer-ai-acceptance.md](./beer-ai-acceptance.md) | Приёмка еженедельного выпуска BEER AI |
+| [research/beer-ai-matrofailo/README.md](./research/beer-ai-matrofailo/README.md) | BEER AI: статус исследования стиля и оставшаяся приёмка |
+| [research/beer-ai-matrofailo/corpus.psv](./research/beer-ai-matrofailo/corpus.psv) | Метаданные 191 публикации, предварительная классификация |
+| [research/beer-ai-matrofailo/evidence.md](./research/beer-ai-matrofailo/evidence.md) | Проверки, версии и передача PM по исследованию BEER AI |
+| [research/beer-ai-matrofailo/manual-review.md](./research/beer-ai-matrofailo/manual-review.md) | Ручные решения по доступным текстам и границы отбора |
+| [research/beer-ai-matrofailo/metrics.md](./research/beer-ai-matrofailo/metrics.md) | Суммарные метрики 47 кандидатов и отдельное окно 24h |
+| [research/beer-ai-matrofailo/pilot.csv](./research/beer-ai-matrofailo/pilot.csv) | Исторический пилот из шести публикаций |
+| [research/beer-ai-matrofailo/training-draft.md](./research/beer-ai-matrofailo/training-draft.md) | Восемь учебных пар, дополнение для сверки с v8 |
 | [office-automation.md](./office-automation.md) | Центр автоматизации: расписания и события агентов |
 | [nightly-analyst.md](./nightly-analyst.md) | Ночной анализ замечаний |
 | [prompt-feedback.md](./prompt-feedback.md) | Ответы владельца для ночного обзора |
