@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_engine
+from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.redact_view import redact_view
@@ -17,6 +18,7 @@ from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 PREFIX = "pm-lack-"
+MAX_LACK = 1000
 _RIGHTS = ("Выдачу прав, деньги и сообщения людям решает владелец: если без этого нельзя, задайте ему один вопрос "
            "в этой карточке.")
 
@@ -33,6 +35,14 @@ async def open_ones(db: AsyncSession, project: str | None) -> dict[str, str]:
     return dict(rows.tuples().all())
 
 
+def _step(task_id: str, lack: str, reason: str) -> str:
+    """The reason takes the room that is left: a longer text is refused and the card never opens."""
+    head = f"Исполнителю карточки {task_id} не хватает: {lack[:MAX_LACK]}\nПричина остановки: "
+    tail = ("\nСделать так, чтобы это было у исполнителей и дальше, а не только для одной карточки. "
+            f"Готово, когда {task_id} можно продолжить, и это проверено. {_RIGHTS}")
+    return head + reason[:NEXT_ACTION_MAX - len(head) - len(tail)] + tail
+
+
 async def link(db: AsyncSession, task: Task, block: int, ref: str, lack: str, reason: str) -> str:
     """Under the lock of the stopped card. `pm_recovery.recover` returns it once the improvement is done."""
     key = ref or f"{PREFIX}{block}"
@@ -41,10 +51,7 @@ async def link(db: AsyncSession, task: Task, block: int, ref: str, lack: str, re
         await open_in_session(
             db, room=task.room, task_id=key, agent=pm_engine.PM, title=f"Доработка: {lack}"[:200],
             project=task.project, priority=task.priority, auto_pickup=True, responsible=PM_WAITING_ASSIGNEE,
-            next_action=(f"Исполнителю карточки {task.task_id} не хватает: {lack}\n"
-                         f"Причина остановки: {redact_view(reason)[:1500]}\n"
-                         "Сделать так, чтобы это было у исполнителей и дальше, а не только для одной карточки. "
-                         f"Готово, когда {task.task_id} можно продолжить, и это проверено. {_RIGHTS}"),
+            next_action=_step(task.task_id, lack, redact_view(reason)),
             refs=[{"kind": "source", "ref": f"room_task:{task.task_id}"}])
     now = utc_naive_now()
     task.depends_on = [*(task.depends_on or ()), *([] if key in (task.depends_on or ()) else [key])]
