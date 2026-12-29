@@ -119,3 +119,21 @@ async def test_matching_public_coverage_keeps_the_primary_source(web: dict) -> N
     assert launch["related_reporting"] == [
         {"publisher": "Ars Technica", "url": "https://arstechnica.com/ai/launch/"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_release_anchors_on_one_changelog_are_distinct(web: dict) -> None:
+    version_one = item("Claude Code 2.1.357", "https://code.claude.com/docs/en/changelog#2-1-357",
+                       "Tue, 22 Dec 2026 11:00:00 GMT")
+    version_two = item("Claude Code 2.1.358", "https://code.claude.com/docs/en/changelog#2-1-358",
+                       "Wed, 23 Dec 2026 11:00:00 GMT")
+    web["feeds"]["code.claude.com"] = f"<rss><channel>{version_one}{version_two}</channel></rss>"
+    web["votes"].append({"objectID": "9", "points": 50, "num_comments": 8,
+                         "url": "https://code.claude.com/docs/en/changelog?utm_source=hn#2-1-357"})
+
+    found = await news.search(PLANNED)
+    releases = {row["title"]: row["interest"] for row in found["items"] if row["publisher"] == "Anthropic Claude Code"}
+    assert releases == {
+        "Claude Code 2.1.357": {"points": 50, "comments": 8, "url": "https://news.ycombinator.com/item?id=9"},
+        "Claude Code 2.1.358": None,
+    }

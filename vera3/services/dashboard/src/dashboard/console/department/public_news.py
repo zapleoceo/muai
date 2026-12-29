@@ -60,9 +60,20 @@ def _host(url: str) -> str:
     return (urlsplit(url).hostname or "").removeprefix("www.")
 
 
+def _public_https(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme == "https" and bool(parts.hostname) and parts.username is None
+                and parts.password is None and parts.port in (None, 443))
+    except ValueError:
+        return False
+
+
 def _address(url: str) -> str:
     parts = urlsplit(url)
-    return f"{_host(url)}{parts.path.rstrip('/')}"
+    path = parts.path.rstrip("/")
+    fragment = f"#{parts.fragment}" if path.rsplit("/", 1)[-1] == "changelog" and parts.fragment else ""
+    return f"{_host(url)}{path}{fragment}"
 
 
 def _timestamp(value: str) -> datetime | None:
@@ -110,7 +121,7 @@ def _articles(body: bytes, publisher: str, first: datetime, last: datetime) -> l
             date, summary = entry.findtext(f"{_ATOM}published", ""), entry.findtext(f"{_ATOM}summary", "")
         published = _timestamp(date)
         if not (title.strip() and published and first <= published < last
-                and urlsplit(url).scheme == "https" and _host(url) in FEEDS[publisher][1]):
+                and _public_https(url) and _host(url) in FEEDS[publisher][1]):
             continue
         topic = _topic(title, summary)
         if topic is None and publisher in {"Zapier", "GitHub", "Google Safety"}:
@@ -186,9 +197,9 @@ def _discovery(hits: list[Row], official: list[Row], first: datetime, last: date
     for hit in hits:
         try:
             url = hit.get("url") or ""
-            parts = urlsplit(url)
-            if parts.scheme != "https" or parts.username or not (host := _host(url)):
+            if not _public_https(url):
                 continue
+            host = _host(url)
             points, comments = hit.get("points"), hit.get("num_comments")
             if not isinstance(points, int) or not isinstance(comments, int):
                 continue
