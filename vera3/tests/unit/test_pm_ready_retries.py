@@ -76,6 +76,7 @@ async def test_each_pass_retries_busy_brief_without_duplicate_request(sqlite_db,
             assert job.body["pm_recheck"]["count"] == n
             assert job.body["pm_recheck"]["at"] == jobs.stamp(now)
             assert "подходящие заняты — 2" in job.body["reason"]
+            assert job.body["reason"].count("Подбор повторится автоматически.") == 1
             assert not await db.scalar(select(RoomMessageRow))
         now += timedelta(minutes=1)
     async with sqlite_db() as db:
