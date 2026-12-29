@@ -5,8 +5,7 @@
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
 runs the release pipeline. The `docs` and `quality` gates precede the backend
 and Chromium tests. Pull requests check affected Docker images. The VPS
-builds the production images and verifies the running stack. Markdown-only
-edits under `vera3/docs/` skip this workflow on pushes and pull requests.
+builds the production images and verifies the running stack. Documentation under `vera3/docs/` also runs the static release gates on pushes and pull requests.
 
 1. **`docs` job** — any file changed under `vera3/services/` or
    `vera3/shared/` must be matched by a change under `vera3/docs/`; new MCP
@@ -144,13 +143,46 @@ eight groups: which tests open a screen cannot be read from the code (#1307, #13
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After the deploy of a merge the `full-after-merge` job starts `deploy.yml` with `background=true`: all
+After a merge, independently of deployment, the `full-after-merge` job starts `deploy.yml` with `background=true`: all
 server and Chromium groups on `master`, no deploy, nothing waits for it. One such run goes at a time and
 only the newest one waits, so it can cover several merges; a full run started for a branch has its
 own queue. `sqlite_db` creates the tables once per process and hands every test a copy of that file:
 creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
 Images are built early only when a Dockerfile or a dependency list changed; otherwise the deploy builds
 them and returns the previous ones if they fail. Migrations are never rolled back.
+
+### Static-only changes and release acceptance
+
+A PR containing only documentation, files under `vera3/tests/`, or explicitly allowlisted
+nonsecret settings (`ci_static_scope.py`) runs the docs and static quality gates without pytest,
+Chromium or image builds. Mixed changes retain affected tests, including the conservative full
+Postgres selection for server Python and migrations. Dependency lists, scripts, migrations and
+runtime assets are not waived as settings. Empty or unknown diffs cannot waive tests.
+Background and manual recovery runs retain the full suite even for a static-only diff.
+The auto-release path rules include `vera3/docs/`, so it waits for those static checks too.
+
+The existing auto-release integration recognizes `Full tests of master`. For a merge performed by
+that service, a red background run is retried once, then its revert PR goes through CI and merge;
+the original card returns to the queue. Human merges, missing permissions, conflicts and ambiguous
+attribution require the coordinator. This requires the runtime auto-release switch and GitHub rights;
+source inspection alone does not confirm that rollback is active. Coordinate acceptance in
+`sim-auto-release-after-green-ci-20261229` with `claude_acer_auto_release` through PM.
+
+Cross-project inventory from this checkout's auto-release rules (not a remote CI audit):
+
+| Project | Evidence here | Remaining verification for PM |
+| --- | --- | --- |
+| muai | Quick PR gate, background full run, independent deploy | Confirm applied workflow, branch protection and production receipts |
+| AIbroker | Affected gate and `Full tests of master` configured | Verify its current workflow and rollout timings |
+| sniffer | `ruff · mypy · pytest` gate, no background full-run name configured | Inspect its workflow; background/full split not confirmed |
+| veranda_my | `MCP на MariaDB` gate, no background full-run name configured | Inspect its workflow; background/full split not confirmed |
+
+Do not change those repositories from this task. PM should link any duplicates and route remaining
+work within each project's authority. Acceptance requires three consecutive releases with PR head,
+merge SHA, CI/deploy URLs and ready-to-production intervals of 10–12 minutes each. Then exercise a
+controlled regression missed by quick checks: preserve the failing full-run URL, card return event,
+revert PR and production SHA receipt. Until those receipts exist, the time target and automatic
+rollback remain unverified. Keep raw test and deployment logs outside repository documentation.
 
 ### Balancing the full test suite
 

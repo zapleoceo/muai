@@ -323,7 +323,7 @@ async def test_card_is_returned_when_the_full_run_never_started(sqlite_db, quick
 
 
 async def test_pr_that_starts_no_ci_is_merged_and_closed_at_once(sqlite_db, quick) -> None:
-    quick.files = ["vera3/docs/office-dispatch.md", "README.md"]
+    quick.files = ["artwork/logo.png"]
     await _handed(sqlite_db)
     await _ticks(quick, 3)
     card = await _card(sqlite_db)
@@ -334,9 +334,11 @@ async def test_paths_that_start_ci_match_the_workflow() -> None:
     text = (Path(__file__).parents[3] / ".github/workflows/deploy.yml").read_text(encoding="utf-8")
     blocks = re.findall(r"    paths:\n((?:      - '.*'\n)+)", text)
     assert [re.findall(r"'(.*)'", block) for block in blocks] == [
-        ["vera3/**", "!vera3/docs/**/*.md", ".github/workflows/deploy.yml"]] * 2, "поправьте Rule.paths для muai"
+        ["vera3/**", ".github/workflows/deploy.yml", "docs/**", "*.md", "*.rst", ".editorconfig", ".github/CODEOWNERS", ".github/dependabot.yml", ".ruff.toml", "ruff.toml", "pytest.ini"]] * 2, "поправьте Rule.paths для muai"
     rule = RULES["muai"]
-    assert rule.skips_ci(["vera3/docs/a.md", "vera3/docs/b/c.md", "CLAUDE.md"])
+    assert rule.skips_ci(["artwork/logo.png"])
+    assert not rule.skips_ci(["README.md", ".editorconfig"])
+    assert not rule.skips_ci(["vera3/docs/a.md", "vera3/docs/b/c.md"])
     assert not any(rule.skips_ci(["vera3/docs/a.md", name]) for name in (
         "vera3/docs/a.png", "vera3/shared/a.md", ".github/workflows/deploy.yml"))
     assert not RULES["sim"].skips_ci(["README.md"])

@@ -36,7 +36,8 @@ class Rule:
 
 RULES = {rule.repo: rule for rule in (
     Rule("muai", "master", "deploy", "deploy", after="Full tests of master",
-         paths=r"vera3/(?!docs/.*\.md$).+|\.github/workflows/deploy\.yml"),
+         paths=(r"vera3/.+|\.github/workflows/deploy\.yml|docs/.+|[^/]+\.(?:md|rst)"
+                r"|\.editorconfig|\.github/(?:CODEOWNERS|dependabot\.yml)|\.?ruff\.toml|pytest\.ini")),
     Rule("AIbroker", "master", "deploy", "deploy", "affected", after="Full tests of master"),
     Rule("sniffer", "master", "quality", "deploy", "ruff · mypy · pytest"),
     Rule("veranda_my", "main", "ci", "deploy", "MCP на MariaDB"),
