@@ -64,6 +64,7 @@
 - Право читать проверяется при каждом запросе правилом слоя знаний (`filter_visible`), читатель — владелец. Агентам
   через `pult_call` ручки не открыты.
 - На страницах, в поиске и счётчиках только подтверждённые факты из `knowledge_facts` и связи. У связей отметки нет.
+- В списке тем маскируются полные записи выбранной страницы, включая найденный текст факта.
 - «Непроверенные» (`static/js/views/vera-wiki-candidates.js`: `candidatesView`, `knowledge/candidates.py`: `load_candidates`, `decide`) —
   кандидаты с источником и кнопками «Подтвердить» и «Отклонить». `GET /wiki-candidates` (`rejected=true` — отклонённые),
   `POST /wiki-candidates` с `fact`, `version`, `confirm` (`vera_wiki_candidates`, `vera_wiki_verdict`, `VerdictBody`; имена тем — `topic_names`): вход владельца и тот же источник запроса. Решили раньше или источник

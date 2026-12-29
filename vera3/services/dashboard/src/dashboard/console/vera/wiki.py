@@ -112,9 +112,9 @@ async def vera_wiki(q: Annotated[str, Query(max_length=200)] = "", kind: Annotat
     kinds = _kinds(wiki)
     kinds += [{"key": key, "label": label} for key, label in KINDS.items()
               if key in {what for _, what in names.values()} and key not in {k["key"] for k in kinds}]
-    return redact_tree({"topics": rows[offset:after], "found": len(rows), "total": len(wiki.topics) + len(names),
-                        "next_offset": after if after < len(rows) else None, "kinds": kinds,
-                        "unsourced": wiki.unsourced, "closed": wiki.closed})
+    return {"topics": redact_tree(rows[offset:after]), "found": len(rows), "total": len(wiki.topics) + len(names),
+            "next_offset": after if after < len(rows) else None, "kinds": kinds,
+            "unsourced": wiki.unsourced, "closed": wiki.closed}
 
 
 @router.get("/wiki-queue-status")
