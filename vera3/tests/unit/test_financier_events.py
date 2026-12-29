@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from dashboard.console.financier import deps, deps_io, event_queue, event_review
 from dashboard.console.financier.tools import Ctx
+from dashboard.console.inbox import clarifications
 from dashboard.console.studio_team import repo
 from financier_support import LEDGER_DDL, NOW, REFS, TODAY, create_tables, ddl, sql
 from vera_shared.db.models import EventRow
@@ -80,6 +81,37 @@ async def test_unknown_project_single_question_then_requeue(sqlite_db):
         item.kv_receipt = {"project": "personal"}
     assert await event_review.review_events(CTX, ask, 1) == (1, 0)
     assert (await _body(sqlite_db))["decision"] == "include"
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("open", "waiting_owner"), ("answered", "done"), ("resolved", "done"),
+    ("waiting_false", "left"), ("other_question", "left"), ("other_room", "left"),
+    ("outgoing", "left"), ("other_source", "left"), ("changed_review", "left"),
+])
+async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, expected: str):
+    source = "unlisted" if case == "other_source" else "telegram"
+    meta = {"direction": "outgoing"} if case == "outgoing" else None
+    await _seed(sqlite_db, project="other", source=source, meta=meta)
+    ask = AsyncMock()
+    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    ask.assert_not_awaited()
+    if case in ("answered", "changed_review"):
+        assert (await clarifications.answer(81, {"answer": "Ответ по этому событию"}))["accepted"]
+    if case == "changed_review":
+        await sql(sqlite_db, "UPDATE inbox_items SET tx_id=44 WHERE source_ref='81'")
+    changes = {"resolved": {"status": "resolved"}, "other_question": {"question": "Другой вопрос"},
+               "other_room": {"room": "other-room"}, "waiting_false": {"waiting": False}}
+    if case in changes:
+        kind = event_queue.KIND if case == "waiting_false" else QUESTION
+        saved = await _body(sqlite_db, kind)
+        async with sqlite_db() as db:
+            await repo.upsert(db, kind, "81", {**saved, **changes[case]})
+    before = await _body(sqlite_db, QUESTION)
+    counts = await event_queue.progress()
+    assert {k: counts[k] for k in ("total", "waiting_owner", "done", "left")} == {
+        "total": 1, **{k: int(k == expected) for k in ("waiting_owner", "done", "left")},
+    }
+    assert await _body(sqlite_db, QUESTION) == before
 
 
 @pytest.mark.parametrize(("source", "meta"), [
