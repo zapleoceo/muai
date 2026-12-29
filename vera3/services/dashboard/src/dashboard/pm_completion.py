@@ -13,7 +13,7 @@ from vera_shared.room.personal import is_personal
 from vera_shared.room.release_wait import release_reason, release_ref
 
 #: Waiting for a rare event kept released work open for days, taken and released again without a change.
-CLOSE = ("ОТК пройден, выпуск подтверждён и версия работает: закрой карточку с доказательством. "
+CLOSE = ("Если ОТК пройден, выпуск подтверждён и версия работает, закрой карточку с доказательством. "
          "Случай, который ещё не произошёл сам (письмо, выдача, ночной запуск), закрытие не держит: "
          "назови его в итоге, при сбое откроется новая карточка.")
 ACCEPT = (f"Сверь результат на выпущенной версии с критериями карточки. {CLOSE} "

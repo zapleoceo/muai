@@ -2,7 +2,7 @@
 
 `enter` ставит свободную сданную карточку в очередь: получатель выпуска и срок видны в причине ожидания
 (vera_shared.room.release_queue), а просроченная карточка попадает в «застряли». `RemarkWatch.poke` раз в минуту
-читает сообщения комнаты к карточкам очереди. Замечание проверяющего, присланное сообщением, возвращает карточку
+смотрит карточки очереди и сданные карточки без ожидания. Замечание сообщением или BLOCK на GitHub возвращает карточку
 тому, кто сдал работу, с текстом замечания. Новых прав ни то, ни другое не даёт: отправитель обязан уже иметь
 допуск к проекту, а брать и сливать работу по-прежнему может только получатель выпуска."""
 from __future__ import annotations
@@ -80,30 +80,24 @@ async def enter(*, room: str, task_id: str, owner: str | None, pr_url: str, why:
         return False
 
 
-async def _developer(s, room: str, task_id: str) -> str | None:
-    """Серверный исполнитель, который последним освободил карточку со сдачей."""
+async def _hand_in(s, room: str, task_id: str) -> RoomTaskEventRow | None:
+    """Последняя сдача серверного исполнителя. None, если после неё карточку отпустил кто-то другой."""
     ev = RoomTaskEventRow
-    return await s.scalar(select(ev.agent).where(
-        ev.room == room, ev.task_id == task_id, ev.kind == "released",
-        ev.agent.startswith(BROKER_PREFIX, autoescape=True)).order_by(ev.id.desc()).limit(1))
+    last = await s.scalar(select(ev).where(
+        ev.room == room, ev.task_id == task_id, ev.kind == "released").order_by(ev.id.desc()).limit(1))
+    return last if last is not None and (last.agent or "").startswith(BROKER_PREFIX) else None
 
 
-async def _seen(s, room: str, task_id: str) -> int:
-    ev = RoomTaskEventRow
+async def _seen(s, hand_in: RoomTaskEventRow) -> int:
+    """Последнее сообщение до постановки этой сдачи в очередь, а без очереди — до самой сдачи."""
+    ev, msg = RoomTaskEventRow, RoomMessageRow
     data = await s.scalar(select(ev.data).where(
-        ev.room == room, ev.task_id == task_id, ev.kind == "metadata_updated",
+        ev.room == hand_in.room, ev.task_id == hand_in.task_id, ev.kind == "metadata_updated", ev.id > hand_in.id,
         ev.data["action"].as_string() == QUEUED).order_by(ev.id.desc()).limit(1))
     if data is not None:
         return int(data.get("seen") or 0)
-    # Сдана до появления очереди или без постановки в неё: важны только сообщения после сдачи.
-    handed_at = await s.scalar(select(func.max(ev.at)).where(
-        ev.room == room, ev.task_id == task_id, ev.kind == "released",
-        ev.agent.startswith(BROKER_PREFIX, autoescape=True)))
-    if handed_at is None:
-        return 0
-    msg = RoomMessageRow
     return await s.scalar(select(func.max(msg.id)).where(
-        msg.room == room, msg.task_id == task_id, msg.created_at <= handed_at)) or 0
+        msg.room == hand_in.room, msg.task_id == hand_in.task_id, msg.created_at <= hand_in.at)) or 0
 
 
 def _is_remark(message: dict, developer: str) -> bool:
@@ -114,10 +108,10 @@ def _is_remark(message: dict, developer: str) -> bool:
     return bool(REWORK_NOTE.match(body) or (message["status"] in ASKING and message["to"] == developer))
 
 
-async def _remarks(s, row: RoomTaskRow, developer: str) -> list[dict]:
+async def _remarks(s, row: RoomTaskRow, hand_in: RoomTaskEventRow) -> list[dict]:
     found = [m for m in await messages.history(room=row.room, limit=READ_LIMIT, task_id=row.task_id,
-                                                after_id=await _seen(s, row.room, row.task_id))
-             if _is_remark(m, developer)]
+                                                after_id=await _seen(s, hand_in))
+             if _is_remark(m, hand_in.agent)]
     grant = await policy_repo.current_grant(s, ACCESS_ROOM, row.project)
     allowed = policy_repo.principals_of(grant)
     return [m for m in found if m["from"] in allowed][-MAX_REMARKS:]
@@ -134,7 +128,12 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
     if client is None:
         return None
     async with get_session() as s:
-        handed: Handed | None = (await pickup_returns(s, room, task_id)).handed
+        row = await s.get(RoomTaskRow, (room, task_id))
+        past = await pickup_returns(s, room, task_id)
+        if (row is None or past.reworks >= REWORK_LIMIT or await _hand_in(s, room, task_id) is None
+                or (await owner_block(s, row)).active):
+            return None  # вернуть её всё равно нельзя: GitHub не спрашиваем
+        handed: Handed | None = past.handed
         found = _PULL.fullmatch(handed.pr or "") if handed else None
         if not found or not handed.sha:
             return None
@@ -142,7 +141,9 @@ async def _github_block(room: str, task_id: str, client: httpx.AsyncClient | Non
         snap = (await read_snapshots(s, [pair])).get(pair)
         facts = (snap.facts or {}) if snap else {}
     # Снимок обновляет Пульт. Текст читается, только если решение по этому SHA уже BLOCK.
-    if facts.get("review") != "block" or facts.get("sha") != handed.sha:
+    # Слитый или закрытый PR не переделывают.
+    if (facts.get("review") != "block" or facts.get("sha") != handed.sha
+            or facts.get("state") not in ("open", "draft")):
         return None
     try:
         text = await block_remarks(client, *pair, handed.sha)
@@ -162,10 +163,11 @@ async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = N
         if (await owner_block(s, row)).active:
             return  # блок владельца снимает только владелец: ничего не меняем
         past = await pickup_returns(s, room, task_id)
-        developer = await _developer(s, room, task_id)
-        if not (past.submitted and past.by_broker) or developer is None:
-            return  # работу сдал не серверный разработчик: её вернёт тот, кто её сдал
-        found = await _remarks(s, row, developer)
+        hand_in = await _hand_in(s, room, task_id)
+        if not (past.submitted and past.by_broker) or hand_in is None:
+            return  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
+        developer = hand_in.agent
+        found = await _remarks(s, row, hand_in)
         stopped = block is not None and past.handed is not None and past.handed.sha == block[0]
         if not found and not stopped:
             return
@@ -195,7 +197,7 @@ async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = N
 
 
 class RemarkWatch:
-    """Один проход по карточкам очереди выпуска. Сбой одной не мешает остальным."""
+    """Один проход по сданным карточкам, которые ждут выпуска. Сбой одной не мешает остальным."""
 
     async def poke(self, client: httpx.AsyncClient | None = None) -> None:
         """Без клиента GitHub читаются только сообщения."""

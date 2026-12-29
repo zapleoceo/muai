@@ -76,7 +76,8 @@ async def hand_in_problem(repo: str, pr: int, sha: str) -> str | None:
         log.warning("hand-in of %s#%s not checked: %s", repo, pr, type(exc).__name__)
         return None
     if head != sha:
-        return f"Сдан не последний SHA этого PR. Последний: {head}. Сдай его."
+        return (f"Сдан не последний SHA этого PR. На GitHub последний: {head}. Сдай его, а если только что "
+                "отправил новый, повтори через минуту.")
     if draft and is_open:
         return "PR ещё черновик. Сними черновик (gh pr ready) и сдай этот же SHA."
     return None

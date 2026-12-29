@@ -13,6 +13,7 @@ from test_office_broker_ci import (  # noqa: F401
     PRINCIPAL,
     SHA,
     _card,
+    _finish,
     _handed_in,
     _look,
     _messages,
@@ -37,6 +38,7 @@ from vera_shared.room import release_queue
 from vera_shared.room.attention import attention
 from vera_shared.room.messages import post_message
 from vera_shared.room.owner_actions import pause_by_owner
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -218,10 +220,11 @@ def _review(body: str = BLOCKED, sha: str = SHA, **more) -> dict:
     return {"body": body, "commit_id": sha, "state": "COMMENTED", "author_association": "OWNER", **more}
 
 
-async def _snapshot(db, review: str, sha: str = SHA) -> None:
+async def _snapshot(db, review: str, sha: str = SHA, state: str = "open") -> None:
     now = utc_naive_now()
     async with db() as s:
-        s.add(Snapshot(repo="muai", number=833, attempted=now, checked=now, facts={"sha": sha, "review": review}))
+        s.add(Snapshot(repo="muai", number=833, attempted=now, checked=now, facts={
+            "sha": sha, "review": review, "state": state}))
         await s.commit()
 
 
@@ -275,6 +278,48 @@ async def test_other_github_answers_leave_the_card(
     await _snapshot(sqlite_db, review, sha)
     await _poke(*reviews, status=status)
     assert release_queue.queued(await _card(sqlite_db))
+
+
+@pytest.mark.parametrize("state", ["merged", "closed", "other"])
+async def test_a_finished_pull_request_is_not_reworked(sqlite_db, pickup, github, state) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _strand(sqlite_db)
+    await _snapshot(sqlite_db, "block", state=state)
+    assert await _poke(_review()) == []
+    assert (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_a_card_another_agent_blocked_stays_blocked(sqlite_db, pickup, github) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    await _strand(sqlite_db)
+    await _grant(PRINCIPAL, OWNER)
+    await _snapshot(sqlite_db, "block")
+    async with sqlite_db() as s:
+        await record_event(s, room="main", task_id="t1", kind="released", agent=OWNER, text="жду решения",
+                           data={"status": "blocked"})
+        await s.commit()
+    await _remark(OWNER)
+    assert await _poke(_review()) == []
+    assert (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_a_fixed_remark_does_not_return_the_next_hand_in(sqlite_db, pickup, github) -> None:  # noqa: F811
+    ex, broker = await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _remark(OWNER)
+    await RemarkWatch().poke()
+    async with sqlite_db() as s:  # часы SQLite идут по секундам: замечание заведомо раньше второй сдачи
+        await s.execute(update(RoomMessageRow).where(RoomMessageRow.message_id == "remark:1").values(
+            created_at=utc_naive_now() - timedelta(minutes=1)))
+        await s.commit()
+    await ex.tick()
+    await _finish(ex, broker, 102)
+    async with sqlite_db() as s:  # вторая сдача в очередь не встала
+        await s.execute(update(RoomTaskRow).values(waiting_until=None, waiting_reason=None))
+        await s.commit()
+    assert (await _card(sqlite_db)).status == "blocked"
+    await RemarkWatch().poke()
+    assert (await _card(sqlite_db)).status == "blocked" and (await _past(sqlite_db)).reworks == 1
 
 
 async def test_a_remark_reaches_a_stranded_card_and_an_old_one_does_not(sqlite_db, pickup, github) -> None:  # noqa: F811
