@@ -8,6 +8,7 @@ from vera_shared.office.dispatch import retry_repo
 from vera_shared.office.executors.broker_return_record import record_return
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_run_store import erase_ended
+from vera_shared.office.pm_model_fit import is_architecture
 from vera_shared.room import task_lifecycle, task_progress
 from vera_shared.room.ci_hand_in import HandIn, wait_reason
 from vera_shared.room.ci_wait import CiCheck
@@ -46,10 +47,17 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
 
     async def release(as_status: str) -> bool:
         held = as_status == "blocked"
-        row = await task_lifecycle.release(room=run.room, task_id=run.task_id, agent=who.principal,
-                                           fencing_token=run.fencing, status=as_status, note=note,
-                                           instance=who.instance, preserve_architecture=True,
-                                           review=review if held else None, ci=ci if held else None)
+        async with get_session() as s:
+            card = await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance,
+                                  files=False, text=note or "")
+            # Keep the model requirement even when the worker never started.
+            checkpoint = note
+            if (as_status in {"open", "blocked"} and note is not None
+                    and is_architecture(None, card.note) and not is_architecture(None, note)):
+                checkpoint += " (архитектурная задача)"
+            row = await task_lifecycle.release_held(
+                s, card, status=as_status, note=checkpoint,
+                review=review if held else None, ci=ci if held else None)
         return held and ci is not None and row["waiting_reason"] == wait_reason(ci[0])
     try:
         waits = await release(status)
