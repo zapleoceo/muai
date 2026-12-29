@@ -248,6 +248,9 @@ async def prepare(event: Row) -> roles.Request | roles.Done | roles.Fail | roles
         return _wait(event, "Подготовка приостановлена до повторной проверки карточки", {})
     if (row.get("estimate_pending") and row.get("estimate_draft") and row.get("models")
             and all(row.get(k) == v for k, v in basis.items())):
+        draft = {"brief": row["estimate_draft"], "estimate_draft": None}
+        if office_pm.holder_can_estimate({**row, **draft}):
+            return _issue(event, draft)
         retry = bool((event.get("memo") or {}).get("estimate_only"))
         return pm_role.estimate_request(row, policy.prompt, basis, retry=retry)
     correction = event.get("correction")

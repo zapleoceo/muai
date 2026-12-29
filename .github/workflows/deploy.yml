@@ -2,18 +2,18 @@ name: Deploy vera3 to Hetzner
 # По этому названию автовыпуск отличает фоновый прогон от выкладки (Rule.after в office/auto_release/config.py).
 run-name: ${{ inputs.background && 'Full tests of master' || '' }}
 
-# Единый воркфлоу Vera 3: быстрые проверки PR, полный прогон перед слиянием и выпуск.
+# Единый воркфлоу Vera 3: короткие проверки PR, выпуск и полный прогон в фоне.
 # Предслияние проверяет затронутые образы. VPS собирает production-образы
 # после подтверждения проверенного дерева и проверяет запущенные службы.
 #
-# Имя воркфлоу "Deploy vera3 to Hetzner" и id job'ов (docs, quality, test,
+# Имя воркфлоу "Deploy vera3 to Hetzner" и id job'ов (docs, test,
 # build, deploy, notify) не менять: по ним воркфлоу ищут снаружи.
 #
 # Полные прогоны делят ограниченные раннеры GitHub. Внутри каждого job тесты идут параллельно
-# (pytest-xdist, у раннера 4 ядра). Сначала проходят docs и quality, затем
+# (pytest-xdist, у раннера 4 ядра). Сначала проходит docs, затем
 # pytest делится на три job'а test-shard (файл целиком в одном шарде,
 # раскладка — vera3/tests/ci_shard.py), job test только сводит покрытие и
-# держит прежние пороги. Выкладка требует зелёного полного прогона на head слитого PR,
+# держит прежние пороги. Выкладка требует зелёного короткого прогона на head слитого PR,
 # состояние master после слияния заново не проверяется: поломку возвращает deploy.sh.
 
 on:
@@ -67,7 +67,7 @@ jobs:
   # A pull request gets the quick checks; the full suite runs on master after the merge.
   docs:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'push' && 8 || 3 }}
+    timeout-minutes: ${{ github.event_name == 'push' && 15 || 10 }}
     permissions:
       contents: read
       actions: read
@@ -79,6 +79,8 @@ jobs:
       full_browser: ${{ steps.scope.outputs.full_browser }}
       base: ${{ steps.scope.outputs.base }}
       quick: ${{ steps.scope.outputs.quick }}
+      quick_parts: ${{ steps.scope.outputs.quick_parts }}
+      static_only: ${{ steps.scope.outputs.static_only }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -124,6 +126,7 @@ jobs:
           else
             BASE="$(bash vera3/scripts/ci_diff_base.sh)"
           fi
+          static_only="$(python3 vera3/scripts/ci_static_scope.py "$BASE" "$CI_HEAD")"
           browser_unknown=false
           if ! browser="$(python3 vera3/scripts/ci_browser_scope.py "$BASE" "$CI_HEAD")"; then
             echo '::warning::Browser scope could not be determined; include Chromium.'
@@ -138,7 +141,7 @@ jobs:
           if [ "$browser" = true ]; then profile=browser; fi
           if [ "$browser_unknown" = true ] || [ "$CI_MANUAL" = true ] || [ "$CI_BACKGROUND" = true ]; then full_browser=true; fi
           quick='{"unit":[],"browser":[]}'
-          if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ]; then
+          if [ "$CI_EVENT" = pull_request ] && [ "$full" = false ] && [ "$static_only" != true ]; then
             if ! quick="$(python3 vera3/scripts/ci_browser_scope.py --quick "$BASE" "$CI_HEAD")"; then
               if [ "$browser" != true ]; then
                 echo '::error::Affected tests could not be selected. Check the comparison base and rerun.'
@@ -169,6 +172,15 @@ jobs:
             browser=true
             full_browser=true
           fi
+          if [ "$static_only" = true ] && [ "$full" = false ]; then
+            browser=false
+            full_browser=false
+            profile=no-browser
+            quick='{"unit":[],"browser":[]}'
+          fi
+          echo "static_only=$static_only" >> "$GITHUB_OUTPUT"
+          # Крупный отбор идёт двумя машинами: #1326 шёл одной 12,5 минуты.
+          echo "quick_parts=$(python3 -c 'import json,sys; print("[1,2]" if len(json.loads(sys.argv[1])["unit"]) > 60 else "[1]")' "$quick")" >> "$GITHUB_OUTPUT"
           echo "profile=$profile" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
@@ -226,32 +238,12 @@ jobs:
             exit 1
           fi
 
-  # ─── 2. Quality gate ─────────────────────────────────────────────────────
-  # Статические проверки диффа и быстрые проверки монитора перед полным pytest:
-  #   (a) Secret scan on added lines.
-  #   (b) Ruff with extended ruleset (E,F,W,I,B,UP,SIM,C4,RET) — no warnings.
-  #   (c) Vulture — flags dead/unused code in files touched by this push.
-  #   (d) OOM, debounce уведомлений и другие короткие проверки монитора.
-  quality:
-    needs: docs
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/qa-checkout-proof
-        if: github.event_name == 'pull_request'
-        with:
-          job-name: quality
+      # Статические проверки шли отдельным заданием quality: его раннер приходилось ждать ещё раз.
       - name: Compute diff base
         id: base
         shell: bash
         env:
-          CHECK_BASE: ${{ needs.docs.outputs.base }}
+          CHECK_BASE: ${{ steps.scope.outputs.base }}
         run: |
           BASE="$CHECK_BASE"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
@@ -304,11 +296,11 @@ jobs:
           bash vera3/scripts/ci_gate_vulture.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
       - name: Install monitor test runner
-        if: steps.base.outputs.monitor == 'true'
+        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
         run: bash vera3/scripts/ci_install.sh monitor
 
       - name: Monitor smoke (OOM and alert flapping)
-        if: steps.base.outputs.monitor == 'true'
+        if: steps.base.outputs.monitor == 'true' && (needs.docs.outputs.static_only != 'true' || needs.docs.outputs.full == 'true')
         working-directory: vera3
         # Эти тесты проверяют shell-скрипт с заглушками, им не нужны общие фикстуры БД.
         run: python -m pytest --noconftest -q -x tests/unit/test_monitor*.py
@@ -316,7 +308,7 @@ jobs:
       # Freeze one plan per run. A partial rerun must never repartition just one shard.
       - name: Read successful release timings
         id: timings
-        if: needs.docs.outputs.full == 'true' || needs.docs.outputs.full_browser == 'true'
+        if: steps.scope.outputs.full == 'true' || steps.scope.outputs.full_browser == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -386,12 +378,15 @@ jobs:
   # Пороги считаются по сводке всех шардов в job `test` — как при одном
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
-    needs: [docs, quality]
+    needs: [docs]
     if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35   # 29.12.2026: на медленной машине часть за 21 минуту дошла до 74%, ей нужно около 27
     strategy:
       fail-fast: false          # видеть все упавшие шарды за один прогон
+      # У аккаунта 20 мест на все репозитории. Фоновый прогон никого не держит, поэтому идёт
+      # медленнее и оставляет места проверкам PR.
+      max-parallel: ${{ inputs.background && 3 || 6 }}
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
@@ -494,13 +489,19 @@ jobs:
   # Сводка покрытия всех шардов: пакетные пороги и diff-cover — те же, что
   # были при одном прогоне pytest.
   test:
-    needs: [docs, quality, collect, test-shard]
+    # Первая часть называется test: по этому имени CI исходного PR ищет брокер.
+    name: ${{ matrix.part == 1 && 'test' || 'test-part-2' }}
+    needs: [docs, collect, test-shard]
     if: >-
-      !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
+      !cancelled() && needs.docs.result == 'success'
       && ((needs.docs.outputs.full == 'true' && needs.collect.result == 'success'
       && needs.test-shard.result == 'success')
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
       && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.docs.outputs.quick_parts || '[1]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # Затронутым тестам на Postgres нужна база; образ тот же, что у частей полного прогона.
@@ -522,7 +523,7 @@ jobs:
       - uses: ./.github/actions/qa-checkout-proof
         if: github.event_name == 'pull_request'
         with:
-          job-name: test
+          job-name: ${{ matrix.part == 1 && 'test' || 'test-part-2' }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -551,6 +552,7 @@ jobs:
           TEST_DATABASE_URL: postgresql+asyncpg://vera:test@localhost:5432/vera_test
           PYTEST_WORKER_DATABASES: "1"
           PYTHONHASHSEED: "0"
+          PYTEST_SHARD: ${{ strategy.job-total > 1 && format('{0}/{1}', matrix.part, strategy.job-total) || '' }}
         run: |
           python -c 'import json, os, subprocess, sys; sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "-n", "auto", "--dist", "loadfile", "--", *json.loads(os.environ["TEST_FILES"])]))'
       - uses: actions/download-artifact@v8
@@ -621,9 +623,9 @@ jobs:
   # 23.12.2026 не уложились в 20 минут. Из трёх шардов 26.12.2026 один
   # на медленной машине упёрся в 20 минут на 83%.
   console-e2e:
-    needs: [docs, quality]
+    needs: [docs]
     if: >-
-      !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
+      !cancelled() && needs.docs.result == 'success'
       && needs.docs.outputs.browser == 'true'
       && (needs.docs.outputs.full == 'true'
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'))
@@ -631,6 +633,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.background && 4 || 8 }}
       matrix:
         shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || '[1]') }}
     steps:
@@ -694,7 +697,7 @@ jobs:
   # ─── 4. Early Docker validation on PRs ──────────────────────────────────
   image-plan:
     needs: docs
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && needs.docs.outputs.static_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -767,15 +770,15 @@ jobs:
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
-    # A push needs the green full run of its pull request. Manual recovery tests master anew.
+    # A push needs the green quick run of its pull request. Manual recovery tests master anew.
     if: >-
       !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.background != true
-      && needs.docs.result == 'success' && needs.quality.result == 'success'
+      && needs.docs.result == 'success'
       && (needs.docs.outputs.tested == 'true'
       || (github.event_name == 'workflow_dispatch' && needs['test-shard'].result == 'success'
       && needs.test.result == 'success' && (needs.docs.outputs.browser != 'true'
       || needs['console-e2e'].result == 'success')))
-    needs: [docs, quality, test-shard, test, console-e2e]
+    needs: [docs, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
     # семи в прежний бюджет не влезали, а упор в таймаут даёт cancelled —
@@ -886,7 +889,7 @@ jobs:
   # узналось это только когда кто-то заметил, что сервер отстал.
   # Секреты: TELEGRAM_BOT_TOKEN_VERA и OWNER_TELEGRAM_ID (без них молча выходит).
   notify:
-    needs: [docs, quality, collect, test-shard, test, console-e2e, deploy]
+    needs: [docs, collect, test-shard, test, console-e2e, deploy]
     # cancelled обязателен наравне с failure: при упоре в timeout-minutes
     # GitHub помечает job как cancelled, и условие только на failure пропускало
     # бы ровно тот случай, от которого этот job и написан — «деплой встал, и

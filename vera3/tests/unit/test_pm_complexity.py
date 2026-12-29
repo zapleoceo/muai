@@ -64,6 +64,33 @@ def test_words_of_every_brief_are_no_risk(words):
     assert pm_brief.decision(row, data)["complexity"] == "standard"
 
 
+def test_room_origin_keeps_owner_approval_without_attributing_the_request():
+    from vera_shared.office.request_terms import OWNER_WAITS, terms
+
+    row = {"project": "vera", "id": "room-card", "title": "Цвет иконки", "trusted": False,
+           "event_id": None, "room_event_id": 7, "goal": "Изменить цвет иконки. " + terms(owner=False)}
+    request = pm_brief.messages(row, "PM", [], include_work_estimate=False)
+    payload = json.loads(request[1]["content"])
+    assert payload["source"] == "office_card"
+    assert payload["goal"].strip() == "Изменить цвет иконки."
+    assert payload["trusted"] is False
+    result = pm_brief.brief(row, json.dumps(SIMPLE))
+    assert OWNER_WAITS in result["brief"]
+    assert "Просьба не от владельца" not in result["brief"]
+    assert result["complexity"] == "simple"
+    assert result["qa_required"]
+
+
+def test_risk_in_verification_requires_qa_without_changing_work_complexity():
+    row = {"trusted": True, "title": "Показать статус сервиса", "goal": "Добавить статус на экран"}
+    reply = dict(SIMPLE, **{"Проверка в проде": "Использовать чтение без изменения прав доступа"},
+                 complexity="standard", model="sol")
+    assert pm_brief.decision(row, reply)["complexity"] == "standard"
+    assert pm_brief.decision(row, reply)["qa_required"]
+    reply["Нужно"] = "Изменить права доступа к статусу"
+    assert pm_brief.decision(row, reply)["complexity"] == "complex"
+
+
 def test_ordinary_and_ambiguous():
     row = {"trusted": True, "title": "Пульт", "goal": "добавить поле"}
     normal = pm_brief.decision(row, dict(SIMPLE, complexity="standard", model="sol"))

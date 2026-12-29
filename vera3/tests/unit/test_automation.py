@@ -86,6 +86,8 @@ async def test_registry_lists_every_kind_and_marks_read_only(broker):
     assert rule(data, "service:office-closure-notices")["enabled"] is None
     assert rule(data, "service:mcp-code-review")["schedule"]["seconds"] == 3600
     assert rule(data, "service:voice-worker")["last"] is None
+    catalog = rule(data, "service:broker-catalog")
+    assert catalog["schedule"]["seconds"] == 86400 and "03:00" in catalog["note"]
     assert rule(data, "external:duet-wake")["enabled"] is False
     counts = data["counts"]
     assert counts["on"] >= 3 and counts["paused"] >= 1 and counts["time"] >= 2 and counts["event"] >= 2

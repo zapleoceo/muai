@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
@@ -26,6 +27,8 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import jobs
 from vera_shared.inbox.delivery import selection
 from vera_shared.office import pm_owner_choice
+from vera_shared.office.janitor import github as release_github
+from vera_shared.office.janitor.prs import PrRef, PrStatus
 from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.timeutil import utc_naive_now
 
@@ -39,10 +42,18 @@ def card(key: str, **fields) -> Task:
                    "next_action": "Добавить поле", **fields})
 
 
-async def test_concurrent_intake_research_and_issue(broker):
+async def test_concurrent_intake_research_and_issue(broker, monkeypatch):
+    monkeypatch.setenv("OFFICE_BROKER_GITHUB_REPOS", "muai=zapleoceo/muai")
+    monkeypatch.setenv("OFFICE_JANITOR_REPOS", "zapleoceo/muai,zapleoceo/sim")
+    monkeypatch.setattr(release_github, "_cache", release_github.PrStatusCache())
+    release_github.get_cache().put(PrRef("zapleoceo/muai", 99), PrStatus(True, True), time.monotonic())
     broker.replies = [BRIEF]
     async with get_session() as db:
-        db.add_all([card("a", depends_on=["secret-old", "hidden"], paths=["private/test.py"]),
+        db.add_all([card("a", depends_on=["secret-old", "hidden"], paths=["private/test.py"], refs=[
+            {"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/99", "excerpt": "private excerpt"},
+            {"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/100"},
+            {"kind": "url", "ref": "https://github.com/zapleoceo/sim/pull/101"},
+            {"kind": "url", "ref": "https://example.test/github.com/zapleoceo/muai/pull/102"}]),
                     card("secret-old", status="done"), card("hidden", personal=True, status="done"),
                     card("other", project="other", status="done")])
     now = utc_naive_now()
@@ -54,8 +65,12 @@ async def test_concurrent_intake_research_and_issue(broker):
     assert len(broker.bodies) == 1
     payload = broker.bodies[0]["messages"][1]["content"]
     assert "secret-old" not in payload and "hidden" not in payload and "private/" not in payload
+    assert "github.com" not in payload and "private excerpt" not in payload
     assert json.loads(payload)["related"] == [
-        {"dependencies": {"done": 1}, "unknown": 1, "files": 1}, {"similar_titles": {"done": 1}}]
+        {"dependencies": {"done": 1}, "unknown": 1, "files": 1, "repository_configured": True,
+         "linked_pull_requests": {"deployment_recorded": 1, "unknown": 1}},
+        {"similar_titles": {"done": 1}}]
+    assert "Связанный PR может быть аналогом" in broker.bodies[0]["messages"][0]["content"]
     async with get_session() as db:
         item = await db.get(Task, ("main", "a"))
         assert item.created_by == "codex" and item.auto_pickup and "Проверить пульт" in item.next_action
@@ -177,13 +192,15 @@ async def test_pause_during_turn_reuses_accepted_brief(broker):
     assert (await st.require(office_pm.KIND, "a"))["state"] == "ready"
 
 
-@pytest.mark.parametrize("ticket", [None, "waiting_executor", "queued", "self"])
-async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, ticket):
+@pytest.mark.parametrize(("ticket", "has_estimate"), [
+    (None, True), ("waiting_executor", True), ("queued", True), ("self", True), ("self", False),
+])
+async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, ticket, has_estimate):
     async def routes(db, *args, **kwargs):
         return {"Panel": await pm_test_route(db, "Panel")}
 
     monkeypatch.setattr(selection, "pm_routes", routes)
-    broker.replies = [BRIEF]
+    broker.replies = [BRIEF if has_estimate else json.dumps({**json.loads(BRIEF), "work_estimate": None})]
     await configure()
     project = "muai" if ticket == "self" else "aibroker"
     async with get_session() as db:
@@ -197,7 +214,8 @@ async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, tic
     for _ in range(2):
         await worker.tick(schedule=False)
     live = await st.require(office_pm.KIND, "a")
-    assert live["state"] == "retry" and live["brief"] and live["work_estimate"] and live["estimate_pending"]
+    assert live["state"] == "retry" and live["brief"] and live["estimate_pending"]
+    assert bool(live["work_estimate"]) is has_estimate
     assert not await delivery_recovery.recheck_delivery("main", "a", dispatch=True)
     async with get_session() as db:
         task = await db.get(Task, ("main", "a"))
