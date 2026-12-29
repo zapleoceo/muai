@@ -193,9 +193,10 @@ async def test_a_reply_of_a_curator_after_the_handover_holds_the_message(sqlite_
     assert await _pass(monkeypatch, send, at + WINDOW) and send.await_count == before + 1
 
 
-@pytest.mark.parametrize("agent,session,waits", [("claude-duet", None, True), ("dot", "DOT", True), ("dot", "dev", False)])
-@pytest.mark.parametrize("to_question", [True, False])
-async def test_a_fresh_reply_of_a_curator_gives_one_more_window(sqlite_db, monkeypatch, agent, session, waits, to_question):
+@pytest.mark.parametrize("agent,session,to_question,waits", [
+    ("claude-duet", None, False, True), ("dot", "DOT", False, True), ("dot", "dev", False, False),
+    ("dot", "DOT", True, False)])  # a reply to the question itself carries the session name that its sender wrote
+async def test_a_fresh_reply_of_a_curator_gives_one_more_window(sqlite_db, monkeypatch, agent, session, to_question, waits):
     monkeypatch.setenv("PM_ENGINE", "off")
     qid, send = await _ask(), AsyncMock(return_value=101)
     at = await _to_the_owner(monkeypatch, send, utc_naive_now())

@@ -128,10 +128,9 @@ def _to_request() -> ColumnElement[bool]:
 
 
 def taken_up(now: datetime) -> ColumnElement[bool]:
-    """Duet or DOT has replied to the request or to the question itself within the last window, so they are at it."""
-    asked = literal("task-q-") + cast(Question.qid, String)  # `questions.question_message_id`
+    """Duet or DOT has replied to the request within the last window, so they are at it."""
     return (select(Reply.id).where(_from_curator(), Reply.created_at > now - PRIVATE_WINDOW,
-                                   or_(_to_request(), Reply.in_reply_to == asked)).correlate(Question).exists())
+                                   _to_request()).correlate(Question).exists())
 
 
 def automatic(mark: Any) -> ColumnElement[bool]:
