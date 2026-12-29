@@ -152,7 +152,7 @@ async def test_office_queue_uses_canonical_project_key(sqlite_db):
 
 async def test_factories_validation_and_inputs():
     catalog = factories.catalog()
-    assert [s["id"] for s in catalog] == ["office", "vera", "broker", "knowledge"]
+    assert [s["id"] for s in catalog] == ["office", "vera", "broker", "knowledge", "editor"]
     tools = {t["id"]: t for s in catalog for t in s["tools"]}
     assert {k for k, t in tools.items() if t["write"]} == {"knowledge.save", "office.create_task"}
     assert all(t["schema"]["additionalProperties"] is False for t in tools.values())

@@ -12,7 +12,7 @@ from vera_shared.redact_view import redact_tree
 
 from dashboard.console import studio, studio_broker
 from dashboard.console.department import adapters as ops
-from dashboard.console.department import memory, reads
+from dashboard.console.department import memory, public_releases, reads
 from dashboard.console.studio_team import sources
 from dashboard.console.studio_team.plans import Form
 
@@ -27,7 +27,8 @@ class Tool:
     write: bool = False
 
 
-_SERVICES = {"office": "Офис", "vera": "Вера", "broker": "Брокер", "knowledge": "Центр правды"}
+_SERVICES = {"office": "Офис", "vera": "Вера", "broker": "Брокер", "knowledge": "Центр правды",
+             "editor": "Публичные источники"}
 _TOOLS = {
     "office.queue": Tool("Очередь задач", ops.queue, ops.Queue),
     "office.task": Tool("Карточка задачи", ops.task, ops.Task),
@@ -53,6 +54,8 @@ _TOOLS = {
     "knowledge.list": Tool("Список документов", ops.list_documents),
     "knowledge.read": Tool("Прочитать документ", ops.read_document, ops.ReadDocument),
     "knowledge.save": Tool("Сохранить документ", ops.save_document, ops.SaveDocument, write=True),
+    "editor.release_notes": Tool("Опубликованные релизы публичного репозитория", public_releases.releases,
+                                 public_releases.ReleaseQuery),
 }
 _INTERNAL = frozenset({
     "labels", "headers", "metadata", "internal", "session", "account", "digest", "request_id",

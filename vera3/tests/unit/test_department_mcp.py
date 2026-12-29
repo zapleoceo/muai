@@ -4,9 +4,16 @@ from __future__ import annotations
 import json
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from console_kit import client, console_app
-from dashboard.console.department import adapters, document_repo, factories, mcp
+from dashboard.console.department import (
+    adapters,
+    document_repo,
+    factories,
+    mcp,
+    public_releases,
+)
 from dashboard.console.studio_team import state as st
 from fastapi import HTTPException
 from mcp.client import Client
@@ -40,6 +47,37 @@ async def test_tools_list_and_call():
         ]:
             result = await sdk.call_tool(name, args)
             assert result.is_error and result.structured_content == {"status": status}
+
+
+async def test_editor_release_notes_reads_only_published_public_releases(monkeypatch):
+    calls = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json=[
+            {"draft": True, "tag_name": "draft", "published_at": "2026-12-28T00:00:00Z"},
+            {"draft": False, "tag_name": "stable/v2", "published_at": "2026-12-28T00:00:00Z",
+             "name": "Release 2", "body": "Changes", "html_url": "https://example.test/ignored"},
+        ])
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(public_releases.httpx, "AsyncClient",
+                        lambda **kwargs: client_class(transport=httpx.MockTransport(github), **kwargs))
+    tool, args = "editor.release_notes", {"repository": "org/project", "limit": 2}
+    with pytest.raises(HTTPException) as denied:
+        await mcp.call(tool, args, "release-notes", allowed=[], document_ids=[])
+    assert denied.value.status_code == 403
+    with pytest.raises(HTTPException) as invalid:
+        await mcp.call(tool, {**args, "repository": "https://example.test/a"}, "release-notes",
+                       allowed=[tool], document_ids=[])
+    assert invalid.value.status_code == 422
+    result = await mcp.call(tool, args, "release-notes", allowed=[tool], document_ids=[])
+    assert result == {"items": [{"tag": "stable/v2", "published_at": "2026-12-28T00:00:00Z",
+                                  "title": "Release 2", "summary": "Changes",
+                                  "url": "https://github.com/org/project/releases/tag/stable%2Fv2"}]}
+    request, = calls
+    assert request.url == "https://api.github.com/repos/org/project/releases?per_page=2"
+    assert "authorization" not in request.headers
 
 
 async def test_mcp_and_owner_share_revision_history(sqlite_db):
