@@ -46,12 +46,16 @@ async def requeue(db: AsyncSession, row: Task, label: Attention, now: datetime) 
         return None
     if not await _remarks(db, row) or await _busy_elsewhere(db, row, now):
         return None
+    await give_back(db, row, now, REMARKS, {"from": label.state, "block": "remarks"})
+    return REMARKS
+
+
+async def give_back(db: AsyncSession, row: Task, now: datetime, text: str, data: dict[str, str]) -> None:
+    """The card returns to the queue with the reason in its journal. The caller has checked the guards."""
     previous = row.lease_holder
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
     clear_holder_wait(row)
     return_to_queue(row, by=By.PM, now=now)
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action", agent="watchdog",
-                       source_kind=SERVICE, text=REMARKS, fencing_token=row.fencing_token,
-                       data={"action": ACTION, "previous_holder": previous, "auto_pickup": row.auto_pickup,
-                             "from": label.state, "block": "remarks"})
-    return REMARKS
+                       source_kind=SERVICE, text=text, fencing_token=row.fencing_token,
+                       data={"action": ACTION, "previous_holder": previous, "auto_pickup": row.auto_pickup, **data})

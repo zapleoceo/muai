@@ -7,10 +7,11 @@ from typing import Any, TypeVar
 from vera_shared.llm.agent_registry import CATALOG
 from vera_shared.office import pm_engine
 
-from dashboard.console import pm_brief_role, pm_questions
+from dashboard.console import pm_blocks, pm_brief_role, pm_questions
 from dashboard.console.department import roles, sending
 
-_WORK: dict[str, Any] = {pm_brief_role.BRIEF: pm_brief_role, pm_questions.QUESTION: pm_questions}
+_WORK: dict[str, Any] = {pm_brief_role.BRIEF: pm_brief_role, pm_questions.QUESTION: pm_questions,
+                         pm_blocks.BLOCK: pm_blocks}
 
 Step = TypeVar("Step")
 
@@ -45,6 +46,7 @@ async def _on_quota(event: dict[str, Any], message: str) -> roles.Done | roles.F
 async def intake() -> None:
     """Questions first: an executor is blocked until the answer."""
     await pm_questions.intake()
+    await pm_blocks.intake()
     await pm_brief_role.intake()
 
 
