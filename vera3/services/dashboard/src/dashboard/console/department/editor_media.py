@@ -1,136 +1,156 @@
-"""Prepare the weekly edition through an operator-bound Telegram Hub client."""
+"""One BEER AI post per edition and destination, delivered through the Hub's Telegram tools.
+
+`queue` is the tool of the editor. `advance` is the runtime handler in the Studio loop.
+queued -> preparing -> prepared -> sent, or failed (nothing was sent), or unconfirmed (a person checks the chat).
+"""
 from __future__ import annotations
 
 import base64
 import hashlib
-import io
+import logging
+import os
 import re
-from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
+import httpx
 from fastapi import HTTPException
-from PIL import Image
-from vera_shared.db import studio_state
-from vera_shared.db.duet_media import CHUNK, PHOTO
+from vera_shared.db.duet_media import CHUNK
+from vera_shared.telegram_text import hidden_links, utf16_len
 
-from dashboard.console.department.editor_cover import Design, render
-from dashboard.console.department.public_news import ICT, edition_end
+from dashboard.console.department import editor_cover, editor_hub
+from dashboard.console.department.editor_cover import POLL, WAIT, after
+from dashboard.console.department.public_news import edition_of
+from dashboard.console.studio_team import state as st
 
+log = logging.getLogger(__name__)
 Target = Literal["owner", "@aibeernhatrang"]
-Call = Callable[..., Awaitable[dict[str, Any]]]
+KIND = "editor_post"
+OPEN = ("queued", "preparing", "prepared")
+CAPTION = (900, 1024)  # visible UTF-16 units, the upper bound is Telegram's
+SOURCE_UNITS = 3500  # with the addresses of hidden links, as the Hub accepts
+NOT_SENT = ("cancelled", "expired", "rejected", "failed", "revoked")
+_OPEN_ADDRESS = re.compile(r"https?://|www\.|\]\(", re.I)
 
 
-async def prepare(
-    call: Call, *, target: Target, owner_id: int, channel_id: int, scheduled_at: datetime,
-    cover: bytes, caption: str,
-) -> dict[str, Any]:
-    """Identity pins and original scheduled time come from the operator, never tool args."""
-    if target not in ("owner", "@aibeernhatrang") or owner_id <= 0 or channel_id >= 0:
-        raise HTTPException(403, "Адресат редактора не подтверждён")
-    if scheduled_at.tzinfo is None or not caption.strip() or len(caption.encode("utf-16-le")) > 2048:
-        raise HTTPException(422, "Проверьте время выпуска и длину подписи")
-    if not 0 < len(cover) <= PHOTO:
-        raise HTTPException(422, "Неверный размер файла обложки")
-    try:
-        with Image.open(io.BytesIO(cover), formats=["PNG", "JPEG"]) as image:
-            if image.size != (1080, 1080) or getattr(image, "n_frames", 1) != 1:
-                raise ValueError
-            extension = "png" if image.format == "PNG" else "jpg"
-            image.load()
-    except (OSError, ValueError, Image.DecompressionBombError) as exc:
-        raise HTTPException(422, "Нужна одна обложка 1080×1080") from exc
-    chat = owner_id if target == "owner" else channel_id
-    edition = edition_end(scheduled_at).date().isoformat()
-    key = f"beer-ai:{edition}:{chat}"
-    digest = hashlib.sha256(cover).hexdigest()
-    parts = (len(cover) + CHUNK - 1) // CHUNK
-    attachment = None
-    for part in range(parts):
-        uploaded = await call(
-            "telegram_upload_part", chat_id=chat, filename=f"beer-ai-{edition}.{extension}",
-            mode="photo", sha256=digest, part=part, parts=parts,
-            content_base64=base64.b64encode(cover[part * CHUNK:(part + 1) * CHUNK]).decode(),
-        )
-        ident = uploaded.get("attachment_id")
-        if (not isinstance(ident, str) or not re.fullmatch("[0-9a-f]{64}", ident)
-                or (attachment is not None and attachment != ident)):
-            raise HTTPException(502, "Хаб не подтвердил загрузку обложки")
-        attachment = ident
-    prepared = await call("telegram_send_prepare", chat_id=chat, request_id=key,
-                          text=caption, attachment_id=attachment)
-    pending = prepared.get("pending_id")
-    if not isinstance(pending, str) or not pending:
-        raise HTTPException(502, "Хаб не подтвердил подготовку сообщения")
-    return await read_receipt(call, pending, edition, target)
+def check_caption(caption: str) -> None:
+    text, links = hidden_links(caption)
+    if not CAPTION[0] <= utf16_len(text) <= CAPTION[1] or utf16_len(caption) > SOURCE_UNITS:
+        raise HTTPException(422, f"Подпись должна занимать от {CAPTION[0]} до {CAPTION[1]} знаков UTF-16 без адресов, "
+                                 f"сейчас {utf16_len(text)}")
+    if not links or _OPEN_ADDRESS.search(text):
+        raise HTTPException(422, "Спрячьте каждую ссылку под словами в виде [текст](https://адрес)")
 
 
-async def read_receipt(call: Call, pending: str, edition: str, target: Target) -> dict:
-    status = await call("telegram_send_status", pending_id=pending)
-    result = {"pending_id": pending, "edition": edition, "target": target,
-              "state": status.get("status", "unknown")}
-    if result["state"] == "sent":
-        message = status.get("message_id")
-        if type(message) is not int or message <= 0:
-            raise HTTPException(502, "Нет квитанции Telegram")
-        result["message_id"] = message
-    return result
+def _view(row: st.Row) -> st.Row:
+    return {k: row[k] for k in ("edition", "target", "state", "receipt", "error") if row.get(k)}
 
 
-async def queue(target: Target, edition: str, caption: str, request_id: str) -> dict:
-    """Reserve a single immutable draft for an edition and approved destination."""
-    if target not in ("owner", "@aibeernhatrang"):
-        raise HTTPException(403, "Адресат редактора не подтверждён")
-    if len(caption.encode("utf-16-le")) > 2048 or not caption.strip():
-        raise HTTPException(422, "Подпись не помещается в сообщение с фото")
+async def queue(target: Target, caption: str, scheduled_at: datetime, request_id: str) -> st.Row:
+    """Reserve the only post of the planned edition for this destination. A repeat returns its state."""
+    edition = edition_of(scheduled_at)
     key = f"{edition}:{target}"
-    async with studio_state.atomic():
-        old = await studio_state.find("editor_post", key)
-        if old is None:
-            if edition != edition_end(datetime.now(ICT)).date().isoformat():
-                raise HTTPException(422, "Выпуск вне текущей недели")
-            if not await studio_state.find("editor_cover", edition):
-                raise HTTPException(409, "Сначала подготовьте обложку")
-            await studio_state.put("editor_post", key, {"caption": caption, "state": "queued"})
-        elif old["caption"] != caption:
+    async with st.atomic():
+        row = await st.find(KIND, key)
+        if row is None:
+            check_caption(caption)
+            if not await st.find(editor_cover.KIND, edition):
+                raise HTTPException(409, "Сначала закажите обложку")
+            row = await st.put(KIND, key, {"edition": edition, "target": target, "caption": caption,
+                                           "state": "queued", "at": st.clock(), "request": request_id})
+        elif row["caption"] != caption:
             raise HTTPException(409, "Для этой недели уже подготовлен другой текст")
-    return {"edition": edition, "target": target, "state": old["state"] if old else "queued"}
+    return _view(row)
 
 
-async def deliver(call: Call, *, edition: str, target: Target, owner_id: int, channel_id: int) -> dict:
-    """Operator entry point. Read the immutable draft and persist a verified receipt."""
-    key = f"{edition}:{target}"
-    draft = await studio_state.find("editor_post", key)
-    design = await studio_state.find("editor_cover", edition)
-    if not draft or not design:
-        raise HTTPException(404, "Выпуск не подготовлен")
-    if draft.get("receipt"):
-        return draft["receipt"]
-    scheduled = datetime.fromisoformat(edition).replace(hour=11, tzinfo=ICT)
-    image = render(edition, Design.model_validate({k: design[k] for k in Design.model_fields}))
-    async def tracked(name: str, **args: Any) -> dict:
-        if name != "telegram_send_prepare":
-            return await call(name, **args)
-        async with studio_state.atomic():
-            current = await studio_state.find("editor_post", key)
-            if current["state"] != "queued":
-                raise HTTPException(409, "Доставка уже начата. Проверьте квитанцию")
-            await studio_state.put("editor_post", key, {**current, "state": "unconfirmed"})
-        prepared = await call(name, **args)
-        pending = prepared.get("pending_id")
-        if isinstance(pending, str) and pending:
-            async with studio_state.atomic():
-                await studio_state.put("editor_post", key, {**draft, "state": "prepared", "pending": pending})
-        return prepared
+def _chat(target: Target) -> int:
+    """The two destinations. Their numeric ids come from the deployment, never from the agent."""
+    name = "OWNER_TELEGRAM_ID" if target == "owner" else "BEER_AI_CHANNEL_ID"
+    try:
+        chat = int(os.getenv(name, ""))
+    except ValueError:
+        chat = 0
+    if chat == 0 or (chat > 0) != (target == "owner"):
+        raise editor_hub.Refused(f"не задан {name}")
+    return chat
 
-    if draft.get("pending"):
-        result = await read_receipt(call, draft["pending"], edition, target)
-    elif draft["state"] == "unconfirmed":
-        return {"edition": edition, "target": target, "state": "unconfirmed"}
+
+async def _move(seen: st.Row, state: str, **values: object) -> st.Row | None:
+    """Compare-and-set after a network call. The journal has no text of the post."""
+    async with st.atomic():
+        row = await st.find(KIND, seen["id"])
+        if not row or row["state"] != seen["state"]:
+            return None
+        if state != row["state"]:
+            log.info("BEER AI post %s: %s", row["id"], state)
+        return await st.put(KIND, row["id"], {**row, "error": None, "due": None, **values, "state": state})
+
+
+async def _upload(chat: int, edition: str, cover: bytes) -> str:
+    parts = -(-len(cover) // CHUNK)
+    for part in range(parts):
+        staged = await editor_hub.call(
+            "telegram_upload_part", chat_id=chat, filename=f"beer-ai-{edition}.jpg", mode="photo",
+            sha256=hashlib.sha256(cover).hexdigest(), part=part, parts=parts,
+            content_base64=base64.b64encode(cover[part * CHUNK:(part + 1) * CHUNK]).decode())
+    return staged["attachment_id"]
+
+
+async def _prepare(row: st.Row) -> None:
+    """The Hub returns the first send for a repeated request_id, so a lost reply never makes a second post."""
+    fresh, chat = row["state"] == "queued", _chat(row["target"])
+    if fresh:
+        cover = await editor_cover.image(row["edition"])
+        if cover is None:
+            await _move(row, "queued", error="Обложка ещё не готова", due=after(POLL))
+            return
+        attachment = await _upload(chat, row["edition"], cover)
+        if not (row := await _move(row, "preparing", attachment=attachment, sha256=hashlib.sha256(cover).hexdigest())):
+            return
+    try:
+        sent = await editor_hub.call("telegram_send_prepare", chat_id=chat, text=row["caption"],
+                                     attachment_id=row["attachment"], request_id=f"beer-ai:{row['edition']}:{chat}")
+    except editor_hub.Refused as exc:
+        # After a lost reply a refusal does not tell whether the first request had been accepted.
+        await _move(row, "queued" if fresh else "unconfirmed", error=str(exc.detail), due=after(WAIT))
+        return
+    await _move(row, "prepared", pending=sent["pending_id"], due=after(POLL))
+
+
+async def _receipt(row: st.Row) -> None:
+    status = await editor_hub.call("telegram_send_status", pending_id=row["pending"])
+    state, message = status.get("status"), status.get("message_id")
+    if state == "sent" and type(message) is int and message > 0:
+        await _move(row, "sent", receipt={"message_id": message, "photo_sha256": row["sha256"],
+                                          "text_sha256": hashlib.sha256(row["caption"].encode()).hexdigest(),
+                                          "confirmed": st.clock()})
+    elif state in NOT_SENT:
+        await _move(row, "failed", error=f"Telegram: {state}")
+    elif state in ("sent", "unknown"):
+        await _move(row, "unconfirmed", error="Нет квитанции Telegram. Проверьте чат, повтора не будет")
     else:
-        result = await prepare(tracked, target=target, owner_id=owner_id, channel_id=channel_id,
-                               scheduled_at=scheduled, cover=image, caption=draft["caption"])
-    if result["state"] == "sent":
-        async with studio_state.atomic():
-            await studio_state.put("editor_post", key, {**draft, "state": "sent", "receipt": result})
-    return result
+        await _move(row, "prepared", delivery=state, due=after(WAIT))
+
+
+async def step(row: st.Row) -> None:
+    if row["edition"] != edition_of(datetime.fromisoformat(st.clock())):
+        await _move(row, "failed" if row["state"] == "queued" else "unconfirmed", error="Неделя выпуска прошла")
+        return
+    try:
+        await (_receipt(row) if row["state"] == "prepared" else _prepare(row))
+    except (HTTPException, httpx.HTTPError, KeyError) as exc:
+        reason = str(exc.detail) if isinstance(exc, HTTPException) else "Хаб не подтвердил операцию"
+        if current := await st.find(KIND, row["id"]):
+            await _move(current, current["state"], error=reason, due=after(WAIT))
+
+
+async def advance() -> None:
+    """Continue open covers and posts. One that fails does not hold the others."""
+    for kind, states, run in ((editor_cover.KIND, editor_cover.OPEN, editor_cover.step), (KIND, OPEN, step)):
+        for row in await st.rows(kind, states=states):
+            if (row.get("due") or "") > st.clock():
+                continue
+            try:
+                await run(row)
+            except Exception as exc:
+                log.warning("BEER AI %s %s: %s", kind, row["id"], type(exc).__name__)

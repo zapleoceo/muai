@@ -13,7 +13,7 @@ from aiogram.exceptions import (
     TelegramNetworkError,
     TelegramServerError,
 )
-from aiogram.types import FSInputFile
+from aiogram.types import FSInputFile, MessageEntity
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_media
 from vera_shared.db import duet_own as own
@@ -21,7 +21,7 @@ from vera_shared.db import duet_pending as pending
 from vera_shared.db.duet_usage import Denied
 from vera_shared.hub.telegram import family_agent
 from vera_shared.office import outbound, outbound_journal, outbound_message
-from vera_shared.telegram_text import MAX_UNITS, utf16_len
+from vera_shared.telegram_text import MAX_UNITS, hidden_links, utf16_len
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.chat_echo import shown_since
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
@@ -60,11 +60,14 @@ async def _deliver(bot: Bot, owner_id: int, item: pending.Pending) -> None:
                     await _journal(item, "failed")
                     return
                 file = FSInputFile(path, filename=meta["filename"])
+                caption, links = hidden_links(item.text or "")
+                options = {"caption_entities": [MessageEntity(type="text_link", offset=at, length=size, url=url)
+                                                for at, size, url in links]} if links else {}
                 if meta["mode"] == "photo":
-                    sent = await bot.send_photo(owner_id, file, caption=item.text, parse_mode=None)
+                    sent = await bot.send_photo(owner_id, file, caption=caption, parse_mode=None, **options)
                 else:
-                    sent = await bot.send_document(owner_id, file, caption=item.text, parse_mode=None,
-                                                   disable_content_type_detection=True)
+                    sent = await bot.send_document(owner_id, file, caption=caption, parse_mode=None,
+                                                   disable_content_type_detection=True, **options)
         else:
             sent = await bot.send_message(owner_id, _text(item), parse_mode=None)
     except Denied:

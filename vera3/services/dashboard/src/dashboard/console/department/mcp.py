@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
@@ -20,7 +21,8 @@ def _error(status: int, message: str) -> types.CallToolResult:
     )
 
 
-def server(request_id: str, *, document_ids: list[str], allowed: list[str]) -> Server[Any]:
+def server(request_id: str, *, document_ids: list[str], allowed: list[str],
+           scheduled_at: datetime | None = None) -> Server[Any]:
     """One operation, one isolated SDK server. No sockets, global grants or shared client cache."""
     granted = frozenset(allowed)
     documents = list(document_ids)
@@ -43,7 +45,7 @@ def server(request_id: str, *, document_ids: list[str], allowed: list[str]) -> S
             return _error(403, "Инструмент не назначен этому агенту")
         try:
             result = await factories.execute(params.name, params.arguments or {}, request_id,
-                                             document_ids=documents)
+                                             document_ids=documents, scheduled_at=scheduled_at)
         except HTTPException as exc:
             return _error(exc.status_code, str(exc.detail))
         except Exception:
@@ -58,8 +60,8 @@ def server(request_id: str, *, document_ids: list[str], allowed: list[str]) -> S
 
 
 async def call(tool: str, args: dict[str, Any], request_id: str, *,
-               document_ids: list[str], allowed: list[str]) -> dict[str, Any]:
-    endpoint = server(request_id, document_ids=document_ids, allowed=allowed)
+               document_ids: list[str], allowed: list[str], scheduled_at: datetime | None = None) -> dict[str, Any]:
+    endpoint = server(request_id, document_ids=document_ids, allowed=allowed, scheduled_at=scheduled_at)
     async with Client(endpoint, cache=None) as client:
         result = await client.call_tool(tool, args)
     if result.is_error:
