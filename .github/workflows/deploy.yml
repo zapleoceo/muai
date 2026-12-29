@@ -392,6 +392,9 @@ jobs:
     timeout-minutes: 35   # 29.12.2026: на медленной машине часть за 21 минуту дошла до 74%, ей нужно около 27
     strategy:
       fail-fast: false          # видеть все упавшие шарды за один прогон
+      # У аккаунта 20 мест на все репозитории. Фоновый прогон никого не держит, поэтому идёт
+      # медленнее и оставляет места проверкам PR.
+      max-parallel: ${{ inputs.background && 3 || 6 }}
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
@@ -631,6 +634,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: ${{ inputs.background && 4 || 8 }}
       matrix:
         shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || '[1]') }}
     steps:
