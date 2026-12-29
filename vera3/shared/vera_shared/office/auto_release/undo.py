@@ -74,7 +74,9 @@ async def failed(gh: GitHub, release: Release, pull: Row, out: Outcome, what: Fa
         if answer.state != "done":
             await _stop(gh, release, f"{what.said}: {link}. Повторить GitHub не дал: {answer.why}. {_by_hand(pull)}")
         return
-    if _attempt(out.run) != retried.data["run"]:
+    # rerun-failed-jobs сохраняет ID. Другой запуск того же SHA не подтверждает результат повтора.
+    attempt = out.run["run_attempt"]
+    if type(attempt) is int and attempt > 1 and retried.data["run"] == f"{out.run['id']}/{attempt - 1}":
         why = f"{what.said} дважды: {link}"
         if not out.alone:
             await _shared(gh, release, out, why)
@@ -82,7 +84,7 @@ async def failed(gh: GitHub, release: Release, pull: Row, out: Outcome, what: Fa
         await note(release.ours, REVERT, f"Отменяю PR #{release.pr}: {why}", why=why)
         await _open(gh, release, pull, why)
     elif utc_naive_now() - retried.at > APPEARS:
-        await _stop(gh, release, f"{what.said}, а повтор не начался: {link}. {_by_hand(pull)}")
+        await _stop(gh, release, f"{what.said}, результат повтора не подтверждён: {link}. {_by_hand(pull)}")
 
 
 async def _shared(gh: GitHub, release: Release, out: Outcome, why: str) -> None:

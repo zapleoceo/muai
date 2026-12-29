@@ -97,7 +97,10 @@ async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
         await back(release, f"слит ({merge}), но на проде уже версия без этой правки: {out.run['html_url']}. "
                             "Её отменили или вернули прежнюю версию.")
     elif utc_naive_now() - at(pull["merged_at"]) > STARTS:
-        await back(release, f"слит ({merge}), но выкладка не началась. На проде прежняя версия.")
+        if out.run:
+            await back(release, f"слит ({merge}), но выкладка не подтверждена: {out.run['conclusion']} {out.run['html_url']}")
+        else:
+            await back(release, f"слит ({merge}), но выкладка не началась. На проде прежняя версия.")
 
 
 async def _deployed(gh: GitHub, release: Release, pull: Row, deploy: Row) -> None:
@@ -109,7 +112,8 @@ async def _deployed(gh: GitHub, release: Release, pull: Row, deploy: Row) -> Non
             await undo.failed(gh, release, pull, full, undo.FULL_RUN)
             return
         if full.state == "none" and utc_naive_now() - at(pull["merged_at"]) > STARTS:
-            await back(release, f"слит и выложен ({pull['merge_commit_sha']}), но полный прогон после слияния не начался. "
+            reason = f"не дал итога: {full.run['conclusion']} {full.run['html_url']}" if full.run else "не начался"
+            await back(release, f"слит и выложен ({pull['merge_commit_sha']}), но полный прогон после слияния {reason}. "
                                 "Запустите его и проверьте результат.")
         if full.state != "green":
             return
