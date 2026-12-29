@@ -368,14 +368,34 @@ async def test_an_empty_list_does_not_hide_the_files_of_a_card(sqlite_db) -> Non
     assert "карточка first" in (await _claim("second", "codex", paths=[]))["warning"]
 
 
-async def test_the_journal_does_not_name_a_personal_holder(sqlite_db) -> None:
+@pytest.mark.parametrize("agent", ["dot", "broker-claude"])
+async def test_no_event_of_a_public_card_names_a_personal_holder(sqlite_db, monkeypatch, agent) -> None:
+    async def _allowed(*_args):
+        return False
+
+    async def _warning(*_args):
+        return "общее предупреждение"
+
+    monkeypatch.setattr(pm_access, "server_barred", _allowed)
+    monkeypatch.setattr(fitness, "claim_warning", _warning)
     await _add(sqlite_db, _card("secret-7", personal=True, **FILES), _card("open-card", **FILES))
     await _set(sqlite_db, "secret-7", status="in_progress", lease_holder="claude-duet",
                lease_until=utc_naive_now() + timedelta(hours=1))
     with privacy.reading_as(True):
-        assert "secret-7" in (await _claim("open-card", "dot"))["warning"]
-    (note,) = await _notes(sqlite_db, "open-card")
-    assert "другая карточка" in note and "secret-7" not in note
+        if agent == "dot":
+            told = (await _claim("open-card", agent))["warning"]
+            assert "secret-7" in told and "общее предупреждение" in told
+        else:
+            with pytest.raises(TaskBusy, match="другая карточка"):
+                await _claim("open-card", agent)
+    async with sqlite_db() as s:
+        events = (await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "open-card"))).all()
+    assert events and not any("secret-7" in f"{event.text} {event.data}" for event in events)
+    if agent == "dot":
+        (claimed,) = (event for event in events if event.kind == "claimed")
+        assert claimed.data["warning"] == "общее предупреждение"
+        (note,) = await _notes(sqlite_db, "open-card")
+        assert "другая карточка" in note
 
 
 @pytest.mark.parametrize(("reads", "agent", "named"), [(True, "codex", True), (False, "codex", False),
