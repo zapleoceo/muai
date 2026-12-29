@@ -6,20 +6,28 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import timedelta
 
 from vera_shared.office.executors.broker_continue_lost import without_session
 from vera_shared.office.executors.broker_journal import journal
 from vera_shared.office.executors.broker_lease import release_run
 from vera_shared.office.executors.broker_marks import UNREAD_MAX_S
-from vera_shared.office.executors.broker_port import BrokerJobs, BrokerRefused
+from vera_shared.office.executors.broker_model import unsafe_replay
+from vera_shared.office.executors.broker_port import (
+    MAX_CONFLICTS,
+    BrokerJobs,
+    BrokerRefused,
+    BrokerRunRequest,
+)
 from vera_shared.office.executors.broker_run_state import (
     CLOSE_HINT,
     ActiveRun,
     LeaseHolder,
+    ModelPick,
     with_publication,
 )
-from vera_shared.office.executors.broker_run_store import save_check
+from vera_shared.office.executors.broker_run_store import rework_of, save_check
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
@@ -63,6 +71,43 @@ async def not_started(who: LeaseHolder, run: ActiveRun, code: str) -> None:
     await release_run(who, run, "open", f"checkpoint: broker refused the run ({code})", code)
 
 
+async def submit_keyed(broker: BrokerJobs, run: ActiveRun, request: BrokerRunRequest) -> int:
+    """Only an occupied key makes a different, older payload safe to replay.
+
+    Always start with the authorised body, even after losing the reply or restarting.
+    The broker must confirm the conflict again before each alternative.
+    """
+    current = replace(request, conflicts=[])
+    try:
+        ident = await broker.submit(current)
+    except BrokerRefused as exc:
+        if not exc.key_conflict or not request.conflicts:
+            raise
+    else:
+        run.request = current
+        return ident
+    # At most two extra calls per check. Start with the original and the latest candidate.
+    history = request.conflicts[:MAX_CONFLICTS]
+    pairs = [history[0], *reversed(history[1:])]
+    start = (run.checks * 2) % len(pairs)
+    for previous in (pairs[start:] + pairs[:start])[:2]:
+        old = BrokerRunRequest(**previous["request"])
+        if old.idempotency_key != run.key or old.task_id != run.task_id:
+            raise BrokerRefused("unavailable")
+        try:
+            ident = await broker.submit(old)
+        except BrokerRefused as exc:
+            if not exc.key_conflict:
+                raise
+            continue
+        run.request, run.card, run.submitter = old, previous["card"], previous["principal"]
+        run.pick = ModelPick(**previous["pick"]) if previous["pick"] else ModelPick(old.model or "")
+        run.rework, run.catch_up = rework_of(previous["rework"]), True
+        run.stale, run.retaken = previous["stale"], previous["stale"] == "card_taken"
+        return ident
+    raise BrokerRefused("busy", key_conflict=True)
+
+
 async def locate(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun) -> bool:
     """Номер прогона неизвестен: тот же запрос с тем же ключом вернёт прежний прогон, а если
     постановка до брокера не дошла, поставит его."""
@@ -70,9 +115,16 @@ async def locate(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun) -> bool:
         return False
     if run.request is None:
         return await unclear(who, run, "submit: request not stored")
+    if await unsafe_replay(run.room, run.task_id, run.request, run.card):
+        # Do not close the key. A fresh admission checks the worker's grants and selects Astra.
+        await release_run(who, run, "open", "checkpoint: повтор требует проверки Astra", "disabled")
+        return True
     try:
-        run.run_id = await broker.submit(run.request)
+        run.run_id = await submit_keyed(broker, run, run.request)
     except BrokerRefused as exc:
+        if exc.code == "not_allowed" and run.request.conflicts:
+            await release_run(who, run, "open", "checkpoint: broker denied the replacement", "disabled")
+            return True
         if exc.no_run and run.resumed and exc.code != "busy":
             await without_session(who, run)
             return False

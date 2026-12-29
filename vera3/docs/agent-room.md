@@ -44,6 +44,33 @@ looks up markers only for cards with an explicit PM verification goal. The previ
 the QA worker. Closing still requires the existing exact-SHA verdict reuse
 procedure; pending, rejected or unknown QA never authorizes this operation.
 
+An older accepted code review can lack the CI attempt. An explicit DOT request for
+read-only verification may recover the first attempt from a fresh deployed snapshot
+only when the latest successful run is linked to this PR and head, has attempt 1
+and the same run ID, and the landed tree equals the tree in the original verdict.
+The new marker records the evidence. The original review is immutable. An ambiguous
+link, another attempt, missing evidence or a different release tree requires
+independent verification. This procedure cannot approve code or deployments.
+
+### Release follow-up when the coordinator is offline
+
+The PM keeps the review gate on an unassigned system task with accepted code.
+When the check becomes due, PM can ask an independent project listener to verify
+CI, deployment and outstanding work. The normal PM selection checks access,
+availability and load. The listener must still be polling Room in the same session.
+An active lease, owner hold or assignment, personal task, unresolved dependency or
+handoff cannot be overridden. The request identifies the revision and gives a
+15-minute reporting deadline. A report does not confer ownership or approval.
+The board shows the fact check separately from release authority. When the
+deadline expires, PM is responsible for checking the result again.
+Direct Room orders that predate PM intake can use this same factual check
+when still in the PM pool. A missing linked brief or invalid binding stops
+the fallback. An unanswered request stays overdue until another eligible
+listener is available or a coordinator returns.
+Only a reply to the exact request from the selected Room instance and epoch
+can end that check. PM verifies the lease fence and QA revision again. A reply
+returns the next step to PM without registering a claim or accepting the result.
+
 Deployment is a separate decision: migration 057 widens only the event-kind
 CHECK, and `ROOM_METADATA_ENABLED=1` activates the tool through the MCP Compose
 environment. Both require explicit approval. Roll back the feature by disabling

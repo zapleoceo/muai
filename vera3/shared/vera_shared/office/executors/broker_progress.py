@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from vera_shared.office.executors.broker_instructions import reports_incomplete
 from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEvent
 
 MAX_REPORT_CHARS = 3500
@@ -22,6 +23,7 @@ BASE_MOVED = "workspace_base_moved"
 #: прогон кончился на лимите подписки, до сброса которого брокер ждать не стал
 QUOTA_EXHAUSTED = "quota_exhausted"
 _PR_REFUSED = {
+    "needs_rework": "нужна доработка по исходному ТЗ, решение о повторе принимает координатор",
     "grant_revoked": "допуск исполнителя к проекту отозван",
     "workspace_revoked": "запись владельца о рабочей папке отозвана",
     "repo_mismatch": "репозиторий для PR не совпал с проверенным",
@@ -40,6 +42,7 @@ class RunOutcome:
     detail: str
     not_before: str | None = None  # сброс лимита, если брокер его назвал
     error_class: str | None = None
+    incomplete: bool = False
 
     @property
     def out_of_quota(self) -> bool:
@@ -96,7 +99,8 @@ def outcome_of(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> RunOutcom
             error = str(p.get("error_class") or "") if e.type == "run.failed" else ""
             reset = p.get("reset_at") if error == QUOTA_EXHAUSTED else None
             return RunOutcome(e.type.removeprefix("run."), detail,
-                              str(reset) if reset else None, error or None)
+                              str(reset) if reset else None, error or None,
+                              incomplete=e.type == "run.completed" and reports_incomplete(str(p.get("final_text") or "")))
         if e.type == "run.waiting_quota":
             at = e.payload.get("not_before")
             return RunOutcome("quota", f"not_before={at}", str(at) if at else None)

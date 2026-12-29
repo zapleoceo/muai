@@ -126,7 +126,7 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
                "task_id": task_id, "in_reply_to": in_reply_to, "status": status}
     try:
         async with get_session() as s:
-            review_reply = (status == "blocked" and task_id and instance and in_reply_to
+            review_reply = (status in ("blocked", "done", "info") and task_id and instance and in_reply_to
                             and in_reply_to.startswith(block_review_reply.REQUEST_PREFIX))
             identity = await resolve_instance(s, from_agent, instance) if review_reply else None
             task = None

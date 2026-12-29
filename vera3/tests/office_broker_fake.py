@@ -61,7 +61,7 @@ class FakeBroker:
         if req.idempotency_key in self._keys:  # как брокер: тот же ключ и текст — тот же прогон
             run_id, first = self._keys[req.idempotency_key]
             if req != first:
-                raise BrokerRefused("busy")  # 409: ключ уже занят другим заданием
+                raise BrokerRefused("busy", key_conflict=True)  # 409: ключ уже занят другим заданием
             return run_id
         if req.session_id and not self.keeps_sessions:
             raise BrokerRefused("unavailable", no_run=True)

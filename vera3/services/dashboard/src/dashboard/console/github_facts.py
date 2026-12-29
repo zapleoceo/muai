@@ -59,7 +59,7 @@ def _activity(run: Row) -> Row:
             "updated_at": at.isoformat() + "Z"}
 
 
-async def _release(repo: str, pull: Row) -> Row:
+async def _release(repo: str, pull: Row, *, ci_run: Row | None = None) -> Row:
     if pull.get(qa_landing.LANDING) != "":
         undo = pull.get(qa_landing.LANDING_REVERT)
         if isinstance(undo, str) and qa.SHA.fullmatch(undo):
@@ -87,7 +87,33 @@ async def _release(repo: str, pull: Row) -> Row:
     if state == "success":
         jobs = await github.jobs_of(repo, run)
         state = "deployed" if any(j["name"] == "deploy" and j["conclusion"] == "success" for j in jobs) else "merged"
-    return {"release": state, "deploy_run": int(run["id"]), "tip": tip, "deploy_activity": _activity(run)}
+    result: Row = {"release": state, "deploy_run": int(run["id"]), "tip": tip, "deploy_activity": _activity(run)}
+    # compare/{merge}...{tip} already contains the landed commit, even in a release batch.
+    if state == "deployed" and ci_run and _ci(ci_run) == "success":
+        result.update(_receipt(repo, pull, ci_run, comparison.get("base_commit")))
+    return result
+
+
+def _receipt(repo: str, pull: Row, run: Row, commit: Row | None) -> Row:
+    """Optional landing evidence only. The tested checkout must come from the original QA event."""
+    try:
+        item = {"repo": repo, "pr": pull["number"], "sha": pull["head"]["sha"]}
+        if (not commit or pull.get("merged") is not True or pull["state"] != "closed"
+                or type(pull["number"]) is not int or qa_source.pull_problem(item, pull)
+                or commit["sha"] != pull["merge_commit_sha"] or not qa.SHA.fullmatch(commit["sha"])
+                or type(run["id"]) is not int or run["id"] <= 0
+                or type(run["run_attempt"]) is not int or run["run_attempt"] != 1
+                or run["repository"]["full_name"].lower() != f"zapleoceo/{repo}".lower()
+                or len(run["pull_requests"]) != 1 or type(run["pull_requests"][0]["number"]) is not int
+                or qa_source.latest_linked_run(item, [run]) is not run):
+            return {}
+        tree = commit["commit"]["tree"]["sha"]
+        if qa.SHA.fullmatch(tree):
+            return {"landed_tree": tree, "ci_attempt": 1}
+    except (AttributeError, KeyError, TypeError, ValueError):
+        # Incomplete optional metadata must not disrupt the board's normal status sync.
+        pass
+    return {}
 
 
 async def read(repo: str, number: int) -> Row:
@@ -100,12 +126,13 @@ async def read(repo: str, number: int) -> Row:
     item = {"repo": repo, "sha": sha}
     path = f"/repos/zapleoceo/{repo}/pulls/{number}"
     result: Row = {"sha": sha, "state": "draft" if pull["draft"] else pull["state"]}
+    run = qa_source.latest_run(item, await github.runs_of(repo, sha))
     if pull.get("merged"):
         result.update(state="merged")
-        result.update(await _release(repo, pull) if pull["base"]["ref"] == "master" else {"release": "unverified"})
+        result.update(await _release(repo, pull, ci_run=run) if pull["base"]["ref"] == "master"
+                      else {"release": "unverified"})
     elif pull["state"] == "open" and pull["base"]["ref"] != "master":
         result["state"] = "other"
-    run = qa_source.latest_run(item, await github.runs_of(repo, sha))
     result.update(ci=_ci(run), review=await _reviews(path, sha))
     if run:
         result["ci_run"] = int(run["id"])

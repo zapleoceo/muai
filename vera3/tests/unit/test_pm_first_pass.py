@@ -93,7 +93,8 @@ async def test_first_pass_keeps_talk_recordings_in_their_existing_workflow(broke
         directed = card(command_key, created_by="office_dashboard", responsible=selection.SERVER_DISPATCHER,
                         refs=[{"kind": "event", "ref": str(command.id)}])
         db.add_all([raw, directed, card("room-order")])
-    assert not await pm_first_pass.pending_admission(raw)
+    async with get_session() as db:
+        assert not await pm_first_pass.pending_admission(db, raw, now)
     assert set(await pm_first_pass.start(now)) == {command_key, "room-order"}
     assert await st.find(office_pm.KIND, recording_key) is None
     async with get_session() as db:

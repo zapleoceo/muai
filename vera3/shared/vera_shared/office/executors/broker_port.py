@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
 PROFILE = "agent-executor"
+MAX_CONFLICTS = 4  # oldest plus the three most recent, in the private run record only
 TERMINAL_EVENTS = frozenset({"run.completed", "run.failed", "run.cancelled", "run.timed_out"})
 
 RefusalCode = Literal["busy", "quota", "not_allowed", "no_repo", "disabled", "unavailable",
@@ -23,9 +24,10 @@ class BrokerRefused(RuntimeError):
     no_run — прогона с этим ключом у брокера точно нет."""
 
     def __init__(self, code: RefusalCode, retry_after_s: int | None = None, *,
-                 no_run: bool = False) -> None:
+                 no_run: bool = False, key_conflict: bool = False) -> None:
         super().__init__(code)
         self.code, self.retry_after_s, self.no_run = code, retry_after_s, no_run
+        self.key_conflict = key_conflict
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,8 @@ class BrokerRunRequest:
     base_sha: str | None = None
     #: продолжить сессию прежнего прогона той же учётки (session.assigned)
     session_id: str | None = None
+    # Private recovery data in the existing run store only. Never part of the HTTP request.
+    conflicts: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

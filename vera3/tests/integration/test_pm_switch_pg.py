@@ -82,6 +82,32 @@ async def _order() -> None:
         await office_pm.enqueue(task_id="c", project="muai", title="Пульт", goal="Добавить поле", trusted=True)
 
 
+async def test_pm_skips_locked_room_order_and_returns_after_commit(pg, monkeypatch):
+    from dashboard.console import pm_brief_role, pm_first_pass
+
+    monkeypatch.setenv("OFFICE_ROOM", "main")
+    monkeypatch.setenv("OFFICE_AUTO_PICKUP", "on")
+    async with get_session() as db:
+        for key in ("locked", "free"):
+            db.add(RoomTaskRow(room="main", task_id=key, created_by="codex", status="open",
+                               title="Исправить панель отчёта", project="muai", auto_pickup=True,
+                               next_action="Добавить поле"))
+    assert set(await pm_first_pass.start(utc_naive_now())) == {"locked", "free"}
+    async with get_session() as writer:
+        locked = await writer.get(RoomTaskRow, ("main", "locked"), with_for_update=True)
+        locked.next_action = "Проверить поле после редактирования"
+        # Real concurrent transactions: the second order must enter Studio before writer commits.
+        await asyncio.wait_for(pm_brief_role.intake(), timeout=5)
+        assert not (await st.require(office_pm.KIND, "locked")).get("engine")
+        other = (await st.require(office_pm.KIND, "free"))["engine"]
+    await pm_brief_role.intake()
+    await pm_brief_role.intake()
+    final = await st.require(office_pm.KIND, "locked")
+    assert final["goal"] == "Проверить поле после редактирования"
+    assert final["engine"] != other and (await st.require(office_pm.KIND, "free"))["engine"] == other
+    assert len(await store.rows()) == 2
+
+
 async def _count(table) -> int:
     async with get_session() as db:
         return await db.scalar(select(func.count()).select_from(table))

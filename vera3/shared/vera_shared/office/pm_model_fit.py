@@ -13,6 +13,17 @@ CLASSES = {
 }
 
 
+_ARCHITECTURE = re.compile(
+    r"\b(?:архитектур\w*|architect\w*|общесистемн\w*|system[- ]wide|"
+    r"един\w* (?:пул|планировщик)\w* (?:ресурс|подписок|слот|квот)\w*|"
+    r"(?:unified|shared) (?:resource|subscription|quota) pool)\b", re.IGNORECASE)
+
+
+def is_architecture(title: str | None, note: str | None) -> bool:
+    """Recognise an explicit system-wide change even before the PM brief exists."""
+    return bool(_ARCHITECTURE.search(" ".join(f"{title or ''} {note or ''}".split())))
+
+
 _FAMILY = re.compile(r"(?<![a-z])(terra|sol|astra|haiku|sonnet|opus|fable)(?![a-z])")
 # A model ID without a family word, as the session declared it. It ranks as the weakest family
 # it may be, so it never claims more than it is.

@@ -38,6 +38,11 @@ async def _still_eligible(s: AsyncSession, row: RoomTaskRow, now: Any, agent: st
         return False
     if not await _deps_done(s, row):
         return False
+    # PM probes check_new_lease itself. Keep this reservation outside that gate and explicit claims.
+    from vera_shared.office.pm_admission import reserved_for_pm
+
+    if await reserved_for_pm(s, row, now):
+        return False
     # ворота §3 под блокировкой: recovery_hold, паузы, вопрос, ответ без ack, ожидание владельца
     return await check_new_lease(s, row, now, agent=agent, via="next",
                                  broker_offer=broker_offer) is None

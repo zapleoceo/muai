@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import httpx
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db import studio_state as st
 from vera_shared.db.engine import get_session
+from vera_shared.db.models_department import DepartmentRunRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.mail_intake import ci_github, ci_resolve, ci_rules, ci_service
@@ -24,7 +25,8 @@ from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUn
 from vera_shared.office.pm_ci_provenance import ci_provenance
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION, pm_rows
 from vera_shared.office.pm_intake import KIND
-from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
+from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE, owner_assigned
+from vera_shared.room.claim_gate import check_new_lease
 from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import _guard, latest
@@ -221,7 +223,8 @@ async def _reconcile_hold(http: httpx.AsyncClient, incident: Incident) -> str:
             reason = MISSING_ESTIMATE
             row.waiting_until, row.waiting_decision_owner = None, None
             body = dict(doc, ci_source_task_id=None, state="queued", stage=PREPARATION, reason=reason,
-                        brief=None, work_estimate=None, broker_key=None, broker_job=None, broker_context=None,
+                        brief=None, estimate_draft=None, work_estimate=None,
+                        broker_key=None, broker_job=None, broker_context=None,
                         engine=None, until="", attempts=doc.get("attempts", 0) + 1)
             action, result = "ci_source_requeue", "pm_requeued"
         else:
@@ -238,6 +241,59 @@ async def _reconcile_hold(http: httpx.AsyncClient, incident: Incident) -> str:
     return result
 
 
+async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> str:
+    """Reframe a pending, unassigned incident once. The usual PM estimate still gates it."""
+    async with st.atomic(), st._use() as s:
+        row = await repo.lock_card(s, incident.task_id)
+        if not (row and _own(row) and repo.development_project_matches(row, incident.repo)
+                and row.status == "open" and not row.fencing_token and not row.lease_holder
+                and not row.owner and not row.pending_handoff_to and not row.depends_on
+                and not row.auto_pickup and row.responsible == PM_WAITING_ASSIGNEE
+                and not row.waiting_decision_owner and not row.waiting_until
+                and row.waiting_reason == MISSING_ESTIMATE and not await owner_assigned(s, row)):
+            return "unresolved"
+        events = await repo.failures(s, row.task_id)
+        if not events or _incident(row, events) != incident:
+            return "changed"
+        doc = await st.find(KIND, row.task_id)
+        if not (doc and doc.get("state") in ("queued", "retry", "failed", "ready")
+                and doc.get("estimate_pending") is True and doc.get("ci_event_id") == incident.last_event
+                and not any(doc.get(k) for k in ("ci_source_task_id", "ci_review", "ci_deploy_review",
+                                                 "work_estimate", "broker_job", "trusted"))
+                and await ci_provenance(s, row, doc)):
+            return "unresolved"
+        if engine := doc.get("engine"):
+            run = await s.get(DepartmentRunRow, engine)
+            if not (run and run.state in ("failed", "done") and run.source == "office"
+                    and run.kind == "brief" and run.agent == "pm"
+                    and run.data.get("payload", {}).get("task_id") == row.task_id):
+                return "unresolved"  # no interrupting an active request or reversing a cancellation
+        now = utc_naive_now()
+        gate = await check_new_lease(s, row, now, agent=repo.AGENT, via="next")
+        if (not gate or gate.code != "pm_estimate_pending" or await _paused(s, row) or await latest(s, row)
+                or await unresolved(s, row.room, row.task_id) or await attestation_for(s, row.room, row.task_id)
+                or await repo.linked_development(s, events[-1].data)):
+            return "unresolved"
+        proof = dict(asdict(drift), ci_event_id=incident.last_event, repo=incident.repo, pr=incident.prs[0])
+        goal = (f"Только проверка {incident.repo} PR #{incident.prs[0]}. После слияния {drift.merge} "
+                f"изменены пути ({drift.changed_paths}). Выпуск {drift.deployed} подтверждён "
+                f"https://github.com/{incident.repo}/actions/runs/{drift.run_id}/attempts/{drift.attempt}. "
+                "Сверить с текущим выпуском, подтвердить сохранение исправления доказательствами "
+                "или передать расхождение PM. Без изменения кода, запуска CI и выкладки. "
+                "Перед завершением получить независимое подтверждение через room_task_qa_no_code.")
+        # A new attempt key prevents a late development brief from issuing this review.
+        body = dict(doc, title=f"Проверка выпуска {incident.repo} #{incident.prs[0]}", goal=goal,
+                    ci_deploy_review=proof, state="queued", stage=PREPARATION, reason=MISSING_ESTIMATE,
+                    brief=None, estimate_draft=None, work_estimate=None, engine=None,
+                    broker_key=None, broker_context=None, until="",
+                    attempts=doc["attempts"] + 1)
+        row.next_action, row.updated_at = goal, now
+        await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=repo.AGENT,
+                           source_kind=SERVICE, text=goal, data=dict(proof, action="ci_deploy_review"))
+        await st.put(KIND, row.task_id, body)
+    return "pm_review"
+
+
 async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
     global _offset
     current = ci_service.mode()
@@ -252,7 +308,8 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
         for incident in batch:
             try:
                 found = await ci_resolve.resolve(http, incident.repo, incident.prs,
-                                                 incident.runs, incident.workflows)
+                                                 incident.runs, incident.workflows,
+                                                 incident.prs == incident.failed_prs and len(incident.workflows) == 1)
             except GithubRateLimited as e:
                 log.warning("ci incidents: GitHub rate limit, retry next pass: %s", e)
                 break  # очередь не сдвигается: с этой карточки начнёт следующий проход
@@ -265,9 +322,14 @@ async def run_once(transport: httpx.AsyncBaseTransport | None = None) -> dict[st
                 _offset += 1
                 continue
             _offset += 1
-            if found is None:
+            if not isinstance(found, ci_resolve.Resolution):
                 try:
-                    outcome = await _reconcile_hold(http, incident) if current == "on" else "unresolved"
+                    if current != "on":
+                        outcome = "unresolved"
+                    elif isinstance(found, ci_resolve.DeployDrift):
+                        outcome = await _review_deploy(incident, found)
+                    else:
+                        outcome = await _reconcile_hold(http, incident)
                 except GithubRateLimited:
                     _offset -= 1
                     break

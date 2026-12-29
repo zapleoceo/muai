@@ -1,6 +1,8 @@
 """The model PM chose for the card reaches the run of a Broker executor, or the journal says why not."""
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 from office_broker_fake import FakeBroker
@@ -12,7 +14,14 @@ from test_office_broker_executor import (  # noqa: F401 - env is a fixture
     _ready,
     env,
 )
-from test_office_broker_recovery import _crash, _grant, _next_executor, _reopen, _task
+from test_office_broker_recovery import (
+    _crash,
+    _grant,
+    _next_executor,
+    _offer_to_new,
+    _reopen,
+    _task,
+)
 from test_office_broker_resume import OTHER, _other
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
@@ -242,7 +251,7 @@ async def test_a_card_back_at_the_first_executor_drops_the_model_of_the_second(
 
 async def test_a_card_back_at_the_first_executor_finds_its_live_run(
         sqlite_db, env, chosen, monkeypatch):  # noqa: F811
-    """The answer about the run was lost, the second executor got 409 for the same key."""
+    """No Astra. Return to the original executor without issuing a foreign Opus request."""
     monkeypatch.setenv("OFFICE_EXECUTOR_TIERS", f"{PRINCIPAL}:primary,{OTHER}:primary")
     chosen("opus", "astra")
     broker = FakeBroker()
@@ -251,9 +260,12 @@ async def test_a_card_back_at_the_first_executor_finds_its_live_run(
     await _grant(PRINCIPAL, OTHER)
     await _offered(sqlite_db, ex)
     broker.catalog, broker.lose_answer = (), False
+    broker.submit = AsyncMock(wraps=broker.submit)
     await _taken_by_other(sqlite_db, broker)
-    assert (await _task(sqlite_db)).lease_holder == OTHER and len(broker.submitted) == 1
-    ex = await _next_executor(sqlite_db, broker)
+    broker.submit.assert_not_awaited()
+    assert (await _task(sqlite_db)).status == "open" and len(broker.submitted) == 1
+    await _crash(sqlite_db)
+    ex = await _offer_to_new(sqlite_db, broker)
     task = await _task(sqlite_db)
     assert (task.lease_holder, [r.model for r in broker.submitted]) == (PRINCIPAL, [OPUS]), task.note
     run = ex.runs[("main", "t1")]

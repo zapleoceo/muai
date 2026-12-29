@@ -826,6 +826,7 @@ services:
       <<: [*office-env, *inbox-env, *db-limits]
       VERANDA_PAYMENT_MAILBOX: "${VERANDA_PAYMENT_MAILBOX:-}"
       DISPATCHER_MODE: "${DISPATCHER_MODE:-off}"
+      PM_ENGINE: "${PM_ENGINE:-off}"
       # Единая очередь Офиса (B2, решение владельца #13630). Пока её нет на Брокере, диспетчер выключен.
       DISPATCHER_QUEUE: "${DISPATCHER_QUEUE:-agent.office}"
       # Второй взгляд, когда первая модель не уверена; off — сразу DOT и Claude Duet.
