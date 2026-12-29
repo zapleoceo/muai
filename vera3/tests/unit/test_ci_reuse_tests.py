@@ -320,7 +320,15 @@ def test_deploy_needs_the_proof_or_every_green_test():
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
     assert "needs.test-shard.result == 'success'" in jobs["test"]["if"]
     background = jobs["full-after-merge"]
-    assert background["if"] == "github.event_name == 'push' && needs.docs.outputs.tested == 'true'"
+    assert background["needs"] == ["docs", "deploy"]
+    assert "github.event_name == 'push' && needs.docs.outputs.tested == 'true'" in background["if"]
+    assert "needs.deploy.result == 'success' && needs.deploy.outputs.code == '0'" in background["if"]
+    assert 'receipt_sha="$GITHUB_SHA"' in background["steps"][0]["run"]
+    assert "inputs.receipt_sha == github.sha" in jobs["docs"]["if"]
+    assert "inputs.background && inputs.receipt_sha == github.sha" in workflow["concurrency"]["cancel-in-progress"]
+    assert "inputs.receipt_sha != github.sha" in workflow["concurrency"]["group"]
+    for job in ("test-shard", "console-e2e"):
+        assert "inputs.background && 1 ||" in jobs[job]["strategy"]["max-parallel"]
     assert background["permissions"] == {"actions": "write"} and "background=true" in background["steps"][0]["run"]
     assert "inputs.background != true" in jobs["deploy"]["if"]
     assert "full-after-merge" not in jobs["deploy"]["needs"]

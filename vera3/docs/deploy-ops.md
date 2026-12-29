@@ -1,5 +1,12 @@
 # Deploy & ops
 
+Automatic background checks start after a successful deployment receipt.
+The dispatch carries the deployed commit as `receipt_sha`. If master moved
+before dispatch, that run skips planning and leaves the current checks alone.
+A newer confirmed release supersedes older automatic runs. Production
+deployments remain non-cancellable. Each background test matrix runs one
+shard at a time. This limits contention but does not reserve a hosted runner.
+
 ## Auto-deploy
 
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
@@ -148,10 +155,9 @@ eight groups: which tests open a screen cannot be read from the code (#1307, #13
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After a merge, independently of deployment, the `full-after-merge` job starts `deploy.yml` with `background=true`: all
-server and Chromium groups on `master`, no deploy, nothing waits for it. One such run goes at a time and
-only the newest one waits, so it can cover several merges; a full run started for a branch has its
-own queue. `sqlite_db` creates the tables once per process and hands every test a copy of that file:
+After deployment, `full-after-merge` starts `deploy.yml` with `background=true` and the verified
+revision. The background workflow cannot deploy. Manual runs without a receipt use their own queue.
+`sqlite_db` creates the tables once per process and hands every test a copy of that file:
 creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
 Images are built early only when a Dockerfile or a dependency list changed; otherwise the deploy builds
 them and returns the previous ones if they fail. Migrations are never rolled back.

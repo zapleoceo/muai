@@ -31,6 +31,10 @@ on:
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
     inputs:
+      receipt_sha:
+        description: Exact production revision for automatic background checks
+        type: string
+        required: false
       background:
         description: Full tests of master without deploying; the deploy of a merge starts this itself
         type: boolean
@@ -45,9 +49,9 @@ on:
 # НИКОГДА не отменяется: отмена посреди deploy оставила бы сервер на
 # полпути между rsync и compose up.
 concurrency:
-  # Фоновые полные прогоны стоят своей очередью: идущий доходит до конца, ждёт только самый свежий.
-  group: ${{ inputs.background && format('ci-full-{0}', github.ref) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # An outdated dispatch must not cancel checks for a newer deployed revision.
+  group: ${{ inputs.background && inputs.receipt_sha != github.sha && format('ci-manual-{0}', github.run_id) || inputs.background && format('ci-full-{0}', github.ref) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || 'deploy-production' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (inputs.background && inputs.receipt_sha == github.sha) }}
 
 env:
   # Вход для vera3/scripts/ci_diff_base.sh: без ${{ }} внутри shell-кода.
@@ -66,6 +70,7 @@ jobs:
   # vera3/docs being updated. Opt-out per commit: `docs-not-needed`.
   # A pull request gets the quick checks; the full suite runs on master after the merge.
   docs:
+    if: inputs.background != true || inputs.receipt_sha == '' || inputs.receipt_sha == github.sha
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'push' && 15 || 10 }}
     permissions:
@@ -386,7 +391,7 @@ jobs:
       fail-fast: false          # видеть все упавшие шарды за один прогон
       # У аккаунта 20 мест на все репозитории. Фоновый прогон никого не держит, поэтому идёт
       # медленнее и оставляет места проверкам PR.
-      max-parallel: ${{ inputs.background && 3 || 6 }}
+      max-parallel: ${{ inputs.background && 1 || 6 }}
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
@@ -633,7 +638,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.background && 4 || 8 }}
+      max-parallel: ${{ inputs.background && 1 || 8 }}
       matrix:
         shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || '[1]') }}
     steps:
@@ -755,8 +760,10 @@ jobs:
 
   # Выкладка этот прогон не ждёт. Красный виден в Actions и приходит владельцу сообщением notify.
   full-after-merge:
-    needs: docs
-    if: github.event_name == 'push' && needs.docs.outputs.tested == 'true'
+    needs: [docs, deploy]
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.docs.outputs.tested == 'true'
+      && needs.deploy.result == 'success' && needs.deploy.outputs.code == '0'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -765,7 +772,7 @@ jobs:
       - name: Start the full tests of master
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true
+        run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f receipt_sha="$GITHUB_SHA"
 
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
@@ -899,7 +906,8 @@ jobs:
     # Ровно так 27.08 и потеряли мёртвый bot-telegram среди ложных тревог.
     if: >-
       always() && github.event_name != 'pull_request'
-      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+      && (contains(needs.*.result, 'failure') || (contains(needs.*.result, 'cancelled')
+      && !(inputs.background && inputs.receipt_sha == github.sha && cancelled())))
     runs-on: ubuntu-latest
     steps:
       - name: Назвать упавшее и команду отмены в журнале
