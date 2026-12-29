@@ -1,6 +1,7 @@
 """Read dispatcher handoffs, never raw messages. Keep one current decision per event in Studio (084)."""
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from sqlalchemy import (
@@ -138,28 +139,33 @@ async def decisions(db: AsyncSession, items: list[dict]) -> dict[int, dict]:
         select(Doc.id, Doc.body).where(Doc.kind == KIND, Doc.id.in_(keys)))}
 
 
-def progress_status(item: dict, review: dict, visible: dict[str, str]) -> str:
+def _progress_bucket(item: dict, review: dict, visible: dict[str, str]) -> str:
     current = review.get("revision") == item["revision"]
     decision = review.get("decision")
+    if not decision:
+        return "unreviewed"
     if decision != "clarify":
-        return "done" if current and decision and decision != media_wait.WAITING else "left"
+        if not current:
+            return "changed"
+        return "media_pending" if decision == media_wait.WAITING else "done"
     question = item.get("progress_question", {})
     prompt = redact_view(str(review.get("reason") or "").strip())
     if review.get("waiting") is not True or not prompt or prompt != question.get("question"):
-        return "left"
+        return "question_mismatch"
     status = question.get("status")
     if status == "open" and current and visible.get(str(item["event_id"])) == prompt:
         return "waiting_owner"
     if status == "resolved":
-        return "done" if current else "left"
+        return "done" if current else "changed"
     if before_answer := item.get("before_answer_revision"):
-        return "done" if current or review.get("revision") == before_answer else "left"
-    return "left"
+        return "done" if current or review.get("revision") == before_answer else "changed"
+    return "question_unavailable" if current else "changed"
 
 
-async def progress() -> dict[str, int]:
-    """Финансовые события всех дат: сколько всего, решено, ждёт владельца, осталось и закрыто как отчёты проекта."""
+async def progress() -> dict[str, int | dict[str, int]]:
+    """Все финансовые события и обезличенные причины оставшейся обработки."""
     count = {"total": 0, "done": 0, "waiting_owner": 0, "left": 0}
+    left_reasons: Counter[str] = Counter()
     async with get_session() as db:
         for name, kind, field, value in (
                 ("closed_reports", QUESTION, "closed_by", business.RULE),
@@ -177,7 +183,10 @@ async def progress() -> dict[str, int]:
                 query = query.where(Item.id < before)
             page = (await db.execute(query.order_by(Item.id.desc()).limit(500))).all()
             if not page:
-                return count
+                result: dict[str, int | dict[str, int]] = {**count}
+                if left_reasons:
+                    result["left_reasons"] = dict(left_reasons)
+                return result
             before = page[-1].id
             ids = [int(ref) for _, ref in page if ref.isdecimal() and int(ref) < 2**63]
             items, _ = await _split(db, ids, False, progress_view=True) if ids else ([], {})
@@ -186,7 +195,12 @@ async def progress() -> dict[str, int]:
         visible = {question["event_id"]: question["question"] for question in await clarifications.pending(ids=open_ids)}
         for item in items:
             count["total"] += 1
-            count[progress_status(item, docs.get(item["event_id"], {}), visible)] += 1
+            bucket = _progress_bucket(item, docs.get(item["event_id"], {}), visible)
+            if bucket in ("done", "waiting_owner"):
+                count[bucket] += 1
+            else:
+                count["left"] += 1
+                left_reasons[bucket] += 1
 
 
 async def event_results(ids: list[int]) -> dict[int, str]:

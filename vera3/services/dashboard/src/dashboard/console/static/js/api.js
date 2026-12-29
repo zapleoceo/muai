@@ -258,6 +258,7 @@ export const api = {
   assignment: (id, signal) => request("api/agents/assignments/" + enc(id), {signal, cache:"no-store"}),
   machineLeads: signal => request("api/agents/machine-leads", {signal, cache:"no-store"}),
   setMachineLead: (computer, session) => put("api/agents/machine-leads/" + enc(computer), {session}),
+  setLeadSilence: minutes => put("api/agents/machine-leads/silence", {minutes}),
   setDispatcherMode: mode => put("api/agents/dispatcher-mode", { mode }),
   agentQueueChain: signal => request("api/studio/broker/queues", {signal}),
   sla: (days) => request(`api/sla?days=${enc(days)}`),

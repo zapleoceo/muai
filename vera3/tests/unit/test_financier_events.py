@@ -83,12 +83,14 @@ async def test_unknown_project_single_question_then_requeue(sqlite_db):
     assert (await _body(sqlite_db))["decision"] == "include"
 
 
-@pytest.mark.parametrize(("case", "expected"), [
-    ("open", "waiting_owner"), ("answered", "done"), ("resolved", "done"),
-    ("waiting_false", "left"), ("other_question", "left"), ("other_room", "left"),
-    ("outgoing", "left"), ("other_source", "left"), ("changed_review", "left"),
+@pytest.mark.parametrize(("case", "expected", "reason"), [
+    ("open", "waiting_owner", None), ("answered", "done", None), ("resolved", "done", None),
+    ("waiting_false", "left", "question_mismatch"),
+    ("other_question", "left", "question_mismatch"), ("other_room", "left", "question_mismatch"),
+    ("outgoing", "left", "question_unavailable"), ("other_source", "left", "question_unavailable"),
+    ("changed_review", "left", "changed"),
 ])
-async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, expected: str):
+async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, expected: str, reason: str | None):
     source = "unlisted" if case == "other_source" else "telegram"
     meta = {"direction": "outgoing"} if case == "outgoing" else None
     await _seed(sqlite_db, project="other", source=source, meta=meta)
@@ -111,6 +113,7 @@ async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, ex
     assert {k: counts[k] for k in ("total", "waiting_owner", "done", "left")} == {
         "total": 1, **{k: int(k == expected) for k in ("waiting_owner", "done", "left")},
     }
+    assert counts.get("left_reasons", {}) == ({reason: 1} if reason else {})
     assert await _body(sqlite_db, QUESTION) == before
 
 
