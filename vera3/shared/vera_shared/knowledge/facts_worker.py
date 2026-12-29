@@ -31,6 +31,7 @@ from vera_shared.knowledge.processing import (
     postpone_item,
 )
 from vera_shared.knowledge.queue import Change
+from vera_shared.knowledge.work_scope import WORK_MEMORY
 from vera_shared.llm.client import LLMCallFailed, LLMCoolingDown, LLMJobPending
 from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE, queue_usable
 
@@ -77,10 +78,12 @@ async def _process(item: Claimed, ask: Ask | None, unmarked_is_work: bool) -> st
     if found is None:
         await postpone_item(item, "revision_changed", CHANGED_RETRY)
         return "changed"
-    facts = await _extract(found, item, ask)
+    work_memory = found[0].triage.get(WORK_MEMORY) is True
+    facts = await _extract(found, item, None if work_memory else ask)
     if unmarked_is_work:
         facts = [replace(fact, rule=UNMARKED_RULE) for fact in facts]
-    if not await finish_item(item, facts):
+    options = {"work_memory": True, "unmarked_is_work": unmarked_is_work} if work_memory else {}
+    if not await finish_item(item, facts, **options):
         return "outdated"
     return "facts" if facts else "empty"
 

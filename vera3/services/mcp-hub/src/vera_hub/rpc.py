@@ -15,7 +15,6 @@ from urllib.parse import urlsplit
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.agent_runtime.sources import clean_purpose
 from vera_shared.hub.names import (
-    WRITE_GRANT_UPSTREAMS,
     needs_write,
     split_tool_name,
     tool_allowed,
@@ -94,7 +93,7 @@ class HubRpc:
             return _ok(rid, {})
         if method == "tools/list":
             started = time.monotonic()
-            tools = list(META_TOOLS) if _lazy(agent) else await self.catalog.tools_for(agent.allow)
+            tools = list(META_TOOLS) if _lazy(agent) else await self.catalog.tools_for(agent.allow, actor=agent.name)
             record_call(agent.name, method, "ok", _ms(started))
             return _ok(rid, {"tools": tools})
         if method == "tools/call":
@@ -173,7 +172,7 @@ class HubRpc:
         up = await self.registry.find(parts[0], parts[1]) if parts else None
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         logged = _logged_name(name, parts, arguments)
-        if parts is None or up is None or not tool_allowed(agent.allow, *parts) \
+        if parts is None or up is None or not tool_allowed(agent.allow, *parts, actor=agent.name) \
                 or up.blocker() is not None:
             record_call(agent.name, "tools/call", "denied", _ms(started), tool=logged)
             return error(rid, INVALID_PARAMS, f"unknown tool: {name[:160]}")
@@ -186,7 +185,7 @@ class HubRpc:
 
         async def still_granted() -> bool:
             fresh = await self.meta.fresh(agent)
-            return fresh is not None and tool_allowed(fresh.allow, *parts)
+            return fresh is not None and tool_allowed(fresh.allow, *parts, actor=fresh.name)
 
         key, reading = await self._cached(agent, up, tool, arguments)
         key = key if cached else None
@@ -228,7 +227,7 @@ def _logged_name(name: str, parts: tuple[str, str, str] | None, arguments: dict[
     """Имя для журнала. У коннектора с операциями инструмент один на многие действия, поэтому
     рядом пишется имя операции: `aib__broker__write:projects.delete`."""
     op = arguments.get("operation")
-    if parts and f"{parts[0]}/{parts[1]}" in WRITE_GRANT_UPSTREAMS and isinstance(op, str) \
+    if parts and parts[:2] == ("aib", "broker") and isinstance(op, str) \
             and _OPERATION.fullmatch(op):
         return f"{name}:{op}"
     return name

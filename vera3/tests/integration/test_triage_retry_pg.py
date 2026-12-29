@@ -153,7 +153,7 @@ async def test_event_the_broker_always_fails_on_dies(pg_db, model, monkeypatch):
     monkeypatch.setattr(server_fault, "_unjudged", {})
     bad = await _add(pg_db)
 
-    async def answer(row):
+    async def answer(row, *, request_scope=None):
         if row.id == bad:
             raise LLMCallFailed("broker call failed: broker 500: boom")
         return {"importance": 1}

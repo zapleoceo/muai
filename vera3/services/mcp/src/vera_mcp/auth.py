@@ -24,6 +24,7 @@ from starlette.websockets import WebSocketClose
 from vera_shared import flags
 from vera_shared import telegram_duet as duet
 from vera_shared.hub import google as google_hub
+from vera_shared.hub import wiki as wiki_hub
 from vera_shared.office.acl import (
     OfficePrincipal,
     check_disjoint,
@@ -239,6 +240,9 @@ class BearerAuthMiddleware:
         if path == google_hub.HUB_PATH:
             await self._google_hub(scope, receive, send)
             return
+        if path == wiki_hub.HUB_PATH:
+            await self._wiki_hub(scope, receive, send)
+            return
         if path == MEMORY_PATH:
             await self._memory(scope, receive, send)
             return
@@ -361,6 +365,35 @@ class BearerAuthMiddleware:
             scope[CLIENT_SCOPE_KEY] = f"hub/{agent}"
         await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
                         REALM_SCOPE_KEY: google_hub.HUB_REALM}, receive, send)
+
+    async def _wiki_hub(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """`/mcp/wiki-hub`: only the hub's service token, for a hub agent whose `allow` covers `vera/wiki`,
+        only while the connector is on (read on every request). Which agent may read the personal
+        sections is decided by the tools, not here: any other agent is let in only to be refused there."""
+        from vera_shared.db.engine import get_session
+
+        headers = scope.get("headers", [])
+        provided = bearer_of(headers)
+        service = (match_token(provided, load_room_tokens())
+                   or match_token(provided, load_tokens()))
+        if service is None or service not in hub_clients():
+            await JSONResponse({"error": "unauthorized"}, status_code=401,
+                               headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+            return
+        agent = delegated_client(service, headers).removeprefix("hub/")
+        if agent == service:
+            # The hub names an agent only on tools/call; initialize and tools/list come without one and
+            # only open a session and list the tools. A call without one is refused in wiki_hub_tools._call.
+            scope[CLIENT_SCOPE_KEY] = service
+        else:
+            async with get_session() as db:
+                allowed = await wiki_hub.hub_agent_may(db, agent)
+            if not allowed:
+                await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+                return
+            scope[CLIENT_SCOPE_KEY] = f"hub/{agent}"
+        await self.app({**scope, "path": "/mcp", "raw_path": b"/mcp",
+                        REALM_SCOPE_KEY: wiki_hub.HUB_REALM}, receive, send)
 
     async def _memory(self, scope: Scope, receive: Receive, send: Send) -> None:
         """`/mcp/memory`: личная память по OAuth-гранту памяти или по токену MCP.

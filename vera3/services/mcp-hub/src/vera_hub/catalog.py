@@ -30,10 +30,11 @@ LIST_TIMEOUT_S = 10.0
 MAX_PAGES = 10
 
 
-def visible(up: Upstream, tools: list[dict[str, Any]], allow: Iterable[str]) -> list[dict[str, Any]]:
+def visible(up: Upstream, tools: list[dict[str, Any]], allow: Iterable[str], *,
+            actor: str | None = None) -> list[dict[str, Any]]:
     """Инструменты апстрима под именами хаба: только те, что агент вправе вызвать."""
     grants = list(allow)
-    return [p for t in tools if tool_allowed(grants, up.project, up.slug, str(t.get("name")))
+    return [p for t in tools if tool_allowed(grants, up.project, up.slug, str(t.get("name")), actor=actor)
             and (p := prefixed(up, t)) is not None]
 
 
@@ -97,12 +98,12 @@ class Catalog:
             stale = self._tools.get(up.id)
             return stale[2] if stale and stale[0] == up else []
 
-    async def tools_for(self, allow: Iterable[str]) -> list[dict[str, Any]]:
+    async def tools_for(self, allow: Iterable[str], *, actor: str | None = None) -> list[dict[str, Any]]:
         grants = list(allow)
         ups = [u for u in await self._registry.upstreams()
                if u.blocker() is None and allowed(grants, u.project, u.slug)]
         lists = await asyncio.gather(*(self.ensure(u) for u in ups))
         out: list[dict[str, Any]] = []
         for up, tools in zip(ups, lists, strict=True):
-            out.extend(visible(up, tools, grants))
+            out.extend(visible(up, tools, grants, actor=actor))
         return out

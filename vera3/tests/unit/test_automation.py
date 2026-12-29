@@ -102,10 +102,14 @@ async def test_pause_keeps_rights_and_resume_keeps_schedule(broker):
         assert (await c.post(f"{BASE}/rules/duty/bad", json={**DUTY, "kind": "cron"})).status_code == 422
 
 
-async def test_timer_fires_once_after_repeat_and_shows_in_registry_and_journal(broker):
+@pytest.mark.parametrize("timing", [
+    {"kind": "hourly", "time": "00:30"},
+    {"kind": "cron", "cron": "30 8 * * 1-5", "tz": "Asia/Kathmandu"},
+])
+async def test_timer_fires_once_after_repeat_and_shows_in_registry_and_journal(broker, timing):
     fake = broker
     async with client(console_app()) as c:
-        saved = (await c.post(f"{BASE}/rules/duty/tick", json={**DUTY, "kind": "hourly", "time": "00:30"})).json()
+        saved = (await c.post(f"{BASE}/rules/duty/tick", json={**DUTY, **timing})).json()
         before = (datetime.now(UTC) - timedelta(minutes=2)).isoformat()
         await st.put(routing.DUTY, "tick", {**saved, "next": before})
         await scheduler.tick(schedule=True)
@@ -117,6 +121,31 @@ async def test_timer_fires_once_after_repeat_and_shows_in_registry_and_journal(b
         assert rule(data, "duty:tick")["next"] > before
         lines = (await c.get(BASE + "/journal")).json()["lines"]
         assert [(x["rule"], x["state"], x["source"]) for x in lines] == [("duty:tick", "done", "schedule")]
+
+
+@pytest.mark.parametrize("timing", [
+    {"kind": "interval", "interval_minutes": 1},
+    {"kind": "cron", "cron": "15 9 * * MON-FRI"},
+])
+async def test_new_timing_round_trips_in_duties_and_plans(broker, timing):
+    common = {"tz": "Asia/Kathmandu", "time": None}
+    async with client(console_app()) as c:
+        duty = {**DUTY, **common, **timing}
+        plan = {**PLAN, **common, **{k: v for k, v in timing.items() if k != "kind"}, "trigger": timing["kind"]}
+        for origin, path, payload in (("duty", f"{BASE}/rules/duty/new", duty),
+                                      ("plan", "/console/api/studio/plans/new", plan)):
+            saved = (await c.post(path, json=payload)).json()
+            switch = f"{BASE}/rules/{origin}/new/enabled"
+            paused = (await c.post(switch, json={"enabled": False, "rev": saved["rev"]})).json()
+            assert paused["next"] is None
+            resumed = (await c.post(switch, json={"enabled": True, "rev": paused["rev"]})).json()
+            assert datetime.fromisoformat(resumed["next"]).utcoffset() == timedelta(0)
+            shown = rule((await c.get(BASE)).json(), f"{origin}:new")["schedule"]
+            assert all(shown[k] == v for k, v in (timing | common).items())
+
+        assert (await c.post(f"{BASE}/rules/duty/new", json={**duty, "tz": "UTC+25"})).status_code == 422
+        impossible = {**DUTY, "kind": "cron", "cron": "0 0 31 2 *", "enabled": False}
+        assert (await c.post(f"{BASE}/rules/duty/bad", json=impossible)).status_code == 422
 
 
 async def test_paused_event_rule_does_not_route_and_resume_does(broker):

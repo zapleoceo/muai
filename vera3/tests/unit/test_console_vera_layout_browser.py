@@ -15,11 +15,13 @@ from test_console_browser import (  # noqa: F401
 )
 from vera_shared import family
 from vera_shared.graph import repo
+from wiki_kit import knowledge_tables
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 375, 768, 1280])
 async def test_vera_layout(served, chromium, width, monkeypatch):
+    await knowledge_tables()
     monkeypatch.setitem(WIDTHS, 320, 680)
     people = []
     names = ["Ирина", "Михаил", "Анна", "Виктор", "София"]

@@ -98,8 +98,8 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    browser test paths. A push recomputes the profile from its exact diff and
    accepts that receipt only with green core jobs and the affected browser job.
    Affected receipts from selective reruns are not reused without exact attempt proof; use fresh premerge or manual recovery. Full receipts and no-browser receipts retain their existing checks.
-   `browser-nightly.yml` runs all five Chromium shards on master at 19:00 UTC
-   (02:00 local UTC+7), independently of release and without deploying.
+   `browser-nightly.yml` is scheduled for 19:17 UTC (02:17 local UTC+7) to avoid the top-of-hour load.
+   It runs all five Chromium shards on master, independently of release and without deploying.
    The browser scope includes Dashboard files, shared modules that Dashboard
    imports, Chromium tests and their CI configuration. The import check excludes
    the worker-only prompt_review.py consumer while it is reached only through the

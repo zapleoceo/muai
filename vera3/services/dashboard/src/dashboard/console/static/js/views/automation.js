@@ -1,10 +1,9 @@
 /** Единый центр автоматизации агентов: правила «по времени» и «по событию», включение, проба, правка и журнал.
  * Данные даёт `api/automation`; правило правится тем же движком, который его исполняет. Нет управления — нет и кнопки. */
 import { api, box, button, empty, h, icon, input, label, select, span, sub, tag, toast } from "../kit.js";
+import { scheduleFields, scheduleText, TIMED_KINDS } from "../controls/schedule.js";
 
 const ZONE = "Asia/Ho_Chi_Minh";
-const DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-const KINDS = [["hourly", "Каждый час"], ["daily", "Ежедневно"], ["workdays", "По будням"], ["weekly", "Еженедельно"]];
 const STATES = { done: "Готово", failed: "Ошибка", queued: "В очереди", sending: "Отправка", running: "Выполняется",
   executing: "Выполняется", review: "Ждёт подтверждения", unmatched: "Без исполнителя", cancelled: "Остановлено" };
 const TONES = { done: "good", failed: "critical", unmatched: "warning", cancelled: "neutral", review: "warning" };
@@ -17,10 +16,8 @@ export function trigger(rule) {
   const s = rule.schedule;
   if (rule.kind === "event") return "По событию";
   if (!s) return rule.trigger || "По времени";
-  if (s.kind === "interval") return "Каждые " + (s.seconds >= 3600 ? s.seconds / 3600 + " ч" : s.seconds >= 60 ? s.seconds / 60 + " мин" : s.seconds + " с");
-  if (s.kind === "hourly") return "Каждый час в :" + s.time.slice(-2);
-  const every = { daily: "Ежедневно", workdays: "По будням", weekly: DAYS[s.weekday ?? 0] }[s.kind] || s.kind;
-  return every + " " + s.time;
+  if (s.kind === "interval" && s.seconds != null) return "Каждые " + (s.seconds >= 3600 ? s.seconds / 3600 + " ч" : s.seconds >= 60 ? s.seconds / 60 + " мин" : s.seconds + " с");
+  return scheduleText(s);
 }
 
 function condition(rule) {
@@ -209,9 +206,8 @@ export function automationView(root, ctx) {
     const kind = select([["time", "По времени"], ["event", "По событию"]], rule?.kind || "time");
     const title = input("Название", { value: rule?.title || "", maxLength: 160, required: true });
     const who = select([["", "Выберите агента"], ...people()], rule?.agent || "");
-    const every = select(KINDS, rule?.schedule?.kind || "daily");
-    const day = select(DAYS.map((d, i) => [String(i), d]), String(rule?.schedule?.weekday ?? 0));
-    const time = input("", { type: "time", value: rule?.schedule?.time || "09:00" });
+    const every = select(TIMED_KINDS, rule?.schedule?.kind || "daily");
+    const fields = scheduleFields(rule?.schedule || undefined);
     const sources = Object.keys(data.events);
     const source = select(sources.map(k => [k, k]), rule?.event?.source || sources[0]);
     const eventKind = input("Тип события", { value: rule?.event?.kind || "", maxLength: 100 });
@@ -221,13 +217,13 @@ export function automationView(root, ctx) {
     const prompt = h("textarea", { rows: 5, maxLength: 20000, required: true, value: rule?.instruction || "",
       placeholder: "Что сделать и какой результат вернуть" });
     const enabled = h("input", { type: "checkbox", checked: rule ? rule.enabled : true });
-    const timeFields = box("cols", label("Как часто", every), label("День недели", day), label("Время · UTC+7", time));
+    const timeFields = box("stack", label("Как часто", every), fields.node);
     const eventFields = box("cols", label("Источник", source), label("Событие", eventKind, "Выберите из подсказок или впишите своё."));
     const conditions = label("Условие · JSON", match, "Точное совпадение полей события. {} — любое событие выбранного типа.");
     const sync = () => {
       const timed = kind.value === "time";
       timeFields.hidden = !timed;
-      day.parentElement.hidden = !timed || every.value !== "weekly";
+      fields.sync(every.value, timed);
       eventFields.hidden = conditions.hidden = timed;
       kinds.replaceChildren(...(data.events[source.value] || []).map(k => h("option", { value: k })));
     };
@@ -245,7 +241,7 @@ export function automationView(root, ctx) {
           rev: rule?.rev ?? 0, title: title.value.trim(), agent: who.value, enabled: enabled.checked,
           audience: rule?.audience || "shared", priority: rule?.priority ?? 100, prompt: prompt.value,
           source: timed ? "schedule" : source.value, kind: timed ? every.value : eventKind.value.trim(),
-          match: conditionsValue, time: timed ? time.value : null, weekday: timed && every.value === "weekly" ? Number(day.value) : null });
+          match: conditionsValue, ...fields.values(every.value, timed) });
         toast("Правило сохранено", "success");
         selected = null; editor.replaceChildren();
         await load();

@@ -156,7 +156,7 @@ async def _execute(reg: Registry, catalog: Catalog, data: dict) -> dict:
         return {"tools": []} if listing else _ERROR
     ups = [up for up in await reg.upstreams(fresh=True)
            if _connector(up) in grants and not up.blocker()
-           and urlsplit(up.url).path.rstrip("/") not in {"/mcp/google-hub", "/mcp/telegram-hub"}]
+           and urlsplit(up.url).path.rstrip("/") not in {"/mcp/google-hub", "/mcp/telegram-hub", "/mcp/wiki-hub"}]
     if listing:
         groups = await asyncio.gather(*(_specs(catalog, up) for up in ups), return_exceptions=True)
         current = await acl.allowed_connectors(subject)

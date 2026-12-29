@@ -508,8 +508,10 @@ async def test_batch_from_many_sessions_uses_one_model_call_at_a_time(model):
     async def judging():
         return down.now
 
-    async def all_tried():
-        return len(down.texts) >= len(BATCH)
+    async def all_requeued():
+        if len(down.texts) < len(BATCH):
+            return False
+        return all([(await queue_row(command_id)).status == "pending" for command_id in BATCH])
 
     async with working(rec):
         await until(judging)
@@ -519,8 +521,7 @@ async def test_batch_from_many_sessions_uses_one_model_call_at_a_time(model):
         busy = [(await queue_row(c)).status for c in BATCH]
         assert sorted(busy) == ["pending"] * 7 + ["processing"]
         down.gate.set()
-        await until(all_tried)
-        await asyncio.sleep(0.1)
+        await until(all_requeued)
     assert down.peak == 1 and len(down.texts) == len(BATCH)  # паузы держатся, холостых вызовов нет
     assert [t.task_id for t in await tasks_in(ROOM)] == ["help-vc-now"] and len(rec.sent) == 1
     for n, command_id in enumerate(BATCH):

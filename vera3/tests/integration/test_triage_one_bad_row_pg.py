@@ -96,7 +96,7 @@ async def test_nul_in_jsonb_and_overlong_project_do_not_drop_the_batch(pg_db, mo
     from brain_triage.worker import process_pending
     ids = await _add16(pg_db)
 
-    async def answer(row):
+    async def answer(row, *, request_scope=None):
         if row.source_event_id == BAD:
             return {"importance": 10, "summary": "a\x00b", "project": "p" * 40}
         return {"importance": 10}
@@ -114,7 +114,7 @@ async def test_lost_connection_rolls_back_the_pass_as_before(pg_db, model, monke
     from brain_triage import result_write
     from brain_triage.worker import process_pending
     ids = await _add16(pg_db)
-    model.side_effect = lambda row: {"importance": 80 if row.source_event_id == BAD else 10}
+    model.side_effect = lambda row, *, request_scope=None: {"importance": 80 if row.source_event_id == BAD else 10}
 
     async def enqueue(s, event_id):
         await s.execute(text("SELECT pg_terminate_backend(pg_backend_pid())"))
@@ -132,7 +132,7 @@ async def test_cancel_mid_write_rolls_back_the_pass(pg_db, model, monkeypatch): 
     from brain_triage import result_write
     from brain_triage.worker import process_pending
     await _add16(pg_db)
-    model.side_effect = lambda row: {"importance": 80 if row.source_event_id == BAD else 10}
+    model.side_effect = lambda row, *, request_scope=None: {"importance": 80 if row.source_event_id == BAD else 10}
     monkeypatch.setattr(result_write, "enqueue_relations", AsyncMock(side_effect=asyncio.CancelledError))
 
     with pytest.raises(asyncio.CancelledError):

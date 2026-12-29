@@ -47,7 +47,7 @@ export function openList(select) {
     const before = select.value;
     select.value = row.value;
     closePopup(true);
-    if (!row.fresh && before === row.value) return;
+    if (!row.fresh && before === row.value && !select.hasAttribute("data-reselect")) return;
     select.dispatchEvent(new Event("input", { bubbles: true }));
     select.dispatchEvent(new Event("change", { bubbles: true }));
   }

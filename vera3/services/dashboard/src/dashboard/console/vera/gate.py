@@ -8,13 +8,19 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from vera_shared.graph.repo import find_entity_by_alias
 
+from dashboard.auth import OWNER_ID
 from dashboard.console import session
 from dashboard.console.actions import require_same_origin
 
 PREFIX = "/console/api/vera"
 WRITE = [Depends(require_same_origin)]
 CLIENT = "console"
+
+
+async def owner_entity_id() -> int | None:
+    return await find_entity_by_alias("telegram", f"user:{OWNER_ID}")
 
 
 class SafeRoute(APIRoute):

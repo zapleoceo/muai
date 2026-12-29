@@ -189,11 +189,15 @@ async def test_handoff_revoked_during_model_fetch_sends_nothing(broker):
     assert [a["status"] for a in attempts if a["index"] == 1] == ["error"]
 
 
-async def test_schedule_and_stop(broker, monkeypatch):
+@pytest.mark.parametrize(("timing", "expected"), [
+    ({"trigger": "workdays", "time": "09:00"}, "2026-12-14T02:00:00+00:00"),
+    ({"trigger": "interval", "interval_minutes": 1}, "2026-12-11T12:01:00+00:00"),
+])
+async def test_schedule_and_stop(broker, monkeypatch, timing, expected):
     plan = await st.require("plan", "report")
-    now = datetime(2026, 12, 11, 12, tzinfo=UTC)
-    plan.update(enabled=True, trigger="workdays", time="09:00")
-    assert plans.next_time(plan, now) == "2026-12-14T02:00:00+00:00"
+    now = datetime(2026, 12, 11, 12, 0, 20, tzinfo=UTC)
+    plan.update(enabled=True, **timing)
+    assert plans.next_time(plan, now) == expected
     plan["next"] = st.clock()
     await st.put("plan", "report", plan)
     await scheduler.tick()
@@ -212,6 +216,15 @@ async def test_schedule_and_stop(broker, monkeypatch):
     await scheduler.tick()
     assert sorted(r["state"] for r in await st.rows("run")) == ["cancelled", "failed"]
     assert not broker.calls
+
+
+@pytest.mark.parametrize(("now", "expected"), [
+    ("2026-03-28T23:00:00+00:00", "2026-03-30T00:30:00+00:00"),
+    ("2026-10-25T00:30:00+00:00", "2026-10-26T01:30:00+00:00"),
+])
+async def test_cron_skips_missing_time_and_does_not_repeat_ambiguous_time(now, expected):
+    plan = {"enabled": True, "trigger": "cron", "cron": "30 2 * * *", "tz": "Europe/Berlin"}
+    assert plans.next_time(plan, datetime.fromisoformat(now)) == expected
 
 
 async def test_flag_off_never_triggers_but_manual_runs_progress(broker):

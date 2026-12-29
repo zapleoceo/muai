@@ -16,6 +16,7 @@ from typing import Any
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from vera_shared import telegram_duet as duet
 from vera_shared.hub import google as google_hub
+from vera_shared.hub import wiki as wiki_hub
 
 from vera_mcp.auth import (
     CLIENT_SCOPE_KEY,
@@ -31,7 +32,8 @@ log = logging.getLogger("vera_mcp.request")
 
 MCP_PATH = "/mcp"
 #: только здесь тело это JSON-RPC, на остальных путях его не читают
-RPC_PATHS = frozenset({MCP_PATH, MEMORY_PATH, duet.PATH, duet.HUB_PATH, google_hub.HUB_PATH})
+RPC_PATHS = frozenset({MCP_PATH, MEMORY_PATH, duet.PATH, duet.HUB_PATH, google_hub.HUB_PATH,
+                       wiki_hub.HUB_PATH})
 _KNOWN_PATHS = RPC_PATHS | OAUTH_PATHS | {PRESENCE_PATH}
 _OFFICE_WORDS = frozenset({"tasks", "answers", "delivered", "images"})
 OTHER_PATH = "other"

@@ -12,13 +12,21 @@ import re
 from collections import Counter
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.db.models import EventRow
+from vera_shared.knowledge.work_scope import WORK_MEMORY
 from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
+from vera_shared.llm.broker_errors import (
+    BrokerJobCancelled,
+    BrokerJobErrored,
+    BrokerJobGone,
+)
 from vera_shared.llm.circuit import llm_cooldown_remaining_s
-from vera_shared.llm.client import chat_async, embed
+from vera_shared.llm.client import LLMCallFailed, LLMJobPending, chat_async, embed
 from vera_shared.llm.queue_route import TRIAGE_QUEUE
 from vera_shared.timeutil import utc_naive_now
 
+from brain_triage import work_memory
 from brain_triage.claim import is_live
 from brain_triage.owner_context import load_owner_context
 from brain_triage.postprocess import postprocess_triage
@@ -72,10 +80,58 @@ def usable_importance(answer: dict[str, Any]) -> int | None:
     return value if type(value) is int and 0 <= value <= 100 else None
 
 
-async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
+async def _request(rows: list[EventRow], messages: list[dict[str, str]], *, request_scope: set[int] | None = None,
+                   **params: Any) -> tuple[str, dict[str, Any], set[int]]:
+    job, scoped = work_memory.pending_job(rows)
+    if job is None:
+        try:
+            guidance, scoped = await work_memory.guidance(rows)
+        except SQLAlchemyError as exc:
+            log.warning("Work memory guidance unavailable: %s", type(exc).__name__)
+        else:
+            instruction = work_memory.instruction(guidance, scoped)
+            if instruction:
+                messages[0]["content"] += instruction
+            else:
+                scoped = set()
+    else:
+        params["resume_job_id"] = job
+        if scoped:
+            params["resume_only"] = True
+    if request_scope is not None:
+        # The caller also needs the original scope if parsing or the Broker call fails.
+        request_scope.update(scoped)
+    try:
+        response, meta = await chat_async(messages=messages, **params)
+    except LLMJobPending as error:
+        if scoped:
+            raise work_memory.retain_scope(error, scoped) from None
+        raise
+    except LLMCallFailed as error:
+        if job is not None and scoped:
+            if isinstance(error.__cause__, (BrokerJobGone, BrokerJobErrored, BrokerJobCancelled)):
+                raise work_memory.ScopedJobStopped("Задание триажа IT STEP потеряно или остановлено Брокером") from None
+            raise LLMJobPending(job, rows[0].triage_error) from None  # keep the same receipt through an outage
+        raise
+    return response, meta, scoped
+
+
+def _scope(result: dict[str, Any], scoped: set[int]) -> None:
+    result.pop(WORK_MEMORY, None)
+    if not scoped:
+        return
+    # The whole response shared the guidance, including results outside the candidate IDs.
+    if result.get("project") == "itstep":
+        result[WORK_MEMORY] = True
+    else:
+        result["signals"] = []
+
+
+async def triage_one(event_row: EventRow, *, request_scope: set[int] | None = None) -> dict[str, Any] | None:
     """Триаж одного события. Возвращает metadata."""
-    response_text, meta = await chat_async(
-        messages=build_single_prompt(event_row, await load_owner_context()),
+    response_text, meta, scoped = await _request(
+        [event_row], build_single_prompt(event_row, await load_owner_context()),
+        request_scope=request_scope,
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
@@ -98,17 +154,20 @@ async def triage_one(event_row: EventRow) -> dict[str, Any] | None:
     parsed["importance"] = importance
 
     parsed = postprocess_triage(parsed, event_row.source, event_row.metadata_)
+    _scope(parsed, scoped)
     parsed["triaged_by_provider"] = meta.get("provider")
     parsed["triaged_by_model"] = meta.get("model")
     parsed["triaged_at"] = utc_naive_now().isoformat()
     return parsed
 
 
-async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] | None]:
+async def triage_group_batch(
+    rows: list[EventRow], *, request_scope: set[int] | None = None,
+) -> dict[int, dict[str, Any] | None]:
     """Триаж ОДНОГО batch'а (≤TRIAGE_GROUP_BATCH_SIZE) групповых сообщений
     ОДНИМ LLM-вызовом. Возвращает {event_id: metadata|None} — None для
-    событий, которых LLM не вернула (партиальный ответ, обрезка) — вызывающий
-    код возвращает их в pending для одиночного ретрая, ничего не теряется.
+    событий, которых LLM не вернула (партиальный ответ, обрезка). Решение
+    о повторе для них принимает вызывающий код по области исходного запроса.
 
     Все rows должны быть из одного вызова (общий workflow='triage', общий
     event_id = id первого события — для usage_log/cost-трейсинга; broker не
@@ -116,8 +175,9 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
     """
     if not rows:
         return {}
-    response_text, meta = await chat_async(
-        messages=build_batch_prompt(rows, await load_owner_context()),
+    response_text, meta, scoped = await _request(
+        rows, build_batch_prompt(rows, await load_owner_context()),
+        request_scope=request_scope,
         capability=await resolve_triage_capability() or "chat:fast",
         queue=TRIAGE_QUEUE,
         long_poll=True,
@@ -151,13 +211,13 @@ async def triage_group_batch(rows: list[EventRow]) -> dict[int, dict[str, Any] |
         item["importance"] = importance
         item.pop("event_id", None)
         item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
+        _scope(item, scoped)
         item["triaged_by_provider"] = meta.get("provider")
         item["triaged_by_model"] = meta.get("model")
         item["triaged_at"] = utc_naive_now().isoformat()
         by_id[eid] = item
 
-    # Событие, которое LLM не вернула (обрезка/пропуск) — None, вызывающий
-    # код вернёт его в pending на одиночный ретрай, не потеряет.
+    # Keep an explicit outcome for every event, even when the response is partial.
     return {r.id: by_id.get(r.id) for r in rows}
 
 

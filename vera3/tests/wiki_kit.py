@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
-from vera_shared.db.models_graph import EntityRow, RelationshipRow
+from vera_shared.db.models_graph import EntityAliasRow, EntityRow, RelationshipRow
 from vera_shared.knowledge.entity_keys import entity_key
 from vera_shared.knowledge.events_view import event_key
 from vera_shared.knowledge.queue import digest
@@ -19,6 +19,25 @@ _TABLES = (
     " revision TEXT, seq INTEGER, entity_id TEXT, attribute TEXT, value TEXT, unit TEXT, author TEXT,"
     " status TEXT, derived_from TEXT DEFAULT '[]', rule TEXT, run_id INTEGER, question_key TEXT,"
     " question_revision TEXT, verdict TEXT, reviewed_by TEXT, reviewed_at TEXT)",
+    # Миграция 152: те же таблицы и те же условия, что в SQL, но в синтаксисе SQLite.
+    "CREATE TABLE IF NOT EXISTS wiki_sections (id INTEGER PRIMARY KEY AUTOINCREMENT, topic_key TEXT NOT NULL,"
+    " title TEXT NOT NULL, title_norm TEXT NOT NULL, personal BOOLEAN NOT NULL, entity_id INTEGER,"
+    " created_by TEXT NOT NULL, created_at TIMESTAMP NOT NULL, CHECK (NOT personal OR entity_id IS NOT NULL))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_wiki_sections_title ON wiki_sections (topic_key, title_norm)",
+    "CREATE TABLE IF NOT EXISTS wiki_notes (note_id TEXT PRIMARY KEY, section_id INTEGER NOT NULL"
+    " REFERENCES wiki_sections (id), kind TEXT NOT NULL CHECK (kind IN ('fact', 'note', 'hypothesis')),"
+    " version INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('active', 'retracted')),"
+    " dedupe TEXT NOT NULL, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_wiki_notes_live ON wiki_notes (section_id, dedupe) WHERE status = 'active'",
+    "CREATE TABLE IF NOT EXISTS wiki_note_versions (note_id TEXT NOT NULL REFERENCES wiki_notes (note_id),"
+    " version INTEGER NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL,"
+    " source_kind TEXT NOT NULL CHECK (source_kind IN ('event', 'owner_statement')), source_event_id INTEGER,"
+    " source_label TEXT, source_event_fingerprint TEXT, confirmed BOOLEAN NOT NULL CHECK (confirmed),"
+    " actor TEXT NOT NULL, reason TEXT,"
+    " at TIMESTAMP NOT NULL, PRIMARY KEY (note_id, version), CHECK ((source_kind = 'event' AND source_event_id"
+    " IS NOT NULL) OR (source_kind = 'owner_statement' AND source_label IS NOT NULL)))",
+    "CREATE TABLE IF NOT EXISTS wiki_journal (id INTEGER PRIMARY KEY AUTOINCREMENT, at TIMESTAMP NOT NULL,"
+    " actor TEXT NOT NULL, action TEXT NOT NULL, section_id INTEGER NOT NULL, note_id TEXT, version INTEGER)",
 )
 
 _FACT_COLUMNS = ("fact_id, version, current, event_key, revision, seq, entity_id, attribute, value, unit, author,"
@@ -38,6 +57,15 @@ async def add_entity(name: str, kind: str = "person") -> int:
         s.add(row)
         await s.flush()
         return row.id
+
+
+async def add_owner_person(monkeypatch) -> int:
+    telegram_id = "123456789"
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", telegram_id)
+    entity = await add_entity("Анна Примерова")
+    async with get_session() as s:
+        s.add(EntityAliasRow(entity_id=entity, source="telegram", identifier=f"user:{telegram_id}"))
+    return entity
 
 
 async def add_event(key: str, body: str = "Текст события", *, source: str = "vera_chat", status: str = "done",

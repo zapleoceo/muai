@@ -9,7 +9,7 @@
 .ft-row, .ft-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .ft-row > :first-child, .ft-toolbar > :first-child { margin-right: auto; min-width: 0; }
 .ft-toolbar { position: relative; z-index: 2; }
-.ft-heading h1 { margin: 0 0 4px; font-size: clamp(23px, 3cqi, 31px); line-height: 1.18; }
+.ft-heading :is(h1, h3) { margin: 0 0 4px; font-size: clamp(23px, 3cqi, 31px); line-height: 1.18; }
 .ft-heading small, .ft-notice { color: var(--muted); }
 .ft-notice:not(:empty) { display: block; margin-top: 6px; color: var(--leaf); }
 .ft-search { position: relative; flex: 0 1 220px; min-width: 150px; }
