@@ -15,7 +15,7 @@ from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import block_rules, pm_engine
+from vera_shared.office import block_rules, delivered, pm_engine
 from vera_shared.office.block_rules import Rule
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_consent import names_owner_matter
@@ -220,6 +220,7 @@ def _improve(key: str, block: int, ref: str, lack: str) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if found := await _locked_find(db, key, block):
+                await delivered.only_rest(db, found.task, found.reason)
                 await pm_improvements.link(db, found.task, block, ref, lack, found.reason)
 
     return roles.Done("Нехватка исполнителя стала доработкой", effect)
@@ -229,10 +230,11 @@ def _lift(key: str, block: int, ident: str, rule: Rule) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if found := await _locked_find(db, key, block):
+                verify = await delivered.only_rest(db, found.task, found.reason)
                 await pm_blockers.give_back(
                     db, found.task, utc_naive_now(),
                     f"PM снял блокировку по правилу: {rule.text}. Источник: {rule.source}, версия {rule.version}.",
-                    {"from": "blocked", "block": "rule", "rule": ident, "version": rule.version})
+                    {"from": "blocked", "block": "rule", "rule": ident, "version": rule.version, **verify})
 
     return roles.Done("Блокировка снята по правилу", effect)
 
@@ -241,6 +243,7 @@ def _question(key: str, block: int, text: str) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if found := await _locked_find(db, key, block):
+                await delivered.only_rest(db, found.task, found.reason)
                 await _ask(db, found, redact_view(text) or
                            f"Работа остановлена: {redact_view(found.reason)[:1500]} Как снять эту блокировку?")
 

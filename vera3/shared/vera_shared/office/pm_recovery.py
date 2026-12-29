@@ -12,7 +12,7 @@ from vera_shared.db import models_office_registry  # noqa: F401 — office_offer
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import pm_owner_choice
+from vera_shared.office import delivered, pm_owner_choice
 from vera_shared.office.areas import PERSONAL, area_of, load_rules
 from vera_shared.office.dispatch.offers_repo import withdraw_open
 from vera_shared.office.executors.broker_marks import unresolved
@@ -276,13 +276,14 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         row.auto_pickup = True
         reason += ". Возврат в автоматический подбор после наблюдения"
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
+    verify = await delivered.only_rest(db, row) if row.status == "blocked" else {}
     clear_holder_wait(row)
     return_to_queue(row, by=By.PM, now=now)
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
                        agent="watchdog", source_kind=SERVICE, text=reason,
                        fencing_token=row.fencing_token, data={
                            "action": "pm_requeue", "previous_holder": previous,
-                           "auto_pickup": row.auto_pickup, "from": label.state,
+                           "auto_pickup": row.auto_pickup, "from": label.state, **verify,
                            **({"parked_quota": True} if parked else {}),
                            **({"ci": {**asdict(ci.awaited), "outcome": ci.outcome,
                                       "conclusion": ci.conclusion}} if ci and early else {})})

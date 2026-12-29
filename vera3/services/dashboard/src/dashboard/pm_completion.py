@@ -6,8 +6,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office import delivered
 from vera_shared.office.self_pickup import is_self_pickup
-from vera_shared.room import qa, qa_release
 from vera_shared.room.attention import Attention
 from vera_shared.room.personal import is_personal
 from vera_shared.room.release_wait import release_reason, release_ref
@@ -32,9 +32,7 @@ def deployment_hint(row: RoomTaskRow) -> bool:
 
 async def current_delivery(db: AsyncSession, row: RoomTaskRow) -> bool:
     """Under the card lock, apply the same return-to-work rule as final acceptance."""
-    event = await qa.latest(db, row)
-    return bool(event and event.kind == "qa_deployed" and (event.data or {}).get("project") == row.project
-                and not await qa_release._back_for_rework(db, row, event))
+    return await delivered.delivery(db, row) is not None
 
 
 def supervise(row: RoomTaskRow, label: Attention, prior: dict[str, Any]) -> bool:

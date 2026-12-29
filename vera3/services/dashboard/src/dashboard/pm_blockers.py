@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,7 +51,7 @@ async def requeue(db: AsyncSession, row: Task, label: Attention, now: datetime) 
     return REMARKS
 
 
-async def give_back(db: AsyncSession, row: Task, now: datetime, text: str, data: dict[str, str]) -> None:
+async def give_back(db: AsyncSession, row: Task, now: datetime, text: str, data: dict[str, Any]) -> None:
     """The card returns to the queue with the reason in its journal. The caller has checked the guards."""
     previous = row.lease_holder
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")

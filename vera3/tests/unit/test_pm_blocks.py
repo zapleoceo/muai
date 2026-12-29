@@ -3,6 +3,7 @@ import json
 from datetime import timedelta
 
 import pytest
+from dashboard import pm_supervision, watchdog_blocked
 from dashboard.console import pm_blocks, pm_server_role
 from dashboard.console.department import roles
 from dashboard.console.studio_team import state as st
@@ -17,8 +18,8 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND
-from vera_shared.office import block_rules
-from vera_shared.room import questions, task_progress, tasks
+from vera_shared.office import block_rules, delivered
+from vera_shared.room import qa, questions, task_progress, tasks
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -114,6 +115,44 @@ async def test_a_card_finished_as_blocked_is_read_before_its_next_check(sqlite_d
     assert REASON in json.dumps(sent, ensure_ascii=False)
     await _finish(await _run(event, _reply("rule", sent["rules"][0]["id"])))
     assert (await _row()).status == "open"
+
+
+async def _released(key="t"):
+    """The state that `auto_release.finish` leaves: a confirmed release, a remainder and the next check ahead."""
+    await _finish_blocked(key, REASON, next_checkpoint_at=utc_naive_now() + timedelta(minutes=15),
+                          refs=[{"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/11"}],
+                          next_action="Сделать экран. Критерий: экран открыт.")
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", key))
+        await qa._write(db, row, "qa_deployed", {"repo": "muai", "pr": 11, "project": "muai", "sha": "a" * 40,
+                                                 "merge": "c" * 40}, "выкладка подтверждена")
+
+
+async def _still_released(key="t"):
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", key))
+        assert await delivered.delivery(db, row)
+        assert row.next_action.startswith(delivered.MARK) and row.next_action.count(delivered.MARK) == 1
+        assert "pull/11" in row.next_action and "c" * 40 in row.next_action and REASON in row.next_action
+        assert "Критерий: экран открыт" in row.next_action
+        return row
+
+
+async def test_a_released_card_returns_only_for_its_remainder(sqlite_db, engine):
+    await _rules(f"Блокировка PM: {LINE}")
+    await _released()
+    event = await _event(engine)
+    ident = _sent(await pm_blocks.prepare(event))["rules"][0]["id"]
+    await _finish(await _run(event, _reply("rule", ident)))
+    assert (await _still_released()).status == "open"
+
+
+async def test_an_answer_returns_a_released_card_only_for_its_remainder(sqlite_db, engine):
+    await _released()
+    await _finish(await _run(await _event(engine), _reply("question", text="Что удалить?")))
+    question, = await _questions()
+    await questions.answer(room="main", task_id="t", qid=question.qid, text="Очистить кэш", by="dot")
+    assert (await _still_released()).status == "open"
 
 
 async def test_a_card_finished_as_blocked_on_a_dependency_waits_for_it(sqlite_db, engine):
@@ -246,3 +285,19 @@ async def test_a_block_is_taken_once(sqlite_db, monkeypatch):
     async with get_session() as db:
         run, = await db.scalars(select(DepartmentRunRow))
     assert seen == ["t"] and run.agent == "pm" and run.external_id.startswith("t:")
+
+
+async def test_a_released_card_returns_for_its_remainder_after_the_improvement(sqlite_db, engine):
+    await _released()
+    await _finish(await _run(await _event(engine), _reply("lack", text="нет доступа к диску сборки")))
+    lack, = (await _row()).depends_on
+    late = utc_naive_now() + timedelta(minutes=20)
+    await watchdog_blocked.dispatch_blocked(late)
+    await pm_supervision.reconcile_office(late + timedelta(minutes=20))
+    assert (await _row()).status == "blocked"
+    async with get_session() as db:
+        (await db.get(RoomTaskRow, ("main", lack))).status = "done"
+    for hours in (2, 4, 6):
+        await watchdog_blocked.dispatch_blocked(late + timedelta(hours=hours))
+        await pm_supervision.reconcile_office(late + timedelta(hours=hours))
+    assert (await _still_released()).status == "open"

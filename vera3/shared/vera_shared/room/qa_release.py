@@ -77,7 +77,8 @@ async def _back_for_rework(db, row, event):
     """The card went back to work after the verdict, so whoever took it next has something to change.
     A lease that only ran out is not a return."""
     returned = or_(and_(Event.kind == "released", Event.data["status"].as_string() == "open"),
-                   and_(Event.kind == "watchdog_action", Event.data["action"].as_string() == "pm_requeue"),
+                   and_(Event.kind == "watchdog_action", Event.data["action"].as_string() == "pm_requeue",
+                        Event.data["verify"].as_boolean().is_not(True)),  # only the remainder of a released card
                    Event.kind == "recovered", owner_continue_event(), verification_event())
     return await db.scalar(select(Event.id).where(
         Event.room == row.room, Event.task_id == row.task_id, Event.id > event.id, returned).limit(1)) is not None
