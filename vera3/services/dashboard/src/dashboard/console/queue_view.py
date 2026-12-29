@@ -53,7 +53,7 @@ from dashboard.console.executor_passports import with_passports
 from dashboard.console.project_filter import display_scope
 from dashboard.console.queue_filter import queue_filter
 from dashboard.console.registrations import registration_reference
-from dashboard.console.waits import Waits, asks_owner, board_waits, card_batch
+from dashboard.console.waits import Waits, asks_owner, board_waits, card_batch, card_wait
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
     TABS,
@@ -320,8 +320,9 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         estimate = await task_estimate.task_estimate(s, row, now, journal)
         linked = await linked_cards(s, row, load_rules())
     notes = await janitor_notes([(room, task_id)], now)
-    awaited = await board_waits([item], now, load_rules())
-    waits = replace(await card_batch(row, events, now) or Waits(), waits_for=awaited.waits_for)
+    waits = await card_batch(row, events, now) or Waits()
+    if wait := await card_wait(item, now, load_rules()):
+        waits = replace(waits, waits_for={(room, task_id): wait})
     live = row.lease_holder and row.lease_until and row.lease_until > now
     shown = await with_passports([queue_item(item, now, janitor=notes.get((room, task_id)), waits=waits)], [item])
     if shown[0].board_stage == "work":
