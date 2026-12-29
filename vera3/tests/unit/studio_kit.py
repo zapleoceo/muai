@@ -74,6 +74,14 @@ def patch_broker(monkeypatch: Any, fake: FakeBroker) -> None:
     monkeypatch.setattr(sources, "collect", collect)
 
 
+async def edit_agent(key: str, persona: str) -> int:
+    """The owner saves a new version of the agent. Returns its number."""
+    agent = await builder.get_agent_view(key)
+    draft = AgentDraft(key, agent["name"], MODEL_ID, "vera", persona=persona, active=True)
+    return (await builder.save_agent_def(draft, expected_version=agent["version"], changed_by="test",
+                                         catalog=CATALOG))["version"]
+
+
 async def policy(key: str, **params: Any) -> plans.Policy:
     current = await st.policy(key)
     return plans.Policy(**{**{k: v for k, v in current.items() if k in plans.Policy.model_fields},

@@ -12,7 +12,7 @@ from dashboard.console.studio_team import api, engine, plans, scheduler
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.catalog import templates
 from fastapi import HTTPException
-from studio_kit import FakeBroker, install_staff, patch_broker, policy
+from studio_kit import FakeBroker, edit_agent, install_staff, patch_broker, policy
 
 pytestmark = pytest.mark.asyncio
 
@@ -86,6 +86,19 @@ async def test_pipeline(broker):
     assert len(broker.calls) == 2 and "RESULT-1" in broker.calls[1][1] and "counts" in broker.calls[1][1]
     assert (await api.run_detail(run["id"]))["state"] == "done"
     assert len((await api.team())["attempts"]) == 2
+
+
+async def test_each_step_uses_the_agent_version_current_when_it_is_sent(broker):
+    first, second = (s["agent"] for s in (await st.require("plan", "morning"))["steps"])
+    version = await edit_agent(first, "Первая правка")
+    run = await _morning_in_review(broker)
+    await edit_agent(second, "Вторая правка")
+    await api.decision(run["id"], api.Decision(index=0, action="continue"))
+    for _ in range(2):
+        await scheduler.tick()
+    assert (await api.run_detail(run["id"]))["state"] == "done"
+    assert "Первая правка" in broker.calls[0][0]["persona"] and "Вторая правка" in broker.calls[1][0]["persona"]
+    assert [a["version"] for a in await st.rows("attempt") if a["agent"] == first] == [version]
 
 
 async def test_handoff_text_is_capped(broker, monkeypatch):

@@ -308,20 +308,24 @@ async def test_plan_pause_resume_and_probe(broker):
         assert "plan:hand" not in {r["id"] for r in (await c.get(BASE)).json()["rules"]}
 
 
-@pytest.mark.parametrize("change", ["model", "policy"])
-async def test_plan_resume_requires_resave_after_agent_or_policy_change(broker, change):
+async def test_plan_resumes_after_an_agent_change_without_resave(broker):
+    agent = await plans.current(PLAN["steps"][0]["agent"])
+    async with client(console_app()) as c:
+        paused = (await c.post("/console/api/studio/plans/daily", json={**PLAN, "enabled": False})).json()
+        model = "codex-sub/updated"
+        draft = AgentDraft(agent["agent_def_id"], agent["name"], model, "vera", persona=agent["persona"], active=True)
+        await builder.save_agent_def(draft, expected_version=agent["version"], changed_by="test",
+                                     catalog=(ModelInfo(model, True, ("interactive", "batch")),))
+        response = await c.post(f"{BASE}/rules/plan/daily/enabled", json={"enabled": True, "rev": paused["rev"]})
+        assert response.is_success and response.json()["enabled"]
+
+
+async def test_plan_resume_requires_resave_after_policy_change(broker):
     agent_id = PLAN["steps"][0]["agent"]
     path = "/console/api/studio/plans/daily"
     async with client(console_app()) as c:
         paused = (await c.post(path, json={**PLAN, "enabled": False})).json()
-        if change == "model":
-            agent = await plans.current(agent_id)
-            model = "codex-sub/updated"
-            draft = AgentDraft(agent_id, agent["name"], model, "vera", persona=agent["persona"], active=True)
-            await builder.save_agent_def(draft, expected_version=agent["version"], changed_by="test",
-                                         catalog=(ModelInfo(model, True, ("interactive", "batch")),))
-        else:
-            await plans.save_policy(agent_id, await policy(agent_id, rules="Новая редакция"), await plans.roster())
+        await plans.save_policy(agent_id, await policy(agent_id, rules="Новая редакция"), await plans.roster())
 
         response = await c.post(f"{BASE}/rules/plan/daily/enabled", json={"enabled": True, "rev": paused["rev"]})
         assert response.status_code == 409
