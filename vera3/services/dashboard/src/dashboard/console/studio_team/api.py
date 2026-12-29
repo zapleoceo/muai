@@ -107,6 +107,8 @@ async def start(key: PlanID, body: Launch) -> st.Row:
         request_id = str(UUID(body.request_id))
         if (old := await st.find("run", request_id)) and old["plan"] != key:
             raise HTTPException(409, "Повторный номер запуска")
+        if not old and plan["trigger"] != "manual" and await st.plan_busy(key):
+            raise HTTPException(409, "Предыдущий запуск процесса ещё не завершён")
         return await engine.enqueue(plan, request_id, "manual")
 
 

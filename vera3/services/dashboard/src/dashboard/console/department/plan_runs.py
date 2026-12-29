@@ -35,6 +35,10 @@ async def start(seen: st.Row) -> bool:
         await plans.validate(row, await plans.roster())
         fixed = {"id": None, "rev": 0, "source": "schedule", "title": row["title"], "agent": step["agent"],
                  "prompt": step["prompt"], "plan": {"id": plan["id"], "rev": plan["rev"]}}
+        if step.get("read_only"):
+            fixed["plan"]["read_only"] = True
+        if models := engine.model_order(step, row.get("sequence", 0)):
+            fixed["plan"]["models"] = models
         # The conversation id does not depend on the hour: the next run reads the previous report.
         payload = {"conversation_id": f"plan:{plan['id']}", "started_at": row["at"],
                    "scheduled_at": row.get("scheduled_at") or row["at"]}

@@ -155,7 +155,11 @@ async def drop(ticket: str, reason: str) -> None:
 async def enqueue(plan: st.Row, key: str, trigger: str) -> st.Row:
     if found := await st.find("run", key):
         return found
+    sequence = await st.count_plan_runs(plan["id"]) if any(
+        step.get("models") for step in plan["steps"]
+    ) else 0
     return await st.put("run", key, {
+        "sequence": sequence,
         "plan": plan["id"], "revision": plan["rev"], "title": plan["title"],
         "priority": plan["priority"], "steps": plan["steps"], "at": st.clock(),
         "updated": st.clock(), "index": 0, "state": "queued", "trigger": trigger,
@@ -192,6 +196,14 @@ async def advance(seen: st.Row) -> st.Row | None:
     return await transition(seen, "queued", "Результат принят автоматически", index=idx + 1)
 
 
+def model_order(step: st.Row, sequence: int) -> list[str]:
+    models = step.get("models") or []
+    if not models:
+        return []
+    offset = sequence % len(models)
+    return models[offset:] + models[:offset]
+
+
 async def dispatch(key: str) -> None:
     async with st.atomic():
         row = await st.require("run", key)
@@ -207,9 +219,27 @@ async def dispatch(key: str) -> None:
     agents = await plans.roster()
     await plans.validate(row, agents)
     ticket = str(uuid5(NAMESPACE_URL, f"vera-studio:{key}:{idx}"))
-    result = await send(agents[step["agent"]], step["prompt"], row["priority"], ticket, run=key,
-                        index=idx, previous=row["jobs"][-1] if idx else None, revision=step["policy"])
-    if await transition(row, "running", "Задание принято Брокером", job=result["job_id"]) is None:
+    agent = agents[step["agent"]]
+    models = model_order(step, row.get("sequence", 0)) or [agent["model"]]
+    retry = row.get("model_retry") or {}
+    start = retry.get("position", 0) if retry.get("step") == idx else 0
+    previous = retry["previous"] if start else (row["jobs"][-1] if idx else None)
+    for position in range(start, len(models)):
+        model = models[position]
+        attempt = str(uuid5(NAMESPACE_URL, f"{ticket}:{position}")) if position else ticket
+        try:
+            result = await send(
+                {**agent, "model": model, "no_shell": bool(step.get("read_only") or step.get("models"))}, step["prompt"], row["priority"], attempt,
+                run=key, index=idx, previous=previous,
+                revision=step["policy"],
+            )
+            break
+        except studio_broker.BrokerError as exc:
+            if exc.status != 429 or position + 1 == len(models):
+                raise
+    retry = {"step": idx, "position": position + 1, "previous": previous}
+    if await transition(row, "running", "Задание принято Брокером", job=result["job_id"],
+                        model_retry=retry if position + 1 < len(models) else None) is None:
         log.warning("Studio run %s changed while sending; cancelling job %s", key, result["job_id"])
         await cancel_quietly(result["job_id"])
 

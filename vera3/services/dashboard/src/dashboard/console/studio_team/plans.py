@@ -35,6 +35,10 @@ class Step(Form):
     agent: Key
     prompt: str = Field(min_length=1, max_length=5000)
     review: bool = True
+    read_only: bool = False
+    models: list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=8
+    )
 
 
 class ScheduleFields(Form):

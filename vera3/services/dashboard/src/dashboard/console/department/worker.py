@@ -31,7 +31,23 @@ ACTIVE = ("queued", "sending", "running", "executing")
 
 async def _send(row: st.Row) -> None:
     row, call = await sending.reserve(row)
-    await sending.deliver(call, lambda: decision.submit(row, call))
+    try:
+        await sending.deliver(call, lambda: decision.submit(row, call))
+    except studio_broker.BrokerError as exc:
+        if exc.status != 429 or not await _next_model(row):
+            raise
+
+
+async def _next_model(row: st.Row) -> bool:
+    plan = row.get("plan") or {}
+    models = plan.get("models", [])
+    if len(models) < 2:
+        return False
+    async with st.atomic():
+        if current := await store.current(row):
+            await routing.record(current, "queued", "agent", "Квота модели исчерпана",
+                                 plan={**plan, "models": models[1:]})
+    return True
 
 
 def planned(row: st.Row) -> datetime:
@@ -108,7 +124,9 @@ async def _execute(row: st.Row, actions: list[st.Row], *, prefetch: bool = False
 async def _poll(row: st.Row) -> None:
     result = await studio_broker.job_detail(row["jobs"][-1])
     if result.get("status") in ("cancelled", "error", "failed"):
-        await sending.close(row, "error", result)
+        closed = await sending.close(row, "error", result)
+        if closed and result.get("error_code") == "quota_exhausted" and await _next_model(closed):
+            return
         code = result.get("error_code")
         raise HTTPException(409, BROKER_ERRORS.get(code) or "Брокер не завершил запрос" + (f" ({code})" if code else ""))
     if result.get("status") != "done" or not (row := await sending.close(row, "done", result)):
