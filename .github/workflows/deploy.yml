@@ -121,8 +121,22 @@ jobs:
         shell: bash
         env:
           CI_RECOVERY_BASE: ${{ inputs.recovery_base }}
+          CI_RECEIPT_SHA: ${{ inputs.receipt_sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_RUN_ATTEMPT" = 1 ] && [ "$CI_BACKGROUND" = true ] && [ "$CI_BACKGROUND_BROWSER_SCOPE" = true ] && [ "$CI_RECEIPT_SHA" = "$CI_HEAD" ]; then
+            candidates="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=master&per_page=50" | jq -r --arg sha "$CI_HEAD" '
+              .workflow_runs[] | select(.head_sha == $sha and .path == ".github/workflows/deploy.yml"
+                and .event == "workflow_dispatch" and .display_title == "Full tests of master"
+                and .status == "completed" and .conclusion == "success") | .id')" || candidates=''
+            while IFS= read -r prior; do
+              if [[ "$prior" =~ ^[0-9]+$ ]] && [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prior/jobs?per_page=100" --jq 'any(.jobs[]; .name == "test" and .conclusion == "success")')" = true ]; then
+                echo "reused_full=$prior" >> "$GITHUB_OUTPUT"
+                echo "Reusing the completed full checks for $CI_HEAD from run $prior." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            done <<< "$candidates"
+          fi
           if [ "$CI_MANUAL" = true ]; then
             BASE="$CI_RECOVERY_BASE"
             if [ -z "$BASE" ]; then
@@ -209,6 +223,7 @@ jobs:
           echo "quick=$quick" >> "$GITHUB_OUTPUT"
           echo "::notice::full pre-merge or recovery checks: $full, interface changes: $browser"
       - name: Verify vera3/docs updated alongside code
+        if: steps.scope.outputs.reused_full == ''
         shell: bash
         env:
           CHECK_BASE: ${{ steps.scope.outputs.base }}
@@ -216,7 +231,7 @@ jobs:
       # The merge commit of a pull request is not its head_sha, so the run names the tree it tests.
       - name: Record the tested tree and browser scope
         id: tree
-        if: env.CI_BACKGROUND == 'true'
+        if: env.CI_BACKGROUND == 'true' && steps.scope.outputs.reused_full == ''
         env:
           BROWSER_PROFILE: ${{ steps.scope.outputs.profile }}
         run: |
@@ -261,6 +276,7 @@ jobs:
       # Статические проверки шли отдельным заданием quality: его раннер приходилось ждать ещё раз.
       - name: Compute diff base
         id: base
+        if: steps.scope.outputs.reused_full == ''
         shell: bash
         env:
           CHECK_BASE: ${{ steps.scope.outputs.base }}
@@ -277,6 +293,7 @@ jobs:
           fi
 
       - name: Secret scan (no credentials in the diff)
+        if: steps.scope.outputs.reused_full == ''
         # 2026-07-15 incident: the Telegram bot token was committed twice —
         # once hardcoded as a config default, once captured into
         # .claude/settings.local.json by running `curl .../bot<TOKEN>/getMe`
@@ -291,6 +308,7 @@ jobs:
           bash vera3/scripts/ci_gate_secrets.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
       - uses: actions/setup-python@v7
+        if: steps.scope.outputs.reused_full == ''
         with:
           python-version: "3.12"
           cache: pip
@@ -299,9 +317,11 @@ jobs:
             vera3/scripts/ci_constraints.txt
             vera3/shared/constraints/*.txt
       - name: Install linters
+        if: steps.scope.outputs.reused_full == ''
         run: bash vera3/scripts/ci_install.sh lint
 
       - name: Ruff (strict, changed files only)
+        if: steps.scope.outputs.reused_full == ''
         # E501 line-too-long excluded — no formatter on the project yet.
         # Legacy code is grandfathered: only files touched by this push
         # get the strict treatment, so new code stays clean without a
@@ -311,6 +331,7 @@ jobs:
           bash vera3/scripts/ci_gate_ruff.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
 
       - name: Vulture (dead-code on changed files)
+        if: steps.scope.outputs.reused_full == ''
         shell: bash
         run: |
           bash vera3/scripts/ci_gate_vulture.sh "${{ steps.base.outputs.base }}" "${{ steps.base.outputs.head }}"
@@ -791,17 +812,29 @@ jobs:
         run: |
           head="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)"
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?event=workflow_dispatch&head_sha=$head&per_page=100"
-          if same="$(gh api "$runs" | python3 -c '
+          candidates="$(gh api "$runs" | python3 -c '
           import json, sys
           runs = json.load(sys.stdin)["workflow_runs"]
-          same = any(r["head_sha"] == sys.argv[1] and r["head_branch"] == "master"
-                     and r["display_title"] == "Full tests of master"
-                     and (r["status"] != "completed" or r["conclusion"] == "success") for r in runs)
-          print("yes" if same else "no")
-          ' "$head")" && [ "$same" = yes ]; then
-            echo "Full checks already running or successful for $head"
+          for run in runs:
+              if (run["head_sha"] != sys.argv[1] or run["head_branch"] != "master"
+                      or run["display_title"] != "Full tests of master"):
+                  continue
+              if run["status"] != "completed":
+                  print("pending")
+                  break
+              if run["conclusion"] == "success":
+                  print(run["id"])
+          ' "$head")" || candidates=''
+          if grep -Fxq pending <<< "$candidates"; then
+            echo "Full checks already pending or running for $head"
             exit 0
           fi
+          while IFS= read -r prior; do
+            if [[ "$prior" =~ ^[0-9]+$ ]] && [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prior/jobs?per_page=100" --jq 'any(.jobs[]; .name == "test" and .conclusion == "success")')" = true ]; then
+              echo "Full checks already passed for $head in run $prior"
+              exit 0
+            fi
+          done <<< "$candidates"
           gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true -f receipt_sha="$head"
 
   # ─── 5. Deploy ───────────────────────────────────────────────────────────

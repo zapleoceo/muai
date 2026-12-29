@@ -22,6 +22,43 @@ GATE = [{"name": name, "conclusion": "success", "run_attempt": 1, "head_sha": SH
         for name in module["GATE_JOBS"]]
 
 
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("jq"), reason="bash and jq required")
+@pytest.mark.parametrize(("status", "conclusion", "sha", "test_passed", "receipt", "attempt", "expected"), [
+    ("completed", "success", SHA, "true", SHA, "1", "reused_full=12"),
+    ("queued", None, SHA, "true", SHA, "1", "run_checks=true"),
+    ("completed", "cancelled", SHA, "true", SHA, "1", "run_checks=true"),
+    ("completed", "success", "b" * 40, "true", SHA, "1", "run_checks=true"),
+    ("completed", "success", SHA, "false", SHA, "1", "run_checks=true"),
+    ("completed", "success", SHA, "true", "", "1", "run_checks=true"),
+    ("completed", "success", SHA, "true", SHA, "2", "run_checks=true"),
+])
+def test_automatic_background_reuses_only_an_actual_green_full_run(
+    tmp_path, status, conclusion, sha, test_passed, receipt, attempt, expected,
+):
+    workflow = yaml.safe_load((VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    scope = next(step for step in workflow["jobs"]["docs"]["steps"] if step.get("id") == "scope")
+    reuse, _, _ = scope["run"].partition('if [ "$CI_MANUAL" = true ]; then')
+    runs = {"workflow_runs": [{"id": 12, "path": ".github/workflows/deploy.yml", "head_sha": sha,
+                               "event": "workflow_dispatch", "display_title": "Full tests of master",
+                               "status": status, "conclusion": conclusion}]}
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {**os.environ, "CI_BACKGROUND": "true", "CI_BACKGROUND_BROWSER_SCOPE": "true",
+           "CI_HEAD": SHA, "CI_RECEIPT_SHA": receipt, "GITHUB_REPOSITORY": REPO, "GITHUB_RUN_ATTEMPT": attempt,
+           "GITHUB_OUTPUT": output.as_posix(), "GITHUB_STEP_SUMMARY": summary.as_posix(),
+           "TEST_RUNS": json.dumps(runs), "TEST_PASSED": test_passed}
+    gh = '''gh() {
+        case "$2" in
+          */12/jobs*) printf '%s\\n' "$TEST_PASSED" ;;
+          */actions/runs*) printf '%s\\n' "$TEST_RUNS" ;;
+          *) return 1 ;;
+        esac
+    }\n'''
+    subprocess.run(["bash", "-e", "-o", "pipefail", "-c",
+                    gh + reuse + 'echo "run_checks=true" >> "$GITHUB_OUTPUT"'], env=env, check=True)
+    assert output.read_text().strip() == expected
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     def git(*args):
@@ -337,28 +374,42 @@ def test_browser_base_covers_coalesced_merges_and_rejects_partial_proof(repo):
     assert module["_browser_base"](REPO, head, fetch) == base
 
 
-@pytest.mark.parametrize(("change", "expected"), [
-    ({}, "yes"),
-    ({"status": "queued", "conclusion": None}, "yes"),
-    ({"status": "in_progress", "conclusion": None}, "yes"),
-    ({"conclusion": "cancelled"}, "no"),
-    ({"conclusion": "failure"}, "no"),
-    ({"conclusion": "skipped"}, "no"),
-    ({"head_sha": "b" * 40}, "no"),
-    ({"head_branch": "topic"}, "no"),
-    ({"display_title": "Superseded background dispatch"}, "no"),
+@pytest.mark.skipif(not shutil.which("bash"), reason="bash required")
+@pytest.mark.parametrize(("change", "test_passed", "dispatch"), [
+    ({}, "true", False),
+    ({}, "false", True),
+    ({"status": "queued", "conclusion": None}, "false", False),
+    ({"status": "in_progress", "conclusion": None}, "false", False),
+    ({"conclusion": "cancelled"}, "true", True),
+    ({"conclusion": "failure"}, "true", True),
+    ({"conclusion": "skipped"}, "true", True),
+    ({"head_sha": "b" * 40}, "true", True),
+    ({"head_branch": "topic"}, "true", True),
+    ({"display_title": "Superseded background dispatch"}, "true", True),
 ])
-def test_background_dispatch_reuses_only_same_full_run(change, expected):
+def test_background_dispatch_reuses_only_same_full_run(change, test_passed, dispatch):
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     step = workflow["jobs"]["full-after-merge"]["steps"][0]
-    script = step["run"].split("python3 -c '", 1)[1].split("'", 1)[0]
-    row = {"head_sha": "a" * 40, "head_branch": "master", "display_title": "Full tests of master",
+    row = {"id": 123, "head_sha": SHA, "head_branch": "master", "display_title": "Full tests of master",
            "status": "completed", "conclusion": "success"}
+    env = {**os.environ, "GITHUB_REPOSITORY": REPO, "TEST_HEAD": SHA, "TEST_PASSED": test_passed,
+           "TEST_PYTHON": Path(sys.executable).as_posix(), "TEST_RUNS": json.dumps({"workflow_runs": [row | change]})}
+    mocks = '''python3() { "$TEST_PYTHON" "$@"; }
+gh() {
+    if [ "$1 $2" = "workflow run" ]; then echo dispatched; return; fi
+    case "$2" in
+      */commits/master) printf '%s\n' "$TEST_HEAD" ;;
+      */123/jobs*) printf '%s\n' "$TEST_PASSED" ;;
+      *"event=workflow_dispatch&head_sha=$TEST_HEAD"*) printf '%s\n' "$TEST_RUNS" ;;
+      *) return 1 ;;
+    esac
+}
+'''
     response = subprocess.run(
-        [sys.executable, "-c", script, row["head_sha"]], input=json.dumps({"workflow_runs": [row | change]}),
+        ["bash", "-e", "-o", "pipefail", "-c", mocks + step["run"]], env=env,
         capture_output=True, text=True, check=True)
-    assert response.stdout.strip() == expected
+    assert ("dispatched" in response.stdout.splitlines()) is dispatch
     assert "event=workflow_dispatch&head_sha=$head" in step["run"]
     assert step["run"].index("exit 0") < step["run"].index("gh workflow run")
 
