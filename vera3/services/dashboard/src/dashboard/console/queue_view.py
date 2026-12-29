@@ -53,7 +53,13 @@ from dashboard.console.executor_passports import with_passports
 from dashboard.console.project_filter import display_scope
 from dashboard.console.queue_filter import queue_filter
 from dashboard.console.registrations import registration_reference
-from dashboard.console.waits import Waits, asks_owner, board_waits, card_batch, card_wait
+from dashboard.console.waits import (
+    Waits,
+    asks_owner,
+    board_waits,
+    card_batch,
+    card_wait,
+)
 from dashboard.tasks_questions_view import Questions
 from dashboard.tasks_service import (
     TABS,
