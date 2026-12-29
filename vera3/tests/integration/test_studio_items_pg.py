@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from contextlib import asynccontextmanager
@@ -38,9 +39,9 @@ async def test_items_lock_fields_and_job_index(monkeypatch):
         migration = MIGRATION.read_text(encoding="utf-8")
         await admin.execute(migration)
         await admin.execute(migration)
-        await st.put("attempt", "a1", {"at": st.clock(), "agent": "staff-pulse", "job_id": 7})
-        await st.put("attempt", "a2", {"at": "2000-01-01T00:00:00+00:00", "agent": "staff-pulse"})
-        assert await st.used_today("staff-pulse") == 1
+        await st.put("attempt", "a1", {"at": st.clock(), "agent": "staff-prism", "job_id": 7})
+        await st.put("attempt", "a2", {"at": "2000-01-01T00:00:00+00:00", "agent": "staff-prism"})
+        assert await st.used_today("staff-prism") == 1
         with pytest.raises(Exception, match="ux_console_studio_items_job"):
             await st.put("attempt", "a3", {"at": st.clock(), "agent": "staff-iris", "job_id": 7})
         await st.put("run", "r1", {"at": "2026-12-01T00:00:00+00:00", "state": "done"})
@@ -63,5 +64,62 @@ async def test_items_lock_fields_and_job_index(monkeypatch):
         assert (await st.require("plan", "p"))["rev"] == 1
     finally:
         await engine.dispose()
+        await admin.execute(f"DROP SCHEMA {schema} CASCADE")
+        await admin.close()
+
+
+async def test_staff_pulse_removal_keeps_journal_and_enabled_plans():
+    schema = "studio_" + uuid.uuid4().hex
+    admin = await asyncpg.connect(URL.replace("postgresql+asyncpg:", "postgresql:", 1))
+    await admin.execute(f"CREATE SCHEMA {schema}; SET search_path TO {schema}")
+
+    async def run(path: Path) -> None:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        await admin.execute("\n".join(line for line in lines if not line.startswith("\\")))
+
+    def step(agent: str, prompt: str = "p") -> dict:
+        return {"agent": agent, "prompt": prompt, "review": True, "version": 1, "policy": 1}
+
+    async def put(kind: str, key: str, body: dict) -> None:
+        await admin.execute("INSERT INTO console_studio_items VALUES ($1,$2,$3::jsonb)",
+                            kind, key, json.dumps(body, ensure_ascii=False))
+
+    old_prompt = "Проверь выводы диспетчера по статистике и предложи приоритеты."
+    try:
+        await admin.execute("CREATE TABLE schema_migrations (version text PRIMARY KEY, note text)")
+        await run(MIGRATION)
+        await run(MIGRATION.with_name("071_agent_builder.sql"))
+        for key, version in (("staff-pulse", 1), ("staff-pulse", 2), ("staff-iris", 1)):
+            await admin.execute(
+                "INSERT INTO agent_defs (agent_def_id, version, name, model, app, changed_by) "
+                "VALUES ($1,$2,'A','m','vera','t')", key, version)
+        await admin.execute("INSERT INTO agent_connectors (agent_def_id, version, connector) "
+                            "VALUES ('staff-pulse',1,'c')")
+        await put("policy", "staff-pulse", {"rev": 1, "peers": ["staff-iris"]})
+        await put("policy", "staff-atlas", {"rev": 1, "peers": ["staff-iris", "staff-pulse", "staff-luna"]})
+        await put("dep_grant", "staff-pulse", {"rev": 1})
+        await put("plan", "archived", {"rev": 7, "enabled": False, "archived": True,
+                                       "steps": [step("staff-pulse")]})
+        await put("plan", "morning", {"rev": 1, "enabled": False, "steps": [
+            step("staff-pulse"), step("staff-iris", old_prompt), step("staff-atlas")]})
+        await put("plan", "live", {"rev": 1, "enabled": True, "steps": [step("staff-pulse")]})
+        journal = {"rev": 1, "agent": "staff-pulse", "steps": [step("staff-pulse")]}
+        await put("run", "r1", journal)
+
+        removal = MIGRATION.with_name("155_remove_staff_pulse.sql")
+        await run(removal)
+        await run(removal)
+
+        items = {(r["kind"], r["id"]): json.loads(r["body"])
+                 for r in await admin.fetch("SELECT kind, id, body::text AS body FROM console_studio_items")}
+        assert set(items) == {("policy", "staff-atlas"), ("plan", "morning"), ("plan", "live"), ("run", "r1")}
+        assert items["policy", "staff-atlas"] == {"rev": 1, "peers": ["staff-iris", "staff-luna"]}
+        morning = items["plan", "morning"]
+        assert morning["rev"] == 1 and [s["agent"] for s in morning["steps"]] == ["staff-iris", "staff-atlas"]
+        assert morning["steps"][0]["prompt"] == "Проверь очередь по статистике и предложи приоритеты."
+        assert [s["agent"] for s in items["plan", "live"]["steps"]] == ["staff-pulse"]
+        assert items["run", "r1"] == journal
+        assert [r[0] for r in await admin.fetch("SELECT agent_def_id FROM agent_defs")] == ["staff-iris"]
+    finally:
         await admin.execute(f"DROP SCHEMA {schema} CASCADE")
         await admin.close()
