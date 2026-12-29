@@ -190,7 +190,7 @@ async def test_a_cut_copy_is_not_accepted(dsn, tmp_path):
             "#!/bin/bash\n", '#!/bin/bash\nif [[ "$*" == *pg_dump* && -z "$CUT" ]]; then CUT=1 "$0" "$@" | head -c 100000; exit 0; fi\n',
             1).encode())
         code, out = await _run(tmp_path, dsn)
-        assert code == 1, out
+        assert code == 4, out
         assert "копия оборвана" in out
         assert await db.fetchval("SELECT to_regclass('added')") is None
         assert not list((tmp_path / "copies").iterdir())
