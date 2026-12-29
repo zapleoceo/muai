@@ -1,4 +1,4 @@
-"""Решено ли падение: PR слит и выкладка с ним прошла, либо PR закрыт без слияния. Только факты GitHub.
+"""Слияние с выкладкой, закрытый PR или новый зелёный SHA старого PR-инцидента. Только факты GitHub.
 
 Слит: PR влит в основную ветку, и на ней есть прогон выкладки этого репозитория, который новее
 всех падений (или их успешный перезапуск), содержит коммит слияния, прошёл шаг с квитанцией сервера
@@ -11,13 +11,13 @@ import json
 import os
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from vera_shared.office.mail_intake import ci_attempts, ci_github
+from vera_shared.office.mail_intake import ci_attempts, ci_github, ci_green_head
 from vera_shared.office.mail_intake.ci_github import (
     SHA,
     GithubRateLimited,
@@ -60,9 +60,15 @@ class Resolution:
     closed: tuple[int, ...]
     deploys: tuple[int, ...] = ()
     heads: tuple[tuple[int, str], ...] = ()  # PR и его последний коммит: с ним сверяют сданный на ОТК
+    green: ci_green_head.Green | None = None
 
     def proof(self) -> str:
         base = f"https://github.com/{self.repo}"
+        if self.green:
+            old, new = self.green.failed, self.green
+            return (f"Инцидент CI закрыт. Открытый PR {base}/pull/{old.pr}, workflow {old.workflow}. "
+                    f"После сбоя {base}/actions/runs/{old.run_id}/attempts/{old.attempt} ({old.sha}) "
+                    f"текущий SHA {new.sha} прошёл {base}/actions/runs/{new.run_id}/attempts/{new.attempt}.")
         parts = []
         if self.merged:
             runs = ", ".join(f"{base}/actions/runs/{n}" for n in self.deploys)
@@ -74,6 +80,8 @@ class Resolution:
         return "Инцидент CI закрыт по факту GitHub. " + " ".join(parts)
 
     def data(self) -> dict[str, Any]:
+        if self.green:
+            return {"repo": self.repo, "green_head": asdict(self.green)}
         return {"repo": self.repo, "merged": list(self.merged), "closed": list(self.closed),
                 "deploys": list(self.deploys)}
 
@@ -238,7 +246,7 @@ async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
 
 async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
                   failed: Iterable[Failed], workflows: Iterable[int] = (),
-                  review: bool = False) -> Resolution | DeployDrift | None:
+                  review: bool = False, source: ci_green_head.Failure | None = None) -> Resolution | DeployDrift | None:
     """workflows — уже известные из событий; пусто — берутся из самих прогонов."""
     numbers, runs = sorted(set(prs)), sorted(set(failed))
     if not numbers or not runs:
@@ -251,6 +259,10 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
         for number in numbers:
             pull = await ci_github.get(http, f"/repos/{repo}/pulls/{number}")
             if pull["state"] != "closed":
+                if (source and source.repo == repo and numbers == [source.pr]
+                        and runs == [(source.run_id, source.attempt)] and set(workflows) == {source.workflow}
+                        and (proof := await ci_green_head.verify(http, source, pull))):
+                    return Resolution(repo, (), (), green=proof)
                 return None
             heads.append((number, str(pull["head"]["sha"]).lower()))
             if not pull["merged_at"]:

@@ -26,6 +26,11 @@ def run_body(run_id: int, conclusion: str = "failure", attempt: int = 1) -> dict
             "event": "pull_request", "workflow_id": 7, "pull_requests": [{"number": 191}]}
 
 
+def release_run(run_id: int, conclusion: str = "failure", attempt: int = 1) -> dict:
+    """A run on the default branch can open an incident even without a source card."""
+    return {**run_body(run_id, conclusion, attempt), "event": "push", "head_branch": "master"}
+
+
 class FakeGithub:
     """runs — тела прогонов; broken — прогоны, отвечающие 404; limited — общий лимит;
     no_jobs — у прогонов нет списка заданий."""

@@ -55,6 +55,7 @@ ROOM_EXEMPT = {
     "room_executor_report": "receipt of the caller's own passport",
     "room_rules_ack": "rules version",
     "office_guard_check": "verdict of pure rules over the caller's facts, reads no card",
+    "room_whatsapp": "the owner's WhatsApp for Duet and DOT, refusals are checked in test_whatsapp_send.py",
     "room_family_add": "write only, answers with id and rev",
     "office_hello": "enrolment and rules", "office_report": "receipt of the caller's own passport",
     "office_probe_result": "probe verdict",

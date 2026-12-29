@@ -12,36 +12,42 @@ log = logging.getLogger(__name__)
 
 ENV = "OFFICE_AUTO_RELEASE"
 GITHUB_OWNER = "zapleoceo"
+_PULL = re.compile(rf"https://github\.com/{GITHUB_OWNER}/([\w.-]+)/pull/([1-9]\d*)/?")
+Pull = tuple[str, int]
 
 
 @dataclass(frozen=True)
 class Rule:
-    """ci и deploy: файлы workflow проверки PR и выкладки.
+    """ci и deploy: файлы workflow проверки PR и выкладки. None: в проекте такого нет, ждать нечего.
     full: начало имени задания с тестами, которого нет в прогоне черновика. Прогон без него слияния не разрешает.
     None: достаточно любого успешного прогона PR.
     after: имя (run-name) полного прогона основной ветки после слияния. None: такого прогона ещё нет.
-    paths: файлы, правка которых запускает CI и выкладку, как `paths` в workflow. None: любые."""
+    paths: файлы, правка которых запускает выкладку, как `paths` в workflow. None: любые.
+    ci_paths: CI этого репозитория запускают те же файлы."""
     repo: str
     branch: str
-    ci: str
-    deploy: str
+    ci: str | None = None
+    deploy: str | None = None
     full: str | None = None
     after: str | None = None
     paths: str | None = None
+    ci_paths: bool = False
 
-    def skips_ci(self, files: Iterable[str]) -> bool:
-        """Ни один файл не запускает CI, значит, ждать нечего: ни прогона, ни выкладки не будет."""
+    def skips_deploy(self, files: Iterable[str]) -> bool:
+        """Ни один файл выкладку не запускает, ждать её нечего."""
         return self.paths is not None and not any(re.fullmatch(self.paths, name) for name in files)
 
 
 RULES = {rule.repo: rule for rule in (
     Rule("muai", "master", "deploy", "deploy", after="Full tests of master",
-         paths=(r"vera3/.+|\.github/workflows/deploy\.yml|docs/.+|[^/]+\.(?:md|rst)"
-                r"|\.editorconfig|\.github/(?:CODEOWNERS|dependabot\.yml)|\.?ruff\.toml|pytest\.ini")),
+         paths=r"vera3/(?!docs/.*\.md$).+|\.github/workflows/deploy\.yml", ci_paths=True),
     Rule("AIbroker", "master", "deploy", "deploy", "affected", after="Full tests of master"),
     Rule("sniffer", "master", "quality", "deploy", "ruff · mypy · pytest"),
     Rule("veranda_my", "main", "ci", "deploy", "MCP на MariaDB"),
     Rule("sim", "main", "ci", "ci"),
+    Rule("academy", "main", "ci"),
+    Rule("zapleo.com", "main", "deploy", "deploy", paths=r"(?!.*\.md$|docs/|\.archive/).+"),
+    Rule("Webworms", "main"),
 )}
 
 
@@ -65,3 +71,15 @@ def rule_for(repo: str | None, pr: int | None) -> Rule | None:
     """None: этот PR выпускают прежним порядком."""
     on = _entries()
     return RULES[repo] if repo and ((repo, None) in on or (repo, pr) in on) else None
+
+
+def known(url: object) -> Pull | None:
+    """PR из ссылки, если для его репозитория есть правило, включено оно или нет."""
+    found = _PULL.fullmatch(str(url or "").strip())
+    return (found[1], int(found[2])) if found and found[1] in RULES else None
+
+
+def pull_of(url: object) -> Pull | None:
+    """PR из ссылки, если его выпускает сервер."""
+    pull = known(url)
+    return pull if pull and rule_for(*pull) else None

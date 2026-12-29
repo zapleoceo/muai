@@ -65,12 +65,13 @@ export function store(file, key) {
         for(const [id,value] of Object.entries(bucket || {})) put(type,id,value)
       }
     })},
-    async clear(){db.exec("DELETE FROM vault WHERE kind NOT IN ('creds','media','chat-alias','profile')")},
+    async clear(){db.exec("DELETE FROM vault WHERE kind NOT IN ('creds','media','chat-alias','profile','reaction')")},
     async *list(type){yield* entries(type)},
     async *listIds(type){for(const [id] of entries(type)) yield id}
   }
   const creds=read('creds','primary') || initAuthCreds()
   const enqueue=db.prepare('INSERT OR IGNORE INTO queue(id,payload,at) VALUES(?,?,?)')
+  const known=db.prepare('SELECT 1 FROM queue WHERE id=?')
   const detail=db.prepare('SELECT value FROM info WHERE id=?')
   const setInfo=db.prepare('INSERT OR REPLACE INTO info VALUES(?,?)')
   return {
@@ -87,6 +88,9 @@ export function store(file, key) {
     },
     alias(id){return read('chat-alias',id)},
     link(id,canonical){put('chat-alias',id,canonical)},
+    knows(id){return Boolean(known.get(id))},
+    reactions(id){return read('reaction',id)},
+    react(id,all){put('reaction',id,all)},
     media(id){return read('media',id)},
     close(){db.close()},
     remember(id,value){setInfo.run(id,value)},

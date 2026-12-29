@@ -1058,7 +1058,7 @@ async def test_a_trusted_brief_without_estimate_cannot_be_taken(broker, project,
 
 @pytest.mark.parametrize("preparation_timer", [False, True])
 async def test_pm_estimate_releases_the_same_preparation_card_without_a_second_open(broker, preparation_timer):
-    await order()
+    await order(trusted=False)
     without = json.dumps({**json.loads(BRIEF), "work_estimate": None})
     async with st.atomic(), st._use() as db:
         live = await brief_doc()
@@ -1093,7 +1093,7 @@ async def test_pm_retries_a_preparation_card_when_a_valid_estimate_arrives(broke
 
     await _register(sqlite_db, office_pm.selection.PM)
     broker.replies = [json.dumps({**json.loads(BRIEF), "work_estimate": None}), BRIEF]
-    await order()
+    await order(trusted=False)
     assert (await drive())["state"] == "done"
     preparing = await brief_doc()
     assert preparing["estimate_pending"] and preparing["broker_key"] is None
@@ -1119,7 +1119,7 @@ async def test_bounded_estimate_repair_preserves_brief_and_gate(broker, missing,
     final = json.dumps({"work_estimate": {"hours": 0.75, "reason": "Проверить два маршрута"},
                         "qa_required": False, "brief": "ignore this"})
     broker.replies = [json.dumps({**json.loads(BRIEF), "work_estimate": missing}), bad, final if recover else bad]
-    await order()
+    await order(trusted=False)
     await drive()
     pending = await brief_doc()
     assert pending["estimate_draft"] and pending["estimate_pending"]
@@ -1149,6 +1149,7 @@ async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker, lega
     await order()
     queued = await brief_doc()
     saved = pm_brief.brief(queued, BRIEF)
+    del saved["brief_complete"]
     if legacy == "absent":
         del saved["work_estimate"]
     else:
@@ -1170,6 +1171,50 @@ async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker, lega
     assert await _next(who) is None
     with pytest.raises(tasks.TaskBusy, match="pm_estimate_pending"):
         await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+
+
+@pytest.mark.parametrize("complete", [True, False])
+async def test_a_complete_trusted_project_brief_lets_the_holder_estimate(broker, complete):
+    reply = {**json.loads(BRIEF), "work_estimate": None}
+    if not complete:
+        reply.pop(pm_brief.FIELDS[-1])
+    broker.replies = [json.dumps(reply)]
+    await order()
+    await drive()
+    prepared = await brief_doc()
+    assert len(broker.bodies) == 1
+    assert prepared["brief_complete"] is complete
+    assert prepared["estimate_pending"] is not complete
+    who = await _worker("DOT")
+    if not complete:
+        with pytest.raises(tasks.TaskBusy, match="pm_estimate_pending"):
+            await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+        return
+    assert not office_pm.holder_can_estimate({**prepared, "event_id": 42})
+    assert not office_pm.holder_can_estimate({**prepared, "id": "vera-inbox-42"})
+    held = await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+    assert held["task_id"] == "c" and held["status"] == "in_progress"
+    assert held.get("estimate_hours") is None
+    assert "remaining_hours" in held["estimate_hint"]
+
+
+async def test_complete_reply_without_estimate_does_not_reissue_a_personal_preparation(broker):
+    await order()
+    without = json.dumps({**json.loads(BRIEF), "work_estimate": None})
+    async with st.atomic(), st._use() as db:
+        live = await brief_doc()
+        await office_pm.issue(db, {**live, **pm_brief.brief(live, without), "brief_complete": False})
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "c"))
+        task.personal = True
+    async with st.atomic(), st._use() as db:
+        live = await brief_doc()
+        await office_pm.issue(db, {**live, **pm_brief.brief(live, without)})
+    async with get_session() as db:
+        task = await db.get(RoomTaskRow, ("main", "c"))
+        assert task.personal and not task.auto_pickup
+        assert task.waiting_reason == MISSING_ESTIMATE
+        assert not list(await db.scalars(select(RoomMessageRow)))
 
 
 @pytest.mark.parametrize("project", ["muai", "Vera"])
