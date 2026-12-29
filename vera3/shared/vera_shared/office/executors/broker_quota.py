@@ -29,7 +29,9 @@ CAPACITY_FRESH = timedelta(minutes=1)
 Login = tuple[str, str]
 #: провайдер и отпечаток подписки
 QuotaKey = tuple[str, str]
-QuotaState = Literal["ok", "unknown", "stale", "conflict"]
+QuotaState = Literal["ok", "unknown", "stale", "unmeasured", "conflict"]
+#: почему брокер не назвал окон, хотя вход подтверждён (без входа причина другая, `login_unconfirmed`)
+LOGIN_IN_ORDER = ("not_measured", "provider_no_data")
 
 
 class QuotaUser(Protocol):
@@ -54,8 +56,7 @@ def _answered_key(who: QuotaUser) -> QuotaKey | None:
 def quota_key(who: QuotaUser, now: datetime) -> QuotaKey | None:
     """None — подписка не опознана: отпечатка нет, брокер ответил за другую учётку или ответ
     устарел, и вход с тех пор могли сменить."""
-    at = who.capacity_at
-    return None if at is None or now - at > CAPACITY_FRESH else _answered_key(who)
+    return _answered_key(who) if _just_answered(who, now) else None
 
 
 def shares_quota(one: QuotaUser, other: QuotaUser, now: datetime) -> bool:
@@ -115,10 +116,21 @@ def _contradict(a: _Reading, b: _Reading) -> bool:
                              or abs((a.used or 0.0) - (b.used or 0.0)) > 1.0)
 
 
+def _just_answered(who: QuotaUser, now: datetime) -> bool:
+    return who.capacity_at is not None and now - who.capacity_at <= CAPACITY_FRESH
+
+
+def _signed_in(account: BrokerAccount) -> bool:
+    """Окна брокер называет только у подтверждённого входа."""
+    return bool(account.quota_windows or account.absent_windows
+                or account.quota_unknown in LOGIN_IN_ORDER)
+
+
 def quota_view(me: QuotaUser, everyone: Iterable[QuotaUser], now: datetime) -> QuotaView:
     """Окна подписки по ответам capacity всех её имён: в каждом окне берётся самый строгий из
     действующих замеров. Окно, которого по ответу провайдера у подписки нет, не ограничивает.
-    Действующего замера нет: state «stale», а в used последний известный остаток."""
+    Действующего замера нет: state «stale», а в used последний известный остаток. Вход подтверждён, а
+    окно брокер не назвал (сброшено или ещё не измерено): «unmeasured», в used остальные окна."""
     who, mine, key = f"учётка {'/'.join(me.login)}", me.last_account, quota_key(me, now)
     if mine is None:
         return QuotaView("unknown", {}, f"{who}: брокер не сообщил лимиты")
@@ -126,6 +138,8 @@ def quota_view(me: QuotaUser, everyone: Iterable[QuotaUser], now: datetime) -> Q
         return QuotaView("conflict", {}, f"{who}: брокер ответил за {mine.account_id}")
     if key is None and _answered_key(me) is not None:
         return QuotaView("stale", {}, f"{who}: ответ брокера устарел")
+    if key is None and _just_answered(me, now) and not mine.quota_windows and _signed_in(mine):
+        return QuotaView("unmeasured", {}, f"{who}: вход есть, остаток ещё не измерен")
     if key is None:
         why = mine.quota_unknown or "брокер не дал отпечаток"
         return QuotaView("unknown", {}, f"{who}: подписка не опознана ({why})")
@@ -151,13 +165,14 @@ def quota_view(me: QuotaUser, everyone: Iterable[QuotaUser], now: datetime) -> Q
                 return QuotaView("conflict", {}, f"{who}: два разных замера {name} на "
                                                  f"{reading.at:%H:%M} UTC")
             found[name].append(reading)
-    if missing := [name for name in QUOTA_REQUIRED if not found[name]]:
+    missing = [name for name in QUOTA_REQUIRED if not found[name]]
+    if missing and not _signed_in(mine):
         why = mine.quota_unknown or "нет окна " + ", ".join(missing)
         return QuotaView("unknown", {}, f"{who}: лимиты неизвестны ({why})")
     used: dict[str, float] = {}
     counted: list[datetime] = []
     old: list[str] = []
-    for name in QUOTA_REQUIRED:
+    for name in (n for n in QUOTA_REQUIRED if found[n]):
         valid = [reading for reading in found[name] if reading.valid(now)]
         if not valid:
             old.append(name)
@@ -167,10 +182,14 @@ def quota_view(me: QuotaUser, everyone: Iterable[QuotaUser], now: datetime) -> Q
             renewed = strict.reset is not None and strict.reset <= now
             used[name] = 0.0 if renewed else strict.used
             counted.append(strict.at)
-    if not used:
+    if not used and not missing:
         return QuotaView("unknown", {}, f"{who}: ни одного действующего окна, остаток неизвестен")
     text = ", ".join(f"{n} осталось {max(0.0, 100 - used[n]):.0f}%" if n in used
+                     else f"{n} ещё не измерено" if n in missing
                      else f"{n} у подписки нет" for n in QUOTA_REQUIRED)
+    if missing:
+        return QuotaView("unmeasured", used, f"{who}: вход есть, {text}",
+                         min(counted) if counted else None)
     if old:
         return QuotaView("stale", used, f"{who}: замер {', '.join(old)} устарел, последний "
                                         f"известный: {text}", min(counted))
@@ -181,9 +200,11 @@ def quota_room(view: QuotaView, held: int, run_quota: dict[str, float]) -> tuple
     """Сколько новых прогонов подписки можно поставить при held резервах. None — лимиты неизвестны.
 
     После всех резервов и самого нового прогона в каждом окне остаётся не меньше QUOTA_FLOOR.
-    Устаревший замер прогоны не останавливает: решает последний известный остаток без резервов,
-    а настоящее исчерпание сообщает брокер (решение владельца 26.12)."""
-    if view.state == "stale" and view.used:
+    Устаревший или ещё не сделанный замер прогоны не останавливает: решает то, что известно, без
+    резервов, а настоящее исчерпание сообщает брокер (решение владельца 26.12)."""
+    if view.state == "unmeasured" and not view.used:
+        return 1, f"{view.reason} → новых до 1"
+    if view.state == "unmeasured" or view.state == "stale" and view.used:
         held = 0
     elif view.state != "ok":
         return None, f"{view.reason} — новых прогонов нет"

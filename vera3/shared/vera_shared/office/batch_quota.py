@@ -222,6 +222,8 @@ async def _server(s: AsyncSession, instance_id: str, first: CardKey, now: dateti
     if me is None:
         return None
     view = quota_view(me, accounts.values(), now)
+    if view.state == "unmeasured":
+        return _Known(view)
     if view.measured_at is None:
         return None
     runs = await broker_runs(s, first, view.measured_at)

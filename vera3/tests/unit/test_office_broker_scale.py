@@ -23,6 +23,7 @@ from vera_shared.office.executors.broker_port import (  # noqa: E402
     BrokerQuotaWindow,
 )
 from vera_shared.office.executors.broker_quota import (  # noqa: E402
+    CAPACITY_FRESH,
     QUOTA_STALE,
     QuotaView,
     quota_view,
@@ -313,8 +314,8 @@ def test_one_account_is_shared_and_the_same_name_elsewhere_is_not() -> None:
 
 @pytest.mark.parametrize(("account", "state"), [
     (None, "unknown"),
-    (BrokerAccount("owner", "Max", (), "not_measured", fingerprint=MARK), "unknown"),
-    (replace(_account(), quota_windows=_account().quota_windows[:1]), "unknown"),  # нет недельного
+    (BrokerAccount("owner", None, (), "login_unconfirmed"), "unknown"),
+    (BrokerAccount("owner", "Max", (), fingerprint=MARK), "unknown"),  # причину брокер не назвал
     (_account(account_id="claude-2"), "conflict"),            # ответ за другую учётку
     (_account(measured=timedelta(hours=1)), "conflict"),      # замер из будущего
 ])
@@ -343,6 +344,26 @@ def test_an_old_measurement_stops_new_runs_only_if_it_had_no_room(used5, usedw, 
     assert "последний известный" in plan.text()
 
 
+@pytest.mark.parametrize(("account", "new"), [
+    (BrokerAccount("owner", "Max", (), "not_measured", fingerprint=MARK), 1),  # неделя сброшена
+    (BrokerAccount("owner", "Max", (), "not_measured"), 1),                    # замера ещё не было
+    (BrokerAccount("owner", "Max", (), "provider_no_data", fingerprint=MARK), 1),
+    (replace(_account(), quota_windows=_account(usedw=10).quota_windows[1:]), 8),  # сброшено 5h
+    (replace(_account(), quota_windows=_account(usedw=93.1).quota_windows[1:]), 0),
+])
+def test_a_confirmed_login_without_a_measurement_gets_a_run(account, new) -> None:
+    assert _view(account).state == "unmeasured"
+    plan = _plan(_member(account=account), host=_calm(**BIG))
+    assert (plan.new, plan.known) == (new, True)
+
+
+def test_an_old_answer_without_a_measurement_proves_no_login() -> None:
+    for mark in (MARK, None):
+        m = _member(account=BrokerAccount("owner", "Max", (), "not_measured", fingerprint=mark))
+        m.capacity_at = NOW - CAPACITY_FRESH - timedelta(seconds=1)
+        assert _plan(m, host=_calm(**BIG)).new == 0
+
+
 def test_a_window_that_was_reset_since_the_measurement_is_free() -> None:
     account = _account(100, resets=-timedelta(minutes=1))
     assert (_view(account).state, _view(account).used["5h"]) == ("stale", 0.0)
@@ -368,8 +389,6 @@ def test_a_window_the_provider_says_does_not_exist_is_not_a_limit() -> None:
     (BrokerAccount("owner", "Max", absent_windows=tuple(
         BrokerAbsentWindow(name, _iso(timedelta(0))) for name in ("5h", "week")),
         fingerprint=MARK), "unknown"),
-    (BrokerAccount("owner", "Max", absent_windows=_without_5h().absent_windows,
-                   fingerprint=MARK), "unknown"),
 ])
 def test_an_absent_window_never_hides_an_unknown_limit(account, state) -> None:
     assert _view(account).state == state

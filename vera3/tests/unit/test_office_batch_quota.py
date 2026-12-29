@@ -469,6 +469,21 @@ async def test_an_old_measurement_does_not_close_the_queue_for_a_server_executor
     assert await batch_quota.room_for_new_run(server.split("~")[0], ("main", "a1")) is opens
 
 
+@pytest.mark.parametrize(("reason", "opens"), [
+    ("not_measured", True), ("provider_no_data", True), ("login_unconfirmed", False), (None, False)])
+async def test_a_login_in_order_is_enough_until_the_first_measurement(sqlite_db, reason, opens) -> None:
+    """The week was reset, and the Broker has not measured the new one yet: the rest is full."""
+    server, _ = await _servers(sqlite_db)
+    async with sqlite_db() as s:
+        row = await s.get(RoomLeaseInstanceRow, server.split("~")[0])
+        kept = row.client_info[ACCOUNT_KEY]
+        row.client_info = {ACCOUNT_KEY: kept | {"account": asdict(BrokerAccount("owner", quota_unknown=reason))}}
+    assert (await _left(sqlite_db, server)).cards == int(opens)
+    async with sqlite_db() as s:
+        assert await batch_quota.Gate(server.split("~")[0]).opens(s, ("main", "a1")) is opens
+        assert await batch_quota.share_left(s, server.split("~")[0], ("main", "a1")) is None
+
+
 def _spoiled(case):
     limits = _windows(95, ago=31) if case == "old report" else _windows(95)
     if case == "window is over":
