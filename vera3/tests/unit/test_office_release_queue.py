@@ -1,8 +1,10 @@
 """Очередь выпуска: получатель и срок видны, просроченная карточка в «застряли», замечание сообщением возвращает её."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -29,16 +31,18 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
+from vera_shared.office import pm_lease_refusal
 from vera_shared.office.executors import broker_ci, broker_release_queue
 from vera_shared.office.executors.broker_release_queue import RemarkWatch
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
 from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.office.routing.grants_service import set_project_grants
-from vera_shared.room import release_queue
+from vera_shared.room import release_queue, tasks
 from vera_shared.room.attention import attention
 from vera_shared.room.messages import post_message
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.owner_task_actions import snooze_by_owner
+from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -51,9 +55,18 @@ async def _grant(*principals: str) -> None:
                              changed_by="owner", reason="тест")
 
 
+async def _handed_in_earlier(db) -> None:
+    """Часы SQLite идут по секундам: сдача должна быть заведомо раньше замечаний теста."""
+    async with db() as s:
+        await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.kind == "released").values(
+            at=utc_naive_now() - timedelta(minutes=5)))
+        await s.commit()
+
+
 async def _queued(db, hub):
     """Сданная карточка с зелёным CI: запрос на выпуск ушёл, карточка в очереди."""
     ex, broker = await _handed_in(db)
+    await _handed_in_earlier(db)
     hub.ci("success")
     await _look(hub)
     return ex, broker
@@ -346,6 +359,103 @@ async def test_a_block_over_the_limit_calls_the_coordinator_once(
     await _poke(_review())
     alerts = [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
     assert len(alerts) == 1 and (await _card(sqlite_db)).status == "blocked"
+
+
+async def test_the_release_owner_takes_a_card_briefed_for_the_developer(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    await _queued(sqlite_db, github)
+    monkeypatch.setattr(pm_lease_refusal.pm_owner_choice, "policy_for", AsyncMock(return_value={"stage": "issued"}))
+    monkeypatch.setattr(pm_lease_refusal.pm_owner_choice, "selected_target", lambda *_: (PRINCIPAL, "Developer"))
+    with pytest.raises(TaskBusy):
+        await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
+    await tasks.claim(room="main", task_id="t1", agent=OWNER, lease_seconds=600)
+    assert (await _card(sqlite_db)).lease_holder == OWNER
+
+
+async def test_the_coordinator_is_called_after_the_card_is_unlocked(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    """Сообщение берёт строку карточки: под своим же замком в Postgres оно не записалось бы никогда."""
+    await _queued(sqlite_db, github)
+    await _grant(PRINCIPAL, OWNER)
+    await _remark(OWNER)
+    monkeypatch.setattr(broker_release_queue, "REWORK_LIMIT", 0)
+    session, opened, held = broker_release_queue.get_session, [], []
+
+    @asynccontextmanager
+    async def counted():
+        async with session() as s:
+            opened.append(s)
+            try:
+                yield s
+            finally:
+                opened.remove(s)
+
+    async def alert(*_, **__) -> bool:
+        held.append(len(opened))
+        return True
+
+    monkeypatch.setattr(broker_release_queue, "get_session", counted)
+    monkeypatch.setattr(broker_release_queue, "post_alert", alert)
+    await RemarkWatch().poke()
+    assert held == [0]
+
+
+async def test_a_red_ci_carries_the_remark_written_meanwhile(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    async def report(*_) -> str:
+        return "x" * 1900
+
+    monkeypatch.setattr(broker_ci, "failures", report)
+    ex, broker = await _handed_in(sqlite_db)
+    await _grant(PRINCIPAL, OWNER)
+    await _handed_in_earlier(sqlite_db)
+    await _remark(OWNER)
+    github.ci("failure")
+    await _look(github)
+    past = await _past(sqlite_db)
+    assert past.reworks == 1 and "x" * 1900 in past.remarks[0]
+    await ex.tick()
+    assert REMARK in broker.submitted[-1].prompt  # длинный отчёт CI не вытеснил замечание
+
+
+async def _requests(db) -> list[str]:
+    async with db() as s:
+        return list(await s.scalars(select(RoomMessageRow.message_id).where(
+            RoomMessageRow.message_id.startswith("office-release:"))))
+
+
+async def test_a_remark_written_during_ci_returns_the_card(sqlite_db, pickup, github) -> None:  # noqa: F811
+    ex, broker = await _handed_in(sqlite_db)
+    await _grant(PRINCIPAL, OWNER)
+    await _handed_in_earlier(sqlite_db)
+    await _remark(OWNER)
+    await RemarkWatch().poke()
+    assert (await _card(sqlite_db)).status == "blocked"  # CI ещё идёт
+    github.ci("success")
+    await _look(github)
+    assert (await _card(sqlite_db)).status == "open"
+    assert REMARK in (await _past(sqlite_db)).remarks[-1]
+    assert not await _requests(sqlite_db)
+
+
+async def test_a_remark_that_beats_the_request_cancels_it(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    await _grant(PRINCIPAL, OWNER)
+    await _handed_in_earlier(sqlite_db)
+    target = broker_ci.release_target
+
+    async def late(project):
+        await _remark(OWNER)
+        return await target(project)
+
+    monkeypatch.setattr(broker_ci, "release_target", late)
+    github.ci("success")
+    await _look(github)
+    row = await _card(sqlite_db)
+    assert row.status == "blocked" and not release_queue.queued(row) and not await _requests(sqlite_db)
+    monkeypatch.setattr(broker_ci, "release_target", target)
+    await _look(github)
+    assert (await _card(sqlite_db)).status == "open" and not await _requests(sqlite_db)
 
 
 async def test_a_fixed_remark_does_not_return_the_next_hand_in(sqlite_db, pickup, github) -> None:  # noqa: F811

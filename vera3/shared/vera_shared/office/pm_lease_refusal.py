@@ -20,6 +20,7 @@ from vera_shared.office import (
 )
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.self_pickup import is_self_pickup
+from vera_shared.room import release_queue
 from vera_shared.room.personal import is_personal, private_recipient
 
 # A session that suits the brief less waits this long for a better free one, then takes the card.
@@ -143,6 +144,8 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
                 or not await device_route.machine_access(
                     db, task, machine, identity.instance_id, identity.epoch, session, now)):
             return "Нужен назначенный исполнитель и действующий доступ к устройству."
+    if explicit and release_queue.queued(task) and release_queue.who(task) == agent:
+        return None  # the release was handed to this agent; the brief still names the developer
     policy = await pm_owner_choice.policy_for(db, task)
     if not policy:
         return None

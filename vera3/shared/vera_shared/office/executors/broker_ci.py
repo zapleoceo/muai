@@ -32,13 +32,21 @@ from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_hea
 from vera_shared.office.executors.broker_release import (
     MAX_NOTE,
     RELEASE_CI,
+    Superseded,
     release_target,
     request_release,
 )
-from vera_shared.office.executors.broker_release_queue import RemarkWatch, enter
+from vera_shared.office.executors.broker_release_queue import (
+    RemarkWatch,
+    enter,
+    needs_rework,
+    queue,
+    remarks_since,
+    return_remarked,
+)
 from vera_shared.office.executors.broker_release_retry import retry_releases
 from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
-from vera_shared.office.executors.broker_returns import pickup_returns
+from vera_shared.office.executors.broker_returns import REMARKS_MAX, pickup_returns
 from vera_shared.room import ci_hand_in
 from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.ci_wait import OWNER, CiCheck
@@ -84,15 +92,20 @@ async def _cards() -> list[_Card]:
                 for row, event in await ci_hand_in.waiting(s, ACCESS_ROOM)]
 
 
+async def _held(s: AsyncSession, card: _Card) -> RoomTaskRow | None:
+    row = await _locked(s, card.room, card.task_id)
+    same = row is not None and any(
+        event.id == card.event_id for found, event in await ci_hand_in.waiting(s, card.room)
+        if found.task_id == card.task_id)
+    return row if same else None
+
+
 @asynccontextmanager
 async def _still(card: _Card) -> AsyncIterator[tuple[AsyncSession, RoomTaskRow] | None]:
     """Карточка под блокировкой, если она всё ещё ждёт именно этого CI."""
     async with get_session() as s:
-        row = await _locked(s, card.room, card.task_id)
-        same = row is not None and any(
-            event.id == card.event_id for found, event in await ci_hand_in.waiting(s, card.room)
-            if found.task_id == card.task_id)
-        yield (s, row) if row is not None and same else None
+        row = await _held(s, card)
+        yield (s, row) if row is not None else None
 
 
 async def _finish(card: _Card, line: str) -> bool:
@@ -100,13 +113,16 @@ async def _finish(card: _Card, line: str) -> bool:
     async with _still(card) as held:
         if held is None:
             return False
-        s, row = held
-        clear_holder_wait(row)
-        row.note = f"{line}. {row.note or ''}"[:MAX_NOTE]
-        await record_event(s, room=card.room, task_id=card.task_id, kind="metadata_updated",
-                           source_kind=SERVICE, text=line, data={"action": "ci_checked"})
-        await s.commit()
+        await _checked(*held, line)
+        await held[0].commit()
         return True
+
+
+async def _checked(s: AsyncSession, row: RoomTaskRow, line: str) -> None:
+    clear_holder_wait(row)
+    row.note = f"{line}. {row.note or ''}"[:MAX_NOTE]
+    await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated",
+                       source_kind=SERVICE, text=line, data={"action": "ci_checked"})
 
 
 async def _watch(card: _Card, check: CiCheck, hand_in: HandIn, action: str | None = None) -> None:
@@ -116,14 +132,32 @@ async def _watch(card: _Card, check: CiCheck, hand_in: HandIn, action: str | Non
 
 
 async def _request(card: _Card, line: str, notice: str | None, *, verified_green: bool = False) -> None:
-    """Сначала сообщение: его номер постоянный, поэтому повтор после сбоя второго не пишет."""
+    """Зелёный CI: запрос, снятое ожидание и очередь пишутся одной транзакцией. Замечание, успевшее
+    раньше, отменяет запрос и возвращает карточку. Номер сообщения постоянный, повтор второго не пишет."""
+    if verified_green:
+        async with _still(card) as held:
+            if held is None or await return_remarked(*held):
+                return
     owner, said = await release_target(card.hand_in.project)
-    reached = None
+    reached, settled = None, False
+
+    async def settle(s: AsyncSession) -> None:
+        nonlocal settled
+        row = await _held(s, card)
+        if row is None or await needs_rework(s, row):
+            raise Superseded
+        await _checked(s, row, f"{line}. Запрос на выпуск отправлен {owner}")
+        await queue(s, row, owner, card.url)
+        settled = True
+
     if owner is not None:
         sent = await request_release(owner=owner, sender=card.agent, room=card.room, task_id=card.task_id,
                                      run_id=card.hand_in.run_id, pr_url=card.url, sha=card.check.head_sha,
-                                     notice=". ".join(filter(None, (notice, card.hand_in.notice))) or None)
+                                     notice=". ".join(filter(None, (notice, card.hand_in.notice))) or None,
+                                     settle=settle if verified_green else None)
         said = f"Запрос на выпуск {'отправлен' if sent else 'не подтверждён:'} {owner}"
+        if sent and settled:
+            return
         reached = owner if sent else None
     if await _finish(card, f"{line}. {said}") and verified_green:
         await enter(room=card.room, task_id=card.task_id, owner=reached, pr_url=card.url, why=said)
@@ -136,13 +170,15 @@ async def _give_back(card: _Card, remarks: str, *, from_base: bool = False) -> N
             return
         s, row = held
         past = await pickup_returns(s, card.room, card.task_id)
+        # Возврат по CI закрывает эту сдачу: замечания проверяющих уходят вместе с ним, иначе они потеряются.
+        written = (await remarks_since(s, row))[1 - REMARKS_MAX:]  # отчёт CI тоже должен поместиться
         if past.reworks < REWORK_LIMIT:
             clear_holder_wait(row)
             return_to_queue(row, by=By.CI, now=utc_naive_now())
             row.note = f"{about}. Карточка вернулась исполнителю."
             await record_event(s, room=card.room, task_id=card.task_id, kind="unblocked", agent=card.agent,
                                source_kind=SERVICE, text=about,
-                               data={"action": CI_RED, "remarks": f"{about}\n{remarks}",
+                               data={"action": CI_RED, "remarks": f"{about}\n{remarks}", "more": written,
                                      "from_base": from_base})
             await s.commit()
             return
@@ -229,5 +265,7 @@ class CiWatch:
             for card in await _cards():
                 try:
                     await _look(client, card)
+                except Superseded:  # следующий проход прочитает замечание или уже другую карточку
+                    log.info("release of card %s is superseded", card.task_id)
                 except Exception as exc:
                     log.warning("CI of card %s: %s", card.task_id, type(exc).__name__)

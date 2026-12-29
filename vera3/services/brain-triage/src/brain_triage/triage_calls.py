@@ -108,9 +108,9 @@ async def _request(rows: list[EventRow], messages: list[dict[str, str]], *, requ
             raise work_memory.retain_scope(error, scoped) from None
         raise
     except LLMCallFailed as error:
+        if scoped and isinstance(error.__cause__, (BrokerJobGone, BrokerJobErrored, BrokerJobCancelled)):
+            raise work_memory.ScopedJobStopped("Задание триажа IT STEP потеряно или остановлено Брокером") from None
         if job is not None and scoped:
-            if isinstance(error.__cause__, (BrokerJobGone, BrokerJobErrored, BrokerJobCancelled)):
-                raise work_memory.ScopedJobStopped("Задание триажа IT STEP потеряно или остановлено Брокером") from None
             raise LLMJobPending(job, rows[0].triage_error) from None  # keep the same receipt through an outage
         raise
     return response, meta, scoped
