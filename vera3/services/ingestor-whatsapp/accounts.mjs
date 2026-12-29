@@ -105,15 +105,31 @@ export function accounts(folder,key,make,clock=Date.now) {
     }
   }
   async function download(body,fetcher) {
-    for (const {db} of slots.values()) {
-      if (db.profile()?.account===body.account) return media(db,body,fetcher)
+    return media(owner(body.account).db,body,fetcher)
+  }
+  function owner(account) {
+    for (const entry of slots.values()) {
+      if (account && entry.db.profile()?.account===account) return entry
     }
     throw Error('missing')
+  }
+  // For the MCP server: no QR, no revocation, no media keys.
+  function linked() {
+    return {accounts:Array.from(slots.values()).filter(e=>e.db.profile()).map(({name,worker,db})=>{
+      const {state,linked,pending,latest}=worker.status()
+      return {account:db.profile().account,name,state,linked,pending,latest}
+    })}
+  }
+  const ready=({account})=>({ready:owner(account).worker.status().state==='connected'})
+  const send=body=>owner(body.account).worker.send(body)
+  function reactions({account,ids}) {
+    if (!Array.isArray(ids) || ids.length>50 || ids.some(id=>typeof id!=='string')) throw Error('ids')
+    return {reactions:owner(account).worker.reactions(ids)}
   }
   async function close() {
     for (const {worker} of slots.values()) worker.close()
     await Promise.all(Array.from(slots.values(),entry=>entry.uploading))
     for (const {db} of slots.values()) db.close()
   }
-  return {status,action,tick,download,close}
+  return {status,action,tick,download,linked,ready,send,reactions,close}
 }
