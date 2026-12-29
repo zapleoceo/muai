@@ -36,6 +36,10 @@ class PrivateMedia(Protocol):
 
     async def resolve(self, actor: Actor, reference: str, action: Action) -> Media | None: ...
 
+    async def current(self, actor: Actor, asset_id: str, revision: str) -> bool:
+        """True while the actor may see this very revision. Answers from stored data, without reading the file."""
+        ...
+
     async def read(
         self, actor: Actor, asset_id: str, revision: str, action: Literal["preview", "download"],
         max_bytes: int,
@@ -86,7 +90,11 @@ class Attachments:
             if media and available(media) and (media.asset_id, media.revision) == (asset_id, revision):
                 items.append({**asdict(media), "date": media.date.isoformat(), "caption": caption,
                               "purpose": purpose})
+        # The source answers one file at a time: by the end an earlier one may be closed, detached or replaced.
         await open_section(self.db, self.actor, section)
+        bound = {(row[0], row[1]) for row in await repo.references(self.db, section, offset, limit + 1)}
+        items = [i for i in items if (i["asset_id"], i["revision"]) in bound
+                 and await self.source.current(self.actor, i["asset_id"], i["revision"])]
         return {"attachments": items, "closed": len(rows[:limit]) - len(items),
                 "next_offset": offset + limit if len(rows) > limit else None}
 

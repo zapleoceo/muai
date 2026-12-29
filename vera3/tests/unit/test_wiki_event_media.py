@@ -113,6 +113,31 @@ async def test_a_source_closed_or_replaced_during_the_read_gives_nothing(sqlite_
     assert await EventMedia(files).read(OWNER, "event:7:0", before.revision, "download", 100) is None
 
 
+@pytest.mark.parametrize("change", ["UPDATE events SET triage_status='hidden' WHERE id=7",
+                                    "DELETE FROM wiki_attachments WHERE asset_id='event:7:0'"])
+async def test_a_list_drops_what_closed_while_later_files_answered(monkeypatch, sqlite_db, change):
+    async with wiki_app(monkeypatch) as app:
+        telegram(monkeypatch)
+        await seed("dot")
+        topic = entity_key(await add_owner_person(monkeypatch))
+        await message()
+        await message(8)
+        section = payload(await call(app, "wiki_photo_section", owner_topic=topic, confirmed=True))["section_id"]
+        for ident in (7, 8):
+            payload(await call(app, "wiki_attachment_attach", section_id=section, reference=f"event:{ident}", confirmed=True))
+        real = EventMedia.resolve
+
+        async def resolve(self, actor, reference, action):
+            if reference == "event:8:0":
+                async with get_session() as s:
+                    await s.execute(text(change))
+            return await real(self, actor, reference, action)
+
+        monkeypatch.setattr(EventMedia, "resolve", resolve)
+        page = payload(await call(app, "wiki_attachment_list", section_id=section))
+        assert [item["asset_id"] for item in page["attachments"]] == ["event:8:0"] and page["closed"] == 1
+
+
 async def _photo(row, index):
     return [File("photo.jpg", "image/jpeg")], PHOTO if index is not None else None
 

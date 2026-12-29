@@ -66,6 +66,17 @@ class EventMedia:
             return None
         return found[1]
 
+    async def current(self, actor: Actor, asset_id: str, revision: str) -> bool:
+        match = _REFERENCE.fullmatch(asset_id)
+        row = await _event(actor, int(match[1])) if match else None
+        if match is None or row is None:
+            return False
+        index = int(match[3] or 0)
+        try:
+            return (digest(_link(row, index)) if match[2] else _revision(row, index)) == revision
+        except IndexError:
+            return False
+
     async def _find(self, actor: Actor, reference: str, *, with_bytes: bool) -> tuple[Media, bytes | None] | None:
         match = _REFERENCE.fullmatch(reference)
         row = await _event(actor, int(match[1])) if match else None
@@ -74,7 +85,7 @@ class EventMedia:
         index = int(match[3] or 0)
         try:
             if match[2]:
-                url = _LINK.findall(row["content_text"] or "")[index].rstrip(".,;:!?)]»")
+                url = _link(row, index)
                 item, data = media_source.File(urlsplit(url).hostname or "", "text/uri-list"), url.encode()
                 asset, kind, revision = f"event:{match[1]}:link:{index}", "link", digest(url)
             else:
@@ -83,8 +94,7 @@ class EventMedia:
                 kind = "image" if item.mime.startswith("image/") else "document"
                 asset, revision = f"event:{match[1]}:{index}", _revision(row, index)
                 # The source may have been closed, or its file replaced, while it was being read.
-                current = await _event(actor, int(match[1]))
-                if current is None or _revision(current, index) != revision:
+                if not await self.current(actor, asset, revision):
                     return None
         except _FAILED:
             return None
@@ -92,6 +102,10 @@ class EventMedia:
             return None
         return Media(asset, revision, row["source"], kind, item.name, item.mime, row["occurred_at"], item.size, None,
                      "owner and personal agents", "original"), data
+
+
+def _link(row: Row, index: int) -> str:
+    return _LINK.findall(row["content_text"] or "")[index].rstrip(".,;:!?)]»")
 
 
 def _revision(row: Row, index: int) -> str:

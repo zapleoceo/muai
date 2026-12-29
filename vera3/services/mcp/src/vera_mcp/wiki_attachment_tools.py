@@ -9,6 +9,7 @@ from mcp.server.mcpserver import Context
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from vera_shared.db.engine import get_session
+from vera_shared.hub import wiki as hub
 from vera_shared.knowledge.attachments import PHOTO_SECTION, Attachments, PrivateMedia
 from vera_shared.knowledge.notes import NoteError, Refused
 
@@ -33,6 +34,8 @@ def register_attachment_tools(server: Any, source: PrivateMedia) -> None:
         try:
             async with get_session() as db:
                 yield Attachments(db, actor, source)
+                if not await hub.hub_agent_may(db, actor.name):  # the source may have answered slowly
+                    raise PermissionError("Wiki permission required")
         except (NoteError, Refused) as error:
             raise _fail(error) from None
 

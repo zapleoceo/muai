@@ -5,11 +5,40 @@ from base64 import b64decode
 
 import pytest
 import telegram_duet_support
+from sqlalchemy import text, update
 from test_wiki_hub import call, payload, refused, seed, wiki_app
 from vera_mcp.server import build_app
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_hub import HubAgentRow
 from vera_shared.knowledge.entity_keys import entity_key
 from wiki_kit import add_owner_person
 from wiki_media_fixture import SyntheticMedia
+
+
+@pytest.mark.parametrize("tool,extra", [
+    ("wiki_attachment_attach", {"reference": "mock-alias", "confirmed": True}), ("wiki_attachment_list", {}),
+    ("wiki_attachment_file", {"asset_id": "mock:1", "action": "download"})])
+@pytest.mark.asyncio
+async def test_an_agent_switched_off_during_the_wait_gets_nothing(monkeypatch, sqlite_db, tool, extra):
+    source = SyntheticMedia()
+    monkeypatch.setattr(telegram_duet_support, "build_app", lambda: build_app(wiki_media=source))
+    async with wiki_app(monkeypatch) as app:
+        await seed("dot")
+        topic_key = entity_key(await add_owner_person(monkeypatch))
+        section = payload(await call(app, "wiki_photo_section", owner_topic=topic_key, confirmed=True))["section_id"]
+        if tool != "wiki_attachment_attach":
+            payload(await call(app, "wiki_attachment_attach", section_id=section, reference="mock-alias", confirmed=True))
+        real = source.resolve
+
+        async def resolve(*args):
+            async with get_session() as s:
+                await s.execute(update(HubAgentRow).where(HubAgentRow.name == "dot").values(enabled=False))
+            return await real(*args)
+
+        source.resolve = resolve
+        assert refused(await call(app, tool, section_id=section, **extra))
+        async with get_session() as s:
+            assert await s.scalar(text("SELECT count(*) FROM wiki_attachments")) == (tool != "wiki_attachment_attach")
 
 
 @pytest.mark.asyncio

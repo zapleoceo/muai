@@ -18,6 +18,10 @@ class SyntheticMedia:
             return self.meta
         return None
 
+    async def current(self, actor, asset_id, revision):
+        meta = await self.resolve(actor, asset_id, "list")
+        return bool(meta and meta.revision == revision)
+
     async def read(self, actor, asset_id, revision, action, max_bytes):
         meta = await self.resolve(actor, asset_id, action)
         if meta and meta.revision == revision and meta.size <= max_bytes:
