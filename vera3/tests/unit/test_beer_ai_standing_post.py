@@ -139,7 +139,7 @@ async def test_owner_gets_one_test_post_on_any_day(sqlite_db, monkeypatch) -> No
 
 @pytest.mark.parametrize("saved,sent", [
     ({"caption": TEXT + "b"}, {}), ({"sha256": "1" * 64}, {}), ({"sha256": None}, {}), ({"state": "queued"}, {}),
-    ({"state": "failed"}, {}), ({"caption": TEXT[:200]}, {"text": TEXT[:200]}), ({}, {"text": TEXT + "b"})])
+    ({"state": "failed"}, {}), ({"caption": f"{TEXT} www.x.io"}, {"text": f"{TEXT} www.x.io"}), ({}, {"text": TEXT + "b"})])
 async def test_only_the_saved_post_passes(sqlite_db, monkeypatch, saved, sent) -> None:
     async with editor(monkeypatch) as a:
         await save(**saved)
