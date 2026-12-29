@@ -455,6 +455,10 @@ services:
       OFFICE_GITHUB_TOKEN_FILE: ${OFFICE_GITHUB_TOKEN_FILE:-/run/secrets/vera/office-github-token}
       # Room principal that gets the release request for that PR
       OFFICE_BROKER_RELEASE_OWNER: ${OFFICE_BROKER_RELEASE_OWNER:-}
+      # repositories (muai,sim) or single PRs (muai#1290) the server merges itself after QA; empty = off
+      OFFICE_AUTO_RELEASE: ${OFFICE_AUTO_RELEASE:-}
+      # the same value as in mcp and dashboard: the bot hands server PRs in for review
+      OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
     # aiogram, лонг-поллинг
     volumes:
       # office-github-token (0400, uid of the bot user): PR of the broker executor branch.
