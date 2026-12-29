@@ -347,7 +347,7 @@ async def test_own_dividends_and_topups_stay_out_of_income_and_expense(sqlite_db
 @pytest.mark.parametrize(("comment", "mine"), [
     ("Тест", True), (" тест. ", True), ("Test", True), ("Дивиденды Тест 1.200.000 со счета", True),
     ("Тест дивиденды часть счет Степана", True), ("Дивиденды Тест перевод со счета Степана 5млн", True),
-    ("Тест (ушло за краску)", True), ("Тест. В счёт краски.", True), ("Вторая половина дивидендов Тест 700т", True),
+    ("Тест (ушло за краску)", False), ("Тест. В счёт краски.", False), ("Вторая половина дивидендов Тест 700т", True),
     ("Created by someone@example.com тест", True), ("Created by someone@example.comДивиденды Тест", True),
     ("Тест Чужой", False), ("Чужой Тест", False), ("Тест, Чужой", False), ("Тест + Чужой", False), ("Тест и Чужой", False),
     ("Тест/Чужой", False), ("Тест со счета Чужой", False), ("Дивиденды Чужой со счета Теста", False),
@@ -843,3 +843,33 @@ async def test_transition_ignores_a_check_that_never_charged():
     raw = deposit_repo.transition(None, paid, "t", "s")
     assert deposit_repo.transition(raw, paid, "t", "s") is None
     assert len(deposit_repo.transition(raw, replace(paid, amount=Decimal(8)), "t", "s")["changes"]) == 1
+
+async def test_single_candidate_competes_with_signed_combinations():
+    for alternatives in ((40, 60), (140, -40), (10, -10), (100,)):
+        rows = [entry(str(i), TOPUP, 1, n) for i, n in enumerate((100, *alternatives))]
+        assert all(v is None for v in mine_of(rows, [(AT + 2 * DAY, Decimal(100))]).values())
+
+
+async def test_withdrawal_and_shared_payment_preserve_six_answers(sqlite_db, cafe):
+    cafe.flows["70"] += [flow(str(n), "70", -10000, "Тест депозит") for n in range(20, 25)]
+    await poster_sync.tick()
+    for n in range(20, 25):
+        await decide(TOPUP, str(n), True)
+    await decide(DIVIDEND, "6", True)
+    before = dict(cafe.rows)
+    await poster_sync.tick()
+    assert cafe.rows == before
+    for n in range(20, 25):
+        row = (await rows_of(TOPUP))[str(n)]
+        assert (row["poster_direction"], row["sign"], row["amount"]) == ("deposit", "−", "100")
+        assert "Снятие" in row["title"]
+    shared = (await rows_of(DIVIDEND))["6"]
+    assert (shared["account_owner"], shared["poster_direction"], shared["sign"]) == ("self", "unknown", "")
+    assert "дивиденд" not in (shared["title"] + shared["note"]).lower()
+
+async def test_old_payee_proof_waits_for_source_and_incomplete_window_stays_open():
+    old = entry("old", DIVIDEND, 1, 100, proof="payee")
+    assert mine_of([old])["old"] is None
+    candidate = entry("new", TOPUP, 1, 100)
+    reading = [(AT + 2 * DAY, Decimal(100))]
+    assert poster_owner.owners([candidate], {}, reading, complete=False)["new"].mine is None

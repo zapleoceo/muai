@@ -5,13 +5,12 @@ import { STATUS, answerable, autoPanel, chooser, hasStatus, spoken, txNotes, unc
 const money = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const dateHeading = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long", year:"numeric", timeZone:"UTC"});
 const note = text => h("p", {class:"fin-note"}, text);
-const POSTER = {deposit_charge:"deposit", deposit_topup:"deposit", cafe_order:"expense", dividend:"income"};
 const nonMovement = row => row.origin==="candidate" && ["declined","hold","bill","offer"].includes(row.classification);
 // The server says which proposals need no decision: a refusal or an advert moved no money.
 const settled = row => row.origin==="candidate" && row.needs_review===false && !row.confirmed;
 // Confirmed by the owner is not the same as complete: a missing field is a note, not one more question.
 const confirmed = row => row.origin==="ledger" ? !unknown(row.payer||"self") && !unknown(row.account_owner||"self") : Boolean(row.confirmed);
-const direction = row => nonMovement(row) ? "unknown" : row.review==="pending" || row.origin==="deposit" && row.status==="unknown" ? "unknown" : POSTER[row.kind] ? POSTER[row.kind] : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
+const direction = row => nonMovement(row) ? "unknown" : row.origin==="deposit" ? row.poster_direction || "unknown" : row.review==="pending" ? "unknown" : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
   ["income","refund","receivable"].includes(row.kind) ? "income" :
   ["expense","bill","payable"].includes(row.kind) ? "expense" : row.kind==="transfer" ? "transfer" : "unknown";
 // What the owner can answer: a question, a correction of the rule, or taking that correction back.

@@ -11,16 +11,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from vera_shared.finance.deposit_repo import CHARGED, MISSING, OP_TYPE, ORDER, TOPUP
+from vera_shared.finance.deposit_repo import (
+    CHARGED,
+    DIVIDEND,
+    MISSING,
+    OP_TYPE,
+    ORDER,
+    TOPUP,
+)
 
 # Основание хранится в raw.proof. Своей операцию делают client и payee, остальное — повод спросить.
-BY_CLIENT, BY_PAYEE, BY_MENTION, BY_ID = "client", "payee", "mention", "listed"
-SURE = (BY_CLIENT, BY_PAYEE)
+BY_CLIENT, BY_PAYEE, BY_MENTION, BY_ID = "client", "sole_payee", "mention", "listed"
 Point = tuple[datetime, Decimal]
-# Всё, что в комментарии выплаты не называет получателя. Счёт списания и назначение узнаются по косвенному падежу.
+# Всё, что в комментарии выплаты не называет получателя. Назначение расхода оставляем для проверки.
 _NOT_A_PAYEE = [re.compile(pattern) for pattern in (
     r"created by \S*?@[a-z0-9.-]+",
-    r"\bв\s+сч[её]т\s+\w+[аяыиую]\b|\bушл[аои]\s+(?:за|на)\s+\w+[аяыиую]\b",
     r"\b(?:со?\s+)?сч[её]та?\b(?:\s+(?!дивиденд)\w+[аяыи]\b)?",
     r"\d[\d.,\s]*(?:(?:млн|тыс|[тк])\b)?",
     r"\b(?:дивиденд\w*|dividends?|часть|остаток|перевод|первая|вторая|половина)\b",
@@ -86,16 +91,33 @@ def _proven(rows: Iterable[Mapping], verdicts: Mapping[object, bool | None], poi
         amounts = {r["id"]: Decimal(str(r["amount"])) for r in inside}
         gap = known[n][1] - known[n - 1][1] - sum(amounts[r["id"]] for r in inside if verdicts[r["id"]])
         same = [r["id"] for r in inside if verdicts[r["id"]] is None and amounts[r["id"]] == gap]
-        if len(same) == 1:
-            found.update(same)
+        if len(same) != 1 or not gap:
+            continue
+        # Count alternatives including signed withdrawals and zero-sum additions.
+        ways = {Decimal(0): 1}
+        for ident, amount in amounts.items():
+            if verdicts[ident] is not None:
+                continue
+            updated = ways.copy()
+            for total, count in ways.items():
+                target = total + amount
+                updated[target] = min(2, updated.get(target, 0) + count)
+            ways = updated
+            if ways.get(gap) == 2 or len(ways) > 8192:
+                break
+        else:
+            if ways.get(gap) == 1:
+                found.update(same)
     return found
 
 
-def owners(rows: Collection[Mapping], decisions: Mapping[str, Mapping], points: Iterable[Point]) -> dict[object, Owner]:
+def owners(rows: Collection[Mapping], decisions: Mapping[str, Mapping], points: Iterable[Point],
+           *, complete: bool = True) -> dict[object, Owner]:
     """Чеки Poster отдаёт по id клиента. Для операций кафе решение владельца сильнее правила."""
-    rule = {r["id"]: r["op"] in (OP_TYPE, ORDER) or r["proof"] in SURE for r in rows}
+    rule = {r["id"]: (r["op"] in (OP_TYPE, ORDER) or (r["op"], r["proof"]) in
+                      ((TOPUP, BY_CLIENT), (DIVIDEND, BY_PAYEE))) for r in rows}
     answers = {r["id"]: decided(r, decisions) for r in rows}
     verdicts = {ident: answers[ident] if answers[ident] is not None else sure or None for ident, sure in rule.items()}
-    proven = _proven(rows, verdicts, points)
+    proven = _proven(rows, verdicts, points) if complete else set()
     return {ident: Owner(True if ident in proven else mine, rule[ident] or ident in proven)
             for ident, mine in verdicts.items()}

@@ -235,7 +235,7 @@ def _operation(op: str, category: str, row: dict, client: str, account: str | No
     reason = _reason(op, comment, client)
     if reason is None and old and old["comment"] == digest:
         # Имя сменили в карточке клиента, сама операция прежняя. Получатель, которого убрали из настройки, уже не он.
-        reason = BY_MENTION if old["proof"] == BY_PAYEE else old["proof"]
+        reason = BY_MENTION if old["proof"] in ("payee", BY_PAYEE) else old["proof"]
     if reason is None and asked:
         reason = BY_ID
     if reason is None:

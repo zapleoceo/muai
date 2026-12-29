@@ -64,9 +64,11 @@ async def _reconciled(rows: list[dict], doc: dict, owners: dict, state: dict[str
 async def decide(change: poster_review.Decision) -> dict:
     scope = poster.account_scope()
     row = await poster_review.decide(scope, change)
-    decisions = (await poster_review.load(scope)).get("decisions", {})
+    doc = await poster_review.load(scope)
     rows = await deposit_repo.entries(poster_names.SOURCE + ":" + scope)
-    return poster_rows.item(row, poster_owner.owners([*(r for r in rows if r["id"] != row["id"]), row], decisions, await _points())[row["id"]])
+    owners = poster_owner.owners([*(r for r in rows if r["id"] != row["id"]), row], doc.get("decisions", {}), await _points(),
+                                complete=not (doc.get("pending") or doc.get("unclear")))
+    return poster_rows.item(row, owners[row["id"]])
 
 
 async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
@@ -78,7 +80,8 @@ async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
     contact = (state.get(poster.CLIENT) or {}).get("last_ok_at")
     doc = await poster_review.load(scope)
     history, flow = await deposit_repo.entries(poster_names.SOURCE + ":" + scope), state.get(poster.CASHFLOW)
-    owners = poster_owner.owners(history, doc.get("decisions", {}), await _points())
+    owners = poster_owner.owners(history, doc.get("decisions", {}), await _points(),
+                                complete=not (doc.get("pending") or doc.get("unclear")))
     rows = [r for r in history if str(r["day"]) <= through]
     connection = {"account": poster_names.ACCOUNT, "currency": poster.CURRENCY, "connection": "Poster",
                   "contact": contact.replace(tzinfo=UTC).isoformat() if contact else None}
