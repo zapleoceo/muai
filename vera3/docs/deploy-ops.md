@@ -28,11 +28,12 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - **Monitor smoke** runs all `test_monitor*.py` with only pytest when the
      monitor, its tests or CI configuration change. It covers OOM reports,
      sustained alerts and recovery. A failure blocks both test matrices.
-   - **`collect` jobs** run `pytest --collect-only` before the test groups, once with the packages of
+   - **`collect` jobs** run `pytest --collect-only` beside the test groups, once with the packages of
      `test-shard` and once with those of `console-e2e` (`ci_install.sh e2e-packages`, no Chromium). An import
-     error or a missing package shows in a couple of minutes instead of failing six jobs. Neither job
+     error or a missing package shows there in a couple of minutes. The groups do not wait for it
+     (that saves over a minute), and `test` of a full run stays red without it. Neither job
      needs a database. `collect` and `test-shard` set test values of `TOKEN_SECRET` and `INTERNAL_SECRET` for every folder.
-3. **`test-shard` jobs** — pytest split into three parallel jobs (live
+3. **`test-shard` jobs** — pytest split into six parallel jobs (live
    `pgvector/pgvector:pg16` service each, `RUN_INTEGRATION_TESTS=1`).
    `PYTEST_SHARD=k/n` keeps one shard's files (`tests/conftest.py`, layout in
    `tests/ci_shard.py`: a whole file goes to one shard, greedy by measured file
@@ -45,9 +46,8 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    database on localhost, and refuses anything else before connecting. Coverage
    uses `sys.monitoring` (`COVERAGE_CORE=sysmon`). A test that hangs for 4 minutes ends the run:
    the log names the test and shows its stack. If pytest itself does not end,
-   it is stopped after 21 minutes with the stacks of all processes, before the 25 minute limit. GitHub Free runs 20 jobs at
-   once across all runs, so speed comes from processes inside a job, not from
-   more jobs.
+   it is stopped after 30 minutes with the stacks of all processes, before the 35 minute limit. GitHub Free runs 20 jobs at
+   once across all runs: one full run takes up to 14 for tests, so two at once queue.
 3b. **`test` job** — combines the shards' coverage data and feeds it to:
    - **per-package coverage floors** (`scripts/check_coverage.py`);
    - **Diff-cover** (`scripts/ci_gate_diffcover.sh`) — new/changed lines must
@@ -60,7 +60,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    - informational (`continue-on-error`): whole-tree `ruff`.
 3a. **`typecheck` job** — informational `mypy shared/vera_shared`
    (`continue-on-error`, not in `deploy`'s `needs`).
-3c. **`console-e2e` jobs** — browser tests in Chromium, five shards the same way,
+3c. **`console-e2e` jobs** — browser tests in Chromium, eight shards the same way,
    one process each: under xdist a shard once ran past its 20 minute limit
    (23.12.2026). The job takes every `tests/unit/test_*.py` that mentions the
    `chromium` fixture, whatever the file is called.
@@ -95,7 +95,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    full gate. The run still records
    `tested-tree-*` and `qa-checkout-*` artifacts for Office. The deploy does not read them.
    `browser-nightly.yml` is scheduled for 19:17 UTC (02:17 local UTC+7) to avoid the top-of-hour load.
-   It runs all five Chromium shards on master, independently of release and without deploying.
+   It runs all five of its own Chromium shards on master, independently of release and without deploying.
    The browser scope includes Dashboard files, shared modules that Dashboard
    imports, Chromium tests and their CI configuration. The import check excludes
    the worker-only prompt_review.py consumer while it is reached only through the
@@ -106,7 +106,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    affected tests, it reports a failure even if Chromium passed.
 4. **`image-plan` and `build` jobs** — in a full pull request run, the exact
    diff selects Docker images for an early build check (`push: false`).
-   A `release/*` branch checks every affected image. Any other branch checks
+   The build does not wait for the tests. A `release/*` branch checks every affected image. Any other branch checks
    them only when a Dockerfile or a dependency list changed: the images are
    checked once per batch, not once per pull request.
    Dashboard changes also test the Dispatcher image, which copies Dashboard
@@ -135,7 +135,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
 
 ### Balancing the full test suite
 
-The three server jobs and five Chromium jobs keep separate file costs. The
+The six server jobs and eight Chromium jobs keep separate file costs. The
 controller aggregates setup, call and teardown times from successful tests
 into `CI_TIMING_REPORT`. Reports contain relative test file names and seconds
 only. The workflow retains `timings-server-*` and `timings-browser-*` for seven
@@ -208,7 +208,8 @@ A batch is still possible when several changes must ship together:
 5. On `master` the `docs` job runs `ci_reuse_tests.py`. `merged_head` takes the second parent of
    the merge commit, and `passed_full_ci` requires a successful pull request run of `deploy.yml`
    for exactly that commit from a branch of this repository, with `docs`, `quality`, `test` and the
-   three `test-shard` jobs green. The base, the resulting tree and the age of the run are not compared.
+   `test-shard (1..3)` jobs green; `test` turns green only when every group did, so the other
+   groups are covered and runs made with three groups still count. The base, the resulting tree and the age of the run are not compared.
    The normal push runs docs, quality and deployment with its health checks.
 
 If the merged pull request has no such run, the
@@ -222,7 +223,7 @@ back production, see [rollback](#откат-одна-команда), then rever
 (`git revert -m 1 <SHA>`) through a pull request.
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
-`deploy.yml` (`docs` 3, `quality` 10, `collect` 10, `test-shard` 25, `test` 10,
+`deploy.yml` (`docs` 3, `quality` 10, `collect` 10, `test-shard` 35, `test` 10,
 `console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
 not `failure` — this is not a failing test. `deploy` then does not run, so the
 new version does NOT reach production even if the PR is already merged. Open

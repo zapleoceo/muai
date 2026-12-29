@@ -363,14 +363,14 @@ jobs:
   # Пороги считаются по сводке всех шардов в job `test` — как при одном
   # прогоне: каждый шард пишет и непокрытые файлы пакетов (source в --cov).
   test-shard:
-    needs: [docs, quality, collect]
+    needs: [docs, quality]
     if: needs.docs.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35   # 29.12.2026: на медленной машине часть за 21 минуту дошла до 74%, ей нужно около 27
     strategy:
       fail-fast: false          # видеть все упавшие шарды за один прогон
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     # Живой Postgres. Юнит-тесты идут на SQLite (быстро, без сервиса), но
     # весь сырой SQL проекта — Postgres-only и на SQLite физически не
     # исполняется: to_tsvector, FOR UPDATE SKIP LOCKED, FILTER (WHERE …),
@@ -400,7 +400,7 @@ jobs:
       # Часть модулей читает секреты при импорте, а их значения есть только у tests/unit.
       TOKEN_SECRET: "${{ format('{0}{0}{0}{0}', '00000000000') }}"
       INTERNAL_SECRET: test-internal-secret
-      PYTEST_SHARD: ${{ matrix.shard }}/3
+      PYTEST_SHARD: ${{ matrix.shard }}/6
       # Разрешение создать по базе на процесс (tests/ci_worker_db.py).
       PYTEST_WORKER_DATABASES: "1"
       # Все процессы xdist обязаны собрать один и тот же список тестов.
@@ -429,7 +429,7 @@ jobs:
         with:
           name: ci-shard-plan
           path: ${{ runner.temp }}/ci-plan
-      - name: Pytest (shard ${{ matrix.shard }}/3)
+      - name: Pytest (shard ${{ matrix.shard }}/6)
         working-directory: vera3
         env:
           CI_TIMING_PLAN: ${{ runner.temp }}/ci-plan/plan.json
@@ -451,7 +451,7 @@ jobs:
             --cov=ingestor_gmail --cov=ingestor_slack \
             --cov=ingestor_telegram --cov=bot_telegram --cov=vera_mcp --cov=vera_hub --cov=server_dispatcher \
             --cov-report= \
-            --durations=15
+            --durations=50
 
       - uses: actions/upload-artifact@v7
         continue-on-error: true
@@ -471,10 +471,11 @@ jobs:
   # Сводка покрытия всех шардов: пакетные пороги и diff-cover — те же, что
   # были при одном прогоне pytest.
   test:
-    needs: [docs, quality, test-shard]
+    needs: [docs, quality, collect, test-shard]
     if: >-
       !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
-      && ((needs.docs.outputs.full == 'true' && needs.test-shard.result == 'success')
+      && ((needs.docs.outputs.full == 'true' && needs.collect.result == 'success'
+      && needs.test-shard.result == 'success')
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'
       && toJSON(fromJSON(needs.docs.outputs.quick).unit) != '[]'))
     runs-on: ubuntu-latest
@@ -581,18 +582,18 @@ jobs:
   # 23.12.2026 не уложились в 20 минут. Из трёх шардов 26.12.2026 один
   # на медленной машине упёрся в 20 минут на 83%.
   console-e2e:
-    needs: [docs, quality, collect]
+    needs: [docs, quality]
     if: >-
       !cancelled() && needs.docs.result == 'success' && needs.quality.result == 'success'
       && needs.docs.outputs.browser == 'true'
-      && ((needs.docs.outputs.full == 'true' && needs.collect.result == 'success')
+      && (needs.docs.outputs.full == 'true'
       || (github.event_name == 'pull_request' && needs.docs.outputs.full != 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5]' || '[1]') }}
+        shard: ${{ fromJSON(needs.docs.outputs.full_browser == 'true' && '[1,2,3,4,5,6,7,8]' || '[1]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/qa-checkout-proof
@@ -625,11 +626,11 @@ jobs:
         working-directory: vera3
         env:
           CONSOLE_E2E: "1"
-          PYTEST_SHARD: ${{ matrix.shard }}/5
+          PYTEST_SHARD: ${{ matrix.shard }}/8
           CI_TIMING_PLAN: ${{ runner.temp }}/ci-plan/plan.json
           CI_TIMING_REPORT: ${{ runner.temp }}/timings.json
         # Отбор по фикстуре chromium, а не по имени: по маске *_browser.py 13 файлов не запускались нигде.
-        run: pytest $(grep -lw chromium tests/unit/test_*.py) -q
+        run: pytest $(grep -lw chromium tests/unit/test_*.py) -q --durations=50
       - uses: actions/upload-artifact@v7
         if: needs.docs.outputs.full_browser == 'true'
         continue-on-error: true
@@ -678,7 +679,7 @@ jobs:
           echo "Early Docker builds: $services"
 
   build:
-    needs: [image-plan, test-shard]
+    needs: image-plan
     if: github.event_name == 'pull_request' && needs.image-plan.outputs.services != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 20

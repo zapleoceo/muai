@@ -13,7 +13,8 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-PROFILES = {"server": 3, "browser": 5}
+# Group counts now and before 29.12.2026: history keeps working right after a change.
+PROFILES = {"server": (6, 3), "browser": (8, 5)}
 MAX_BYTES = 256_000
 
 
@@ -76,7 +77,10 @@ def history() -> dict[str, dict[str, float]]:
     for run_id in selected:
         listing = json.loads(api(f"runs/{run_id}/artifacts?per_page=100"))
         artifacts = {item["name"]: item for item in listing["artifacts"]}
-        for profile, count in PROFILES.items():
+        for profile, layouts in PROFILES.items():
+            count = sum(name.startswith(f"timings-{profile}-") for name in artifacts)
+            if count not in layouts:
+                continue
             try:
                 data = sample(artifacts, profile, count)
             except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
