@@ -156,6 +156,13 @@ def _own_assignments():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_pm_pauses():
+    """Паузы проверок PM живут на процесс, а время события в SQLite хранится до секунды: быстрый тест получал чужую."""
+    if module := sys.modules.get("dashboard.pm_waiting"):
+        module._quiet.clear()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_outbound_failures():
     """Свёртка повторов сбоев пульта (`dashboard.console.outbound`) живёт на процесс: без сброса
     одинаковый сбой прошлого теста прятал бы строку журнала, которую ждёт следующий."""
