@@ -70,7 +70,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy("unconfirmed voice source awaits owner answer")
             if attested and (agent != "dot" or title is not None or paths is not None):
                 raise TaskBusy("attested task may only be claimed by dot without edits")
-            await regain(s, row, agent, identity)
+            await regain(s, row, agent, identity, files=False)  # they are checked below, once
             own_live = bool(row.lease_holder == agent and row.lease_until
                             and row.lease_until > now)
             if not own_live and (refusal := await check_new_lease(
@@ -82,9 +82,11 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                     s, row, now, agent, session, identity, explicit=True)):
                 raise TaskBusy(reason)
             taker = file_barrier.Taker(agent, identity.instance_id if identity else None, session)
-            if batch_mode() != "off" and (card := _new_work(row, paths, own_live=own_live)) and (
-                    reason := await file_barrier.refusal(s, row, taker, via="claim", card=card)):
-                raise TaskBusy(reason)
+            files = file_barrier.Verdict()
+            if batch_mode() != "off" and (card := _new_work(row, paths, own_live=own_live)):
+                files = await file_barrier.verdict(s, row, taker, via="claim", card=card)
+            if files.refusal:
+                raise TaskBusy(files.refusal)
             quota = quota_order.Verdict()
             renews = own_live and (not takeover or row.holder_instance == taker.instance_id)
             # a holder that comes back after its term goes on, a takeover from another instance is a new holder
@@ -94,6 +96,7 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 raise TaskBusy(quota.refusal)
             warning = (await fitness.claim_warning(s, row, identity.instance_id if identity else None)
                        if new_binding else None)
+            warning = " ".join(filter(None, (files.note, warning))) or None
             answered = await answered_questions(s, row)
             prev_instance, prev_fence = row.holder_instance, row.fencing_token
             previous_until = row.lease_until
