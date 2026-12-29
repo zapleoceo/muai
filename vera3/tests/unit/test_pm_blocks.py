@@ -119,6 +119,20 @@ async def test_a_card_finished_as_blocked_is_read_before_its_next_check(sqlite_d
     assert (await _row()).status == "open"
 
 
+async def test_a_later_claim_does_not_hide_the_block(sqlite_db, engine):
+    await _finish_blocked("t", REASON)
+    claim = await tasks.claim(room="main", task_id="t", agent="dot", title="Сборка", lease_seconds=600)
+    await task_progress.progress(room="main", task_id="t", agent="dot", fencing_token=claim["fencing_token"],
+                                 result="место очищено, осталось повторить сборку")
+    assert await _event(engine) is None  # a live lease: the holder decides
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        assert row.status == "blocked"
+        row.lease_until = utc_naive_now() - timedelta(minutes=1)
+    sent = json.dumps(_sent(await pm_blocks.prepare(await _event(engine))), ensure_ascii=False)
+    assert REASON in sent and "осталось повторить сборку" in sent
+
+
 async def _released(key="t", receipt="qa"):
     """The state that `auto_release.finish` leaves: a confirmed release, a remainder and the next check ahead."""
     await _finish_blocked(key, REASON, next_checkpoint_at=utc_naive_now() + timedelta(minutes=15),

@@ -56,9 +56,16 @@ class Found(NamedTuple):
 
 
 async def _last_block(db: AsyncSession, task: Task) -> Event | None:
+    # A later claim raises the fence and leaves the card blocked: the reason is still the last block.
     return await db.scalar(select(Event).where(
-        Event.room == task.room, Event.task_id == task.task_id, stopped(Event),
-        Event.fencing_token == task.fencing_token).order_by(Event.id.desc()).limit(1))
+        Event.room == task.room, Event.task_id == task.task_id, stopped(Event)).order_by(Event.id.desc()).limit(1))
+
+
+def _reason(task: Task, event: Event) -> str:
+    """The block and what was found out after it: an old block alone may ask about something already done."""
+    if not task.last_progress_text or not task.last_progress_at or task.last_progress_at <= event.at:
+        return event.text
+    return f"{event.text}\n\nПозже в ходе работы: {task.last_progress_text}"
 
 
 async def _find(db: AsyncSession, key: str, block: int, *, lock: bool = False) -> Found | None:
@@ -81,7 +88,7 @@ async def _find(db: AsyncSession, key: str, block: int, *, lock: bool = False) -
     used = set(await db.scalars(select(Event.data["rule"].as_string()).where(
         Event.room == task.room, Event.task_id == key, Event.kind == "watchdog_action",
         Event.data["rule"].as_string().is_not(None))))
-    return Found(task, event.text, used)
+    return Found(task, _reason(task, event), used)
 
 
 async def _same_block(db: AsyncSession, key: str, block: int) -> bool:
@@ -109,13 +116,13 @@ async def intake() -> None:
     now, later = utc_naive_now(), aliased(Event)
     async with st._use() as db:
         rows = list(await db.execute(select(Task.task_id, Event.id, Task.priority).join(Event, (
-            Event.room == Task.room) & (Event.task_id == Task.task_id) & (Event.fencing_token == Task.fencing_token)).where(
+            Event.room == Task.room) & (Event.task_id == Task.task_id)).where(
             Task.room == office_room(), Task.status == "blocked", Task.auto_pickup.is_(True),
             Task.pending_handoff_to.is_(None), Task.waiting_decision_owner.is_(None),
             or_(Task.lease_holder.is_(None), Task.lease_until <= now),
             stopped(Event), ~exists().where(
                 later.room == Task.room, later.task_id == Task.task_id, stopped(later),
-                later.fencing_token == Task.fencing_token, later.id > Event.id)).order_by(Event.id)))
+                later.id > Event.id)).order_by(Event.id)))
         taken = set(await db.scalars(select(Run.external_id).where(
             Run.source == SOURCE, Run.kind == BLOCK, Run.external_id.in_([f"{row.task_id}:{row.id}" for row in rows]))))
         ready = [row for row in rows if f"{row.task_id}:{row.id}" not in taken and await _find(db, row.task_id, row.id)]
