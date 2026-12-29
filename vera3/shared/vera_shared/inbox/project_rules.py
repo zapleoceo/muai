@@ -15,6 +15,12 @@ def inbox_project_key(value: str | None) -> str | None:
     return None if key == "other" else key
 
 
+def same_project(key: str) -> str:
+    """The other names of the project, for the model. A card says muai, its rules say vera: that is not a transfer."""
+    names = [name for name, target in _ALIASES.items() if target == key]
+    return f" (имена {', '.join([key, *names])} означают один и тот же проект)" if names else ""
+
+
 async def load_project_rules(project: str) -> str | None:
     if (key := inbox_project_key(project)) is None:
         return None

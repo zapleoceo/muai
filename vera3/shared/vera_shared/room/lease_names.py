@@ -1,6 +1,6 @@
 """Имена экземпляров внутри principal: метка сессии, подпись и их блокировки.
 
-Метка сессии закреплена за одним экземпляром. Подпись входу не мешает, но без сессии служит
+Метка сессии закреплена за одним экземпляром, пока он не замолчит на сутки (name_takeover). Подпись входу не мешает, но без сессии служит
 адресом, поэтому занятая не записывается. Блокировки берутся в одном порядке: сессия, затем подпись.
 """
 from __future__ import annotations
@@ -103,9 +103,12 @@ async def _bind_session(s: AsyncSession, principal: str, session: str | None,
     # using the same case-insensitive label that the console uses to look up names.
     await _lock_session(s, principal, key)
     i = RoomLeaseInstanceRow
-    q = select(i.client_info).where(i.principal == principal,
-                                    i.client_info[SESSION_KEY].as_string().is_not(None))
-    for info in (await s.execute(q)).scalars():
-        if (other := _stored_session(info)) is not None and other.casefold() == key:
+    q = select(i.instance_id, i.client_info).where(i.principal == principal,
+                                                   i.client_info[SESSION_KEY].as_string().is_not(None))
+    from vera_shared.room.name_takeover import free_silent
+
+    for ident, info in (await s.execute(q)).all():
+        if ((other := _stored_session(info)) is not None and other.casefold() == key
+                and not await free_silent(s, ident, other)):
             raise RegistrationConflict("session label is already bound to another executor instance")
     return session

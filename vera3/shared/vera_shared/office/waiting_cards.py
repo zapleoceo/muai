@@ -22,6 +22,7 @@ from vera_shared.office.files_in_work import files_free_since, files_wait
 from vera_shared.office.name_book import shown_name
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.office.wait_alert_routing import expired_external_wait
+from vera_shared.owner_mail.plain import told
 from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
 from vera_shared.room.owner_block import snooze_until
 from vera_shared.room.personal import is_personal
@@ -42,6 +43,7 @@ _URGENT = 1
 FILES_BUSY = "срочная, но ждёт карточку в работе: файлы у них общие или не указаны"  # nobody else would tell the owner
 NO_QUOTA = "у всех подключённых исполнителей нет подтверждённого запаса подписки 5%"
 NO_SERVER_QUOTA = "у серверных исполнителей нет подтверждённого запаса подписки 5%"
+TITLE_CHARS = 200
 PER_PASS = 50  # each card takes several queries
 # After these the card is free again. Updates of the row do not count: every pickup request makes one.
 _FREED = ("claimed", "handoff_accept", "offer_accepted", "released", "lease_expired", "unblocked", "resumed",
@@ -83,15 +85,8 @@ async def _free(db: AsyncSession, task: Task, now: datetime) -> bool:
 
 
 def shown_title(task: Task) -> str:
-    """Titles of incoming messages and voice requests retell somebody's words, so they stay in Office."""
-    kinds = {ref.get("kind") for ref in task.refs or () if isinstance(ref, dict)}
-    if task.task_id.startswith("help-") or kinds & {"voice_event", "voice_command"}:
-        name = "Голосовая просьба"
-    elif task.task_id.startswith("vera-inbox-") or "event" in kinds:
-        name = "Входящее"
-    else:
-        return task.title or "Без названия"
-    return f"{name}, проект {task.project}" if task.project else name
+    """For the owner's own Telegram only: he decided on 29.12.2026 to see what each message is about."""
+    return told(task.title or "", TITLE_CHARS) or "Без названия"
 
 
 async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:

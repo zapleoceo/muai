@@ -20,7 +20,7 @@ from vera_shared.room.lease_keys import (
     _stored_session,
 )
 from vera_shared.room.lease_names import RegistrationConflict, _lock_session
-from vera_shared.room.personal import PERMANENT_NAMES
+from vera_shared.room.personal import rights_names
 from vera_shared.timeutil import utc_naive_now
 
 RECOVERY_AUDIT = "session_recovered"
@@ -101,7 +101,7 @@ async def _recover(s: AsyncSession, *, principal: str, session: str | None, reco
               if (bound := _stored_session(info)) is not None and bound.casefold() == key]
     if not owners:
         # A name with rights is never removed, so a key for a free one is wrong.
-        if key in PERMANENT_NAMES or await _not_revoked(s, _digest(recovery)) is None:
+        if key in rights_names() or await _not_revoked(s, _digest(recovery)) is None:
             raise RegistrationConflict("recovery key does not match this session")
         return None
     if len(owners) != 1:

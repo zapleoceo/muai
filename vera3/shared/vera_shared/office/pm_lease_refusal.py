@@ -99,7 +99,7 @@ async def private_refusal(db, task, agent, session, identity) -> str | None:
     # The account is shared, so the session name comes from the verified instance, not from the request.
     inst = await db.get(Instance, identity.instance_id) if identity else None
     label = ((inst.client_info or {}).get("session") if inst and inst.principal == agent
-             and inst.epoch == identity.epoch and session in (None, "DOT") else None)
+             and inst.epoch == identity.epoch and session in (None, (inst.client_info or {}).get("session")) else None)
     if private_recipient(agent, label):
         return None
     return "Личный контур: такие карточки берут только Дуэт и DOT."

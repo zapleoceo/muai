@@ -98,7 +98,7 @@ async def test_exact_deployed_return_selects_pm_and_blocks_stale_verdict(sqlite_
         await record_event(s, room="main", task_id="t1", kind="qa_submitted", agent="verifier",
                            data={"project": project, "sha": "e"*40})
         assert not await under_review(s, row)
-        assert (await attention_map(s, [row], utc_naive_now(), for_display=True))[("main", "t1")].board_stage == "check"
+        assert (await attention_map(s, [row], utc_naive_now(), for_display=True))[("main", "t1")].board_stage == "work"
 
 
 @pytest.mark.parametrize(("kind", "release"), [

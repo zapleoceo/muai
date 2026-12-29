@@ -202,3 +202,24 @@ def test_the_studio_lock_is_the_one_of_the_pult() -> None:
     from dashboard.console.studio_team import repo
 
     assert script.STUDIO_LOCK == repo.LOCK_KEY
+
+
+@pytest.mark.asyncio
+async def test_cloud_pickup_key_is_preserved_during_token_rotation(
+        sessions, monkeypatch) -> None:
+    from vera_shared import duet_wake
+    from vera_shared.db.models_console import ConsoleSecretRow
+    from vera_shared.office.cloud_pickup_repo import SECRET
+    from vera_shared.timeutil import utc_naive_now
+
+    monkeypatch.setenv("PULT_MCP_KEY", "ab" * 32)
+    target = duet_wake.WakeTarget("claude-duet", "trig_TEST", "private-cloud-token")
+    sealed = duet_wake.seal_target(target)
+    async with get_session() as s:
+        s.add(ConsoleSecretRow(name=SECRET, value_enc=sealed, generation=1,
+                               verified_at=utc_naive_now()))
+    keys(monkeypatch, KEY_1)
+    assert await script.run(True, sessions) == 0
+    async with get_session() as s:
+        assert (await s.get(ConsoleSecretRow, SECRET)).value_enc == sealed
+    assert (await duet_wake.current_setting(secret=SECRET)).target == target

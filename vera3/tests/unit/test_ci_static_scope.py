@@ -40,7 +40,7 @@ def test_empty_diff_cannot_waive_tests():
 
 
 def test_static_plan_overrides_only_quick_checks():
-    workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
+    workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
     plan = next(step["run"] for step in jobs["docs"]["steps"] if step.get("id") == "scope")
     assert 'if [ "$static_only" = true ] && [ "$full" = false ]; then' in plan
@@ -48,8 +48,8 @@ def test_static_plan_overrides_only_quick_checks():
     assert '[ "$static_only" != true ]' in plan
     assert 'quick=\'{"unit":[],"browser":[]}\'' in plan
     assert "static_only != 'true'" in jobs["image-plan"]["if"]
-    smoke = next(step for step in jobs["quality"]["steps"] if step.get("name", "").startswith("Monitor smoke"))
-    assert "static_only != 'true'" in smoke["if"]
-    assert "outputs.full == 'true'" in smoke["if"]
+    smoke = next(step for step in jobs["docs"]["steps"] if step.get("name", "").startswith("Monitor smoke"))
+    assert "steps.scope.outputs.static_only != 'true'" in smoke["if"]
+    assert "steps.scope.outputs.full == 'true'" in smoke["if"]
     assert "full-after-merge" not in jobs["deploy"]["needs"]
     assert "inputs.background != true" in jobs["deploy"]["if"]

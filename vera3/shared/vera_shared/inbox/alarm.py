@@ -1,7 +1,7 @@
-"""One Telegram notice per alarm, with bounded source-derived context rather than message text."""
+"""One Telegram notice per alarm: who wrote, about what, and what to do."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -40,18 +40,24 @@ class Alarm:
     description: str = ""
     urgent: bool = False  # not a threat, but it does not wait
     may_have_come: bool = False
+    known: bool = True  # the title names what happened, not only the channel
+    sender: str = ""
+    subject: str = ""
+    gist: str = ""
 
 
 async def raise_alarm(db: AsyncSession, event_id: int, *, channel: str, system: str | None = None,
                       action: str | None = None, task_id: str | None = None, description: str = "",
-                      urgent: bool = False, talk: str = "", text: str = "") -> bool:
-    """Commit with the decision of the caller. False: this event has already raised its alarm."""
+                      urgent: bool = False, talk: str = "", text: str = "", facts: Mapping[str, str] | None = None) -> bool:
+    """Commit with the decision of the caller. False: this event has already raised its alarm.
+
+    facts: sender, subject and gist for the owner alone. They leave the record with the message, see `mail_alarm`."""
     title = f"{system}: {ACTION_NAMES.get(action or '', 'уведомление безопасности')}" if system else channel
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     made = await db.scalar(insert(Item).values(kind=KIND, id=str(event_id), body={
         "state": "pending", "title": title, "task_id": task_id, "attempts": 0, "login": system in LOGIN_SYSTEMS,
         "description": description[:240], "urgent": urgent,
-        "talk": talk, "text": text, "raised_at": utc_naive_now().isoformat(),
+        "known": bool(system), "facts": dict(facts or {}), "talk": talk, "text": text, "raised_at": utc_naive_now().isoformat(),
     }).on_conflict_do_nothing(index_elements=["kind", "id"]).returning(Item.id))
     return made is not None
 
@@ -87,8 +93,10 @@ async def mail_alarm(now: datetime, render: Callable[[Alarm], tuple[str, str]]) 
             return False
         html, plain = render(Alarm(int(item.id), item.body["title"], item.body["task_id"],
                                    item.body.get("login") is True, item.body.get("description") or "",
-                                   item.body.get("urgent") is True))
-        item.body = {**item.body, "state": "mailed", "at": now.isoformat()}
+                                   item.body.get("urgent") is True, known=item.body.get("known", True),
+                                   **item.body.get("facts", {})))
+        kept = {key: value for key, value in item.body.items() if key != "facts"}
+        item.body = {**kept, "state": "mailed", "at": now.isoformat()}
         await box.post(db, f"{MAIL}{item.id}", Topic.ALARM, html, now, plain=plain,
                        reply_key=await _first(db, item))
         return True

@@ -18,7 +18,7 @@ DUE = NOW + timedelta(minutes=15)
 QA = {"project": "muai", "repo": "muai", "pr": 124, "sha": "a" * 40}
 
 
-def case(key, *, stage="qa_passed", fence=3, parked="coordinator", after=None, active=False, **fields):
+def case(key, *, stage="qa_deployed", fence=3, parked="coordinator", after=None, active=False, **fields):
     task = Task(room="main", task_id=key, project="muai", created_by="codex", status="in_progress",
                 fencing_token=3, lease_holder="engineer", lease_until=DUE if active else NOW,
                 next_action="Исходное ТЗ", responsible="Исполнитель")
@@ -42,16 +42,14 @@ async def board(sqlite_db, now=NOW):
 
 async def test_release_check_is_not_acceptance(sqlite_db):
     async with sqlite_db() as db:
-        db.add_all(case("offline") + case("gone", stage="qa_deployed", parked="nobody")
-                   + case("review", parked=None, release_review=True, reviewer="Panel"))
+        db.add_all(case("offline") + case("gone", parked="nobody")
+                   + case("advice", stage="qa_passed"))
     actions = await board(sqlite_db)
     for key, why in [("offline", "не на связи"), ("gone", "Нет доступных координаторов")]:
         assert actions[key]["role"] == "PM" and actions[key]["actor"] is None
         assert why in actions[key]["condition"] and "28.12 15:15 UTC" in actions[key]["condition"]
-    assert actions["review"]["actor"] == "Panel" and actions["review"]["availability"] == "reserved"
-    assert "без выпуска и приёмки" in actions["review"]["condition"]
-    assert "15:15 UTC" in actions["review"]["condition"]
-    expired = (await board(sqlite_db, DUE))["review"]
+    assert actions["advice"]["role"] == "Разбор блокера"  # the lease ended, the advice changes nothing
+    expired = (await board(sqlite_db, DUE))["offline"]
     assert expired["actor"] is None and "истёк" in expired["condition"]
 
 
@@ -59,7 +57,7 @@ async def test_newer_state_and_wrong_fence_hide_stale_advice(sqlite_db):
     async with sqlite_db() as db:
         db.add_all(case("lease", active=True) + case("fence", fence=2) + case("bad", due="bad")
                    + case("revision", qa_revision=123456)
-                   + case("progress", after="progress") + case("qa", after="qa_passed")
+                   + case("progress", after="progress")
                    + case("deployed", after="qa_deployed") + case("replaced", after="watchdog_action"))
     actions = await board(sqlite_db)
     assert all(action["role"] == "Координатор выпуска" for action in actions.values())
@@ -108,35 +106,6 @@ async def test_a_refused_claim_does_not_hide_a_pending_release_check(sqlite_db):
         kinds = list(await db.scalars(select(Event.data).where(Event.task_id == "waiting").order_by(Event.id)))
     assert kinds[-1]["action"] == "claim_refused"
     assert await board(sqlite_db) == before and before["waiting"]["role"] == "PM"
-
-
-async def test_reserve_reply_is_a_pm_check_not_a_verdict_or_progress(sqlite_db):
-    async with sqlite_db() as db:
-        for key in ("valid", "old", "wrong-fence", "deployed", "later"):
-            stage = "qa_deployed" if key == "deployed" else "qa_passed"
-            task, qa, request = case(key, stage=stage, parked=None, release_review=True, reviewer="Panel")
-            db.add_all([task, qa, request])
-            await db.flush()
-            db.add(Event(room="main", task_id=key, kind="watchdog_action", agent="watchdog",
-                         source_kind="service", fencing_token=4 if key == "wrong-fence" else 3,
-                         data={"action": "release_review_reply", "stage": stage, "reply_id": 30,
-                               "qa_revision": qa.id - 1 if key == "old" else qa.id,
-                               "request_event_id": request.id, "due": DUE.isoformat()}))
-            if key == "later":
-                db.add(Event(room="main", task_id=key, kind="released", data={"status": "open"}))
-    async with sqlite_db() as db:
-        tasks = list(await db.scalars(select(Task)))
-        latest = {}
-        result = await attention_map(db, tasks, NOW, for_display=True, latest_qa=latest)
-        view = result["main", "valid"]
-        assert latest["main", "valid"][1] == "qa_passed" and view.board_stage == "release"
-        assert view.last_result_at is None and not db.dirty
-        assert view.board_action["role"] == "PM" and view.board_action["actor"] is None
-        assert "Ответ получен" in view.board_action["condition"]
-        assert "15:15 UTC" in view.board_action["condition"]
-        assert all(a.board_action["role"] == "Координатор выпуска" for (_, k), a in result.items()
-                   if k != "valid")
-    assert "истёк" in (await board(sqlite_db, DUE))["valid"]["condition"]
 
 
 async def test_no_followup_query_for_finished_cards(sqlite_db):

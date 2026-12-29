@@ -78,10 +78,10 @@ def _server_setting() -> WakeSetting | None:
     return WakeSetting(target, "server") if target else None
 
 
-async def current_setting() -> WakeSetting | None:
+async def current_setting(*, secret: str = SECRET) -> WakeSetting | None:
     """Значение из пульта главнее DUET_WAKE_ROUTINE."""
     try:
-        stored = await console_secrets.read(SECRET)
+        stored = await console_secrets.read(secret)
         if stored:
             target = parse_wake_target(crypto.decrypt(stored[0], secret=_sealing_secret()))
             if target:
@@ -89,7 +89,7 @@ async def current_setting() -> WakeSetting | None:
     except (InvalidToken, ValueError, WakeKeyMissing, SQLAlchemyError, OSError) as exc:
         log.error("duet wake: console value unavailable (%s), using the server one",
                   type(exc).__name__)
-    return _server_setting()
+    return _server_setting() if secret == SECRET else None
 
 
 async def fire(target: WakeTarget, text: str) -> int:
