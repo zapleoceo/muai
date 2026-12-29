@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import String, and_, case, cast, or_, select, true
 from sqlalchemy.orm import load_only
 from vera_shared.db.engine import get_session
@@ -24,7 +24,7 @@ from vera_shared.office.name_book import known_names, name_key
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
-from dashboard.console import session
+from dashboard.console import journal_timeline, session
 from dashboard.console.activity import LABELS, activity_preview
 from dashboard.console.areas import PERSONAL, area_of, load_rules
 from dashboard.console.journal_names import (
@@ -66,6 +66,7 @@ _FINAL = {"done", "cancelled", "qa_passed", "qa_deployed"}
 _LIMIT = 120
 _METER_LIMIT = 10_000
 _TOKEN = re.compile(r"[\w./:+-]{1,96}")
+_CARD_FIELDS = (Task.project, Task.refs, Task.paths)
 
 
 def _found(text: str, words: str) -> bool:
@@ -97,11 +98,17 @@ def _ref(task: Task, personal: bool) -> dict | None:
     return {"room": task.room, "task": task.task_id}
 
 
+def _task_status(kind: str, send: str | None) -> str:
+    if kind in _FAILED or send in ("failed", "unknown"):
+        return "problems"
+    return "confirmed" if kind in _FINAL or send == "sent" else "actions"
+
+
 def _task_row(event, task, rules, names) -> dict:
     personal = area_of(task, rules) == PERSONAL
     ref = _ref(task, personal)
     action = SENDS.get(event.send, _UNKNOWN) if event.send else ACTIONS[event.kind]
-    failed = event.kind in _FAILED or event.send in ("failed", "unknown")
+    status = _task_status(event.kind, event.send)
     return {
         "type": "task", "at": _at(event.at), "agent": _label(event.agent) or _UNKNOWN,
         "who": names.get(name_key(event.agent, event.session)) or agent_name(event.agent, event.session) if event.agent else None,
@@ -109,29 +116,20 @@ def _task_row(event, task, rules, names) -> dict:
         "action": action,
         "subject": "Личная задача" if personal else "Рабочая задача", "title": card_title(task, rules),
         "reference": ref,
-        "result": ("Проблема" if failed else
-                   "Подтверждено" if event.kind in _FINAL or event.send == "sent" else None),
+        "result": {"problems": "Проблема", "confirmed": "Подтверждено"}.get(status),
         # Короткое имя получателя без адреса и текста сообщения; рабочая карточка идёт без него.
         "reason": event.send_text if event.send and personal else _EXPLAIN.get(event.kind),
         "answer": "Записан в карточке" if event.kind == "answered" and ref else None,
-        "error": action if failed else None,
+        "error": action if status == "problems" else None,
     }
 
 
-async def _task_events(db, room, start, now, agent, task, *, text="", before=None):
-    names = await known_names(db)
-    by_text = _by_action_or_agent(text, names) if text else true()
+def _task_query(fields, room, start, now, agent, task, text, by_text, until=None):
     q = (
-        select(Event.id, Event.at, Event.kind, Event.agent, Event.session,
-               Event.data["model_served"].as_string().label("served"), _SEND_STEP.label("send"),
-               case((_SEND_STEP.is_not(None), Event.text)).label("send_text"),
-               by_text.label("by_text"), Task)
+        select(*fields, by_text.label("by_text"), Task).select_from(Event)
         .join(Task, and_(Task.room == Event.room, Task.task_id == Event.task_id))
-        .options(load_only(Task.title, Task.project, Task.refs, Task.paths))
         .where(Event.room == room, Event.at.between(start, now),
-               or_(Event.kind.in_(ACTIONS), _SEND_STEP.is_not(None)),
-               older_than(before, Event.at, "task", (Event.id,)))
-        .order_by(Event.at.desc(), Event.id.desc()).limit(_LIMIT + 1)
+               or_(Event.kind.in_(ACTIONS), and_(Event.kind == "metadata_updated", _SEND_STEP.is_not(None))))
     )
     if agent:
         q = q.where(Event.agent.is_(None) if agent == "_" else Event.agent == agent)
@@ -139,6 +137,19 @@ async def _task_events(db, room, start, now, agent, task, *, text="", before=Non
         q = q.where(Event.task_id == task)
     if text:
         q = q.where(or_(by_text, card_matches(text)))
+    return q.where(Event.at < until) if until is not None else q
+
+
+async def _task_events(db, room, start, now, agent, task, *, text="", before=None, until=None):
+    names = await known_names(db)
+    by_text = _by_action_or_agent(text, names) if text else true()
+    fields = (Event.id, Event.at, Event.kind, Event.agent, Event.session,
+              Event.data["model_served"].as_string().label("served"), _SEND_STEP.label("send"),
+              case((_SEND_STEP.is_not(None), Event.text)).label("send_text"))
+    q = (_task_query(fields, room, start, now, agent, task, text, by_text, until)
+         .options(load_only(Task.title, *_CARD_FIELDS))
+         .where(older_than(before, Event.at, "task", (Event.id,)))
+         .order_by(Event.at.desc(), Event.id.desc()).limit(_LIMIT + 1))
     rules = load_rules()
     rows = []
     reports = {}
@@ -165,30 +176,39 @@ def _source_allowed(card, ref):
     )
 
 
-async def _inbox_attempts(db, room, start, now, agent, task, *, text="", before=None):
-    if agent and agent != "_":
-        return [], None  # model and broker are not the executor's identity
+def _attempt_query(fields, room, start, now, task, text, until=None):
     q = (
-        select(Attempt.item_id, Attempt.n, Attempt.at, Attempt.model, Attempt.outcome,
-               Attempt.error_kind, Inbox.source_ref, Task)
+        select(*fields, Inbox.source_ref, Task).select_from(Attempt)
         .join(Inbox, Inbox.id == Attempt.item_id)
         .join(Task, and_(Task.room == room, Task.task_id == Inbox.task_id))
-        .options(load_only(Task.title, Task.project, Task.refs, Task.paths))
-        .where(Attempt.at.between(start, now), Inbox.source_kind == "event",
-               older_than(before, Attempt.at, "inbox", (Attempt.item_id, Attempt.n)))
-        .order_by(Attempt.at.desc(), Attempt.item_id.desc(), Attempt.n.desc()).limit(_LIMIT + 1)
+        .where(Attempt.at.between(start, now), Inbox.source_kind == "event")
     )
     if task:
         q = q.where(Inbox.task_id == task)
     if text and not _found(text, "Попытка разбора") and not _found(text, "Входящее"):
         q = q.where(card_matches(text))
+    return q.where(Attempt.at < until) if until is not None else q
+
+
+def _visible_attempt(card, ref, rules) -> bool:
+    return bool(re.fullmatch(r"[1-9]\d{0,18}", ref) and int(ref) < 2**63
+                and _ref(card, area_of(card, rules) == PERSONAL) and _source_allowed(card, ref))
+
+
+async def _inbox_attempts(db, room, start, now, agent, task, *, text="", before=None, until=None):
+    if agent and agent != "_":
+        return [], None  # model and broker are not the executor's identity
+    fields = Attempt.item_id, Attempt.n, Attempt.at, Attempt.model, Attempt.outcome, Attempt.error_kind
+    q = (_attempt_query(fields, room, start, now, task, text, until)
+         .options(load_only(Task.title, *_CARD_FIELDS))
+         .where(older_than(before, Attempt.at, "inbox", (Attempt.item_id, Attempt.n)))
+         .order_by(Attempt.at.desc(), Attempt.item_id.desc(), Attempt.n.desc()).limit(_LIMIT + 1))
     results, rules = [], load_rules()
     raw = (await db.execute(q)).all()
     for x in raw:
         card = x[-1]
         ref = x.source_ref
-        if (not re.fullmatch(r"[1-9]\d{0,18}", ref) or int(ref) >= 2**63
-                or not _ref(card, area_of(card, rules) == PERSONAL) or not _source_allowed(card, ref)):
+        if not _visible_attempt(card, ref, rules):
             continue
         results.append((JournalKey(x.at, "inbox", x.item_id, x.n), {
             "type": "inbox", "at": _at(x.at), "agent": _UNKNOWN, "who": None,
@@ -288,6 +308,8 @@ async def office_journal(
     q: Annotated[str, Query(max_length=96)] = "",
     before: Annotated[str, Query(max_length=96)] = "",
     summary: bool = True,
+    from_at: datetime | None = None,
+    until_at: datetime | None = None,
 ) -> dict:
     """Join bounded recorded actions under the owner's existing console session.
 
@@ -296,13 +318,20 @@ async def office_journal(
     position, text = read_cursor(before), q.strip()
     now = utc_naive_now()
     start = now - timedelta(days=WINDOWS[period])
+    until = None
+    if from_at is not None or until_at is not None:
+        if (not from_at or not until_at or from_at.utcoffset() is None or until_at.utcoffset() is None
+                or from_at >= until_at):
+            raise HTTPException(422, "Некорректный интервал журнала")
+        start = max(start, from_at.astimezone(UTC).replace(tzinfo=None))
+        until = until_at.astimezone(UTC).replace(tzinfo=None)
     if (agent and not _label(agent)) or (task and not _label(task)):
         return {"items": [], "limited": False, "unmatched": None, "costs": [], "costs_limited": False,
                 "next": None}
     room = office_room()
     async with get_session() as db:
-        tasks, tasks_end = await _task_events(db, room, start, now, agent, task, text=text, before=position)
-        attempts, attempts_end = await _inbox_attempts(db, room, start, now, agent, task, text=text, before=position)
+        tasks, tasks_end = await _task_events(db, room, start, now, agent, task, text=text, before=position, until=until)
+        attempts, attempts_end = await _inbox_attempts(db, room, start, now, agent, task, text=text, before=position, until=until)
         # Ниже последней прочитанной строки обрезанной выборки порядок неизвестен: это следующая страница.
         end = max((key for key in (tasks_end, attempts_end) if key), default=None)
         combined = sorted((row for row in tasks + attempts if end is None or row[0] >= end),
@@ -313,7 +342,38 @@ async def office_journal(
         costs, costs_limited = await _costs(db, room, start, now, agent, task) if summary else ([], False)
         unmatched = await _unmatched(db, room, start, now) if summary and not (agent or task) else None
     return {
-        "items": [row for _, row in page], "limited": following is not None,
+        "items": [{**row, "key": key.token()} for key, row in page], "limited": following is not None,
         "unmatched": unmatched, "costs": costs, "costs_limited": costs_limited,
         "next": following.token() if following else None,
     }
+
+
+@router.get("/journal/timeline")
+async def timeline(
+    period: journal_timeline.Period = "7d",
+    tz: Annotated[str, Query(max_length=96)] = "UTC",
+    q: Annotated[str, Query(max_length=96)] = "",
+    agent: Annotated[str, Query(max_length=96)] = "",
+    task: Annotated[str, Query(max_length=96)] = "",
+) -> dict:
+    now, room, text = utc_naive_now(), office_room(), q.strip()
+    edges = journal_timeline.buckets(period, tz, now)
+    buckets = journal_timeline.empty(edges)
+    if (not agent or _label(agent)) and (not task or _label(task)):
+        rules = load_rules()
+        async with get_session() as db:
+            by_text = _by_action_or_agent(text, await known_names(db)) if text else true()
+            events = (_task_query((Event.at, Event.kind, _SEND_STEP), room, edges[0], now, agent, task, text, by_text)
+                      .options(load_only(*_CARD_FIELDS)))
+            async for at, kind, send, by_text, card in await db.stream(events.execution_options(yield_per=512)):
+                if by_text or _ref(card, area_of(card, rules) == PERSONAL):
+                    journal_timeline.add(buckets, edges, at, _task_status(kind, send))
+            if agent in ("", "_"):
+                attempts = (_attempt_query((Attempt.at, Attempt.outcome, Attempt.error_kind), room, edges[0], now, task, text)
+                            .options(load_only(*_CARD_FIELDS)))
+                async for at, outcome, error, ref, card in await db.stream(attempts.execution_options(yield_per=512)):
+                    if _visible_attempt(card, ref, rules):
+                        status = ("problems" if error or outcome in ("timeout", "rate_limit", "error", "failed")
+                                  else "confirmed" if outcome == "ok" else "actions")
+                        journal_timeline.add(buckets, edges, at, status)
+    return {"buckets": buckets, "total": sum(int(b[k]) for b in buckets for k in ("actions", "confirmed", "problems"))}

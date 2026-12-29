@@ -159,6 +159,7 @@ async def test_work_journal_loads_a_thousand_rows_on_scroll(chromium, served, mo
 async def test_work_journal_empty_and_failed(chromium, served, monkeypatch):
     page, screen, problems = await open_section(chromium, served, monkeypatch, "office-journal", 375)
     await screen.get_by_text("За 60 дней записей нет.").wait_for()
+    await screen.get_by_text("За период событий нет").wait_for()
     assert not await screen.locator(".jr-table").is_visible()
 
     async def broken(route):
@@ -167,8 +168,38 @@ async def test_work_journal_empty_and_failed(chromium, served, monkeypatch):
     await page.route(re.compile("/api/office/journal"), broken)
     await screen.get_by_label("Поиск по журналу работы").fill("dot")
     await screen.get_by_text("Журнал занят").wait_for()
+    await screen.get_by_text("График недоступен").wait_for()
     await page.unroute(re.compile("/api/office/journal"))
     await screen.get_by_role("button", name="Повторить").click()
     await screen.get_by_text("Ничего не нашлось.").wait_for()
     assert [p for p in problems if "503" not in p] == []
+    await page.context.close()
+
+
+@pytest.mark.parametrize("served", ["unseeded"], indirect=True)
+async def test_timeline_is_compact_and_filters_the_existing_journal(chromium, served, monkeypatch):
+    await seed_journal(monkeypatch)
+    async with get_session() as db:
+        db.add(Event(room="main", task_id="personal-card", kind="progress", agent="dot", at=NOW - timedelta(days=2)))
+    page, screen, problems = await open_section(chromium, served, monkeypatch, "office-journal", 375)
+    chart = screen.get_by_role("region", name="Активность по времени")
+    bars = chart.locator(".jr-bar")
+    await expect(bars).to_have_count(7)
+    await expect(chart.get_by_text("6 событий")).to_be_visible()
+    assert 80 <= (await chart.bounding_box())["height"] <= 120
+    assert await fits(page, screen)
+
+    confirmed = chart.locator(".jr-bar:has(.jr-confirmed)").last
+    await confirmed.focus()
+    await expect(chart.locator(".jr-chart-help")).to_contain_text("Подтверждено")
+    await confirmed.press("Enter")
+    await expect(screen.locator(".jr-row")).to_have_count(5)
+    search = screen.get_by_label("Поиск по журналу работы")
+    await search.fill("отк принял")
+    await expect(screen.locator(".jr-row")).to_have_count(1)
+    await screen.get_by_role("button", name="Сбросить интервал").click()
+    await expect(search).to_have_value("отк принял")
+    await chart.get_by_role("button", name="30 д", exact=True).click()
+    await expect(bars).to_have_count(30)
+    assert await fits(page, screen) and problems == []
     await page.context.close()

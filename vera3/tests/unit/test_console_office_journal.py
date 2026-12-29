@@ -3,7 +3,8 @@ from datetime import datetime, timedelta
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console import office_journal
+from dashboard.console import journal_timeline, office_journal
+from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Call
 from vera_shared.db.models_department import DepartmentRunRow as Run
@@ -193,6 +194,48 @@ async def test_pages_have_every_record_once_in_order(sqlite_db, monkeypatch, eve
     names = [row["agent"] if row["type"] == "task" else row["model"] for row in items]
     assert sorted(names) == sorted([f"bot-{i}" for i in range(events)] + [f"m-{n}" for n in range(attempts)])
     assert [row["at"] for row in items] == sorted((row["at"] for row in items), reverse=True)
+
+
+@pytest.mark.asyncio
+async def test_timeline_counts_the_entire_search_and_uses_the_same_local_range(sqlite_db, monkeypatch):
+    monkeypatch.setattr(office_journal, "utc_naive_now", lambda: NOW)
+    await seed_many(events=300, attempts=150)
+    async with client(console_app(), signed_in=False) as anon:
+        assert (await anon.get(PATH + "/timeline")).status_code in (401, 403)
+    async with client(console_app()) as owner:
+        summary = (await owner.get(PATH + "/timeline", params={"period": "7d", "tz": "Asia/Ho_Chi_Minh"})).json()
+        assert summary["total"] == 450
+        bucket = summary["buckets"][-1]
+        assert bucket == {"from_at": "2026-12-22T17:00:00+00:00", "until_at": "2026-12-23T17:00:00+00:00",
+                          "actions": 300, "confirmed": 150, "problems": 0}
+        items, count = await pages(owner, from_at=bucket["from_at"], until_at=bucket["until_at"])
+        assert count > 1 and len({row["key"] for row in items}) == 450
+        items, _ = await pages(owner, from_at=summary["buckets"][-2]["from_at"], until_at=bucket["from_at"])
+        assert items == []
+        filtered = (await owner.get(PATH + "/timeline", params={"q": "Отчёт о работе"})).json()
+        assert filtered["total"] == 300
+
+
+@pytest.mark.asyncio
+async def test_timeline_has_no_hidden_search_matches_or_assumed_success(sqlite_db, monkeypatch):
+    await seed_journal(monkeypatch)
+    async with get_session() as db:
+        known = await db.scalar(select(Inbox.id).where(Inbox.source_ref == "42"))
+        db.add(Attempt(item_id=known, n=2, model="synthetic", at=NOW, outcome="unknown"))
+    async with client(console_app()) as owner:
+        result = (await owner.get(PATH + "/timeline")).json()
+        assert result["total"] == 6
+        bucket = result["buckets"][-1]
+        assert (bucket["actions"], bucket["confirmed"], bucket["problems"]) == (3, 2, 1)
+        for hidden in ("STEP-42", "do-not-emit-work", "other-room"):
+            assert (await owner.get(PATH + "/timeline", params={"q": hidden})).json()["total"] == 0
+
+
+def test_timeline_contains_the_current_hour_after_a_half_hour_clock_change():
+    now = datetime(2026, 4, 4, 15, 15)
+    edges = journal_timeline.buckets("24h", "Australia/Lord_Howe", now)
+    assert len(edges) == 25 and edges[-2] <= now < edges[-1]
+    assert edges[-1] - edges[0] == timedelta(hours=24)
 
 
 @pytest.mark.asyncio
