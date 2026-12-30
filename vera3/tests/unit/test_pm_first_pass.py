@@ -337,16 +337,48 @@ async def test_correction_replaces_only_the_stale_room_brief(broker, monkeypatch
         assert len(list(await db.scalars(select(Event).where(Event.kind == "qa_required")))) == 1
 
 
-async def test_correction_respects_manual_assignment(broker):
+@pytest.mark.parametrize("prepared", [False, True])
+async def test_correction_respects_manual_assignment(broker, monkeypatch, prepared):
+    from vera_shared.office import pm_executor_profiles, pm_lease_refusal
+
+    broker.replies = [BRIEF, BRIEF]
     async with get_session() as db:
-        db.add(card("manual"))
+        db.add(card("manual", depends_on=["ci"] if prepared else []))
+        if prepared:
+            db.add(card("ci", status="blocked"))
     assert await pm_first_pass.start(utc_naive_now()) == ["manual"]
+    if prepared:
+        await drive()
+        assert (await st.require(office_pm.KIND, "manual"))["state"] == "retry"
+        async with get_session() as db:
+            (await db.get(Task, ("main", "ci"))).status = "done"
     await _correct("manual", next_action="Проверить выгрузку", responsible="Panel")
     await worker.tick(schedule=False)
-    assert not broker.bodies
+    assert len(broker.bodies) == int(prepared)
     async with get_session() as db:
         task = await db.get(Task, ("main", "manual"))
         assert task.responsible == "Panel" and task.next_action == "Проверить выгрузку"
+
+    pending = await st.require(office_pm.KIND, "manual")
+    assert pending["estimate_pending"] and pending["responsible"] == "Panel"
+    assert not pending.get("work_estimate") and not pending.get("brief")
+    assert not office_pm.holder_can_estimate(dict(pending, brief_complete=True, brief="ТЗ"))
+    for _ in range(4):
+        await worker.tick(schedule=False)
+    async with get_session() as db:
+        task = await db.get(Task, ("main", "manual"))
+        assert task.responsible == "Panel" and not task.auto_pickup and not task.waiting_reason
+        assert task.next_action == "Проверить выгрузку"
+        policy = await pm_owner_choice.policy_for(db, task)
+        assert policy["manual"] == "Panel" and not policy["estimate_pending"]
+        assert policy["work_estimate"] == json.loads(BRIEF)["work_estimate"]
+        monkeypatch.setattr(pm_executor_profiles, "profiles", AsyncMock(return_value={
+            "one": ("codex", "Panel", {}), "two": ("codex", "Other", {}),
+            "server": ("broker-test", "Panel", {})}))
+        now = utc_naive_now()
+        assert await pm_lease_refusal.refusal(db, task, now, "codex", "Other", None, explicit=True)
+        assert await pm_lease_refusal.refusal(db, task, now, "broker-test", "Panel", None, explicit=True)
+        assert not await pm_lease_refusal.refusal(db, task, now, "codex", "Panel", None, explicit=True)
 
 
 async def test_locked_room_card_does_not_block_other_briefs(broker, monkeypatch):
