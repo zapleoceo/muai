@@ -67,6 +67,8 @@ class CommandWatch:
         self._sent: list[tuple[float, str]] = []
         self._seen: set[tuple[float, str]] = set()
         self._last_mic: tuple[float, str] | None = None
+        # Unmatched neighbouring mic segments only; TinyASR often splits a wake phrase.
+        self._mic_tail: list[tuple[float, float, str]] = []
         self.codeword_hits = 0
         self.commands_queued = 0
         #: Поток распознавания и `suspend` из потока остановки: без замка одно
@@ -94,13 +96,22 @@ class CommandWatch:
         self._seen.add(key)
         previous, self._last_mic = self._last_mic, (end, text)
         if self._continue(at, end, text) or self._attach_followup(at, end, text):
+            self._mic_tail.clear()
             self.tick()
             return
+        parts = [(at, end, text)]
         hit = codeword.find(text, self.phrase)
         if hit is None:
-            return
+            split = self._split_codeword(at, end, text)
+            if split is None:
+                return
+            hit, prefix, parts, fragment = split
+            at = parts[0][0]
+        else:
+            prefix = text[:hit.start]
+            fragment = [(at, end, text[hit.start:])]
+        self._mic_tail.clear()
         self.codeword_hits += 1
-        prefix = text[:hit.start]
         quoted = hit.quoted or (not codeword.words(prefix) and previous is not None
                                 and at - previous[0] <= CONTINUE_GAP_S
                                 and codeword.quote_intro(previous[1].rstrip(" :")))
@@ -109,9 +120,9 @@ class CommandWatch:
             # Сервер откроет задачу с пометкой «источник не подтверждён».
             log.info("кодовая фраза на %.1fс похожа на пересказ — уйдёт как "
                      "неподтверждённое", at)
-        own = text[hit.start:]
-        pending = Pending(at=at, parts=[(at, end, text)], fragment=[(at, end, own)],
+        pending = Pending(at=at, parts=parts, fragment=fragment,
                           instruction=hit.instruction, score=hit.score,
+                          split_phrase=len(parts) > 1,
                           doubts=doubts_for(prefix, hit.instruction, quoted=quoted))
         if not hit.instruction:
             pending.followup_until = end + FOLLOWUP_S
@@ -120,6 +131,36 @@ class CommandWatch:
         log.info("кодовая фраза на %.1fс сессии %s%s", at, self.session_id,
                  "" if hit.instruction else " — поручение жду следующей репликой")
         self.tick()
+
+    def _split_codeword(self, at: float, end: float, text: str):
+        """Try a bounded suffix of uninterrupted mic segments, never system audio.
+
+        Each earlier segment was already checked and did not start a command.
+        Keep the actual fragment timestamps so the clip starts at the wake phrase.
+        """
+        tail = self._mic_tail
+        if tail and (at - tail[-1][1] > CONTINUE_GAP_S or at < tail[-1][0]):
+            tail.clear()
+        tail[:] = [(a, e, t) for a, e, t in tail if at - e <= 4.0]
+        # Enough segments for a configured phrase, with a hard memory/time bound.
+        limit = min(12, max(2, len(codeword.words(self.phrase)) + 2))
+        tail.append((at, end, text))
+        del tail[:-limit]
+        if len(tail) < 2:
+            return None
+        joined = " ".join(t for _, _, t in tail)
+        hit = codeword.find(joined, self.phrase)
+        # A complete phrase in the current segment was handled by the caller.
+        if hit is None or hit.start >= len(joined) - len(text):
+            return None
+        offset = hit.start
+        for i, (a, e, t) in enumerate(tail):
+            if offset < len(t):
+                parts = tail[i:]
+                fragment = [(a, e, t[offset:]), *parts[1:]]
+                return hit, joined[:hit.start], parts, fragment
+            offset -= len(t) + 1
+        return None
 
     def _continue(self, at: float, end: float, text: str) -> bool:
         """Продолжение поручения дописывается; любая другая реплика его закрывает."""
@@ -191,8 +232,7 @@ class CommandWatch:
             if pending.instruction and pending.closed is None and not final:
                 still.append(pending)
                 continue
-            verdicts = {self.system.verdict(a, e, t, final=final)
-                        for a, e, t in pending.parts}
+            verdicts = self._verdicts(pending, final=final)
             if ECHO in verdicts:
                 log.warning("кодовая фраза на %.1fс похожа на голос собеседника "
                             "из динамиков — не исполняю", pending.at)
@@ -218,6 +258,17 @@ class CommandWatch:
             else:
                 still.append(pending)
         self._pending = still
+
+    def _verdicts(self, pending: Pending, *, final: bool) -> set[str]:
+        verdicts = {self.system.verdict(a, e, t, final=final)
+                    for a, e, t in pending.parts}
+        if pending.split_phrase and len(pending.parts) > 1:
+            # TinyASR may split mic words while the system transcript is a whole
+            # sentence. Check the whole phrase too, not just isolated short words.
+            verdicts.add(self.system.verdict(
+                pending.parts[0][0], pending.parts[-1][1],
+                " ".join(t for _, _, t in pending.parts), final=final))
+        return verdicts
 
     def _try_accept(self, pending: Pending) -> bool:
         """`_accept`, не роняющий остальные поручения. → записано ли (или дубль).
@@ -265,8 +316,7 @@ class CommandWatch:
             for item in pending:
                 if not item.instruction:
                     item.reprompt = True
-                verdicts = {self.system.verdict(a, e, t, final=False)
-                            for a, e, t in item.parts}
+                verdicts = self._verdicts(item, final=False)
                 if ECHO in verdicts:
                     log.warning("кодовая фраза на %.1fс похожа на голос собеседника "
                                 "из динамиков — не исполняю", item.at)

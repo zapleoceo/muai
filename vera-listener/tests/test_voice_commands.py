@@ -295,3 +295,81 @@ class TestCaptureJitter:
         watch.chunk_done("mic", 11.0)
         assert len(sent) == 1
         assert "blind" not in sent[0]["doubts"]
+
+class TestSplitWakePhrase:
+    @staticmethod
+    def _custom():
+        sent = []
+        watch = CommandWatch("s-split", T0, sent.append, phrase="Вера, проснись")
+        _hear(watch, 60)
+        return watch, sent
+
+    def test_real_tinyasr_segments_form_one_command(self):
+        watch, sent = self._custom()
+        for a, e, phrase in (
+            (31.8, 32.12, "Вера,"),
+            (32.12, 32.6, "проснись,"),
+            (32.72, 33.96, "это проверка микрофона,"),
+            (33.96, 34.8, "ответь просто слышно."),
+        ):
+            watch.on_segment("mic", a, e, phrase)
+        watch.chunk_done("mic", 35.0)
+        assert len(sent) == 1
+        assert sent[0]["instruction"] == "это проверка микрофона, ответь просто слышно"
+        assert sent[0]["start"] == 31.8
+        assert sent[0]["end"] == 34.8
+        assert sent[0]["fragment"][0]["text"] == "Вера,"
+        assert sent[0]["spoken_at"] == "2026-09-30T10:00:31.800000+00:00"
+        assert sent[0]["command_id"].startswith("vc-")
+
+    def test_far_apart_or_system_segments_are_not_joined(self):
+        watch, sent = self._custom()
+        watch.on_segment("mic", 5, 5.2, "Вера")
+        watch.on_segment("system", 5.3, 5.5, "проснись")
+        watch.on_segment("mic", 9, 9.5, "проснись")
+        watch.on_segment("mic", 9.6, 10, "напиши тест")
+        watch.close()
+        assert sent == []
+
+    def test_split_across_chunks_and_duplicate_segment(self):
+        watch, sent = self._custom()
+        watch.on_segment("mic", 5, 5.3, "Вера,")
+        watch.chunk_done("mic", 5.4)
+        watch.on_segment("mic", 5.6, 6.0, "проснись")
+        watch.on_segment("mic", 5.6, 6.0, "проснись")
+        watch.on_segment("mic", 6.2, 7, "это тест")
+        watch.chunk_done("mic", 7.5)
+        assert len(sent) == 1
+        assert sent[0]["instruction"] == "это тест"
+
+    def test_split_echo_is_rejected(self):
+        sent = []
+        watch = CommandWatch("s-split", T0, sent.append, phrase="Вера, проснись")
+        _hear(watch, 30, system_speech=[(4.5, 7.5)])
+        watch.system.transcribed(4.5, 7.5, [(4.6, "Вера, проснись, это тест")])
+        watch.on_segment("mic", 5, 5.3, "Вера,")
+        watch.on_segment("mic", 5.3, 6, "проснись")
+        watch.on_segment("mic", 6.1, 7, "это тест")
+        watch.close()
+        assert sent == []
+
+    def test_split_quote_stays_unconfirmed(self):
+        watch, sent = self._custom()
+        watch.on_segment("mic", 4.5, 5, "Он сказал:")
+        watch.on_segment("mic", 5, 5.3, "Вера,")
+        watch.on_segment("mic", 5.3, 6, "проснись")
+        watch.on_segment("mic", 6.1, 7, "это тест")
+        watch.chunk_done("mic", 7.1)
+        assert len(sent) == 1
+        assert "quoted" in sent[0]["doubts"]
+
+    def test_longer_configured_phrase(self):
+        watch, sent = _watch()
+        _hear(watch, 40)
+        watch.on_segment("mic", 5, 5.3, "Вера,")
+        watch.on_segment("mic", 5.3, 5.8, "мне нужна")
+        watch.on_segment("mic", 5.8, 6.1, "помощь")
+        watch.on_segment("mic", 6.2, 7, "это тест")
+        watch.chunk_done("mic", 7.2)
+        assert len(sent) == 1
+        assert sent[0]["instruction"] == "это тест"
