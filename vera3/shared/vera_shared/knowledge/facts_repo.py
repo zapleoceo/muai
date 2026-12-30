@@ -68,6 +68,12 @@ async def load_history(s: AsyncSession, fact_id: str) -> list[Fact]:
     return [_fact(row) for row in rows]
 
 
+async def events_with_history(s: AsyncSession, keys: Iterable[str]) -> set[str]:
+    """Пропустить любой прежний разбор, включая отклонённые версии, без чтения текста."""
+    query = text("SELECT DISTINCT event_key FROM knowledge_facts WHERE event_key = ANY(CAST(:keys AS varchar[]))")
+    return set(await s.scalars(query, {"keys": list(keys)}))
+
+
 async def current_facts(s: AsyncSession, where: str, params: dict[str, Any]) -> list[Fact]:
     """Действующие версии живых фактов по условию на `f`, `e` (событие) и `qe` (вопрос)."""
     rows = await s.execute(text(_SELECT + "f.current AND f.status = ANY(CAST(:live AS varchar[])) AND " + where),

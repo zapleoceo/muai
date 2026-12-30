@@ -15,7 +15,7 @@ from vera_shared.knowledge.events_view import EventView, event_key, sift_input
 from vera_shared.knowledge.extraction import UNMARKED_RULE, EventContext, kept_out, rule_facts
 from vera_shared.knowledge.facts_lock import lock_fact_writes
 from vera_shared.knowledge.facts_pass_repo import top_event
-from vera_shared.knowledge.facts_repo import store_facts
+from vera_shared.knowledge.facts_repo import events_with_history, store_facts
 from vera_shared.knowledge.intake_repo import load_views, try_lock
 from vera_shared.knowledge.queue import Change, Mutation
 from vera_shared.knowledge.sift import Route, SeenMutations, sift
@@ -29,8 +29,7 @@ MAX_ROWS = 200
 
 # Тот же порядок блокировок, что у finish_item. Захваченное воркером событие не меняем.
 _ROWS = """
-SELECT e.id, e.project, k.event_key, k.seq, k.revision, q.status,
-       EXISTS (SELECT 1 FROM knowledge_facts f WHERE f.event_key = k.event_key) AS history
+SELECT e.id, e.project, k.event_key, k.seq, k.revision, q.status
 FROM events e
 JOIN knowledge_events k ON k.event_row_id = e.id AND k.source = e.source AND k.account = e.account
     AND k.event_id = e.source_event_id AND NOT k.retracted
@@ -90,7 +89,8 @@ async def replay(chat_id: int, through: int, expected: int, *, apply: bool = Fal
             raise Refused("count_changed")
         if any(row.status == "processing" for row in rows):
             raise Refused("worker_busy")
-        ids = [row.id for row in rows if not row.history]
+        known = await events_with_history(s, (row.event_key for row in rows))
+        ids = [row.id for row in rows if row.event_key not in known]
         contexts = await load_contexts(s, ids, unmarked_is_work=True)
         allowed = {i for i, c in contexts.items() if not c.personal and c.author is not None}
         accounts = await load_accounts(s)
