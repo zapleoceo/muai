@@ -29,7 +29,8 @@ Positive = Annotated[int, Field(gt=0)]
 async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Repository,
                               pr: Positive, sha: Sha, ctx: Context, room: Room = "main",
                               instance: Instance = None) -> dict[str, Any]:
-    """Отдать код на независимый ОТК по номеру PR и полному SHA, сохранив аренду. Проверяется последний SHA PR."""
+    """Сдать PR: сервер сольёт его по зелёному CI, заключения ОТК не дожидаясь. ОТК посмотрит последний SHA и даст
+    совет. Нужен совет до выпуска: держи PR в черновике."""
     lease: dict[str, Any] = {"room": _room(room), "task_id": task_id, "agent": client_of(ctx),
                             "fencing_token": fencing_token, "repo": repo, "instance": instance}
     head, draft = await last_sha(repo, pr, sha) if await qa_submit.may_read_pr(**lease) else (sha, False)

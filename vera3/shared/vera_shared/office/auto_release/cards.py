@@ -10,18 +10,20 @@ from typing import Any
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.auto_release import ACTION, DEPLOYED, NAME
-from vera_shared.office.auto_release.config import Pull, Rule, known, pull_of, rule_for
+from vera_shared.office.auto_release import ACTION, DEPLOYED, HAND_IN, NAME
+from vera_shared.office.auto_release.config import Pull, Rule, known, rule_for
 from vera_shared.office.auto_release.words import RETURN, owner_text
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.room import qa
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
+from vera_shared.room.release_wait import project_repo
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -44,14 +46,18 @@ WAITING = "waiting"
 #: шаг пишется прямо перед действием в GitHub: пауза, вопрос или передача карточки его останавливают
 ACTS = (MERGING, RETRY, RETRY_AFTER, WAITING, REVERT, UNDOING)
 #: сдачу отменяет взятие, возврат, пауза или новая работа; запись о ходе работы её не отменяет
-_NEWS = ("review", "claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
+_ENDS = ("claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
 
 
-def handed_pull(row: Task) -> Pull | None:
-    """Последняя ссылка на PR в refs карточки: её добавляют при сдаче, прежние PR стоят раньше."""
-    urls = [str(ref.get("ref") or ref.get("url") or "") for ref in row.refs or () if isinstance(ref, dict)]
-    pulls = [url for url in urls if known(url)]
-    return pull_of(pulls[-1]) if pulls and not is_personal(row) else None
+def _pulls(refs: Iterable[Any] | None) -> list[Pull]:
+    urls = [ref.get("ref") or ref.get("url") for ref in refs or () if isinstance(ref, dict)]
+    return [pull for url in urls if (pull := known(url))]
+
+
+def _submitted(row: Task, data: dict[str, Any]) -> Pull | None:
+    """PR из room_task_qa_submit. Чужой проекту карточки PR годится, только если он в ней указан."""
+    pull = data["repo"], data["pr"]
+    return pull if project_repo(row.project) == pull[0].casefold() or pull in _pulls(row.refs) else None
 
 
 @dataclass(frozen=True)
@@ -111,20 +117,37 @@ async def _taken(s: AsyncSession, room: str) -> list[tuple[Task, Pull, tuple[Ste
     return [(row, pull, tuple(steps.get(task_id, ()))) for task_id, (row, pull) in pulls.items()]
 
 
-def _handed(room: str) -> Any:
-    """Карточки, которые исполнитель сдал: последнее решающее событие review."""
-    last = select(func.max(Event.id)).where(Event.room == room, Event.kind.in_(_NEWS)).group_by(Event.task_id)
-    return select(Task).join(Event, and_(Event.room == Task.room, Event.task_id == Task.task_id)).where(
-        Event.id.in_(last), Event.kind == "review", Task.room == room,
+async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pull]]:
+    """Сданные карточки и их PR, решает последняя сдача. Сдача: вызов room_task_qa_submit или state=review,
+    тогда PR это последняя ссылка в refs."""
+    end = aliased(Event)
+    ended = select(func.max(end.id)).where(
+        end.room == Task.room, end.task_id == Task.task_id, end.kind.in_(_ENDS)).correlate(Task).scalar_subquery()
+    submitted = and_(Event.kind == "metadata_updated", Event.data["action"].as_string() == HAND_IN)
+    rows = await s.execute(select(Task, Event).join(
+        Event, and_(Event.room == Task.room, Event.task_id == Task.task_id)).where(
+        Task.room == room, or_(Event.kind == "review", submitted), Event.id > func.coalesce(ended, 0),
         or_(and_(Task.status.in_(HELD_STATUSES), Task.lease_holder.is_not(None), Task.lease_holder != NAME),
-            and_(Task.status == OPEN, Task.lease_holder.is_(None))))  # аренда кончилась, сдача осталась
+            and_(Task.status == OPEN, Task.lease_holder.is_(None))),  # аренда кончилась, сдача осталась
+        *only).order_by(Event.id))
+    found: dict[str, tuple[Task, Pull]] = {}
+    before: dict[str, list[Pull]] = {}
+    for row, event in rows:
+        if event.kind == "review":
+            # ссылка, которая уже была при вызове room_task_qa_submit, названный в нём PR не заменяет
+            pull = next((p for p in _pulls(row.refs)[-1:] if p not in before.get(row.task_id, ())), None)
+        elif pull := _submitted(row, event.data):
+            before[row.task_id] = _pulls(event.data.get("refs"))
+        if pull and not is_personal(row):
+            found[row.task_id] = row, pull
+    return list(found.values())
 
 
 async def releases() -> list[Release]:
     """Сданные PR включённых репозиториев, срочные первыми."""
     async with get_session() as s:
         found = await _taken(s, ACCESS_ROOM)
-        found += [(row, pull, ()) for row in await s.scalars(_handed(ACCESS_ROOM)) if (pull := handed_pull(row))]
+        found += [(row, pull, ()) for row, pull in await _handed(s, ACCESS_ROOM)]
         groups: dict[Pull, list[Card]] = {}
         for row, pull, steps in found:
             groups.setdefault(pull, []).append(Card(
@@ -168,8 +191,7 @@ async def lease(s: AsyncSession, row: Task, pull: Pull, text: str) -> None:
 async def take(card: Card) -> bool:
     try:
         async with held(card) as (s, row):
-            if not await s.scalar(_handed(row.room).where(Task.task_id == row.task_id).with_only_columns(Task.task_id)) \
-                    or handed_pull(row) != (card.repo, card.pr):
+            if (row, (card.repo, card.pr)) not in await _handed(s, row.room, Task.task_id == row.task_id):
                 raise TaskBusy("сдачу отменили")
             holder = row.lease_holder
             text = f"Выпуск PR #{card.pr} ведёт сервер"
