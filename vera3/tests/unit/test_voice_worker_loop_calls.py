@@ -38,7 +38,8 @@ async def test_loop_revives_stale_commands_once_per_interval(loop_parts):
     with pytest.raises(asyncio.CancelledError):
         await voice_worker.run_forever(AsyncMock(), owner_id=1)
     assert loop_parts["revive_stale"].await_count == 1
-    assert loop_parts["notify_failed"].await_count == PASSES  # остальное идёт на каждом проходе
+    for name in ("notify_failed", "track_help", "deliver_notices"):
+        assert loop_parts[name].await_count == 1
 
 
 @pytest.mark.asyncio
@@ -47,3 +48,12 @@ async def test_loop_revives_again_when_the_interval_is_over(loop_parts, monkeypa
     with pytest.raises(asyncio.CancelledError):
         await voice_worker.run_forever(AsyncMock(), owner_id=1)
     assert loop_parts["revive_stale"].await_count == PASSES
+
+
+@pytest.mark.asyncio
+async def test_notices_are_checked_again_after_the_interval(loop_parts, monkeypatch):
+    monkeypatch.setattr(voice_worker, "NOTICE_EVERY_S", 0.0)
+    with pytest.raises(asyncio.CancelledError):
+        await voice_worker.run_forever(AsyncMock(), owner_id=1)
+    for name in ("notify_failed", "track_help", "deliver_notices"):
+        assert loop_parts[name].await_count == PASSES
