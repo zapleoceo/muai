@@ -111,7 +111,7 @@ function upstreamForm(item, {projects, categories = []}, done, saved) {
     auth_kind: select(AUTH, item?.auth_kind ?? "none"), auth_header: input(item?.has_auth_header ? "Задан. Оставьте пустым, чтобы не менять" : "заголовок или переменная", { maxLength: 64 }),
     secret: input(item?.has_secret ? "Ключ сохранён. Чтобы заменить, вставьте новый" : "Секрет", { type: "password", autocomplete: "off", maxLength: 2000 }),
     enabled: h("input", { type: "checkbox", checked: item?.enabled ?? true }),
-    hint: input(item?.has_hint ? "Задана. Оставьте пустым, чтобы не менять" : "Подсказка агентам", { maxLength: 2000 }),
+    hint: input(item?.has_hint ? "Задана. Оставьте пустым, чтобы не менять" : "Подсказка агентам"),
     timeout: input("30", { type: "number", min: 1, max: 120, value: item?.timeout_s ?? 30 }), max: input("4", { type: "number", min: 1, max: 16, value: item?.max_concurrency ?? 4 }) };
   const priorities = new Map();
   const order = item?.torrent_sources ?? item?.supported_sources ?? [];
@@ -152,7 +152,7 @@ function upstreamForm(item, {projects, categories = []}, done, saved) {
 
 export function agentForm(item, done) {
   const name = input("Имя: a-z, 2–32", { value: item?.name ?? "", maxLength: 32, required: true, disabled: Boolean(item) });
-  const note = input(item ? "Пусто: оставить прежнюю" : "Заметка", { maxLength: 500 });
+  const note = input(item ? "Пусто: оставить прежнюю" : "Заметка");
   const enabled = h("input", { type: "checkbox", checked: item?.enabled ?? true });
   modal(item ? `Агент ${item.name}` : "Новый агент", form("Сохранить", async (close) => {
     const result = await api("vera/hub/agent", { ...(item ? { id: item.id, enabled: enabled.checked } : { name: name.value.trim() }), ...(note.value.trim() ? { note: note.value.trim() } : {}) });

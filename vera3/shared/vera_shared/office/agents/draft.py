@@ -18,8 +18,6 @@ APPS: tuple[App, ...] = ("vera", "sim")
 PRIORITIES = ("interactive", "batch")
 MAX_PERSONA = MAX_TEXT_CHARS
 MAX_PROMPT = MAX_TEXT_CHARS
-MAX_CONNECTORS = 16
-MAX_TOOLS = 20
 AGENT_KEYS = frozenset({"name", "model", "app", "persona", "connectors", "active"})
 ASSIGNMENT_KEYS = frozenset({"assignment_id", "prompt", "output_schema", "priority",
                              "deadline_s", "schedule"})
@@ -82,16 +80,16 @@ def check_grant(grant: Any) -> str:
 
 
 def parse_connectors(raw: Any) -> tuple[Connector, ...]:
-    if not isinstance(raw, list) or len(raw) > MAX_CONNECTORS:
-        raise InvalidDraft(f"connectors must be a list of at most {MAX_CONNECTORS}")
+    if not isinstance(raw, list):
+        raise InvalidDraft("connectors must be a list")
     out: list[Connector] = []
     for item in raw:
         if not isinstance(item, Mapping) or not set(item) <= {"grant", "tools"}:
             raise InvalidDraft("connector must be {grant, tools?}")
         tools = item.get("tools", [])
-        if not isinstance(tools, list) or len(tools) > MAX_TOOLS or not all(
+        if not isinstance(tools, list) or not all(
                 isinstance(t, str) and _TOOL.fullmatch(t) for t in tools):
-            raise InvalidDraft(f"tools must be a list of at most {MAX_TOOLS} tool names")
+            raise InvalidDraft("tools must be a list of tool names")
         out.append(Connector(grant=check_grant(item.get("grant")), tools=tuple(tools)))
     if len({c.grant for c in out}) != len(out):
         raise InvalidDraft("connector grants must be unique")

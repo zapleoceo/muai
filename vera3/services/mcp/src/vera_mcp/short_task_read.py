@@ -20,7 +20,7 @@ async def task_get(
     task_id: Ident, ctx: Context, instance: Instance = None,
     events: Annotated[int, Field(ge=0, le=100)] = 5,
 ) -> dict[str, Any]:
-    """Карточка целиком: текст, вопросы с ответами и последние записи журнала. events задаёт, сколько записей показать."""
+    """Карточка целиком: текст, шаги (steps), вопросы с ответами и последние записи журнала. events задаёт, сколько записей показать."""
     found = await read_card(room=ROOM, task_id=task_id, events=events)
     card = filled({**task_view(found["task"]),
                    "attention": (found["task"].get("attention") or {}).get("label")})
@@ -37,7 +37,7 @@ async def task_list(
     limit: Annotated[int, Field(ge=1, le=200)] = 30,
     cursor: Annotated[str | None, Field(max_length=1024)] = None,
 ) -> dict[str, Any]:
-    """Карточки по строке: id | название | статус | держатель | следующий шаг. queue: open незавершённые, unclaimed свободные, mine свои, all весь реестр постранично по cursor."""
+    """Карточки по строке: id | название | статус | держатель | следующий шаг, у карточки с шагами в конце «шаги сделано/всего». queue: open незавершённые, unclaimed свободные, mine свои, all весь реестр постранично по cursor."""
     page: dict[str, Any] = {}
     if queue == "mine":
         principal = client_of(ctx)

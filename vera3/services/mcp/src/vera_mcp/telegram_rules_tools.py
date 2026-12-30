@@ -12,6 +12,7 @@ from vera_shared.db import react_rules
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_mcp import McpAuditRow
 from vera_shared.db.models_react import DEFAULT_TZ
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from vera_mcp.auth import REALM_SCOPE_KEY, client_of
 from vera_mcp.telegram_tools import DUET_SCOPES_KEY
@@ -51,7 +52,7 @@ async def telegram_rule_set(
         keywords: Words | None = None, weekdays: list[Annotated[int, Field(ge=0, le=6)]] | None = None,
         hour_from: Hour | None = None, hour_to: Hour | None = None, tz: str = DEFAULT_TZ,
         digest_minutes: Annotated[int, Field(ge=15, le=10_080)] | None = None,
-        instructions: Annotated[str, Field(max_length=2000)] | None = None,
+        instructions: Annotated[str, Field(max_length=MAX_TEXT_CHARS)] | None = None,
         allow_llm: bool = False) -> dict[str, Any]:
     """Create (no rule_id) or replace a rule. Empty filters match everything. Actions: none (stay silent), notify (message to the owner in Vera's bot), digest (summary every digest_minutes), draft (a reply draft in the bot with Send / Edit / Skip; it uses a model only if allow_llm and the server allows it). Nothing is ever sent to a chat without the owner's button. Hours are local to tz; hour_from > hour_to wraps midnight."""
     _require_rules(ctx)

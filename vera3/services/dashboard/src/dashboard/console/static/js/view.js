@@ -180,7 +180,7 @@ export function liveView(root, load, draw) {
  * `lost(форма, текст)` вызывается, когда прошла ли запись, неизвестно.
  * Подпись над полем видна всегда: пустое поле без неё принимали за кнопку. */
 export function reasonForm(label, placeholder, submit, { danger = false, caption = null, hint = "", lost } = {}) {
-  const input = h("input", { placeholder: hint || placeholder, required: true, maxLength: 2000, "aria-label": placeholder });
+  const input = h("input", { placeholder: hint || placeholder, required: true, "aria-label": placeholder });
   const field = h("label", { class: "field" }, h("span", { class: "faint" }, caption ?? placeholder), input);
   const button = h("button", { type: "submit", class: danger ? "plain danger" : "primary" }, label);
   const error = h("span", { class: "error", role: "alert" });

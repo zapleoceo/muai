@@ -61,7 +61,7 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
         candidate = history.locator(".fin-entry").filter(has_text="Уточнить")
         assert "направление" in await candidate.inner_text()
         assert "счёт" in await candidate.inner_text()
-        await candidate.click()
+        await candidate.get_by_role("button", name="Подтвердить или исправить", exact=True).click()
         await view.get_by_label("Тип", exact=True).select_option("expense")
         await view.get_by_label("Счёт", exact=True).fill("Карта A")
         await view.get_by_label("Плательщик", exact=True).select_option("self")
@@ -119,7 +119,7 @@ async def test_finance_statement_panel_uses_account_identity_and_stays_read_only
         view = browser.window(page, "finance").locator(".fin-page")
         history = view.get_by_role("region", name="История транзакций")
         rows = history.locator(".fin-entry")
-        await history.get_by_text("Только выписка · Другой владелец", exact=True).wait_for()
+        await history.get_by_text("Одинаковая карта · Другой владелец", exact=True).wait_for()
         filters = history.get_by_label("Счёт", exact=True)
         own, = await filters.select_option(label="Одинаковая карта · USD · Mono")
         assert await rows.count() == 1
@@ -128,7 +128,7 @@ async def test_finance_statement_panel_uses_account_identity_and_stays_read_only
         assert await view.locator("form.fin-form").count() == 0
         other, = await filters.select_option(label="Одинаковая карта · USD · Mono · другой владелец")
         assert own != other and await rows.count() == 1
-        assert await rows.get_by_text("Только выписка · Другой владелец", exact=True).is_visible()
+        assert await rows.get_by_text("Одинаковая карта · Другой владелец", exact=True).is_visible()
         assert await browser.no_sideways_scroll(page)
         assert not errors
     finally:

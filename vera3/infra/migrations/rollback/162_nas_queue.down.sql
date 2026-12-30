@@ -7,5 +7,5 @@ DO $$ BEGIN
     END IF;
 END $$;
 DROP TABLE nas_delivery;
-DELETE FROM schema_migrations WHERE version = '160_nas_queue';
+DELETE FROM schema_migrations WHERE version = '162_nas_queue';
 COMMIT;
