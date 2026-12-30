@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
 
@@ -12,6 +13,7 @@ from dashboard.console.department import factories, store
 from dashboard.console.studio_team import plans, schedule
 from dashboard.console.studio_team import state as st
 
+log = logging.getLogger(__name__)
 DUTY = "dep_duty"
 GRANT = "dep_grant"
 FINAL = ("done", "failed", "cancelled")
@@ -55,8 +57,12 @@ async def _route(row: st.Row, fixed: st.Row | None = None) -> st.Row:
         (d for d in await st.rows(DUTY) if d["source"] == row["source"] and d["kind"] == row["kind"]
          and d["enabled"] and d["source"] != "schedule" and _matches(d.get("match", {}), row["data"]["payload"])),
         key=lambda d: (d["priority"], d["id"]))
+    if fixed:
+        row = {**row, "target_duty": fixed["id"]}
     roster = await plans.roster() if choices else {}
     for duty in choices:
+        if not duty.get("enabled", True):
+            continue
         key = duty["agent"]
         agent = roster.get(key)
         if not agent or not agent["active"]:
@@ -70,6 +76,8 @@ async def _route(row: st.Row, fixed: st.Row | None = None) -> st.Row:
                             duty=duty["id"], duty_rev=duty["rev"], agent=key,
                             version=agent["version"], policy_rev=(await st.policy(key))["rev"],
                             grant_rev=access["rev"], prompt=duty["prompt"], **extra)
+    if row.get("state") == "unmatched":
+        return row
     return await record(row, "unmatched", "route", "Нет подходящей обязанности с включённым агентом")
 
 
@@ -104,6 +112,22 @@ async def retry(key: str) -> st.Row:
         if row["state"] != "unmatched" or row["source"] in ("schedule", "owner"):
             raise HTTPException(409, "Повторный поиск применим к неназначенному входящему событию")
         return await _route(row)
+
+
+async def rematch() -> None:
+    for seen in await store.rows(states=("unmatched",)):
+        try:
+            async with st.atomic():
+                if not (row := await store.current(seen)) or row["state"] != "unmatched":
+                    continue
+                if row["source"] in ("schedule", "owner"):
+                    fixed = await st.find(DUTY, row["target_duty"]) if row.get("target_duty") else None
+                    if fixed:
+                        await _route(row, fixed)
+                else:
+                    await _route(row)
+        except Exception as exc:
+            log.warning("Department routing %s: %s", seen["id"], type(exc).__name__)
 
 
 async def _due_one(duty: st.Row, now: str) -> None:

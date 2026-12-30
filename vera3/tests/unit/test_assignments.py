@@ -1,4 +1,4 @@
-"""Background assignments: one paid run per key, a readable outcome in every case. No model calls."""
+"""Background assignments: one live run per key, recovery after a restart. No real model calls."""
 import asyncio
 import gc
 from unittest.mock import AsyncMock
@@ -89,7 +89,7 @@ async def test_run_survives_a_dropped_caller(sqlite_db, model):
     assert (await assignments.recent_assignments()).items[0].result == "Привет"
 
 
-async def test_restart_is_not_running_forever(sqlite_db, model):
+async def test_restart_resumes_stored_assignment(sqlite_db, model):
     async with client(console_app()) as owner:
         await owner.post(URL, json={**JOB, "request_id": KEY})
         for task in list(assignments._tasks):  # what is left after the service stops: the stored row only
@@ -97,10 +97,12 @@ async def test_restart_is_not_running_forever(sqlite_db, model):
             await asyncio.gather(task, return_exceptions=True)
         assignments._live.clear()
         row = (await owner.get(f"{LIST}/{KEY}")).json()
-        assert (row["state"], row["error"]) == ("failed", assignments.LOST)
-        # The repeated request of the browser reports the loss and pays for nothing.
-        assert (await owner.post(URL, json={**JOB, "request_id": KEY})).json()["state"] == "failed"
-    assert model.await_count <= 1
+        assert row["state"] == "running" and row["error"] is None
+        await asyncio.gather(assignments.recover(), assignments.recover())
+        model.gate.set()
+        await _settle()
+        assert (await owner.post(URL, json={**JOB, "request_id": KEY})).json()["state"] == "done"
+    assert model.await_count <= 2
 
 
 async def test_deadline_and_failures_are_explained(sqlite_db, model, monkeypatch):
@@ -239,3 +241,22 @@ async def test_agent_gets_the_number_and_reads_the_result(dashboard, sqlite_db, 
         row = (await call("GET agents/assignments/{assignment_id}", path={"assignment_id": KEY}))["data"]
         assert (row["result"], row["by"]) == ("Привет", "claude")
         assert (await call("POST agents/assign", body=JOB))["data"]["result"] == "Привет"
+
+
+async def test_recovery_without_a_reader_preserves_author(sqlite_db, monkeypatch):
+    seen = []
+
+    async def work(job):
+        seen.append(assignments.ACTOR.get())
+        return {"role": job.role, "tool": "translate", "reason": "Перевод", "result": "Привет"}
+
+    monkeypatch.setattr(assignments, "assign_employee", work)
+    await state.put(assignments.KIND, KEY, {
+        "at": "2026-12-30T00:00:00+00:00", "state": "running", "job": {**JOB, "read_only": False},
+        "role": "translator", "by": "original-agent"})
+    await asyncio.gather(assignments.recover(), assignments.recover())
+    await _settle()
+    row = await state.require(assignments.KIND, KEY)
+    assert row["state"] == "done" and row["result"] == "Привет" and seen == ["original-agent"]
+    await assignments.recover()
+    assert seen == ["original-agent"]

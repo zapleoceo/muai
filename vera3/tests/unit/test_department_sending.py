@@ -201,12 +201,14 @@ async def test_unverifiable_job_waits_for_a_check(broker, case):
     assert len(broker.posts) == sent + (case != "expired") and len(broker.jobs) == 1
 
 
-async def test_definite_refusal_fails_the_event_as_before(broker):
+async def test_definite_quota_refusal_waits_then_repeats(broker):
     event = await agent_event()
     broker.fail = [refusal(429)]
     await tick(2)
     row = await store.require(event["id"])
-    assert row["state"] == "failed" and row["error"] == "отказ" and len(broker.posts) == 1
+    assert row["state"] == "queued" and row["due"] and not row.get("error") and len(broker.posts) == 1
+    await tick(2, wait=True)
+    assert (await store.require(event["id"]))["state"] == "done" and len(broker.jobs) == 1
 
 
 async def test_spend_is_kept_in_the_event_and_the_turn(broker):

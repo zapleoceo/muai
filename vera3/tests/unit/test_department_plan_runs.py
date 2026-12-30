@@ -16,6 +16,7 @@ from dashboard.console.department import (
     economy,
     listener_repo,
     plan_runs,
+    routing,
     store,
     worker,
 )
@@ -398,3 +399,31 @@ async def test_silent_job_expires_and_frees_the_next_hour(broker, monkeypatch):
     assert fake.cancelled == [1]
     monkeypatch.setattr(plan_runs, "LIFETIME", timedelta(hours=3))
     assert (await fire())["state"] == "done" and len(fake.calls) == 2
+
+
+async def test_quota_wait_does_not_expire_the_department_plan(broker, monkeypatch):
+    fake, _ = broker
+    await plant()
+    await scheduler.due()
+    await scheduler.advance_runs()
+    [run] = await st.rows("run")
+    event = await store.require(run["department"])
+    await routing.record(event, "queued", "agent", "Ждёт лимита подписки", waits="Ждёт лимита подписки")
+    monkeypatch.setattr(plan_runs, "LIFETIME", timedelta(0))
+    await plan_runs.follow(await st.require("run", run["id"]))
+    assert (await st.require("run", run["id"]))["state"] == "running"
+    assert fake.cancelled == []
+
+
+async def test_quota_wait_does_not_hide_timeout_of_resumed_job(broker):
+    fake, _ = broker
+    fake.status[1] = "running"
+    run = await fire()
+    event = await store.require(run["department"])
+    old = (datetime.now(UTC) - timedelta(hours=4)).isoformat()
+    event = await store.save({**event, "created": old, "waits": "Ждёт лимита подписки"})
+    await plan_runs.follow(run)
+    assert (await st.require("run", run["id"]))["state"] == "running" and not fake.cancelled
+    await store.save({**event, "at": old})
+    await plan_runs.follow(await st.require("run", run["id"]))
+    assert (await st.require("run", run["id"]))["state"] == "failed" and fake.cancelled == [1]
