@@ -29,6 +29,7 @@ from vera_shared.office.executors.broker_ci_github import (
     merge_master,
 )
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
+from vera_shared.office.executors.broker_direct_review import restore_reviews
 from vera_shared.office.executors.broker_instructions import PROPOSED
 from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_headers
 from vera_shared.office.executors.broker_release import (
@@ -262,6 +263,7 @@ class CiWatch:
 
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._transport, self._at, self._remarks = transport, 0.0, RemarkWatch()
+        self._restore = True
 
     async def poke(self) -> None:
         if time.monotonic() < self._at:
@@ -275,6 +277,9 @@ class CiWatch:
             except Exception as exc:
                 log.warning("remarks of released cards: %s", type(exc).__name__)
             try:
+                if self._restore:  # legacy direct submissions predate the atomic queue entry
+                    await restore_reviews()
+                    self._restore = False
                 await retry_releases(client)
             except Exception as exc:
                 log.warning("retry of release requests: %s", type(exc).__name__)
