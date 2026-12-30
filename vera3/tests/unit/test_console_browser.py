@@ -1495,7 +1495,7 @@ async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, p
         await off.wait_for()
         assert await content.get_by_text("Следующий запуск ·").count() == 0
         await content.get_by_role("button", name="Настроить", exact=True).click()
-        await window(page, "team").locator(".inspector").get_by_text(
+        await page.get_by_role("dialog", name="Настройка процесса", exact=True).get_by_text(
             "Плановые запуски на этом сервере выключены").wait_for()
         await page.keyboard.press("Escape")
     # запуск вручную доступен в любом случае
