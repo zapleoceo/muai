@@ -12,6 +12,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors.broker_ci_github import ci_state, full_ci
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
+from vera_shared.office.executors.broker_direct_review import direct_review, ready
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.executors.broker_release import (
     MAX_NOTE,
@@ -52,6 +53,7 @@ class _Release:
     url: str
     check: CiCheck
     hand_in: HandIn
+    direct: bool = False
 
 
 async def _pending(s: AsyncSession, row: RoomTaskRow) -> _Release | None:
@@ -62,6 +64,9 @@ async def _pending(s: AsyncSession, row: RoomTaskRow) -> _Release | None:
     if ((until and until > utc_naive_now()) or (await owner_block(s, row)).active
             or await attestation_for(s, row.room, row.task_id)):
         return None
+    if direct := await direct_review(s, row, queued=True):
+        return _Release(row.task_id, row.fencing_token, direct.queue_id, direct.review_id,
+                        direct.release_id, direct.sender, direct.url, direct.check, direct.hand_in, True)
     event = RoomTaskEventRow
     latest = select(func.max(event.id)).where(
         event.room == row.room, event.task_id == row.task_id,
@@ -138,7 +143,11 @@ async def retry_releases(client: httpx.AsyncClient) -> None:
                 candidate = await _pending(s, row) if row is not None else None
                 if candidate is None or not await owner_allowed(s, owner, candidate.hand_in.project):
                     continue
-            if (await ci_state(client, candidate.check, exact_pr=True)).outcome == "green":
-                await _deliver(candidate, owner)
+            if candidate.direct:
+                if not await ready(client, candidate.check):
+                    continue
+            elif (await ci_state(client, candidate.check, exact_pr=True)).outcome != "green":
+                continue
+            await _deliver(candidate, owner)
         except Exception as exc:  # A failed lookup must not stall the CI watch or another card.
             log.warning("retry of release for %s: %s", key, type(exc).__name__)
