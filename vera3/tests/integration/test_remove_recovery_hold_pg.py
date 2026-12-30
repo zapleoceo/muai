@@ -1,10 +1,11 @@
-"""Migration 162 removes the barrier, preserves work and can be rolled back."""
+"""Migration 163 removes the barrier, preserves work and can be rolled back."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 pytestmark = [
@@ -12,6 +13,7 @@ pytestmark = [
                        reason="Postgres and RUN_INTEGRATION_TESTS=1 required"),
     pytest.mark.asyncio,
 ]
+TEST_DB_URL = os.environ.get("TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
 VERSION = "163_remove_recovery_hold"
 
@@ -22,6 +24,22 @@ async def _apply(db, path: Path) -> None:
     for statement in body.split(";"):
         if statement.strip().upper() not in ("", "BEGIN", "COMMIT"):
             await db.execute(text(statement))
+
+
+@pytest_asyncio.fixture
+async def pg_db(monkeypatch, pg_schema_reset):
+    monkeypatch.setenv("TOKEN_SECRET", "test-secret-for-integration")
+    monkeypatch.setenv("DATABASE_URL", TEST_DB_URL)
+    import vera_shared.db.engine as engine_mod
+    from vera_shared.db.engine import close_engine, get_session, init_engine
+
+    if engine_mod._engine is not None:
+        await close_engine()
+    engine = await init_engine(TEST_DB_URL)
+    async with engine.begin() as conn:
+        await pg_schema_reset(conn)
+    yield get_session
+    await close_engine()
 
 
 async def _present(db) -> bool:
