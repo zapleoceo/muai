@@ -43,7 +43,7 @@ def _paused(row, label):
 async def _guard(db, row):
     labels = await attention_map(db, [row], utc_naive_now())
     if _paused(row, labels[row.room, row.task_id]):
-        raise TaskBusy("ОТК приостановлен")
+        raise TaskBusy("Карточка приостановлена: пауза, передача или вопрос владельцу")
 
 
 KINDS = ("qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed")

@@ -84,7 +84,7 @@ async def test_registry_lists_every_kind_and_marks_read_only(broker):
     assert rule(data, "service:triage-poll")["schedule"]["seconds"] == 5
     assert rule(data, "service:media-poll")["schedule"]["seconds"] == 3
     assert rule(data, "service:office-closure-notices")["enabled"] is None
-    assert rule(data, "service:mcp-code-review")["schedule"]["seconds"] == 3600
+    assert not [r for r in data["rules"] if r["id"] == "service:mcp-code-review"]
     assert rule(data, "service:voice-worker")["last"] is None
     catalog = rule(data, "service:broker-catalog")
     assert catalog["schedule"]["seconds"] == 86400 and "03:00" in catalog["note"]

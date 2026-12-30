@@ -26,7 +26,7 @@ from vera_shared.timeutil import utc_naive_now
 NAMED = """post task_open task_claim task_finish ask_owner task_get task_update room_post room_inbox
 room_history room_task_open room_task_claim room_task_update room_task_progress room_task_state
 room_task_history room_task_wait room_task_release room_task_cancel room_task_image room_task_qa_submit
-room_task_qa_take room_task_qa_verdict room_task_qa_no_code room_task_ask room_task_answer_ack
+room_task_ask room_task_answer_ack
 room_task_questions room_task_handoff room_task_handoff_accept room_task_handoff_decline room_task_attest
 room_task_attested_complete room_task_personal room_task_outgoing room_closure_notice
 room_task_metadata_correct""".split()
@@ -39,7 +39,6 @@ LISTS = {
     "inbox": ([{}], "plain"), "room_inbox": ([{}], "plain"), "room_inbox_wait": ([{"timeout_s": 0}], "plain"),
     "room_history": ([{}], "plain"), "room_tasks": ([{}, {"queue": "open"}], "plain-"),
     "room_task_inventory": ([{}], "plain-"), "room_task_changes": ([{"after_id": 0}], "plain-"),
-    "room_task_qa_available": ([{}], "plain-"),
     "machine_sessions": ([{}, {"computer": "acer"}], "plain-"),
 }
 NEXT = ("task_next", "room_task_next")

@@ -219,24 +219,14 @@ async def test_opencode_is_a_subscription_for_billing():
     assert usage_receipts.billing_evidence({}, "opencode-sub") == ("subscription", None)
 
 
-async def test_hourly_filter_and_only_first_urgent_wakes(sqlite_db, monkeypatch):
-    from vera_mcp import qa_tools
+async def test_hourly_filter_and_urgent_submissions(sqlite_db):
     from vera_shared.db.models_room import RoomTaskRow
 
-    wakes = []
-    monkeypatch.setattr(qa_tools, "client_of", lambda ctx: "dot")
-    monkeypatch.setattr(qa_tools, "wake_review", lambda: wakes.append(True))
-
-    async def ready(_repo: str, _pr: int, sha: str) -> tuple[str, bool]:
-        return sha, False
-
-    monkeypatch.setattr(qa_tools, "last_sha", ready)
     await setup_dev(sqlite_db)
-    args = {**KEY, "ctx": None, "repo": "muai", "pr": 12, "sha": SHA, "fencing_token": 1}
+    args = {**HELD, "repo": "muai", "pr": 12, "sha": SHA}
     before = qa.utc_naive_now()
     cutoff = before - qa.timedelta(seconds=2)
-    await qa_tools.room_task_qa_submit(**args)
-    assert not wakes
+    await qa_submit.submit(**args)
     assert not await qa_queue.pending("main", urgent_only=True, review_only=True)
     assert not await qa_queue.pending("main", cutoff=cutoff, review_only=True)
     assert await qa_queue.pending("main", cutoff=qa.next_hour(before), review_only=True)
@@ -247,14 +237,13 @@ async def test_hourly_filter_and_only_first_urgent_wakes(sqlite_db, monkeypatch)
         assert row.lease_until >= before + qa_independence.LEASE
     await tasks.claim(room="main", task_id="urgent", agent="dot", lease_seconds=120)
     urgent = {**args, "task_id": "urgent"}
-    assert (await qa_tools.room_task_qa_submit(**urgent))["status"] == "qa_not_required"
+    assert (await qa_submit.submit(**urgent))["status"] == "qa_not_required"
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "urgent"))
         row.priority = 0
         await record_event(db, room="main", task_id="urgent", kind="qa_required")
-    result = await qa_tools.room_task_qa_submit(**urgent)
-    assert await qa_tools.room_task_qa_submit(**urgent) == result
-    assert wakes == [True]
+    result = await qa_submit.submit(**urgent)
+    assert result["urgent"] and (await qa_submit.submit(**urgent))["revision"] == result["revision"]
     assert [i["task_id"] for i in await qa_queue.pending("main", urgent_only=True)] == ["urgent"]
 
 

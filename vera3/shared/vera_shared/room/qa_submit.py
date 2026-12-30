@@ -50,7 +50,7 @@ async def _submitter_row(db, room: str, task_id: str, agent: str, fencing_token:
 
 
 def _link(row: RoomTaskRow, repo: str, pr: int, sha: str) -> None:
-    """Доска и письма CI узнают PR карточки по ссылке: заявки в ОТК с его номером у неё нет."""
+    """Доска и письма CI узнают PR карточки по ссылке: другой записи с его номером у неё нет."""
     refs = list(row.refs or ())
     if len(refs) < MAX_REFS and (repo, pr) not in pulls_of(refs):
         row.refs = [*refs, {"kind": "url", "ref": f"https://github.com/{GITHUB_OWNER}/{repo}/pull/{pr}", "excerpt": sha}]
@@ -68,6 +68,31 @@ async def may_read_pr(*, room: str, task_id: str, agent: str, fencing_token: int
         # A late holder may qualify for ordinary submission, but this lookup alone must not extend the lease.
         await db.rollback()
         return allowed
+
+
+async def hand_in(*, room, task_id, agent, fencing_token, repo, pr, sha, instance=None):
+    """Сдать PR в выпуск. Проверки кода нет: ни заявки, ни заключения сдача не создаёт."""
+    if repo not in REPOS or not SHA.fullmatch(sha) or type(pr) is not int or pr < 1:
+        raise ValueError("Нужны репозиторий, номер PR и полный SHA")
+    async with get_session() as db:
+        row, releasing = await _submitter_row(db, room, task_id, agent, fencing_token, instance)
+        _expected_repo(row, repo)
+        handed = {"action": HAND_IN, "repo": repo, "pr": pr, "refs": list(row.refs or ())}
+        own = bool(room == "main" and not releasing and not is_personal(row) and submitted_pull(row, handed))
+        # Выпуск читает каждую сдачу: повтор того же SHA другой записи не оставляет.
+        await record_event(db, room=room, task_id=task_id, kind="metadata_updated", agent=agent,
+                           fencing_token=row.fencing_token, data={**handed, "sha": sha} if own else handed)
+        if releasing:
+            return {"status": "qa_not_required",
+                    "release": "Сервер ведёт и этот PR. Карточка закроется, когда готовы все её PR."}
+        if not own:
+            return {"status": "qa_not_required"}
+        await _guard(db, row)
+        _link(row, repo, pr, sha)
+        if not rule_for(repo, pr):
+            return {"status": "qa_not_required"}
+        return {"status": "qa_not_required",
+                "release": "PR сдан в автовыпуск: сервер сольёт его по зелёному CI, выложит и закроет карточку."}
 
 
 async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance=None):

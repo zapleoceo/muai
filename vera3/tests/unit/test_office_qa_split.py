@@ -26,6 +26,7 @@ FUNCTIONS = {
     "qa_submit": {
         "may_read_pr": "async *, room, task_id, agent, fencing_token, repo, instance=None",
         "submit": "async *, room, task_id, agent, fencing_token, repo, pr, sha, instance=None",
+        "hand_in": "async *, room, task_id, agent, fencing_token, repo, pr, sha, instance=None",
     },
     "qa_checkout": {
         "artifact_matches": "artifact, run",

@@ -56,9 +56,6 @@ LOOPS = {  # имя цикла в `background.specs` → (название, гд
 #: Циклы других служб и внешние правила. Значения взяты из кода и docs, живой проверки у Пульта нет.
 SERVICES = [
     ("service:mcp-events", "Доставка событий MCP подписчикам", 5, "vera3/services/mcp/src/vera_mcp/events_loop.py", "docs/mcp-events.md"),
-    ("service:mcp-code-review", "Проверка кода Офисом через MCP", 3600,
-     "vera3/services/mcp/src/vera_mcp/qa_worker.py",
-     "по границе часа UTC; срочные сдачи могут разбудить цикл раньше; новые сдачи могут идти в ОТК Пульта"),
     ("service:gmail-poll", "Опрос почтовых ящиков Gmail", 10, "vera3/services/ingestor-gmail/src/ingestor_gmail/mailbox_poll.py", "GMAIL_POLL_S"),
     ("service:slack-poll", "Опрос Slack", 300, "vera3/services/ingestor-slack/src/ingestor_slack/poller.py", "SLACK_POLL_S"),
     ("service:claude-session-worker", "Разбор очереди сессий Claude Code", 30,

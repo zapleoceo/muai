@@ -1,8 +1,9 @@
 """The server reviewer reads the whole diff of the exact revision or names why it cannot. Never a pass on doubt."""
 import httpx
 import pytest
+from sqlalchemy import select
 from vera_mcp import qa_tools, qa_worker
-from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import qa_coverage, tasks
 from vera_shared.room.qa import latest
 from vera_shared.room.task_errors import StaleLease, TaskBusy
@@ -301,9 +302,10 @@ async def test_a_hand_in_takes_the_last_sha_and_only_from_the_holder(sqlite_db, 
             await hand_in
     else:
         result = await hand_in
-        assert result["status"] == "qa_submitted" and ("draft" in result) == (case == "draft")
+        assert result["status"] == "qa_not_required" and ("draft" in result) == (case == "draft")
         assert result.get("sha") == ("c" * 40 if case == "moved" else None)
     assert reads == ([("muai", 12, HEAD)] if read else [])
     async with sqlite_db() as db:
-        event = await latest(db, await db.get(RoomTaskRow, ("main", "t1")))
+        assert await latest(db, await db.get(RoomTaskRow, ("main", "t1"))) is None  # проверку сдача не создаёт
+        event = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "metadata_updated"))
         assert (event and event.data["sha"]) == {"moved": "c" * 40, "draft": HEAD}.get(case)
