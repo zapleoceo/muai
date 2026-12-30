@@ -901,6 +901,21 @@ async def test_next_pr_is_released_in_the_same_card_which_closes_after_both(sqli
     assert [e.data["pr"] for e in await _events(sqlite_db, "metadata_updated") if e.data.get("step") == "deployed"] == [7, 8]
 
 
+async def test_next_pr_outside_the_release_rule_does_not_keep_the_card(sqlite_db, quick, monkeypatch) -> None:
+    monkeypatch.setenv("OFFICE_AUTO_RELEASE", "muai#7")
+    full = await _waits_for_full_run(sqlite_db, quick)
+    await _next_pr(quick)
+    await _ticks(quick, 2)
+    assert (await _card(sqlite_db)).lease_holder == NAME
+    assert (await _steps(sqlite_db)).count("dropped") == 1
+    full.update(status="completed", conclusion="success")
+    await _ticks(quick, 3)
+    card = await _card(sqlite_db)
+    assert card.status == "open" and card.lease_holder is None
+    assert "PR #8" in card.note and "нет действующего правила автовыпуска" in card.note and MERGE in card.note
+    assert quick.calls == ["merge"]
+
+
 @pytest.mark.parametrize("second_red", [False, True])
 async def test_rest_named_by_the_first_pr_outlives_the_next_one(sqlite_db, quick, second_red) -> None:
     quick.pr["body"] = "Не закрывать: замер на Acer"

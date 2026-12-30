@@ -172,7 +172,7 @@ async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pu
 
 
 async def releases() -> list[Release]:
-    """Сданные PR включённых репозиториев, срочные первыми."""
+    """Сданные PR включённых репозиториев, срочные первыми. Неподходящие PR возвращаем с причиной."""
     async with get_session() as s:
         found = [(card.row, pull, tuple(steps)) for card in (await _taken(s, ACCESS_ROOM)).values()
                  for pull, steps in card.pulls.items()]
@@ -182,7 +182,14 @@ async def releases() -> list[Release]:
             groups.setdefault(pull, []).append(Card(
                 row.task_id, row.fencing_token, row.priority if row.priority is not None else 2,
                 row.lease_holder == NAME, *pull, steps))
-    ready = [Release(rule, pr, tuple(cards)) for (repo, pr), cards in groups.items() if (rule := rule_for(repo, pr))]
+    ready = []
+    for (repo, pr), cards in groups.items():
+        if rule := rule_for(repo, pr):
+            ready.append(Release(rule, pr, tuple(cards)))
+        else:
+            for card in cards:
+                if card.ours:
+                    await give_back(card, f"PR #{pr} ({repo}): нет действующего правила автовыпуска.")
     return sorted(ready, key=lambda release: min(card.priority for card in release.cards))
 
 
@@ -301,9 +308,12 @@ async def give_back(card: Card, reason: str, *, urgent: bool = False) -> bool:
     Другой её PR ещё в работе: причину узнаёт прежний держатель, а карточка вернётся после этого PR."""
     try:
         async with held(card) as (s, row):
+            card_now = (await _taken(s, row.room, Task.task_id == row.task_id))[row.task_id]
+            if (card.repo, card.pr) not in card_now.pulls:
+                return False
             if urgent:
                 row.priority, row.auto_pickup = 0, True
-            text, card_now = f"{RETURN} {reason}", (await _taken(s, row.room, Task.task_id == row.task_id))[row.task_id]
+            text = f"{RETURN} {reason}"
             if others := [pull for pull in card_now.pulls if pull != (card.repo, card.pr)]:
                 now = utc_naive_now()
                 await _journal(s, row, card, DROPPED, text, now, {})
