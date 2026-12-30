@@ -63,7 +63,9 @@ async def test_work_fact_selection_comes_only_from_the_project_prompt(sqlite_db,
     rows = [_row(1, "slack", "work/reader")]
     policy, ids = await work_memory.guidance(rows)
     assert "даты и числа" in policy and ids == {1}
-    custom = "Сохраняй только подтверждённые сроки набора."
+    final_rule = "\nСохраняй только подтверждённые сроки набора."
+    custom = "Правило. " * 200
+    custom = custom.ljust(2000 - len(final_rule)) + final_rule
     async with sqlite_db() as db:
         db.add(ConsoleStudioItemRow(kind=PROJECT_RULES_KIND, id="itstep", body={"text": custom}))
         await db.commit()
