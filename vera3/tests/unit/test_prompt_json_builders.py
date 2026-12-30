@@ -157,7 +157,6 @@ ALLOWED = {
     # Ниже маскирования целого запроса не было и раньше: поля отбирает сам модуль.
     (CONSOLE + "department/decision.py", "context"): "событие и документы скрыты при чтении",
     (CONSOLE + "studio_team/engine.py", "context"): "источники Студии",
-    (CONSOLE + "financier/agent.py", "catalog"): "каталог из кода",
 }
 
 

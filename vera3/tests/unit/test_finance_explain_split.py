@@ -39,6 +39,8 @@ FUNCTIONS = {
     "explain_write": {
         "code_ready": ["tx_ids", "refusal"],
         "write_code": ["tx_ids", "explanation", "rule", "refs", "refusal"],
+        "agent_text": ["kind", "category", "amount"],
+        "write_agent": ["s", "tx", "kind", "explanation", "refs", "remember"],
         "undone": ["tx_ids"],
         "rollback": ["run_id"],
     },
@@ -66,7 +68,7 @@ def test_every_external_function_kept_its_place_and_parameters():
     for name, expected in FUNCTIONS.items():
         assert _own_functions(importlib.import_module(f"{PACKAGE}.{name}")) == expected, name
     names = [function for functions in FUNCTIONS.values() for function in functions]
-    assert len(names) == len(set(names)) == 25  # каждая функция ровно в одном модуле
+    assert len(names) == len(set(names)) == 27  # каждая функция ровно в одном модуле
 
 
 def test_constants_moved_with_their_functions():
