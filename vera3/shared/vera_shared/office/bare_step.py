@@ -32,8 +32,8 @@ _FILLER = (r"а|и|ну|так|да|нет|не|ли|или|либо|or|and|not|
            r"ему|ей|им|туда|сюда|it|this|that|these|them|him|her|all|the|сейчас|уже|теперь|тогда|сразу|пока|потом|позже|"
            r"сегодня|завтра|now|then|later|today|tomorrow|already|оставить|оставляем|оставим|подождать|подожд[её]м|жд[её]м|"
            r"keep|wait|leave|готово|готов|готова|сделано|done|ready|ok|okay|ок|пожалуйста|please|точно|навсегда|" + _ACCESS)
-_STEP = re.compile("|".join((_DELETE, _SEND, _WRITE, _GRANT, _PAY, _TRANSFER)))
-_WORDS = re.compile("|".join((_STEP.pattern, _FILLER)))
+_STEP = re.compile("|".join((_DELETE, _GRANT)))
+_WORDS = re.compile("|".join((_STEP.pattern, _FILLER, _SEND, _WRITE, _PAY, _TRANSFER)))
 _SENDS, _WRITES = re.compile(f"{_SEND}|{_WRITE}"), re.compile(_WRITE)
 _PERSONS, _TIMES = re.compile(_PERSON), re.compile(_WHEN)
 _OPEN, _NAMED = re.compile(_GRANT_ALONE), re.compile(_ACCESS)
@@ -50,10 +50,8 @@ _DATA = (r"\bбаз[аеуы]\b|архив|б[эе]кап|резервн|акк?
          r"\bдокументы\b|\bотзывы\b|\bзаметки\b|\bмедкарты\b|\bdocuments\b|\breviews\b|\bnotes\b")
 _DATA_RE = re.compile(_DATA)
 #: What makes the subject from another sentence the owner's: a person, an access, real data, a payment.
-_SUBJECT = ((_SENDS, re.compile(r"письм|клиент|заказчик|партн[её]р|подрядчик|\bmail|letter|\bclient|customer")),
-            (re.compile(_GRANT), re.compile(r"доступ|\bправ|парол|ключ|токен|секрет|access|permission|password|\bkey|token|secret")),
-            (re.compile(_DELETE), _DATA_RE),
-            (re.compile(_PAY), re.compile("")))
+_SUBJECT = ((re.compile(_GRANT), re.compile(r"доступ|\bправ|парол|ключ|токен|секрет|access|permission|password|\bkey|token|secret")),
+            (re.compile(_DELETE), _DATA_RE))
 #: Whose data it is: «Черновики писем клиентов» are the clients' mail, the word is never cut out with the thing before it.
 _OWNED = r"(?:клиентов|пользователей|заказчиков|партн[её]ров|людей|сотрудников|clients|customers|users)\b"
 #: What is made for a test may be deleted by the agents: the thing itself is cut out, what stands beside it still counts.

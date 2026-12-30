@@ -140,7 +140,8 @@ async def test_recovery_protects_holds_and_rechecks_after_resume(sqlite_db):
     await st.put(jobs.DELIVERY, "10", existing)
     await delivery_recovery.recover_deliveries()
     assert await st.find(jobs.DELIVERY, "10") == existing
-    for i in range(1, 10):
+    assert (await st.find(jobs.DELIVERY, "4"))["state"] == "queued"
+    for i in (1, 2, 3, 5, 6, 7, 8, 9):
         assert not await st.find(jobs.DELIVERY, str(i)), i
     await add(sqlite_db, event("owner", "resumed", agent="owner", data={"by": "owner"}))
     await delivery_recovery.recover_deliveries()
@@ -464,17 +465,15 @@ async def test_a_failed_delivery_returns_by_hand_or_when_the_card_has_changed(sq
     if change in ("released", "old_release"):
         shift = timedelta(minutes=5 if change == "released" else -5)
         await add(sqlite_db, event("stopped", "released", at=at + shift))
-    await delivery_recovery.recover_deliveries()
-    if change in (None, "old_release", "hand"):
-        assert await st.find(jobs.DELIVERY, "99") == body
     if change == "hand":
         assert await delivery_retry.retry_delivery("stopped") == {"queued": True}
-        with pytest.raises(HTTPException):
-            await delivery_retry.retry_delivery("stopped")
+    else:
+        await delivery_recovery.recover_deliveries()
     ticket = await st.find(jobs.DELIVERY, "99")
-    if change in ("executor", "released", "hand"):
-        assert ticket["state"] == "queued" and ticket["due"] and ticket["attempt"] == 6
-        assert not {"failed_at", "failures", "failed_for"} & ticket.keys()
+    assert ticket["state"] == "queued" and ticket["due"] and ticket["attempt"] == 6
+    assert not {"failed_at", "failures", "failed_for"} & ticket.keys()
+    with pytest.raises(HTTPException):
+        await delivery_retry.retry_delivery("stopped")
 
 
 async def test_a_failure_remembers_the_executor_and_a_good_pass_forgets_it(sqlite_db):
@@ -482,7 +481,19 @@ async def test_a_failure_remembers_the_executor_and_a_good_pass_forgets_it(sqlit
     await add(sqlite_db, task("card"), event("card", "created", id=99))
     ticket = {"id": "99", "room": "main", "task": "card", "state": "queued", "at": jobs.stamp(utc_naive_now()),
               "fence": "f"}
-    await st.put(jobs.DELIVERY, "99", ticket)
-    await jobs.retry(jobs.DELIVERY, ticket, OSError("private"))
-    saved = await st.find(jobs.DELIVERY, "99")
+    for _ in range(30):
+        await st.put(jobs.DELIVERY, "99", ticket)
+        await jobs.retry(jobs.DELIVERY, ticket, OSError("private"))
+        saved = await st.find(jobs.DELIVERY, "99")
+        assert saved["state"] == "queued" and saved["due"]
+        ticket = {**saved, "fence": "f"}
+    assert saved["failures"] == 30
     assert saved["failed_for"] == "Acer_Inbox" and saved["error"] == "OSError"
+    async with sqlite_db() as db:
+        item = await db.get(ConsoleStudioItemRow, (jobs.DELIVERY, "99"))
+        row = await db.get(RoomTaskRow, ("main", "card"))
+        now = utc_naive_now()
+        await delivery._advance(db, item, row, now)
+        assert item.body["state"] == "sent"
+        jobs.finish(item, "sent", due=now)
+        assert not {"failures", "error", "retry_since", "failed_for"} & item.body.keys()

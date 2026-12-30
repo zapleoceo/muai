@@ -125,13 +125,14 @@ async def test_recover_then_claim_race_keeps_one_lease_without_extra_start(pg_db
     leases = [r for r in out[1:] if isinstance(r, dict)]
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (R, "rc"))
-        assert len(leases) == 1 and row.lease_holder is not None
-        assert all(isinstance(r, tasks.TaskBusy) for r in out[1:] if not isinstance(r, dict))
-        if not isinstance(out[0], dict):
+        assert len(leases) == 1
+        assert (row.lease_holder, row.fencing_token) == (leases[0]["lease_holder"], leases[0]["fencing_token"])
+        assert all(isinstance(r, tasks.TaskBusy) for r in out[1:] if r is not leases[0])
+        if not isinstance(out[0], dict):  # claim выиграл блокировку раньше: recover отказан
             assert isinstance(out[0], tasks.StaleLease | recovery.RecoverRefused)
 
 
-async def test_recover_start_claim_ack_flow_on_postgres(pg_db):
+async def test_recover_claim_ack_flow_on_postgres(pg_db):
     from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.room import questions, recovery, tasks
 
@@ -143,7 +144,6 @@ async def test_recover_start_claim_ack_flow_on_postgres(pg_db):
     await questions.answer(room=R, task_id="flow", qid=qid, text="да")
     await expire(get_session, "flow")
     await recovery.recover(room=R, task_id="flow", expected_fencing_token=tok, **PROOF)
-    await recovery.start(room=R, task_id="flow", expected_fencing_token=tok + 1)
     got = await tasks.claim(room=R, task_id="flow", agent="codex", lease_seconds=60)
     assert got["answered_questions"][0]["qid"] == qid
     await questions.ack(room=R, task_id="flow", qid=qid, agent="codex",

@@ -76,11 +76,16 @@ TECHNICAL = [
     "Add an index by date?", "Does the week start on Monday?", "Move the function to the common module?",
     "Which time zone is in the report?", "Show empty rows in the report?", "Is a caption under the chart needed?",
     "Do we need a retry here?", "Use a dark theme for the chart?", "Which font size in the table?"]
+RELEASED = [(kind, text) for kind, text in QUIET if kind in ("payment", "new_person")]
+QUIET = [(kind, text) for kind, text in QUIET if kind not in ("payment", "new_person")]
+LOUD = ["Удалить старую базу?", "Выдать Анне доступ к серверу?", "Прислать ключ подрядчику?",
+        "Удалить архив навсегда?", "Delete the production database?", "Grant Anna access to the server?"]
+TECHNICAL += [text for _, text in RELEASED]
 OWNER_TABLE = QUIET + [(kind, text) for text in LOUD for kind in (None, WORK)]
 
 
 def test_the_table_is_wide_enough():
-    assert len(QUIET) + len(LOUD) >= 25 and len(set(TECHNICAL)) >= 40
+    assert len(QUIET) + len(LOUD) >= 15 and len(set(TECHNICAL)) >= 40
     assert {kind for kind, _ in QUIET} == set(OWNER_KINDS)
     for text in [text for _, text in QUIET] + TECHNICAL:
         assert not owner_decides(text, None, None), text
@@ -89,7 +94,9 @@ def test_the_table_is_wide_enough():
 
 
 def test_one_list_for_every_entrance():
-    assert (*OWNER_KINDS, WORK) == KINDS == tuple(LABELS) and set(STEPS) < set(OWNER_KINDS)
+    assert tuple(LABELS) == KINDS
+    assert set(OWNER_KINDS) | {WORK, "payment", "new_person"} == set(KINDS)
+    assert set(STEPS) < set(OWNER_KINDS)
     literal = next(part for part in get_args(get_args(Matter)[0]) if part is not type(None))
     assert get_args(literal) == KINDS
     assert GUIDE in GOOD and "matter" in RESPONSE_FORMAT["json_schema"]["schema"]["properties"]
@@ -138,7 +145,7 @@ async def test_card_technical_questions_are_answered_by_agents(sqlite_db, agent,
 @pytest.mark.asyncio
 async def test_card_a_repeat_adds_a_kind_and_work_does_not_cancel_it(sqlite_db):
     first = await _card("Берём на троих?", WORK)
-    assert await _card("Берём на троих?", "payment") == first == await _card("Берём на троих?", WORK)
+    assert await _card("Берём на троих?", "access") == first == await _card("Берём на троих?", WORK)
     assert not await _card_takes(first, *AGENTS[0])
     _, changed = await questions.answer(room=R, task_id=T, qid=first, text="Берём")
     assert changed
@@ -208,7 +215,7 @@ async def test_inbox_keeps_the_kind_and_a_repeat_only_adds_the_owner(sqlite_db):
     async with get_session() as db:
         item = await db.get(Item, (KIND, "1"))
         item.body = {**item.body, "revisit": {"state": "queued"}}  # a question read again keeps its own marks
-    for kind, stored, owner in ((WORK, WORK, None), ("payment", "payment", True), (WORK, "payment", True), (None, "payment", True)):
+    for kind, stored, owner in ((WORK, WORK, None), ("access", "access", True), (WORK, "access", True), (None, "access", True)):
         async with get_session() as db:
             assert await request_clarification(db, 1, "Берём на троих?", matter=kind)
         body = await _question(1)

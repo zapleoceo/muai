@@ -39,7 +39,7 @@ from dashboard.console.writer_kind import is_executor
 log = logging.getLogger(__name__)
 SILENT = timedelta(minutes=15)
 HISTORY = timedelta(minutes=30)
-MAX_REQUESTS = 3
+MAX_REQUESTS = 100
 
 
 def _check_at(client, seen):
