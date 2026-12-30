@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Annotated
 
 from fastapi import Query
-from sqlalchemy import String, cast, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
@@ -57,20 +57,35 @@ async def _model_failed(s: AsyncSession, ids: list[int]) -> dict[int, bool]:
     return {ident: not all(found.values()) for ident, found in passes.items()}
 
 
+async def _media_refs(s: AsyncSession, refs: set[str]) -> set[str]:
+    # Only canonical bigint strings matched the old join. Keep the indexed events.id numeric.
+    ids = []
+    for ref in refs:
+        if not ref or len(ref) > 20 or not ref.removeprefix("-").isdecimal():
+            continue
+        ident = int(ref)
+        if str(ident) == ref and -(2**63) <= ident < 2**63:
+            ids.append(ident)
+    if not ids:
+        return set()
+    recognized = await s.scalars(select(Event.id).where(Event.id.in_(ids), _RECOGNIZED))
+    return {str(ident) for ident in recognized}
+
+
 async def _facts(s: AsyncSession, samples: list[tuple[int, int | None, bool]]) -> list[Row]:
     result: list[Row] = []
     for start in range(0, len(samples), _CHUNK):
         part = {ident: (ms, ok) for ident, ms, ok in samples[start:start + _CHUNK]}
         asked = await _model_failed(s, list(part))
-        rows = await s.execute(
+        rows = (await s.execute(
             select(Item.id, Item.source, Item.received_at, Item.kv_receipt, Item.kv_job,
-                   _RECOGNIZED)
-            .outerjoin(Event, (Item.source_kind == "event") & (cast(Event.id, String) == Item.source_ref))
-            .where(Item.id.in_(part)))
-        for ident, source, received, receipt, job, media in rows:
+                   Item.source_kind, Item.source_ref)
+            .where(Item.id.in_(part)))).all()
+        media = await _media_refs(s, {r.source_ref for r in rows if r.source_kind == "event"})
+        for ident, source, received, receipt, job, kind, ref in rows:
             ms, ok = part[ident]
             result.append({"source": source or "unknown", "received_at": received, "receipt": receipt, "job": job,
-                           "media": bool(media), "ms": ms, "ok": ok,
+                           "media": kind == "event" and ref in media, "ms": ms, "ok": ok,
                            "asked": ident in asked, "failed": asked.get(ident, False)})
     return result
 
