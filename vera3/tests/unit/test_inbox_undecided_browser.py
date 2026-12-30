@@ -122,9 +122,9 @@ async def test_board_shows_holders_and_assignees_without_a_selector(served, chro
         await page.get_by_role("button", name="Обновить раздел").click()
         board = browser.view(page, "tasks")
         await expect(board.locator(".kcard")).to_have_count(3)
-        await expect(board.locator('[data-task="A"] .kwho')).to_have_text("Codex")
+        await expect(board.locator('[data-task="A"] .kwho .kname')).to_have_text("Codex")
         for key in ("B", "C"):
-            await expect(board.locator(f'[data-task="{key}"] .kwho')).to_have_text("Дот")
+            await expect(board.locator(f'[data-task="{key}"] .kwho .kname')).to_have_text("Дот")
         await expect(board.locator(".kbar select")).to_have_count(0)
         await expect(board.locator(".kbar").get_by_role("searchbox")).to_be_visible()
         assert await browser.no_sideways_scroll(page)

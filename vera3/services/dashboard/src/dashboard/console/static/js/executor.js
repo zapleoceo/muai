@@ -26,6 +26,9 @@ const heldBy = ({holder}) => holder && (holder.agent !== "vera" || holder.sessio
 /** Один человек за карточкой: держатель, а если её никто не держит, назначенный. */
 export function executorOf(item) {
   const id = heldBy(item), closed = FINAL.includes(item.state);
+  if (item.holder?.agent === "office-release" && !item.holder.session && !item.holder.passport?.name) {
+    return {id, role:"Служба", name:"Автовыкладка", kind:"release", model:null, face:null, agent:id};
+  }
   if (id) return who(id, notStarted(item) ? "Назначен" : "Исполнитель", item.holder, item.holder.passport, ownFace(item.holder.agent));
   // Никто не держит, а карточка на проверке: прежний исполнитель сейчас не работает, проверяющего называет этап.
   if (item.board_stage === "check") return null;
@@ -43,3 +46,15 @@ export const executorPill = ({name, model}, face = null) =>
 
 /** Роль словом и плашка. */
 export const executorLine = (person) => h("span", {class: "executor-line"}, person.role, " ", executorPill(person));
+
+/** A named coordinator is not evidence of an active lease. Keep historical cards intact. */
+export function cardExecutor(item) {
+  const person = executorOf(item);
+  if (heldBy(item) || FINAL.includes(item.state)) return person;
+  const action = item.board_action;
+  const actor = action?.actor || item.waits_for?.agent;
+  const owner = actor ? (low(actor) === "pm" ? "PM" : agentName(actor)) :
+    (person?.id === "pm" && low(item.responsible) !== "pm" ? null : person?.name) || (["check","release"].includes(item.board_stage) ? action?.role : null);
+  return {kind:"vacant", role:"Без исполнителя", name:owner || "Без исполнителя", owner,
+    model:null, face:null, nobody:true};
+}

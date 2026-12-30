@@ -303,6 +303,12 @@ async def test_board_names_the_executor_once(served, chromium, width):
     me = {"agent": "claude", "session": "Acer_Project_Cleanup", "account": None, "lease_until": _at(hours=1),
           "passport": {"name": "Claude, Acer: Порядок", "model": "Claude Opus 5.6"}}
     items = [
+        _row("release", "in_progress", "в работе", "DOT", {"agent": "office-release", "session": None},
+             progress_text="PR #1439 слит, жду выкладку"),
+        _row("ci", "unassigned", "никто не взял", "PM", board_action={"role": "Ожидание", "actor": "PM",
+             "condition": "Нужно подтверждение GitHub"}),
+        _row("tiny", "waiting", "ждёт", "PM", board_stage="waiting", board_action={"role": "Подготовка", "actor": "pm",
+             "condition": "PM ещё не записал рабочую оценку с обоснованием."}),
         _row("same", "in_progress", "в работе", "acer_project_cleanup", me),
         _row("two", "in_progress", "в работе", "DOT", me, assignee={"name": "Дот", "model": "GPT-6.1 Sol"}),
         _row("until", "waiting", "ждёт до срока", "Codex_Asus", waiting_until=_at(hours=4)),
@@ -318,11 +324,21 @@ async def test_board_names_the_executor_once(served, chromium, width):
         board = browser.view(page, "tasks").locator(".board")
         for ident, name in {
             "same": "Claude, Acer: Порядок", "two": "Claude, Acer: Порядок", "until": "Codex Asus",
-            "free": "Не назначен", "stop": "Дима",
+            "free": "Без исполнителя", "stop": "Дима",
         }.items():
-            await expect(board.locator(f"[data-task={ident}] .kwho")).to_have_text(name)
+            await expect(board.locator(f"[data-task={ident}] .kwho .kname")).to_have_text(name)
+        await expect(board.locator("[data-task=two] .kwho small")).to_have_text("Claude Opus 5.6")
+        service = board.locator("[data-task=release]")
+        await expect(service.locator(".kname")).to_have_text("Автовыкладка")
+        await expect(service).to_contain_text("жду выкладку")
+        await expect(service).not_to_contain_text("модель неизвестна")
+        for ident, reason in (("ci", "подтверждение GitHub"), ("tiny", "рабочую оценку")):
+            pending = board.locator(f"[data-task={ident}]")
+            await expect(pending.locator(".kwho small")).to_have_text("Без исполнителя")
+            await expect(pending.locator(".kname")).to_have_text("PM")
+            await expect(pending).to_contain_text(reason)
         await expect(board).not_to_contain_text("Acer_Project_Cleanup")
-        await expect(board).not_to_contain_text("Отвечает")
+        await expect(board.locator("[data-task=two]")).not_to_contain_text("Отвечает")
         await expect(board.locator("[data-task=two]")).not_to_contain_text("Дот")
         for theme in ("dark", "light"):
             await page.evaluate("dark => document.body.classList.toggle('dark', dark)", theme == "dark")

@@ -2,11 +2,11 @@
  * Всё остальное живёт в открытой карточке. */
 import { batchText } from "../batch-stage.js";
 import { h } from "../dom.js";
-import { executorOf } from "../executor.js";
+import { cardExecutor } from "../executor.js";
 import { hoursLabel } from "../format.js";
 import { avatar } from "../portraits.js";
 import { taskKey } from "../store.js";
-import { agentName, firstSentence, statusText, statusTitle } from "../ui.js";
+import { firstSentence, statusText, statusTitle } from "../ui.js";
 import { NEEDED, NEEDS } from "./kanban-links.js";
 import { finished, moment } from "./task-state.js";
 import { gist, lead } from "./task-words.js";
@@ -17,11 +17,7 @@ const short = (text) => text && (gist(text) ?? lead(text) ?? firstSentence(text,
 
 /** Имя как в «Агенты → Команда». Пока исполнителя нет, видно, за кем ход. */
 export function doer(item) {
-  const person = executorOf(item), action = item.board_action;
-  if (person && person.id !== "pm") return person;
-  const next = action?.actor ? agentName(action.actor) : ["check", "release"].includes(item.board_stage) ? action?.role : null;
-  const awaited = item.board_stage === "waiting" && item.waits_for?.agent;
-  return { name: next || (awaited ? agentName(awaited) : "Не назначен"), model: null, face: null, nobody: !next && !awaited };
+  return cardExecutor(item) ?? {name:"Не назначен", nobody:true};
 }
 
 /** «С 14:21 · осталось ≈ 2 ч»: когда взята и сколько осталось либо к какому сроку. */
@@ -43,7 +39,15 @@ export function timing(item) {
 
 /** Одна строка о том, что с карточкой сейчас, и её время. У ждущей это причина ожидания, у остановленной помеха. */
 export function update(item) {
+  const actor = cardExecutor(item);
+  if (actor?.kind === "release") {
+    return {text:short(item.progress_text || item.board_action?.condition) || "Подготовка выпуска", at:item.progress_at, kind:"report"};
+  }
   const wait = finished(item) ? null : waitFacts(item), stage = batchText(item);
+  if (actor?.kind === "vacant" && item.board_action?.condition && !item.progress_text &&
+      (!wait || (!wait.now && !item.attention_reason && !item.waits_for?.task_id))) {
+    return {text:short(item.board_action.condition), at:item.state_since, kind:"stopped"};
+  }
   const facts = wait?.kind === "missing" && stage ? null : wait;  // этап пачки уже говорит, чего ждёт карточка
   if (facts) {
     const text = facts.now ? "Мешает: " + facts.now : /^(?:жд|ожида)/i.test(facts.waits) ? facts.waits : "Ждёт: " + facts.waits;
@@ -77,6 +81,9 @@ const inside = (event) => Boolean(event.target.closest?.(".klink"));
 export function boardCard(item, { open, mark, near, pick }) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
   const person = doer(item), { text, at, kind } = update(item);
+  const meta = person.kind === "release" ? "Системная служба"
+    : person.nobody ? (person.owner ? "Без исполнителя" : null)
+    : person.model === "модель неизвестна" ? null : person.model;
   return h("li", {}, h("div", {
     class: "kcard", role: "button", tabIndex: 0, title: statusTitle(item), "data-task": item.task_id, "data-area": item.area,
     "data-revisions": item.revisions?.length ? "" : null, onclick: (event) => { if (!inside(event)) go(); },
@@ -87,7 +94,9 @@ export function boardCard(item, { open, mark, near, pick }) {
     },
   }, h("p", { class: "title" }, item.title),
   h("p", { class: "kwho", "data-nobody": person.nobody ? "" : null, title: person.model },
-    person.nobody ? null : avatar(person.face, person.model), h("span", {}, person.name)),
+    person.nobody || person.kind === "release" ? null : avatar(person.face, person.model),
+    h("span", {}, person.nobody && meta && h("small", {}, meta),
+      person.owner && "Отвечает ", h("span", {class:"kname"}, person.name), !person.nobody && meta && h("small", {}, meta))),
   h("p", { class: "ktime" }, timing(item)),
   h("div", { class: "klast", "data-kind": kind }, h("p", { title: text }, text),
     at || mark ? h("p", { class: "kfoot" }, h("span", {}, at ? moment(at) : ""), badge(item, mark, near, pick)) : null)));

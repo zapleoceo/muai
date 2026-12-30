@@ -65,7 +65,7 @@ async def test_every_stage_is_named(served, chromium, sqlite_db, on, width) -> N
             await expect(card(key, "waiting")).not_to_contain_text("в работе")
             await expect(card(key, "waiting")).not_to_contain_text("Контроль не назначен")
             assert "в работе" not in await card(key, "waiting").get_attribute("title")
-        await expect(card("st-4", "new").locator(".kwho")).to_have_text("Не назначен")
+        await expect(card("st-4", "new").locator(".kwho")).to_have_text("Без исполнителя")
         await expect(board.locator("[data-task=T-held] .klink")).to_have_count(0)
         for key, column in (("st-1", "work"), ("st-2", "waiting"), ("st-3", "waiting")):  # одна пачка
             await expect(card(key, column).locator(".klink")).to_have_text("А · 3")
