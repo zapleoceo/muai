@@ -35,7 +35,7 @@ function body(state, render, onChange) {
   const changed = (next) => { render(next); onChange?.(next); };
   if (state.source === "console") {
     const error = h("p", { class: "error", role: "alert" });
-    const off = h("button", { type: "button", class: "danger", onclick: async () => {
+    const off = h("button", { type: "button", class: "plain danger", onclick: async () => {
       off.disabled = true;
       error.textContent = "";
       try {
@@ -49,7 +49,7 @@ function body(state, render, onChange) {
       state.server_fallback
         ? h("p", { class: "faint" }, "Если убрать токен пульта, снова заработает токен из настроек сервера.")
         : null,
-      off, error];
+      h("div", { class: "toolbar" }, off), error];
   }
   if (state.source === "server") {
     return [h("p", {}, "Cloudflare подключён токеном из настроек сервера."),
@@ -58,13 +58,14 @@ function body(state, render, onChange) {
   return [h("p", { class: "faint" }, NEED), tokenForm("Подключить", changed)];
 }
 
-/** Секция «Cloudflare»; onChange — перерисовать окно после подключения или отключения. */
-export function cloudflareSection(onChange) {
-  const section = h("section", { "data-section": "cloudflare" }, h("h3", {}, "Подключение Cloudflare"));
+/** Секция «Cloudflare»; onChange — после подключения или отключения, onState — о каждом прочитанном состоянии. */
+export function cloudflareSection(onChange, onState) {
+  const section = h("section", { class: "stack", "data-section": "cloudflare" });
   let version = 0;
   function render(state) {
     version++;
-    section.replaceChildren(h("h3", {}, "Подключение Cloudflare"), ...body(state, render, onChange).filter(Boolean));
+    section.replaceChildren(...body(state, render, onChange).filter(Boolean));
+    onState(state);
   }
   section.refresh = async ({ keepInput } = {}) => {
     const current = ++version;
@@ -78,6 +79,7 @@ export function cloudflareSection(onChange) {
       if (version !== current) return;
       section.querySelector(":scope > .error")?.remove();
       section.append(h("p", { class: "error" }, failure.message));
+      onState(null);
     }
   };
   section.refresh();

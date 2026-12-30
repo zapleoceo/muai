@@ -1,7 +1,7 @@
 /** Состояния коннекторов из /api/connectors: одни подписи для Офиса и Веры. */
 export const CONNECTOR_STATES = {
   online: "На связи", silent: "Нет свежего сигнала", unlisted: "Нет привязки к пульту", unverified: "Ждём сигнал",
-  new: "Не подключён", inactive: "Отключён", connected: "Подключён", partial: "Часть ящиков недоступна",
+  new: "Не подключён", inactive: "Отключён", connected: "Подключён", partial: "Часть аккаунтов недоступна",
   expired: "Нужен повторный вход", error: "Сбой связи", unknown: "Статус недоступен",
   disconnected: "Нет связи", stale: "Нет свежего сигнала", pairing: "Ждёт привязки", connecting: "Идёт проверка",
   unsupported: "Пока недоступен",
@@ -15,3 +15,14 @@ export const needsAttention = state => !(state in CONNECTOR_STATES) || ATTENTION
 export const isConnected = state => CONNECTED.includes(state);
 /** Класс метки: ok — работает, warn — проверить, пусто — выключено владельцем. */
 export const connectorTone = state => needsAttention(state) ? "warn" : isConnected(state) ? "ok" : "";
+
+/** Слово состояния в строке «Коннекторов». Порядок — место в группе: сначала то, что требует владельца. */
+export const STATUS = {
+  login: "Нужен вход", down: "Не отвечает", checking: "Проверяется", ok: "Подключён", off: "Выключен",
+};
+const WORD = {
+  partial: "login", expired: "login", pairing: "login", connecting: "checking", unverified: "checking",
+  connected: "ok", online: "ok", new: "off", inactive: "off", unlisted: "off", unsupported: "off", replaced: "off",
+};
+export const connectorStatus = state => WORD[state] || "down";
+export const byStatus = (a, b) => Object.keys(STATUS).indexOf(a.status) - Object.keys(STATUS).indexOf(b.status);

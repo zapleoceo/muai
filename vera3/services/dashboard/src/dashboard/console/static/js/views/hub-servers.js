@@ -1,15 +1,17 @@
-/** Серверы MCP на экране «Подключения»: по категориям, с состоянием, проверкой и включением. */
+/** Серверы MCP и внешние агенты «Коннекторов»: строки по категориям и карточки с проверкой и включением. */
 import { api } from "../api.js";
-import { box, button, errorPanel, h, icon, input, sub, stamp, toast } from "../kit.js";
+import { byStatus } from "../connector-states.js";
+import { box, button, h, stamp, sub, toast } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { hubData, invalidate } from "../store.js";
-import { addCategory, addConnector, agentForm, hubConnectionStatus, hubNeedsSetup, hubSwitch, loginButton,
-  openHubConnector, rotateHubToken } from "./vera-hub-edit.js";
+import { plural } from "../ui.js";
+import { facts, statusMark } from "./connectorRow.js";
+import { agentForm, hubNeedsSetup, hubStatus, hubSwitch, loginButton, openHubConnector, rotateHubToken } from "./vera-hub-edit.js";
 
-const named = (control, title) => { control.setAttribute("aria-label", control.textContent + " " + title); return control; };
+/** Доступ к сервису стоит строкой в «Моих аккаунтах», его сервер — внутри той же карточки. */
+const ACCOUNTS = ["vera/threads", "vera/instagram"];
 
 function checkButton(item, reload) {
-  if (!item.enabled || hubNeedsSetup(item)) return null;
   const check = button("Проверить сейчас", async () => {
     check.disabled = true;
     try {
@@ -18,48 +20,55 @@ function checkButton(item, reload) {
     } catch (error) { toast(error.message, "error"); }
     finally { check.disabled = false; }
   }, "plain");
-  return named(check, item.title);
-}
-
-function server(item, reload, open) {
-  const facts = [item.checked_at && "Проверка " + stamp(item.checked_at),
-    item.last_ok_at && "Последний успех " + stamp(item.last_ok_at),
-    item.tools != null && "Инструментов " + item.tools, item.error];
-  return h("li", {class:"record vera-endpoint", "data-key":item.id}, icon("links"),
-    box("copy", h("b", {}, item.title), sub(facts.filter(Boolean).join(" · "))), hubConnectionStatus(item),
-    box("toolbar", item.enabled && item.login && item.state === "no_secret" && item.row_id && loginButton({id:item.row_id}),
-      checkButton(item, reload), named(button("Подключить", () => openHubConnector(item, reload), "plain"), item.title),
-      hubSwitch(item, reload),
-      named(button("Кому доступен", () => open("agent-access", {key:"connector:" + item.id}), "text"), item.title)));
+  return check;
 }
 
 function client(row, reload, open) {
-  return h("li", {class:"record vera-endpoint", "data-key":"client:" + row.id},
+  return h("li", {class:"cn-entry", "data-key":"client:" + row.id},
     box("copy", h("b", {}, row.name), sub(`${row.enabled ? "Включён" : "Выключен"} · токен ${row.token_prefix}…`)),
-    box("toolbar", named(button("Доступ", () => open("agent-access", {key:"client:" + row.id}), "plain"), row.name),
-      named(button("Изменить", () => agentForm(row, reload), "plain"), row.name),
-      named(button("Новый токен", () => rotateHubToken(row, reload), "plain"), row.name)));
+    box("toolbar", button("Доступ", () => open("agent-access", {key:"client:" + row.id}), "plain"),
+      button("Изменить", () => agentForm(row, reload), "plain"),
+      button("Новый токен", () => rotateHubToken(row, reload), "plain")));
 }
 
-export function hubServers(ctx) {
-  const list = h("div", {class:"stack"}, sub("Проверяем серверы…"));
-  const clients = h("ul", {class:"rows"});
-  const people = h("details", {class:"tile", hidden:true}, h("summary", {}, "Внешние агенты и токены"),
-    box("toolbar", button("Добавить агента", () => agentForm(null, name => { void refresh(); ctx.open("agent-access", {name}); }), "plain")),
-    clients);
-  const title = h("h2", {tabIndex:-1}, "Серверы MCP");
-  const search = input("Найти сервер", {type:"search", "aria-label":"Поиск серверов"});
-  let version = 0, groups = [];
+export function hubServers(ctx, page) {
+  let version = 0, groups = [], agents, message = "Проверяем серверы…";
+  const hub = {refresh, message:() => message, groups:() => groups.map(({title, rows}) => ({title,
+    items:rows.filter(row => !ACCOUNTS.includes(row.id)).map(server).sort(byStatus)}))
+    .sort((a, b) => Number(!broken(a)) - Number(!broken(b))),
+  server(id) {
+    const row = groups.flatMap(group => group.rows).find(item => item.id === id);
+    return row && server(row);
+  },
+  clients:() => ({key:"clients", title:"Внешние агенты и токены", symbol:"lock", owner:hub,
+    sub:agents ? agents.length + " " + plural(agents.length, "агент", "агента", "агентов") : "Кто подключён к Хабу",
+    draw:body => patchChildren(body, [agents
+      ? h("ul", {class:"cn-list", "aria-label":"Внешние агенты"}, ...agents.map(row => client(row, refresh, ctx.open)))
+      : h("p", {}, "Клиенты Хаба не загрузились. Обновите раздел."),
+    box("toolbar", button("Добавить агента", () => agentForm(null, name => { void refresh(); ctx.open("agent-access", {name}); }), "primary"))], true)})};
+  const broken = group => ["login", "down"].includes(group.items[0]?.status);
 
-  function paint() {
-    const text = search.value.trim().toLowerCase();
-    const found = groups.map(group => ({...group, rows:group.rows.filter(row => (row.title + " " + row.id).toLowerCase().includes(text))}))
-      .filter(group => group.rows.length);
-    patchChildren(list, found.length ? found.map(({title, rows}) => h("section", {class:"stack", "data-key":title},
-      h("h3", {}, title), h("ul", {class:"rows"}, ...rows.map(row => server(row, refresh, ctx.open)))))
-      : [sub(text ? "Совпадений нет." : "Серверов пока нет.")], true);
+  function server(item) {
+    const [status, text] = hubStatus(item), login = status === "login" && item.login && item.row_id;
+    const tools = item.tools == null ? "Сервер MCP" : item.tools + " " + plural(item.tools, "инструмент", "инструмента", "инструментов");
+    const details = () => [statusMark(status, text), item.error && !(status === "login" && item.login) && h("p", {class:"error"}, item.error),
+      facts([["Проверка", item.checked_at ? stamp(item.checked_at) : "Ещё не было"],
+        ...(item.last_ok_at ? [["Последний успех", stamp(item.last_ok_at)]] : []),
+        ...(item.tools == null ? [] : [["Инструментов", item.tools]]),
+        ["Категория", item.category]]),
+      box("toolbar", login && loginButton({id:item.row_id}), !item.enabled && hubSwitch(item, refresh),
+        item.enabled && !hubNeedsSetup(item) && checkButton(item, refresh),
+        button(status === "login" && !login ? "Подключить" : "Настроить", () => openHubConnector(item, refresh),
+          status === "login" && !login ? "primary" : "plain"),
+        button("Кому доступен", () => ctx.open("agent-access", {key:"connector:" + item.id}), "plain"),
+        item.enabled && hubSwitch(item, refresh))].filter(Boolean);
+    const action = login && loginButton({id:item.row_id}, "Войти", "plain");
+    if (action) action.setAttribute("aria-label", "Войти: " + item.title);
+    return {key:item.id, art:Object.hasOwn(item, "slug") ? item.slug : "", title:item.title, status, action, owner:hub, details,
+      sub:status === "down" ? (item.last_ok_at ? "Работал " + stamp(item.last_ok_at) : "Нет ответа")
+        : status === "checking" || (status === "login" && !item.login) ? text : tools,
+      draw:body => patchChildren(body, details(), true)};
   }
-  search.oninput = paint;
 
   async function refresh({live = false} = {}) {
     const current = ++version;
@@ -71,25 +80,15 @@ export function hubServers(ctx) {
       const ids = new Map((admin?.upstreams || []).map(row => [row.project + "/" + row.slug, row.id]));
       groups = (status?.categories || []).map(group => ({title:group.title || "Без категории", rows:group.connectors.map(row => {
         const [project, slug] = row.id.split("/");
-        return {...row, title:row.title || slug, project, slug, row_id:ids.get(row.id)};
+        return {...row, title:row.title || slug, project, slug, row_id:ids.get(row.id), category:group.title || "Без категории"};
       })}));
-      paint();
-      patchChildren(clients, admin ? (admin.agents || []).map(row => client(row, refresh, ctx.open))
-        : [h("li", {}, "Клиенты Хаба не загрузились. Обновите раздел.")], true);
-      people.hidden = false;
+      agents = admin && (admin.agents || []);
+      message = "Серверов пока нет.";
     } catch (error) {
-      if (current === version) list.replaceChildren(errorPanel(error, () => refresh()));
+      if (current !== version) return;
+      message = error.message;
     }
+    page.paint(hub);
   }
-
-  const node = h("section", {class:"vera-page stack", "data-section":"hub", "data-hub-live":""},
-    box("row between wrap", title, box("toolbar",
-      button("Добавить сервер", () => addConnector(refresh), "primary"),
-      button("Добавить категорию", () => addCategory(refresh), "plain"))), search, list, people);
-  node.addEventListener("hubchange", () => refresh({live:true}));
-  const ready = refresh({live:true});
-  return {node, refresh, ready, reveal() {
-    title.focus({preventScroll:true});
-    title.scrollIntoView({block:"start"});
-  }};
+  return hub;
 }

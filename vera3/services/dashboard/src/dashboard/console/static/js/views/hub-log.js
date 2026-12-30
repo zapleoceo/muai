@@ -1,4 +1,4 @@
-/** Журнал вызовов хаба: читается, только когда владелец его раскрыл. */
+/** Журнал вызовов хаба: читается, только когда владелец его открыл. */
 import { api, box, errorPanel, h, input, stamp, sub } from "../kit.js";
 import { callStatus, lastCallNote } from "./hub-status.js";
 
@@ -9,7 +9,7 @@ function row(call) {
 }
 
 export function hubLog() {
-  const body = box("stack");
+  const body = box("stack vera-page");
   const search = input("Агент, метод, инструмент", {type:"search", "aria-label":"Поиск по вызовам"});
   const list = box("stack");
   let events = [];
@@ -29,12 +29,14 @@ export function hubLog() {
       paint();
     } catch (error) { body.replaceChildren(errorPanel(error, load)); }
   }
-  const title = h("summary", {}, "Журнал вызовов");
-  const node = h("details", {class:"vera-page tile", "data-section":"hublog", ontoggle:() => { if (node.open) void load(); }},
-    title, body);
-  return {node, refresh:() => node.open ? load() : undefined, reveal() {
-    node.open = true;
-    title.focus({preventScroll:true});
-    node.scrollIntoView({block:"start"});
+  let opened = false;
+  return {refresh:() => opened ? load() : undefined, row() {
+    return {key:"hublog", title:"Журнал вызовов", sub:"Последние 150 вызовов", symbol:"jobs", node() {
+      if (!opened) {
+        opened = true;
+        void load();
+      }
+      return body;
+    }};
   }};
 }

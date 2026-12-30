@@ -1,44 +1,76 @@
-/** Коннекторы Офиса. Только переход в существующую форму начинает вход. */
-import { instagramSection } from "./connectorInstagram.js";
-import { h } from "../dom.js";
-import { duetWakeSection } from "./duetWake.js";
-import { sitesSection } from "./sites.js";
-import { note } from "./connectorCatalog.js";
-import { revealConnector, renderConnectorList } from "./connectorList.js";
-import { refreshConnectors } from "./connectorData.js";
+/** Аккаунты источников: чтение состояния, строки и карточки. Только переход в форму начинает вход. */
+import { api } from "../api.js";
+import { connectorLabel } from "../connector-states.js";
+import { errorPanel, fill, stamp } from "../kit.js";
+import { preserve } from "../preserve.js";
+import { plural } from "../ui.js";
+import { connectorDetails, loginLink, PURPOSE, statusOf } from "./connectorCard.js";
 import { connectorOwnerActions } from "./connectorOwnerActions.js";
+import { PERSONAL_ZALO } from "./connectorZaloPersonal.js";
 
-export { connectorAlerts } from "./connectorData.js";
+const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
+const TITLES = {zalo:"Zalo OA", [PERSONAL_ZALO]:"Личный Zalo"};
+const SILENT = ["new", "inactive", "connected", "online", "partial"];
 
-export function connectorsView(host, ctx) {
-  const root = h("div", {});
-  // Отдельно от списка: его фоновая перерисовка не должна сбивать ввод ключа и токена.
-  const sites = sitesSection();
-  const wake = h("div", {class:"connector-page"}, instagramSection(), duetWakeSection(), duetWakeSection(true));
-  host.replaceChildren(root);
+function essence(s) {
+  if (s.delivery_error || s.accounts?.some(account => account.delivery_error)) return "Доставка задерживается";
+  if (s.key === "zalo" && statusOf(s) === "ok" && s.last_seen) return "Проверен " + stamp(s.last_seen);
+  if (!SILENT.includes(s.state)) return connectorLabel(s.state);
+  const [all, words] = s.mailboxes ? [s.mailboxes, ["ящик", "ящика", "ящиков"]] : [s.accounts ?? [], ["аккаунт", "аккаунта", "аккаунтов"]];
+  if (s.state === "partial") return s.usable + " из " + s.active + " " + plural(s.active, words[0] + "а", words[2], words[2]);
+  if (all.length && s.state === "connected") return all.length + " " + plural(all.length, ...words);
+  return PURPOSE[s.key];
+}
+
+export function connectorSources(page, list) {
   const view = {
-    key:ctx.params?.key, pending:null, confirming:null, busy:false, editing:null,
-    rows:[], sequence:0, filter:"all", last:0, message:"", failure:false,
-    render:() => renderConnectorList(view, host, root, ctx, sites, wake),
-    reveal:() => revealConnector(view, root, sites),
-    refresh:options => refreshConnectors(view, root, options),
+    rows:[], editing:null, pending:null, confirming:null, busy:false, message:"", failed:false, last:0, sequence:0,
+    body:() => page.body(view), render:() => page.paint(view), open:page.open, retarget:page.retarget, refresh,
+    /** Карточку открыли заново: незаконченное в прежней к ней не относится. */
+    reset:() => { view.editing = view.confirming = null; view.message = ""; },
   };
-  Object.assign(view, connectorOwnerActions(view, root));
-  root.replaceChildren(note("Проверяем подключения…"));
-  view.refresh();
-  return {
-    reveal:view.reveal,
-    refresh(options) {
-      sites.refresh(options);
-      return view.refresh(options);
-    },
-    aim(params) {
-      view.key = params.key;
+  Object.assign(view, connectorOwnerActions(view));
+
+  async function refresh({keepInput = false, check, keepMessage = false} = {}) {
+    const body = view.body();
+    if (view.busy || (view.editing && body)) return;
+    if (keepInput && (Date.now() - view.last < 30000
+      || (body && (body.querySelector("details[open]") || view.confirming || view.pending)))) return;
+    const current = ++view.sequence;
+    view.confirming = null;
+    if (!keepMessage) view.message = "";
+    list.setAttribute("aria-busy", "true");
+    try {
+      const rows = (await api.connectors()).filter(s => PURPOSE[s.key]);
+      if (current !== view.sequence) return;
+      view.rows = rows;
+      view.last = Date.now();
+      view.failed = false;
+      const key = check || view.pending, s = key && rows.find(row => rowKey(row) === key);
+      if (s) view.message = (TITLES[key] || s.title) + " · " + connectorLabel(s.state) + "." +
+        (view.pending ? " Сверьте результат входа в открытой вкладке." : "");
       view.pending = null;
-      view.confirming = null;
-      view.filter = "all";
-      view.last = 0;
-      return view.refresh();
-    },
-  };
+    } catch {
+      if (current !== view.sequence) return;
+      view.rows = [];
+      view.failed = true;
+    } finally {
+      if (current === view.sequence) {
+        list.removeAttribute("aria-busy");
+        view.render();
+      }
+    }
+  }
+
+  const items = () => view.rows.map(s => {
+    const key = rowKey(s), status = statusOf(s), title = TITLES[s.key] || s.title;
+    return {key, art:s.key, title, status, sub:essence(s), owner:view,
+      action:status === "login" && loginLink(s, view, title),
+      draw(body) {
+        // Открытую форму не пересобираем: в ней набранное.
+        if (!view.editing) preserve(body, () => fill(body, ...connectorDetails(s, view)));
+      }};
+  });
+  return {items, refresh,
+    failure:() => view.failed ? [errorPanel(new Error("Не удалось проверить подключения."), () => refresh())] : []};
 }
