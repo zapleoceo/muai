@@ -24,7 +24,7 @@ from pathlib import Path
 
 from vera_listener import screen
 from vera_listener.pause import CHOICES
-from vera_listener.status import DEAF, IDLE, OFFLINE, PAUSED, TALKING, Status
+from vera_listener.status import DEAF, IDLE, OFFLINE, PAUSED, PTT, TALKING, Status
 
 log = logging.getLogger("listener.tray")
 
@@ -33,6 +33,7 @@ REFRESH_S = 2.0
 TOOLTIP_MAX = 127
 
 _COLORS = {
+    PTT: (235, 48, 125),
     IDLE: (110, 118, 129),      # серый — жив, тишина
     TALKING: (109, 214, 135),   # зелёный — идёт разговор
     OFFLINE: (255, 200, 100),   # жёлтый — очередь копится
@@ -84,6 +85,7 @@ def tooltip(snap: dict) -> str:
     Неисправность — сразу после счётчиков, чтобы её не отрезал предел длины;
     целиком она в меню."""
     head = {
+        PTT: "Вера записывает поручение • F23",
         IDLE: "Вера слушает",
         TALKING: "Вера пишет разговор",
         OFFLINE: "Вера слушает (нет сети)",
@@ -176,12 +178,16 @@ def run(status: Status, *, log_file: Path, queue_dir: Path,
     stop = threading.Event()
 
     def _refresh() -> None:
-        shown = None
-        while not stop.wait(REFRESH_S):
+        previous = shown = None
+        while not stop.wait(0.2 if status.ptt_enabled else REFRESH_S):
             snap = status.snapshot()
             try:
-                icon.icon = _icon_image(snap["state"])
-                icon.title = tooltip(snap)
+                if shown is None or snap["state"] != previous:
+                    icon.icon = _icon_image(snap["state"])
+                    previous = snap["state"]
+                title = tooltip(snap)
+                if icon.title != title:
+                    icon.title = title
                 # Меню собирается заранее; пересобираем, только когда текст сменился:
                 # иначе открытое меню портилось бы каждые две секунды.
                 texts = (_status_text(), _problem_text())

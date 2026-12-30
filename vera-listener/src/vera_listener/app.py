@@ -19,6 +19,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from vera_listener import ptt
 from vera_listener.capture import MIC, SYSTEM, Capture, Frame
 from vera_listener.command_audio import mic_ring_for
 from vera_listener.command_flow import CommandFlow
@@ -63,6 +64,8 @@ class Listener(Lifecycle, FramePump, SessionRecording, CommandFlow, Recognition,
         self.status = status or Status()
         self.frames: queue.Queue[Frame] = queue.Queue(maxsize=4000)
         self.jobs: queue.Queue[tuple] = queue.Queue()
+        self.ptt = ptt.create(config, self.status, self.jobs)
+        self.status.ptt_enabled = self.ptt is not None
         self.outbox = Outbox(config.queue_dir)
         self.capture = Capture(self.frames)
         self.transcriber = Transcriber(config)
