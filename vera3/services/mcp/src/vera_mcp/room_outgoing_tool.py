@@ -56,7 +56,7 @@ async def _deliver(channel: str, recipient: str, text: str) -> whatsapp_send.Res
 async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recipient: Recipient,
                              text: MessageText, ctx: Context, to: Label = "",
                              note: Reason | None = None, link: Link | None = None,
-                             owner_confirmed: bool = False, room: Room = "main",
+                             room: Room = "main",
                              instance: Instance = None, request_id: RequestId | None = None) -> dict[str, Any]:
     """Журнал писем и сообщений: кому, по какой карточке и отпечаток содержания. Подтверждение владельца или координатора не требуется. Для своего коннектора после доставки вызови sent с recipient, text и коротким to; failed или unknown записывают другой исход. Подготовка и проверка необязательны, прежние шаги сохранены для совместимости.
     Для channel=zalo и channel=whatsapp шаг start отправляет сообщение сервером и записывает итог. Личный WhatsApp доступен только DOT и Дуэту. request_id привязывает одну доставку к точному получателю и тексту; повтор возвращает сохранённый итог. После неизвестного исхода проверь переписку перед повтором. Сервисные права, форматы адресов и лимиты каналов сохраняются. Полный текст и адрес в журнале не сохраняются, только отпечаток, имя получателя, канал, время и ссылка."""
@@ -92,7 +92,7 @@ async def room_task_outgoing(task_id: Ident, step: Step, channel: Channel, recip
         await outbound.prepare_request(room, task_id, message, me)
         # Повтор отправленной заявки отвечает из журнала и от связи не зависит; новая отправка
         # проверяет готовность внутри start, под блокировкой и до записи started.
-        done = await outbound.start(room, task_id, key, me, by_answer=owner_confirmed, request_id=request_id,
+        done = await outbound.start(room, task_id, key, me, request_id=request_id,
                                     fingerprint=exact, ready=ready)
         if server_sent and not done.get("duplicate"):
             result = await _deliver(channel, recipient, text)

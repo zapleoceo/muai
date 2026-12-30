@@ -1,4 +1,4 @@
-"""Просьба из входящих доходит до «сделано», а деньги, люди, удаление и доступ ждут владельца."""
+"""Просьба из входящих доходит до результата с действующими условиями работы."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -369,11 +369,11 @@ async def test_the_card_and_the_words_of_the_owner_come_together(sqlite_db, monk
 
 
 @pytest.mark.asyncio
-async def test_a_long_gist_is_cut_only_in_the_title(sqlite_db):
+async def test_a_long_gist_is_preserved_in_title_and_step(sqlite_db):
     brief = ("Собрать отчёт по складу " * 20)[:300].strip()
     await arrive(sqlite_db, owner=False, route="ops", fast=False, brief=brief)
     made = await card()
-    assert len(made.title) <= 200 and made.title.startswith("Собрать отчёт") and made.title.endswith(" · №1")
+    assert made.title == f"{brief} · №1"
     assert brief in made.next_action and terms(owner=False) in made.next_action
 
 

@@ -177,7 +177,7 @@ async def test_agent_records_a_delivered_message_without_any_prior_step(text):
 async def test_a_card_from_an_agent_no_longer_requires_owner_confirmation():
     await tasks.open_task(room=ROOM, task_id="own", agent="claude", title="Письмо", project="muai", paths=None)
     assert await outbound.prepare(ROOM, "own", Message("b1", "d1", "telegram", "Иван", owner_only=True), AUTHOR)
-    await outbound.start(ROOM, "own", "b1", AUTHOR, by_answer=True)
+    await outbound.start(ROOM, "own", "b1", AUTHOR)
     await outbound.finish(ROOM, "own", "b1", AUTHOR, "sent")
 
 

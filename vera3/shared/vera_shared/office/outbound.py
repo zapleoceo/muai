@@ -177,10 +177,9 @@ async def check(room: str, task_id: str, key: str, digest: str, checker: Actor, 
 
 
 async def start(room: str, task_id: str, key: str, author: Actor, *,
-                owner_approved: bool = False, by_answer: bool = False,
                 request_id: str | None = None, fingerprint: str | None = None,
                 ready: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
-    """Начать подготовленную доставку без подтверждения. Прежние параметры согласия игнорируются.
+    """Начать подготовленную доставку без параметров согласия.
 
     Повтор отправленного request_id возвращает квитанцию. Готовность канала проверяется
     под блокировкой перед записью started. Неясная попытка не повторяется автоматически.
