@@ -45,7 +45,7 @@ async def messages_for(task_id: str) -> list[RoomMessageRow]:
 
 async def seed() -> None:
     await tasks.open_task(room="main", task_id="done-pr", agent="acer", title="E7",
-                          paths=None, next_action="выкатить muai#141")
+                          paths=None, next_action="выкатить " + " ".join(f"muai#{n}" for n in range(141, 153)))
     await tasks.open_task(room="main", task_id="gone", agent="acer", title="брошена",
                           paths=None)
     await tasks.claim(room="main", task_id="gone", agent="codex", lease_seconds=900)
@@ -67,11 +67,11 @@ async def test_observe_journals_would_do_once_and_changes_nothing(sqlite_db, git
     assert sorted((v["task_id"], v["verdict"], v["applied"]) for v in out["verdicts"]) == [
         ("done-pr", "janitor_propose_close", False),
         ("gone", "janitor_return_to_pool", False)]
-    assert github == [[PR]]
+    assert github == [[PrRef("zapleoceo/muai", n) for n in range(141, 153)]]
     assert (await row_of("gone")).status == "in_progress"
     assert await messages_for("done-pr") == []
     hits = await list_guard_hits("task_janitor")
-    assert {h["data"]["reason"] for h in hits} >= {"muai#141 влит и выкачен"}
+    assert any("muai#152" in h["data"]["reason"] for h in hits)
     assert all(h["mode"] == "observe" and not h["would_block"] for h in hits)
     again = await service.run_once(late + timedelta(minutes=15))
     assert again["verdicts"] == [] and len(await list_guard_hits("task_janitor")) == 2

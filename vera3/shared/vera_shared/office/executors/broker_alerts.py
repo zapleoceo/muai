@@ -88,18 +88,6 @@ async def alert_quota_cycle(who: LeaseHolder, run: ActiveRun, returns: int) -> N
             room=run.room, task_id=run.task_id, recipient=recipient)
 
 
-async def alert_stopped(who: LeaseHolder, run: ActiveRun, code: str, faults: int) -> None:
-    """Предел сбоев сервера: дальше карточку вернёт только человек."""
-    # у отказа в постановке номера прогона нет, а ключ у каждой попытки свой
-    which = run.run_id or sha256(run.key.encode()).hexdigest()[:32]
-    await post_alert(
-        f"broker-stop:{which}", who.principal,
-        f"Карточка {run.task_id} остановлена: попыток, сорвавшихся не из-за неё, — {faults}, "
-        f"последняя причина: {_WHY.get(code, 'ошибка на стороне брокера')} (код {code}). Сама она "
-        "больше не предлагается. Когда причина устранена, верните её кнопкой «Продолжить».",
-        room=run.room, task_id=run.task_id)
-
-
 async def alert_refused(who: LeaseHolder, room: str, task_id: str, project: str, code: str,
                         now: datetime, until: datetime | None, *, run_open: bool) -> None:
     """Прогон не поставлен. until — конец паузы исполнителя после 403, такая карточка вернётся
@@ -109,8 +97,7 @@ async def alert_refused(who: LeaseHolder, room: str, task_id: str, project: str,
                 "сверьте его у брокера и нажмите на странице карточки «Прогон сверен, закрыть», "
                 "потом отдайте карточку.")
     elif until:
-        fate = ("Она вернётся в подбор сама, а после нескольких таких сбоев остановится до "
-                "решения человека.")
+        fate = "Она вернётся в подбор сама после паузы исполнителя."
     else:
         fate = ("Сама она ему больше не предлагается, причина в её заметке. После исправления "
                 "отдайте карточку вручную.")

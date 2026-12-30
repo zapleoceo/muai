@@ -238,7 +238,8 @@ async def test_card_says_plainly_when_no_branch_was_pushed(
     assert task.status == "blocked" and task.note.startswith(line) and opened == []
     assert receipts == ["error_class" not in published]
     assert ("изменений в репозитории нет" in task.note) == ("error_class" not in published)
-    assert "x" * 300 not in task.note
+    if "message" in published:
+        assert "x" * 400 in task.note
     assert ex.runs == {} and len(broker.submitted) == 1
 
 

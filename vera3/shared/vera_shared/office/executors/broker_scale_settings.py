@@ -16,9 +16,9 @@ RUN_PEAK_ENV = "OFFICE_BROKER_RUN_PEAK_MB"
 RESERVE_ENV = "OFFICE_BROKER_HOST_RESERVE_MB"
 
 #: общий потолок по умолчанию — прежний программный потолок `/n` (MAX_PARALLEL_CAP)
-DEFAULT_MAX = 4
+DEFAULT_MAX = 16
 #: выше не поднимается даже флагом; office_executors.max_parallel допускает до 16
-HARD_MAX = 10
+HARD_MAX = 16
 
 #: оценка пика памяти одного прогона (CLI агента и его инструменты), МБ. Замер 25.12 на проде:
 #: 11 прогонов Claude, пик 178 МБ (anon+shmem+swap); у Codex только старт CLI, до 485 МБ
