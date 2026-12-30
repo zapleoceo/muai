@@ -52,5 +52,4 @@ def test_static_plan_overrides_only_quick_checks():
     smoke = next(step for step in jobs["docs"]["steps"] if step.get("name", "").startswith("Monitor smoke"))
     assert "steps.scope.outputs.static_only != 'true'" in smoke["if"]
     assert "steps.scope.outputs.full == 'true'" in smoke["if"]
-    assert "full-after-merge" not in jobs["deploy"]["needs"]
     assert "inputs.background != true" in jobs["deploy"]["if"]

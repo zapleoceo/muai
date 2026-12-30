@@ -1,14 +1,14 @@
-"""Instagram stdio upstream; access remains governed by the hub project grants."""
+"""Built-in Instagram adapter. The registry enforces connector and tool grants."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import Any
 
 from vera_shared.instagram import service
 
-from vera_hub.stdio_server import StdioTools, serve
+from vera_hub.errors import UpstreamError
+from vera_hub.stdio_server import StdioTools
 
 PARAMS = {
     "posts": ({"amount": "integer"}, []),
@@ -96,9 +96,21 @@ class InstagramConnector(StdioTools):
         }
 
 
-def main() -> None:
-    asyncio.run(serve(InstagramConnector()))
+    async def request(
+        self, method: str, params: dict[str, Any], extra: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        del extra
+        if method == "tools/list":
+            try:
+                linked = (await service.run("status")).get("linked") is True
+            except Exception:
+                raise UpstreamError("down", "Instagram status unavailable") from None
+            if not linked:
+                raise UpstreamError("down", "Reconnect Instagram in the console")
+        reply = await self.handle({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        if reply is None or "error" in reply:
+            raise UpstreamError("protocol", "Invalid Instagram MCP request")
+        return reply["result"]
 
-
-if __name__ == "__main__":
-    main()
+    async def close(self) -> None:
+        pass

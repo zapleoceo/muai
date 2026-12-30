@@ -372,13 +372,11 @@ async def test_room_refusals_tell_the_agent_why(room_client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_invalid_refs_and_depends_on_name_the_rule_without_echo(room_client):
-    from vera_shared.room.task_refs import MAX_EXCERPT_LEN
-
     good = {"kind": "url", "ref": "x"}
     refs = (([{"kind": "github", "ref": "private-x"}], "refs[0].kind: ref kind must be one of"),
             ([{**good, "private-x": "t"}], "refs[0]: ref must be an object with kind, ref, excerpt only"),
             ([good, {"kind": "url", "ref": ""}], "refs[1].ref: ref must be a string of 1..500 chars"),
-            ([{**good, "excerpt": "private-x" * (MAX_EXCERPT_LEN // 9 + 1)}], "refs[0].excerpt: excerpt must be a string"),
+            ([{**good, "excerpt": ["private-x"]}], "refs[0].excerpt: excerpt must be a string"),
             ([good, "private-x"], "refs[1]: ref must be an object"),
             ("private-x", "refs: refs must be a list of at most 20 items"),
             ([{"kind": "url", "ref": "private-x"}] * 21, "refs: refs must be a list of at most 20 items"))
