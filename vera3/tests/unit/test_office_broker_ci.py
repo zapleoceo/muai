@@ -51,6 +51,7 @@ class GitHub:
 
     def __init__(self) -> None:
         self.head, self.state, self.runs, self.merge, self.merges = SHA, "open", [], 422, 0
+        self.mergeable = None
         self.draft, self.files = False, [{"filename": "vera3/shared/a.py"}]
         self.headers: dict[str, str] = {}
         self.said = "There are no new commits on the base branch."
@@ -74,7 +75,7 @@ class GitHub:
             return httpx.Response(self.merge, json={"message": self.said}, headers=self.headers)
         if path == "pulls/833":
             return httpx.Response(200, json={"state": self.state, "head": {"sha": self.head}, "draft": self.draft,
-                                             "base": {"sha": BASE}})
+                                             "base": {"sha": BASE, "ref": "master"}, "mergeable": self.mergeable})
         if path == "pulls/833/files":
             return httpx.Response(200, json=self.files)
         if path == "actions/runs":
@@ -269,13 +270,13 @@ async def test_red_after_the_merge_is_returned_without_another_merge(sqlite_db, 
     assert github.merges == 1 and past.reworks == 1 and past.handed.session == SESSION
 
 
-async def test_a_conflict_with_master_starts_from_the_base(sqlite_db, pickup, github) -> None:  # noqa: F811
+async def test_a_conflict_with_master_keeps_the_submitted_branch(sqlite_db, pickup, github) -> None:  # noqa: F811
     ex, broker = await _handed_in(sqlite_db)
     github.ci("failure")
     github.said = "merge conflict between base and head"
     await _look(github)
     await ex.tick()
-    assert broker.submitted[1].base_branch is None and CONFLICT in broker.submitted[1].prompt
+    assert broker.submitted[1].base_branch == BRANCH and CONFLICT in broker.submitted[1].prompt
 
 
 @pytest.mark.parametrize("cancelled", [True, False], ids=["cancelled", "absent"])
@@ -441,3 +442,24 @@ async def test_a_missing_right_is_told_once_and_work_goes_on(sqlite_db, pickup, 
         await _finish(ex, broker, 101 + number)
     (told,) = await _messages(sqlite_db)
     assert told.message_id == "broker-merge-denied:muai" and "Pull requests: Read and write" in told.body
+
+
+@pytest.mark.parametrize("conclusion", [None, "success", "failure"])
+async def test_conflicting_pr_returns_in_one_tick_on_the_same_branch(
+        sqlite_db, pickup, github, conclusion) -> None:  # noqa: F811
+    ex, broker = await _handed_in(sqlite_db)
+    if conclusion:
+        github.ci(conclusion)
+    github.mergeable = False
+    await _look(github)
+    card = await _card(sqlite_db)
+    assert (card.status, card.lease_holder, card.waiting_until) == ("open", None, None)
+    reason = "Возврат на доработку: PR #833 конфликтует с master, влей её и сдай снова"
+    assert reason in card.note
+    assert github.merges == 0
+    await _look(github)
+    assert (await _past(sqlite_db)).reworks == 1
+    await ex.tick()
+    again = broker.submitted[1]
+    assert (again.session_id, again.base_branch, again.base_sha) == (SESSION, BRANCH, SHA)
+    assert reason in again.prompt
