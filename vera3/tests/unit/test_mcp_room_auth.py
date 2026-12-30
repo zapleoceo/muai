@@ -302,13 +302,13 @@ async def test_repeated_handoff_uses_addressed_message_id(room_client):
         assert [m["in_reply_to"] for m in out if m["status"] == "info" and m["message_id"].startswith("accepted-")] == [ident]
 
 @pytest.mark.asyncio
-async def test_qa_worker_has_no_room_or_memory_access(room_client, monkeypatch):
+async def test_the_former_reviewer_token_opens_nothing(room_client, monkeypatch):
     token = "".join(('review-w', 'orker-on', 'ly-01234', '56789abc', 'def'))
     monkeypatch.setenv("ROOM_TOKENS", f"office-qa:{token},codex:{ROOM_CODEX}")
     async with room_client() as c:
-        assert await _tool_names(c, token) == {"qa_pending", "qa_check", "qa_delivery"}
-        assert "qa_delivery" not in await _tool_names(c, ROOM_CODEX)
-        assert "qa_delivery" not in await _tool_names(c, OWNER_TOKEN)
+        refused = await c.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json={})
+        assert refused.status_code == 403
+        assert "room_task_qa_submit" in await _tool_names(c, ROOM_CODEX)
 
 
 async def _call(c: httpx.AsyncClient, token: str, name: str, **arguments) -> dict:

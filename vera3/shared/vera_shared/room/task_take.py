@@ -93,14 +93,10 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
             told = " ".join(filter(None, (files.note, warning)))
             answered = await answered_questions(s, row)
             prev_instance, prev_fence = row.holder_instance, row.fencing_token
-            previous_until = row.lease_until
             renewal = renewal_note(row, now, session=session, account=account)
             outcome = apply_claim(row, agent=agent, now=now, lease_seconds=lease_seconds,
                                   session=session, account=account, identity=identity,
                                   takeover=takeover)
-            if outcome in ("heartbeat", "renewed") and previous_until:
-                from vera_shared.room.qa_release import preserve_review_lease
-                await preserve_review_lease(s, row, previous_until)
             if title is not None:
                 row.title = title
             if paths is not None:

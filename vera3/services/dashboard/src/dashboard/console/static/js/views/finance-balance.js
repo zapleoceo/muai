@@ -10,7 +10,7 @@ export function firstPage(s, act){
   const combined=withCandidates(s.unified,s.drafts,s.attached);
   if(s.unified.next&&narrowed(s.filters)&&!s.filters.failed) loadRest(s,act);
   const [now]=accountSections(s,act);
-  return [balanceLines(s.unified,{finance,reload:act.reload}),now,unifiedHistory(combined,s.filters,act.rowActions)];
+  return [balanceLines(s.unified,{finance,reload:act.reload,now}),unifiedHistory(combined,s.filters,act.rowActions)];
 }
 
 export function sourcesPage(s,act){

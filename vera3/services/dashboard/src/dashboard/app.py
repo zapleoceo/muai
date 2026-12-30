@@ -17,7 +17,7 @@ from dashboard import background
 from dashboard.access_log import hide_login_codes
 from dashboard.assets_routes import router as assets_router
 from dashboard.auth_routes import router as auth_router
-from dashboard.console import broker_api
+from dashboard.console import assignments, broker_api
 from dashboard.console.headers import SecurityHeaders
 from dashboard.console.inbox import mark_read_permit
 from dashboard.console.legacy_pages import RetiredPages
@@ -47,9 +47,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.bybit_wake = asyncio.Event()
     # PULT_LOOPS=service — циклы ведёт vera3-pult-worker
     loops = Owner(lambda: background.specs(app.state.bybit_wake)) if background.runs_in_console() else None
+    recovery = asyncio.create_task(assignments.recovery_loop(), name="assignment-recovery")
     try:
         yield
     finally:
+        recovery.cancel()
+        await asyncio.gather(recovery, return_exceptions=True)
+        await assignments.stop()
         if loops:
             await loops.stop()
         await finance_read_stats.stop()

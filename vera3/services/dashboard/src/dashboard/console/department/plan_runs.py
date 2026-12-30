@@ -81,7 +81,8 @@ async def follow(seen: st.Row) -> None:
     elif event["state"] in ("failed", "cancelled", "unmatched"):
         state = "cancelled" if event["state"] == "cancelled" else "failed"
         await engine.transition(seen, state, event.get("error") or event["trace"][-1]["message"], jobs=jobs)
-    elif datetime.now(UTC) - datetime.fromisoformat(event["created"]) > LIFETIME:
+    elif (not (event["state"] in ("queued", "sending") and event.get("waits"))
+          and datetime.now(UTC) - datetime.fromisoformat(event["at"]) > LIFETIME):
         await _expire(seen)
     elif jobs != seen["jobs"]:
         await engine.transition(seen, "running", "Задание принято Брокером", jobs=jobs)

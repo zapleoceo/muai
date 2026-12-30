@@ -118,3 +118,12 @@ forecast still reads the current ledger even if nightly materialization is disab
   provides a stable opaque identity for an account-scoped provider transaction.
   `matches_statement` requires confirmed account, provider proof and matching facts before
   treating a statement line and an existing ledger entry as one operation.
+
+
+## Portfolio on the Balance tab
+
+The current USD total and native balances stay fixed when inspecting a historical day.
+Account buttons add comparison lines using the report's latest USD rates. Missing rates
+disable the overlay and leave the native balance visible. Chart visibility never edits
+the inclusion settings or bank data. Daily bars are changes in total balance, not a
+classification of income or spending. A gap in either adjacent observation skips that bar.

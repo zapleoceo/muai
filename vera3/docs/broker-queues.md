@@ -51,7 +51,7 @@
 | `agent.office` | Диспетчер | сервис `dispatcher`; разборы Финансиста из `financier/resume.py` |
 | `agent.office.finance` | Финансист | агент `finance` |
 | `agent.office.pm` | PM | `console/office_pm.py` |
-| `agent.office.qa` | ОТК | `room/qa_broker.py`; второй взгляд диспетчера (`DISPATCHER_SECOND_QUEUE`) |
+| `agent.office.qa` | ОТК | второй взгляд диспетчера (`DISPATCHER_SECOND_QUEUE`); проверка кода отключена ([office-qa.md](office-qa.md)) |
 | `agent.office.nightly` | Ночной аналитик | агент `nightly-analyst` |
 | `agent.memory` | Память Веры | `memory/model.py`, агент `memory-judge` |
 | `agent.sniffer` | Сниффер | проект SnifferBot |

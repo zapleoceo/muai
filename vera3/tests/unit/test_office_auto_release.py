@@ -42,7 +42,6 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
-ENV = "OFFICE_AUTO_RELEASE"
 SHA, MERGE, OLD = "a" * 40, "d" * 40, "f" * 40
 UNDO, LATER = "b" * 40, "7" * 40
 
@@ -188,7 +187,6 @@ def hub(sqlite_db, monkeypatch, tmp_path) -> Hub:
     token = tmp_path / "release-token"
     token.write_text("t0ken", encoding="utf-8")
     monkeypatch.setenv(broker_pr.TOKEN_FILE_ENV, str(token))
-    monkeypatch.setenv(ENV, "muai")
     monkeypatch.setitem(RULES, "muai", replace(RULES["muai"], full="test-shard", after=None))
     return Hub()
 
@@ -242,7 +240,6 @@ async def _steps(db) -> list[str]:
 
 @pytest.mark.parametrize("repo", [name for name, rule in RULES.items() if rule.deploy])
 async def test_handed_in_pr_is_merged_deployed_and_closed_without_qa(sqlite_db, hub, monkeypatch, repo) -> None:
-    monkeypatch.setenv(ENV, repo)
     hub = Hub(repo)
     await _handed(sqlite_db, repo=repo, progress="Готово.\nИтог для владельца: Меню открывается с первого нажатия.")
     hub.run("success")
@@ -269,7 +266,6 @@ async def test_handed_in_pr_is_merged_deployed_and_closed_without_qa(sqlite_db, 
     ("academy", "автоматической выкладки в проекте нет"),
     ("Webworms", "проверок и автоматической выкладки в проекте нет")])
 async def test_project_without_a_deploy_is_merged_and_closed_at_once(sqlite_db, hub, monkeypatch, repo, said) -> None:
-    monkeypatch.setenv(ENV, repo)
     hub = Hub(repo)
     await _handed(sqlite_db, repo=repo)
     if hub.rule.ci:
@@ -284,7 +280,6 @@ async def test_project_without_a_deploy_is_merged_and_closed_at_once(sqlite_db, 
 
 
 async def test_project_without_checks_never_merges_a_draft_or_a_conflict(sqlite_db, hub, monkeypatch) -> None:
-    monkeypatch.setenv(ENV, "Webworms")
     hub = Hub("Webworms")
     await _handed(sqlite_db, repo="Webworms")
     hub.pr["mergeable"] = False
@@ -293,7 +288,6 @@ async def test_project_without_checks_never_merges_a_draft_or_a_conflict(sqlite_
 
 
 async def test_docs_of_zapleo_wait_for_ci_but_not_for_a_deploy(sqlite_db, hub, monkeypatch) -> None:
-    monkeypatch.setenv(ENV, "zapleo.com")
     hub = Hub("zapleo.com")
     hub.files = ["README.md", "docs/plan.txt"]
     await _handed(sqlite_db, repo="zapleo.com")
@@ -758,10 +752,8 @@ async def _qa_events(db) -> list[str]:
 
 
 @pytest.mark.parametrize("case", ["submit", "submit_then_review", "old_ref", "old_ref_then_review"])
-@pytest.mark.parametrize("engine", ["0", "1"])
-async def test_handed_in_pr_is_released_without_a_review(sqlite_db, hub, monkeypatch, case, engine) -> None:
-    """В карточке мог остаться прежний PR: выходит тот, что назван в сдаче. Проверки кода нет при любом ключе."""
-    monkeypatch.setenv("OFFICE_QA_ENGINE", engine)
+async def test_handed_in_pr_is_released_without_a_review(sqlite_db, hub, case) -> None:
+    """В карточке мог остаться прежний PR: выходит тот, что назван в сдаче. Проверки кода нет."""
     await _held(sqlite_db, refs=("muai/pull/5",) if case.startswith("old_ref") else ())
     assert (await _submit())["status"] == "qa_not_required"
     if case.endswith("then_review"):
@@ -772,10 +764,8 @@ async def test_handed_in_pr_is_released_without_a_review(sqlite_db, hub, monkeyp
     assert not await _qa_events(sqlite_db)
 
 
-@pytest.mark.parametrize("rule", ["muai", "muai#7", "muai#8", ""])
-async def test_a_pr_outside_the_release_is_linked_and_never_reviewed(sqlite_db, monkeypatch, rule) -> None:
+async def test_a_pr_outside_the_release_is_linked_and_never_reviewed(sqlite_db) -> None:
     """Сданный PR виден в карточке и без автовыпуска: по ссылке его находят доска и письма CI. Повтор её не удваивает."""
-    monkeypatch.setenv(ENV, rule)
     await _held(sqlite_db)
     answers = [await _submit(), await _submit()]
     assert {a["status"] for a in answers} == {"qa_not_required"}
@@ -813,7 +803,6 @@ async def test_new_ref_after_a_submission_is_a_later_hand_in(sqlite_db, hub) -> 
     ("Veranda", (), True), ("sim", (), False), ("sim", ("veranda_my/pull/7",), True)])
 async def test_submission_releases_only_the_project_of_the_card(sqlite_db, hub, monkeypatch, project, refs, released) -> None:
     """Чужой PR выходит, только если он указан в самой карточке."""
-    monkeypatch.setenv(ENV, "veranda_my")
     hub = Hub("veranda_my")
     await _held(sqlite_db, project=project, refs=refs)
     assert (await _submit("veranda_my"))["status"] == "qa_not_required"
@@ -878,8 +867,6 @@ async def test_next_pr_is_released_in_the_same_card_which_closes_after_both(sqli
     await _ticks(quick, 3)
     assert (await _card(sqlite_db)).status == "done" and quick.calls == ["merge", "merge undo"]
     assert [e.data["pr"] for e in await _events(sqlite_db, "metadata_updated") if e.data.get("step") == "deployed"] == [7, 8]
-
-
 
 
 @pytest.mark.parametrize("second_red", [False, True])
@@ -1021,7 +1008,6 @@ async def test_released_card_does_not_keep_its_files(sqlite_db, hub) -> None:
 
 async def test_server_developer_card_is_taken_from_the_queue_and_returned_for_rework(
         sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
-    monkeypatch.setenv(ENV, "muai")
     await _handed_in(sqlite_db)
     async with sqlite_db() as s:
         await s.execute(update(RoomTaskRow).values(project="muai"))
@@ -1048,7 +1034,6 @@ async def test_server_developer_card_without_a_ci_wait_is_taken_once(
     async def opened(*_) -> broker_pr.PullRequest:
         return broker_pr.PullRequest("https://github.com/zapleoceo/Webworms/pull/833")
 
-    monkeypatch.setenv(ENV, "Webworms")
     monkeypatch.setattr(broker_runs, "open_pull_request", opened)
     await _handed_in(sqlite_db)
     card = await _card(sqlite_db)
@@ -1062,8 +1047,6 @@ async def test_server_developer_card_without_a_ci_wait_is_taken_once(
     assert card.status == "blocked" and card.lease_holder is None and "вторая часть" in card.note
 
 
-
-
 @pytest.mark.parametrize("holder", [None, "claude", "broker-claude"])
 async def test_every_other_lease_keeps_its_files_as_before(sqlite_db, holder) -> None:
     await _handed(sqlite_db)
@@ -1073,21 +1056,12 @@ async def test_every_other_lease_keeps_its_files_as_before(sqlite_db, holder) ->
         assert [row.task_id for row in await in_work(s, "main", utc_naive_now(), "muai")] == ["t1"]
 
 
-
-
 async def test_owner_never_gets_technical_words() -> None:
     assert words.result(["Итог для владельца: Слит PR 12"], "Счётчик писем") == "Выпущено и работает: Счётчик писем."
     assert words.result([], "PR 12: fix") == words.PLAIN
 
 
-
-
-@pytest.mark.parametrize("value", [None, "", "muai#7", "academy", "unknown"])
-async def test_every_repository_is_released_regardless_of_legacy_switch(monkeypatch, value) -> None:
-    if value is None:
-        monkeypatch.delenv(ENV, raising=False)
-    else:
-        monkeypatch.setenv(ENV, value)
+async def test_every_known_repository_is_released() -> None:
     for repo, rule in RULES.items():
         assert rule_for(repo, 23) == rule
     assert rule_for("unknown", 1) is None
@@ -1095,13 +1069,10 @@ async def test_every_repository_is_released_regardless_of_legacy_switch(monkeypa
 
 
 @pytest.mark.parametrize("repo", ["academy", "muai"])
-@pytest.mark.parametrize("legacy", ["", "muai#999"])
 async def test_documentation_hand_in_reaches_done_without_a_person(
-        sqlite_db, hub, monkeypatch, repo, legacy) -> None:
+        sqlite_db, hub, repo) -> None:
     from vera_shared.office.executors.broker_instructions import review_notice
 
-    monkeypatch.setenv(ENV, legacy)
-    monkeypatch.setenv("OFFICE_BROKER_RELEASE_OWNER", "offline-laptop")
     hub = Hub(repo)
     filename = "vera3/docs/conventions.md" if repo == "muai" else "docs/release.md"
     compare = httpx.MockTransport(lambda _: httpx.Response(200, json={"files": [{"filename": filename}]}))
@@ -1132,7 +1103,6 @@ async def test_legacy_direct_academy_submission_is_recovered_without_a_recipient
     async def opened(*_) -> broker_pr.PullRequest:
         return broker_pr.PullRequest("https://github.com/zapleoceo/academy/pull/833")
 
-    monkeypatch.setenv(ENV, "")
     monkeypatch.setattr(broker_runs, "open_pull_request", opened)
     await _handed_in(sqlite_db)
     async with sqlite_db() as s:

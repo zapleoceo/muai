@@ -15,7 +15,7 @@ import time
 from datetime import UTC, datetime
 
 from vera_shared.llm.usage_receipts import save_receipt
-from vera_shared.office.auto_release.config import pull_of
+from vera_shared.office.auto_release.config import known
 from vera_shared.office.executors.broker_alerts import alert_quota_cycle, alert_stopped
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_check import answered, locate, too_early, unclear
@@ -113,7 +113,7 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict, outcome:
         if run.ci is not None:
             run.release_request = "Выпуск ведёт сервер после проверки CI исходного PR"
             return
-        if pull_of(run.pr.url) and PROPOSED not in (run.pr.notice or ""):
+        if known(run.pr.url) and PROPOSED not in (run.pr.notice or ""):
             run.release_request = "Выпуск ведёт сервер"
             return
         run.release_request = "Выпуск остановлен: нужно применить служебный патч или уточнить репозиторий"

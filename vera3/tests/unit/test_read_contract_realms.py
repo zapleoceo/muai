@@ -17,7 +17,6 @@ entity_rename entity_add_alias relationship_set relationship_retire entity_merge
 voice_speaker_set entity_add_nickname family_tree family_save pult_catalog pult_call"""
 SERVERS = {
     "vera": MEMORY,
-    "office-qa": "qa_pending qa_check qa_delivery",  # ids, PR and SHA, no card text
     "vera-telegram": """telegram_chats telegram_history telegram_search telegram_send_status
         telegram_send_prepare telegram_send telegram_rules_list telegram_rule_set telegram_rule_delete""",
     "vera-telegram-hub": """telegram_chats telegram_history telegram_search telegram_send_status
@@ -43,7 +42,8 @@ GRANTS = {
 }
 # (token, path) -> the server reached. Every pair that is not here must be refused.
 REACHES = {
-    (OWNER, MCP): "vera", (OWNER, MEM): "vera", (ROOM, MCP): "vera-room", (QA, MCP): "office-qa",
+    (OWNER, MCP): "vera", (OWNER, MEM): "vera", (ROOM, MCP): "vera-room",
+    (QA, MCP): 403,  # the token of the removed reviewer: its server is gone, the room and the memory stay closed
     (HUB, MCP): "vera-room", (HUB, HUB_TG): "vera-telegram-hub", (HUB, HUB_GOOGLE): "vera-google-hub",
     (HUB, HUB_WIKI): "vera-wiki-hub",
     (HUB_MEMORY, MCP): "vera", (HUB_MEMORY, MEM): "vera",

@@ -388,12 +388,6 @@ async def test_registered_repository_matches_in_any_case(sqlite_db, env) -> None
     assert broker.cancelled == [] and ("main", "t1") in ex.runs
 
 
-
-
-
-
-
-
 @pytest.mark.parametrize("ends", [True, False])
 async def test_failing_report_keeps_the_outcome_and_the_lease(
         sqlite_db, env, opened, monkeypatch, ends) -> None:  # noqa: F811

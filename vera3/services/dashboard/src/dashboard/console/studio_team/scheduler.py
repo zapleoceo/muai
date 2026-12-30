@@ -16,7 +16,14 @@ from vera_shared import flags
 from vera_shared.llm.usage_receipts import save_receipt
 
 from dashboard.console import studio_broker
-from dashboard.console.department import editor_alert, editor_media, plan_runs, worker
+from dashboard.console.department import (
+    editor_alert,
+    editor_media,
+    plan_runs,
+    role_worker,
+    worker,
+)
+from dashboard.console.department import sending as department_sending
 from dashboard.console.finance.calendar_api import nightly_tick
 from dashboard.console.studio_team import engine, schedule, sending
 from dashboard.console.studio_team import state as st
@@ -50,14 +57,20 @@ async def poll(row: st.Row) -> None:
             await engine.advance(row)
     elif result.get("status") in ("cancelled", "failed", "error"):
         await save_receipt("vera-studio", row["jobs"][-1], result, agent=result.get("agent"), success=False)
-        if (result.get("status") != "cancelled" and result.get("error_code") == "quota_exhausted"
-                and row.get("model_retry")):
-            await engine.transition(row, "queued", "Квота модели исчерпана, переход к следующей")
+        if (result.get("status") != "cancelled" and result.get("error_code") == "quota_exhausted"):
+            if not row.get("model_retry"):
+                message, seconds = role_worker.quota_wait(result)
+                await _retry(row, message, seconds, model_retry=None)
+                return
+            await _retry(row, "Квота модели исчерпана, переход к следующей", 0,
+                         model_retry=row["model_retry"])
             return
         await engine.transition(row, "failed", "Задание остановлено или завершилось ошибкой")
 
 
 async def _step(row: st.Row) -> None:
+    if (row.get("due") or "") > st.clock():
+        return
     elapsed = datetime.now(UTC) - datetime.fromisoformat(row["updated"])
     if row["state"] == "queued":
         if not await plan_runs.start(row):
@@ -68,9 +81,15 @@ async def _step(row: st.Row) -> None:
         await sending.recover(row)
     elif row["state"] == "running":
         if elapsed > timedelta(hours=3):
-            await engine.transition(row, "failed", "Время ожидания истекло. Проверьте статус у Брокера")
+            if await engine.cancel_quietly(row["jobs"][-1]):
+                await engine.transition(row, "failed", "Время ожидания истекло. Отмена передана Брокеру")
         else:
             await poll(row)
+
+
+async def _retry(row: st.Row, message: str, seconds: int, **updates: object) -> None:
+    await engine.transition(row, "queued", message, due=department_sending.after(seconds),
+                            retries=row.get("retries", 0) + 1, submission=None, **updates)
 
 
 async def _fail(row: st.Row, exc: Exception) -> None:
@@ -81,9 +100,22 @@ async def _fail(row: st.Row, exc: Exception) -> None:
             return
         if current["state"] not in ("running", "sending", "queued"):
             return
-        if current["state"] == "sending" and current.get("submission") and (not http or exc.status_code >= 500):
+        if current["state"] == "sending" and current.get("submission") and (
+                not http or exc.status_code >= 500 or exc.status_code in department_sending.TEMPORARY
+                or isinstance(exc, studio_broker.BrokerError) and exc.status is None):
             log.warning("Studio send %s awaits confirmation: %s", row["id"], exc)
-            await engine.change(current, "sending", "Брокер не подтвердил запрос. Повтор с прежним ключом")
+            seconds = (role_worker.quota_wait({})[1] if http and exc.status_code == 429
+                       else department_sending.PAUSE)
+            await engine.change(current, "sending", "Брокер не подтвердил запрос. Повтор с прежним ключом",
+                                due=department_sending.after(seconds))
+            return
+        if (not http or exc.status_code >= 500 or exc.status_code in (408, 429)
+                or isinstance(exc, studio_broker.BrokerError) and exc.status is None):
+            message = "Временный сбой. Запуск повторится"
+            seconds = department_sending.PAUSE
+            if http and exc.status_code == 429:
+                message, seconds = role_worker.quota_wait({})
+            await _retry(current, message, seconds)
             return
         await engine.change(current, "failed", str(exc.detail) if http
                             else f"Не удалось выполнить шаг: {exc}")

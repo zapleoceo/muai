@@ -55,6 +55,8 @@ async def test_deadline(sqlite_db, mode, expired_holder):
 
 @pytest.mark.parametrize("project", ["academy", "personal", "family"])
 async def test_dispatch_to_live_session(sqlite_db, monkeypatch, project):
+    # Exercise dispatcher delivery when Academy rolls back from self-pickup.
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "muai")
     name = "Dev_Terra"
     with writing_as(AGENT):
         handle = await _register(monkeypatch, session=name)

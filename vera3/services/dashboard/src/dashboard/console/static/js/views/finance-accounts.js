@@ -22,7 +22,7 @@ function stamp(value) {
 }
 
 /** Последний подтверждённый остаток счёта: он же входит в итог. Без него показывается оценка, если она есть. */
-function latest(account, days) {
+export function latest(account, days) {
   const known = account.values.findLastIndex((v, i) => v != null && !account.estimated?.[i]);
   const at = known >= 0 ? known : account.values.findLastIndex(v => v != null);
   return at < 0 ? null : {value:account.values[at], day:days[at], estimated:known < 0,

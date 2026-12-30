@@ -44,7 +44,6 @@ from vera_shared.office.registry.access_workspaces_service import (  # noqa: E40
     register_workspace,
 )
 from vera_shared.office.routing.grants_service import set_project_grants  # noqa: E402
-from vera_shared.room.qa_source import unapplied, unapplied_in_diff  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 SHA = "b" * 40
@@ -104,8 +103,6 @@ async def _requests(db) -> list[RoomMessageRow]:
             RoomMessageRow.message_id.startswith("office-release:")))).scalars())
 
 
-
-
 async def test_only_generated_ids_become_public() -> None:
     generated = "vb-fef24875-d1d9-4399-9014-d26e5963ea57"
     assert public_ref(generated) == generated and public_ref("vera-inbox-42") == "vera-inbox-42"
@@ -131,12 +128,6 @@ async def test_commit_message_carries_no_card_text(sqlite_db, env) -> None:  # n
     (req,) = broker.submitted
     assert all(text in req.prompt for text in ("Поправить подпись", "Заменить текст", "Личное"))
     assert req.publish_message == publish_message("t1") == f"office {public_ref('t1')}"
-
-
-
-
-
-
 
 
 async def test_error_while_opening_the_pr_keeps_the_run_completed(
@@ -355,7 +346,6 @@ async def test_changed_instructions_are_named_in_the_pull_request(github, answer
     assert "должен прочитать человек" not in body
     assert f"карточка `{public_ref('t1')}`" in body and "перед слиянием нужен зелёный CI." in body
     assert OWNER not in body and "DOT" not in body
-
 
 
 UNCONFIRMED = "workspace_publish_unconfirmed"
@@ -587,12 +577,3 @@ async def test_a_patch_of_protected_files_is_named_for_the_reviewer() -> None:
         apply_first([patch]))
     assert await notice([{"filename": patch, "status": "removed"}]) is None
     assert await notice([{"filename": "office-proposed/notes.patch"}]) is None
-
-
-def test_an_unapplied_patch_is_not_accepted() -> None:
-    patch = "office-proposed/run-7.patch"
-    added = f"diff --git a/{patch} b/{patch}\nnew file mode 100644\n+diff --git a/x b/x\n"
-    assert patch in unapplied_in_diff(added)
-    assert unapplied_in_diff(f"diff --git a/{patch} b/{patch}\ndeleted file mode 100644\n") is None
-    assert unapplied_in_diff(f"+diff --git a/{patch} b/{patch}\n") is None
-    assert unapplied(["vera3/x.py"]) is None and patch in unapplied([patch])

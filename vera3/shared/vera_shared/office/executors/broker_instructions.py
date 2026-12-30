@@ -1,9 +1,8 @@
-"""Did the pushed branch change files that instruct agents, or carry a patch of protected files?
+"""Does the pushed branch carry a patch of protected files, or only a handoff note instead of the work?
 Protected patches must be applied before the merge.
 
-The broker refuses agent notes such as CLAUDE.md, but those only point to ordinary documents, which
-a run may change. The broker reports just the number of files, so the list is read from GitHub by
-the two commits. An unreadable or cut list is stated as such, never taken for "nothing changed".
+The broker reports just the number of files, so the list is read from GitHub by the two commits.
+An unreadable or cut list is stated as such, never taken for "nothing changed".
 """
 from __future__ import annotations
 
@@ -18,10 +17,6 @@ from vera_shared.room.qa_source import PROPOSED_PATCH
 
 log = logging.getLogger(__name__)
 
-#: by file name in any directory: a moved document stays an instruction
-INSTRUCTION_FILES = {name.casefold(): name for name in (
-    "VERA.md", "coordination-protocol.md", "conventions.md", "conftest.py", "CLAUDE.md",
-    "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", "GEMINI.md")}
 #: GitHub returns no more files for one comparison
 MAX_COMPARED = 300
 UNCHECKED = "Список изменённых файлов проверить не удалось"
@@ -50,7 +45,7 @@ def _only_handoff(files: list[dict]) -> bool:
 
 def apply_first(patches: list[str]) -> str:
     return (f"{PROPOSED} ({', '.join(patches)}): до слияния прочитать, выполнить "
-            "`git apply --index <патч>` и `git rm -f <патч>`, закоммитить, дождаться CI и сдать новый SHA на ОТК")
+            "`git apply --index <патч>` и `git rm -f <патч>`, закоммитить, дождаться CI и сдать новый SHA")
 
 
 def _patches(files: Any) -> list[str]:
@@ -62,19 +57,10 @@ def _patches(files: Any) -> list[str]:
                   and item.get("status") != "removed" and PROPOSED_PATCH.fullmatch(item["filename"]))
 
 
-def _changed(files: Any) -> set[str] | None:
-    """Known names only: a path is the run's own text and is not repeated."""
-    if not isinstance(files, list) or not files:
-        return None
-    found: set[str] = set()
-    for item in files:
-        if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
-            return None
-        for path in (item["filename"], item.get("previous_filename")):
-            name = str(path or "").rpartition("/")[2].casefold()
-            if name in INSTRUCTION_FILES:
-                found.add(INSTRUCTION_FILES[name])
-    return found
+def _complete(files: Any) -> bool:
+    """The whole list of changed files was read."""
+    return (isinstance(files, list) and 0 < len(files) < MAX_COMPARED
+            and all(isinstance(item, dict) and isinstance(item.get("filename"), str) for item in files))
 
 
 async def review_notice(client: httpx.AsyncClient, repo_url: str,
@@ -91,15 +77,14 @@ async def review_notice(client: httpx.AsyncClient, repo_url: str,
         log.warning("office changed files lookup failed: %s", type(exc).__name__)
         return unknown
     files = answer.get("files") if isinstance(answer, dict) else None
-    found = _changed(files)
     if incomplete:
-        if found is None or len(files) >= MAX_COMPARED:
+        if not _complete(files):
             return unknown
         if _only_handoff(files):
             return NeedsRework("Вместо реализации передана только записка docs/handoff")
     lines: list[str] = []
     if patches := _patches(files):
         lines.append(apply_first(patches))
-    if not found and (found is None or len(files or ()) >= MAX_COMPARED):
+    if not _complete(files):
         lines.append(UNCHECKED)
     return ". ".join(lines) or None

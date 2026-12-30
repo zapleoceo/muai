@@ -18,7 +18,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.auto_release import NAME as SERVER
 from vera_shared.office.auto_release.config import rule_for
 from vera_shared.office.auto_release.queue import (
     RemarkWatch,
@@ -125,7 +124,7 @@ async def _watch(card: _Card, check: CiCheck, hand_in: HandIn, action: str | Non
             await held[0].commit()
 
 
-async def _request(card: _Card, line: str, notice: str | None, *, verified_green: bool = False) -> None:
+async def _request(card: _Card, line: str, *, verified_green: bool = False) -> None:
     """Снятие ожидания CI и очередь выпуска — одна транзакция под блокировкой карточки."""
     async with _still(card) as held:
         if held is None or not await releasable(*held):
@@ -136,7 +135,7 @@ async def _request(card: _Card, line: str, notice: str | None, *, verified_green
             # выпуск сам проверит CI этого PR и вернёт карточку, если он красный
             s, row = held
             await _checked(s, row, f"{line}. Выпуск ведёт сервер")
-            if await enter(s, row, SERVER, card.url):
+            if await enter(s, row, card.url):
                 await s.commit()
             return
         s, row = held
@@ -208,11 +207,10 @@ async def _look(client: httpx.AsyncClient, card: _Card) -> None:
         log.warning("CI of %s#%s not read: %s", card.check.repo, card.check.pr, type(exc).__name__)
         state = CiState("pending", card.check.head_sha)
     if state.outcome == "red":
-        await _request(card, "CI красный до применения патча", None)
+        await _request(card, "CI красный до применения патча")
     elif state.outcome == "green":
         said = "CI исходного PR зелёный" if state.run else "CI не нужен: изменённые файлы его не запускают"
-        await _request(card, said, None,
-                       verified_green=True)
+        await _request(card, said, verified_green=True)
     elif state.outcome == "moved":
         await _watch(card, replace(card.check, head_sha=state.head_sha),
                      replace(done, merging=False, merged=done.merging),
@@ -220,8 +218,7 @@ async def _look(client: httpx.AsyncClient, card: _Card) -> None:
     elif state.outcome == "closed":
         await _finish(card, "PR закрыт, ожидание CI завершено")
     elif state.outcome != "draft" and utc_naive_now() >= card.until:
-        before = f"{NO_CI}. До вливания master он был красным: {done.was_red}" if done.was_red else NO_CI
-        await _request(card, NO_CI, before)
+        await _request(card, f"{NO_CI}. До вливания master он был красным: {done.was_red}" if done.was_red else NO_CI)
     return None
 
 

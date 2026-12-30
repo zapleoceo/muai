@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.office.auto_release import NAME as SERVER
 from vera_shared.office.dispatch.retry_repo import REVIEW_REMARK
 from vera_shared.office.executors.broker_alerts import post_alert
 from vera_shared.office.executors.broker_ci_github import block_remarks
@@ -65,17 +66,17 @@ class _ReviewBlock:
     text: str
 
 
-async def enter(s: AsyncSession, row: RoomTaskRow, owner: str | None, pr_url: str, why: str | None = None) -> bool:
+async def enter(s: AsyncSession, row: RoomTaskRow, pr_url: str) -> bool:
     """Свободная сданная карточка без другого ожидания встаёт в очередь выпуска. False — не встала.
     Строку блокирует и запись фиксирует вызывающий."""
     if row.status != "blocked" or row.waiting_until is not None or not await releasable(s, row):
         return False  # пауза, ожидание или вопрос владельца: очередь их не снимает
     now = utc_naive_now()
-    row.waiting_until = release_queue.due_at(owner, now)
-    row.waiting_reason = release_queue.reason(owner, pr_url, why)
+    row.waiting_until = now + release_queue.RELEASE_DUE
+    row.waiting_reason = release_queue.reason(SERVER, pr_url)
     row.updated_at = now
     await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", source_kind=SERVICE,
-                       text=row.waiting_reason, data={"action": QUEUED, "owner": owner, "pr": pr_url,
+                       text=row.waiting_reason, data={"action": QUEUED, "owner": SERVER, "pr": pr_url,
                                                       "due": row.waiting_until.isoformat()})
     return True
 

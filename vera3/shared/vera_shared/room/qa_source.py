@@ -12,20 +12,6 @@ WORKFLOWS = {"muai": "deploy", "sniffer": "quality", "AIbroker": "deploy", "vera
 Row = dict[str, Any]
 #: the broker's patch of the files a server executor may only propose (AIbroker, executor_publish.py)
 PROPOSED_PATCH = re.compile(r"office-proposed/run-[0-9]+\.patch")
-_DIFFED_PATCH = re.compile(rf"^diff --git a/({PROPOSED_PATCH.pattern}) b/\1\n(?!deleted file)", re.MULTILINE)
-
-
-def unapplied(names: list[str]) -> str | None:
-    """Why a change that still carries a proposal patch cannot be accepted; None without one."""
-    found = sorted(name for name in names if PROPOSED_PATCH.fullmatch(name))
-    if not found:
-        return None
-    return (f"В PR лежит неприменённый патч {', '.join(found)}: прочитайте, выполните git apply --index, "
-            "удалите файл, дождитесь CI и сдайте новый SHA.")
-
-
-def unapplied_in_diff(diff: str) -> str | None:
-    return unapplied(_DIFFED_PATCH.findall(diff))
 
 
 def _full_name(side: Row | None) -> str:
@@ -50,13 +36,6 @@ def pull_problem(item: Row, pull: Row) -> str | None:
     if pull.get("merged") is not True:
         return "PR закрыт без слияния. Сдайте открытый или слитый PR."
     return str(pull.get(LANDING, f"Не проверено, что слияние дошло до {branch}.")) or None
-
-
-def moved_head(item: Row, pull: Row) -> str | None:
-    """The last SHA of the submitted pull request when it is not the submitted one; the review follows it."""
-    repository, head = f"zapleoceo/{item['repo']}".lower(), pull["head"]
-    own = _full_name(head.get("repo")) == repository == _full_name(pull["base"].get("repo"))
-    return head["sha"] if own and head["sha"] != item["sha"] and qa.SHA.fullmatch(head["sha"]) else None
 
 
 def own_run(item: Row, run: Row) -> bool:
@@ -88,16 +67,3 @@ def latest_linked_run(item: Row, runs: list[Row]) -> Row | None:
     # An explicitly different PR can be ignored, an unlinked newer run cannot.
     latest = latest_run(item, [r for r in runs if not r.get("pull_requests") or linked(r)])
     return latest if latest and linked(latest) else None
-
-
-def landed_run(item: Row, pull: Row, runs: list[Row]) -> Row | None:
-    """Newest own run of a merged pull request. GitHub drops its PR link after the merge, the branch and the SHA stay.
-
-    What the run checked out still has to come from its checkout receipt."""
-    branch = pull["head"].get("ref")
-    if pull.get("merged") is not True or not branch:
-        return None
-    ours = [r for r in runs if not (links := r.get("pull_requests") or [])
-            or any(p.get("number") == item["pr"] and (p.get("head") or {}).get("sha") == item["sha"] for p in links)]
-    latest = latest_run(item, ours)
-    return latest if latest and latest.get("head_branch") == branch else None

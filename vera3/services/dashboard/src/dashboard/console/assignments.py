@@ -26,7 +26,7 @@ KIND = "assignment"
 RECENT = 5
 KEEP = timedelta(days=90)
 SAVE_PAUSES_S = (1, 5, 15, 60)
-LOST = ("Работа прервалась: Пульт перезапустился до записи результата. Обращение к модели могло быть уже оплачено, "
+T = ("Работа прервалась: Пульт перезапустился до записи результата. Обращение к модели могло быть уже оплачено, "
         "новое поручение оплачивается отдельно.")
 T = TypeVar("T")
 router = APIRouter()
@@ -39,7 +39,7 @@ _tasks: set[asyncio.Task[Any]] = set()
 class NewAssignment(Assignment):
     request_id: str | None = Field(None, pattern=r"^[A-Za-z0-9-]{8,64}$", description=(
         "Свой ключ, например UUID. С ним ответ приходит сразу, ход и результат даёт "
-        "GET agents/assignments/{assignment_id}, повтор с тем же ключом ничего не запускает. "
+        "GET agents/assignments/{assignment_id}, повтор с тем же ключом продолжает прежнее поручение. "
         "Без ключа вызов ждёт готовый результат."))
 
 
@@ -70,7 +70,7 @@ async def _view(row: state.Row) -> AssignmentView:
         # Leaving `_live` follows the commit of the outcome, so a second read sees it. Still running: a restart.
         row = await state.find(KIND, key) or row
         if row["state"] == "running":
-            row = {**row, "state": "failed", "error": LOST}
+            await _resume(row)
     return AssignmentView(**{**row, "task": row["job"]["task"], "read_only": row["job"]["read_only"]})
 
 
@@ -97,6 +97,7 @@ async def _save(row: state.Row) -> None:
 
 
 async def _run(row: state.Row, job: Assignment) -> state.Row:
+    actor = ACTOR.set(row.get("by"))
     try:
         end = {"state": "done", **await assign_employee(job)}
     except HTTPException as exc:
@@ -104,13 +105,53 @@ async def _run(row: state.Row, job: Assignment) -> state.Row:
     except Exception as exc:
         log.error("Assignment failed: %s", type(exc).__name__)
         end = {"state": "failed", "error": "Внутренняя ошибка Пульта. Результата нет.", "status": 500}
+    finally:
+        ACTOR.reset(actor)
     row = _live[row["id"]] = {**row, **end}
     _spawn(_save(row))
     return row
 
 
+async def _resume(row: state.Row) -> asyncio.Task[state.Row] | None:
+    claimed = False
+    try:
+        async with state.atomic():
+            current = await state.require(KIND, row["id"])
+            if current["state"] != "running" or current["id"] in _live:
+                return None
+            job = Assignment(**current["job"])
+            _live[current["id"]], claimed = current, True
+    except BaseException:
+        if claimed:
+            _live.pop(row["id"], None)
+        raise
+    return _spawn(_run(current, job))
+
+
+async def recover() -> None:
+    """Resume stored assignments in the dashboard process that also serves new assignments."""
+    for row in await state.rows(KIND, states=("running",)):
+        await _resume(row)
+
+
+async def recovery_loop() -> None:
+    while True:
+        try:
+            await recover()
+        except Exception as exc:
+            log.error("Assignment recovery: %s", type(exc).__name__)
+        await asyncio.sleep(SAVE_PAUSES_S[-1])
+
+
+async def stop() -> None:
+    for task in list(_tasks):
+        task.cancel()
+    await asyncio.gather(*_tasks, return_exceptions=True)
+    _live.clear()
+
+
 async def _start(job: NewAssignment) -> tuple[state.Row, asyncio.Task[state.Row] | None]:
-    """The row of this key. The task comes only with the call that created it."""
+    """The row of this key and its new or resumed task, if any."""
     key, body = job.request_id or str(uuid4()), job.model_dump(exclude={"request_id"})
     now, created = datetime.now(UTC), False
     try:
@@ -133,7 +174,7 @@ async def _start(job: NewAssignment) -> tuple[state.Row, asyncio.Task[state.Row]
     if not created:
         if row["job"] != body:
             raise HTTPException(409, "Этот ключ уже занят другим поручением.")
-        return row, None
+        return row, await _resume(row) if row["state"] == "running" else None
     return row, _spawn(_run(row, job))
 
 

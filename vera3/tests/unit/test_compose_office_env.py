@@ -62,7 +62,7 @@ def test_forgetting_sessions_is_off_by_default_and_only_on_the_dashboard() -> No
 def test_broker_executor_settings_are_opt_in_and_only_on_bot():
     """The dashboard also knows who the executors are, to show their settings. It gets no key and no address."""
     services = _services()
-    for key in ("EXECUTORS", "PROJECT_ACCESS", "URL", "EXECUTOR_KEY", "RELEASE_OWNER"):
+    for key in ("EXECUTORS", "PROJECT_ACCESS", "URL", "EXECUTOR_KEY"):
         name = f"OFFICE_BROKER_{key}"
         default = "none" if key == "PROJECT_ACCESS" else ""
         assert services["bot-telegram"]["environment"][name] == "${" + name + ":-" + default + "}"
@@ -87,13 +87,6 @@ def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> No
     assert services["dashboard"]["environment"][flag] == "${OFFICE_DASHBOARD_FIXED_FILE_PROBE:-0}"
     assert "OFFICE_DASHBOARD_FILE_UPLOADS" not in services["dashboard"]["environment"]
     assert all(flag not in (cfg.get("environment") or {}) for name, cfg in services.items() if name != "dashboard")
-
-
-def test_reviewer_switch_is_the_same_for_both_services_and_off_by_default() -> None:
-    services = _services()
-    users = {name for name, cfg in services.items() if "OFFICE_QA_ENGINE" in (cfg.get("environment") or {})}
-    assert users == {"mcp", "dashboard", "bot-telegram"}
-    assert {services[name]["environment"]["OFFICE_QA_ENGINE"] for name in users} == {"${OFFICE_QA_ENGINE:-0}"}
 
 
 def test_pm_switch_is_the_same_everywhere_and_off_by_default() -> None:

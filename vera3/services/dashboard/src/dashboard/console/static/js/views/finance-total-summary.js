@@ -16,10 +16,10 @@ function sumRuns(totals, carried = []) {
   return runs;
 }
 
-export function usdBalanceChart(report, period, chart) {
+export function usdBalanceChart(report, period, chart, overlays = []) {
   const {days, usd} = report.balances;
   const runs = sumRuns(usd?.totals || [], usd?.carried || []);
-  const view = visible(period, days, runs);
+  const view = visible(period, days, [...runs, ...overlays.flatMap(a => a.runs)]);
   const box = h("div", {class:"fin-usd-total"});
   if (!view) {
     box.append(h("p", {class:"fin-note", role:"status"}, "За этот период общего остатка в USD нет."),
@@ -27,12 +27,11 @@ export function usdBalanceChart(report, period, chart) {
     return box;
   }
   const total = clipRuns(runs, view.a, view.b);
-  if (total.reduce((n,r) => n+r.values.length, 0) < 2) {
+  if (!overlays.length && total.reduce((n,r) => n+r.values.length, 0) < 2) {
     box.append(h("p", {class:"fin-note", role:"status"}, "График появится, когда общий остаток будет хотя бы за два дня."));
     return box;
   }
-  box.append(h("p", {class:"fin-note"}, "Общий остаток в USD по последнему курсу; пропуски не дорисованы."),
-    chart("USD", days.slice(view.a,view.b+1), {lines:{accounts:[], total}}, {
+  box.append(chart("USD", days.slice(view.a,view.b+1), {lines:{accounts:overlays.map(a => ({...a, runs:clipRuns(a.runs, view.a, view.b)})), total}}, {
       aggregate:true, missing:usd?.missing || [], notes:d => totalNotes(usd,view.a+d,days)
     }));
   return box;

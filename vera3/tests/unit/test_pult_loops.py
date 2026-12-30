@@ -225,3 +225,19 @@ def test_the_service_is_given_more_time_than_the_step_grace():
     block = re.search(r"^  pult-worker:\n(.*?)(?=^  \S|\Z)", compose, re.S | re.M)[1]
     assert int(re.search(r"stop_grace_period: (\d+)s", block)[1]) >= pult_worker.GRACE_S + 10
     assert "profiles" not in block  # одна настройка: служба есть всегда, работает по PULT_LOOPS
+
+
+@pytest.mark.asyncio
+async def test_assignment_recovery_stays_with_dashboard_in_service_mode(monkeypatch):
+    work = Work()
+    monkeypatch.setattr(app, "init_engine", AsyncMock())
+    monkeypatch.setattr(app, "close_engine", AsyncMock())
+    monkeypatch.setattr(app.background, "runs_in_console", lambda: False)
+    monkeypatch.setattr(app.assignments, "recovery_loop", work.loop)
+    monkeypatch.setattr(app.assignments, "stop", AsyncMock())
+    monkeypatch.setattr(app.finance_read_stats, "stop", AsyncMock())
+    monkeypatch.setattr(app.broker_api, "close", AsyncMock())
+    async with app.lifespan(app.app):
+        await soon(lambda: work.started)
+    assert work.cut == 1
+    app.assignments.stop.assert_awaited_once()

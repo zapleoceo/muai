@@ -87,9 +87,6 @@ def test_the_queue_reason_names_the_owner_and_the_pr() -> None:
     row = SimpleNamespace(status="blocked", lease_holder=None, waiting_until=utc_naive_now(),
                           waiting_reason=release_queue.reason("claude-duet", "https://github.com/o/r/pull/7"))
     assert release_queue.queued(row) and release_queue.who(row) == "claude-duet"
-    nobody = release_queue.reason(None, "https://github.com/o/r/pull/7", "не на связи. совсем")
-    row.waiting_reason = nobody
-    assert release_queue.who(row).startswith(release_queue.NOBODY) and "pull/7" in nobody
     row.lease_holder = "claude-duet"  # карточку взяли: очереди больше нет
     assert not release_queue.queued(row)
 
@@ -107,8 +104,6 @@ async def test_an_untaken_release_is_stuck_after_the_due_time(sqlite_db, pickup,
     await _queued(sqlite_db, github)
     group, label = await _group(sqlite_db, utc_naive_now() + release_queue.RELEASE_DUE + timedelta(minutes=1))
     assert group == stuck.STUCK and "выпуск не взят" in label
-
-
 
 
 async def test_a_taken_card_leaves_the_queue(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -191,8 +186,6 @@ async def _handoff(sqlite_db, kind: str) -> None:
         await s.commit()
 
 
-
-
 @pytest.mark.parametrize("kind", ["pause", "question", "snooze", "recovery", "handoff"])
 async def test_a_remark_does_not_move_a_held_card(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
     await _handed_in(sqlite_db)
@@ -206,8 +199,6 @@ async def test_a_remark_does_not_move_a_held_card(sqlite_db, pickup, github, kin
     card = await _card(sqlite_db)
     assert (card.status, card.waiting_until, card.note) == ("blocked", before.waiting_until, before.note)
     assert not (await _past(sqlite_db)).rework and not await _requests(sqlite_db)
-
-
 
 
 async def test_an_answered_question_lets_the_green_pr_into_the_queue(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -379,8 +370,6 @@ async def test_a_block_over_the_limit_calls_the_coordinator_once(
     assert len(alerts) == 1 and (await _card(sqlite_db)).status == "blocked"
 
 
-
-
 async def test_the_coordinator_is_called_after_the_card_is_unlocked(
         sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
     """Сообщение берёт строку карточки: под своим же замком в Postgres оно не записалось бы никогда."""
@@ -445,8 +434,6 @@ async def test_a_remark_written_during_ci_returns_the_card(sqlite_db, pickup, gi
     assert (await _card(sqlite_db)).status == "open"
     assert REMARK in (await _past(sqlite_db)).remarks[-1]
     assert not await _requests(sqlite_db)
-
-
 
 
 async def test_a_fixed_remark_does_not_return_the_next_hand_in(sqlite_db, pickup, github) -> None:  # noqa: F811
