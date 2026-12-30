@@ -5,6 +5,7 @@ import logging
 
 from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch import retry_repo
+from vera_shared.office.executors.broker_answers import AnswerChanged, answer_pending
 from vera_shared.office.executors.broker_return_record import record_return
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_run_store import erase_ended
@@ -52,6 +53,8 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
         async with get_session() as s:
             card = await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance,
                                   files=False, text=note or "")
+            if (as_status == "done" or answer or held and review) and await answer_pending(s, card.room, card.task_id):
+                raise AnswerChanged
             # Keep the model requirement even when the worker never started.
             checkpoint = note
             if (as_status in {"open", "blocked"} and note is not None

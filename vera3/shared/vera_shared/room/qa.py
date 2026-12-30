@@ -8,6 +8,7 @@ from typing import Literal, get_args
 from sqlalchemy import select
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.room.owner_block import owner_wait, pause_state
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_errors import TaskBusy
@@ -28,6 +29,13 @@ async def _guard(db, row):
     if _paused(row, label) or (
             label.state == "answered" and any((await pause_state(db, row.room, row.task_id)).values())):
         raise TaskBusy("Карточка приостановлена: пауза, передача или вопрос владельцу")
+    if label.state == "answered" and await db.scalar(select(Event.id).join(
+            Question, Event.data["qid"].as_integer() == Question.qid,
+    ).where(Event.room == row.room, Event.task_id == row.task_id,
+            Event.kind == "unblocked", Event.data["answer_replaced"].as_boolean().is_(True),
+            Question.room == row.room, Question.task_id == row.task_id, Question.status == "answered",
+    ).limit(1)):
+        raise TaskBusy("Владелец изменил ответ после сдачи PR. Прочитайте новый ответ и сдайте результат повторно.")
 
 
 KINDS = ("qa_required", "qa_submitted", "qa_running", "qa_fallback", "qa_passed", "qa_rejected", "qa_deployed")

@@ -18,12 +18,17 @@ log = logging.getLogger(__name__)
 CONTINUED = ("Каталог прогона продолжает ветку прошлого PR: прошлые правки в нём уже есть, исправь замечания "
              "поверх них, тот же PR обновится сам. Если прошлых правок в каталоге нет, он начат с master: "
              "сверь их по PR и перенеси нужное.")
+UNSENT = "Каталог продолжает отправленную ветку прежнего прогона. Учти новый ответ перед открытием PR."
 
 
 async def continue_previous(project: str, task_id: str, rework: Rework) -> Rework:
     """Доработка с веткой и текущим коммитом прошлого PR; без них — если продолжить нельзя."""
     if rework.from_base:
-        return rework
+        return replace(rework, branch=None, sha=None)
+    if (re.fullmatch(rf"office/{re.escape(project)}/run-[1-9]\d{{0,18}}", rework.branch or "")
+            and re.fullmatch(r"[0-9a-f]{40}", rework.sha or "")):
+        return replace(rework, brief=rework.brief.replace(FROM_BASE, UNSENT))
+    rework = replace(rework, branch=None, sha=None)
     try:
         past = await previous_pull(project, task_id, rework.replaces)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:

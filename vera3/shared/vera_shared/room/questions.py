@@ -218,7 +218,7 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     if q.asked_by == PM and task is not None:
         await block_rules.learn(s, task, q, text)
     if task is not None and (by == OWNER or instead):
-        await requeue_after_answer(s, task, qid)
+        await requeue_after_answer(s, task, qid, replaces=replaced is not None)
     await s.refresh(row)
     return question_dict(q, [*prior, row]), True
 

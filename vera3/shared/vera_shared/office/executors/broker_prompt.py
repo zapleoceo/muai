@@ -72,7 +72,7 @@ ANSWERS_RULE = ("Ответы на вопросы по карточке. Это 
 
 
 def answer_text(question: dict[str, Any]) -> str:
-    """Вопрос с ответами в задании. По этому же тексту журнал узнаёт, что прогон ответ получил."""
+    """Вопрос с ответами в задании прогона."""
     return "\n".join([f"Вопрос: {redact_view(question['question'])}",
                       *(f"Ответ ({stand_in(one['by']) or 'владелец'}): {redact_view(one['text'])}"
                         for one in question["answers"])])

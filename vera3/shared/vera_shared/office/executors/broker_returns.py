@@ -28,6 +28,7 @@ from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.office.auto_release import HAND_IN, NAME
 from vera_shared.office.auto_release.words import NEXT_STEP
 from vera_shared.office.dispatch.retry_repo import CI_RED, HUMAN_REOPEN, REVIEW_REMARK
+from vera_shared.office.executors.broker_answers import ANSWER_REWORK
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, CHECKED, mark_state
 from vera_shared.office.executors.broker_return_kinds import (
     Handed,
@@ -68,6 +69,7 @@ async def _journal(s: AsyncSession, room: str, task_id: str) -> Result[Any]:
         or_(ev.kind.in_(("claimed", "rebind", "released", "qa_rejected", "review", *_ADVISED)), _reopened_by_person(),
             and_(ev.kind.in_(("watchdog_action", "unblocked", "waiting")),
                  ev.data["action"].as_string().in_((RETURNED, CI_RED, REVIEW_REMARK, CI_MERGED))),
+            and_(ev.kind == "unblocked", ev.data["answer_replaced"].as_boolean().is_(True)),
             and_(ev.kind == "progress", mark_state(ev) == "settled"),
             and_(ev.kind == "metadata_updated", ev.agent == NAME, ev.data["action"].as_string() == NEXT_STEP),
             and_(ev.kind == "metadata_updated", ev.data["action"].as_string() == HAND_IN,
@@ -158,6 +160,10 @@ class _Reading:
             if past.handed is not None:
                 past.handed = replace(past.handed, sha=data["ci"]["head_sha"])
         elif kind == "unblocked":
+            if data.get("answer_replaced"):
+                self.give_back((ANSWER_REWORK,), again=past.submitted)
+                past.author, past.author_until, past.why = None, None, None
+                return
             # каждое замечание отдельно: обрезка в задании длинного отчёта CI не съедает слова проверяющего
             self.give_back((data["remarks"], *data.get("more", ())), again=True)
             past.base_moved = bool(data.get("from_base"))

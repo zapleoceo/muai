@@ -18,7 +18,10 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.office import pm_engine, pm_owner_choice
+from vera_shared.office.auto_release import HAND_IN, HAND_IN_ENDS
+from vera_shared.office.auto_release import NAME as RELEASE_HOLDER
 from vera_shared.office.self_pickup import is_self_pickup
+from vera_shared.room import release_queue
 from vera_shared.room.owner_block import (
     ANSWER_REQUEUE,
     BY_OWNER,
@@ -33,7 +36,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
 from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.room.transitions import By, return_to_queue
-from vera_shared.room.wait_link import awaited_answered
+from vera_shared.room.wait_link import awaited_answered, awaited_ci
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -74,15 +77,33 @@ async def _resolve_wait(s: AsyncSession, row: RoomTaskRow, qid: int, now: dateti
                        data={"by": BY_OWNER, "qid": qid}, source_kind=SERVICE)
 
 
-async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> bool:
-    """True, если карточка вернулась в очередь. Живая аренда получает только приоритет.
+async def _submitted_for_release(s: AsyncSession, row: RoomTaskRow) -> bool:
+    """Живой выпуск, очередь ручной сдачи или PR, который ещё не вышел из сдачи."""
+    if (row.lease_holder == RELEASE_HOLDER or release_queue.queued(row) or await under_review(s, row)
+            or row.waiting_until and await awaited_ci(s, row)):
+        return True
+    e = RoomTaskEventRow
+    submitted = and_(e.kind == "metadata_updated", e.data["action"].as_string() == HAND_IN)
+    latest = await s.scalar(select(e.kind).where(
+        e.room == row.room, e.task_id == row.task_id,
+        or_(submitted, e.kind.in_(HAND_IN_ENDS)),
+    ).order_by(e.id.desc()).limit(1))
+    return latest == "metadata_updated"
+
+
+async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int, *, replaces: bool = False) -> bool:
+    """True, если карточка вернулась в очередь. Замена ответа отменяет сдачу по старому решению.
 
     Кто ответил, берётся из последнего ответа: поздний вызов не примет слова PM или агента за слово владельца.
 
-    Приоритет 3 — пауза: по данным не видно, о ней ли был вопрос, поэтому она остаётся."""
+    Приоритет 3 — пауза: по данным не видно, о ней ли был вопрос, поэтому она остаётся.
+    Держатель продолжает работу под своей арендой; у автовыпуска карточка возвращается в очередь."""
     if row.priority >= PAUSE_PRIORITY or _unconfirmed_voice(row.refs):
         return False
-    if await attestation_for(s, row.room, row.task_id) or await _open_questions(s, row):
+    if await attestation_for(s, row.room, row.task_id):
+        return False
+    stale_submission = replaces and await _submitted_for_release(s, row)
+    if not stale_submission and await _open_questions(s, row):
         return False
     now = utc_naive_now()
     answer = RoomTaskAnswerRow
@@ -96,13 +117,19 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
             row.priority, row.updated_at = ANSWERED_PRIORITY, now
         await _resolve_wait(s, row, qid, now)
     live = row.lease_holder and row.lease_until and row.lease_until > now
-    # «unblocked» завершил бы проверку результата, поэтому карточку на проверке не открываем
-    if live or await under_review(s, row):
+    if live and row.lease_holder != RELEASE_HOLDER:
+        if stale_submission:
+            await record_event(s, room=row.room, task_id=row.task_id, kind="unblocked", agent=ACTOR,
+                               fencing_token=row.fencing_token, text="Новый ответ владельца отменил прежнюю сдачу PR",
+                               data={"by": BY_OWNER, "qid": qid, "answer_replaced": True}, source_kind=SERVICE)
         return False
-    if row.status == "open" and await answer_was_requeued(s, row):
+    if not stale_submission and (live or await under_review(s, row)):
+        return False
+    if not stale_submission and row.status == "open" and await answer_was_requeued(s, row):
         return False  # уже в очереди: второй ответ не пишет второе событие
-    if row.waiting_until and await awaited_answered(s, row):
-        clear_holder_wait(row)  # иначе старый срок спрячет карточку из очереди, хотя ответ уже есть
+    if row.waiting_until and (await awaited_answered(s, row) or stale_submission and (
+            release_queue.queued(row) or await awaited_ci(s, row))):
+        clear_holder_wait(row)
     prior = return_to_queue(row, by=By.ANSWER, now=now)
     row.owner = None
     # при самоподборе карточки никто не раздаёт: без автоподбора после ответа PM её не возьмут
@@ -110,8 +137,10 @@ async def requeue_after_answer(s: AsyncSession, row: RoomTaskRow, qid: int) -> b
         row.auto_pickup = row.auto_pickup or not await pm_owner_choice.owner_assigned(s, row)
     await record_event(s, room=row.room, task_id=row.task_id, kind="unblocked", agent=ACTOR,
                        fencing_token=row.fencing_token,
-                       text=f"{instead or 'Владелец'} ответил, карточка снова в очереди",
-                       data={"requeue": PM_REQUEUE if instead else ANSWER_REQUEUE, "qid": qid, "was": prior},
+                       text=("Новый ответ владельца отменил прежнюю сдачу PR, карточка снова в очереди"
+                             if stale_submission else f"{instead or 'Владелец'} ответил, карточка снова в очереди"),
+                       data={"requeue": PM_REQUEUE if instead else ANSWER_REQUEUE, "qid": qid, "was": prior,
+                             **({"answer_replaced": True} if stale_submission else {})},
                        source_kind=SERVICE)
     return True
 

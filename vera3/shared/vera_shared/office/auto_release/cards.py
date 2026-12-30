@@ -15,7 +15,7 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.auto_release import ACTION, DEPLOYED, HAND_IN, NAME
+from vera_shared.office.auto_release import ACTION, DEPLOYED, HAND_IN, HAND_IN_ENDS, NAME
 from vera_shared.office.auto_release.config import Pull, Rule, rule_for
 from vera_shared.office.auto_release.pulls import pulls_of, submitted_pull
 from vera_shared.office.auto_release.words import (
@@ -55,7 +55,6 @@ DROPPED = "dropped"
 #: шаг пишется прямо перед действием в GitHub: пауза, вопрос или передача карточки его останавливают
 ACTS = (MERGING, RETRY, RETRY_AFTER, WAITING, REVERT, UNDOING)
 #: сдачу отменяет взятие, возврат, пауза или новая работа; запись о ходе работы её не отменяет
-_ENDS = ("claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
 
 
 @dataclass(frozen=True)
@@ -145,7 +144,7 @@ async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pu
     тогда PR это последняя ссылка в refs."""
     end = aliased(Event)
     ended = select(func.max(end.id)).where(
-        end.room == Task.room, end.task_id == Task.task_id, end.kind.in_(_ENDS)).correlate(Task).scalar_subquery()
+        end.room == Task.room, end.task_id == Task.task_id, end.kind.in_(HAND_IN_ENDS)).correlate(Task).scalar_subquery()
     submitted = and_(Event.kind == "metadata_updated", Event.data["action"].as_string() == HAND_IN)
     rows = await s.execute(select(Task, Event).join(
         Event, and_(Event.room == Task.room, Event.task_id == Task.task_id)).where(
