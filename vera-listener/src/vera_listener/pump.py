@@ -33,13 +33,15 @@ class FramePump:
             try:
                 frame = self.frames.get(timeout=1.0)
             except queue.Empty:
+                if self.ptt:
+                    self.ptt.cancel()
                 self._tick_idle()
                 continue
             if self.status.pause.active():
+                if self.ptt:
+                    self.ptt.cancel()
                 self._hold_paused()
                 continue
-            if frame.track == MIC and self.mic_ring is not None:
-                self.mic_ring.push(frame.at, frame.pcm)
             if self._silent_ticks:
                 self._silent_ticks = 0
                 if self.segmenter.current is None:
@@ -49,6 +51,10 @@ class FramePump:
             now = time.monotonic()
             self._capture_activity.observe(frame.track, now, speech, frame.pcm)
             self._report_capture(now)
+            if self.ptt and self.ptt.consume(frame, speech, now):
+                continue
+            if frame.track == MIC and self.mic_ring is not None:
+                self.mic_ring.push(frame.at, frame.pcm)
             # Спрашиваем «кто сейчас звучит», только когда ответ кому-то нужен.
             # Перебор звуковых сессий Windows стоит 28 мс процессора на вызов
             # (замер 04.09) — раз в две секунды это 1.4% ядра НЕПРЕРЫВНО, то

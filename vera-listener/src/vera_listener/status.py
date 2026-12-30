@@ -26,6 +26,7 @@ DEAF = "deaf"
 OFFLINE = "offline"
 #: владелец поставил запись на паузу из трея
 PAUSED = "paused"
+PTT = "ptt"
 
 
 @dataclass
@@ -44,6 +45,8 @@ class Status:
     #: Имя → понятная причина; уходит, как только проверка прошла.
     problems: dict[str, str] = field(default_factory=dict)
     pause: Pause = field(default_factory=Pause)
+    ptt_enabled: bool = False
+    ptt: threading.Event = field(default_factory=threading.Event, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def set_state(self, state: str) -> None:
@@ -79,7 +82,7 @@ class Status:
         paused = self.pause.active()
         with self._lock:
             return {
-                "state": PAUSED if paused else self.state,
+                "state": PAUSED if paused else (PTT if self.ptt.is_set() else self.state),
                 "pause_label": self.pause.label() if paused else "", "queued": self.queued, "sent": self.sent,
                 "dropped": self.dropped, "last_error": self.last_error,
                 "problems": [self.problems[k] for k in sorted(self.problems)],

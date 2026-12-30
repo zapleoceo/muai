@@ -10,6 +10,7 @@ import queue
 from pathlib import Path
 from typing import Any
 
+from vera_listener import ptt
 from vera_listener.capture import SYSTEM
 from vera_listener.dedup import mark_echo
 from vera_listener.disk_queue import BrokenQueueFile
@@ -87,6 +88,10 @@ class Recognition:
 
     def _run_job(self, job: tuple) -> None:
         kind = job[0]
+        if kind == "ptt":
+            if not self.status.pause.active():
+                ptt.deliver(job[1], self.transcriber, self.commands)
+            return
         if kind == "chunk":
             _, path, track, offset, pcm, speakers = job
             self._transcribe_into(path, track, offset, pcm, speakers)
