@@ -15,8 +15,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
 from PIL import Image, ImageOps
-from pydantic import Field
-from vera_shared.beer_ai import edition_of
+from pydantic import Field, field_validator
+from vera_shared.beer_ai import edition_of, visible_problem
 from vera_shared.llm.agent_registry import prepare_payload
 from vera_shared.llm.subscription_route import only_these
 
@@ -65,7 +65,15 @@ class Order(Form):
         "свет. Человек со спины или без узнаваемого лица. Не метафора, не общий рабочий стол, не монитор "
         "со схемой, окнами или этапами работы"))]
     headline: Annotated[str, Field(min_length=3, max_length=60, description=(
-        "Короткий русский заголовок картинки о главной новости"))]
+        "Короткий русский заголовок картинки по главной мысли готового текста. "
+        "Пиши AI латиницей, не показывай адреса ссылок"))]
+
+    @field_validator("headline")
+    @classmethod
+    def readable_headline(cls, value: str) -> str:
+        if problem := visible_problem(value):
+            raise ValueError(problem)
+        return value
 
 
 def _view(row: st.Row) -> st.Row:

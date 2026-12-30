@@ -14,6 +14,8 @@ OWNER, CHANNEL = "owner", "@aibeernhatrang"
 CAPTION_LIMIT = 1024  # visible UTF-16 units, Telegram's; the owner set no lower bound
 SOURCE_UNITS = 3500  # with the addresses of hidden links, as the Hub accepts
 _OPEN_ADDRESS = re.compile(r"https?://|www\.|\]\(", re.I)
+_CYRILLIC_AI = re.compile(r"\b\u0418\u0418\b")
+_EMPTY_LABELS = {"", "здесь", "тут", "ссылка", "сюда", "подробнее", "here", "click here", "link"}
 
 
 def edition_end(moment: datetime) -> datetime:
@@ -45,12 +47,25 @@ def photo_name(edition: str) -> str:
     return f"beer-ai-{edition}.jpg"
 
 
+def visible_problem(text: str) -> str | None:
+    if _CYRILLIC_AI.search(text):
+        return "Напишите AI латиницей"
+    if _OPEN_ADDRESS.search(text):
+        return "Уберите адреса из видимого текста"
+    return None
+
+
 def caption_problem(caption: str) -> str | None:
     """Why this caption cannot be posted, or None."""
     text, links = hidden_links(caption)
     if utf16_len(text) > CAPTION_LIMIT or utf16_len(caption) > SOURCE_UNITS:
         return (f"Подпись должна занимать не больше {CAPTION_LIMIT} знаков UTF-16 без адресов, "
                 f"сейчас {utf16_len(text)}")
-    if not links or _OPEN_ADDRESS.search(text):
-        return "Спрячьте каждую ссылку под словами в виде [текст](https://адрес)"
-    return None
+    if not links:
+        return "Привяжите ссылку к названию источника или события"
+    visible = text.encode("utf-16-le", "surrogatepass")
+    for start, length, _ in links:
+        label = visible[2 * start:2 * (start + length)].decode("utf-16-le", "surrogatepass")
+        if label.strip().casefold() in _EMPTY_LABELS or not any(ch.isalnum() for ch in label):
+            return "Назовите в ссылке источник или событие"
+    return visible_problem(text)

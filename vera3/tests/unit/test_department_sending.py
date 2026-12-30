@@ -20,6 +20,7 @@ from dashboard.console.department import (
 from dashboard.console.studio_team import state as st
 from studio_kit import FakeBroker, install_staff
 from vera_shared.llm.agent_registry import TEMPLATES, save_prompt
+from vera_shared.llm.employee_roles import READER_RULES
 
 pytestmark = pytest.mark.asyncio
 DUTY = {"title": "Проверка", "prompt": "Сделай отчёт", "priority": 100, "rev": 0,
@@ -103,6 +104,21 @@ async def tick(times: int = 1, *, wait: bool = False) -> None:
 async def agent_event() -> st.Row:
     await api.save_duty("duty", api.Duty(**DUTY))
     return await api.receive(api.Incoming(**EVENT))
+
+
+async def test_reader_rules_reach_saved_studio_employee_without_changing_event(broker) -> None:
+    await save_prompt("studio", "Авторские правила", 0)
+    await agent_event()
+    await tick()
+    [(_, body, _)] = broker.posts
+    first, *rest = body["messages"]
+    assert first == {"role": "system", "content": first["content"]}
+    assert first["content"].endswith("Авторские правила\n\n" + READER_RULES)
+    assert "AI латиницей" in first["content"] and "refs, href и API" in first["content"]
+    assert all(READER_RULES not in m["content"] for m in rest)
+    assert body["labels"]["agent"] == DUTY["agent"]
+    assert body["labels"]["prompt_version"] == "1"
+    assert rest[-1]["role"] == "user" and DUTY["prompt"] in rest[-1]["content"]
 
 
 async def crash_after_post(broker) -> st.Row:

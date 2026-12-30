@@ -10,6 +10,7 @@ from dashboard.console.studio_team import state as st
 from editor_kit import EDITION, MODEL, ORDER, PLANNED, SCENE, STORY, drawn, install, png
 from fastapi import HTTPException
 from PIL import Image
+from vera_shared.llm.employee_roles import READER_RULES
 
 pytestmark = pytest.mark.asyncio
 
@@ -23,6 +24,7 @@ async def test_story_reaches_the_image_model_and_the_picture_is_kept(sqlite_db, 
     assert (await editor_cover.cover(**ORDER, scheduled_at=PLANNED, request_id="r1"))["state"] == "queued"
     await editor_media.advance()
     [(request, _, target)] = broker.posts
+    assert request["messages"][0]["content"].count(READER_RULES) == 1
     text = request["messages"][-1]["content"]
     assert all(part in text for part in (STORY, *ORDER["anchors"], SCENE, ORDER["headline"], "no recognizable person"))
     # Only this subscription model may answer, and the option that switches off its image tool is absent.
@@ -37,6 +39,12 @@ async def test_story_reaches_the_image_model_and_the_picture_is_kept(sqlite_db, 
     with pytest.raises(HTTPException) as conflict:
         await editor_cover.cover(**{**ORDER, "scene": SCENE + " at night"}, scheduled_at=PLANNED, request_id="r3")
     assert conflict.value.status_code == 409
+
+
+@pytest.mark.parametrize("headline", ["Новости \u0418\u0418", "Релиз https://example.org"])
+async def test_cover_checks_visible_headline_before_order(headline: str) -> None:
+    with pytest.raises(ValueError, match="AI латиницей|адреса"):
+        editor_cover.Order(**{**ORDER, "headline": headline})
 
 
 async def test_lost_reply_and_restart_find_the_same_job(sqlite_db, monkeypatch) -> None:

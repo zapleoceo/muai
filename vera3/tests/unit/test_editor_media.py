@@ -186,6 +186,10 @@ def shown(units: int) -> str:
     (shown(300), True), (shown(1024), True), (shown(1025), False),
     (LINK + "🍺" * 509, True), (LINK + "🍺" * 510, False),
     ("a" * 950, False), (shown(950) + " https://openai.com/x", False), (shown(950) + " [x](http://openai.com)", False),
+    ("🍺 [Новости AI](https://example.org/path?a=1&b=2)", True),
+    ("🍺 [Новости \u0418\u0418](https://example.org)", False),
+    ("🍺 [здесь](https://example.org)", False), ("[  ](https://example.org)", False),
+    (LINK + " 🍺 [ссылка](https://example.org)", False), ("[https://example.org](https://example.org)", False),
 ])
 async def test_caption_length_and_hidden_links(caption: str, valid: bool) -> None:
     if valid:

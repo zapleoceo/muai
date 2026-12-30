@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Document
 from vera_shared.llm import prompt_history as history
-from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
+from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES, reader_instruction
 from vera_shared.llm.queue_route import KNOWLEDGE_FACTS_QUEUE
 from vera_shared.llm.redact_boundary import MaskedText
 from vera_shared.llm.templates_core import TEMPLATES as CORE
@@ -197,7 +197,7 @@ def _runtime(tool: dict, role: dict) -> dict:
     owner, operation = OPERATIONS.get(tool["id"], (None, None))
     identity = {"operation_owner": owner, "operation": operation} if owner else {}
     return {**tool, **identity, "employee": role["id"], "employee_version": role["version"], "tool_version": tool["version"],
-            "version": version, "prompt": _compose(role["prompt"], tool["prompt"]),
+            "version": version, "prompt": reader_instruction(tool["id"], _compose(role["prompt"], tool["prompt"])),
             "role_prompt": role["prompt"], "tool_prompt": tool["prompt"]}
 
 
@@ -336,7 +336,7 @@ async def prepare_payload(agent: str, payload: dict, *,
             if not all(k in values for k in fields):
                 raise ValueError("Missing agent context")
             old, new = old.format_map(values), new.format_map(values)
-        new = _compose(role, new)
+        new = reader_instruction(agent, _compose(role, new))
         if redact_input and not ready:
             old, new = redact_view(old), redact_view(new)
         messages = _replace_first(messages, old, new)
