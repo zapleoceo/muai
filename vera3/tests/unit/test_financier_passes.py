@@ -176,7 +176,7 @@ async def test_nightly_rebuilds_plan_and_leaves_summary(sqlite_db, monkeypatch):
     assert last["summary"]["forecast_30d"]["net_usd"] == "500"
 
 
-async def test_late_verified_vera_receipt_reopens_review_and_updates_question(sqlite_db, monkeypatch):
+async def test_late_verified_vera_receipt_reopens_review(sqlite_db, monkeypatch):
     f7 = await _sim(sqlite_db, monkeypatch, [Rule(3, "netflix", "Подписка")])
     f7.feed.clear()  # объяснение по плану и вопрос рядом не стоят
     monkeypatch.setenv("FINANCIER", "on")
@@ -192,15 +192,8 @@ async def test_late_verified_vera_receipt_reopens_review_and_updates_question(sq
 
     first = await passes.daily_pass(CTX, ask)
     assert first["cursor"] == 2 and len(requests) == 1
-    questions = [x for x in await suggestions.open_list() if x["kind"] == "question"]
-    assert questions[0]["payload"]["vera_reconciliation"]["status"] == "candidate"
     await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")
     assert (await passes.daily_pass(CTX, ask))["reviewed"] == 1
-    questions = [x for x in await suggestions.open_list() if x["kind"] == "question"]
-    assert len(questions) == 1 and questions[0]["payload"] == {
-        "question": "За какой заказ пришёл подтверждённый перевод?",
-        "vera_reconciliation": {"status": "confirmed", "confirmed": 1},
-    }
     assert '"status":"confirmed"' in requests[1].replace(" ", "")
     assert (await passes.daily_pass(CTX, ask))["reviewed"] == 0 and len(requests) == 2
 

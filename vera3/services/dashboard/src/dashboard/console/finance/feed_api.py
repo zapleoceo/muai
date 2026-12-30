@@ -20,7 +20,7 @@ def _on() -> None:
 
 class Classify(BaseModel):
     explanation: str = Field(min_length=1, max_length=feed.MAX_EXPLANATION)
-    future: bool = False  # «и для следующих таких же»
+    future: bool = True  # ответ запоминается правилом для таких же операций; false — только об этой
 
 
 @router.get("/state")

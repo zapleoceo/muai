@@ -25,7 +25,7 @@ from test_inbox_live_path_pg import (  # noqa: F401
 )
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.inbox import doubts, jobs, limits
+from vera_shared.inbox import doubts, jobs
 from vera_shared.inbox import receipt_store as store
 from vera_shared.inbox import repo as items
 from vera_shared.inbox.clarification import KIND, request_clarification
@@ -57,25 +57,18 @@ async def _pass(queue, second=None):
     await live._handle(Ports(Context(), queue, rules, second=second), ticket, process_event=rapid.process_event)
 
 
-async def test_a_long_outage_ends_with_one_card_and_no_question(conn):  # noqa: F811
+async def test_a_long_outage_keeps_retrying_and_recovers(conn):  # noqa: F811
     key = str(await _arrive("Перенесите встречу на среду"))
-    for number in range(limits.RECHECKS.tries + 1):
+    for number in range(60):
         await _pass(Dead())
         job = await st.find(jobs.INPUT, key)
-        if job["state"] == "failed":
-            break
-        assert job["due"] and job["rechecks"] == number + 1
+        assert job["state"] == "fallback" and job["due"] and job["rechecks"] == number + 1
         await st.put(jobs.INPUT, key, {**job, "due": jobs.stamp(utc_naive_now())})
-    assert job["state"] == "failed" and not job.get("due") and not await jobs.reserve(jobs.INPUT)
-    assert (await items.get("event", key)).job_state == "failed" and await mismatches() == (0, [])
     assert not await st.find(KIND, key)
-    [found] = await failed.find_failed(utc_naive_now(), stuck_signal.SCAN)
-    assert found["id"] == key
-    card = await stuck_signal.check()
-    assert f"№{key}" in await conn.fetchval("SELECT next_action FROM room_tasks WHERE task_id=$1", card)
-    await st.put(*stuck_signal.KEY, {**await st.find(*stuck_signal.KEY), "checked": "2020-01-01T00:00:00",
-                                     "opened": "2020-01-01T00:00:00"})
-    assert await stuck_signal.check() is None
+    assert not await failed.find_failed(utc_naive_now(), stuck_signal.SCAN)
+    await _pass(Queue())
+    assert (await st.find(store.RECEIPT, key))["decision"] == "action"
+    assert await mismatches() == (0, [])
 
 
 async def _triaged(conn, key, status="done", importance=10, chat="channel", **triage):  # noqa: F811

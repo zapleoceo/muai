@@ -23,6 +23,7 @@ from sqlalchemy import update
 from test_finance import URL, entry, write
 from test_finance_bybit_sync import ACCOUNTS, EDITS, FEED
 from test_finance_feed import REFS, ROWS, seed
+from test_financier_owner_queue import seed_queue
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 
@@ -199,27 +200,21 @@ async def test_access_and_month_are_checked(sqlite_db):
         assert (await c.get(URL + "/queue?month=2026-13")).status_code == 422
 
 
-async def test_questions_and_proposals_are_counted_apart(sqlite_db, monkeypatch):
-    async def refs():
-        return REFS
-
-    monkeypatch.setattr(scope, "confirmed_refs", refs)
-    await seed(sqlite_db, ROWS)
+async def test_the_number_of_questions_is_the_length_of_the_owner_queue(sqlite_db, monkeypatch):
+    await seed_queue(sqlite_db, ROWS, monkeypatch)
     async with client(console_app()) as c:
-        off = await counts(c)
-        assert (off["questions"], off["proposals"]) == (0, 0)  # лента выключена, пунктов в меню нет
+        monkeypatch.setenv("FINANCE_FEED", "off")
+        assert (await counts(c))["questions"] == 0  # лента выключена, пункта в меню нет
         monkeypatch.setenv("FINANCE_FEED", "on")
-        await create_tables()
-        await suggestions.suggest("question", "a", {"question": "Что это?", "tx_ids": [2, 3]})
-        await suggestions.suggest("question", "b", {"question": "Уже объяснено", "tx_ids": [1]})
         await suggestions.suggest("event_link", "4:77", {"excerpt": "Письмо"}, tx_id=4, target_id=77)
         await suggestions.suggest("explanation", "e", {"explanation": "Еда"}, tx_id=8)
         found = await counts(c)
-        kinds = [i["kind"] for i in (await c.get(URL + "/financier/questions")).json()["items"]]
-        assert (found["questions"], found["proposals"]) == (kinds.count("question"), len(kinds) - kinds.count("question")) == (1, 2)
+        asked = (await c.get(URL + "/financier/question")).json()
+        # три списания одного получателя (об одном из них есть догадка), его же приход и покупка по карте
+        assert found["questions"] == asked["left"] + 1 == 4 and "proposals" not in found
         await sql(sqlite_db, "DROP TABLE financier_suggestions")
-        lost = await counts(c)  # журнала нет: числа вопросов неизвестны, остальное меню на месте
-        assert (lost["questions"], lost["proposals"], lost["review"]) == (None, None, found["review"])
+        lost = await counts(c)  # журнала нет: число вопросов неизвестно, остальное меню на месте
+        assert (lost["questions"], lost["review"]) == (None, found["review"])
 
 
 async def test_a_page_and_a_whole_month_agree(sqlite_db):
@@ -247,24 +242,16 @@ async def rows_on_screen(view):
 @pytest.mark.parametrize("dark", [False, True])
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_menu_numbers_match_the_opened_lists(served, chromium, sqlite_db, monkeypatch, width, dark):
-    async def refs():
-        return REFS
-
-    monkeypatch.setattr(scope, "confirmed_refs", refs)
-    monkeypatch.setenv("FINANCE_FEED", "on")
-    await seed(sqlite_db, ROWS)
-    await create_tables()
-    await suggestions.suggest("question", "a", {"question": "Что это за операции?", "tx_ids": [2, 3]})
-    await suggestions.suggest("event_link", "4:77", {"excerpt": "Письмо о доходе"}, tx_id=4, target_id=77)
-    await suggestions.suggest("event_link", "8:78", {"excerpt": "Письмо о покупке"}, tx_id=8, target_id=78)
+    await seed_queue(sqlite_db, ROWS, monkeypatch)  # три вопроса: списания и приход одного получателя, покупка по карте
     await letters(*[f"Transaction {n + 1} USD" for n in range(60)], "Payment declined 7 USD")
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
         view = browser.window(page, "finance").locator(".fin-page")
-        review, asked, offered = [await tab(view, n) for n in ("На разбор", "Вопросы", "Предложения")]
+        review, asked = [await tab(view, n) for n in ("На разбор", "Вопросы")]
+        assert not await (await tab(view, "Предложения")).count()  # вопросы Финансиста в одном месте
         await review.locator(".counter").get_by_text("60", exact=True).wait_for()
         await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
-        assert await asked.locator(".counter").inner_text() == "1" and await offered.locator(".counter").inner_text() == "2"
+        assert await asked.locator(".counter").inner_text() == "3"
         assert await review.get_attribute("aria-description") == "Ждут решения: 60"
         shade = "dark" if dark else "light"
         await browser.shot(page, f"menu-{width}-{shade}")
@@ -285,18 +272,13 @@ async def test_menu_numbers_match_the_opened_lists(served, chromium, sqlite_db, 
         await view.locator(".fin-ledger .fin-entry").first.wait_for()
         assert await rows_on_screen(view) == 60
 
-        await offered.click()
-        await view.locator(".fin-question").first.wait_for()
-        assert await view.locator(".fin-question").count() == 2
-        await browser.shot(page, f"proposals-{width}-{shade}")
         await asked.click()
-        await view.locator("[data-kind=question]").wait_for()
-        assert await view.locator(".fin-question").count() == 1
+        await view.locator(".fin-question").wait_for()
+        assert await view.locator(".fin-question").count() == 1  # на экране один вопрос из трёх
         await browser.shot(page, f"questions-{width}-{shade}")
-        await view.get_by_role("button", name="Не отвечать", exact=True).click()
-        await view.get_by_role("button", name="Закрыть без ответа", exact=True).click()
-        await view.get_by_text("Открытых вопросов нет.", exact=True).wait_for()
-        await asked.locator(".counter").wait_for(state="detached")  # ноль не показывается
+        await view.get_by_role("button", name="Не знаю", exact=True).click()
+        await view.get_by_role("button", name="Больше не спрашивать", exact=True).click()
+        await asked.locator(".counter").get_by_text("2", exact=True).wait_for()  # следующий вопрос, меню догнало
         assert not errors
     finally:
         await page.context.close()
@@ -385,10 +367,10 @@ async def test_unknown_numbers_leave_the_menu_items(served, chromium, sqlite_db,
         await failing_counts(page, asked)
         await page.evaluate("location.hash = '#finance'")
         view = browser.window(page, "finance").locator(".fin-page")
-        for name in ("На разбор", "Вопросы", "Предложения"):
+        for name in ("На разбор", "Вопросы"):
             await (await tab(view, name)).wait_for()
         await page.wait_for_timeout(1000)
         assert "/queue/counts" in asked and not await view.locator(".fin-tabs .counter").count()
-        assert await (await tab(view, "Вопросы")).count() == await (await tab(view, "Предложения")).count() == 1
+        assert await (await tab(view, "Вопросы")).count() == 1
     finally:
         await page.context.close()

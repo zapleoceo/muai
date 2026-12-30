@@ -58,13 +58,13 @@ export function autoPanel(row, act) {
   return root;
 }
 
-/** «И для следующих таких же»: только с этой отметкой ответ становится правилом. */
-export const futureBox = props => h("label", {class:"fin-feed-next"}, h("input", {type:"checkbox", ...props}), h("span", {}, "И для следующих таких же"));
+/** «Запомнить для таких же»: ответ становится правилом для прошлых и будущих таких операций. Отметка стоит заранее. */
+export const futureBox = props => h("label", {class:"fin-feed-next"}, h("input", {type:"checkbox", checked:true, ...props}), h("span", {}, "Запомнить для таких же"));
 
 export function chooser(send, row) {
   const error = h("small", {class:"fin-row-warning", role:"alert"});
   const root = h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Что это за операция"});
-  const next = row.txs.some(tx => kindOf(tx) !== "explained" && tx.future !== null) ? futureBox({}) : null;
+  const next = row.txs.some(tx => kindOf(tx) !== "explained" && tx.future) ? futureBox({}) : null;
   async function answer(text) {
     if (!text.trim() || root.hasAttribute("aria-busy")) return;
     root.setAttribute("aria-busy", "true");
@@ -82,7 +82,7 @@ export function chooser(send, row) {
 }
 
 /** Ответ владельца по всем сторонам строки, на которые ещё можно ответить. Возвращает число закрытых неизвестных. */
-export async function classify(finance, row, explanation, future = false) {
+export async function classify(finance, row, explanation, future = true) {
   let closed = 0;
   for (const tx of row.txs) {
     const kind = kindOf(tx);

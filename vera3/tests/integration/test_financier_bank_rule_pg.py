@@ -45,7 +45,6 @@ async def test_bank_texts_on_postgres(db, monkeypatch):  # noqa: F811
     try:
         assert await bank_rule.unreviewed(REFS) == [3, 4, 5]  # чужой счёт не входит
         assert (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"] == {"bank_rule": 3}
-        await suggestions.ask_owner(3, {"question": "Что это?"})
         for tx in await bank_rule.recognised(REFS):
             await bank_rule.remember(tx, await bank_rule.find(tx))
         assert await bank_rule.unreviewed(REFS) == []
