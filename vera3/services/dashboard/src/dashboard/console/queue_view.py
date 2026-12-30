@@ -38,6 +38,7 @@ from dashboard.console.areas import Area, AreaRules, area_of, load_rules
 from dashboard.console.card_links import linked_cards
 from dashboard.console.contracts import (
     AnswerView,
+    CardStep,
     CompletedQueue,
     EventView,
     Holder,
@@ -157,6 +158,8 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
         batch_id=waits.batch_id.get((row.room, row.task_id)) if waits else None,
         depends_on=waits.depends_on.get((row.room, row.task_id)) if waits else None,
         review=waits.review.get((row.room, row.task_id)) if waits else None,
+        steps=[CardStep(text=_text(step.get("text")) or "", done=bool(step.get("done")), ref=step.get("ref"))
+               for step in row.steps or [] if isinstance(step, dict)] or None,
         wait_basis=basis)
 
 
