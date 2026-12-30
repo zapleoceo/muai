@@ -118,6 +118,27 @@ def test_rules_use_current_tool_names_and_keep_safety_limits():
     assert "секреты, пароли, cookies и email не публикуй" in text
 
 
+def test_executor_snapshot_includes_reader_and_cover_rules() -> None:
+    from vera_mcp import office_rules
+    from vera_shared.room import office_rules as shared
+
+    rules = office_rules.snapshot()
+    assert rules == shared.snapshot()
+    assert rules["version"] >= 21
+    text = rules["text"]
+    assert rules["sha256"] == sha256(text.encode("utf-8")).hexdigest()
+    for instruction in (
+        "во всех исходящих сообщениях и материалах для чтения, включая документы",
+        "к содержательному тексту", "формат канала или документа", "не должен видеть URL",
+        "оставь в тексте название", "в поле ссылки или во вложение",
+        "refs, href и API сохраняй исходные адреса",
+        "перед отправкой, сохранением или публикацией проверь отображение и адрес",
+        "на любом языке всегда пиши AI латиницей", "всем исполнителям, включая субагентов",
+    ):
+        assert instruction.casefold() in text.casefold()
+    assert text.index("Сначала подготовь текст") < text.index("подробный промпт для обложки по главной мысли")
+
+
 def test_rules_name_only_real_short_tool_parameters_and_do_not_teach_open_as_wait():
     import inspect
     import re
