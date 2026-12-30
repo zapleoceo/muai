@@ -27,7 +27,9 @@ BATCH = int(os.environ.get("MEDIA_BATCH", "2"))
 LEASE_MIN = int(os.environ.get("MEDIA_LEASE_MIN", "5"))
 RENEW_S = 60.0
 MAX_MEDIA_RETRIES = 3
-BACKOFF_MIN = [2, 15, 60]   # minutes for retry 1, 2, 3
+BACKOFF_MIN = [2, 15]   # bounded retries
+_DOWNLOAD_BACKOFF = (2, 4, 8, 15)
+_DOWNLOAD_TRANSIENT = re.compile(r"download: HTTP (?:429|500|502|503|504)(?=:|$)", re.IGNORECASE)
 
 
 #: Подстроки ошибок, после которых повторять бессмысленно. Один список на
@@ -266,23 +268,33 @@ def _plan_failure(meta: dict | None, err: str) -> dict:
       degrade=True            → hand to normal triage now (placeholder kept)
       degrade=False           → schedule a backoff retry
       retry_count, backoff_min, action(for logs)
-    Degrade when the error is permanent OR the next attempt would be the
-    Nth (MAX_MEDIA_RETRIES)."""
+    Only a transient download before broker submission is safe to repeat indefinitely."""
     retries = int((meta or {}).get("media_retry_count", 0))
     # Ошибка холодного кэша получает РОВНО одну повторную попытку: воркер
     # греет кэш пиров Telethon на старте (warm_entity_cache), но best-effort —
     # если ингестор ещё грузится, он сдаётся через 5 минут и идёт клеймить.
     # Пометить фото вечно-недостижимым по первой же осечке в этом окне —
     # потеря; вторая осечка через 2 минуты — уже факт.
-    permanent = _is_permanent(err) and not (_is_cold_cache(err) and retries == 0)
-    if permanent or retries + 1 >= MAX_MEDIA_RETRIES:
+    permanent = _is_permanent(err) and not (
+        _is_cold_cache(err) and retries == 0 and not _is_permanent_status(err)
+    )
+    # Whisper has no idempotency key. A vision submit without a job id cannot be polled.
+    if err.startswith("whisper:") or (err.startswith("vision:") and not (meta or {}).get("media_job_id")):
+        permanent = True
+    # Even a resumed broker job can submit a replacement. Limit the exemption to fresh reads.
+    safe_read = bool(_DOWNLOAD_TRANSIENT.match(err)) and not any(
+        (meta or {}).get(key) for key in ("media_job_id", "media_submit_key")
+    )
+    if permanent or (not safe_read and retries + 1 >= MAX_MEDIA_RETRIES):
         return {
             "degrade": True,
+            "permanent": permanent,
             "action": "degraded(permanent)" if permanent else "degraded",
             "retry_count": retries,
             "backoff_min": 0,
         }
-    backoff = BACKOFF_MIN[min(retries, len(BACKOFF_MIN) - 1)]
+    steps = _DOWNLOAD_BACKOFF if safe_read else BACKOFF_MIN
+    backoff = steps[min(retries, len(steps) - 1)]
     return {
         "degrade": False,
         "action": f"retry#{retries + 1} in {backoff}m",
@@ -300,7 +312,11 @@ async def _on_failure(event_id: int, meta: dict, err: str,
     недосчитанной брокером джобы, media_submit_key неясной отправки); пишется только на ветке ретрая.
     `keep_job` — попытка оборвалась, её задание могло дать ответ: при сдаче заметки тоже
     остаются, и доливка заберёт его, а не оплатит новое."""
-    plan = _plan_failure(meta, err)
+    # Only the current attempt can confirm a job still exists. An ended job drops its id.
+    decision_meta = {**meta, **(carry_meta or {})}
+    if err.startswith("vision:") and not (carry_meta or {}).get("media_job_id"):
+        decision_meta.pop("media_job_id", None)
+    plan = _plan_failure(decision_meta, err)
     # Разбор стирает triage_error, а метаданные не трогает: причина остаётся здесь.
     failure = {"media_failure_code": failure_code(err), "media_failed_at": utc_naive_now().isoformat()}
 
@@ -331,7 +347,7 @@ async def _on_failure(event_id: int, meta: dict, err: str,
                   AND metadata->>'media_lease_id' IS NOT DISTINCT FROM CAST(:lease AS text)
             """), {"err": err[:300], "id": event_id, "lease": meta.get("media_lease_id"),
                    "failure": json.dumps(failure), "kept": json.dumps(carry_meta if keep_job and carry_meta else {}),
-                   "perm": "true" if _is_permanent(err) else "false"})
+                   "perm": "true" if plan["permanent"] else "false"})
         _own(res, event_id)
         return plan["action"]
 

@@ -61,7 +61,7 @@ async def test_a_finished_or_postponed_row_stays_as_it_is(session):
     from media_worker import repository as repo
 
     [row] = await repo._claim_batch(1)
-    await repo._on_failure(row["id"], row["metadata"], "vision: broker 503")
+    await repo._on_failure(row["id"], row["metadata"], "download: HTTP 503")
     await repo._release(row)
     assert await repo._claim_batch(1) == [], "the pause before the retry was dropped"
 
@@ -158,11 +158,13 @@ async def test_a_lease_lost_during_the_recognition_leaves_the_row_alone(session,
     await mw._handle_row(taken["row"])
     content, status, _, meta = await row_now()
     assert content.count("TOTAL") == (0 if fails else 1)
-    assert status == ("media_pending" if fails and not retries else "pending")
-    assert meta["media_retry_count"] == (1 if fails and not retries else retries)
+    assert status == "pending"
+    assert meta["media_retry_count"] == retries
+    if fails:
+        assert meta["media_permanent"] is True
 
 
-@pytest.mark.parametrize("err,status", [(None, "pending"), ("whisper: 503", "media_pending"), ("whisper: HTTP 403", "pending")])
+@pytest.mark.parametrize("err,status", [(None, "pending"), ("download: HTTP 503", "media_pending"), ("whisper: 503", "pending"), ("whisper: HTTP 403", "pending")])
 async def test_a_record_without_a_lease_is_still_finished(session, err, status):
     from media_worker import repository as repo
     from sqlalchemy import text

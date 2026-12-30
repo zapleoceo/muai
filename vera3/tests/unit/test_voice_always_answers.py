@@ -128,12 +128,12 @@ async def test_nothing_from_before_the_rollout_is_sent(state, source):
     assert send.sent == []
 
 
-async def test_a_result_older_than_a_day_is_closed_without_sending():
+async def test_a_result_older_than_a_week_is_closed_without_sending():
     at = await opened()
     await finished()
     async with get_session() as s:
         await s.execute(update(RoomTaskEventRow).where(RoomTaskEventRow.kind == "done")
-                        .values(at=at - timedelta(hours=25)))
+                        .values(at=at - timedelta(days=7, hours=1)))
     send = Recorder()
     await passes(send, at)
     row = await queue_row(VC)
@@ -144,7 +144,7 @@ async def test_an_old_failure_notice_is_not_sent():
     at = await opened()
     async with get_session() as s:
         row = await s.get(VoiceCommandRow, VC)
-        row.status, row.help_state, row.task_id, row.created_at = "error", None, None, at - timedelta(days=2)
+        row.status, row.help_state, row.task_id, row.created_at = "error", None, None, at - timedelta(days=8)
     send = Recorder()
     assert not await voice_failures.notify_failed(send) and send.sent == []
     assert (await queue_row(VC)).notified_at is not None
@@ -314,7 +314,7 @@ async def test_a_notice_seen_in_the_chat_is_not_repeated_and_an_old_one_expires(
         row = await s.get(VoiceCommandRow, VC)
         row.source = {k: v for k, v in row.source.items() if k != NOTICE}
     await queue_notice(VC, "Текст", at)
-    await deliver_notices(send, at + timedelta(hours=25))
+    await deliver_notices(send, at + timedelta(days=7, hours=1))
     assert send.sent == [] and (await queue_row(VC)).source[NOTICE]["state"] == "lost"
 
 
