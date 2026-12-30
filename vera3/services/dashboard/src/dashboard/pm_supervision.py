@@ -352,9 +352,6 @@ async def _signal(room: str, key: str, now: datetime, rules: AreaRules | None = 
                 and (await pm_rows(db, [row])).get((room, key), {}).get("estimate_pending")):
             return False
         prior = (await _signals(db, room, [key])).get(key, {})
-        if (label.state in ("in_progress", "stale_progress") and pm_blockers.held(row, now)
-                and not prior.get("stage_at") and not prior.get("release")):
-            return False
         if not pm_completion.supervise(row, label, prior) or _due(row, label, prior, now) is None:
             return False
         attempt = min(6, int(prior.get("attempt", 0)) + 1)

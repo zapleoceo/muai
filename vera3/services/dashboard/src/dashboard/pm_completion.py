@@ -37,6 +37,9 @@ async def current_delivery(db: AsyncSession, row: RoomTaskRow) -> bool:
 
 def supervise(row: RoomTaskRow, label: Attention, prior: dict[str, Any]) -> bool:
     """Use only current release evidence. A request for acceptance never authorizes completion."""
+    if (row.lease_holder and label.state in ("in_progress", "stale_progress")
+            and not prior.get("stage_at") and not prior.get("release")):
+        return False
     own_queue = is_self_pickup(row.project)
     if label.state == "paused" or own_queue and (is_personal(row)
                                                 or row.waiting_decision_owner or label.state == "answered"):

@@ -33,7 +33,7 @@ WORKER = "office-qa"  # the author of the records of the removed code review
 pytestmark = pytest.mark.asyncio
 LATER = (0, 20, 61, 200, 420)
 #: the first two passes; a submission for advice (`qa`) is not in a hurry
-FIRST = [["block", "again"], ["old", "question", "review", "queue"]]
+FIRST = [["block", "again"], ["question", "review", "queue", "waited"]]
 
 
 def _cards() -> list:
@@ -80,8 +80,8 @@ async def test_decisions_do_not_change(sqlite_db, monkeypatch) -> None:
     made = await _both(monkeypatch, _cards, lambda: ask_owner("question", 300))
     assert made["taken"][:2] == FIRST
     warned = {key for key, *_ in made["events"]}
-    assert {"wait", "waited", "question", "block", "again", "known", "review", "old"} <= warned
-    assert "paused" not in warned
+    assert {"wait", "waited", "question", "block", "again", "known", "review"} <= warned
+    assert not {"paused", "old"} & warned
 
 
 @pytest.mark.parametrize("seed", range(4))
