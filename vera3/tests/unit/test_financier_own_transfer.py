@@ -3,11 +3,12 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from dashboard.console.department import roles
+from dashboard.console.department import roles, store
 from dashboard.console.financier import (
     backlog,
     deps_ledger,
     engine_role,
+    gate,
     review,
     review_assess,
     review_memory,
@@ -21,6 +22,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстуры
     DONE,
     _add,
     _model,
+    _run,
     clock,
     queue,
 )
@@ -38,6 +40,14 @@ async def _leg(db, ident, amount, account=1, at="2026-01-05 09:00:00", name="Sho
 
 async def _open(kind=None):
     return [r for r in await suggestions.open_list() if kind in (None, r["kind"])]
+
+
+async def _reason(ident):
+    """Что решил о новой операции код; `model` — разбор ушёл модели событием движка."""
+    try:
+        return (await review.review_tx(await backlog._one(CTX, ident), CTX, gate.Engine()))["reason"]
+    except gate.Deferred:
+        return gate.MODEL
 
 
 async def test_only_mutual_pairs_are_taken():
@@ -66,13 +76,13 @@ async def test_a_pair_is_one_proposal_without_the_model(queue):  # noqa: F811
     await _leg(queue, 2, "7", account=2, at="2026-01-05 09:00:01")
     ask, calls = _model(DONE)
     assert (await backlog.dry_run(CTX, NOW))["outcome"] == {"own_transfer": 2}
-    state = await backlog.backlog_pass(CTX, ask)
+    state = await _run(CTX, ask)
     assert state["result"] == {"own_transfer": 2} and state["left"] == 0 and not calls
     found, = await _open()
     assert (found["kind"], found["key"], found["payload"]["tx_ids"]) == ("explanation", "transfer:1:2", [1, 2])
     assert found["payload"]["evidence"] == {"amount": "7", "currency": "USD", "from_account_id": 1, "to_account_id": 2,
                                             "seconds_apart": 1}
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+    assert (await _run(CTX, ask))["result"] == {}
     assert await sql(queue, "SELECT count(*) FROM fin_explanations") == [(0,)]  # объяснение даёт только владелец
 
 
@@ -85,7 +95,7 @@ async def test_anything_less_than_a_pair_goes_the_usual_way(queue, change):  # n
     await _leg(queue, 2, "7", account=2)
     await sql(queue, change)
     ask, calls = _model(DONE)
-    state = await backlog.backlog_pass(CTX, ask)
+    state = await _run(CTX, ask)
     assert "own_transfer" not in state["result"] and calls and not await _open("explanation")
 
 
@@ -94,31 +104,31 @@ async def test_a_distant_rival_makes_a_close_pair_ambiguous(queue):  # noqa: F81
     await _leg(queue, 2, "7", account=2)
     await _leg(queue, 3, "7", account=2, at="2026-01-05 10:00:00")
     ask, _ = _model(DONE)
-    assert "own_transfer" not in (await backlog.backlog_pass(CTX, ask))["result"] and not await _open("explanation")
+    assert "own_transfer" not in (await _run(CTX, ask))["result"] and not await _open("explanation")
 
 
 async def test_the_second_half_makes_one_offer_about_the_pair(queue, clock):  # noqa: F811
     await _leg(queue, 1, "-7", name=None)
     ask, _ = _model(DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     clock.now += timedelta(hours=1)
     await _leg(queue, 2, "7", account=2, name=None)
-    state = await backlog.backlog_pass(CTX, ask)
+    state = await _run(CTX, ask)
     assert state["result"] == {"own_transfer": 2}  # разобранная раньше операция вернулась в очередь сама
     assert {(r["kind"], r["tx_id"]) for r in await _open()} == {("explanation", 1)}
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+    assert (await _run(CTX, ask))["result"] == {}
 
 
 async def test_a_rejected_pair_is_reviewed_once_as_usual(queue, clock):  # noqa: F811
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2)
     ask, calls = _model(DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     clock.now += timedelta(hours=1)
     assert await suggestions.reject((await _open())[0]["id"])
     clock.now += timedelta(hours=1)
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"reviewed": 2} and len(calls) == 2
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not await _open()
+    assert (await _run(CTX, ask))["result"] == {"pending": 2} and len(calls) == 2
+    assert (await _run(CTX, ask))["result"] == {} and not await _open()
 
 
 async def test_the_owner_rule_is_stronger_than_a_pair(queue):  # noqa: F811
@@ -126,8 +136,8 @@ async def test_the_owner_rule_is_stronger_than_a_pair(queue):  # noqa: F811
     await _leg(queue, 2, "7", account=2)
     await sql(queue, "INSERT INTO fin_explain_rules (id, pattern, created_at) VALUES (1, 'shop', '2026-01-01')")
     ask, calls = _model(DONE)
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"explained": 2}
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls and not await _open()
+    assert (await _run(CTX, ask))["result"] == {"explained": 2}
+    assert (await _run(CTX, ask))["result"] == {} and not calls and not await _open()
 
 
 async def test_the_engine_finds_a_pair_that_came_during_the_review(queue):  # noqa: F811
@@ -148,9 +158,7 @@ async def test_the_engine_finds_a_pair_that_came_during_the_review(queue):  # no
 async def test_the_daily_pass_does_not_ask_the_model_either(queue):  # noqa: F811
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2)
-    ask, calls = _model(DONE)
-    operation = await backlog._one(CTX, 1)
-    assert (await review.review_tx(operation, CTX, ask))["reason"] == "own_transfer" and not calls
+    assert await _reason(1) == "own_transfer" and await store.rows() == []
 
 
 STRONG = {
@@ -180,10 +188,8 @@ async def test_one_strong_half_is_enough_to_drop_the_pair(queue, monkeypatch, ki
     await _leg(queue, 2, "7", account=2, name="Salon")
     await suggestions.suggest("explanation", "2", {"explanation": "Ответ модели"}, tx_id=2)
     await _strong_second_half(queue, monkeypatch, kind)
-    ask, _ = _model(DONE)
     for ident in (first, 3 - first):
-        result = await review.review_tx(await backlog._one(CTX, ident), CTX, ask)
-        assert result["reason"] != "own_transfer"
+        assert await _reason(ident) != "own_transfer"
     opened = {(r["kind"], r["key"]) for r in await _open()}
     assert not any(key.startswith("transfer:") for _, key in opened)
     assert ("explanation", "2") in opened
@@ -193,11 +199,9 @@ async def test_one_strong_half_is_enough_to_drop_the_pair(queue, monkeypatch, ki
 async def test_a_payment_named_by_the_bank_is_not_a_transfer(queue, first):  # noqa: F811
     await _leg(queue, 1, "-7", name=None)
     await _leg(queue, 2, "7", account=2)
-    ask, _ = _model(DONE)
-    assert (await review.review_tx(await backlog._one(CTX, first), CTX, ask))["reason"] == "own_transfer"
+    assert await _reason(first) == "own_transfer"
     await sql(queue, "UPDATE fin_transactions SET description='За просрочення по кредиту' WHERE id=1")
-    reasons = {ident: (await review.review_tx(await backlog._one(CTX, ident), CTX, ask))["reason"]
-               for ident in (first, 3 - first)}
+    reasons = {ident: await _reason(ident) for ident in (first, 3 - first)}
     assert reasons[1] == "bank_rule" and reasons[2] != "own_transfer"
     assert not any(r["key"].startswith("transfer:") for r in await _open())
 
@@ -206,20 +210,20 @@ async def test_a_later_explanation_retracts_the_proposal_once(queue, clock):  # 
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2, name="Salon")
     ask, calls = _model(DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     assert len(await _open("explanation")) == 1
     clock.now += timedelta(hours=1)
     await sql(queue, STRONG["rule"])
-    await review.review_tx(await backlog._one(CTX, 2), CTX, ask)
+    assert await _reason(2) is None  # правило владельца объяснило операцию: решил код
     assert not await _open("explanation")
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"reviewed": 1} and len(calls) == 1
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+    assert (await _run(CTX, ask))["result"] == {"pending": 1} and len(calls) == 1
+    assert (await _run(CTX, ask))["result"] == {}
 
 
 async def test_the_engine_retracts_in_one_transaction(queue):  # noqa: F811
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2, name="Salon")
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    await _run(CTX, _model(DONE)[0])
     await sql(queue, STRONG["rule"])
     done = await engine_role._prepare_operation({"data": {"payload": {"tx_id": 2, "backlog": False}}}, CTX)
     with pytest.raises(RuntimeError):
@@ -239,18 +243,19 @@ async def test_a_pair_that_is_no_longer_true_expires_once(queue, clock, late):  
     await _leg(queue, 5, "-9")
     await _leg(queue, 6, "9", account=2)
     ask, calls = _model(DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     await suggestions.suggest("explanation", "1", {"explanation": "Ответ модели"}, tx_id=1)
     clock.now += timedelta(hours=1)
     if late == "purpose":
         await sql(queue, STRONG["purpose"])
     else:
         await _leg(queue, 3, "-7", at="2026-01-05 09:30:00")
-    result = (await backlog.backlog_pass(CTX, ask))["result"]
-    assert "own_transfer" not in result and sum(result.values()) == (2 if late == "purpose" else 3) and calls
+    result = (await _run(CTX, ask))["result"]
+    reviewed = sum(count for reason, count in result.items() if reason != "wait")  # ожидание за группой — не разбор
+    assert "own_transfer" not in result and reviewed == (2 if late == "purpose" else 3) and calls
     assert {r["key"] for r in await _open("explanation")} == {"1", "transfer:5:6"}  # верная пара не тронута
     spent = len(calls)
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and len(calls) == spent
+    assert (await _run(CTX, ask))["result"] == {} and len(calls) == spent
 
 
 @pytest.mark.parametrize("decision", ["reject", "accepted"])
@@ -258,14 +263,14 @@ async def test_a_decided_pair_is_not_touched(queue, decision):  # noqa: F811
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2)
     ask, _ = _model(DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     if decision == "reject":
         await suggestions.reject((await _open())[0]["id"])
     else:
         await sql(queue, "UPDATE financier_suggestions SET status='accepted'")
     before = await sql(queue, "SELECT id, status FROM financier_suggestions")
     await sql(queue, STRONG["purpose"])
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     assert await sql(queue, "SELECT id, status FROM financier_suggestions WHERE key LIKE 'transfer:%'") == before
 
 
@@ -274,8 +279,8 @@ async def test_an_account_out_of_scope_expires_the_pair(queue, left):  # noqa: F
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2)
     ask, _ = _model(DONE)
-    await backlog.backlog_pass(CTX, ask)
-    await backlog.backlog_pass(replace(CTX, refs={f"mono:k{left}"}), ask)
+    await _run(CTX, ask)
+    await _run(replace(CTX, refs={f"mono:k{left}"}), ask)
     assert not await _open("explanation")
 
 
@@ -284,7 +289,7 @@ async def test_an_unavailable_ledger_does_not_expire_the_pair(queue, monkeypatch
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2)
     ask, calls = _model(DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     real = deps_ledger.transactions
 
     async def flaky(refs, **filters):
@@ -300,8 +305,8 @@ async def test_an_unavailable_ledger_does_not_expire_the_pair(queue, monkeypatch
         if broken == "pairs":
             down.setattr(deps_ledger, "opposite", no_pairs)
         with pytest.raises(ConnectionError):
-            await backlog.backlog_pass(CTX, ask)
+            await _run(CTX, ask)
     assert [r["key"] for r in await _open("explanation")] == ["transfer:1:2"]
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and not calls
+    assert (await _run(CTX, ask))["result"] == {} and not calls
 
 

@@ -177,3 +177,19 @@ async def test_the_screen_and_the_text_show_the_same_percent():
             share = measure._compare(side, side, "asked", "cards")
             shown = int(share["before"] * 100 + 0.5)  # Math.round in prompt-proposals.js
             assert share["text"] == f"До {shown}% из {whole}, после {shown}% из {whole}"
+
+
+async def test_instruction_history_includes_older_accepted_changes(sqlite_db, monkeypatch):
+    monkeypatch.setattr(catalog, "save_prompt", AsyncMock())
+    ident = await _proposal("policy:atlas")
+    await review.decide(ident, review.Decision(action="accept"))
+    row = await state.require(review.KIND, ident)
+    await state.put(review.KIND, ident, {**row, "decided_at": (utc_naive_now() - timedelta(days=30)).isoformat()})
+    for n in range(review.RECENT + 1):
+        other = await _proposal(f"project:p{n}")
+        await review.decide(other, review.Decision(action="accept"))
+    async with client(console_app()) as owner:
+        recent = (await owner.get(f"{URL}/accepted")).json()["items"]
+        history = (await owner.get(f"{URL}/accepted", params={"key": "policy:atlas"})).json()["items"]
+    assert ident not in {item["id"] for item in recent}
+    assert [item["id"] for item in history] == [ident]

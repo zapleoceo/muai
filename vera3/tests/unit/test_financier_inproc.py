@@ -1,4 +1,4 @@
-"""Exactly one process owns F8 when enabled. Neither process starts it by default."""
+"""No process runs a loop of F8: the passes belong to the engine role. Both processes get the same switches."""
 
 import asyncio
 import os
@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard import app, background, loops_owner, watchdog_loop
+from dashboard.console.department import roles
 from dashboard.console.finance import service
+from dashboard.console.financier import engine_role
 
 
 @asynccontextmanager
@@ -28,49 +30,24 @@ def _quiet(monkeypatch):
     monkeypatch.setattr(background.office_telemetry, "office_telemetry_loop", AsyncMock())
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("mode", "flag", "expected"), [
-    ("inproc", "on", ["dashboard"]),
-    ("service", "on", ["finance"]),
-    ("inproc", "off", []),
-    ("service", "wrong", []),
-])
-async def test_single_financier_owner(monkeypatch, mode, flag, expected):
+@pytest.mark.parametrize("mode", ["inproc", "service"])
+def test_no_process_starts_a_financier_loop(monkeypatch, mode):
+    """Проходы зовёт роль движка (`engine_role.intake`), своего цикла у Финансиста нет ни в одном процессе."""
     monkeypatch.setenv("FINANCE_SYNC", mode)
-    monkeypatch.setenv("FINANCIER", flag)
-    owners = []
-    for module in (app, service):
-        monkeypatch.setattr(module, "init_engine", AsyncMock())
-        monkeypatch.setattr(module, "close_engine", AsyncMock())
-    for module in (background.bybit_worker, service.explain_worker):
-        monkeypatch.setattr(module, "loop", AsyncMock())
-    _quiet(monkeypatch)
-    monkeypatch.setattr(service, "_heartbeat", AsyncMock())
-
-    async def run():
-        owners.append(current)
-        if current == "dashboard":
-            await asyncio.Event().wait()
-
-    monkeypatch.setattr(background.financier, "loop", run)
-    current = "dashboard"
-    async with app.lifespan(app.app):
-        await asyncio.sleep(0.05)
-    assert all(t.get_name() != "financier" for t in asyncio.all_tasks())
-    current = "finance"
-    await service.main()
-    assert owners == expected
+    monkeypatch.setenv("FINANCIER", "on")
+    assert all("financier" not in spec.name for spec in background.specs(asyncio.Event()))
+    assert roles.ROLES["finance"] is engine_role.ROLE and engine_role.ROLE.intake is engine_role.intake
+    assert not hasattr(service, "financier") and not hasattr(background, "financier")
 
 
-def test_compose_has_same_switches_for_both_processes():
+def test_compose_gives_the_financier_switches_to_the_console_only():
     compose = (Path(__file__).parents[2] / "infra/docker-compose.yml").read_text(encoding="utf8")
-    for name in ("dashboard", "finance"):
-        block = compose.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
-        for switch in ('FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"', 'FINANCIER: "${FINANCIER:-off}"',
-                       'FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"',
-                       'FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"',
-                       'FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"'):
-            assert switch in block
+    blocks = {name: compose.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0] for name in ("dashboard", "finance")}
+    for switch in ('FINANCIER: "${FINANCIER:-on}"', 'FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-on}"',
+                   'FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"'):
+        assert switch in blocks["dashboard"] and switch not in blocks["finance"]
+    assert all('FINANCE_SYNC: "${FINANCE_SYNC:-inproc}"' in block for block in blocks.values())
+    assert "FINANCIER_ENGINE" not in compose
 
 
 def test_the_finance_service_starts_without_dashboard_login_settings():

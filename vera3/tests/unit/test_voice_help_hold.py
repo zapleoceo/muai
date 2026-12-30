@@ -250,7 +250,7 @@ async def test_uncertain_task_cannot_auto_pick_before_question_exists():
 
 @uses_db
 async def test_already_confirmed_task_gets_its_bot_question_acked_idempotently():
-    """Легаси: source_confirmed уже стоит, вопрос бота остался answered (регресс B1: next не брал)."""
+    """Легаси: source_confirmed уже стоит, вопрос бота остался answered: снятие удержания его подтверждает."""
     from vera_shared.voice_help.hold import lift_hold
     await _open(doubts=["blind"])
     [q] = await questions.questions_of(ROOM, "help-vc-h")
@@ -259,7 +259,8 @@ async def test_already_confirmed_task_gets_its_bot_question_acked_idempotently()
         row = await s.get(RoomTaskRow, (ROOM, "help-vc-h"))
         row.refs = [*row.refs, {"kind": "source", "ref": SOURCE_CONFIRMED}]
         row.auto_pickup = True
-    assert await _pick() is None  # answered без ack — не кандидат
+    [q] = await questions.questions_of(ROOM, "help-vc-h")
+    assert q["status"] == "answered"  # ответ карточку не держит, но ещё не прочитан
     assert await lift_hold(ROOM, "help-vc-h", "act") is False  # уже подтверждена
     [q] = await questions.questions_of(ROOM, "help-vc-h")
     assert (q["status"], q["ack_by"]) == ("acked", "vera")

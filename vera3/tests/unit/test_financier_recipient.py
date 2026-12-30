@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from dashboard.console.financier import backlog, suggestions
+from dashboard.console.financier import suggestions
 from financier_support import NOW, sql
 from test_financier_backlog import CTX as ONE_ACCOUNT
 from test_financier_backlog import (  # noqa: F401 — фикстура clock
@@ -12,6 +12,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстура clock
     _add,
     _asked,
     _model,
+    _run,
     clock,
 )
 from test_financier_owner_rules import _answer, rules_db  # noqa: F401 — фикстура
@@ -32,7 +33,7 @@ async def _named(db, ident, name, description=None):
 
 async def _pass(clock, ask):  # noqa: F811
     clock.now += HOUR
-    return (await backlog.backlog_pass(CTX, ask))["result"]
+    return (await _run(CTX, ask))["result"]
 
 
 @pytest.mark.parametrize("name,expected", [
@@ -75,7 +76,7 @@ async def test_the_answer_about_a_hidden_account_stays_with_its_operation(rules_
     for ident in (1, 2, 3):
         await _named(rules_db, ident, HIDDEN)
     ask, _ = _model(DONE)
-    assert await _pass(clock, ask) == {"known_group": 2, "reviewed": 1}
+    assert await _pass(clock, ask) == {"known_group": 2, "pending": 1, "wait": 2}
     await _answer(rules_db, 1, "Долг", clock.now + HOUR / 2)
     assert await _pass(clock, ask) == {"explained": 1}
     assert await _asked() == [2, 3] and await explain_owner_rules.rules() == []
@@ -88,14 +89,14 @@ async def test_an_earlier_rule_with_a_number_explains_nothing(rules_db, clock): 
     await _named(rules_db, 1, HIDDEN)
     assert await explain_answers.add_rule(HIDDEN, "Долг", "out", "USD", account_id=1, source_ref="tx:9@a", answered_at=NOW)
     ask, calls = _model(DONE)
-    assert await _pass(clock, ask) == {"reviewed": 1} and calls and await _asked() == [1]
+    assert await _pass(clock, ask) == {"pending": 1} and calls and await _asked() == [1]
 
 
 async def test_a_model_explanation_of_a_hidden_account_covers_one_operation(rules_db, clock):  # noqa: F811
     for ident in (1, 2, 3):
         await _named(rules_db, ident, HIDDEN)
     ask, calls = _model(EXPLAIN, DONE)
-    assert await _pass(clock, ask) == {"known_group": 2, "reviewed": 1}
+    assert await _pass(clock, ask) == {"known_group": 2, "pending": 1, "wait": 2}
     offer, = await suggestions.open_list()
     assert offer["tx_id"] == 1 and "similar" not in offer["payload"]
     assert await suggestions.reject(offer["id"])  # отказ относится к одной операции

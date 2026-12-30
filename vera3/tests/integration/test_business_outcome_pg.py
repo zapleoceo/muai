@@ -7,8 +7,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from dashboard.console.department import roles
 from dashboard.console.finance import scope
-from dashboard.console.financier import deps, event_queue, event_review
+from dashboard.console.financier import deps, engine_role, event_queue, event_review
+from dashboard.console.financier.gate import EVENT
 from dashboard.console.financier.tools import Ctx
 from dashboard.console.inbox import finance_reports
 from dashboard.console.studio_team import state as st
@@ -57,6 +59,32 @@ async def ledger(one_triage, monkeypatch):  # noqa: F811
         await one_triage.execute(drop)
 
 
+class _Handed:
+    """Stands for `gate.Engine`: the pass only hands the event over, the engine itself does not run here."""
+
+    async def put(self, *_):
+        return None
+
+
+async def review_events(ask, limit=1):
+    """The pass over the events, then the answer of the model `ask` to those it handed to the engine role."""
+    waiting: set[int] = set()
+    handled, failed = await event_review.review_events(CTX, _Handed(), limit, waiting)
+    for ident in sorted(waiting):
+        row = {"kind": EVENT, "data": {"payload": {"event_id": ident, "backlog": False}}}
+        step = await engine_role._prepare_event(row, CTX)
+        if isinstance(step, roles.Request):
+            text, _ = await ask(step.messages)
+            step = await engine_role._apply_event({**row, "memo": step.memo}, text)
+        if not isinstance(step, roles.Done):
+            failed += 1
+            continue
+        if step.effect:
+            await step.effect()
+        handled += 1
+    return handled, failed
+
+
 async def bind():
     async with get_session() as db:
         db.add(ProjectMembershipRow(project="veranda", kind="chat", key="903", source="test"))
@@ -86,14 +114,14 @@ async def posting(conn, ident=None):
 async def test_no_operation_then_a_late_posting(ledger):
     await bind()
     ident = await handed()
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert (await st.find(event_queue.KIND, str(ident)))["decision"] == event_queue.NO_OPERATION
     assert not await st.find(QUESTION, str(ident))
     assert (await event_queue.progress())["no_operation"] == 1
     near = await deps.money_near(Decimal(-50), "USD", utc_naive_now())
     assert [found["event_id"] for found in near] == [ident]
     await posting(ledger, ident)
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
 
 
@@ -101,7 +129,7 @@ async def test_candidate_posting_keeps_the_question(ledger):
     await bind()
     ident = await handed(sender_id=STRANGER)
     await posting(ledger)
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
 
 
@@ -120,7 +148,7 @@ async def test_history_of_the_exchange_has_to_be_read(ledger, monkeypatch, behin
     ident = await handed(BILL + ", проверьте заказ", sender_id=STRANGER)
     if not extracted:
         await ledger.execute("DELETE FROM event_money WHERE event_id = $1", ident)
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert bool(await st.find(QUESTION, str(ident))) is open_
 
 
@@ -130,27 +158,27 @@ async def test_owner_reply_keeps_the_question(ledger, message):
     ident = await handed()
     await _event("reply", triage_status="done", occurred_at=utc_naive_now() + timedelta(minutes=1),
                  metadata_={"chat_id": META["chat_id"], "direction": "sent", "reply_to_msg_id": message})
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
 
 
 async def test_hidden_task_gets_a_card_and_a_late_statement_reviews_it(ledger):
     await bind()
     ident = await handed(signals=("task",), sender_id=STRANGER)
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert not await st.find(QUESTION, str(ident))
     assert await ledger.fetchval("SELECT project FROM room_tasks WHERE task_id = $1", f"vera-inbox-{ident}") == "Veranda"
-    assert await event_review.review_events(CTX, ASK, 1) == (0, 0)
+    assert await review_events(ASK, 1) == (0, 0)
     await posting(ledger)  # not linked by anybody
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
-    assert await event_review.review_events(CTX, ASK, 1) == (0, 0)
+    assert await review_events(ASK, 1) == (0, 0)
 
 
 @pytest.mark.parametrize("sender", [META["sender_id"], STRANGER])
 async def test_sweep_closes_an_old_question(ledger, sender):
     ident = await handed(sender_id=sender)
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
     await bind()
     await finance_reports.close_reports()
@@ -162,17 +190,17 @@ async def test_a_staff_message_is_settled_by_code_until_a_posting_matches(ledger
     await bind()
     ident = await handed(signals=("task",))
     silent = AsyncMock()
-    assert await event_review.review_events(CTX, silent, 1) == (1, 0)
+    assert await review_events(silent, 1) == (1, 0)
     silent.assert_not_awaited()
     assert not await ledger.fetchval("SELECT count(*) FROM room_tasks WHERE task_id = $1", f"vera-inbox-{ident}")
     await posting(ledger)
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(ident)))["status"] == "open"
 
 
 async def test_sweep_turns_a_staff_request_into_one_card(ledger):
     ident = await handed("[photo] нужно решение" + SHOP.removeprefix("[photo]"))
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     await bind()
     await finance_reports.close_reports()
     assert (await st.find(QUESTION, str(ident)))["closed_by"] == event_queue.NO_OPERATION
@@ -184,13 +212,13 @@ async def test_proof_on_the_photo_and_a_late_match_by_name(ledger):
     await ledger.execute("UPDATE fin_accounts SET name = 'mono · Мои · 1234 · abcdef'")
     await bind()
     card = await handed(SHOP + ", карта **** 1234")
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(card)))["status"] == "open"
     shop = await handed(SHOP + ", Synthetic Store", key="shop", msg_id=9)
     await ledger.execute("DELETE FROM event_money WHERE event_id = $1", shop)
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert not await st.find(QUESTION, str(shop))
     await posting(ledger)
     await ledger.execute("UPDATE fin_transactions SET counterparty_raw = 'Synthetic Store'")
-    assert await event_review.review_events(CTX, ASK, 1) == (1, 0)
+    assert await review_events(ASK, 1) == (1, 0)
     assert (await st.find(QUESTION, str(shop)))["status"] == "open"

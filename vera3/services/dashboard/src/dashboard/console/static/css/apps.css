@@ -61,10 +61,10 @@
 :where(.kit-table,.bp-table,.breq-table,.od-table,.counts,.sn-overflow>table)>tbody>tr:last-child>:is(td,th){border-bottom:0}
 :where(.kit-table,.bp-table,.breq-table,.od-table,.counts,.sn-overflow>table)>tbody>tr:hover{background:var(--hover)}
 /* Buttons a screen left without a class look like .plain. */
-:is(.connector-line:not(.connector-filters),.oj-filters,.bq-bar)>button:is([class=""],:not([class]),.bq-new){
+:is(.oj-filters,.bq-bar)>button:is([class=""],:not([class]),.bq-new){
   display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:var(--target);padding:1px 12px;line-height:20px;
   border:var(--border-w) solid var(--control-line);border-radius:var(--radius-control);font-size:var(--fs-m);font-weight:var(--fw-medium)}
-:is(.connector-line:not(.connector-filters),.oj-filters,.bq-bar)>button:is([class=""],:not([class]),.bq-new):hover{background:var(--hover)}
+:is(.oj-filters,.bq-bar)>button:is([class=""],:not([class]),.bq-new):hover{background:var(--hover)}
 .kit-table .kit-note{color:var(--muted);text-align:center}
 .bullet{background:var(--accent)}.bullet.warn{background:var(--serious)}.bullet.good{background:var(--green)}
 .modelname{font-size:var(--fs-s);max-width:28%;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}

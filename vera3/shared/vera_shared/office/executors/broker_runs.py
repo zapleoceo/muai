@@ -52,6 +52,7 @@ from vera_shared.office.executors.broker_run_state import (
     settled,
 )
 from vera_shared.office.executors.broker_run_store import LEASE_S, led_by_another
+from vera_shared.office.executors.broker_updates import apply_updates
 from vera_shared.office.executors.broker_voice import voice_answer
 from vera_shared.room import task_update
 from vera_shared.room.ci_hand_in import HandIn
@@ -130,6 +131,7 @@ async def release_stale(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -
 
 async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -> None:
     """Освобождает карточку с итогом для подхвата серверным выпуском."""
+    await apply_updates(who, run)
     status, note = settled(run, outcome)
     if run.stale and status == "blocked" and outcome.kind != "mismatch":
         await release_stale(who, run, outcome)
@@ -248,11 +250,13 @@ async def pump_run(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
             run.read_at = time.monotonic()
             await answered(who, run)
             await _observe(who, run, batch.events, evidence)
+        if not attested:
+            await apply_updates(who, run)
         if batch is not None:
             run.after_seq = batch.next_after_seq
             run.end(outcome_of(batch.events) or (
                 RunOutcome("failed", "run finished without terminal") if batch.finished else None))
-            if not attested and not run.catch_up:
+            if not attested and not run.catch_up and not run.updates.reported:
                 await _report_quietly(who, run, batch.events)
             run.catch_up = False
         if attested and run.outcome is None:

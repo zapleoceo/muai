@@ -158,7 +158,7 @@ async def test_hub_signal_refreshes_tile_and_visible_connectors(served, chromium
     await tile.get_by_text("1 из 1", exact=True).wait_for(state="attached")
     await page.evaluate("location.hash = 'hub'")
     window = browser.window(page, "office")
-    await window.get_by_text("Инструментов 4", exact=False).wait_for()
+    await window.get_by_text("4 инструмента", exact=True).wait_for()
     search = window.get_by_role("searchbox")
     await search.fill("Memory")
     await set_health(uid, "down", "down: upstream HTTP 503")
@@ -166,6 +166,7 @@ async def test_hub_signal_refreshes_tile_and_visible_connectors(served, chromium
       data: JSON.stringify({topic: "hub", cursor: "second"}), lastEventId: "2"
     }))""")
     await tile.get_by_text("0 из 1", exact=True).wait_for(state="attached", timeout=2000)
-    await window.get_by_text("Не активен", exact=True).wait_for(timeout=2000)
+    row = window.locator(".cn-row[data-key='vera/memory']")
+    await row.get_by_text("Не отвечает", exact=True).wait_for(timeout=2000)
     assert await search.input_value() == "Memory" and await search.evaluate("e => document.activeElement === e")
     assert not problems

@@ -1,5 +1,6 @@
 /** Условия запуска и журнал отдельного профиля. */
 import { api, box, button, dialogSheet, form, h, stamp, sub, toast } from "../kit.js";
+import { closeOnRoute } from "../controls/sheet.js";
 
 export function policySheet(ctx, {title, submit, save, apply, success}, ...fields) {
   const owner = ctx.windows.get(ctx.focus()), section = owner?.section, route = location.hash;
@@ -14,10 +15,8 @@ export function policySheet(ctx, {title, submit, save, apply, success}, ...field
     await reload;
     if (current() && owner?.version === version) toast(success);
   }, ...fields));
-  const dialog = editor.closest("dialog"), closeOnRoute = () => dialog.close();
-  window.addEventListener("hashchange", closeOnRoute, {once:true});
-  dialog.addEventListener("close", () => window.removeEventListener("hashchange", closeOnRoute), {once:true});
-  return dialog;
+  closeOnRoute(editor);
+  return editor.closest("dialog");
 }
 
 export function budget(ctx, a) {

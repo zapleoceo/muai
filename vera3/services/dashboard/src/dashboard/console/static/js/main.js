@@ -4,6 +4,7 @@ import { newTask } from "./views/office.js";
 import { back, modal, toast } from "./kit.js";
 import { APPS, appOf, parseRoute } from "./apps.js";
 import { startLive } from "./live.js";
+import { closeRouted } from "./controls/sheet.js";
 import { topBar } from "./shell/bar.js";
 import { widgets } from "./shell/desktop.js";
 import { desktop } from "./shell/desk.js";
@@ -135,9 +136,13 @@ reloadArrangement();
 desk.onReveal = board.show;
 const loginDestination = returnCard();
 if (!route(location.hash || loginDestination)) desk.reveal();
-addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
+addEventListener("hashchange", () => {
+  const { hash } = location;
+  closeRouted();
+  if (!hash || !route(hash)) desk.reveal();
+});
 store.subscribe("attention", attention);
-setInterval(() => { if (!document.hidden) store.refresh("attention"); }, ATTENTION_POLL_MS);
+setInterval(() => { if (!document.hidden) store.reread("attention"); }, ATTENTION_POLL_MS);
 watchSignOut();
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive(async (topics) => {

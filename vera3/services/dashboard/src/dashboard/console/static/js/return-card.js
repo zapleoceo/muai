@@ -13,6 +13,7 @@ const sections = new Set(["#broker-admin", "#pool", "#models", "#usage", "#summa
   "#vera-search", "#vera-wiki", "#vera-events", "#vera-people", "#vera-dupes", "#vera-approvals",
   "#department", "#disconnected", "#org", "#duties", "#dispatch", "#tools", "#knowledge", "#flows"]);
 const canReturn = hash => sections.has(hash) ||
+  /^#(?:prompt-proposals|studio-run):[A-Za-z0-9_.-]{1,128}$/.test(hash) ||
   (hash.startsWith("#") && snifferRoute(hash.slice(1)) != null) ||
   /^#(?:(?:event|inbox):[1-9][0-9]{0,18}|task:[a-zA-Z0-9_.-]{1,64}:[^#?\s]{1,512})$/.test(hash);
 

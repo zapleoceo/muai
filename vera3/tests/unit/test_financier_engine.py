@@ -11,19 +11,21 @@ import pytest_asyncio
 from dashboard.console import studio_broker
 from dashboard.console.department import role_worker, roles, store, worker
 from dashboard.console.financier import (
-    agent,
     backlog_answers,
     card,
+    deps_io,
     engine_role,
+    event_queue,
     event_review,
+    gate,
     minimal,
     passes,
-    resume,
     review_memory,
     runs,
     service,
     suggestions,
 )
+from dashboard.console.financier.gate import Deferred, Engine
 from dashboard.console.studio_team import repo
 from fastapi import HTTPException
 from financier_support import NOW, REFS, TODAY, sql
@@ -87,23 +89,19 @@ async def broker(sqlite_db, monkeypatch):
     monkeypatch.setattr(roles, "ROLES", {})
     roles.register(engine_role.ROLE)
     monkeypatch.setenv("FINANCIER", "on")
-    monkeypatch.setenv("FINANCIER_ENGINE", "on")
+    monkeypatch.setenv("FINANCIER_BACKLOG", "off")  # очередь старых — в своих тестах
     monkeypatch.setenv("FINANCIER_NIGHT_HOUR", str((datetime.now(service.ZONE).hour + 12) % 24))
     monkeypatch.setattr(passes, "utc_naive_now", lambda: NOW)
 
     async def context(_now):
-        return replace(CTX, texts=True)
+        return CTX
 
     async def refs():
         return REFS
 
-    async def forbidden(*_args, **_kwargs):
-        raise AssertionError("the old pass called the model")
-
     monkeypatch.setattr(service.schema, "_checked", True)  # таблиц здесь меньше, чем на проде
     monkeypatch.setattr(service, "context", context)
     monkeypatch.setattr(service.scope, "confirmed_refs", refs)
-    monkeypatch.setattr(agent, "chat_async_via_broker", forbidden)
     fake = Broker()
     monkeypatch.setattr(studio_broker, "request", fake.request)
     return fake
@@ -124,6 +122,17 @@ async def _tick(times=1, *, intake=False):
 
 async def _events():
     return await store.rows()
+
+
+async def _now():
+    """The pause of the engine is over: every waiting event may go on."""
+    for row in await store.rows(states=worker.ACTIVE):
+        await store.save({**row, "due": None})
+
+
+async def _review(limit=5):
+    waiting = set()
+    return await event_review.review_events(CTX, Engine(), limit, waiting), waiting
 
 
 async def _written(db):
@@ -147,6 +156,41 @@ async def test_a_question_of_the_model_is_not_stored_the_operation_itself_waits(
     assert await sql(sqlite_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
 
 
+async def test_inbox_item_is_confirmed_after_the_answer_of_the_model(sqlite_db, monkeypatch, broker):
+    await _one_operation(sqlite_db, monkeypatch)
+    await sql(sqlite_db, "INSERT INTO inbox_items (id, source_kind, source_ref, status, reaction, tx_id, steps)"
+                         " VALUES (5, 'transaction', 'tx:1', 'decided', 'to_finance', 1, '[]')")
+    broker.replies = [DONE]
+    await _tick(intake=True)
+    last, = await runs.recent("daily", 1, with_summary=True)
+    assert (last["status"], last["summary"]["pending"], last["summary"]["inbox"]) == ("partial", 1, 0)
+    assert await review_memory.seen("inbox:5") is None
+    await _tick(2)
+    await _tick(intake=True)
+    last, = await runs.recent("daily", 1, with_summary=True)
+    assert (last["status"], last["summary"]["cursor"], last["summary"]["inbox"]) == ("ok", 1, 1)
+    assert (await review_memory.seen("inbox:5"))["outcome"] == "done"
+
+
+async def test_late_verified_vera_receipt_reopens_review(sqlite_db, monkeypatch, broker):
+    f7 = await _one_operation(sqlite_db, monkeypatch)
+    f7.feed.clear()  # объяснение по плану и вопрос рядом не стоят
+
+    def ask(question):
+        return json.dumps({"tool": "owner.ask", "args": {"question": question}})
+
+    broker.replies = [ask("Есть ли чек для перевода?"), DONE, ask("За какой заказ пришёл подтверждённый перевод?"), DONE]
+    await _tick(5, intake=True)
+    assert '"status":"candidate"' in broker.posts[0]["messages"][-1]["content"].replace(" ", "") and len(broker.posts) == 2
+    assert (await review_memory.seen("tx:1"))["outcome"] == "done"  # вопрос не строка: операция ждёт владельца в очереди
+    await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")
+    await _tick(6, intake=True)
+    assert '"status":"confirmed"' in broker.posts[2]["messages"][-1]["content"].replace(" ", "")
+    assert not [x for x in await suggestions.open_list() if x["kind"] == "question"]
+    await _tick(3, intake=True)
+    assert len(broker.posts) == 4 and len(await _events()) == 2
+
+
 async def test_the_request_has_one_instruction_and_no_paid_or_private_fields(sqlite_db, monkeypatch, broker):
     await _one_operation(sqlite_db, monkeypatch)
     broker.replies = [DONE]
@@ -154,7 +198,8 @@ async def test_the_request_has_one_instruction_and_no_paid_or_private_fields(sql
     post, = broker.posts
     system = post["messages"][0]["content"]
     assert system.count(TEMPLATES["finance"]) == 1 and "owner.ask" in system
-    assert (post["queue"], post["workflow"], post["max_tokens"]) == ("agent.office.finance", "financier", 800)
+    assert (post["queue"], post["workflow"]) == ("agent.office.finance", "financier") and "max_tokens" not in post
+    assert "максимум" not in system and "Без done результат отбрасывается" in system
     assert (post["key_tier"], post["subscription_models"]) == ("subscription", list(engine_role.MODELS))
     assert "no_paid" not in post and "скрин перевода" not in json.dumps(post, ensure_ascii=False)
 
@@ -207,45 +252,66 @@ async def test_changed_operation_starts_the_review_again(sqlite_db, monkeypatch,
     assert (await review_memory.seen("tx:1"))["outcome"] == "done" and len(broker.posts) == 2
 
 
-async def test_unusable_answers_stop_after_the_same_three_attempts(sqlite_db, monkeypatch, broker):
+async def test_unusable_answers_are_asked_again_and_the_event_stays_in_work(sqlite_db, monkeypatch, broker):
     await _one_operation(sqlite_db, monkeypatch)
-    broker.replies = ["мусор"] * 9
-    for _ in range(6):
-        await _tick(3, intake=True)
-    assert len(broker.posts) == review_memory.MAX_ATTEMPTS == len(await _events())
+    broker.replies = ["мусор", '{"done":{"summary":" "}}'] * 3 + [DONE]
+    await _tick(2, intake=True)
+    for asked in range(1, 7):
+        row, = await _events()
+        assert (row["state"] in worker.ACTIVE, len(broker.posts)) == (True, asked)
+        assert await review_memory.seen("tx:1") is None
+        await _now()
+        await _tick(2, intake=True)
+    assert "Прошлый ответ не принят" in broker.posts[1]["messages"][-1]["content"]
+    row, = await _events()
+    assert row["state"] == "done" and len(broker.posts) == 7
+    assert (await review_memory.seen("tx:1"))["outcome"] == "done"
+    await _tick(intake=True)
     assert await runs.last_value("daily", "cursor") == 1
 
 
-async def test_failed_model_calls_stop_with_the_reason(sqlite_db, monkeypatch, broker):
+async def test_a_failed_model_call_is_repeated_by_a_new_event_after_the_pause(sqlite_db, monkeypatch, broker):
     await _one_operation(sqlite_db, monkeypatch)
-    broker.replies = [None] * 9
-    for _ in range(6):
+    broker.replies = [None] * 20
+    for _ in range(8):
         await _tick(2, intake=True)
-        for row in await store.rows(states=worker.ACTIVE):
-            await store.save({**row, "due": None})
+        await _now()
         await _tick()
     events = await _events()
-    assert len(broker.posts) == review_memory.MAX_ATTEMPTS == len(events)
-    assert all("Брокер не завершил запрос" in row["error"] for row in events)
-    assert {row["state"] for row in events} == {"failed"}
+    assert [row["state"] for row in events] == ["failed"] and "Брокер не завершил запрос" in events[0]["error"]
+    assert await runs.last_value("daily", "cursor") == 0  # операция ждёт: курсор стоит, пауза ещё идёт
+    posts = len(broker.posts)
+    monkeypatch.setattr(gate, "utc_naive_now", lambda: datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=2))
+    broker.replies = [DONE]
+    await _tick(3, intake=True)
+    assert sorted(row["state"] for row in await _events()) == ["done", "failed"] and len(broker.posts) == posts + 1
+    assert (await review_memory.seen("tx:1"))["outcome"] == "done"
 
 
-async def test_a_write_that_never_succeeds_stops_too(sqlite_db, monkeypatch, broker):
+async def test_a_write_that_fails_is_repeated_without_the_model(sqlite_db, monkeypatch, broker):
     await _one_operation(sqlite_db, monkeypatch)
+    real, broken = review_memory.remember_receipts, [True]
 
-    async def fails(*_args):
-        raise RuntimeError("database")
+    async def fails(*args):
+        if broken:
+            raise RuntimeError("database")
+        await real(*args)
 
     monkeypatch.setattr(review_memory, "remember_receipts", fails)
     broker.replies = [DONE]
     await _tick(2, intake=True)
-    for _ in range(review_memory.MAX_ATTEMPTS):
-        row, = await _events()
-        await store.save({**row, "due": None})
+    for _ in range(5):
+        await _now()
         await _tick()
     row, = await _events()
-    assert row["state"] == "failed" and "RuntimeError" in row["error"] and len(broker.posts) == 1
-    assert (await review_memory.seen("tx:1"))["attempts"] == 1
+    assert row["state"] in worker.ACTIVE and "RuntimeError" in row["error"] and len(broker.posts) == 1
+    assert await review_memory.seen("tx:1") is None
+    broken.clear()
+    await _now()
+    await _tick()
+    row, = await _events()
+    assert row["state"] == "done" and len(broker.posts) == 1
+    assert (await review_memory.seen("tx:1"))["outcome"] == "done"
 
 
 async def _engine_tables(db):
@@ -259,12 +325,14 @@ NAMED = '{"tool":"owner.ask","args":{"question":"Is SIM client 777.125 a salary?
 @pytest.mark.parametrize("last", ['{"done":{"summary":"SIM client paid 777.125"}}', "SIM client 777.125"])
 async def test_a_finished_operation_leaves_no_names_or_sums(sqlite_db, monkeypatch, broker, last):
     await _one_operation(sqlite_db, monkeypatch)
-    broker.replies = [NAMED, last]
+    broker.replies = [NAMED, last, DONE]
     await _tick(3, intake=True)
     assert "SIM client" in await _engine_tables(sqlite_db)
     await _tick()
+    await _now()  # непригодный ответ: модель спрашивают снова
+    await _tick(2)
     row, = await _events()
-    assert row["state"] in ("done", "failed") and row["actions"] == [] and "memo" not in row
+    assert row["state"] == "done" and row["actions"] == [] and "memo" not in row
     stored = await _engine_tables(sqlite_db)
     assert "SIM" not in stored and "777.125" not in stored and "sonnet" in stored
 
@@ -285,8 +353,7 @@ async def test_an_error_with_data_stays_out_of_the_journal_and_the_logs(
     broker.replies = [NAMED, DONE]
     for _ in range(4):
         await _tick(intake=True)
-        for row in await store.rows(states=worker.ACTIVE):
-            await store.save({**row, "due": None})
+        await _now()
     told = json.dumps([[row["trace"], row.get("error"), row.get("answer")] for row in await _events()])
     runs_ = json.dumps([str(row) for row in await sql(sqlite_db, "SELECT * FROM financier_runs")])
     for word in ("SIM client", "777.125"):
@@ -297,19 +364,11 @@ async def test_an_error_with_data_stays_out_of_the_journal_and_the_logs(
 async def test_a_finished_handoff_leaves_no_reason(sqlite_db, broker):
     await _seed(sqlite_db)
     broker.replies = ['{"decision":"include","reason":"Ivan paid 777.125"}']
-    await event_review.review_events(CTX, service._ask("chat:fast", "financier"), 5)
+    await _review()
     await _tick(2)
     stored = await _engine_tables(sqlite_db)
     assert "Ivan" not in stored and "777.125" not in stored
     assert (await _body(sqlite_db))["reason"] .startswith("Ivan paid")
-
-
-async def test_a_step_limit_is_kept(sqlite_db, monkeypatch, broker):
-    await _one_operation(sqlite_db, monkeypatch)
-    broker.replies = ['{"tool":"tx.get","args":{}}'] * 9
-    await _tick(2 * agent.MAX_STEPS, intake=True)
-    assert len(broker.posts) == agent.MAX_STEPS
-    assert (await review_memory.seen("tx:1"))["outcome"] == "error"
 
 
 async def test_an_explained_operation_needs_no_model(sqlite_db, monkeypatch, broker):
@@ -327,28 +386,81 @@ async def test_an_explained_operation_needs_no_model(sqlite_db, monkeypatch, bro
 async def test_inbox_handoff_is_decided_once(sqlite_db, broker):
     await _seed(sqlite_db)
     broker.replies = [INCLUDE]
-    waiting = set()
-    ask = service._ask("chat:fast", "financier")
-    assert await event_review.review_events(CTX, ask, 5, waiting) == (0, 0) and waiting == {81}
+    assert await _review() == ((0, 0), {81})
     await _tick(2)
     assert (await _body(sqlite_db))["decision"] == "include"
-    assert await event_review.review_events(CTX, ask, 5) == (0, 0)
+    assert await _review() == ((0, 0), set())
     assert len(await _events()) == len(broker.posts) == 1
     assert "secret" not in json.dumps(broker.posts)
 
 
-async def test_a_retried_handoff_goes_to_the_subscription_first(sqlite_db, broker):
+async def test_a_decided_handoff_is_reviewed_again_when_its_operation_arrives(sqlite_db, broker):
     await _seed(sqlite_db)
-    for _ in range(review_memory.MAX_ATTEMPTS):
+    broker.replies = [INCLUDE, '{"decision":"exclude","reason":"Дубликат"}']
+    assert await deps_io.inbox_count() == 1
+    await _review()
+    await _tick(2)
+    assert await deps_io.inbox_count() == 0
+    system = broker.posts[0]["messages"][0]["content"]
+    assert all(label in system for label in ("role instruction", "project instruction"))
+    body = await _body(sqlite_db)
+    assert (body["project"], body["source"], body["decision"], body["tx_id"]) == ("veranda", "telegram", "include", None)
+    assert "Учесть" in (await event_queue.event_results([81]))[81]
+    await sql(sqlite_db, "UPDATE inbox_items SET updated_at='2027-01-01 00:00:00'")
+    assert await _review() == ((0, 0), set())
+    await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1,81,'receipt',1,'owner')")
+    assert await event_queue.event_results([81]) == {}
+    assert await _review() == ((0, 0), set())  # операции чека ещё нет в личном контуре
+    await sql(sqlite_db, "INSERT INTO fin_accounts VALUES (1,'Mine','USD','mono:k1')")
+    await sql(sqlite_db, "INSERT INTO fin_transactions VALUES (1,1,'statement',:at,:day,50,'USD','shop',NULL)",
+              {"at": NOW, "day": TODAY})
+    assert await _review() == ((0, 0), {81})
+    await _tick(2)
+    assert await _review() == ((0, 0), set()) and len(broker.posts) == 2
+    assert (await _body(sqlite_db))["tx_id"] == 1
+    assert "Исключить" in (await event_queue.event_results([81]))[81]
+
+
+async def test_an_unusable_handoff_answer_is_asked_again(sqlite_db, broker):
+    await _seed(sqlite_db)
+    broker.replies = ['{"decision":"done"}', "мусор", INCLUDE]
+    await _review()
+    for _ in range(3):
+        assert "decision" not in (await _body(sqlite_db) or {})
+        await _tick(2)
+        await _now()
+    row, = await _events()
+    assert row["state"] == "done" and len(broker.posts) == 3
+    assert (await _body(sqlite_db))["decision"] == "include"
+
+
+async def test_a_handoff_rerouted_during_the_review_gets_no_decision(sqlite_db, broker):
+    await _seed(sqlite_db)
+
+    async def rerouted():
+        await sql(sqlite_db, "UPDATE inbox_items SET reaction='no_action'")
+
+    broker.replies, broker.before_answer = [INCLUDE], rerouted
+    await _review()
+    await _tick(2)
+    row, = await _events()
+    assert row["state"] == "done" and not await _body(sqlite_db)
+    assert await _review() == ((0, 0), set()) and len(broker.posts) == 1
+
+
+async def test_a_failed_handoff_waits_its_pause_and_goes_to_the_subscription(sqlite_db, broker):
+    await _seed(sqlite_db)
+    for _ in range(5):
         now = await event_review.handover(81)
         await event_review.save(now.row, now.policy, now.previous, None)
+    assert (await _body(sqlite_db))["attempts"] == 5
+    assert await _review() == ((0, 0), set())  # пауза после сбоя
+    assert await _events() == []
     old = {**(await _body(sqlite_db)), "at": (NOW - timedelta(days=30)).isoformat()}
     async with sqlite_db() as s:
         await repo.upsert(s, event_review.KIND, "81", old)
-    assert await event_review.review_events(CTX, service._ask("chat:fast", "financier"), 5) == (0, 0)
-    assert await _events() == []
     broker.replies = [INCLUDE]
-    await event_review.review_events(CTX, service._ask("chat:fast", resume.BACKLOG), 5, retry=True)
+    assert await _review() == ((0, 0), {81})  # предела попыток нет
     await _tick(2)
     assert [post["key_tier"] for post in broker.posts] == ["subscription"]
     assert (await _body(sqlite_db))["decision"] == "include"
@@ -356,9 +468,11 @@ async def test_a_retried_handoff_goes_to_the_subscription_first(sqlite_db, broke
 
 async def test_old_and_new_operations_use_the_subscription_and_never_a_paid_key(broker):
     for backlog in (True, False):
-        request = engine_role._request({"backlog": backlog}, [{"role": "user", "content": "x"}], {})
+        row = {"data": {"payload": {"backlog": backlog}}}
+        request = engine_role._request(row, [{"role": "user", "content": "x"}], {})
         post = await role_worker.payload(engine_role.ROLE, {"priority": "batch"}, request, "t")
         assert post["key_tier"] == "subscription" and post["subscription_models"] == list(engine_role.MODELS)
+        assert post["workflow"] == (gate.BACKLOG if backlog else "financier")
 
 
 async def test_the_engine_refuses_a_paid_key():
@@ -367,75 +481,44 @@ async def test_the_engine_refuses_a_paid_key():
         await role_worker.payload(engine_role.ROLE, {"priority": "batch"}, request, "t")
 
 
-async def test_the_dashboard_registers_the_role_switched_off(monkeypatch):
+async def test_the_dashboard_registers_the_role_under_the_switch_of_the_financier(monkeypatch):
     from dashboard import app  # noqa: F401 — registration happens on import
 
-    monkeypatch.delenv("FINANCIER_ENGINE", raising=False)
-    monkeypatch.setenv("FINANCIER", "on")
-    assert roles.ROLES["finance"] is engine_role.ROLE and not engine_role.ROLE.enabled()
+    monkeypatch.delenv("FINANCIER", raising=False)
+    assert roles.ROLES["finance"] is engine_role.ROLE and engine_role.ROLE.enabled()  # включён по умолчанию
+    monkeypatch.setenv("FINANCIER", "off")
+    assert not engine_role.ROLE.enabled()
 
 
 async def test_changed_handoff_drops_the_old_decision(sqlite_db, broker):
     await _seed(sqlite_db)
-    ask = service._ask("chat:fast", "financier")
 
     async def changed():
         await sql(sqlite_db, "UPDATE event_money SET amount=70")
 
     broker.replies, broker.before_answer = [INCLUDE, INCLUDE], changed
-    await event_review.review_events(CTX, ask, 5)
+    await _review()
     await _tick(2)
     assert not await _body(sqlite_db)
-    await event_review.review_events(CTX, ask, 5)
+    await _review()
     await _tick(2)
     assert (await _body(sqlite_db))["decision"] == "include" and len(broker.posts) == 2
 
 
-async def test_only_one_executor_works(sqlite_db, monkeypatch, broker):
+async def test_a_switched_off_financier_leaves_the_event_in_the_queue(sqlite_db, monkeypatch, broker):
     await _one_operation(sqlite_db, monkeypatch)
-    assert await service.tick(datetime.now(UTC)) == []
     await service.cycle(datetime.now(UTC))
-    monkeypatch.setenv("FINANCIER_ENGINE", "off")
+    monkeypatch.setenv("FINANCIER", "off")
+    assert await service.cycle(datetime.now(UTC)) == []
     await _tick(2, intake=True)
-    assert (await _events())[0]["state"] == "queued" and not broker.posts
-
-
-async def test_unfinished_work_moves_both_ways(sqlite_db, monkeypatch, broker):
-    """An operation older than the daily window: only the marks of the previous executor can lead to it."""
-    await _one_operation(sqlite_db, monkeypatch)
-    monkeypatch.setattr(passes, "utc_naive_now", lambda: NOW + timedelta(days=5))
-    async with sqlite_db() as s:
-        await repo.upsert(s, resume.KIND, "tx:1", {"steps": [{"id": 51}], "workflow": "financier"})
-    await service.cycle(datetime.now(UTC))
-    async with sqlite_db() as s:
-        assert await repo.get_body(s, resume.KIND, "tx:1", lock=False) is None
-    assert len(await _events()) == 1 and await resume.pending_transactions() == [1]
-
-    monkeypatch.setenv("FINANCIER_ENGINE", "off")
-
-    async def ask(_messages):
-        return DONE, {"model": "old"}
-
-    monkeypatch.setattr(service.agent, "broker_ask", lambda *_: _Old(ask))
-    assert await service.tick(datetime.now(UTC)) == ["daily"]
-    assert (await review_memory.seen("tx:1"))["outcome"] == "done" and await resume.pending_transactions() == []
-
-    monkeypatch.setenv("FINANCIER_ENGINE", "on")
-    await _tick(2, intake=True)
-    assert (await _events())[0]["state"] == "done" and not broker.posts
-
-
-class _Old(resume.Broker):
-    def __init__(self, reply):
-        super().__init__(self._send, "chat:fast", "financier")
-        self.reply = reply
-
-    async def _send(self, **options):
-        return await self.reply(options["messages"])
+    assert [row["state"] for row in await _events()] == ["queued"] and not broker.posts
+    monkeypatch.setenv("FINANCIER", "on")
+    broker.replies = [DONE]
+    await _tick(2)
+    assert [row["state"] for row in await _events()] == ["done"]
 
 
 async def test_backlog_keeps_its_workflow_and_remembers_the_group(sqlite_db, monkeypatch, broker):
-    monkeypatch.setenv("FINANCIER_BACKLOG", "on")
     await _one_operation(sqlite_db, monkeypatch)
     await sql(sqlite_db, "DELETE FROM event_money")
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["telegram","me"]]')
@@ -444,19 +527,19 @@ async def test_backlog_keeps_its_workflow_and_remembers_the_group(sqlite_db, mon
     group = engine_role.account_group(tx)
     policy = await engine_role.review_assess.finance_policy()
     found = await engine_role.review_assess.assess(tx, CTX)
-    gate = engine_role.review.Gate(1)
+    engine = Engine(backlog=True)
 
     async def similar(_refs, _tx):
         return {"count": 1, "tx_ids": [1], "first_day": TODAY}
 
     monkeypatch.setattr(backlog_answers, "similar", similar)
-    with pytest.raises(resume.Deferred):
-        await engine_role.review.review_tx(tx, CTX, service._ask("chat:fast", resume.BACKLOG), gate)
-    assert not found.evidence and gate.busy == {group}
-    assert await resume.pending_transactions(resume.BACKLOG) == [1] and await resume.pending_transactions() == []
+    with pytest.raises(Deferred):
+        await engine_role.review.review_tx(tx, CTX, engine)
+    assert not found.evidence and engine.busy == {group}
+    assert await gate.waiting(backlog=True) == {1} and await gate.waiting(backlog=False) == set()
     broker.replies = ['{"tool":"tx.get","args":{}}', DONE]
     await _tick(4)
-    assert [(post["key_tier"], post["workflow"]) for post in broker.posts] == [("subscription", resume.BACKLOG)] * 2
+    assert [(post["key_tier"], post["workflow"]) for post in broker.posts] == [("subscription", gate.BACKLOG)] * 2
     assert (await review_memory.seen(group))["fingerprint"] == engine_role.rules_version(policy)
 
 
@@ -478,18 +561,16 @@ async def test_the_role_reads_the_texts_without_card_numbers(sqlite_db, monkeypa
 async def test_a_corrected_receipt_opens_the_operation_once(sqlite_db, monkeypatch, broker):
     await _with_texts(sqlite_db, monkeypatch)
     broker.replies = [DONE, DONE]
-    ctx = replace(CTX, texts=True)
     tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
-    ask = service._ask("chat:fast", "financier")
-    with pytest.raises(resume.Deferred):
-        await engine_role.review.review_tx(tx, ctx, ask)
+    with pytest.raises(Deferred):
+        await engine_role.review.review_tx(tx, CTX, Engine())
     await _tick(3)
-    assert (await engine_role.review.review_tx(tx, ctx, ask))["skipped"] is True
+    assert (await engine_role.review.review_tx(tx, CTX, Engine()))["skipped"] is True
     await sql(sqlite_db, "UPDATE event_money SET excerpt='Чек аптеки' WHERE event_id=77")
-    with pytest.raises(resume.Deferred):
-        await engine_role.review.review_tx(tx, ctx, ask)
+    with pytest.raises(Deferred):
+        await engine_role.review.review_tx(tx, CTX, Engine())
     await _tick(3)
-    assert (await engine_role.review.review_tx(tx, ctx, ask))["skipped"] is True and len(broker.posts) == 2
+    assert (await engine_role.review.review_tx(tx, CTX, Engine()))["skipped"] is True and len(broker.posts) == 2
 
 
 async def _again():
@@ -602,20 +683,9 @@ def test_the_refusal_of_the_broker_is_recognised(body):
     assert studio_broker._kind(httpx.Response(409, json={"detail": {"existing_job_id": 1}})) is None
 
 
-@pytest.mark.parametrize("engine", ["on", "off"])
-async def test_only_the_engine_gets_the_texts(monkeypatch, engine):
-    async def refs():
-        return REFS
-    monkeypatch.setattr(service.scope, "confirmed_refs", refs)
-    monkeypatch.setenv("FINANCIER", "on")
-    monkeypatch.setenv("FINANCIER_ENGINE", engine)
-    old_cycle = isinstance(service._ask("chat:fast", resume.BACKLOG), resume.Broker)
-    assert (await service.context(datetime.now(UTC))).texts is (engine == "on") is not old_cycle
-
-
 @pytest.mark.parametrize("text", ["OTP: 123456", "Код подтверждения 4821", "CVV 123", "CVV2: 123", "ПИН-код 1234"])
 def test_a_text_with_a_code_is_hidden_whole(text):
-    shown = minimal.tx_fields({"id": 1, "amount": 5, "description": f"Перевод {text}"}, texts=True)["description"]
+    shown = minimal.tx_fields({"id": 1, "amount": 5, "description": f"Перевод {text}"})["description"]
     assert shown == minimal.MASK
 
 
@@ -623,7 +693,7 @@ def test_a_text_with_a_code_is_hidden_whole(text):
     ("карта 4111111111111111", "4111111111111111"), ("пароль: hunter2secret", "hunter2secret"),
     ("IBAN UA213223130000026007233566001", "UA2132"), ("".join(('ключ ', 'sk-ant-a', 'bcdefghi', 'jklmnop1', '234')), "abcdefghijk")])
 def test_bank_secrets_are_hidden(text, secret):
-    assert secret not in str(minimal.obligation_fields({"id": 1, "terms": text}, texts=True))
+    assert secret not in str(minimal.obligation_fields({"id": 1, "terms": text}))
 
 
 async def test_a_spent_quota_is_not_an_attempt(sqlite_db, monkeypatch, broker):

@@ -30,7 +30,6 @@ from dashboard.console.department import api as department
 from dashboard.console.department import listener, routing, store
 from dashboard.console.finance import bybit_worker, letter_post, mono_sync
 from dashboard.console.finance import service as finance_service
-from dashboard.console.financier import flag as financier_flag
 from dashboard.console.studio_team import api as studio
 from dashboard.console.studio_team import engine, plans, schedule, scheduler
 from dashboard.console.studio_team import state as st
@@ -52,7 +51,6 @@ LOOPS = {  # имя цикла в `background.specs` → (название, гд
     "finance-fx": ("Финансы: курсы", None),
     "finance-poster": ("Финансы: Poster", None),
     "finance-letters": ("Финансы: письма банка", letter_post.INTERVAL),
-    "financier": ("Финансист", None),
 }
 #: Циклы других служб и внешние правила. Значения взяты из кода и docs, живой проверки у Пульта нет.
 SERVICES = [
@@ -196,8 +194,6 @@ def _loops() -> list[Row]:
     sources = [(spec.name, where) for spec in background.specs(asyncio.Event())]
     if not finance_service.runs_in_console():
         names = ["finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster", "finance-letters"]
-        if financier_flag.enabled():
-            names.append("financier")
         sources.extend((name, "службе vera3-finance по настройке FINANCE_SYNC") for name in names)
     rules = []
     for name, location in sources:

@@ -212,15 +212,18 @@ async def test_old_hub_addresses_lead_to_connections(served, chromium, sqlite_db
             await page.wait_for_url("**/#tasks")
             await page.evaluate("link => { location.hash = link; }", link)
             await page.wait_for_url("**/#connectors")
-            await expect(screen.get_by_role("heading", name="Серверы MCP", exact=True)).to_be_in_viewport()
+            await expect(screen.get_by_role("heading", name="Инструменты агентов", exact=True)).to_be_in_viewport()
         await expect(screen.locator("[data-key='vera/memory']")).to_be_visible()
         await page.evaluate("location.hash = 'hublog'")
-        await expect(screen.get_by_text("Вызовов через хаб ещё не было", exact=False)).to_be_visible()
+        log = office.locator(".inspector [data-connector=hublog]")
+        await expect(log.get_by_text("Вызовов через хаб ещё не было", exact=False)).to_be_visible()
         assert await fits(page, screen)
         for key in ("hub", "hublog", "connected", "vera-hub-edit"):
             await expect(page.locator(f"aside [data-section='{key}'], option[value='{key}']")).to_have_count(0)
         assert await office.locator(".subsections [data-tab]").all_text_contents() == ["Подключения", "Доступ агентов"]
-        await screen.get_by_role("button", name="Кому доступен Память", exact=True).click()
+        await office.get_by_role("button", name="Закрыть карточку").click()
+        memory = await browser.open_connector(page, "vera/memory")
+        await memory.get_by_role("button", name="Кому доступен", exact=True).click()
         access = browser.view(page, "agent-access")
         await expect(access.get_by_text("Есть доступ: probe", exact=True)).to_be_visible()
         assert problems == []

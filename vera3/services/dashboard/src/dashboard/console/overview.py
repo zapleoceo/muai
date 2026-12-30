@@ -27,6 +27,7 @@ from dashboard.console.registrations import registrations
 from dashboard.console.sla import TARGET_S
 from dashboard.console.timeline import populate_timeline, role_activity
 from dashboard.console.writer_kind import KIND_WINDOW, is_executor
+from dashboard.poll_read import PollRead
 
 WINDOW = timedelta(hours=24)
 HOURS = 25  # 23 полных часа и два края окна, включая текущий час.
@@ -127,7 +128,16 @@ async def _tasks(gate: asyncio.Semaphore, now: datetime) -> tuple[
                 await reserved(s, leases, now))
 
 
+# Presence, registry and timeline changes need not advance the task journal.
+# Share concurrent reads only. A subsequent refresh must see those changes.
+_snapshot = PollRead[Overview](ttl=0)
+
+
 async def overview() -> Overview:
+    return await _snapshot.get(_build_overview)
+
+
+async def _build_overview() -> Overview:
     now = utc_naive_now()
     day, week = now - WINDOW, now - timedelta(days=7)
     # Чтения не зависят друг от друга и идут одновременно, но не больше READ_CONCURRENCY

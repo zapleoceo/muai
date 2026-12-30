@@ -22,8 +22,6 @@ from dashboard.console.finance import (
 )
 from dashboard.console.finance import service as finance_service
 from dashboard.console.financier import engine_role as financier_role
-from dashboard.console.financier import flag as financier_flag
-from dashboard.console.financier import service as financier
 from dashboard.console.inbox import finance_worker as finance_inbox
 from dashboard.console.inbox import worker as inbox_worker
 from dashboard.console.studio_team import scheduler
@@ -58,6 +56,4 @@ def specs(bybit_wake: asyncio.Event) -> list[Spec]:
             found.append(Spec("finance-bybit-ledger", bybit_worker.ledger_loop))
         found += [Spec("finance-mono", mono_sync.loop), Spec("finance-fx", fx_worker.loop),
                   Spec("finance-poster", poster_sync.loop), Spec("finance-letters", letter_post.loop)]
-        if financier_flag.enabled():
-            found.append(Spec("financier", financier.loop, LONG_S))
     return found

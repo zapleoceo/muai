@@ -16,7 +16,6 @@ CURRENCIES = {980: "UAH", 840: "USD", 978: "EUR", 826: "GBP", 985: "PLN", 203: "
 WINDOW = 31 * 86400
 PAGE = 500
 TEXTS = {"description": "description", "counterparty": "counterName"}
-TEXT_LIMIT = 300
 
 
 def digest(value: str) -> str:
@@ -32,7 +31,7 @@ def money(minor: int) -> str:
 def texts(row: dict) -> dict[str, str]:
     """Bank wording for one movement; a field the bank left out stays absent."""
     found = {name: row.get(source) for name, source in TEXTS.items()}
-    return {name: redact_view(" ".join(value.split()))[:TEXT_LIMIT]
+    return {name: redact_view(" ".join(value.split()))
             for name, value in found.items() if isinstance(value, str) and value.strip()}
 
 

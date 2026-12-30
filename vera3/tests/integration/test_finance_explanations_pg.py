@@ -250,8 +250,8 @@ async def test_feed_uses_the_same_explanation_for_review_page_and_owner_edit(mon
         assert (await items())[review]["explanation"] == saved
         assert (await items())[old]["explanation"] == "Позднее ручное исправление"
 
-        monkeypatch.setenv("FINANCE_EXPLAIN", "off")
-        assert (await items())[old]["explanation"] == "Ручная отметка до 106"
+        monkeypatch.setenv("FINANCE_EXPLAIN", "off")  # записанное объяснение видно при любом значении
+        assert (await items())[old]["explanation"] == "Позднее ручное исправление"
         monkeypatch.setenv("FINANCE_EXPLAIN", "on")
         await conn.execute(_sql(ROLLBACK))
         assert set(await items("unknown")) == {auto}

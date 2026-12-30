@@ -20,6 +20,7 @@ from vera_shared.timeutil import utc_naive_now
 TABLE = "fin_auto_journal"
 BY_RULE = "owner_rule"  # explained_by строки, которую записал код по правилу из ответа владельца
 BY_CODE = "code"  # запись без правила: перевод между своими счетами, плата банку, покупка по карте (FIN-14)
+BY_AGENT = "agent"  # Финансист записал вид и категорию сам (`explain_write.write_agent`), правило `agent:<вид>`
 TRANSFER = "transfer:"  # правило пары: `transfer:<операция>:<операция>`, отмена одной половины снимает обе
 MIGRATION = "139_fin_auto_journal"
 APPLIED, UNDONE, REVOKED = "applied", "undone", "revoked"
@@ -146,7 +147,7 @@ async def lock_all(s, tx_ids: list[int]) -> None:
         await _lock_tx(s, tx_id)
 
 
-async def undo_in(s, tx_id: int, by: tuple[str, ...] = (BY_RULE, BY_CODE)) -> dict | None:
+async def undo_in(s, tx_id: int, by: tuple[str, ...] = (BY_RULE, BY_CODE, BY_AGENT)) -> dict | None:
     """Отмена в транзакции вызывающего. Операция занята: параллельная запись кода увидит отмену. У перевода снимаются
     обе половины."""
     if not await ready(s):

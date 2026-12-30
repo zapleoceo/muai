@@ -30,7 +30,7 @@ async def test_touch_controls_in_sections(served, chromium, width):  # noqa: F81
         ("usage", ".bm-caption button"),
         ("pool", ".bp-filters label:has(input[type=checkbox]), .bp-link"),
         ("access", '.aa-embedded [role="switch"]'),
-        ("connectors", ".connector-page .primary"),
+        ("connectors", ".cn-page :is(.cn-open, .toolbar button)"),
         ("office-journal", ".jr-card a"),
         ("vera-connect", "a[href$='/telegram/start']"),
     ]:

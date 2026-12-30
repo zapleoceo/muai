@@ -17,6 +17,7 @@ from dashboard.console.finance import (
 from dashboard.console.studio_team import state as st
 from test_finance import URL, entry
 from test_finance_bidv import BETWEEN, CARD, DECLINED, _letter, card, refusal, transfer
+from test_finance_feed import seed as seed_feed
 from vera_shared.finance.explain_rules import TO_SELF, OwnerRule
 
 pytestmark = pytest.mark.asyncio
@@ -111,6 +112,7 @@ async def test_withdrawn_and_spent_cash_is_one_expense(sqlite_db):
 
 
 async def test_mono_withdrawal_goes_to_cash(sqlite_db):
+    await seed_feed(sqlite_db, [])
     await letter_post.since()
     account = {"account": "Карта", "currency": "UAH", "cursor": 0}
     await st.put(mono_sync.STORE, "self", {"accounts": {"k": account}, "since": 1})

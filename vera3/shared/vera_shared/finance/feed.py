@@ -18,6 +18,7 @@ from vera_shared.finance import auto_journal, explain_answers, explain_questions
 from vera_shared.finance.explain_rules import PRESETS as PRESETS
 from vera_shared.finance.explain_rules import TO_SELF as TO_SELF
 from vera_shared.finance.scope import POSTING_KINDS
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.timeutil import utc_naive_now
 
 KINDS = ", ".join(f"'{k}'" for k in POSTING_KINDS)
@@ -26,7 +27,7 @@ STATUSES = ("explained", "unknown", "pending")  # unknown — вся очере�
 ANSWERABLE = ("unknown", "needs_owner", "pending")
 SIGNS = {"in": "t.amount > 0", "out": "t.amount < 0"}
 MAX_LIMIT = 200
-MAX_EXPLANATION = 300
+MAX_EXPLANATION = MAX_TEXT_CHARS  # техническая граница поля, не доза
 SOURCE_LABELS = {"mono": "Mono", "bybit": "Bybit"}
 
 
@@ -40,8 +41,8 @@ def shown() -> bool:
 
 
 async def _f5_available(s) -> bool:
-    enabled = explain_view.enabled()
-    return enabled and await explain_view.storage_available(s)
+    """Записанное объяснение видно всегда: правило из ответа владельца пишется и при FINANCE_EXPLAIN=off."""
+    return await explain_view.storage_available(s)
 
 
 _POSTINGS = " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"
@@ -219,7 +220,8 @@ async def classify(refs: set[str], tx_id: int, explanation: str, *, future: bool
         raise NotFound(tx_id)
     args = {"text": explanation, "now": (now := utc_naive_now()), "id": tx_id, "refs": sorted(refs)}
     async with get_session() as s:
-        f5 = await _f5_available(s)
+        # При FINANCE_EXPLAIN=off ответ владельца принимается и поверх записи правила: его слово сильнее.
+        f5 = explain_view.enabled() and await _f5_available(s)
         effective_status = explain_view.explanation_field("status", f5)
         scoped = f"SELECT t.id{_POSTINGS}{explain_view.explanation_join(f5)} WHERE t.id = :id AND {_CONTOUR}"
         # Outer condition is rechecked under the transaction row lock when two requests race.

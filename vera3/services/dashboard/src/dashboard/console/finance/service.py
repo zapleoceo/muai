@@ -17,8 +17,6 @@ from dashboard.console.finance import (
     mono_sync,
     poster_sync,
 )
-from dashboard.console.financier import flag as financier_flag
-from dashboard.console.financier import service as financier
 
 HEARTBEAT = Path(os.getenv("FINANCE_HEARTBEAT", "/tmp/finance-alive"))
 HEARTBEAT_EVERY = 60
@@ -40,11 +38,9 @@ async def main() -> None:
     await init_engine()
     try:
         # Connect in the console cannot wake this process; the Bybit loop rechecks at least every 15 minutes.
-        review = [financier.loop()] if not runs_in_console() and financier_flag.enabled() else []
         await asyncio.gather(
             _heartbeat(), bybit_worker.loop(asyncio.Event(), ledger=True), mono_sync.loop(), fx_worker.loop(),
             explain_worker.loop(), poster_sync.loop(), letter_post.loop(),
-            *review,
         )
     finally:
         await close_engine()

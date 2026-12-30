@@ -338,11 +338,13 @@ OWNERS = ["Даём подрядчику права администратора
           "Можно ли дать Ивану админку?", "Можно ли удалить пользователя из прода?",
           "Какой вариант: А. выдать Ивану права, Б. нет?", "Дай Ивану права администратора?", "May I add Ivan as admin?"]
 #: Money and messages to people need no consent of the owner: any agent answers.
-FREE = ["Платим подрядчику 500 долларов?", "Согласовать бюджет 2000 долларов на рекламу?",
-        "Можно ли списать 300 евро с карты?", "Продлеваем подписку на Figma за 45$?", "Пишем клиенту, что задержимся?",
+FREE = ["Платим подрядчику 500 долларов?", "Продлеваем подписку на Figma за 45$?", "Пишем клиенту, что задержимся?",
         "Берём платный план?", "Пополнить баланс?", "Перевести Ивану 50?", "Перевести аванс?", "Перевод Ивану сделать?",
-        "Берём сервер за 20 баксов в месяц?", "Заказать домен на год?", "Can I reply to the client?", "Оплатить хостинг?",
+        "Берём сервер за 20 баксов в месяц?", "Заказать домен на год?", "Оплатить хостинг?",
         "Отправить письмо клиенту?", "Оформить возврат?", "Снять средства?", "Нужен перевод строк интерфейса?"]
+#: The same matters asked in words of consent: Duet answers, the owner is still not asked.
+CONSENT = ["Согласовать бюджет 2000 долларов на рекламу?", "Можно ли списать 300 евро с карты?",
+           "Can I reply to the client?"]
 
 
 @pytest.mark.asyncio
@@ -358,6 +360,15 @@ async def test_an_ordinary_agent_does_not_answer_for_the_owner(dashboard, sqlite
 async def test_money_and_messages_are_answered_without_the_owner(dashboard, sqlite_db, asked, agent, text):
     assert (await _as(agent, await asked(text, asked_by="codex")))["ok"]
     assert await _answers(sqlite_db) == [agent]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", CONSENT)
+async def test_words_of_consent_are_answered_by_duet(dashboard, sqlite_db, asked, text):
+    qid = await asked(text, asked_by="codex")
+    assert (await _as("claude", qid))["status"] == 409 and await _answers(sqlite_db) == []
+    assert (await _as("claude-duet", qid))["ok"]
+    assert await _answers(sqlite_db) == ["claude-duet"]
 
 
 @pytest.mark.asyncio

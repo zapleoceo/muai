@@ -1,4 +1,4 @@
-/** Блок «Сайты» в «Коннекторах»: подключение Cloudflare, посещаемость и Core Web Vitals из его Web Analytics. */
+/** Cloudflare в «Коннекторах»: подключение, посещаемость и Core Web Vitals из его Web Analytics. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
 import { when } from "../format.js";
@@ -35,12 +35,13 @@ function vitals(data) {
   }));
 }
 
-export function sitesSection() {
+export function sites(changed) {
   let host = "zapleo.com";
   let days = 7;
-  // Управление подключением доступно независимо от ответа аналитики.
+  // Управление подключением доступно независимо от ответа аналитики. Её саму читаем, когда карточку открыли.
   const analytics = h("div", {});
-  const view = liveView(analytics, () => api.sites(host, days), (data) => {
+  let view, status = "checking";
+  const show = () => { view = liveView(analytics, () => api.sites(host, days), (data) => {
     if (!data.available) return [h("p", { class: "muted" }, data.hint)];
     const select = h("select", { "aria-label": "Сайт", onchange: () => { host = select.value; view.refresh(); } },
       ...[...new Set([host, ...data.hosts])].map((name) =>
@@ -57,11 +58,17 @@ export function sitesSection() {
         top("Источники", data.referrers), top("Страны", data.countries)),
       h("section", {}, h("h3", {}, "Скорость загрузки"), vitals(data)),
       h("p", { class: "faint" }, `Данные Cloudflare на ${when(data.fetched_at)}.`))];
+  }); };
+  const connection = cloudflareSection(() => view?.refresh(), state => {
+    status = !state ? "down" : state.source === "console" || state.source === "server" ? "ok" : "off";
+    changed();
   });
-  const connection = cloudflareSection(() => view.refresh());
-  const node = h("section", { class: "connector-page", "data-section": "sites", "aria-label": "Сайты и Cloudflare" },
-    h("h2", { tabIndex: -1 }, "Сайты и Cloudflare"),
-    h("p", { class: "muted" }, "Посещаемость и скорость ваших сайтов. Данные даёт Cloudflare, поэтому он подключается здесь же."),
-    connection, analytics);
-  return { node, refresh: options => Promise.all([connection.refresh(options), view.refresh(options)]) };
+  const node = h("div", { class: "stack", "data-section": "sites" }, connection, analytics);
+  return {
+    refresh: options => Promise.all([connection.refresh(options), node.isConnected && view.refresh(options)]),
+    row: () => ({ key: "sites", title: "Cloudflare", sub: "Статистика сайтов", status, node() {
+      if (!view) show();
+      return node;
+    } }),
+  };
 }

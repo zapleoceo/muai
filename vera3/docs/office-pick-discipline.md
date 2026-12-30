@@ -17,7 +17,7 @@
 |---|---|
 | доказанный доступ к проекту | проект в `PickCandidate.projects` — только из `office_access_results` через `PgProjectAccess` (привязка включает версию допуска, поэтому отдельной проверки допуска нет). Заявка клиента из `office_hello` не в счёт |
 | жив | статус `ready` или `busy`, `ready_until` в будущем, нет паузы |
-| лимит не исчерпан | `limits_exhausted`: `quota_state='exhausted'` или окно самоотчёта A1 с `percent_used ≥ 100`, которое ещё не сбросилось |
+| лимит не исчерпан | `limits_exhausted`: `quota_state` со значением «exhausted» или окно самоотчёта A1 с `percent_used ≥ 100`, которое ещё не сбросилось |
 | свободный слот | `active_leases < max_parallel` |
 
 Причины без выбора: `no_project`, `no_access` (ни у кого нет доказанного доступа),

@@ -1,12 +1,11 @@
 /** Личный Zalo: вход по QR с телефона, состояние приёма и отключение. Отправки в пульте нет. */
 import { api } from "../api.js";
-import { h } from "../dom.js";
-import { deviceInfo } from "./connectorDevices.js";
+import { box, button, h } from "../kit.js";
+import { deviceFacts } from "./connectorDevices.js";
+import { note } from "./connectorRow.js";
 import { refusedNote } from "./connectorWhatsApp.js";
 
 export const PERSONAL_ZALO = "zalo_personal";
-const note = text => h("p", {class:"muted"}, text);
-const button = (text, onclick, cls = "") => h("button", {type:"button", onclick, class:cls}, text);
 const risk = "Zalo не разрешает такие подключения официально и может ограничить или заблокировать аккаунт.";
 const hints = {
   new:"Вера ничего не делает в Zalo, пока вы не отсканируете код телефоном.",
@@ -33,35 +32,21 @@ const failed = {
 };
 
 export function personalZaloDetails(s, view) {
-  const line = h("div", {class:"connector-line"});
   async function run(action) {
     if (view.busy) return;
     view.busy = true;
-    for (const el of line.children) el.disabled = true;
-    let text = failed[action];
-    try {
-      text = done[action](await api.zaloPersonal(action));
-    } catch { /* Остаётся сообщение о неудаче. */ }
-    view.saved(PERSONAL_ZALO, text);
+    view.render();
+    view.saved(PERSONAL_ZALO, await api.zaloPersonal(action).then(done[action], () => failed[action]));
   }
-  const about = [deviceInfo(s), note("Личные и групповые чаты. Подключение неофициальное. " + risk)];
-  if (view.confirming === PERSONAL_ZALO) {
-    line.append(button("Отмена", () => view.confirm(null)),
-      button("Подтвердить отключение", () => run("revoke"), "danger"));
-    return [...about, h("div", {class:"connector-confirm", role:"group", "aria-label":"Отключение"},
-      h("strong", {}, "Отключить личный Zalo?"),
-      note("Вера выйдет из Zalo и сотрёт сохранённый вход. Уже полученные сообщения останутся."), line)];
-  }
-  if (s.state === "expired" || (!s.linked && s.state !== "unknown")) {
-    line.append(button("Подключить личный Zalo", () => view.edit(PERSONAL_ZALO, s), "primary"));
-  }
-  if (s.state === "replaced") line.append(button("Подключить сейчас", () => run("start")));
-  if (s.linked) line.append(button("Отключить", () => view.confirm(PERSONAL_ZALO), "danger"));
-  if (s.state !== "connected" && s.state !== "new") {
-    line.append(button("Проверить статус", () => view.check(PERSONAL_ZALO)));
-  }
-  return [...about, h("p", {}, s.delivery_error ? "Доставка в Веру задерживается. Приёмник повторит сам." :
-    hints[s.state] || hints.unknown), ...(s.rejected > 0 ? [refusedNote(s)] : []), line];
+  const lost = s.state === "expired" || (!s.linked && s.state !== "unknown");
+  return {
+    body:[h("p", {}, s.delivery_error ? "Доставка в Веру задерживается. Приёмник повторит сам." : hints[s.state] || hints.unknown),
+      refusedNote(s), deviceFacts(s), note("Подключение неофициальное. " + risk)],
+    actions:[lost && button("Подключить личный Zalo", () => view.edit(PERSONAL_ZALO, s), "primary"),
+      s.state === "replaced" && button("Подключить сейчас", () => run("start"), "primary")],
+    danger:s.linked && {title:"Отключить личный Zalo?", run:() => run("revoke"),
+      text:"Вера выйдет из Zalo и сотрёт сохранённый вход. Уже полученные сообщения останутся."},
+  };
 }
 
 /** Код приходит картинкой: рисуем на canvas, политика страницы не пускает data-адреса. */
@@ -82,14 +67,14 @@ export function personalZaloForm(view) {
   let running = false, timer, drawn = "";
   const status = h("p", {role:"status"}), holder = h("div", {class:"wa-code"});
   const start = button("Показать QR-код", () => request("start"), "primary");
-  const cancel = button("Назад", close);
-  const form = h("section", {class:"connector-confirm connector-form"},
-    h("h2", {}, "Личный Zalo"),
+  const cancel = button("Назад", close, "plain");
+  const form = h("section", {class:"connector-form"},
+    h("h3", {}, "Личный Zalo"),
     h("p", {}, "Вера будет получать новые сообщения из личных и групповых чатов, ваши ответы и недавнюю историю, которую отдаст Zalo."),
     h("p", {}, risk + " Массовых рассылок, заявок в друзья и автоответов Вера не делает."),
     note("Агенты отправляют сообщения от вашего имени по карточке Офиса, каждая отправка записывается в её журнал. Zalo в браузере и Вера мешают друг другу, приложение на телефоне работает как обычно."),
     note("На телефоне откройте Zalo → значок сканера QR вверху. Отсканируйте код с другого экрана и подтвердите вход. Не пересылайте код."),
-    holder, status, h("div", {class:"connector-line"}, cancel, start));
+    holder, status, box("toolbar", start, cancel));
 
   function finish(text) {
     clearTimeout(timer);
@@ -111,8 +96,15 @@ export function personalZaloForm(view) {
     view.edit(null);
     view.check(PERSONAL_ZALO);
   }
+  /** Карточку закрыли крестиком: код больше некому показать, привязку отменяем. */
+  function gone() {
+    if (form.isConnected) return false;
+    if (running) api.zaloPersonal("cancel").catch(() => {});
+    running = false;
+    return true;
+  }
   async function request(action) {
-    if (!form.isConnected || (action === "start" && running)) return;
+    if (gone() || (action === "start" && running)) return;
     if (action === "start") {
       running = start.hidden = true;
       form.classList.add("wa-scanning");
@@ -121,7 +113,7 @@ export function personalZaloForm(view) {
     }
     try {
       const data = await api.zaloPersonal(action);
-      if (!form.isConnected || !running) return;
+      if (gone() || !running) return;
       if (!data.pairing) {
         if (data.linked && data.state !== "expired") {
           finish("Личный Zalo подключён. Первые сообщения появятся через минуту.");

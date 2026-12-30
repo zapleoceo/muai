@@ -23,14 +23,12 @@ async def test_source_connector_read_error_and_retry(served, chromium):
         await page.route("**/console/api/connectors", read)
         await browser.go(page, "office", "connectors")
         section = browser.view(page, "connectors")
-        await expect(section.locator(".connector-page > .error")).to_have_text(
-            "Не удалось проверить подключения. Повторите обновление."
-        )
-        await expect(section.locator("[data-connector]")).to_have_count(0)
+        await expect(section.get_by_role("alert")).to_contain_text("Не удалось проверить подключения.")
+        await expect(section.locator('.cn-row[data-key="gmail"]')).to_have_count(0)
         assert requests == ["GET"]
-        await section.get_by_role("button", name="Обновить статус", exact=True).click()
-        await expect(section.locator('[data-connector="gmail"]')).to_be_visible()
-        await expect(section.locator(".connector-page > .error")).to_have_count(0)
+        await section.get_by_role("button", name="Повторить", exact=True).click()
+        await expect(section.locator('.cn-row[data-key="gmail"]')).to_be_visible()
+        await expect(section.get_by_text("Не удалось проверить подключения.")).to_have_count(0)
         assert requests == ["GET", "GET"]
         assert all(error.startswith("Failed to load resource:") and "503" in error for error in errors)
     finally:

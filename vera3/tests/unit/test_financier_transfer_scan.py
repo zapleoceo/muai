@@ -17,6 +17,7 @@ from financier_support import NOW, sql
 from test_financier_backlog import (  # noqa: F401 — фикстуры
     DONE,
     _model,
+    _run,
     clock,
     queue,
 )
@@ -96,7 +97,7 @@ async def test_a_long_journal_is_read_in_bounded_parts(queue, monkeypatch):  # n
     ask, calls = _model(DONE)
     while True:
         read.clear()
-        state = await backlog.backlog_pass(CTX, ask)
+        state = await _run(CTX, ask)
         passes += 1
         assert sum(read) <= 5 * transfer_scan.PAGE
         if not state["transfers"]["cursor"]:
@@ -105,7 +106,7 @@ async def test_a_long_journal_is_read_in_bounded_parts(queue, monkeypatch):  # n
     assert await _transfers() == {f"transfer:{one}:{other}" for one, other in pairs}
     before = await sql(queue, "SELECT id, key FROM financier_suggestions ORDER BY id")
     for _ in range(3):
-        assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
+        assert (await _run(CTX, ask))["result"] == {}
     assert await sql(queue, "SELECT id, key FROM financier_suggestions ORDER BY id") == before
 
 
@@ -119,7 +120,7 @@ async def test_a_crowd_of_equal_operations_stays_bounded(queue, monkeypatch):  #
 async def test_the_scan_goes_on_after_a_failed_pass_and_a_restart(queue, monkeypatch):  # noqa: F811
     await _long(queue, [(250, 350)])
     ask, _ = _model(DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     saved = (await backlog_state.state())["transfers"]
     assert saved["cursor"] == transfer_scan.PAGE and not await _transfers()
 
@@ -127,10 +128,10 @@ async def test_the_scan_goes_on_after_a_failed_pass_and_a_restart(queue, monkeyp
         raise RuntimeError("down")
     with monkeypatch.context() as down:
         down.setattr(backlog.bank_offers, "refresh", broken)
-        await backlog.guarded(CTX, ask)
+        await backlog.guarded(CTX)
     state = await backlog_state.state()
     assert state["error_kind"] == "RuntimeError" and state["transfers"] == saved  # часть будет прочитана снова
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     assert await _transfers() == {"transfer:250:350"}
     assert (await backlog_state.state())["transfers"]["cursor"] == 2 * transfer_scan.PAGE
 
@@ -144,10 +145,10 @@ async def test_found_operations_wait_for_their_turn(queue, monkeypatch):  # noqa
     for ident in range(1, 11):
         await review_memory.remember(f"tx:{ident}", "d:old", "done")
     ask, _ = _model(DONE)
-    first = await backlog.backlog_pass(CTX, ask)
+    first = await _run(CTX, ask)
     assert first["transfers"]["waiting"] == [3, 4, 5, 6] and first["reasons"] == {"transfer": 4}
     for _ in range(6):
-        state = await backlog.backlog_pass(CTX, ask)
+        state = await _run(CTX, ask)
     assert state["transfers"]["waiting"] == [] and state["left"] == 0 and len(await _transfers()) == 5
 
 
@@ -157,7 +158,7 @@ async def test_an_unavailable_ledger_keeps_the_place(queue, monkeypatch):  # noq
     place = {"transfers": {"cursor": 7, "waiting": [3]}}
     await backlog_state.save_state(place)
     monkeypatch.setattr(deps_ledger, "transactions", away)
-    await backlog.guarded(CTX, None)
+    await backlog.guarded(CTX)
     state = await backlog_state.state()
     assert state["error_kind"] == "ConnectionError" and state["transfers"] == place["transfers"]
 
@@ -168,7 +169,7 @@ async def test_open_proposals_are_rechecked_in_turn(queue, monkeypatch):  # noqa
         await _leg(queue, 2 * n - 1, f"-{n}")
         await _leg(queue, 2 * n, str(n), account=2)
     ask, _ = _model(DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     assert len(await _transfers()) == 5
     checked, real = [], backlog._still_pair
 
@@ -178,6 +179,6 @@ async def test_open_proposals_are_rechecked_in_turn(queue, monkeypatch):  # noqa
     monkeypatch.setattr(backlog, "_still_pair", spy)
     await sql(queue, "UPDATE fin_transactions SET amount = 99 WHERE id = 10")
     for part in (2, 4, 5):
-        await backlog.backlog_pass(CTX, ask)
+        await backlog.backlog_pass(CTX, model=True)
         assert len(checked) == part
     assert len(set(checked)) == 5 and len(await _transfers()) == 4  # устаревшая пара снята за один круг

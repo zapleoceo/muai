@@ -269,6 +269,12 @@ async def test_history_state_is_unknown_when_it_cannot_be_read(sqlite_db, exchan
         assert (await c.get(BASE + "/bybit/history")).json() == {"endpoints": []}
 
 
+@pytest.fixture(autouse=True)
+def _no_feed(monkeypatch):
+    """Таблицы здесь урезаны под обмен с Bybit: ленту операций обзор к ним не подключает."""
+    monkeypatch.setenv("FINANCE_FEED", "off")
+
+
 ACCOUNTS = "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, name TEXT, provider_ref TEXT)"
 FEED = ("CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, external_hash TEXT, counterparty_raw TEXT,"
         " status TEXT, explained_by TEXT, explanation TEXT, explained_at TIMESTAMP, updated_at TIMESTAMP)")

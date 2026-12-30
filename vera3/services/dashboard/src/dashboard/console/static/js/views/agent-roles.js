@@ -1,3 +1,4 @@
+import { acceptedHistory } from "./prompt-history.js";
 /** Role drafts and one explicit submission per user action. No automatic POST retries. */
 import { assignmentLog } from "./assignments.js";
 import { api as http } from "../api.js";
@@ -167,7 +168,8 @@ export function staffRegistry(redraw) {
       tool.id==="embedding" && sub("Модель поиска получает только исходные тексты."),
       tool.id==="media_transcribe" && sub("Модель распознавания получает только исходное аудио."),
       stale && h("details",{},h("summary",{},"Версия изменилась. Сверьте действующий текст"),h("div",{class:"note",style:"white-space:pre-wrap;overflow-wrap:anywhere"},full)),
-      h("div",{class:"toolbar"},save,reset,tool.code_rules>0 && rules),status);
+      h("div",{class:"toolbar"},save,reset,tool.code_rules>0 && rules,
+        acceptedHistory(["role:"+role.project+":"+role.id,"tool:"+role.project+":"+tool.id])),status);
   }
   function panel(role, dispatch, controls, saved, grouped, access, fixedTool) {
     const tool = role.tools.find(t=>t.id===(fixedTool || selected.get(role.id))) || role.tools[0];

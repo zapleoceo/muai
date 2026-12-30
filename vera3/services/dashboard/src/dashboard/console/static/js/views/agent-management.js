@@ -1,3 +1,4 @@
+import { policyDetails } from "./studio-policies.js";
 /** Управление агентами внутри окна «Агенты». Редакторы монтируются только при раскрытии. */
 import { fullPersona } from "./agent-fields.js";
 import { arrive, reloadPage } from "../apps.js";
@@ -98,6 +99,7 @@ export function connectedAgents(data, ctx, reload, saved, mounted, finance, regi
     cards.push(agentCard("profile:" + a.agent_def_id, a.name,
       [a.active ? "Включён" : "Черновик", a.zone, a.model].filter(Boolean).join(" · "), [
         rulePanel(a.agent_def_id),
+        policyDetails(ctx.studio,a),
         prompt && h("section", {class:"stack", "data-key":"prompt:" + a.version},
           h("h3", {}, "Промпт агента"), h("p", {class:"note"}, prompt)),
         h("div", {class:"toolbar", "data-key":JSON.stringify([a.version, a.policy?.rev])},
