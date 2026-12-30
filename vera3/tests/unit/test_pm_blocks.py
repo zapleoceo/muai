@@ -88,10 +88,10 @@ async def _questions():
 
 
 async def test_a_line_of_the_rules_lifts_the_block_and_is_named_on_the_card(sqlite_db, engine):
-    await _rules(f"Проверять сборку.\n- Блокировка PM: {LINE}\nБлокировка PM: нет денег → оплатить хостинг")
+    await _rules(f"Проверять сборку.\n- Блокировка PM: {LINE}\nБлокировка PM: нет места → удалить старую базу")
     await _block()
     event = await _event(engine)
-    rule, = _sent(await pm_blocks.prepare(event))["rules"]  # the line about a payment is never offered
+    rule, = _sent(await pm_blocks.prepare(event))["rules"]  # the line about a deletion is never offered
     assert rule["text"] == LINE
     await _finish(await _run(event, _reply("rule", rule["id"])))
     row = await _row()
@@ -267,6 +267,16 @@ async def test_a_new_case_is_one_question_and_the_answer_becomes_a_rule(sqlite_d
     assert (await _row("same")).status == "open" and len(await _questions()) == 1
 
 
+async def test_an_answer_about_a_payment_becomes_a_rule(sqlite_db, engine):
+    await _block()
+    await _block("same")
+    await _finish(await _run(await _event(engine), _reply("question", text="Оплатить хостинг?")))
+    question, = await _questions()
+    await questions.answer(room="main", task_id="t", qid=question.qid, text="Да")
+    rule, = _sent(await pm_blocks.prepare(await _event(engine, "same")))["rules"]
+    assert "Оплатить хостинг? Ответ: Да" in rule["text"]
+
+
 async def test_a_short_answer_becomes_a_rule_together_with_its_question(sqlite_db, engine):
     await _block()
     await _block("same")
@@ -305,8 +315,8 @@ async def test_a_question_on_a_personal_card_stays_there(sqlite_db, engine):
 
 
 @pytest.mark.parametrize("reason,text", [
-    (REASON, "Оплатить хостинг"), ("нужно оплатить хостинг", "Да")])
-async def test_consent_to_a_payment_is_not_repeated(sqlite_db, engine, reason, text):
+    (REASON, "Удалить старую базу"), ("нужно удалить старую базу", "Да")])
+async def test_consent_to_a_deletion_is_not_repeated(sqlite_db, engine, reason, text):
     await _block(reason=reason)
     await _finish(await _run(await _event(engine), _reply("question", text="Как продолжить?")))
     question, = await _questions()

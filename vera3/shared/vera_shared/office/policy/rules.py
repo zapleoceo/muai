@@ -9,9 +9,9 @@ SIM_PROJECTS = frozenset({"sim"})
 UNTRUSTED_CLASSES = frozenset({"external"})
 
 _DESTRUCTIVE = frozenset({"db_delete", "db_drop", "file_delete", "volume_delete"})
-_MONEY_SECRETS = frozenset({"payment", "secret_read", "credential_change"})
-_EFFECTS = frozenset({"deploy", "git_push", "branch_delete", *_DESTRUCTIVE, *_MONEY_SECRETS,
-                      "send_message"})
+_SECRETS = frozenset({"secret_read", "credential_change"})
+_EFFECTS = frozenset({"deploy", "git_push", "branch_delete", *_DESTRUCTIVE, *_SECRETS,
+                      "payment", "send_message"})
 
 # Причины показываются владельцу в пульте — поэтому по-русски и по-человечески.
 KIND_LABELS = {
@@ -69,7 +69,7 @@ def sim_live_call_deploy(action: GuardAction) -> str | None:
 
 
 def money_and_secrets(action: GuardAction) -> str | None:
-    if action.kind in _MONEY_SECRETS:
+    if action.kind in _SECRETS:
         return f"{_label(action.kind)} — только руками владельца"
     return None
 

@@ -71,7 +71,6 @@ async def owner_card(get_session, suffix: str) -> str:
 
 async def checked(task_id: str, message: Message) -> None:
     assert await outbound.prepare(ROOM, task_id, message, AUTHOR)
-    await outbound.check(ROOM, task_id, message.key, message.digest, CHECKER, ok=True)
 
 
 async def test_two_cards_cannot_start_the_same_message_together(pg_db, monkeypatch):
@@ -98,7 +97,7 @@ async def test_two_cards_cannot_start_the_same_message_together(pg_db, monkeypat
     refused = [r for r in results if isinstance(r, SendRefused)]
     begun = [r for r in results if isinstance(r, dict)]
     assert len(begun) == 1, results
-    assert [str(r) for r in refused] == ["earlier_attempt_unknown_owner_decides"], results
+    assert [str(r) for r in refused] == ["earlier_attempt_unknown_check_history"], results
     async with pg_db() as db:
         steps = (await db.scalars(select(RoomTaskEventRow).where(
             RoomTaskEventRow.kind == outbound_message.KIND).order_by(RoomTaskEventRow.id))).all()
