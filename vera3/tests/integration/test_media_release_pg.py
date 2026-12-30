@@ -158,10 +158,15 @@ async def test_a_lease_lost_during_the_recognition_leaves_the_row_alone(session,
     await mw._handle_row(taken["row"])
     content, status, _, meta = await row_now()
     assert content.count("TOTAL") == (0 if fails else 1)
-    assert status == "pending"
-    assert meta["media_retry_count"] == retries
-    if fails:
-        assert meta["media_permanent"] is True
+    retry = fails and kind == "photo" and retries == 0
+    assert status == ("media_pending" if retry else "pending")
+    assert meta["media_retry_count"] == retries + int(retry)
+    if retry:
+        assert meta["media_submit_key"] == taken["state"][3]["media_submit_key"]
+        assert meta["media_next_retry_at"]
+    elif fails:
+        assert meta["media_permanent"] is (kind != "photo")
+        assert "media_submit_key" not in meta
 
 
 @pytest.mark.parametrize("err,status", [(None, "pending"), ("download: HTTP 503", "media_pending"), ("whisper: 503", "pending"), ("whisper: HTTP 403", "pending")])
