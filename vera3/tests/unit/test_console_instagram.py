@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 import pytest
 from console_kit import BASE, client, console_app
 from dashboard.console import instagram
+from vera_shared.hub.repo_upstreams import list_upstreams
+from vera_shared.instagram import repo
 
 PATH = "/console/api/connectors/instagram"
 pytestmark = pytest.mark.asyncio
@@ -18,7 +20,7 @@ def app(monkeypatch):
     return console_app()
 
 
-async def test_login_is_owner_only_and_requires_same_origin(app, monkeypatch):
+async def test_login_is_owner_only_and_requires_same_origin(app, monkeypatch, sqlite_db):
     call = AsyncMock(return_value={"state": "connected", "linked": True})
     monkeypatch.setattr(instagram.service, "run", call)
     body = {"username": "owner", "password": "private-password", "code": "123456"}
@@ -30,11 +32,36 @@ async def test_login_is_owner_only_and_requires_same_origin(app, monkeypatch):
                 PATH + "/login", json=body, headers={"origin": "https://other.invalid"}
             )
         ).status_code == 403
+        assert not await list_upstreams()
         response = await http.post(PATH + "/login", json=body)
         assert response.status_code == 200
         assert "no-store" in response.headers["cache-control"]
         assert "private-password" not in response.text
     call.assert_awaited_once_with("login", body)
+    assert [(row.project, row.slug) for row in await list_upstreams()] == [("vera", "instagram")]
+
+
+@pytest.mark.parametrize("state", ["challenge", "two_factor", "expired", "error", "new"])
+async def test_unfinished_login_never_registers_connector(app, monkeypatch, state):
+    call = AsyncMock(return_value={"state": state, "linked": False})
+    ensure = AsyncMock()
+    monkeypatch.setattr(instagram.service, "run", call)
+    monkeypatch.setattr(repo, "ensure_connector", ensure)
+    async with client(app) as http:
+        response = await http.post(PATH + "/login", json={"username": "owner", "password": "x"})
+        assert response.json()["state"] == state
+    ensure.assert_not_awaited()
+
+
+async def test_registration_failure_keeps_successful_login_and_hides_details(app, monkeypatch):
+    call = AsyncMock(return_value={"state": "connected", "linked": True})
+    monkeypatch.setattr(instagram.service, "run", call)
+    monkeypatch.setattr(repo, "ensure_connector", AsyncMock(side_effect=RuntimeError("private-db")))
+    async with client(app) as http:
+        response = await http.post(PATH + "/login", json={"username": "owner", "password": "x"})
+        assert response.status_code == 200 and response.json()["linked"] is True
+        assert "Хабе" in response.json()["hint"] and "private-" not in response.text
+    call.assert_awaited_once()
 
 
 async def test_get_status_needs_no_origin_and_cannot_return_settings(app, monkeypatch):
