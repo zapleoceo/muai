@@ -97,17 +97,15 @@ async def test_a_distant_rival_makes_a_close_pair_ambiguous(queue):  # noqa: F81
     assert "own_transfer" not in (await backlog.backlog_pass(CTX, ask))["result"] and not await _open("explanation")
 
 
-async def test_the_second_half_withdraws_an_earlier_question(queue, clock):  # noqa: F811
+async def test_the_second_half_makes_one_offer_about_the_pair(queue, clock):  # noqa: F811
     await _leg(queue, 1, "-7", name=None)
     ask, _ = _model(DONE)
     await backlog.backlog_pass(CTX, ask)
-    await suggestions.ask_owner(1, {"question": "Что это?"})
-    await suggestions.ask_owner(5, {"question": "О другой операции"})
     clock.now += timedelta(hours=1)
     await _leg(queue, 2, "7", account=2, name=None)
     state = await backlog.backlog_pass(CTX, ask)
     assert state["result"] == {"own_transfer": 2}  # разобранная раньше операция вернулась в очередь сама
-    assert {(r["kind"], r["tx_id"]) for r in await _open()} == {("question", 5), ("explanation", 1)}
+    assert {(r["kind"], r["tx_id"]) for r in await _open()} == {("explanation", 1)}
     assert (await backlog.backlog_pass(CTX, ask))["result"] == {}
 
 
@@ -181,7 +179,6 @@ async def test_one_strong_half_is_enough_to_drop_the_pair(queue, monkeypatch, ki
     await _leg(queue, 1, "-7")
     await _leg(queue, 2, "7", account=2, name="Salon")
     await suggestions.suggest("explanation", "2", {"explanation": "Ответ модели"}, tx_id=2)
-    await suggestions.ask_owner(2, {"question": "Что это?"})
     await _strong_second_half(queue, monkeypatch, kind)
     ask, _ = _model(DONE)
     for ident in (first, 3 - first):
@@ -189,7 +186,7 @@ async def test_one_strong_half_is_enough_to_drop_the_pair(queue, monkeypatch, ki
         assert result["reason"] != "own_transfer"
     opened = {(r["kind"], r["key"]) for r in await _open()}
     assert not any(key.startswith("transfer:") for _, key in opened)
-    assert ("explanation", "2") in opened and any(kind == "question" for kind, _ in opened)
+    assert ("explanation", "2") in opened
 
 
 @pytest.mark.parametrize("first", [1, 2])

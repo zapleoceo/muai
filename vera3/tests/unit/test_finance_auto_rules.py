@@ -42,7 +42,7 @@ M139 = ("ALTER TABLE fin_explain_rules ADD COLUMN narrowed BOOLEAN NOT NULL DEFA
 OFFERS = ("CREATE TABLE financier_suggestions (id INTEGER PRIMARY KEY, kind TEXT, key TEXT, tx_id INTEGER, status TEXT,"
           " decided_by TEXT)")
 REFS = {"mono:k1", "bybit:S"}
-# Ответ дан час назад. 4 и 7 — после него на двух своих счетах, 8 — до ответа, 9 — на чужом счёте.
+# Ответ дан час назад об операции 8. 4 и 7 — такие же на двух своих счетах, 9 — на чужом счёте.
 ROWS = [(4, 1, 10, "-7"), (7, 2, 5, "-5"), (8, 1, 120, "-3"), (9, 3, 5, "-2")]
 
 
@@ -58,6 +58,8 @@ async def _answer(db, tx_id, words, at):
         tx = (await s.execute(text("SELECT id, account_id, op_type, amount, currency, counterparty_raw"
                                    " FROM fin_transactions WHERE id = :i"), {"i": tx_id})).one()
         assert await explain_answers.add_answer(s, tx, words, at)
+        await s.execute(text("UPDATE fin_transactions SET status = 'explained', explained_by = 'owner', explanation = :w,"
+                             " explained_at = :at WHERE id = :i"), {"w": words, "at": at, "i": tx_id})
         await s.commit()
     return max(r.id for r in await explain_owner_rules.rules())
 
@@ -95,13 +97,13 @@ async def _journal(db):
             "SELECT tx_id, rule, action FROM fin_auto_journal ORDER BY id"))).all()]
 
 
-async def test_rule_from_answer_applies_itself_to_later_operations_on_any_own_account(sqlite_db):
+async def test_rule_from_answer_applies_itself_to_the_same_operations_on_any_own_account(sqlite_db):
     rule = await _seed(sqlite_db)
     assert await explain_pass.run_rules(fixed(REFS)) == 2
     for tx_id in (4, 7):  # 7 — другой свой счёт: владелец правило не сужал
         found = await explain_view.explanation_of(tx_id)
         assert (found["explained_by"], found["rule"], found["explanation"]) == ("owner_rule", f"owner_rule:{rule}", "Продукты")
-    assert await explain_view.explanation_of(8) is None  # раньше ответа: прошлые задним числом не меняются
+    assert await explain_view.explanation_of(8) is None  # сам ответ владельца: записи кода поверх него нет
     assert await explain_view.explanation_of(9) is None  # чужой счёт вне контура
     assert sorted(await _journal(sqlite_db)) == [(4, f"owner_rule:{rule}", "applied"), (7, f"owner_rule:{rule}", "applied")]
     assert await explain_pass.run_rules(fixed(REFS)) == 0  # повтор ничего не добавляет
@@ -144,7 +146,7 @@ async def test_one_operation_is_applied_while_the_financier_reviews_it(sqlite_db
     assert await explain_pass.apply_rules_to(7, REFS) is True
     assert (await explain_view.explanation_of(7))["explained_by"] == "owner_rule"
     assert await explain_pass.apply_rules_to(7, REFS) is False  # уже записано
-    assert await explain_pass.apply_rules_to(8, REFS) is False  # раньше ответа
+    assert await explain_pass.apply_rules_to(8, REFS) is False  # на неё ответил сам владелец
     assert await explain_pass.apply_rules_to(9, REFS) is False  # чужой счёт
     assert await explain_pass.apply_rules_to(4, set()) is False  # без контура ничего
 
@@ -165,12 +167,16 @@ async def test_rule_account_scope_follows_the_owner_narrowing():
     assert explain_rules.owner_rule(tx, [narrow]) is None
 
 
-async def test_nothing_before_the_migration_moment_is_written(sqlite_db):
-    await _seed(sqlite_db)
-    # 139 накатана семь минут назад: операция 4 позже ответа, но раньше наката
+async def test_the_answer_covers_past_operations_too(sqlite_db):
+    rule = await _seed(sqlite_db)
+    # такая же операция за сутки до ответа и до наката 139: ответ владельца относится и к ней
+    await _set(sqlite_db, "INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, counterparty_raw)"
+                          " VALUES (3, 1, 'statement', :at, -4, 'USD', 'SILPO')", at=utc_naive_now() - timedelta(days=1))
     await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from = :at", at=utc_naive_now() - timedelta(minutes=7))
-    assert await explain_pass.run_rules(fixed(REFS)) == 1
-    assert await explain_view.explanation_of(4) is None and await explain_view.explanation_of(7) is not None
+    assert await explain_pass.run_rules(fixed(REFS)) == 3
+    assert {tx for tx, _, action in await _journal(sqlite_db) if action == "applied"} == {3, 4, 7}
+    assert await explain_owner_rules.revoke_rule(rule)  # отзыв правила снимает и записи о прошлых операциях
+    assert await explain_view.explanation_of(3) is None
 
 
 async def test_rule_without_the_next_mark_is_never_written(sqlite_db):
@@ -184,8 +190,10 @@ async def test_each_account_gets_its_own_answer(sqlite_db):
     first = await _seed(sqlite_db)
     second = await _answer(sqlite_db, 7, "Подарки", utc_naive_now() - timedelta(minutes=30))
     await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from = :at", at=utc_naive_now() - timedelta(minutes=30))
+    await _set(sqlite_db, "INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, counterparty_raw)"
+                          " VALUES (6, 2, 'statement', :at, -4, 'USD', 'SILPO')", at=utc_naive_now())
     assert await explain_pass.run_rules(fixed(REFS)) == 2
-    assert [(await explain_view.explanation_of(n))["rule"] for n in (4, 7)] == [f"owner_rule:{first}", f"owner_rule:{second}"]
+    assert [(await explain_view.explanation_of(n))["rule"] for n in (4, 6)] == [f"owner_rule:{first}", f"owner_rule:{second}"]
 
 
 async def test_operation_the_owner_answered_himself_is_left_alone(sqlite_db):

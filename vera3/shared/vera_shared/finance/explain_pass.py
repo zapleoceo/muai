@@ -35,22 +35,21 @@ def _tx(r) -> Tx:
               r.op_type)
 
 
-def _applies(rule: OwnerRule, tx: Tx) -> bool:
-    """Само пишется только правило с отметкой «и для следующих» (у него записан вид операции) и только об операции
-    позже ответа и наката 139: прошлые задним числом не меняются. Остальные правила из ответов предлагаются."""
-    return (rule.op_type is not None and rule.answered_at is not None and rule.auto_from is not None
-            and tx.at > max(_aware(rule.answered_at), _aware(rule.auto_from)))
+def _applies(rule: OwnerRule) -> bool:
+    """Само пишется правило, у которого записан вид операции: такие появляются из ответа владельца с миграции 133.
+    Дата операции не важна: ответ относится и к прошлым таким же. Прежние правила без вида не записываются."""
+    return rule.op_type is not None and rule.answered_at is not None and rule.auto_from is not None
 
 
 def _decide(tx: Tx, others: list[Tx], owner_rules: list[OwnerRule], confirmed: frozenset[frozenset[int]],
             auto: bool, refused: set[int], revoked: list[OwnerRule]) -> Explained | None:
-    """Что записать об операции. Правило из ответа — только при журнале 139, позже ответа и без отказа владельца;
-    иначе ничего: более слабое правило по подстроке такую операцию тоже не объясняет."""
+    """Что записать об операции. Правило из ответа — только при журнале 139 и без отказа владельца; иначе ничего:
+    более слабое правило по подстроке такую операцию тоже не объясняет."""
     found = explain(tx, others, owner_rules, confirmed, revoked, refused)
     learned = {f"owner_rule:{r.id}": r for r in owner_rules if r.source_ref}
     if found is None or found.rule not in learned:
         return found
-    if not auto or not _applies(learned[found.rule], tx) or tx.id in refused:
+    if not auto or not _applies(learned[found.rule]) or tx.id in refused:
         return None
     return Explained(found.explanation, auto_journal.BY_RULE, 1.0, found.rule)
 
@@ -73,7 +72,7 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     заново перед каждой записью. `confirmed` — подтверждённые пары переводов (id операций); совпадение суммы и времени без подтверждения
     объяснением не становится. Контур проверяется до вызова правил: без `refs` ничего не читается.
 
-    Правило из ответа с отметкой «и для следующих» с миграцией 139 пишется само (решение владельца 25.12, FIN-07):
+    Правило из ответа владельца с миграцией 139 пишется само, в том числе о прошлых операциях (решение владельца 25.12, FIN-07):
     `explained_by='owner_rule'`, строка в журнале `auto_journal`, отмена владельцем `auto_journal.undo`, отзыв правила
     снимает всё записанное по нему. Условия — `_applies` и `auto_journal.allowed`. Без 139 ничего не пишется, Финансист
     предлагает. Операции, на которые владелец ответил сам, не читаются.

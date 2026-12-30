@@ -20,6 +20,7 @@ from test_financier_auto_rules import auto_db  # noqa: F401 — фикстура
 from test_financier_backlog import (  # noqa: F401 — фикстура clock
     DONE,
     _add,
+    _asked,
     _model,
     clock,
 )
@@ -117,7 +118,7 @@ async def test_a_pair_explained_by_a_rule_stays_one_transfer(code_db, clock, ban
     await _pass(clock)
     assert await kinds() == ["transfer"]
     assert await _written(1, 2) == [None, None]  # слова правила сняты
-    assert {r["tx_id"] for r in await suggestions.open_list() if r["kind"] == "question"} == {1, 2}
+    assert await suggestions.open_list() == [] and await _asked(CTX.refs) == [1, 2]
     await feed.classify(CTX.refs, 1, feed.TO_SELF)
     assert await kinds() == ["transfer"]
 
@@ -193,8 +194,7 @@ async def test_undoing_one_half_undoes_both_for_good(code_db, clock):  # noqa: F
     for _ in range(2):
         await _pass(clock)
     assert await _written(1, 2) == [None, None]
-    assert {(r["kind"], r["payload"]["source"], r["tx_id"]) for r in await suggestions.open_list()} == {
-        ("question", "undone", 1), ("question", "undone", 2)}
+    assert await suggestions.open_list() == [] and await _asked(CTX.refs) == [1, 2]
 
 
 async def test_bank_charge_is_written_and_undone_becomes_a_question(code_db, clock):  # noqa: F811
@@ -206,8 +206,7 @@ async def test_bank_charge_is_written_and_undone_becomes_a_question(code_db, clo
     assert await auto_journal.undo(1)
     for _ in range(2):
         await _pass(clock, ask)
-    row, = await suggestions.open_list()
-    assert (row["kind"], row["payload"]["source"], await _written(1)) == ("question", "undone", [None])
+    assert await suggestions.open_list() == [] and await _asked(CTX.refs) == [1] and await _written(1) == [None]
     assert not calls
 
 

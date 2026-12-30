@@ -33,7 +33,7 @@
 | Модуль `vera_shared.finance.…` | Что в нём |
 |---|---|
 | `explain_view` | флаг `enabled`, `storage_available`, `OWNER_ANSWER`, `explanation_join`, `explanation_field`; чтение для экрана: `visible_explanations`, `explanation_of`, `owner_answer`, `narrowed_rules` |
-| `explain_questions` | вопрос «и для следующих таких же»: `for_next`, `SHOP`, `PATTERN_MAX` |
+| `explain_questions` | станет ли ответ владельца правилом для таких же операций: `for_next`, `SHOP`, `PATTERN_MAX` |
 | `explain_owner_rules` | правила владельца: `rules`, `revoked`, `rule_history`, `learning_ready`, `LEARNED`; решения о правиле `revoke_rule`, `narrow_rule` |
 | `explain_answers` | ответы владельца: `add_rule`, `add_answer`, `rule_key`, ручное объяснение `owner_edit` |
 | `explain_write` | запись в живом контуре (`_save`, `_live`, `LOCK_SCOPE`), объяснение кодом `code_ready`, `write_code`; отмена: `rollback`, `undone` |
@@ -41,9 +41,9 @@
 
 Набор внешних функций и их параметры проверяет `tests/unit/test_finance_explain_split.py`.
 
-- Правило из ответа владельца (`source_ref`) без миграции 139 `run_rules` не записывает (предложение `rule_offer`
-  Финансиста). С ней (решение владельца 25.12, FIN-07) правило с отметкой «и для следующих» записывается само с
-  `explained_by='owner_rule'`. Условия, счета, журнал `fin_auto_journal` (`vera_shared.finance.auto_journal`) и отмена
+- Правило из ответа владельца (`source_ref`) без миграции 139 `run_rules` не записывает. С ней (решение владельца 25.12,
+  FIN-07) правило записывается само с `explained_by='owner_rule'`, в том числе о прошлых таких же операциях. Ответ владельца
+  запоминается правилом без отдельной отметки (30.12.2026): `feed.classify(..., future=True)` по умолчанию. Условия, счета, журнал `fin_auto_journal` (`vera_shared.finance.auto_journal`) и отмена
   описаны в `financier.md`, «Правило применяется само». `apply_rules_to(tx_id, refs)` — то же решение для одной операции
   при разборе Финансистом. Более слабое правило по подстроке такую операцию не объясняет. Операции с ручным ответом
   владельца проход не читает. Тесты: `tests/unit/test_finance_auto_rules.py`, `tests/unit/test_financier_auto_rules.py`,
