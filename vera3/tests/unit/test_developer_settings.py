@@ -100,7 +100,9 @@ async def test_an_unticked_project_is_not_offered_and_times_reach_the_worker(sql
 
 
 async def test_longer_rules_do_not_push_the_card_out():
-    task = OfferedTask("", 0, "main", "t", "muai", "title", None, next_action="x" * 30_000)
-    kept = task_prompt(task).count("x")
+    action = "x" * 30_000
+    task = OfferedTask("", 0, "main", "t", "muai", "title", None, next_action=action)
     rules = ExecutorRules("r" * 9_000, "", 9_000)
-    assert task_prompt(task, rules).count("x") == kept == 30_000
+    for prompt in (task_prompt(task), task_prompt(task, rules)):
+        assert prompt.rsplit("\n\n", 1)[-1] == action
+        assert prompt.count(action) == 1
