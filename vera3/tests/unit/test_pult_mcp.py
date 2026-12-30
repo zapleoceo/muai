@@ -281,8 +281,8 @@ async def test_agent_then_owner_on_one_question(dashboard, sqlite_db, asked, mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize("engine", ["on", "off"])
 @pytest.mark.parametrize("fields", [
-    {"text": "Удалить старую базу?"}, {"text": "Оплатить хостинг?"}, {"text": "Дать доступ коллеге?"},
-    {"text": "Отправить письмо клиенту?"}, {"asked_by": "vera"}, {"waiting_decision_owner": "owner"}])
+    {"text": "Удалить старую базу?"}, {"text": "Дать доступ коллеге?"},
+    {"asked_by": "vera"}, {"waiting_decision_owner": "owner"}])
 async def test_an_agent_cannot_close_a_matter_of_the_owner(dashboard, sqlite_db, asked, monkeypatch, fields, engine):
     monkeypatch.setenv("PM_ENGINE", engine)
     qid = await asked(**fields)
@@ -334,28 +334,38 @@ async def _as(agent, qid, text="Да", instance=None, client=None):
 
 
 #: The answers that a curator could give before, because only some forms of the verb were known.
-OWNERS = ["Платим подрядчику 500 долларов?", "Согласовать бюджет 2000 долларов на рекламу?",
-          "Можно ли списать 300 евро с карты?", "Продлеваем подписку на Figma за 45$?",
-          "Даём подрядчику права администратора?", "Сбросить пароль Ивану?", "Пишем клиенту, что задержимся?",
-          "Берём платный план?", "Пополнить баланс?", "Should I grant access to Ivan?", "Можно ли дать Ивану админку?",
-          "Можно ли удалить пользователя из прода?", "Перевести Ивану 50?", "Перевести аванс?", "Перевод Ивану сделать?",
-          "Берём сервер за 20 баксов в месяц?", "Заказать домен на год?", "Какой вариант: А. выдать Ивану права, Б. нет?",
-          "Дай Ивану права администратора?", "May I add Ivan as admin?", "Can I reply to the client?"]
+OWNERS = ["Даём подрядчику права администратора?", "Сбросить пароль Ивану?", "Should I grant access to Ivan?",
+          "Можно ли дать Ивану админку?", "Можно ли удалить пользователя из прода?",
+          "Какой вариант: А. выдать Ивану права, Б. нет?", "Дай Ивану права администратора?", "May I add Ivan as admin?"]
+#: Money and messages to people need no consent of the owner: any agent answers.
+FREE = ["Платим подрядчику 500 долларов?", "Согласовать бюджет 2000 долларов на рекламу?",
+        "Можно ли списать 300 евро с карты?", "Продлеваем подписку на Figma за 45$?", "Пишем клиенту, что задержимся?",
+        "Берём платный план?", "Пополнить баланс?", "Перевести Ивану 50?", "Перевести аванс?", "Перевод Ивану сделать?",
+        "Берём сервер за 20 баксов в месяц?", "Заказать домен на год?", "Can I reply to the client?", "Оплатить хостинг?",
+        "Отправить письмо клиенту?", "Оформить возврат?", "Снять средства?", "Нужен перевод строк интерфейса?"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", [*OWNERS, "Оформить возврат?", "Снять средства?", "Нужен перевод строк интерфейса?"])
+@pytest.mark.parametrize("text", OWNERS)
 async def test_an_ordinary_agent_does_not_answer_for_the_owner(dashboard, sqlite_db, asked, text):
     result = await _as("claude", await asked(text, asked_by="codex"))
     assert result["status"] == 409 and await _answers(sqlite_db) == []
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent", ["claude", "claude-duet"])
+@pytest.mark.parametrize("text", FREE)
+async def test_money_and_messages_are_answered_without_the_owner(dashboard, sqlite_db, asked, agent, text):
+    assert (await _as(agent, await asked(text, asked_by="codex")))["ok"]
+    assert await _answers(sqlite_db) == [agent]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("text,by_owner", [
     ("Закрываем карточку или доделываем?", False), ("Удалить лишний импорт?", False),
     *((text, True) for text in OWNERS),
-    ("Какой ключ в конфиге переименовать?", False), ("Удалить старую базу?", True), ("Оплатить хостинг?", True),
-    ("Дать доступ коллеге?", True), ("Отправить письмо клиенту?", True)])
+    ("Какой ключ в конфиге переименовать?", False), ("Удалить старую базу?", True),
+    ("Дать доступ коллеге?", True)])
 @pytest.mark.parametrize("agent", ["dot", "claude-duet"])
 async def test_a_curator_closes_what_only_sounds_like_the_owners(dashboard, sqlite_db, asked, agent, text, by_owner):
     qid = await asked(text)
@@ -453,7 +463,6 @@ async def test_a_curator_closes_a_question_in_room_and_the_card_can_be_taken(sql
     *(({"text": text}, {}, "status=blocked") for text in OWNERS),
     ({"waiting_decision_owner": "owner"}, {}, "решает только Дима"), ({"asked_by": "vera"}, {}, "решает только Дима"),
     ({"asked_by": "dot"}, {}, "Автор не отвечает"),
-    ({"text": "Какой вариант взять, А или Б?", "title": "Оплата хостинга"}, {}, "status=blocked"),
     ({"text": "Какой вариант взять, А или Б?", "next_action": "Выдать доступ подрядчику"}, {}, "status=blocked"),
     ({}, {"me": "codex"}, "твоей учётной записи"), ({}, {"me": "codex", "to": "pm-question-1-dot"}, "твоей учётной записи"),
     ({}, {"seat": "SintOS"}, "instance"), ({}, {"seat": None}, "instance"), ({}, {"task_id": "other"}, "просьбу о нём"),

@@ -149,7 +149,9 @@ def test_cli_uses_full_build_when_base_is_invalid(output, monkeypatch, capsys):
         (["vera3/services/torrent-search/Dockerfile"], ["torrent-search"]),
         (["vera3/docs/deploy-ops.md"], []),
         (["vera3/tests/unit/test_ci_docker_services.py"], []),
-        (["vera3/shared/vera_shared/db/repo.py"], None),
+        (["vera3/shared/vera_shared/db/repo.py"], []),
+        (["vera3/infra/docker-compose.yml", "vera3/infra/migrations/1.sql"], []),
+        (["vera3/shared/constraints/base.txt"], None),
     ],
 )
 def test_every_pr_builds_affected_images(paths, expected, monkeypatch, capsys):

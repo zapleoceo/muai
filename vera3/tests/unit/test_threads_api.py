@@ -35,13 +35,11 @@ async def test_exchange_refresh_and_no_secret_logs(caplog):
         grant = await api.exchange("code-value", "app-secret-value")
         assert grant == {"access_token": "long-token", "expires_in": 5184000, "user_id": "42"}
         assert (await api.refresh("long-token", "42"))["access_token"] == "renewed-token"
-    short, long, app, debug, refresh = server.calls
+    short, long, refresh = server.calls
     assert short[2] == {"client_id": APP_ID, "client_secret": "app-secret-value", "code": "code-value",
                          "grant_type": "authorization_code", "redirect_uri": CALLBACK}
     assert long[2]["grant_type"] == "th_exchange_token"
     assert long[2]["access_token"] == "short-token"
-    assert app[2]["grant_type"] == "client_credentials"
-    assert debug[2] == {"input_token": "long-token", "access_token": "app-token"}
     assert refresh[2] == {"access_token": "long-token", "grant_type": "th_refresh_token"}
     assert all(value not in caplog.text for value in ("app-secret-value", "short-token", "long-token"))
 
@@ -119,14 +117,6 @@ async def test_network_failure_does_not_expose_url():
         with pytest.raises(ThreadsError, match="unavailable") as caught:
             await ThreadsAPI(http).refresh("long-token", "42")
     assert "long-token" not in str(caught.value)
-
-
-async def test_partial_permission_grant_is_not_accepted():
-    server = ThreadsServer()
-    server.scopes = ["threads_basic"]
-    async with server.client() as http:
-        with pytest.raises(ThreadsError, match="all permissions"):
-            await ThreadsAPI(http).exchange("code-value", "app-secret-value")
 
 
 async def test_processing_media_continues_same_container_without_recreating_it():

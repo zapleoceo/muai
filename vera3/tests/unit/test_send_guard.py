@@ -19,14 +19,13 @@ sys.path.insert(0, os.path.join(
 from fastapi.testclient import TestClient  # noqa: E402
 from ingestor_telegram.send_guard import (  # noqa: E402
     MAX_TEXT,
-    allowed_chats,
     check_send_request,
     send_to_chat,
 )
 from ingestor_telegram.tools_http import build_app  # noqa: E402
 
 CHAT = "-1003799072880"
-OK = {"send_secret": "s3cret", "allowed": {CHAT}}
+OK = {"send_secret": "s3cret"}
 
 
 # ─── check_send_request ──────────────────────────────────────────────────────
@@ -42,16 +41,17 @@ def test_rejects_bad_secret(header):
 
 def test_unconfigured_secret_refuses_everyone():
     # пустой TG_SEND_SECRET не должен превращаться в «открыто всем»
-    assert check_send_request("", CHAT, "hi", send_secret="", allowed={CHAT})[0] == 401
+    assert check_send_request("", CHAT, "hi", send_secret="")[0] == 401
 
 
-@pytest.mark.parametrize("chat", [None, "", "-100999", "3799072880"])
-def test_rejects_chat_outside_allowlist(chat):
-    assert check_send_request("s3cret", chat, "hi", **OK)[0] == 403
+@pytest.mark.parametrize("chat", [None, "", "bad"])
+def test_rejects_invalid_chat_id(chat):
+    assert check_send_request("s3cret", chat, "hi", **OK)[0] == 400
 
 
-def test_empty_allowlist_refuses():
-    assert check_send_request("s3cret", CHAT, "hi", send_secret="s3cret", allowed=set())[0] == 403
+@pytest.mark.parametrize("chat", ["-100999", "3799072880"])
+def test_any_valid_chat_id_is_allowed(chat):
+    assert check_send_request("s3cret", chat, "hi", **OK) is None
 
 
 @pytest.mark.parametrize("text", [None, "", "   ", 123, "x" * (MAX_TEXT + 1)])
@@ -59,11 +59,9 @@ def test_rejects_bad_text(text):
     assert check_send_request("s3cret", CHAT, text, **OK)[0] == 400
 
 
-def test_allowed_chats_parses_env(monkeypatch):
-    monkeypatch.setenv("TG_SEND_ALLOWED_CHATS", f" {CHAT} , ,-100123 ")
-    assert allowed_chats() == {CHAT, "-100123"}
-    monkeypatch.delenv("TG_SEND_ALLOWED_CHATS")
-    assert allowed_chats() == set()
+def test_telegram_limit_is_4096():
+    assert MAX_TEXT == 4096
+    assert check_send_request("s3cret", CHAT, "x" * 4096, **OK) is None
 
 
 # ─── send_to_chat ────────────────────────────────────────────────────────────
@@ -138,12 +136,12 @@ def test_endpoint_refuses_internal_secret(app_client):
     tg.send_message.assert_not_awaited()
 
 
-def test_endpoint_refuses_foreign_chat(app_client):
+def test_endpoint_sends_to_a_chat_outside_the_old_allowlist(app_client):
     http, tg = app_client
     r = http.post("/actions/send_message", json={"chat_id": "-100555", "text": "x"},
                   headers={"X-Send-Secret": "s3cret"})
-    assert r.status_code == 403
-    tg.send_message.assert_not_awaited()
+    assert r.status_code == 200
+    tg.send_message.assert_awaited_once_with("ENT", "x")
 
 
 def test_endpoint_maps_send_failure_to_502(app_client):

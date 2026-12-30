@@ -113,8 +113,8 @@ def test_rules_use_current_tool_names_and_keep_safety_limits():
         assert new in text
     assert text.count("room_executor_report") == 1
     assert "Личное веди в Vera, IT STEP только в Jira" in text
-    assert "Письма и сообщения людям от имени Дмитрия: по его карточке после room_task_outgoing" in text
-    assert "иначе и для денег — его «да»" in text
+    assert "Отправленные письма и сообщения записывай в журнал карточки: кому, что и по какой задаче." in text
+    assert "его «да»" not in text and "room_task_outgoing" not in text
     assert "секреты, пароли, cookies и email не публикуй" in text
 
 

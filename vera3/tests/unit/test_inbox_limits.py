@@ -37,39 +37,32 @@ def drain(item, step):
     return pauses
 
 
-def test_undecided_input_repeats_later_each_time_and_then_stops():
+def test_undecided_input_keeps_retrying_with_capped_pause():
     item = job()
     pauses = drain(item, lambda i, now: limits.recheck(i, "fallback", now))
-    assert pauses[:6] == [60, 120, 240, 480, 900, 900] and len(pauses) == limits.RECHECKS.tries
-    assert timedelta(hours=11) < timedelta(seconds=sum(pauses)) < limits.RECHECKS.span
-    assert item.body["state"] == FAILED and item.body["manual_review"]
-    assert item.body["failed_why"] == "модель не дала решения"
+    assert pauses[:6] == [60, 120, 240, 480, 900, 900] and len(pauses) == 200
+    assert item.body["state"] == "fallback" and item.body["due"]
 
 
-def test_crashes_of_the_code_stop_sooner_than_an_outage():
+def test_crashes_of_the_code_keep_retrying():
     item = job(failures=jobs.QUICK_FAILURES - 1)
     pauses = drain(item, lambda i, now: limits.recheck(
         i, "fallback", now, failures=i.body["failures"] + 1, error="KeyError"))
-    assert timedelta(seconds=sum(pauses)) < timedelta(hours=3)
-    assert (item.body["state"], item.body["failed_why"]) == (FAILED, "сбой KeyError")
+    assert len(pauses) == 200 and max(pauses) == 900
+    assert item.body["state"] == "fallback" and item.body["failures"] > 30
 
 
-def test_a_day_of_a_stopped_service_is_not_a_day_of_attempts():
-    item = job(rechecks=1, retry_since=jobs.stamp(NOW - timedelta(days=2)))
+def test_a_day_of_a_stopped_service_does_not_exhaust_attempts():
+    item = job(rechecks=100, retry_since=jobs.stamp(NOW - timedelta(days=2)))
     limits.recheck(item, "fallback", NOW)
-    assert item.body["state"] == "fallback"
-    item.body = {**item.body, "rechecks": limits.MIN_TRIES}
-    limits.recheck(item, "fallback", NOW)
-    assert item.body["state"] == FAILED
+    assert item.body["state"] == "fallback" and item.body["due"]
 
 
-def test_failed_delivery_stops_and_a_good_pass_starts_a_new_count():
+def test_failed_delivery_continues_and_a_good_pass_starts_a_new_count():
     item = job(jobs.DELIVERY, task="card")
     pauses = drain(item, lambda i, now: limits.fault(i, now, "OSError"))
-    assert pauses[:4] == [2, 4, 8, 16] and max(pauses) == 900 and len(pauses) == limits.DELIVERIES.tries
-    assert item.body["state"] == FAILED and "manual_review" not in item.body
-    item = job(jobs.DELIVERY)
-    limits.fault(item, NOW, "OSError")
+    assert pauses[:4] == [2, 4, 8, 16] and max(pauses) == 900 and len(pauses) == 200
+    assert item.body["state"] == "queued" and item.body["failures"] == 200
     jobs.finish(item, "sent", due=NOW)
     assert not {"failures", "error", "retry_since"} & item.body.keys()
 
@@ -143,11 +136,12 @@ async def test_a_failed_reading_of_an_open_question_is_named_although_its_input_
     now = utc_naive_now()
     await configure()
     ticket = await lease(1, at=jobs.stamp(now), revisit={"source": 2, "project": "personal"},
-                         failures=limits.FAULTS - 1)
+                         failures=30)
     await st.put(repo.RECEIPT, "1", {"decision": "memory", "review": True})
     await jobs.retry(jobs.INPUT, ticket, KeyError("private"))
-    [found] = await failed.find_failed(now + timedelta(seconds=5), stuck_signal.SCAN)
-    assert found["stage"] == failed.REVISIT in stuck_signal.LABELS and "private" not in str(found)
+    saved = await st.find(jobs.INPUT, "1")
+    assert saved["state"] == "fallback" and saved["due"] and saved["failures"] == 31
+    assert "private" not in str(saved)
 
 
 @pytest.mark.asyncio

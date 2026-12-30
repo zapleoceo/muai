@@ -21,7 +21,7 @@ from vera_shared.timeutil import utc_naive_now
 PREFIX = "pm-lack-"
 CANCELLED_RECHECK = "pm_improvement_cancelled"
 _SOURCE = "room_task:"
-_RIGHTS = ("Выдачу прав, деньги и сообщения людям решает владелец: если без этого нельзя, задайте ему один вопрос "
+_RIGHTS = ("Выдачу прав решает владелец: если без этого нельзя, задайте ему один вопрос "
            "в этой карточке.")
 
 

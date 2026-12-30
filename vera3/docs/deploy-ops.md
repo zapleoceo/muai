@@ -124,7 +124,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    the PR workflow fail before release; images are not published. Per-service
    GitHub Actions caches keep unchanged dependency layers reusable.
    Dashboard changes also test the Dispatcher image, which copies Dashboard
-   sources. Shared changes affect every Python image. A service Dockerfile
+   sources. Shared Python source and files outside services do not select images on a pull request:
+   they are only copied into images and tests cover them, while fifteen builds took most of the runners.
+   Shared dependency files (`pyproject.toml`, constraints) still select every Python image. A service Dockerfile
    change selects that service and its known dependants. Unknown inputs and an
    unavailable comparison base check all known images. Docs, tests, and CI or
    deploy scripts skip image builds.
@@ -172,7 +174,7 @@ after the merge is what catches it. A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After a confirmed deployment, the `full-after-merge` job starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
+After a confirmed deployment, the last step of the `deploy` job (it never fails the deploy) starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
 server groups on `master` and includes Chromium when the selected revision affects the interface.
 It compares against the last verified full Chromium ancestor, covering all merges since that run.
 If there is no usable evidence, it runs Chromium.
@@ -299,6 +301,10 @@ A batch is still possible when several changes must ship together:
 The docs job records the source pull request number, head and attempt in the
 `qa-source-pr` artifact for checks targeting `master`. This evidence remains
 available when GitHub clears the run's pull request association after merge.
+
+After a rerun of failed jobs GitHub lists the untouched `docs` job under the new attempt while its
+receipt keeps the number of the attempt that ran it. `ci_reuse_tests.py` accepts the receipt of any attempt
+of the same run, pull request and SHA, so a rerun of a flaky image build does not stop the deploy.
 
 The push waits up to six minutes for the source association, for a queued or running newest
 matching run, and for an incomplete answer: right after a merge GitHub may not list the run,
@@ -1084,7 +1090,8 @@ the migration and run the sync once.
 `/var/lib/banya-monthly-report/sent-YYYY-MM`, повторной отправки нет. Сбой —
 алерт владельцу ботом. Проверка без отправки:
 `YM=2026-09 DRY_RUN=1 bash /var/www/vera3/scripts/banya_monthly_report.sh`.
-Выключить — убрать строку из crontab или очистить `TG_SEND_ALLOWED_CHATS`.
+Выключить — убрать строку из crontab или очистить `TG_SEND_SECRET`.
+С 30.12.2026 список `TG_SEND_ALLOWED_CHATS` больше не ограничивает отправку.
 
 ## Слияние точных дублей графа: план → проверка → применение → откат
 
@@ -1273,7 +1280,7 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 | `BROKER_PROJECT_KEY` | one-shot from broker `/admin/projects` |
 | `VERA_DAILY_GLOBAL_CAP_USD` | daily LLM spend for the monitor alert (sent at 90%); no service stops at it |
 | `TG_SEND_SECRET` | `X-Send-Secret` для `/actions/send_message` (отправка от имени Димы); пусто = выключено |
-| `TG_SEND_ALLOWED_CHATS` | allowlist чатов для той же отправки, marked id через запятую |
+| `TG_SEND_ALLOWED_CHATS` | устаревшая переменная, с 30.12.2026 не применяется |
 | `BANYA_REPORT_SECRET` | `X-Report-Secret` к `veranda.my/internal/banya-month-summary` (тот же ключ в .env veranda) |
 | `BANYA_REPORT_CHAT_ID` | куда слать отчёт бани: `-1003799072880` («Веранда и Баня») |
 

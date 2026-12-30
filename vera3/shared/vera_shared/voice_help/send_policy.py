@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 #: Готовое раньше этого срока задним числом не рассылается: ночной простой переживём, старое не хлынет.
-MAX_RESULT_AGE = timedelta(hours=24)
+MAX_RESULT_AGE = timedelta(days=7)
 #: Пауза перед единственным повтором: за неё запись о дошедшем сообщении успевает попасть в события.
 REPEAT_AFTER = timedelta(seconds=60)
 #: Заявка без исхода дольше этого — процесс упал посреди отправки.

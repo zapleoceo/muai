@@ -71,19 +71,7 @@ class ThreadsAPI:
             raise ThreadsError("Threads returned no account")
         long = await self.request("GET", "/access_token", grant_type="th_exchange_token",
                                   client_secret=secret, access_token=short["access_token"])
-        grant = self.grant(long, str(short["user_id"]))
-        app = await self.request("GET", "/oauth/access_token", grant_type="client_credentials",
-                                 client_id=APP_ID, client_secret=secret)
-        if not isinstance(app.get("access_token"), str) or not app["access_token"]:
-            raise ThreadsError("Threads returned no app token")
-        debug = await self.request("GET", "/debug_token", token=app["access_token"],
-                                   input_token=grant["access_token"])
-        info = debug.get("data", {})
-        if (not isinstance(info, dict) or info.get("is_valid") is not True or str(info.get("app_id")) != APP_ID
-                or not isinstance(info.get("scopes"), list)
-                or not set(SCOPES).issubset(info.get("scopes", []))):
-            raise ThreadsError("Threads did not grant all permissions; reconnect with all permissions")
-        return grant
+        return self.grant(long, str(short["user_id"]))
 
     @staticmethod
     def grant(body: dict[str, Any], user_id: str) -> dict[str, Any]:

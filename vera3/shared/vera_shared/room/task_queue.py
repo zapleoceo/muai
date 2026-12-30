@@ -7,8 +7,9 @@ from sqlalchemy import String, cast, tuple_
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.batch_claims import BATCH, WAIT_LEASE, held_batch
+from vera_shared.office.batch_claims import BATCH, held_batch
 from vera_shared.office.executors.broker_reservations import take_turn
+from vera_shared.room.late_renewal import RENEWAL
 from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.queue_picker import WHOLE_QUEUE, picker
 from vera_shared.room.task_lease import require_instance_if_canary
@@ -78,7 +79,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             taken = await take(s, task_id, identity)
             if taken and delivery and identity:
                 await delivery.fill(s, task_id, lambda key, fits, s=s, who=identity: take(
-                    s, key, who, int(WAIT_LEASE.total_seconds()), fits))
+                    s, key, who, int(RENEWAL.total_seconds()), fits))
                 if row := await s.get(RoomTaskRow, (room, task_id)):
                     given = await held_batch(s, row, utc_naive_now())
                     taken[BATCH] = given

@@ -1,4 +1,4 @@
-"""Сбой сервера, а не карточки: временный возврат, пауза исполнителя или проекта, предел сбоев.
+"""Сбой сервера, а не карточки: временный возврат, пауза исполнителя или проекта, повторные сбои.
 
 Кончилось место на диске или пропал аккаунт — так же кончится и следующий прогон. Поэтому карточка
 возвращается по временной причине, а исполнитель не берёт новых, пока идёт пауза: она растёт от
@@ -41,8 +41,6 @@ PROJECT_FAULTS = frozenset({
 #: прогон уже шёл и пропал: виновата может быть и сама карточка
 CLI_KILLED = "cli_killed"
 LOST = frozenset({"worker_lost", "workspace_lost", CLI_KILLED})
-#: сбоев сервера на одну карточку у всех исполнителей, пока её не вернёт человек
-FAULT_LIMIT = 3
 #: repeated started runs returning quota: escalate, never block the card
 QUOTA_ALERT_LIMIT = 5
 PAUSE_FIRST = timedelta(minutes=5)
@@ -57,7 +55,7 @@ def fault_scope(outcome: RunOutcome, project: str) -> str | None:
     """Кого остановить: WHOLE, проект или никого (ошибка самой карточки)."""
     if outcome.kind != "failed":
         return None
-    if outcome.error_class in EXECUTOR_FAULTS:
+    if outcome.error_class in EXECUTOR_FAULTS or killed(outcome):
         return WHOLE
     return project if outcome.error_class in PROJECT_FAULTS else None
 
@@ -69,7 +67,7 @@ def server_side(outcome: RunOutcome, project: str) -> bool:
 
 def killed(outcome: RunOutcome) -> bool:
     """Процесс исполнителя убит снаружи, чаще всего из-за нехватки памяти. Память могла занять сама карточка:
-    ждёт только она, а не исполнитель, и попыток у неё не больше FAULT_LIMIT."""
+    карточка возвращается в очередь после паузы."""
     return outcome.kind == "failed" and outcome.error_class == CLI_KILLED
 
 
@@ -99,7 +97,7 @@ class FaultPauses:
         """Учитывает конец прогона; возвращает ключ начатой паузы. Сбой соседнего прогона во
         время паузы её не растит, а его удачный конец не отменяет. Лимит подписки не говорит, цел
         ли сервер, и счёта не меняет."""
-        if outcome.out_of_quota or killed(outcome):
+        if outcome.out_of_quota:
             return None
         held, scope = self.held(now), fault_scope(outcome, project)
         if scope is None:
@@ -131,7 +129,7 @@ async def card_faults(run: ActiveRun, outcome: RunOutcome) -> int:
 def temporary_return(run: ActiveRun, outcome: RunOutcome,
                      faults: int) -> tuple[str | None, str]:
     """(временная причина возврата или None, добавка к заметке) для карточки, идущей в open.
-    faults — ответ card_faults: только серверные сбои на FAULT_LIMIT требуют человека."""
+    faults — ответ card_faults; серверные сбои не останавливают карточку."""
     if outcome.out_of_quota:  # прогон кончился или отменён с подтверждением: второго рядом не будет
         return "quota", "; subscription capacity exhausted: it will be offered again"
     if outcome.kind == "cancelled" and (run.adopted or run.cancelled or run.stop_asked):
@@ -143,12 +141,6 @@ def temporary_return(run: ActiveRun, outcome: RunOutcome,
             return "run_lost", "; it continued an interrupted session, the next run starts afresh"
         return None, ""
     code = "run_lost" if outcome.error_class in LOST else "host_fault"
-    if faults >= FAULT_LIMIT and killed(outcome):
-        return code, (f"; процесс исполнителя убит, это сбой №{faults} на карточке, вероятно не хватает памяти: "
-                      "карточка остановлена, пока её не вернёт человек")
-    if faults >= FAULT_LIMIT:
-        return code, (f"; the broker server failed {faults} times on this card, last "
-                      f"{outcome.error_class}: it stays blocked until a person reopens it")
     return code, OFFERED_AGAIN
 
 

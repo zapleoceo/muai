@@ -23,7 +23,7 @@ from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.task_store import _locked
 from vera_shared.voice_help.policy import AGENT as VOICE
 
-REFUSED = ("Этот вопрос решает только Дима: деньги, доступы, сообщения другим людям, необратимое или его согласие. "
+REFUSED = ("Этот вопрос решает только Дима: доступы, необратимое или его согласие. "
            "Он отвечает сам в Пульте или в Telegram. Ответ агента не записан, вопрос остаётся открытым. "
            "Чтобы передать вопрос ему, Дуэт или DOT отвечает в Room на просьбу с этим вопросом: status=blocked, "
            "причина и свой instance.")

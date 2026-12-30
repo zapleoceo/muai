@@ -16,14 +16,13 @@ from datetime import UTC, datetime
 
 from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.office.auto_release.config import known
-from vera_shared.office.executors.broker_alerts import alert_quota_cycle, alert_stopped
+from vera_shared.office.executors.broker_alerts import alert_quota_cycle
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_check import answered, locate, too_early, unclear
 from vera_shared.office.executors.broker_ci_github import full_ci
 from vera_shared.office.executors.broker_continue_lost import continue_lost
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
 from vera_shared.office.executors.broker_faults import (
-    FAULT_LIMIT,
     QUOTA_ALERT_LIMIT,
     card_faults,
     temporary_return,
@@ -41,7 +40,6 @@ from vera_shared.office.executors.broker_port import (
 )
 from vera_shared.office.executors.broker_pr import PullRequest, open_pull_request
 from vera_shared.office.executors.broker_progress import (
-    QUOTA_EXHAUSTED,
     UNCONFIRMED,
     RunOutcome,
     full_sha,
@@ -137,21 +135,18 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
         await release_stale(who, run, outcome)
         return
     temporary: str | None = None
-    faults, stopped, why = 0, False, ""
+    faults, why = 0, ""
     if status == "open":
         faults = await card_faults(run, outcome)
         temporary, why = temporary_return(run, outcome, faults)
-        stopped = not outcome.out_of_quota and faults >= FAULT_LIMIT
     await journal(who, run, "settled")
-    handed_in = status == "blocked" and not stopped and run.pr is not None and run.pr.url
+    handed_in = status == "blocked" and run.pr is not None and run.pr.url
     ci = (run.ci, HandIn(run.run_id, run.project_key, run.pr.notice)) if run.ci and run.pr else None
-    await release_run(who, run, "blocked" if stopped else status, note + why,
+    await release_run(who, run, status, note + why,
                               temporary, review=handed_in or None, ci=ci if handed_in else None,
                               answer=voice_answer(run, outcome))
     if outcome.out_of_quota and faults >= QUOTA_ALERT_LIMIT:
         await alert_quota_cycle(who, run, faults)
-    if stopped:
-        await alert_stopped(who, run, outcome.error_class or QUOTA_EXHAUSTED, faults)
 
 
 async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,

@@ -180,6 +180,13 @@ def test_another_pull_request_or_a_new_attempt_is_not_a_proof():
     assert passed_ci(REPO, SHA, api(run={"run_attempt": 2}), pr=PR)
 
 
+def test_rerun_of_failed_jobs_keeps_the_receipt_of_the_first_attempt():
+    """GitHub lists the untouched docs job under attempt 2, its receipt still says attempt 1."""
+    jobs = [{**job, "run_attempt": 2} for job in GATE]
+    assert passed_ci(REPO, SHA, api(run={"run_attempt": 2}, jobs=jobs), pr=PR)
+    assert not passed_ci(REPO, SHA, api(run={"run_attempt": 2}, jobs=jobs, receipt_pr=PR + 1), pr=PR)
+
+
 def test_a_rerun_started_mid_check_uses_the_remaining_wait(monkeypatch):
     clock = [0]
     globals_ = passed_ci.__globals__
@@ -428,7 +435,7 @@ def test_browser_base_covers_coalesced_merges_and_rejects_partial_proof(repo):
 def test_background_dispatch_reuses_only_same_full_run(change, test_passed, dispatch):
     workflow = yaml.safe_load(
         (VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
-    step = workflow["jobs"]["full-after-merge"]["steps"][0]
+    step = next(step for step in workflow["jobs"]["deploy"]["steps"] if step.get("id") == "full")
     row = {"id": 123, "head_sha": SHA, "head_branch": "master", "display_title": "Full tests of master",
            "status": "completed", "conclusion": "success"}
     env = {**os.environ, "GITHUB_REPOSITORY": REPO, "TEST_HEAD": SHA, "TEST_PASSED": test_passed,
@@ -458,11 +465,11 @@ def test_deploy_needs_the_proof_or_every_green_test():
     jobs = workflow["jobs"]
     assert jobs["test-shard"]["if"] == "needs.docs.outputs.full == 'true'"
     assert "needs.test-shard.result == 'success'" in jobs["test"]["if"]
-    background = jobs["full-after-merge"]
-    assert background["needs"] == ["docs", "deploy"]
+    background = next(step for step in jobs["deploy"]["steps"] if step.get("id") == "full")
+    assert background["continue-on-error"] is True  # a failed start is not a failed deploy
     assert "github.event_name == 'push' && needs.docs.outputs.tested == 'true'" in background["if"]
-    assert "needs.deploy.result == 'success' && needs.deploy.outputs.code == '0'" in background["if"]
-    start = background["steps"][0]["run"]
+    assert "steps.restricted.outputs.code == '0'" in background["if"]
+    start = background["run"]
     assert "commits/master" in start and 'receipt_sha="$head"' in start
     assert "inputs.receipt_sha == github.sha" in jobs["docs"]["if"]
     # Пустая строка вместо true/false бракует весь файл, а снятый на ходу полный прогон не дошёл бы до конца никогда.
@@ -470,9 +477,9 @@ def test_deploy_needs_the_proof_or_every_green_test():
     assert "inputs.receipt_sha != github.sha" in workflow["concurrency"]["group"]
     for job, places in (("test-shard", 3), ("console-e2e", 4)):
         assert f"inputs.background && {places} ||" in jobs[job]["strategy"]["max-parallel"]
-    assert background["permissions"] == {"actions": "write", "contents": "read"} and "background=true" in background["steps"][0]["run"]
+    assert jobs["deploy"]["permissions"] == {"actions": "write", "contents": "read"} and "background=true" in start
     assert "inputs.background != true" in jobs["deploy"]["if"]
-    assert "full-after-merge" not in jobs["deploy"]["needs"]
+    assert "full-after-merge" not in jobs  # a separate job waited for a runner and held the deploy queue
     condition = jobs["deploy"]["if"]
     for needed in ("needs.docs.result == 'success'",
                    "needs.docs.outputs.tested == 'true'", "github.event_name == 'workflow_dispatch'",
@@ -506,7 +513,7 @@ def _gh(tools: Path, heads: dict[int, str], reviews: dict[int, list[dict[str, st
     return dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("jq"), reason="bash and jq required")
 def test_release_train_takes_reviewed_commits_and_names_the_rest(repo, tmp_path_factory):
     git, commit, before, topic = repo
     git("checkout", "-qb", "conflict", before)
@@ -530,7 +537,7 @@ def test_release_train_takes_reviewed_commits_and_names_the_rest(repo, tmp_path_
     assert (Path.cwd() / "second").exists() and (Path.cwd() / "feature").read_text() == "x"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("jq"), reason="bash and jq required")
 def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, tmp_path_factory):
     git, _, _, topic = repo
     remote = tmp_path_factory.mktemp("remote") / "origin.git"
@@ -585,7 +592,7 @@ def test_release_train_takes_nothing_without_an_exact_pass(repo, tmp_path_factor
     assert [line for line in taken.splitlines() if line.startswith("- #")] == [f"- #9 @ {topic}"]
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("jq"), reason="bash and jq required")
 def test_release_train_keeps_deferred_migrations_for_after_the_merge(repo, tmp_path_factory):
     git, commit, before, _ = repo
     git("checkout", "-qb", "migrations", before)

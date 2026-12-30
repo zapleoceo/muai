@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import json
 import os
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from vera_shared.hub.secrets import seal, unseal
@@ -15,11 +16,17 @@ from vera_shared.hub.secrets import seal, unseal
 ROOT = Path("/data/instagram")
 
 
-@contextmanager
-def locked() -> Iterator[None]:
+@asynccontextmanager
+async def locked() -> AsyncIterator[None]:
     with (ROOT / "lock").open("a") as handle:
         os.chmod(handle.name, 0o600)
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        # The process holding the lock may share this event loop.
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                await asyncio.sleep(0.05)
         yield
 
 

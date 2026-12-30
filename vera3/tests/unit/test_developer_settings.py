@@ -10,7 +10,6 @@ from vera_shared.office.executors.broker_adapter import BrokerExecutor
 from vera_shared.office.executors.broker_config import configured_workers
 from vera_shared.office.executors.broker_port import BrokerCapacity
 from vera_shared.office.executors.broker_prompt import (
-    PROMPT_MAX,
     ExecutorRules,
     task_prompt,
 )
@@ -58,7 +57,7 @@ async def test_an_unreadable_record_leaves_env_in_force(sqlite_db):
 
 
 @pytest.mark.parametrize("bad", [("", None, 1), ("a b", None, 1), ("a", ("b",), 1), ("a", None, 0), ("a", None, 17),
-                                 ("a", None, 1, ()), ("a", None, 1, None, 7201), ("a", None, 1, None, 60, 1)])
+                                 ("a", None, 1, ()), ("a", None, 1, None, 10801), ("a", None, 1, None, 60, 1)])
 async def test_wrong_values_are_refused(bad):
     with pytest.raises(ValueError):
         DeveloperSettings(*bad)
@@ -104,4 +103,4 @@ async def test_longer_rules_do_not_push_the_card_out():
     task = OfferedTask("", 0, "main", "t", "muai", "title", None, next_action="x" * 30_000)
     kept = task_prompt(task).count("x")
     rules = ExecutorRules("r" * 9_000, "", 9_000)
-    assert len(task_prompt(task, rules)) == PROMPT_MAX + 9_000 and task_prompt(task, rules).count("x") >= kept
+    assert task_prompt(task, rules).count("x") == kept == 30_000

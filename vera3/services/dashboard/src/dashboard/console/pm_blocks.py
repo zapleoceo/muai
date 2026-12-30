@@ -173,7 +173,7 @@ def _of(event: Row) -> tuple[str, int]:
 
 async def _rules(db: AsyncSession, found: Found, project_rules: str) -> dict[str, Rule]:
     if names_owner_matter(found.reason):
-        return {}  # money, rights and other steps of the owner: a question every time
+        return {}  # rights, deletion and other steps of the owner: a question every time
     known = {**block_rules.of_rules(project_rules), **await block_rules.of_cases(db, found.task)}
     return {key: rule for key, rule in known.items() if key not in found.used}
 

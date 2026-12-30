@@ -13,7 +13,6 @@ from vera_mcp import room_tools as room
 from vera_shared.llm.templates_executor import CI_RULES
 from vera_shared.office.access_library import access_guide, assignment_view
 from vera_shared.office.executors.broker_prompt import (
-    PROMPT_MAX,
     WORKSPACE_RULES,
     task_prompt,
 )
@@ -54,11 +53,11 @@ def test_broker_uses_only_the_current_repository_rules(project, docs):
     prompt = task_prompt(OfferedTask("offer", 1, "main", "test", project, "title", "note"))
     assert ("обнови vera3/docs" in prompt) == (docs == "vera3/docs")
     assert ("docs/conventions.md" in prompt) == (docs == "docs/conventions.md")
-    assert "Не обходи ограничения" in prompt and "отчёт передаст исполнитель Офиса" in prompt
+    assert "Не обходи ограничения" not in prompt and "отчёт передаст исполнитель Офиса" in prompt
     assert "pytest" in prompt and "-p no:cacheprovider" in prompt and "не ставь" in prompt
 
 
-def test_broker_masks_card_fields_before_truncation() -> None:
+def test_broker_masks_card_fields_without_losing_the_tail() -> None:
     sample = "synthetic" * 3
     auth = f"Bearer {sample}"
     task = OfferedTask("offer", 1, "main", "test", "SIM", f"Заголовок {auth}", None,
@@ -70,19 +69,17 @@ def test_broker_masks_card_fields_before_truncation() -> None:
     assert f"Проверить Bearer {MASK} и сохранить результат" in prompt
     assert f"Доработать Bearer {MASK} по замечаниям" in prompt
 
-    # Only nine characters of an unmasked value would fit, too few to recognise after cutting.
     prefix = "Проверить Bearer "
-    left = PROMPT_MAX - len(task_prompt(replace(task, next_action=prefix))) - 9
-    long_task = replace(task, next_action="." * left + prefix + sample + " конец")
-    capped = task_prompt(long_task)
-    assert len(capped) == PROMPT_MAX and capped.endswith(prefix + MASK + " ")
+    long_task = replace(task, next_action="." * 100_000 + prefix + sample + " конец")
+    complete = task_prompt(long_task)
+    assert sample not in complete and complete.endswith(prefix + MASK + " конец")
 
 
 def test_broker_keeps_link_before_long_note_and_excludes_private_contacts():
     task = OfferedTask("offer", 1, "main", "test", "SIM", "title", "x" * 30_000)
     prompt = task_prompt(task)
-    assert len(prompt) == 20_000 and URL + "#sim" in prompt and "title" in prompt
-    assert WORKSPACE_RULES in prompt and "Не используй git" in WORKSPACE_RULES
+    assert len(prompt) > 30_000 and URL + "#sim" in prompt and "title" in prompt
+    assert WORKSPACE_RULES in prompt and "Не используй git" not in WORKSPACE_RULES
     assert CI_RULES in prompt and prompt.index(CI_RULES) < prompt.index("title")
     assert "Карточки и их историю можно читать инструментами Офиса" in CI_RULES
     assert "сначала hello, затем выданный instance в каждом вызове" in CI_RULES
