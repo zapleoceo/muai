@@ -218,7 +218,6 @@ async def test_wait_cleanup_keeps_unproven_manual_or_active_pins(sqlite_db):
         await record_event(db, room="main", task_id="attested", agent="service", kind="delegated_attestation")
         await record_event(db, room="main", task_id="broker", agent="broker-claude", kind="progress",
                            fencing_token=4, data={"broker_run": {"state": "submitting", "key": "fixture"}})
-        (await db.get(RoomTaskRow, ("main"))).pending_handoff_to = "other"
         (await db.get(RoomTaskRow, ("main", "release"))).waiting_reason = (
             "Выпуск PR https://github.com/zapleoceo/muai/pull/42")
         db.add(OfficeOfferRow(offer_id="wait-offer", room="main", task_id="offer", executor_id=offer_executor,

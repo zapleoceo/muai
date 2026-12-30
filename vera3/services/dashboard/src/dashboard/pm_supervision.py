@@ -60,9 +60,9 @@ _ACTIONS = ("blocked_dispatch", "pm_followup")
 _GRACE = timedelta(minutes=2)
 _STAGE_GRACE = timedelta(minutes=15)
 DEPLOYED = "qa_deployed"  # automatic release writes it too
-_LIMIT = 4
-_CHECK_LIMIT = 12  # include locked rechecks that produce no notice
-_AUTO_LIMIT = 32
+_LIMIT = 100
+_CHECK_LIMIT = 100  # include locked rechecks that produce no notice
+_AUTO_LIMIT = 100
 _rounds: dict[str, dict[str, None]] = {}
 
 

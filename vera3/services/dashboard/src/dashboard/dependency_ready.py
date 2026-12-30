@@ -40,7 +40,7 @@ from dashboard.loops import pause
 
 CHANNEL = "office_dependency_done"
 RECHECK_INTERVAL = 20
-RECHECK_LIMIT = 32
+RECHECK_LIMIT = 100
 log = logging.getLogger(__name__)
 
 

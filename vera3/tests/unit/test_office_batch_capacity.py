@@ -82,7 +82,7 @@ async def test_the_number_of_one_session_is_not_for_another(sqlite_db, on) -> No
 async def test_the_number_in_the_request_wins(sqlite_db, on, named, asked, given) -> None:  # noqa: F811
     one = await _join("One")
     await _ask(one, batch=named)
-    await _add(sqlite_db, *_related())
+    await _add(sqlite_db, *_related(count=MAX_CARDS + 2))
     assert len(_ids(await _ask(one, batch=asked))) == given
     assert (await _capacity(sqlite_db, one))["cards"] == (asked or named)
 
@@ -165,7 +165,7 @@ async def test_every_card_passes_the_same_checks(sqlite_db, on) -> None:  # noqa
     await _ask(one, batch=4)
     await _add(sqlite_db, *_related(count=4))
     await _set(sqlite_db, "a1", personal=True)
-    await _set(sqlite_db, "a2", pending_handoff_to="other")
+    await _set(sqlite_db, "a2", status="blocked")
     assert _ids(await _ask(one, batch=None)) == ["a0", "a3"]
 
 

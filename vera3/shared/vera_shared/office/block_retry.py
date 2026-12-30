@@ -24,6 +24,10 @@ async def ready(db: AsyncSession, row: Task, now: datetime) -> bool:
         return True
     latest = blocks[0]
     reason = " ".join((latest.text or "").split())
+    # recover() has already verified that all dependencies are done. Their
+    # completion resolves this specific block, unlike another failed attempt.
+    if any(reason == f"depends_on={key}" for key in row.depends_on or ()):
+        return True
     fences: set[int] = set()
     for event in blocks:
         if event.kind in ("done", "cancelled") or " ".join((event.text or "").split()) != reason:
