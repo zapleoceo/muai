@@ -9,6 +9,7 @@ import { taskKey } from "../store.js";
 import { firstSentence, statusText, statusTitle } from "../ui.js";
 import { NEEDED, NEEDS } from "./kanban-links.js";
 import { finished, moment } from "./task-state.js";
+import { stepsCount } from "./task-steps.js";
 import { gist, lead } from "./task-words.js";
 import { waitFacts } from "./wait-facts.js";
 
@@ -62,7 +63,7 @@ export function update(item) {
 }
 
 /** Подпись для сверки: в ней ровно то, что нарисовано. */
-export const cardSig = (item, { mark, near }) => JSON.stringify([item.task_number, item.title, doer(item), timing(item), update(item), statusTitle(item),
+export const cardSig = (item, { mark, near }) => JSON.stringify([item.task_number, item.title, doer(item), timing(item), stepsCount(item), update(item), statusTitle(item),
   item.area, Boolean(item.revisions?.length), mark, reasonsOf(near)]);
 
 const reasonsOf = (near) => near && [...new Set([...near.values()].flat()
@@ -81,7 +82,7 @@ const inside = (event) => Boolean(event.target.closest?.(".klink"));
 
 export function boardCard(item, { open, mark, near, pick }) {
   const go = () => open("task", { room: item.room, taskId: item.task_id });
-  const person = doer(item), { text, at, kind } = update(item);
+  const person = doer(item), { text, at, kind } = update(item), count = stepsCount(item);
   const meta = person.kind === "release" ? "Системная служба"
     : person.nobody ? (person.owner ? "Без исполнителя" : null)
     : person.model === "модель неизвестна" ? null : person.model;
@@ -99,7 +100,7 @@ export function boardCard(item, { open, mark, near, pick }) {
     person.nobody || person.kind === "release" ? null : avatar(person.face, person.model),
     h("span", {}, person.nobody && meta && h("small", {}, meta),
       person.owner && "Отвечает ", h("span", {class:"kname"}, person.name), !person.nobody && meta && h("small", {}, meta))),
-  h("p", { class: "ktime" }, timing(item)),
+  h("p", { class: "ktime" }, timing(item), count ? h("span", { class: "ksteps", title: "Шаги: сделано из всех" }, " · шаги " + count) : null),
   h("div", { class: "klast", "data-kind": kind }, h("p", { title: text }, text),
     at || mark ? h("p", { class: "kfoot" }, h("span", {}, at ? moment(at) : ""), badge(item, mark, near, pick)) : null)));
 }
