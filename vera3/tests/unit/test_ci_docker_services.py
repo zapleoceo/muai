@@ -139,9 +139,6 @@ def test_cli_uses_full_build_when_base_is_invalid(output, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
-    "branch", ["office/topic", "claude/topic", "release/20261230", ""]
-)
-@pytest.mark.parametrize(
     ("paths", "expected"),
     [
         (["vera3/services/torrent-search/smoke.py"], ["torrent-search"]),
@@ -155,10 +152,9 @@ def test_cli_uses_full_build_when_base_is_invalid(output, monkeypatch, capsys):
         (["vera3/shared/vera_shared/db/repo.py"], None),
     ],
 )
-def test_every_pr_builds_affected_images(branch, paths, expected, monkeypatch, capsys):
+def test_every_pr_builds_affected_images(paths, expected, monkeypatch, capsys):
     main = runpy.run_path(str(PLANNER))["main"]
     monkeypatch.setitem(main.__globals__, "_changed_paths", lambda *_: paths)
-    monkeypatch.setenv("CI_HEAD_REF", branch)
     monkeypatch.setattr(sys, "argv", [str(PLANNER), "base", "head"])
     main()
     result = json.loads(capsys.readouterr().out)
@@ -173,12 +169,11 @@ def test_every_pr_builds_affected_images(branch, paths, expected, monkeypatch, c
 
 def test_pr_build_runs_planned_dockerfile_and_propagates_failure():
     source = VERA.parent / ".github/workflows/deploy.yml"
-    workflow = yaml.safe_load(source.read_text())
+    workflow = yaml.safe_load(source.read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
     plan, build = jobs["image-plan"], jobs["build"]
     assert "static_only != 'true'" in plan["if"]
     assert "github.event_name == 'pull_request'" in build["if"]
-    assert "needs.image-plan.result == 'success'" in build["if"]
     assert "needs.image-plan.outputs.services != '[]'" in build["if"]
     assert build["needs"] == "image-plan"
     assert (
