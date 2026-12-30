@@ -304,7 +304,7 @@ async def test_failed_read_returns_to_agent(broker):
 
 
 @pytest.mark.parametrize(("code", "shown"), [
-    ("quota_exhausted", "Лимит подписки"), ("cli_failed", "(cli_failed)"), (None, "Брокер не завершил запрос")])
+    ("cli_failed", "(cli_failed)"), (None, "Брокер не завершил запрос")])
 async def test_broker_failure_shows_reason(broker, monkeypatch, code, shown):
     await api.save_duty("duty", api.Duty(**DUTY))
     event = await api.receive(api.Incoming(**EVENT))

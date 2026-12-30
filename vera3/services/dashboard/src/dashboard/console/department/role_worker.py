@@ -174,16 +174,22 @@ def _quota_reset(job: Row) -> datetime | None:
         return None
 
 
-async def _out_of_quota(role: roles.Role, row: Row, job: Row) -> None:
-    """Nothing has failed: the event stays in work without spending an attempt and asks again by itself.
-
-    The text names the real reset, the sleep is short. The role may end the event instead of waiting."""
+def quota_wait(job: Row) -> tuple[str, int]:
+    """The same quota wait for roles, duties and ordinary Studio processes."""
     now, reset = utc_naive_now(), _quota_reset(job)
     if reset:
         message = f"Ждёт лимита подписки до {owner_local(reset):%d.%m %H:%M}"
         seconds = min(QUOTA_PAUSE, max(sending.PAUSE, int((reset - now) / timedelta(seconds=1)) + 1))
     else:
         message, seconds = "Ждёт лимита подписки, время сброса неизвестно", QUOTA_PAUSE
+    return message, seconds
+
+
+async def _out_of_quota(role: roles.Role, row: Row, job: Row) -> None:
+    """Nothing has failed: the event stays in work without spending an attempt and asks again by itself.
+
+    The text names the real reset, the sleep is short. The role may end the event instead of waiting."""
+    message, seconds = quota_wait(job)
     if role.on_quota and isinstance(end := await role.on_quota(row, message), (roles.Done, roles.Fail)):
         await _finish(row, end)
         return
