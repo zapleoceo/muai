@@ -94,7 +94,8 @@ async def process_one(send: Send, owner_id: int,
             await mark_answered(row.command_id)
             await finish_command(row.command_id)
             return True
-        if not row.help_state and row.answered_at is None and row.acked_at is None and age > MAX_AGE:
+        if (not row.help_state and row.answered_at is None and age > MAX_AGE
+                and (row.acked_at is None or row.error == "BrainError HTTP 429")):
             await tell_owner(send, row.command_id, stale_text(row, age), now)
             await mark_answered(row.command_id)
         elif row.kind == "reprompt":

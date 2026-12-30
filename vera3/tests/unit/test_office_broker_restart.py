@@ -207,7 +207,7 @@ async def test_a_long_silence_closes_the_mark_and_requeues_the_card(sqlite_db, e
     ex.runs[CARD].unclear_since -= broker_check.CHECK_MAX + timedelta(seconds=1)
     await _due(ex)
     task = await _task(sqlite_db)
-    assert task.status == "open" and "did not confirm run 101 for 75 minutes" in task.note
+    assert task.status == "open" and "did not confirm run 101 for 195 minutes" in task.note
 
 
 async def test_pauses_survive_a_restart(sqlite_db, env) -> None:  # noqa: F811

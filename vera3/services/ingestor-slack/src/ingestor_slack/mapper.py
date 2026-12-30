@@ -10,12 +10,10 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from vera_shared.timeutil import utc_naive_now
-
-MAX_CONTENT_LEN = 8000
 
 #: служебные записи канала — тот же класс шума, что `updateCard` с одной сменой
 #: `pos` у Trello: очередь триажа они бы раздули ни за чем.
@@ -39,7 +37,7 @@ def parse_ts(ts: str | None) -> datetime:
         seconds = float(str(ts or "").split(".")[0] or 0)
     except ValueError:
         return utc_naive_now()
-    return datetime.fromtimestamp(seconds, tz=timezone.utc).replace(tzinfo=None)
+    return datetime.fromtimestamp(seconds, tz=UTC).replace(tzinfo=None)
 
 
 def unwrap(text: str, names: dict[str, str]) -> str:
@@ -110,7 +108,7 @@ def message_to_event(
         f"Author: {author_label} [{author_role}]\n"
         f"Where: {where}{' (тред)' if in_thread else ''}\n"
         f"---\n{body}"
-    )[:MAX_CONTENT_LEN]
+    )
 
     hints: list[dict[str, Any]] = []
     if author_id and not is_self:

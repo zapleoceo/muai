@@ -16,7 +16,7 @@ DEAD_RETRIES = 3
 DEAD_PAUSE = timedelta(days=1)
 JOB_PAUSE = timedelta(seconds=15)
 OUTAGE_PAUSE_MIN = timedelta(seconds=30)
-OUTAGE_PAUSE_MAX = timedelta(minutes=30)
+OUTAGE_PAUSE_MAX = timedelta(minutes=15)
 
 
 def dead_until(attempts: int, now: datetime) -> datetime | None:
