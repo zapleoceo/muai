@@ -617,3 +617,65 @@ async def test_pm_source_hold_reconciles_only_exact_current_failure(sqlite_db, g
     else:
         assert result["ci_source_task_id"] == "source" and not result.get("ci_review")
         broker.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["ok", "paused", "skipped", "newer", "changed", "fork", "wrong_merge", "wrong_branch"])
+async def test_merged_listener_ci_closes_incident_only(sqlite_db, github, monkeypatch, case):
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+    from vera_shared.office.mail_intake import ci_listener
+    from vera_shared.room.owner_actions import pause_by_owner
+
+    await add_mail(sqlite_db, 1, "old", meta={"from": "x@y", "subject": "old"})
+    await ci_service.run_once(github.transport())
+    assert (await fail(sqlite_db, github, 15, workflow_id=ci_listener.WORKFLOW))["card_opened"] == 1
+    await tasks.open_task(room="main", task_id="install", agent="codex", title="install", paths=None,
+                          project="Vera", refs=[{"kind": "url", "ref": PR_URL}])
+    async with st.atomic(), st._use() as db:
+        await office_pm.issue(db, await st.require(office_pm.KIND, CARD))
+    async with sqlite_db() as db:
+        source = await db.get(RoomTaskRow, ("main", "install"))
+        source.depends_on = [CARD]
+    if case == "paused":
+        await pause_by_owner(room="main", task_id=CARD, reason="Wait")
+    github.pull.update(number=191, merged=True, merged_at="2026-12-27T10:00:00Z", state="closed",
+                       merge_commit_sha=MERGE if case == "wrong_merge" else SHA)
+    github.pull["base"]["repo"]["full_name"] = REPO
+    old = github.runs[15]
+    old.update(repository={"full_name": REPO}, head_repository={"full_name": REPO}, run_number=15,
+               path=ci_listener.PATH, run_started_at="2026-12-28T15:58:41Z")
+    new = dict(old, id=16, run_number=16, head_sha="ef" * 20, conclusion="success",
+               run_started_at="2026-12-28T16:01:41Z")
+    if case == "fork":
+        new["head_repository"] = {"full_name": "elsewhere/muai"}
+    if case == "wrong_branch":
+        new["head_branch"] = "dev"
+    github.newest = [new]
+    if case == "newer":
+        github.newest.insert(0, dict(new, id=17, status="in_progress", run_started_at="2026-12-28T16:03:41Z"))
+    original = ci_github.get
+
+    async def get(http, path, params=None):
+        if "/compare/" in path:
+            changed = case == "changed" and path.endswith("...master")
+            return {"status": "ahead", "files": [{"filename": "vera-listener/src/file.py"}] if changed else []}
+        if path.endswith("/jobs"):
+            run = old if "/15/" in path else new
+            jobs = []
+            for name in ("test", "windows-tray"):
+                steps = [{"name": step, "conclusion": "skipped" if case == "skipped" and step == "Ruff" else "success"}
+                         for step in ("Install test deps", "Pytest", "Ruff")]
+                jobs.append({"name": name, "run_id": run["id"], "run_attempt": 1, "head_sha": run["head_sha"], "steps": steps,
+                                 "conclusion": "failure" if run is old and name == "test" else "success"})
+            return {"total_count": len(jobs), "jobs": jobs}
+        return await original(http, path, params)
+
+    monkeypatch.setattr(ci_github, "get", get)
+    result = await ci_close.run_once(github.transport())
+    row = await card(sqlite_db)
+    if case == "ok":
+        assert result["closed"] == 1 and row.status == "done" and "Установка на устройстве" in row.note
+    else:
+        assert row.status == "open"
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "install"))).status == "open"

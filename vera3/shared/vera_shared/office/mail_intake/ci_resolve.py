@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 import httpx
 
-from vera_shared.office.mail_intake import ci_attempts, ci_github, ci_green_head
+from vera_shared.office.mail_intake import ci_attempts, ci_github, ci_green_head, ci_listener
 from vera_shared.office.mail_intake.ci_github import (
     SHA,
     GithubRateLimited,
@@ -66,6 +66,10 @@ class Resolution:
         base = f"https://github.com/{self.repo}"
         if self.green:
             old, new = self.green.failed, self.green
+            if self.merged:
+                return (f"Восстановлен CI Listener после {base}/pull/{old.pr}: "
+                        f"{base}/actions/runs/{old.run_id} → {base}/actions/runs/{new.run_id} ({new.sha}). "
+                        "Установка на устройстве проверяется отдельно.")
             return (f"Инцидент CI закрыт. Открытый PR {base}/pull/{old.pr}, workflow {old.workflow}. "
                     f"После сбоя {base}/actions/runs/{old.run_id}/attempts/{old.attempt} ({old.sha}) "
                     f"текущий SHA {new.sha} прошёл {base}/actions/runs/{new.run_id}/attempts/{new.attempt}.")
@@ -81,7 +85,7 @@ class Resolution:
 
     def data(self) -> dict[str, Any]:
         if self.green:
-            return {"repo": self.repo, "green_head": asdict(self.green)}
+            return {"repo": self.repo, "listener_ci" if self.merged else "green_head": asdict(self.green)}
         return {"repo": self.repo, "merged": list(self.merged), "closed": list(self.closed),
                 "deploys": list(self.deploys)}
 
@@ -271,6 +275,10 @@ async def resolve(http: httpx.AsyncClient, repo: str, prs: Iterable[int],
             merge = str(pull["merge_commit_sha"]).lower()
             if not SHA.fullmatch(merge) or pull["base"]["ref"] != pull["base"]["repo"]["default_branch"]:
                 return None
+            if (source and repo == MUAI and numbers == [source.pr] and source.workflow == ci_listener.WORKFLOW
+                    and runs == [(source.run_id, source.attempt)] and set(workflows) == {source.workflow}):
+                proof = await ci_listener.verify(http, source, pull)
+                return Resolution(repo, (number,), (), green=proof) if proof else None
             merged.append(number)
             bases.setdefault(str(pull["base"]["ref"]), []).append((number, merge, pull.get("changed_files")))
         if not merged:
