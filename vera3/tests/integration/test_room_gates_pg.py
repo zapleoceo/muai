@@ -51,7 +51,7 @@ async def expire(get_session, task_id: str) -> None:
             utc_naive_now() - timedelta(seconds=5)
 
 
-async def test_next_sql_filter_skips_open_and_answered(pg_db):
+async def test_next_sql_filter_skips_only_an_open_question(pg_db):
     from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.room import questions, task_queue, tasks
 
@@ -71,7 +71,8 @@ async def test_next_sql_filter_skips_open_and_answered(pg_db):
             row.status, row.lease_holder, row.lease_until = "open", None, None
             row.auto_pickup = True
     got = await task_queue.next_task(agent="codex", **PICK)
-    assert got["task_id"] == "free"
+    assert got["task_id"] == "answered-q" and got["answered_questions"][0]["answers"][0]["text"] == "да"
+    assert (await task_queue.next_task(agent="codex", **PICK))["task_id"] == "free"
     assert await task_queue.next_task(agent="codex", **PICK) is None
 
 
