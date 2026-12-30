@@ -11,7 +11,10 @@ from server import api, server
 
 async def check() -> None:
     async with Client(server) as client:
-        names = {tool.name for tool in await client.list_tools()}
+        tools = await client.list_tools()
+        names = {tool.name for tool in tools}
+        search = next(tool for tool in tools if tool.name == "search_torrents")
+        assert search.annotations and search.annotations.readOnlyHint is True
         assert names == {"search_torrents", "available_sources"}
         reply = await client.call_tool("available_sources", {})
         assert reply.content

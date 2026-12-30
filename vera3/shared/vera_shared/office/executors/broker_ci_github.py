@@ -34,9 +34,10 @@ _SUMMARY, _END = "short test summary info", "##[error]Process completed"
 @dataclass(frozen=True)
 class CiState:
     """pending — судить не по чему: прогона нет, он идёт или снят. green без run — файлы PR не запускают CI."""
-    outcome: Literal["green", "red", "pending", "moved", "closed", "draft"]
+    outcome: Literal["green", "red", "pending", "moved", "closed", "draft", "conflict"]
     head_sha: str
     run: Row | None = None
+    base_branch: str = "master"
 
 
 def full_ci(project: str, pr_url: str | None, sha: str | None) -> CiCheck | None:
@@ -86,6 +87,8 @@ async def ci_state(client: httpx.AsyncClient, on: CiCheck, *, exact_pr: bool = F
         return CiState("closed", head)
     if pull.get("draft"):
         return CiState("draft", head)
+    if pull.get("mergeable") is False:
+        return CiState("conflict", head, base_branch=pull["base"]["ref"])
     if head != on.head_sha:
         return CiState("moved", head)
     item = {"repo": on.repo, "sha": head}

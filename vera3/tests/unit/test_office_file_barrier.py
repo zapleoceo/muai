@@ -375,7 +375,8 @@ async def test_no_event_of_a_public_card_names_a_personal_holder(sqlite_db, monk
                 await _claim("open-card", agent)
     async with sqlite_db() as s:
         events = (await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "open-card"))).all()
-    assert events and not any("secret-7" in f"{event.text} {event.data}" for event in events)
+    assert bool(events) == (agent == "dot")
+    assert not any("secret-7" in f"{event.text} {event.data}" for event in events)
     if agent == "dot":
         (claimed,) = (event for event in events if event.kind == "claimed")
         assert claimed.data["warning"] == "общее предупреждение"
@@ -483,8 +484,8 @@ async def test_a_server_executor_is_refused_and_the_card_stays_as_it_was(sqlite_
     with pytest.raises(TaskBusy):
         await _claim("second", "broker-claude", title="changed")
     async with sqlite_db() as s:
-        (event,) = (await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "second"))).all()
-    assert event.data["action"] == "claim_refused" and "files_busy" in event.text
+        events = (await s.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "second"))).all()
+    assert not events
     row = await _row(sqlite_db, "second")
     assert row.title is None and row.lease_holder is None
 

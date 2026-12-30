@@ -1122,3 +1122,22 @@ async def test_project_aliases_submit_the_same_repository(sqlite_db, project) ->
     assert result["status"] == "qa_not_required"
     (release,) = await cards.releases()
     assert release.rule.repo == "muai" and release.pr == 7
+
+
+async def test_conflict_after_merge_refusal_returns_in_the_same_tick(sqlite_db, hub) -> None:
+    await _handed(sqlite_db)
+    await hub.tick()
+    hub.run("success")
+    merge = hub._merge
+
+    def conflict(pull: dict, sent: dict) -> httpx.Response:
+        hub.merge_answer = 405
+        pull["mergeable"] = False
+        return merge(pull, sent)
+
+    hub._merge = conflict
+    await hub.tick()
+    card = await _card(sqlite_db)
+    assert card.status == "open" and card.waiting_until is None
+    assert "конфликтует с master" in card.note
+    assert hub.calls == ["merge"]

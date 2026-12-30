@@ -32,8 +32,8 @@ WORKER = "office-qa"  # the author of the records of the removed code review
 
 pytestmark = pytest.mark.asyncio
 LATER = (0, 20, 61, 200, 420)
-#: the first two passes; a submission for advice (`qa`) is not in a hurry
-FIRST = [["block", "again"], ["old", "review", "queue", "waited"]]
+#: the first two passes; the expired question went back to the queue, so the submission for advice (`qa`) fits in
+FIRST = [["block", "again"], ["review", "queue", "waited", "qa"]]
 
 
 def _cards() -> list:
@@ -80,8 +80,8 @@ async def test_decisions_do_not_change(sqlite_db, monkeypatch) -> None:
     made = await _both(monkeypatch, _cards, lambda: ask_owner("question", 300))
     assert made["taken"][:2] == FIRST
     warned = {key for key, *_ in made["events"]}
-    assert {"wait", "waited", "question", "block", "again", "known", "review", "old"} <= warned
-    assert "paused" in warned
+    assert {"wait", "waited", "question", "block", "again", "known", "review"} <= warned
+    assert "paused" in warned and "old" not in warned
     states = {row[0]: row[1] for row in made["cards"]}
     assert states["paused"] == states["question"] == "open"
 

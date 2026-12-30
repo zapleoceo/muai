@@ -17,7 +17,7 @@ async def _find(query: str, limit: int) -> tuple[list[Any], list[Any]]:
     return await find_sources(api.search_torrents_with_outcomes, query, limit)
 
 
-@server.tool
+@server.tool(annotations={"readOnlyHint": True})
 async def search_torrents(query: str, limit: int = 20) -> dict[str, Any]:
     """Search torrent indexes by name. Returns name, source, category, size, seeders, leechers and date.
 

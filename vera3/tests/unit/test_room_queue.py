@@ -350,23 +350,21 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
             assert row.status == "open" and row.lease_holder is None and row.auto_pickup is False
 
     refreshed = now + timedelta(seconds=30)
-    targets = dict(await revision_repo.pending(refreshed))
     await revision_repo.save(("muai", 1), refreshed, {"sha": reviewed, "state": "merged", "release": "running",
-                                                   "tip": "d" * 40, "deploy_run": 778}, targets["muai", 1])
+                                                   "tip": "d" * 40, "deploy_run": 778})
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "published"))
         card, = await tasks_with_attention(db, [row], refreshed)
         assert card["attention"]["board_stage"] == "waiting"
 
     unknown = {"sha": reviewed, "state": "merged", "release": "unverified"}
-    await revision_repo.save(("AIbroker", 2), refreshed, unknown, targets["AIbroker", 2])
+    await revision_repo.save(("AIbroker", 2), refreshed, unknown)
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "receipt_only"))
         card, = await tasks_with_attention(db, [row], refreshed)
         assert card["attention"]["board_stage"] == "waiting"
     reverted = refreshed + timedelta(seconds=30)
-    await revision_repo.save(("AIbroker", 2), reverted, {**unknown, "revert_sha": "e" * 40},
-                             targets["AIbroker", 2])
+    await revision_repo.save(("AIbroker", 2), reverted, {**unknown, "revert_sha": "e" * 40})
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "receipt_only"))
         for observed_at in (reverted, reverted + timedelta(minutes=20)):
@@ -504,9 +502,10 @@ async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_d
         assert "тайм-ауту" in queue["main", "ci_timeout"].label_ru
 
 
-async def test_github_state_change_refreshes_the_card_and_its_waiter(sqlite_db) -> None:
+async def test_github_state_change_is_readable_without_card_events(sqlite_db) -> None:
     from dashboard.console.live_repo import changed_tasks
     from dashboard.console.revision_repo import save
+    from vera_shared.office.revision_snapshot import Snapshot
 
     now = datetime(2026, 12, 27, 6)
     head = "a" * 40
@@ -518,20 +517,22 @@ async def test_github_state_change_refreshes_the_card_and_its_waiter(sqlite_db) 
                         depends_on=["release"], created_at=now, updated_at=now),
         ])
     running = {"sha": head, "state": "open", "ci_run": 42, "ci": "running"}
-    candidates = frozenset({("main", "release")})
-    await save(("muai", 6), now + timedelta(minutes=1), running, candidates)
+    await save(("muai", 6), now + timedelta(minutes=1), running)
     async with get_session() as db:
         first, keys = await changed_tasks(db, 0, 20, now)
-    assert keys == [("main", "release"), ("main", "waiter")]
-    await save(("muai", 6), now + timedelta(minutes=2), running, candidates)
+    assert keys == []
+    await save(("muai", 6), now + timedelta(minutes=2), running)
     async with get_session() as db:
         _, keys = await changed_tasks(db, first, 20, now)
     assert keys == []
-    await save(("muai", 6), now + timedelta(minutes=3), {**running, "ci": "failed"}, candidates)
+    await save(("muai", 6), now + timedelta(minutes=3), {**running, "ci": "failed"})
     async with get_session() as db:
         _, keys = await changed_tasks(db, first, 20, now)
         row = await db.get(RoomTaskRow, ("main", "release"))
-    assert keys == [("main", "release"), ("main", "waiter")]
+        snapshot = await db.get(Snapshot, ("muai", 6))
+        assert snapshot.facts == {**running, "ci": "failed"}
+        assert snapshot.checked == now + timedelta(minutes=3)
+    assert keys == []
     assert row.updated_at == now and row.lease_holder is None
 
 

@@ -1,4 +1,4 @@
-"""Самоподбор: заблокированная карточка и молчащая живая аренда дают по одному сигналу."""
+"""Самоподбор: блокировка требует действия, живая аренда не получает напоминаний."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -56,20 +56,12 @@ async def test_blocked_card_gets_one_signal(sqlite_db):
     assert row.status == "blocked" and row.responsible is None and row.next_checkpoint_at is None
 
 
-async def test_live_lease_without_progress_gets_one_signal(sqlite_db):
-    await _held(sqlite_db)
-    (action,) = await _silent_passes((5, 20, 40, 60, 100))
-    assert action.data["action"] == "checkpoint"
-    (message,) = await _messages(sqlite_db)
-    assert (message.to_agent, message.task_id) == ("claude", "t")
+@pytest.mark.parametrize("project", ["muai", "vera"])
+async def test_live_lease_without_progress_is_silent(sqlite_db, project):
+    await _held(sqlite_db, project=project)
+    assert await _silent_passes((5, 20, 40, 60, 100)) == []
+    assert not await _messages(sqlite_db)
     assert (await _card(sqlite_db)).lease_holder == "claude"
-
-
-async def test_other_project_is_escalated_as_before(sqlite_db):
-    await _held(sqlite_db, project="vera")
-    actions = await _silent_passes((20, 40, 60))
-    assert [a.data["action"] for a in actions] == ["checkpoint", "escalate"]
-    assert len(await _messages(sqlite_db)) == 2
 
 
 async def test_blocked_card_of_other_project_is_assigned_as_before(sqlite_db, monkeypatch):

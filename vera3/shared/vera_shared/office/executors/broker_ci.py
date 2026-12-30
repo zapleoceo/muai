@@ -40,7 +40,7 @@ from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_hea
 from vera_shared.office.executors.broker_returns import REMARKS_MAX
 from vera_shared.room import ci_hand_in
 from vera_shared.room.ci_hand_in import HandIn
-from vera_shared.room.ci_wait import OWNER, CiCheck
+from vera_shared.room.ci_wait import OWNER, CiCheck, conflict_reason
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait
@@ -58,7 +58,7 @@ NO_CI = "Итог CI исходного PR не получен"
 DENIED = ("GitHub не дал влить master в ветку красного PR. Токену Офиса нужно право Pull requests: Read and write "
           "на репозиторий {repo}. Пока его нет, красные PR возвращаются исполнителю без вливания. "
           "Больше об этом не напишу.")
-CONFLICT = "Master в ветку не вливается: конфликт. Следующий прогон начнёт с master."
+CONFLICT = "Master в ветку не вливается: конфликт. Влей master в ветку PR и сдай снова."
 
 
 @dataclass(frozen=True)
@@ -144,8 +144,9 @@ async def _request(card: _Card, line: str, *, verified_green: bool = False) -> N
         await s.commit()
 
 
-async def _give_back(card: _Card, remarks: str, *, from_base: bool = False) -> None:
-    about = f"CI исходного PR красный на SHA {card.check.head_sha}, {card.url}"
+async def _give_back(
+        card: _Card, remarks: str, *, from_base: bool = False, reason: str | None = None) -> None:
+    about = reason or f"CI исходного PR красный на SHA {card.check.head_sha}, {card.url}"
     async with _still(card) as held:
         if held is None:
             return
@@ -178,7 +179,7 @@ async def _red(client: httpx.AsyncClient, card: _Card, state: CiState) -> None:
     if merged == "started":
         await _watch(card, card.check, replace(done, merging=True, was_red=remarks))
     elif merged == "conflict":
-        await _give_back(card, f"{CONFLICT}\n{remarks}", from_base=True)
+        await _give_back(card, f"{CONFLICT}\n{remarks}")
     else:
         if merged == "denied":
             repo = card.check.repo
@@ -191,6 +192,9 @@ async def _look(client: httpx.AsyncClient, card: _Card) -> None:
     done = card.hand_in
     try:
         state = await ci_state(client, card.check)
+        if state.outcome == "conflict":
+            reason = conflict_reason(card.check.pr, state.base_branch)
+            return await _give_back(card, reason, reason=reason)
         # с неприменённым патчем красный CI ждёт проверяющего: прогон исполнителя его не применит
         if state.outcome == "red" and PROPOSED not in (done.notice or ""):
             return await _red(client, card, state)

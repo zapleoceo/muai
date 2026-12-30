@@ -137,7 +137,7 @@ async def _specs(catalog: Catalog, up: Upstream) -> list[dict]:
     return result
 
 
-def _output(reply, up: Upstream) -> dict:
+def _output(reply, up: Upstream, *, publisher_search: bool = False) -> dict:
     if reply.get("isError"):
         return _ERROR
     secret = up.secret()
@@ -145,7 +145,19 @@ def _output(reply, up: Upstream) -> dict:
              if c.get("type") == "text" and isinstance(c.get("text"), str)]
     if not texts:
         return _ERROR
-    return {"content": [{"type": "text", "text": "\n".join(texts)[:6000]}], "isError": False}
+    text = "\n".join(texts)
+    if publisher_search and len(text) > 6000:
+        # Keep the publisher rows and source outages together across the connector text limit.
+        try:
+            data = json.loads(text)
+            data["results"] = [row for row in data["results"]
+                               if row.get("provenance") == "official_distribution"]
+            text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return _ERROR
+        if len(text) > 6000:
+            return _ERROR
+    return {"content": [{"type": "text", "text": text[:6000]}], "isError": False}
 
 
 async def _execute(reg: Registry, catalog: Catalog, data: dict) -> dict:
@@ -189,7 +201,9 @@ async def _execute(reg: Registry, catalog: Catalog, data: dict) -> dict:
         if not await authorized():
             status = "denied"
             return _ERROR
-        result = _output(reply, up)
+        result = _output(reply, up, publisher_search=(
+            subject == "persona:staff-torrent-search" and name == "vera__torrent__search_torrents"
+        ))
         if not result["isError"]:
             status = "ok"
         return result

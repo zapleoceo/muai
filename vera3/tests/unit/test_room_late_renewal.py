@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors import broker_runs
+from vera_shared.office.pm_recovery import recover
 from vera_shared.room import (
     handoff,
     owner_actions,
@@ -17,6 +18,7 @@ from vera_shared.room import (
     watchdog,
 )
 from vera_shared.room.lease_instances import register_instance
+from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -200,11 +202,14 @@ async def test_a_card_returned_by_pm_after_the_term_goes_back_too(sqlite_db):
     mine = await hello()
     await take(mine)
     await expire(sqlite_db)
-    await watchdog.run_once(utc_naive_now())  # срок вышел, но карточка ещё за держателем
+    assert not (await watchdog.run_once(utc_naive_now()))["actions"]
     async with sqlite_db() as db:
         row = await db.get(RoomTaskRow, ("main", "late"))
         assert row.lease_holder == "claude"
-        transitions.return_to_queue(row, by=transitions.By.PM, now=utc_naive_now())
+        now = utc_naive_now()
+        label = (await attention_map(db, [row], now))["main", "late"]
+        assert await recover(db, row, label, now, disconnected=True)
+        assert row.status == "open" and row.lease_holder is None
     assert (await write(mine))["fencing_token"] == 1
 
 

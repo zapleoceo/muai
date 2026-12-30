@@ -100,7 +100,7 @@ async def test_sync_and_read(sqlite_db, monkeypatch):
     async with sqlite_db() as db:
         row = await db.get(revision_repo.Snapshot, PAIR)
         assert evidence(Link(*PAIR, SHA), row)["changed"]
-    await revision_repo.save(PAIR, now + timedelta(seconds=1), None, frozenset({("main", "dev")}))
+    await revision_repo.save(PAIR, now + timedelta(seconds=1), None)
     async with sqlite_db() as db:
         row = await db.get(revision_repo.Snapshot, PAIR)
         assert evidence(Link(*PAIR, SHA), row)["sync"] == "stale"
@@ -148,9 +148,9 @@ async def test_deploy_requires_tip_and_job(monkeypatch, event):
 async def test_historical_deploy_is_visible_without_a_fresh_receipt(sqlite_db):
     now = utc_naive_now()
     await revision_repo.save(PAIR, now, {"sha": SHA, "state": "merged", "release": "deployed",
-                                        "merge_sha": "b" * 40, "deploy_run": 97}, frozenset())
+                                        "merge_sha": "b" * 40, "deploy_run": 97})
     await revision_repo.save(PAIR, now + timedelta(seconds=1),
-                             {"sha": SHA, "state": "merged", "release": "running"}, frozenset())
+                             {"sha": SHA, "state": "merged", "release": "running"})
     async with sqlite_db() as db:
         snap = await db.get(revision_repo.Snapshot, PAIR)
     assert snap.facts["release"] == "deployed"

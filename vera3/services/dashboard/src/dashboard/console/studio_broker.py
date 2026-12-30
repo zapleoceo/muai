@@ -216,6 +216,8 @@ async def submit(agent: dict[str, Any], model: dict[str, Any], prompt: str, prio
     if model.get("owned_by") == "codex-sub" or agent.get("connector_read") or agent.get("no_shell"):
         payload["no_shell"] = True
     payload = await prepare_payload("studio", payload)
+    if agent["agent_def_id"] == "staff-torrent-search":
+        payload.update(only_these((model["id"],)))
     target = {"capability": model["chat"]}
     if before_post:
         payload["trace_id"] = request_id
