@@ -69,12 +69,12 @@ async def find_stuck(scan: timedelta) -> list[Row]:
     found: list[Row] = []
     cursor = None
     while True:
-        rows = await repo.events(since=since, before=cursor, limit=PAGE)
+        rows = await repo.events(since=since, before=cursor, limit=PAGE, stuck_closed_states=CLOSED_JOBS)
         keep = [r for r in rows if since <= r["received_at"] <= now
                 and visible(r) and not linked_history(r) and not work(r, chats)]
         # Voice and mail cards own their inputs without a receipt here.
         linked = await repo.existing([r["id"] for r in keep if not r.get("receipt")])
-        tickets = await _jobs([r["id"] for r in keep])
+        tickets = await _jobs([r["id"] for r in keep]) if keep else {}
         for row in keep:
             stage = None if row["id"] in linked else stuck_stage(row, tickets.get(row["id"]), now)
             if stage:

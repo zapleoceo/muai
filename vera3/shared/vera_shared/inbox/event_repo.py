@@ -79,7 +79,7 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
                  unified_since: datetime | None = None, detail: bool = False, wa: str | None = None,
                  oldest: bool = False, project: str = "", ids: list[int] | None = None,
                  specialists_only: bool = False, tg: str | None = None, scope: DisplayScope | None = None,
-                 text: bool = True) -> list[Row]:
+                 text: bool = True, stuck_closed_states: frozenset[str] | None = None) -> list[Row]:
     """`text=False`: текст приходит только там, где в нём может быть IT STEP."""
     receipt = receipt_join()
     cols = [E.id, E.received_at, E.source, E.account, E.project, E.occurred_at.label("at"), E.nature,
@@ -94,6 +94,16 @@ async def events(*, since: datetime | None = None, before: tuple[datetime, int] 
     else:
         cols.append(E.content_text.label("content"))
     stmt = select(*cols).select_from(E).outerjoin(receipt.target, receipt.on).where(E.triage_status != HIDDEN_STATUS, E.source.in_(sources))
+    if stuck_closed_states is not None:
+        # Match stuck_stage before LIMIT. Its job lookup reads KV even when receipts use the mirror.
+        job = aliased(Item)
+        decision = receipt.body["decision"].as_string()
+        state = func.coalesce(job.body["state"].as_string(), "")
+        stmt = stmt.outerjoin(job, and_(job.kind == JOB, job.id == cast(E.id, String))).where(or_(
+            receipt.body["answer_unresolved"].as_string().is_not(None),
+            decision == "pending",
+            and_(decision.is_(None), state.not_in(stuck_closed_states)),
+        ))
     if missing_job_since is not None:
         # The writer still owns KV even when the dashboard reads the mirror.
         recorded = select(Item.id).where(
