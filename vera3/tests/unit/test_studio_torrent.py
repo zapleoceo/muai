@@ -4,8 +4,7 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.studio_team import torrent
-from fastapi import HTTPException
+from dashboard.console.studio_team import torrent, torrent_batch
 
 
 @pytest.mark.asyncio
@@ -16,19 +15,19 @@ from fastapi import HTTPException
     ("Нужен 7-Zip Windows x64", "7-zip windows x64"),
 ])
 async def test_profile_queries_only_torrent(monkeypatch, task, query):
-    data = {"results": [{"provenance": "unverified_index"}], "sources": []}
+    data = {"results": [{"provenance": "unverified_index"}], "sources": [{"source": "releases.ubuntu.com", "status": "empty"}]}
     call = AsyncMock(return_value={"isError": False, "content": [{"text": json.dumps(data)}]})
-    monkeypatch.setattr(torrent.agent_tools, "call_tool", call)
-    assert json.loads(await torrent.context(task))["results"] == []
+    monkeypatch.setattr(torrent_batch.agent_tools, "call_tool", call)
+    assert json.loads(await torrent.context(task))["items"][0]["status"] == "not_found"
     call.assert_awaited_once_with("persona:staff-torrent-search", torrent.TOOL, {"query": query})
 
 
 @pytest.mark.asyncio
-async def test_refused_grant_stops_run(monkeypatch):
-    monkeypatch.setattr(torrent.agent_tools, "call_tool", AsyncMock(return_value={"isError": True}))
-    with pytest.raises(HTTPException) as error:
-        await torrent.context("Ubuntu Server")
-    assert error.value.status_code == 503
+async def test_refused_grant_reports_item_error(monkeypatch):
+    monkeypatch.setattr(torrent_batch.agent_tools, "call_tool", AsyncMock(return_value={"isError": True}))
+    item = json.loads(await torrent.context("Ubuntu Server"))["items"][0]
+    assert item["status"] == "error"
+    assert item["candidate"] is None
 
 
 def test_exact_release_and_missing_size() -> None:
@@ -43,9 +42,14 @@ def test_exact_release_and_missing_size() -> None:
 def test_publisher_download_reference() -> None:
     name = "debian-13.8.0-amd64-netinst.iso"
     row = {"name": name, "source": "cdimage.debian.org"}
-    assert not torrent.download_reference(row)
-    assert not torrent.download_reference({**row, "torrent_url": f"https://example.org/{name}.torrent"})
-    assert torrent.download_reference({**row, "magnet_uri": "magnet:?xt=urn:btih:" + "a" * 40})
+    assert torrent.download_reference(row) == {"magnet_uri": None, "torrent_url": None}
+    assert torrent.download_reference({**row, "torrent_url": f"https://example.org/{name}.torrent"}) == {
+        "magnet_uri": None, "torrent_url": None,
+    }
+    magnet = "magnet:?xt=urn:btih:" + "a" * 40
+    assert torrent.download_reference({**row, "magnet_uri": magnet}) == {
+        "magnet_uri": magnet, "torrent_url": None,
+    }
 
 
 def test_debian_limit_uses_reported_payload_size() -> None:
