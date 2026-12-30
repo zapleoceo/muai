@@ -40,6 +40,19 @@ def _run(code: str, env_extra: dict[str, str] | None = None) -> str:
     return done.stdout.strip().splitlines()[-1]
 
 
+class TestModelDownload:
+    def test_no_console_disables_progress_before_hub_import(self) -> None:
+        code = ("import os, sys\n"
+                "sys.stderr = None\n"
+                "import vera_listener\n"
+                "print(os.environ.get('HF_HUB_DISABLE_PROGRESS_BARS'))")
+        assert _run(code, {"HF_HUB_DISABLE_PROGRESS_BARS": "0"}) == "1"
+
+    def test_console_preserves_preference(self) -> None:
+        code = "import os, vera_listener; print(os.environ['HF_HUB_DISABLE_PROGRESS_BARS'])"
+        assert _run(code, {"HF_HUB_DISABLE_PROGRESS_BARS": "0"}) == "0"
+
+
 class TestOpenMP:
     def test_import_sets_passive_wait(self):
         """Свежий процесс: импорт пакета обязан выставить переменную сам."""
