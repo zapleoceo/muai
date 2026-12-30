@@ -1,6 +1,6 @@
 /** Агенты: штат, карточка сотрудника, структура, коннекторы и правила департамента. */
-import {h,box,span,face,button,icon,sub,modal,form,label,input,select,toast,api,tabs,errorPanel,empty,stamp} from "../kit.js";
-import {budget,control} from "./center.js";
+import {h,box,span,face,button,icon,sub,modal,label,input,select,api,tabs,errorPanel,empty,stamp} from "../kit.js";
+import {budget,control,policySheet} from "./center.js";
 import {roles} from "./roles.js";
 import {teamMap} from "./team-map.js";
 import {facts} from "./executors.js";
@@ -24,19 +24,21 @@ function choices(data,selected){
   });
   return {el:box("dual",...inputs.map(i=>i[1])),values:()=>inputs.filter(i=>i[0].checked).map(i=>i[0].value)};
 }
-function settings(ctx,a){
+function settings(ctx,a,apply){
   const p=a.policy;
-  const role=input("Должность",{value:p.role,maxLength:80,required:true}),dept=input("Отдел",{value:p.department,maxLength:80,required:true});
+  const role=input("Должность",{value:p.role,maxLength:80,required:true,autofocus:true}),dept=input("Отдел",{value:p.department,maxLength:80,required:true});
   const other=ctx.team.catalog.filter(x=>key(x)!==key(a)&&
     (ctx.agents.includes(x)||p.peers.includes(key(x))||p.lead===key(x)));
   const lead=select([["","Без руководителя"],...other.map(x=>[key(x),x.name])],p.lead||"");
   const rules=h("textarea",{rows:3,value:p.rules,maxLength:3000,placeholder:"Например, указывай период и источники в каждом отчёте"});
   const sources=choices(Object.entries(channels).map(([k,v])=>[k,...v]),p.sources);
   const peers=choices(other.map(x=>[key(x),x.name,x.policy.role]),p.peers);
-  return form("Сохранить правила",async close=>{
-    const body={rev:p.rev,role:role.value.trim(),department:dept.value.trim(),lead:lead.value||null,sources:sources.values(),peers:peers.values(),limit:p.limit,rules:rules.value};
-    await api("studio/policy/"+key(a),body);
-    if(!close())return;await ctx.reload();toast("Правила сохранены. Проверьте процессы агента.");
+  policySheet(ctx,{
+    title:"Права и связи · "+a.name,submit:"Сохранить правила",apply,success:"Правила сохранены. Проверьте процессы агента.",
+    save(){
+      const body={rev:p.rev,role:role.value.trim(),department:dept.value.trim(),lead:lead.value||null,sources:sources.values(),peers:peers.values(),limit:p.limit,rules:rules.value};
+      return api("studio/policy/"+key(a),body);
+    }
   },box("cols",label("Должность",role),label("Отдел",dept),label("Руководитель",lead)),
     label("Правила работы для модели",rules),h("h3",{},"Коннекторы · только чтение"),sources.el,
     h("h3",{},"Кому можно передавать результат"),sub("Передача возможна только по шагам процесса. Должность и подчинение сами по себе прав не дают."),
@@ -48,7 +50,7 @@ function preview(a){
   api("studio/preview/"+key(a)).then(v=>slot.replaceChildren(sub("Текущие данные. При запуске они будут запрошены повторно."),h("pre",{class:"note"},JSON.stringify(v,null,2))))
     .catch(err=>slot.replaceChildren(box("error",err.message)));
 }
-function identity(ctx,a){
+function identity(ctx,a,editSettings){
   const p=a.policy;
   const incoming=ctx.team.catalog.filter(x=>x.policy.peers.includes(key(a))).map(key);
   return box("stack ag-passport",h("h3",{},"Паспорт агента"),
@@ -56,7 +58,7 @@ function identity(ctx,a){
       ["Окружение","Vera Studio · AIbroker"],["Устройство или облако","Определяется при запуске"],
       ["Руководитель",p.lead?name(ctx,p.lead):"Не назначен"]]),
     box("row wrap",a.active&&button("Дать задание",()=>run(ctx,a),"primary","play"),
-    button("Изменить агента",()=>editAgent(ctx,a),"plain","edit"),button("Права и связи",()=>profile(ctx,a,"settings"),"plain","settings")),
+    button("Изменить агента",()=>editAgent(ctx,a),"plain","edit"),button("Права и связи",editSettings,"plain","settings")),
     box("dual",box("tile stack",h("h3",{},"Промпт агента"),box("prose",fullPersona(a)||"Нет инструкции")),
       box("tile stack",h("h3",{},"Правила работы"),span(p.rules||"Нет дополнительных инструкций"),sub("Сегодня · "+a.used+(p.limit?" из "+p.limit:"")+" запросов"))),
     box("tile stack",box("row wrap between",h("h3",{},"Входные данные"),p.sources.length>0&&button("Посмотреть данные",()=>preview(a),"text","overview")),
@@ -66,13 +68,21 @@ function identity(ctx,a){
 }
 export function profile(ctx,a,tab="card"){
   if(!a)return;
-  const pane=box("stack");
+  if(tab==="settings"){settings(ctx,a);return;}
+  const pane=box("stack"), role=h("b",{},a.policy.role), department=sub(a.policy.department);
+  let shown;
+  function apply(policy){
+    a={...a,policy};
+    role.textContent=policy.role;
+    department.textContent=policy.department;
+    if(shown==="card")paint(shown);
+  }
   function paint(k){
+    if(k==="budget"){budget(ctx,a,apply);return;}
+    shown=k;
     const nav=tabs([["card","Профиль"],["budget","Бюджет"],["duties","Обязанности"],["tools","Инструменты"],["work","Контроль"]],k,paint);
     pane.replaceChildren(nav);
-    if(k==="card")pane.append(identity(ctx,a));
-    if(k==="settings")pane.append(settings(ctx,a));
-    if(k==="budget")pane.append(budget(ctx,a));
+    if(k==="card")pane.append(identity(ctx,a,()=>settings(ctx,a,apply)));
     const section={duties:dutyPanel,tools:toolPanel,work:control}[k];
     if(section){
       const part=box("stack",empty("Загрузка…"));pane.append(part);
@@ -92,7 +102,7 @@ export function profile(ctx,a,tab="card"){
     }
   }
   paint(tab);
-  modal(a.name,box("stack",box("row",face(key(a)),box("copy",h("b",{},a.policy.role),sub(a.policy.department)),badge(a)),pane));
+  modal(a.name,box("stack",box("row",face(key(a)),box("copy",role,department),badge(a)),pane));
 }
 function access(ctx){
   return box("pad",heading("Доступ агентов",button("Источники Веры",()=>ctx.open("sources"),"plain","links")),
