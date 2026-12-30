@@ -36,10 +36,13 @@ def result(texts: list[str], title: str | None) -> str:
     return (said and _allowed(said)) or (name and _allowed(f"Выпущено и работает: {name}.")) or PLAIN
 
 
-async def owner_text(s: AsyncSession, row: Task, pull_body: str | None) -> tuple[str, str | None]:
-    """(итог, что осталось). Журнал новее описания PR, поэтому он решает."""
+def rest_of(pull_body: str | None) -> str | None:
+    return _last(_REST, [pull_body or ""])
+
+
+async def owner_text(s: AsyncSession, row: Task, pull_body: str | None, rests: Iterable[str]) -> tuple[str, str | None]:
+    """(итог, что осталось). Журнал новее описаний PR, поэтому он решает. rests: остатки из описаний всех PR карточки."""
     journal = [text for text in await s.scalars(select(Event.text).where(
         Event.room == row.room, Event.task_id == row.task_id, Event.kind.in_(("progress", "review", "released")))
         .order_by(Event.id)) if text]
-    texts = [pull_body or "", *journal]
-    return result(texts, row.title), _last(_REST, texts)
+    return result([pull_body or "", *journal], row.title), _last(_REST, journal) or "; ".join(rests) or None

@@ -901,6 +901,32 @@ async def test_next_pr_is_released_in_the_same_card_which_closes_after_both(sqli
     assert [e.data["pr"] for e in await _events(sqlite_db, "metadata_updated") if e.data.get("step") == "deployed"] == [7, 8]
 
 
+@pytest.mark.parametrize("second_red", [False, True])
+async def test_rest_named_by_the_first_pr_outlives_the_next_one(sqlite_db, quick, second_red) -> None:
+    quick.pr["body"] = "Не закрывать: замер на Acer"
+    full = await _waits_for_full_run(sqlite_db, quick)
+    second = await _next_pr(quick)
+    full.update(status="completed", conclusion="success")
+    await _ticks(quick, 2)
+    second.update(status="completed", conclusion="failure" if second_red else "success")
+    await _ticks(quick, 3)
+    card = await _card(sqlite_db)
+    assert card.status == ("open" if second_red else "blocked") and "сталось: замер на Acer" in card.note
+
+
+async def test_pr_that_is_out_is_not_released_again(sqlite_db, quick) -> None:
+    full = await _waits_for_full_run(sqlite_db, quick)
+    second = await _next_pr(quick)
+    full.update(status="completed", conclusion="success")
+    await _ticks(quick, 2)
+    await _submit()
+    await _ticks(quick, 2)
+    assert (await _steps(sqlite_db)).count("deployed") == 1
+    second.update(status="completed", conclusion="success")
+    await _ticks(quick, 3)
+    assert (await _card(sqlite_db)).status == "done" and (await _steps(sqlite_db)).count("deployed") == 2
+
+
 @pytest.mark.parametrize("fixed", [False, True])
 async def test_red_next_pr_neither_stops_the_first_nor_closes_the_card(sqlite_db, quick, fixed) -> None:
     full = await _waits_for_full_run(sqlite_db, quick)

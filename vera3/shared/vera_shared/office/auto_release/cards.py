@@ -17,7 +17,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.auto_release import ACTION, DEPLOYED, HAND_IN, NAME
 from vera_shared.office.auto_release.config import Pull, Rule, known, rule_for
-from vera_shared.office.auto_release.words import RETURN, owner_text
+from vera_shared.office.auto_release.words import RETURN, owner_text, rest_of
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.room import qa
@@ -105,10 +105,18 @@ class Release:
 
 @dataclass
 class Taken:
-    """Карточка сервера: её PR в работе с шагами и снятые PR с причиной. Выложенного PR нет ни там, ни там."""
+    """Карточка сервера: её PR в работе с шагами, снятые с причиной и вышедшие с остатком из их описания."""
     row: Task
     pulls: dict[Pull, list[Step]] = field(default_factory=dict)
     dropped: dict[Pull, str] = field(default_factory=dict)
+    out: dict[Pull, str | None] = field(default_factory=dict)
+
+    @property
+    def rests(self) -> list[str]:
+        return list(dict.fromkeys(filter(None, self.out.values())))
+
+    def reasons(self) -> list[str]:
+        return [*self.dropped.values(), *(f"Осталось: {rest}" for rest in self.rests)]
 
 
 async def _taken(s: AsyncSession, room: str, *only: Any) -> dict[str, Taken]:
@@ -123,7 +131,7 @@ async def _taken(s: AsyncSession, room: str, *only: Any) -> dict[str, Taken]:
         data, card = event.data or {}, found.setdefault(row.task_id, Taken(row))
         if event.kind == "claimed" and data.get("via") == ACTION:
             card.pulls[data["repo"], data["pr"]] = []
-        elif data.get("action") == HAND_IN and (pull := _submitted(row, data)):
+        elif data.get("action") == HAND_IN and (pull := _submitted(row, data)) and pull not in card.out:
             card.pulls.setdefault(pull, [])
             card.dropped.pop(pull, None)
         elif data.get("action") == ACTION and (pull := (data["repo"], data["pr"])) in card.pulls:
@@ -132,6 +140,8 @@ async def _taken(s: AsyncSession, room: str, *only: Any) -> dict[str, Taken]:
                 del card.pulls[pull]
             if data["step"] == DROPPED:
                 card.dropped[pull] = event.text or ""
+            elif data["step"] == DEPLOYED:
+                card.out[pull] = data.get("rest")
     return found
 
 
@@ -267,15 +277,15 @@ async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, de
     try:
         async with held(card) as (s, row):
             text = f"Слито {merge}, {said}"
-            await _journal(s, row, card, DEPLOYED, text, utc_naive_now(), {"merge": merge, "deploy": deploy})
+            await _journal(s, row, card, DEPLOYED, text, utc_naive_now(), {"merge": merge, "deploy": deploy, "rest": rest_of(pull_body)})
             card_now = (await _taken(s, row.room, Task.task_id == row.task_id))[row.task_id]
             if card_now.pulls:
                 _report(row, f"{text}. Жду {_names(card_now.pulls)}", utc_naive_now())
                 return True
             if card_now.dropped:
-                await _return(s, row, "\n".join((*card_now.dropped.values(), text)))
+                await _return(s, row, "\n".join((*card_now.reasons(), text)))
                 return True
-            result, rest = await owner_text(s, row, pull_body)
+            result, rest = await owner_text(s, row, pull_body, card_now.rests)
             if rest:
                 await release_held(s, row, status="blocked", note=f"{text}. Карточка не закрыта, осталось: {rest}")
             else:
@@ -301,7 +311,7 @@ async def give_back(card: Card, reason: str, *, urgent: bool = False) -> bool:
                 await _tell(s, row, f"{text}\nКарточку пока держит сервер: ждёт {_names(others)}. Исправленный PR "
                                     "сдай через room_task_qa_submit с прежним fencing_token.", f"{now:%d%H%M%S}")
                 return True
-            await _return(s, row, "\n".join((text, *card_now.dropped.values())))
+            await _return(s, row, "\n".join((text, *card_now.reasons())))
             return True
     except TaskBusy as exc:
         log.warning("card %s is not returned: %s", card.task_id, exc)
