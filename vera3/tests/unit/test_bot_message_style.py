@@ -86,6 +86,19 @@ def test_bold_title_leaves_the_visible_text_alone():
     assert link("a<b", 'https://e.com/"') == '<a href="https://e.com/&quot;">a&lt;b</a>'
 
 
+def test_only_authored_links_are_clickable_and_the_footer_keeps_its_own_destinations():
+    body = "✅ 📎 <b> [отчёт <2>](https://example.org/a) и [итоги](https://example.org/b?x=1&y=2)."
+    original = "https://t.me/c/123/999"
+    html, plain, visible = numbered_message(body, "main", "t", 7, original, authored=True)
+    assert _visible(html) == visible == "✅ 📎 <b> отчёт <2> и итоги.\n\n№7 · Исходное сообщение"
+    assert "&lt;b&gt;" in html and "отчёт &lt;2&gt;" in html and "<b>" not in html
+    assert html.count("<a ") == 4 and "a) и" not in html and "?x=1&amp;y=2" in html
+    assert "example.org" not in plain and original in plain and "#task:main:t" in plain
+    assert f'<a href="{original}">Исходное сообщение</a>' in html
+    other, _, shown = numbered_message(body, "main", "t", 7, original)
+    assert other.count("<a ") == 2 and shown.startswith(body)
+
+
 def test_no_code_blocks_or_utc_in_messages():
     for path in Path(bot_telegram.__file__).parent.glob("*.py"):
         source = path.read_text(encoding="utf-8")

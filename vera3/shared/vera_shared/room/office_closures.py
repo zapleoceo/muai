@@ -38,6 +38,7 @@ class Card:
     task_id: str
     words: str
     reason: str = ""
+    authored: bool = False
 
 
 Render = Callable[[Card], str]
@@ -78,7 +79,7 @@ async def _closed(db: AsyncSession, state: str, since: datetime, before: datetim
     for event_id, task_id, result in rows:
         task = await db.get(Task, (ROOM, task_id))
         assert task is not None  # joined above
-        found.append((event_id, Card(task_id, result or plain_title(task)), task))
+        found.append((event_id, Card(task_id, result or plain_title(task), authored=bool(result)), task))
     return found
 
 

@@ -104,6 +104,19 @@ async def test_code_first_waits_for_the_migration_and_loses_nothing(conn):
     assert len(letters) == 1 and "Готово" in letters[0]
 
 
+async def test_direct_order_renders_authored_links_once_in_the_outbox(conn):
+    await conn.execute(_sql(UP))
+    await close("order", "Откройте [отчёт](https://example.org/results?year=2026&lang=ru).", owner=True)
+    await pass_once(SINCE, NOW)
+    send = AsyncMock(return_value=77)
+    await deliver_due(send, NOW)
+    send.assert_awaited_once()
+    html, plain = send.await_args.args
+    assert '<a href="https://example.org/results?year=2026&amp;lang=ru">отчёт</a>' in html
+    assert "#task:main:order" in html and "Откройте отчёт." in plain and "https://" not in plain
+    assert not await sent()
+
+
 async def test_only_direct_orders_are_sent(conn):
     await conn.execute(_sql(UP))
     order = await close("order", "Счёт оплачен", owner=True)
