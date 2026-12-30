@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as Event
 from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
-from vera_shared.db.models_money import EventMoneyRow as Money
 from vera_shared.inbox import business
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.clarification import answer_fields, request_clarification
@@ -23,7 +22,12 @@ from vera_shared.inbox.receipt_store import RECEIPT
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.finance import scope
-from dashboard.console.financier import media_wait, owner_evidence, statement_coverage
+from dashboard.console.financier import (
+    late_messages,
+    media_wait,
+    owner_evidence,
+    statement_coverage,
+)
 from dashboard.console.financier.deps import naive
 from dashboard.console.financier.event_queue import KIND, NO_OPERATION
 from dashboard.console.financier.owner_evidence import MATCH
@@ -46,16 +50,7 @@ async def reopen_matched(refs: set[str]) -> int:
         return 0
     try:
         async with get_session() as db:
-            messages: dict[int, Row] = {m["id"]: {**m, "money": []} for m in (await db.execute(
-                select(Event.id, Event.occurred_at.label("at"), Event.content_text.label("content"))
-                .join(Doc, Doc.id == cast(Event.id, String))
-                .where(Doc.kind == KIND, Doc.body["decision"].as_string().in_(SETTLED),
-                       Doc.body["operation"].as_string().is_(None), Event.triage_status.is_distinct_from("hidden"),
-                       or_(Event.occurred_at >= utc_naive_now() - LATE,
-                           Event.id.in_(select(Money.event_id)))))).mappings()}
-            for m in (await db.execute(select(Money.event_id, Money.amount, Money.currency, Money.occurred_at).where(
-                    Money.event_id.in_(list(messages))).order_by(Money.id))).mappings():
-                messages[m["event_id"]]["money"].append(dict(m))
+            messages = await late_messages.candidates(db, SETTLED, utc_naive_now() - LATE)
         found = await owner_evidence.matched(refs, messages.values()) if messages else {}
     except Exception as exc:  # noqa: BLE001 — the rest of the pass goes on, the next one tries again
         log.warning("financier: late operations unavailable: %s", type(exc).__name__)
