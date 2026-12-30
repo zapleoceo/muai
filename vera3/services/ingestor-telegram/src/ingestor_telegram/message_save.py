@@ -6,9 +6,12 @@ import logging
 from telethon import TelegramClient, utils
 from telethon.errors import BadRequestError, ForbiddenError, NotFoundError
 from vera_shared.chat_activity import min_own_messages, own_message_count
+from vera_shared.db.engine import get_session
 from vera_shared.ingest import insert_events
 from vera_shared.ingest_policy import is_ignored_chat, is_ignored_sender
 from vera_shared.media_policy import classify_chat_kind, media_skip_reason
+from vera_shared.projects.rules import BEER_AI
+from vera_shared.projects.telegram_binding import bound_groups, primary_group
 from vera_shared.telegram_accounts import (
     TelegramSlot,
     telegram_account,
@@ -113,6 +116,11 @@ async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = 
 
     source_event_id = telegram_event_key(slot_id, chat_id, msg.id)
     proof = await private_proof(client, msg, chat, sender, owner_id) if slot_id == "primary" else {}
+    project = None
+    if key := primary_group(account, {"chat_id": chat_id, "chat_kind": chat_kind}):
+        async with get_session() as db:
+            if key in await bound_groups(db, [key]):
+                project = BEER_AI
     if slot and not await telegram_active(slot):
         raise SessionChanged   # не успех: буфер удалил бы файл
 
@@ -122,6 +130,7 @@ async def save_message(client: TelegramClient, msg, slot: TelegramSlot | None = 
         "source": "telegram",
         "source_event_id": source_event_id,
         "account": account,
+        "project": project,
         "category": chat_type,
         "content_text": content,
         "occurred_at": msg.date.replace(tzinfo=None) if msg.date else utc_naive_now(),

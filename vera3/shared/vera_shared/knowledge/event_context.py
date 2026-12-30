@@ -10,6 +10,8 @@ from vera_shared.knowledge.entity_keys import entity_of
 from vera_shared.knowledge.extraction import EventContext
 from vera_shared.knowledge.facts import Fact
 from vera_shared.knowledge.personal_events import explicitly_personal
+from vera_shared.projects.rules import BEER_AI
+from vera_shared.projects.telegram_binding import verified_events
 
 # Пустая отметка Входящих читается как личное (миграция 124). Одно исключение — `unmarked_is_work`: штатный разбор
 # по правилам берёт такую запись как рабочую (решение владельца 27.12.2026).
@@ -31,6 +33,10 @@ async def load_contexts(s: AsyncSession, row_ids: Iterable[int], *,
         return {}
     rows = (await s.execute(_CONTEXT, {"ids": ids, "strict": not unmarked_is_work})).all()
     named = await explicitly_personal(s, ids) if unmarked_is_work else set()
+    bound = [row[0] for row in rows if (row[1] or "").strip().casefold() == BEER_AI]
+    if bound:
+        # A missing or revoked binding must not redirect the same fact to an author's page.
+        named.update(set(bound) - await verified_events(s, bound))
     return {row[0]: EventContext(row[1], row[2], bool(row[3]) or row[0] in named) for row in rows}
 
 

@@ -120,7 +120,7 @@ async def assign_events() -> None:
         r1 = await s.execute(text(f"""
             UPDATE events e SET project = pm.project
             FROM project_membership pm
-            WHERE pm.kind='chat' AND e.source='telegram'
+            WHERE pm.kind='chat' AND e.source='telegram' AND pm.project <> 'beer-ai'
               AND e.metadata->>'chat_id' IS NOT NULL
               AND {chat_id_canon_sql('e')} = pm.key::bigint
               AND (e.project IS DISTINCT FROM pm.project)
@@ -128,7 +128,7 @@ async def assign_events() -> None:
         r2 = await s.execute(text("""
             UPDATE events e SET project = pm.project
             FROM project_membership pm
-            WHERE pm.kind='account' AND e.source='gmail'
+            WHERE pm.kind='account' AND e.source='gmail' AND pm.project <> 'beer-ai'
               AND e.account ILIKE pm.key
               AND (e.project IS DISTINCT FROM pm.project)
         """))

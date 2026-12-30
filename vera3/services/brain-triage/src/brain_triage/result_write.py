@@ -33,6 +33,8 @@ from vera_shared.db.faults import Fault, fault_of
 from vera_shared.db.models import EventRow
 from vera_shared.graph.rel_policy import rel_extract_skip_reason
 from vera_shared.ingest.writer import storable
+from vera_shared.projects.rules import BEER_AI
+from vera_shared.projects.telegram_binding import bound_groups, primary_group
 from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.concurrency import (
@@ -185,8 +187,14 @@ async def write_results(rows: list[EventRow], results: list[Result],
     row_by_id = {r.id: r for r in rows}
     out = Written()
     async with get_session() as s:
+        # The facts worker can read the committed result before the separate override transaction.
+        groups = {r.id: key for r in rows if r.source == "telegram"
+                  and (key := primary_group(r.account, r.metadata_ or {}))}
+        verified = await bound_groups(s, groups.values())
         for event_id, status, metadata, error in results:
             row = row_by_id[event_id]
+            if status == "done" and groups.get(event_id) in verified:
+                metadata = {**(metadata or {}), "project": BEER_AI}
             rel: str | None = None
             try:
                 async with s.begin_nested():

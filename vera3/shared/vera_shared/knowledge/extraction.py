@@ -16,7 +16,7 @@ from vera_shared.knowledge.facts import UNMARKED_SUFFIX, Fact, require_fact
 from vera_shared.knowledge.queue import Mutation, SourceRef
 from vera_shared.knowledge.sift import is_yes_no, mentions_decision
 from vera_shared.login_codes import may_hold_code
-from vera_shared.projects.rules import VALID_PROJECTS
+from vera_shared.projects.rules import MEMORY_PROJECTS
 from vera_shared.room.personal import private_project
 
 RULE = "rules-3"
@@ -59,7 +59,7 @@ class EventContext:
         if self.private:
             return None
         name = (self.project or "").strip().casefold()
-        if name in VALID_PROJECTS - _NOT_TOPICS:
+        if name in MEMORY_PROJECTS - _NOT_TOPICS:
             return project_topic(name)
         return entity_key(self.author) if self.author else None
 
