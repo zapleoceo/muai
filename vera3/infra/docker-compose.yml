@@ -215,9 +215,7 @@ services:
       OAUTH_PUBLIC_CLIENT_HOSTS: ${OAUTH_PUBLIC_CLIENT_HOSTS:-claude.ai,chatgpt.com}
       # office intake (docs/office-intake.md): "имя:проект:токен,…"; пусто = реестр пуст, /office/v1 отвечает 401
       OFFICE_SERVICE_TOKENS: ${OFFICE_SERVICE_TOKENS:-}
-      # ОТК: 0 — цикл в mcp, 1 — роль движка в dashboard. Один ключ на обе службы.
-      OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
-      # то же значение, что у bot-telegram: PR отсюда сдаётся в автовыпуск без заявки в ОТК
+      # то же значение, что у bot-telegram: по нему сдача отвечает, что PR ушёл в автовыпуск
       OFFICE_AUTO_RELEASE: ${OFFICE_AUTO_RELEASE-academy}
       PM_ENGINE: "${PM_ENGINE:-off}"
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
@@ -481,8 +479,6 @@ services:
       OFFICE_BROKER_RELEASE_OWNER: ${OFFICE_BROKER_RELEASE_OWNER:-}
       # repositories (muai,AIbroker) or single PRs (muai#1290) the server merges itself on a green CI; empty = off. The same value as in mcp
       OFFICE_AUTO_RELEASE: ${OFFICE_AUTO_RELEASE-academy}
-      # the same value as in mcp and dashboard: the bot hands server PRs in for review
-      OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
     # aiogram, лонг-поллинг
     volumes:
       # office-github-token (0400, uid of the bot user): PR of the broker executor branch.
@@ -733,8 +729,6 @@ services:
       # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
       FINANCE_FEED: "${FINANCE_FEED:-off}"
-      # ОТК: 0 — цикл в mcp, 1 — роль движка в dashboard. Один ключ на обе службы.
-      OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
       # Удаление молчащих регистраций (docs/office-lease-identity.md): off | dry_run (только числа в журнал) | on.
       OFFICE_FORGET_SESSIONS: "${OFFICE_FORGET_SESSIONS:-off}"
       PM_ENGINE: "${PM_ENGINE:-off}"

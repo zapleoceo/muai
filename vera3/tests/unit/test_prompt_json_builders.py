@@ -146,7 +146,6 @@ ALLOWED = {
     (SHARED + "hub/connector_reads.py", "spec"): "проверка: описание с секретом отбрасывается",
     (SHARED + "hub/connector_reads.py", "{'source': self.name, 'text': self.text}"): "text скрыт в read_context",
     (SHARED + "hub/connector_reads.py", "{'task': task, 'tools': list(catalog.values())}"): "с секретом не идёт",
-    (SHARED + "room/qa_broker.py", "facts"): "поля скрыты в check",
     (SEARCH, "obs"): "execute_tool отдаёт скрытое",
     (SEARCH, "candidate"): "execute_tool отдаёт скрытое",
     (SEARCH, "t.params_schema"): "схема из кода",

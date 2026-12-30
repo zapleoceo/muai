@@ -19,7 +19,8 @@ from vera_shared.db.models_room import (
     RoomTaskRow,
 )
 from vera_shared.office import pm_engine
-from vera_shared.room.qa import WORKER
+
+WORKER = "office-qa"  # the author of the records of the removed code review
 
 NOW = datetime(2026, 12, 20, 12)
 SHA, OLD_SHA = "a" * 40, "b" * 40

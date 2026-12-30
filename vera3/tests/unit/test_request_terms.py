@@ -1,13 +1,12 @@
 """Просьба из входящих доходит до «сделано», а деньги, люди, удаление и доступ ждут владельца."""
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from bot_telegram import bot, brain
-from dashboard.console import office_pm, pm_brief
+from dashboard.console import office_pm
 from dashboard.console.inbox import dispatch
 from dashboard.console.studio_team import state as st
 from ingestor_gmail.message_parse import _format_event
@@ -41,7 +40,6 @@ from vera_shared.office.question_route import first_responder
 from vera_shared.office.request_terms import OWNER_WAITS, from_owner, terms
 from vera_shared.projects.rules import OWNER_TG_ID
 from vera_shared.room import privacy, questions, tasks
-from vera_shared.room.qa_independence import guarded
 from vera_shared.timeutil import utc_naive_now
 
 ROOM, CARD = "main", "vera-inbox-1"
@@ -239,31 +237,6 @@ def test_the_terms_do_not_turn_every_question_into_one_for_the_owner(owner):
     assert not question_needs_owner("Какой формат файла выбрать?", "Список", step)
     assert not owner_decides("Какой вариант выбрать?", "Список", step)
     assert owner_decides("Какой вариант выбрать?", "Список", step + " Оплатить счёт.")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("owner", [True, False])
-@pytest.mark.parametrize(("work", "money"), [("Собрать список", False), ("Оплатить счёт", True)])
-async def test_the_terms_do_not_make_a_card_about_money(sqlite_db, owner, work, money):
-    await tasks.open_task(room=ROOM, task_id=CARD, agent="office_dashboard", title="Просьба", project="Vera", paths=None,
-                          next_action=f"{work}. {terms(owner=owner)}")
-    async with get_session() as db:
-        assert await guarded(db, await db.get(RoomTaskRow, (ROOM, CARD))) is money
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("field", "content", "money"), [
-    ("Контекст", "Нет", False), ("Зависимости и доступы", "Выдать доступ к серверу", True), ("Нужно", "Оплатить счёт", True)])
-async def test_a_brief_is_judged_by_its_fields_not_by_their_names(sqlite_db, field, content, money):
-    data = {**dict.fromkeys(pm_brief.FIELDS, "Поправить отчёт"), field: content + " сегодня", "complexity": "standard",
-            "model": "sonnet", "qa_required": True, "decision_reason": "Обычная доработка"}
-    row = {"id": CARD, "event_id": 1, "trusted": False, "project": "Vera", "title": "Отчёт", "goal": "Поправить"}
-    step = pm_brief.brief(row, json.dumps(data))["brief"]
-    assert "Зависимости и доступы: " in step
-    await tasks.open_task(room=ROOM, task_id=CARD, agent="office_dashboard", title="Отчёт", project="Vera", paths=None,
-                          next_action=step)
-    async with get_session() as db:
-        assert await guarded(db, await db.get(RoomTaskRow, (ROOM, CARD))) is money
 
 
 FIVE = ("Добавить автора в репозиторий?", "Сделать репозиторий публичным?", "Делать, как просят?", "Удалить навсегда?",

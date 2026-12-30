@@ -63,9 +63,7 @@ async def test_a_hand_in_is_reminded_after_fifteen_minutes(sqlite_db):
             assert (pm._due(row, label, prior, now) is not None) is due
 
 
-@pytest.mark.parametrize("engine", ["0", "1"])
-async def test_a_handed_in_pr_brings_no_review_and_no_reminder_about_it(sqlite_db, monkeypatch, engine):
-    monkeypatch.setenv("OFFICE_QA_ENGINE", engine)
+async def test_a_handed_in_pr_brings_no_review_and_no_reminder_about_it(sqlite_db):
     await tasks.open_task(room="main", task_id="t", title="Fix", project="muai", agent="claude", paths=None)
     await tasks.claim(room="main", task_id="t", agent="claude", lease_seconds=36000)
     answer = await qa_submit.hand_in(room="main", task_id="t", agent="claude", fencing_token=1, repo="muai", pr=5,

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
@@ -31,13 +30,11 @@ class Flag:
     gaps: Mapping[str, str] = field(default_factory=dict)
     #: незнакомое значение останавливает запуск, а не заменяется умолчанием
     strict: bool = False
-    #: значение вне choices, которое тоже допустимо и возвращается как есть
-    pattern: str | None = None
 
     @property
     def allowed(self) -> str:
         if self.kind == "mode":
-            return ", ".join(self.choices) + (f", `{self.pattern}`" if self.pattern else "")
+            return ", ".join(self.choices)
         return {"toggle": "on, off", "number": "число", "text": "текст"}[self.kind]
 
     def parse(self, raw: str) -> str:
@@ -60,6 +57,4 @@ class Flag:
         for choice in choices:
             if low == choice.lower():
                 return choice
-        if self.pattern and re.fullmatch(self.pattern, value):
-            return value
         raise ValueError(value)

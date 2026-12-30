@@ -27,7 +27,6 @@ from vera_shared.inbox.dispatch_core.decide import Ports
 from vera_shared.inbox.dispatch_core.owner_rules import OwnerRules
 from vera_shared.inbox.runtime_rapid import rapid
 from vera_shared.ingest import insert_events
-from vera_shared.room import qa_submit, qa_take, qa_verdict
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.office_notice import manage_notice
 from vera_shared.room.task_events import record_event
@@ -117,7 +116,8 @@ async def card(task_id: str) -> Task | None:
         return await db.get(Task, (ROOM, task_id))
 
 
-async def require_code_review(task_id: str) -> None:
+async def mark_development(task_id: str) -> None:
+    """PM marks a development task. The mark asks for no review."""
     async with get_session() as db:
         await record_event(db, room=ROOM, task_id=task_id, kind="qa_required", agent="office_dashboard",
                            source_kind="service", data={"role": "developer", "qa_required": True})
@@ -158,9 +158,6 @@ class Worker:
         return {"room": ROOM, "task_id": task_id, "agent": EXECUTOR, "fencing_token": self.fence,
                 "instance": self.instance}
 
-    async def submit(self, task_id: str, sha: str) -> int:
-        return (await qa_submit.submit(**self.lease(task_id), repo="muai", pr=1, sha=sha))["revision"]
-
     async def close(self, task_id: str, result: str) -> None:
         """Close the card, then the coordinator permits the report to the owner."""
         assert (await release(**self.lease(task_id), status="done", owner_result=result))["status"] == "done"
@@ -170,11 +167,3 @@ class Worker:
         allowed = await manage_notice(agent=REVIEWER, task_id=task_id, event_id=done, action="allow",
                                       result=result, check="", start="", spent="")
         assert allowed["state"] == "ready"
-
-
-async def review(task_id: str, revision: int, sha: str, *, approved: bool, reason: str) -> str:
-    """Another agent takes the submission and gives a verdict. The proof is what `manual_proof` reads on GitHub."""
-    taken = (await qa_take.take(ROOM, task_id, revision, sha, REVIEWER))["revision"]
-    await qa_take.assignment(ROOM, task_id, taken, REVIEWER, sha)
-    proof = {"ci": 1, "sha": sha, "base": "b" * 40, "ci_status": "success"}
-    return (await qa_verdict.finish(ROOM, task_id, taken, approved, reason, reviewer=REVIEWER, evidence=proof))["status"]

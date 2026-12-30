@@ -27,7 +27,8 @@ from supervision_kit import (
 )
 from vera_shared.db import engine as engine_mod
 from vera_shared.room.attention import Attention
-from vera_shared.room.qa import WORKER
+
+WORKER = "office-qa"  # the author of the records of the removed code review
 
 pytestmark = pytest.mark.asyncio
 LATER = (0, 20, 61, 200, 420)

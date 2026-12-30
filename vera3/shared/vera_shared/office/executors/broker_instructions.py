@@ -51,7 +51,7 @@ def _only_handoff(files: list[dict]) -> bool:
 
 def apply_first(patches: list[str]) -> str:
     return (f"{PROPOSED} ({', '.join(patches)}): до слияния прочитать, выполнить "
-            "`git apply --index <патч>` и `git rm -f <патч>`, закоммитить, дождаться CI и сдать новый SHA на ОТК")
+            "`git apply --index <патч>` и `git rm -f <патч>`, закоммитить, дождаться CI и сдать новый SHA")
 
 
 def _patches(files: Any) -> list[str]:
