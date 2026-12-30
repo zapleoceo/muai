@@ -104,3 +104,30 @@ async def test_open_part_holds_the_card_and_counts_until_the_move_can_finish(ser
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+async def test_board_number_updates_without_covering_title(served, chromium):
+    page, errors = await browser.open_console(chromium, served, 1280)
+    try:
+        result = await page.evaluate("""async () => {
+          const {kanbanBoard} = await import("./static/js/views/kanban.js");
+          const board = kanbanBoard({open: () => {}});
+          document.body.append(board.root);
+          const item = {room:"main", task_id:"own", title:"Длинное название ".repeat(8),
+            state:"waiting", attention_reason:"Ждёт закрытия карточки №222222"};
+          board.update({waiting:[item]});
+          const empty = !board.root.querySelector(".knumber");
+          board.update({waiting:[{...item,task_number:123456}]});
+          const card = board.root.querySelector(".kcard");
+          card.style.width = "220px";
+          const number = card.querySelector(".knumber");
+          const title = card.querySelector(".title").getBoundingClientRect();
+          const box = number.getBoundingClientRect();
+          return [empty, number.textContent, title.right <= box.left, box.top < title.bottom,
+            box.right <= card.getBoundingClientRect().right];
+        }""")
+        assert result == [True, "№123456", True, True, True]
+        assert not errors
+    finally:
+        await page.close()

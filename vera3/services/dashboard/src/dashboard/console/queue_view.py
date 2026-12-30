@@ -131,7 +131,7 @@ def queue_item(item: TaskItem, now: datetime, rules: AreaRules | None = None,
             waits_for = (WaitsFor(kind="owner") if board_wait.actor == "owner" else
                          WaitsFor(kind="external", agent=_text(board_wait.actor)))
     return QueueItem(
-        room=row.room, task_id=row.task_id, title=_text(row.title) or row.task_id,
+        room=row.room, task_id=row.task_id, task_number=row.public_number, title=_text(row.title) or row.task_id,
         project=row.project, area=area_of(row, rules or load_rules()),
         public_route=PublicRouteCard.from_task(row),
         priority=row.priority, state=state, state_label=label, state_since=since,
@@ -334,6 +334,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     if shown[0].board_stage == "work":
         shown[0].forecast_at = estimate.ready_at
     can_close = not live and row.status not in (DONE, CANCELLED)
+    shown[0].task_number = number
     return TaskCard(
         task_number=number, linked=linked, **effort,
         estimate_hours=row.estimate_hours, estimate=estimate,

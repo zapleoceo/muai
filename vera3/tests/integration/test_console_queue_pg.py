@@ -101,6 +101,19 @@ async def test_card_check_reads_only_the_primary_key(pg_db):
     assert "room_tasks_pkey" in plan
 
 
+def _limits_tasks(node: dict) -> bool:
+    # PostgreSQL can implement min(event.id) with Limit on the event index.
+    # Only a Limit whose subtree reads room_tasks bounds the task selection.
+    if node.get("Node Type") == "Limit" and _reads_tasks(node):
+        return True
+    return any(_limits_tasks(child) for child in node.get("Plans", []))
+
+
+def _reads_tasks(node: dict) -> bool:
+    return node.get("Relation Name") == "room_tasks" or any(
+        _reads_tasks(child) for child in node.get("Plans", []))
+
+
 @pytest.mark.asyncio
 async def test_plans_of_the_queue_queries(pg_db, monkeypatch):
     from dashboard import tasks_repo
@@ -110,6 +123,6 @@ async def test_plans_of_the_queue_queries(pg_db, monkeypatch):
     await _seed(pg_db, now)
     monkeypatch.setattr(tasks_repo, "CLOSED_LIMIT", 1)
     plans = await _plans(pg_db, lambda: queue_view("done", now, project="vera", ignore_project_case=True))
-    assert sum('"Limit"' in plan for plan in plans) == 2      # число архива и его страница
+    assert sum(_limits_tasks(json.loads(plan)[0]["Plan"]) for plan in plans) == 2  # число архива и его страница
     assert len(plans) > 2                                     # открытые карточки архив не читают
     assert await _plans(pg_db, lambda: queue_view("work", now, "personal"))

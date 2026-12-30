@@ -62,7 +62,7 @@ export function update(item) {
 }
 
 /** Подпись для сверки: в ней ровно то, что нарисовано. */
-export const cardSig = (item, { mark, near }) => JSON.stringify([item.title, doer(item), timing(item), update(item), statusTitle(item),
+export const cardSig = (item, { mark, near }) => JSON.stringify([item.task_number, item.title, doer(item), timing(item), update(item), statusTitle(item),
   item.area, Boolean(item.revisions?.length), mark, reasonsOf(near)]);
 
 const reasonsOf = (near) => near && [...new Set([...near.values()].flat()
@@ -93,7 +93,8 @@ export function boardCard(item, { open, mark, near, pick }) {
       event.preventDefault();
       go();
     },
-  }, h("p", { class: "title" }, item.title),
+  }, h("div", { class: "kheading" }, h("p", { class: "title" }, item.title),
+    item.task_number ? h("small", { class: "knumber" }, "№" + item.task_number) : null),
   h("p", { class: "kwho", "data-nobody": person.nobody ? "" : null, title: person.model },
     person.nobody || person.kind === "release" ? null : avatar(person.face, person.model),
     h("span", {}, person.nobody && meta && h("small", {}, meta),
