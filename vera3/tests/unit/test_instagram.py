@@ -6,7 +6,7 @@ import asyncio
 import base64
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from vera_hub.instagram_mcp import InstagramConnector
@@ -25,10 +25,15 @@ def provider(tmp_path, monkeypatch):
     cl.login.return_value = True
     monkeypatch.setattr(client, "build", Mock(return_value=cl))
 
-    async def local_run(action, args=None):
-        return await asyncio.to_thread(service._run, action, args or {})
+    async def communicate(payload: bytes) -> tuple[bytes, None]:
+        body = json.loads(payload)
+        result, session = await asyncio.to_thread(
+            service._run, body["action"], body["args"], body["session"]
+        )
+        return json.dumps({"result": result, "session": session}).encode(), None
 
-    monkeypatch.setattr(service, "run", local_run)
+    process = SimpleNamespace(communicate=communicate, returncode=0)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
     return cl
 
 

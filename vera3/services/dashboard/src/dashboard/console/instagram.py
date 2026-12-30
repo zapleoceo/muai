@@ -26,6 +26,8 @@ async def operation(action: str, response: Response, args: dict | None = None) -
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     try:
+        if action == "login":
+            return await service.login(args or {})
         return await service.run(action, args)
     except Exception as exc:
         # The connector list also runs on hosts without the optional worker.
