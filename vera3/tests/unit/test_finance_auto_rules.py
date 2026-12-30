@@ -338,3 +338,30 @@ async def test_journal_shows_only_the_current_accounts(sqlite_db):
     assert await explain_pass.run_rules(fixed(REFS)) == 2
     assert [entry["tx_id"] for entry in await auto_journal.entries({"mono:k1"})] == [4]
     assert await auto_journal.entries(set()) == []
+
+
+async def test_card_repeat_exact_and_revocable(sqlite_db):
+    from dashboard.console.finance import review_queue
+    from vera_shared.finance import repo
+
+    await _seed(sqlite_db)
+    await _set(sqlite_db, "ALTER TABLE fin_transactions ADD COLUMN external_hash TEXT")
+    await _set(sqlite_db, "UPDATE fin_transactions SET op_type='card', external_hash='bybit-card:' || id,"
+               " account_id=2, amount=-5, counterparty_raw='SILPO'")
+    await _set(sqlite_db, "UPDATE fin_transactions SET status='explained', explained_by='owner',"
+               " explanation='Groceries' WHERE id=8")
+    await _set(sqlite_db, "UPDATE fin_transactions SET amount=-5.01 WHERE id=4")
+    await _set(sqlite_db, "UPDATE fin_transactions SET currency='EUR' WHERE id=9")
+    at = utc_naive_now() - timedelta(hours=1)
+    rule = await _answer(sqlite_db, 8, "Groceries", at)
+    await _set(sqlite_db, "UPDATE fin_explain_rules SET auto_from=:at", at=at)
+    row = {"origin": "candidate", "explained_by": "owner_rule", "needs_review": False}
+    assert not review_queue.waiting(row) and not review_queue.settled(row)
+    hashes = ["bybit-card:7", "bybit-card:4"]
+    assert await explain_pass.run_rules(fixed(REFS)) == 1
+    assert await explain_pass.run_rules(fixed(REFS)) == 0
+    assert await repo.card_repeats("bybit:S", hashes) == {"bybit-card:7": "Groceries"}
+    assert await repo.card_repeats("bybit:other", hashes) == {}
+    assert not await repo.owner_explanations(REFS, hashes)
+    await explain_owner_rules.revoke_rule(rule)
+    assert not await repo.card_repeats("bybit:S", hashes)

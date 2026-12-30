@@ -37,7 +37,7 @@ export async function loadSources(s, act, seq){
 
 export function review(s, act) {
   if (!s.drafts) return note(s.sourceError || "Ищем операции в личных источниках…");
-  const open=s.drafts.filter(r=>r.needs_review!==false), quiet=s.drafts.filter(r=>r.needs_review===false&&!r.confirmed).length;
+  const open=s.drafts.filter(r=>r.needs_review!==false), quiet=s.drafts.filter(r=>r.needs_review===false&&!r.confirmed&&r.explained_by!=="owner_rule").length;
   const repeats=open.filter(r=>r.possible_duplicate).length;
   return card(pair(title("На проверку"),bold(String(open.length)+(s.next?" +":""))),
     !s.data.coverage?.length && note("Бюджет ждёт списка разрешённых личных источников."),

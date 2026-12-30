@@ -7,7 +7,7 @@ const dateHeading = new Intl.DateTimeFormat("ru-RU", {day:"numeric", month:"long
 const note = text => h("p", {class:"fin-note"}, text);
 const nonMovement = row => row.origin==="candidate" && ["declined","hold","bill","offer"].includes(row.classification);
 // The server says which proposals need no decision: a refusal or an advert moved no money.
-const settled = row => row.origin==="candidate" && row.needs_review===false && !row.confirmed;
+const settled = row => row.origin==="candidate" && row.needs_review===false && !row.confirmed && row.explained_by!=="owner_rule";
 // Confirmed by the owner is not the same as complete: a missing field is a note, not one more question.
 const confirmed = row => row.origin==="ledger" ? !unknown(row.payer||"self") && !unknown(row.account_owner||"self") : Boolean(row.confirmed);
 const direction = row => nonMovement(row) ? "unknown" : row.origin==="deposit" ? row.poster_direction || "unknown" : row.review==="pending" ? "unknown" : row.origin!=="ledger" && row.classification==="unverified" ? "unknown" :
@@ -91,6 +91,7 @@ function evidenceLabel(row) {
   if(row.possible_duplicate) return "Возможный повтор";
   if(row.origin==="candidate"&&row.preview?.startsWith("Из цитаты")) return "Из цитаты · требует подтверждения";
   if(direction(row)==="unknown") return "Направление не подтверждено";
+  if(row.explained_by==="owner_rule") return ["Разобрано по правилу",row.explanation].filter(Boolean).join(" · ");
   if(row.confirmed) return ["Подтверждено вами",row.explanation].filter(Boolean).join(" · ");
   if(row.origin==="candidate") return "Требует подтверждения";
   if(row.pair) return "В журнале · "+linkedLabel(row.pair);

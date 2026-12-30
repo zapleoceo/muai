@@ -99,12 +99,19 @@ async def allowed(s, tx_id: int, rule: str) -> bool:
     видны здесь, либо дождутся записи и снимут её."""
     await _lock_tx(s, tx_id)
     share = " FOR SHARE OF r" if s.bind.dialect.name == "postgresql" else ""
-    live = await s.scalar(text(
-        "SELECT r.id FROM fin_explain_rules r, fin_transactions t WHERE r.id = :r AND t.id = :t AND NOT r.archived"
+    live = (await s.execute(text(
+        "SELECT r.id, t.op_type, a.provider_ref FROM fin_explain_rules r, fin_transactions t"
+        " JOIN fin_accounts a ON a.id = t.account_id WHERE r.id = :r AND t.id = :t AND NOT r.archived"
         " AND (NOT r.narrowed OR r.account_id = t.account_id)"
         f" AND NOT COALESCE(t.status = 'explained' AND t.explained_by = 'owner', false){share}"),
-        {"r": int(rule.partition(":")[2]), "t": tx_id})
-    return live is not None and tx_id not in await refused(s, [tx_id])
+        {"r": int(rule.partition(":")[2]), "t": tx_id})).first()
+    if live is None or tx_id in await refused(s, [tx_id]):
+        return False
+    if live.op_type == "card" and (live.provider_ref or "").startswith("bybit:"):
+        from vera_shared.finance import card_repeat
+
+        return await card_repeat.eligible(s, tx_id, live.id)
+    return True
 
 
 async def code_from(s) -> datetime | None:

@@ -37,7 +37,8 @@ KEEP_MONTHS = 3
 
 def settled(row: dict) -> bool:
     """Отказ или предложение: денег не двигали, решения не требуют."""
-    return row["origin"] == "candidate" and row.get("needs_review", True) is False and not row.get("confirmed")
+    return (row["origin"] == "candidate" and row.get("needs_review", True) is False
+            and not row.get("confirmed") and row.get("explained_by") != "owner_rule")
 
 
 def waiting(row: dict) -> bool:
@@ -45,7 +46,9 @@ def waiting(row: dict) -> bool:
 
     Подтверждённое владельцем не спрашивают второй раз, даже если у записи нет счёта.
     """
-    if settled(row) or row.get("confirmed") or row.get("classification") == "offer":
+    if row["origin"] == "candidate" and row.get("needs_review", True) is False:
+        return False
+    if row.get("confirmed") or row.get("classification") == "offer":
         return False
     if row["origin"] == "ledger":
         return "unknown" in (row.get("payer"), row.get("account_owner"))
