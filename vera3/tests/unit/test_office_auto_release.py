@@ -339,6 +339,7 @@ async def test_green_deploy_closes_card_on_next_tick_regardless_of_full_run(sqli
     deploy = quick.deploy(None)
     if full != "absent":
         quick.after(full)
+    quick.after(None)["display_title"] = "Superseded background dispatch"
     await quick.tick()
     assert (await _card(sqlite_db)).lease_holder == NAME
 
@@ -404,6 +405,18 @@ async def test_red_full_run_is_not_a_failed_deploy(sqlite_db, quick) -> None:
     quick.after("failure")
     await _ticks(quick, 2)
     assert quick.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME  # выкладки ещё не было
+
+
+async def test_failed_background_is_still_available_separately(quick) -> None:
+    deploy = quick.deploy("success")
+    failed = quick.after("failure")
+    quick.after(None)["display_title"] = "Superseded background dispatch"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(quick)) as http:
+        reader = flow.GitHub(http)
+        receipt = await reader.deployed(quick.rule, MERGE)
+        background = await reader.checked(quick.rule, MERGE)
+    assert receipt.state == "green" and receipt.run["id"] == deploy["id"]
+    assert background.state == "red" and background.run["id"] == failed["id"]
 
 
 async def test_new_commit_needs_its_own_green_run(sqlite_db, hub) -> None:

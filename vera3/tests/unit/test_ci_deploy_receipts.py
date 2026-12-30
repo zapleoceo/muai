@@ -32,7 +32,7 @@ async def test_newer_sim_deploy_rules_out_an_older_success(result):
         assert await ci_resolve._green(http, ci_resolve.SIM, 7, "main", [(10, 1)], [(311, MERGE, 1)]) is None
 
 
-@pytest.mark.parametrize("case", ["ok", "failed", "missing", "invalid", "tie", "duplicate", "short", "limit",
+@pytest.mark.parametrize("case", ["ok", "background", "failed", "missing", "invalid", "tie", "duplicate", "short", "limit",
                                   "stale", "wrong-incident", "missing-incident-time", "count-changed"])
 async def test_retry_on_second_page_needs_a_complete_timeline(case):
     def answer(request):
@@ -56,11 +56,16 @@ async def test_retry_on_second_page_needs_a_complete_timeline(case):
             runs = [] if case == "short" else [
                 {**green, "id": 100 if case == "duplicate" else 2, "run_attempt": 2, "run_started_at": stamp,
                  "conclusion": "failure" if case == "failed" else "success"}]
+            if case == "background":
+                runs[0].update(event="workflow_dispatch", display_title="Full tests of master", conclusion="failure")
         return httpx.Response(200, json={"total_count": count, "workflow_runs": runs})
 
     async with ci_github.client(httpx.MockTransport(answer)) as http:
-        latest = await ci_attempts.latest_deploy(http, ci_resolve.SIM, 7, "main", [(80, 2)])
-        if case == "ok":
+        repo = REPO if case == "background" else ci_resolve.SIM
+        latest = await ci_attempts.latest_deploy(http, repo, 7, "main", [(80, 2)])
+        if case == "background":
+            assert latest and latest["id"] == 100
+        elif case == "ok":
             assert latest and latest["id"] == 2 and latest["run_attempt"] == 2
         else:
             assert latest is None

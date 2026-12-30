@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from vera_shared.office.deploy_runs import is_deploy_run
 from vera_shared.room import qa, qa_landing, qa_source
 from vera_shared.room.github_review import verdict
 from vera_shared.timeutil import parse_iso_naive
@@ -60,7 +61,7 @@ async def _release(repo: str, pull: Row, *, ci_run: Row | None = None) -> Row:
         return {"release": "unverified"}
     path = f"/repos/zapleoceo/{repo}/actions/workflows/deploy.yml/runs"
     runs = (await github._get(path, {"head_sha": tip, "per_page": 100})).json()
-    run = max((r for r in runs["workflow_runs"] if r["event"] in ("push", "workflow_dispatch")
+    run = max((r for r in runs["workflow_runs"] if is_deploy_run(repo, r)
                and r["head_branch"] == "master"
                and r["head_sha"] == tip and r["path"] == ".github/workflows/deploy.yml"),
               key=lambda r: (r["run_number"], r["run_attempt"]), default=None)

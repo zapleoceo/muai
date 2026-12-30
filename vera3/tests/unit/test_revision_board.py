@@ -123,7 +123,11 @@ async def test_deploy_requires_tip_and_job(monkeypatch, event):
                "status": "completed", "conclusion": "success", "run_number": 5, "run_attempt": 2, "id": 97}
         old = {**run, "event": "push", "run_number": 4, "id": 96, "conclusion": "failure"}
         unrelated = {**run, "head_sha": "b" * 40, "run_number": 6, "id": 98}
-        return Mock(json=lambda: {"workflow_runs": [old, unrelated, run]})
+        background = {**run, "event": "workflow_dispatch", "id": 99, "run_number": 7,
+                      "display_title": "Full tests of master", "conclusion": "failure"}
+        superseded = {**background, "id": 100, "run_number": 8, "status": "pending",
+                      "display_title": "Superseded background dispatch"}
+        return Mock(json=lambda: {"workflow_runs": [superseded, background, old, unrelated, run]})
 
     monkeypatch.setattr(github_facts.github, "_get", get)
     jobs = AsyncMock(return_value=[{"name": "deploy", "conclusion": "skipped"}])
