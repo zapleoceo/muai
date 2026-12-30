@@ -1,7 +1,7 @@
 """Взял ли кто-то срочную задачу — по журналу комнаты, и что делать, если нет.
 
 «Взял» — только про ТЕКУЩЕГО держателя: `room_tasks.lease_holder` не `vera`, аренда
-жива (`lease_until` > сейчас), и он получил задачу через `handoff_accept` на текущем
+жива (`lease_until` > сейчас), и он получил задачу через `handoff_accept` или `offer_accepted` на текущем
 `fencing_token` после последнего предложения (аттестованная задача не передаётся: там
 хватает живого `claimed` держателя на текущем токене). Квитанция доставки (ack), старый
 `claimed` агента с истёкшей арендой и сам диспетчер («Взял: vera» не бывает) — не в счёт.
@@ -52,14 +52,14 @@ async def holder_of(s: AsyncSession, room: str, task_id: str,
     events = (await s.execute(
         select(ev.id, ev.kind, ev.agent, ev.fencing_token, ev.data).where(
             ev.room == room, ev.task_id == task_id,
-            ev.kind.in_(("handoff_offer", "handoff_accept", "claimed"))).order_by(ev.id))).all()
+            ev.kind.in_(("handoff_offer", "handoff_accept", "offer_accepted", "claimed"))).order_by(ev.id))).all()
     if attested:  # передача запрещена: dot берёт обычным claim на текущем токене
         claimed = any(e.kind == "claimed" and e.agent == holder
                       and e.fencing_token == row.fencing_token for e in events)
         return (holder if claimed else None), row.status
     last_offer = max((e.id for e in events
                       if e.kind == "handoff_offer" and _is_offer(e.data)), default=0)
-    accepted = any(e.kind == "handoff_accept" and e.agent == holder and e.id > last_offer
+    accepted = any(e.kind in ("handoff_accept", "offer_accepted") and e.agent == holder and e.id > last_offer
                    and e.fencing_token == row.fencing_token for e in events)
     return (holder if accepted else None), row.status
 

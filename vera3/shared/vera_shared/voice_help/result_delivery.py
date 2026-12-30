@@ -61,7 +61,7 @@ async def mark_result_unknown(command_id: str, now: datetime, *, claimed_at: str
             if claimed_at is not None and current.get("at") != claimed_at:
                 return False
             guard = VoiceCommandRow.source.is_(None) if row.source is None else VoiceCommandRow.source == old
-            again = {} if old.get(REPEATED) else {REPEAT_AT: (now + REPEAT_AFTER).isoformat()}
+            again = {} if old.get(REPEATED) or old.get("broker_result_run") else {REPEAT_AT: (now + REPEAT_AFTER).isoformat()}
             res = await s.execute(update(VoiceCommandRow).where(
                 VoiceCommandRow.command_id == command_id, guard,
                 VoiceCommandRow.help_state == "result_pending").values(

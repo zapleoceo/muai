@@ -8,6 +8,7 @@ from vera_shared.office.dispatch import retry_repo
 from vera_shared.office.executors.broker_return_record import record_return
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_run_store import erase_ended
+from vera_shared.office.executors.broker_voice import bind_voice_result
 from vera_shared.office.pm_model_fit import is_architecture
 from vera_shared.room import task_lifecycle, task_progress
 from vera_shared.room.ci_hand_in import HandIn, wait_reason
@@ -38,14 +39,14 @@ async def _mark_temporary(who: LeaseHolder, run: ActiveRun, code: str) -> None:
 
 async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
                       temporary: str | None = None, *, review: str | None = None,
-                      ci: tuple[CiCheck, HandIn] | None = None) -> bool:
+                      ci: tuple[CiCheck, HandIn] | None = None, answer: str | None = None) -> bool:
     """temporary — код временной причины (retry_repo.TEMPORARY): карточку предложат снова.
     review — PR сдан: карточка ждёт проверки, а не помощи. ci — и сначала его полного CI;
     True — это ожидание началось."""
     if temporary in retry_repo.TEMPORARY:
         await _mark_temporary(who, run, temporary)
 
-    async def release(as_status: str) -> bool:
+    async def release(as_status: str, answer: str | None = None) -> bool:
         held = as_status == "blocked"
         async with get_session() as s:
             card = await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance,
@@ -55,12 +56,13 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
             if (as_status in {"open", "blocked"} and note is not None
                     and is_architecture(None, card.note) and not is_architecture(None, note)):
                 checkpoint += " (архитектурная задача)"
+            result = await bind_voice_result(s, card, run, answer) if answer else None
             row = await task_lifecycle.release_held(
-                s, card, status=as_status, note=checkpoint,
+                s, card, status="done" if result else as_status, note=checkpoint, owner_result=result,
                 review=review if held else None, ci=ci if held else None)
         return held and ci is not None and row["waiting_reason"] == wait_reason(ci[0])
     try:
-        waits = await release(status)
+        waits = await release(status, answer)
     except OwnerBlock:  # карточка ждёт владельца: open запрещён, и повтор ничего не изменит
         waits = await release("blocked")
     except TaskBusy:  # заверенная карточка: можно только open, автоподбор её не выдаёт

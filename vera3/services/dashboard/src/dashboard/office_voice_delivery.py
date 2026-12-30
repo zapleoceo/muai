@@ -24,7 +24,7 @@ from vera_shared.voice_help.result_state import RESULT_MAX_ERRORS, parse_since
 SENDING, CHECK, DELIVERED = "sending", "check", "delivered"
 VOICE_STATUS_TEXT = {
     SENDING: "Результат готов. Отправляем в Telegram.",
-    CHECK: "Доставка в Telegram не подтверждена. Нужна проверка.",
+    CHECK: "Доставка в Telegram не подтверждена. PM сверяет квитанцию в течение 15 минут после отметки о сбое.",
     DELIVERED: "Результат доставлен в Telegram.",
 }
 VOICE_PREPARED = "Исполнитель подготовил результат"

@@ -84,6 +84,10 @@ def task_prompt(task: OfferedTask, rules: ExecutorRules | None = None) -> str:
     parts = [f"Office task {task.task_id} (project {task.project})",
              f"Справочник доступов — {guide['url']}\n{guide['request']}", WORKSPACE_RULES, rules.common,
              rules.project, redact_view(task.title or "")]
+    if task.task_id.startswith("help-"):
+        parts.append("Для проверенной голосовой просьбы, полностью решённой без изменения файлов, "
+                     "верни ровно одну строку OWNER_RESULT: <ответ владельцу до 500 знаков>. "
+                     "Если требуется действие, проверка или выпуск, дай обычный отчёт.")
     remarks = task.rework.remarks if task.rework else ()
     if task.rework:
         parts += [redact_view(task.rework.brief), REWORK_RULE if remarks else ""]
