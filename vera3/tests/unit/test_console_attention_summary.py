@@ -62,7 +62,7 @@ def test_voice_delivery_check_is_not_counted():
     assert task_kind(item("blocked", stage="stuck", voice_delivery="check")) is None
 
 
-@pytest.mark.parametrize("state", ["blocked", "stale_progress", "lease_expired", "recovery_hold"])
+@pytest.mark.parametrize("state", ["blocked", "stale_progress", "lease_expired"])
 def test_without_board_stage_standing_states_are_blocked(state):
     assert task_kind(item(state)) == "blocked"
 

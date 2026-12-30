@@ -60,7 +60,7 @@ async def test_one_signal_per_block(sqlite_db):
 async def test_pauses_waits_work_and_backlog(sqlite_db):
     now = utc_naive_now()
     with legacy_jira_cards():
-        for key in ("p", "w", "d", "a", "b", "SINOS-1", "jira", "recover"):
+        for key in ("p", "w", "d", "a", "b", "SINOS-1", "jira"):
             await _block(key)
     await _state("p", "paused")
     async with get_session() as db:
@@ -73,8 +73,6 @@ async def test_pauses_waits_work_and_backlog(sqlite_db):
                 row.waiting_decision_owner = "owner"
             if row.task_id == "jira":
                 row.project = "IT STEP"
-            if row.task_id == "recover":
-                row.recovery_hold = True
     late = now + timedelta(minutes=8)
     assert len(await wd.dispatch_blocked(late)) == 1
     assert len(await wd.dispatch_blocked(late + timedelta(minutes=1))) == 1
@@ -147,7 +145,7 @@ async def test_remarks_return_after_the_signal_once_the_holder_is_gone(sqlite_db
 
 
 @pytest.mark.parametrize("why", [
-    {"recovery_hold": True}, {"waiting_decision_owner": "owner"}, {"pending_handoff_to": "dot"},
+    {"waiting_decision_owner": "owner"}, {"pending_handoff_to": "dot"},
     {"depends_on": ["absent"]}])
 async def test_the_watchdog_does_not_open_a_card_with_its_own_wait(sqlite_db, why):
     """The owner's wait and hold end by their own deadline (wait_expiry), a hand-over and a dependency by their event."""

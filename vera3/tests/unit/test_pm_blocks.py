@@ -326,7 +326,7 @@ async def test_consent_to_a_deletion_is_not_repeated(sqlite_db, engine, reason, 
 
 
 @pytest.mark.parametrize("fields", [
-    {"project": "itstep"}, {"personal": True}, {"auto_pickup": False}, {"priority": 3}, {"recovery_hold": True},
+    {"project": "itstep"}, {"personal": True}, {"auto_pickup": False}, {"priority": 3},
     {"waiting_decision_owner": "owner"}, {"depends_on": ["absent"]}, {"pending_handoff_to": "dot"},
     {"lease_until": utc_naive_now() + timedelta(hours=2)}])
 async def test_a_protected_or_held_card_is_not_read(sqlite_db, engine, fields):
@@ -334,23 +334,6 @@ async def test_a_protected_or_held_card_is_not_read(sqlite_db, engine, fields):
     assert await _event(engine) is None
 
 
-async def test_the_card_is_checked_again_when_the_answer_is_written(sqlite_db, engine):
-    await _rules(f"Блокировка PM: {LINE}")
-    await _block()
-    event = await _event(engine)
-    rule, = _sent(await pm_blocks.prepare(event))["rules"]
-    done = await _run(event, _reply("rule", rule["id"]))
-    async with get_session() as db:
-        (await db.get(RoomTaskRow, ("main", "t"))).recovery_hold = True
-    with pytest.raises(pm_blocks.Held):
-        await _finish(done)
-    assert (await _row()).status == "blocked"
-    assert isinstance(await _run(event, _reply("rule", rule["id"])), roles.Wait)  # a hold does not end the event
-    async with get_session() as db:
-        (await db.get(RoomTaskRow, ("main", "t"))).recovery_hold = False
-    await _finish(await _run(event, _reply("rule", rule["id"])))
-    assert (await _row()).status == "open"
-    assert isinstance(await pm_blocks.prepare(event), roles.Done)
 
 
 async def test_a_bad_reply_is_repeated_and_then_becomes_a_question(sqlite_db, engine):

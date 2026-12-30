@@ -56,7 +56,7 @@ async def _ready(rows: list[Task], now: datetime) -> list[str]:
             label = labels[row.room, row.task_id]
             if label.state == ANSWERED and is_self_pickup(row.project):
                 found.add(row.task_id)
-            if (row.recovery_hold or owner_wait(row) or label.state in {"paused", "needs_owner"}
+            if (owner_wait(row) or label.state in {"paused", "needs_owner"}
                     or label.question_with or label.owner_paused):
                 deadline = row.waiting_until or (
                     (label.since or row.updated_at) + DEFAULT_STALE_WINDOW)

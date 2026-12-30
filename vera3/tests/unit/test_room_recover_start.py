@@ -80,9 +80,9 @@ async def test_g3_recover_changes_only_ownership_and_keeps_owner_block(sqlite_db
         r.depends_on, r.auto_pickup, r.pending_handoff_to = ["X"], True, "codex"
     before = await row()
     await expire()
-    got = await do_recover(tok)
+    await do_recover(tok)
     after = await row()
-    assert (after.fencing_token, after.recovery_hold) == (tok + 1, True)
+    assert after.fencing_token == tok + 1
     assert (after.lease_holder, after.lease_until, after.holder_session, after.holder_account,
             after.pending_handoff_to) == (None,) * 5
     for field in ("status", "owner", "waiting_until", "waiting_reason",
@@ -90,7 +90,6 @@ async def test_g3_recover_changes_only_ownership_and_keeps_owner_block(sqlite_db
                   "next_action", "refs", "note"):
         assert getattr(after, field) == getattr(before, field), field
     assert (await qrow(qid)).status == "open"
-    assert got["recovery_hold"] is True
     [ev] = await events("recovered")
     assert ev["fencing_token"] == tok + 1 and ev["agent"] == "owner"
     assert ev["data"]["source"] == "manual_override" and ev["data"]["proof"] == "owner_attested"
@@ -111,7 +110,7 @@ async def test_g4_recover_field_validation_is_422_class(sqlite_db, over, msg):
     await expire()
     with pytest.raises(ValueError, match=msg):
         await do_recover(tok, **over)
-    assert (await row()).recovery_hold is False and await events("recovered") == []
+    assert await events("recovered") == []
 
 
 async def test_g4_unknown_run_with_other_source_has_no_button(sqlite_db):
@@ -120,7 +119,7 @@ async def test_g4_unknown_run_with_other_source_has_no_button(sqlite_db):
     with pytest.raises(ValueError, match="no proof"):
         await do_recover(tok, stop_source="other", stop_ref="я посмотрел")
     await do_recover(tok, stop_source="other", stop_ref="я посмотрел", run_ref="laptop-7")
-    assert (await row()).recovery_hold is True
+    assert (await row()).lease_holder is None
 
 
 async def test_g4_recover_stale_fencing_and_state_refusals(sqlite_db):
@@ -170,7 +169,6 @@ async def test_g5_start_changes_only_what_is_marked(sqlite_db):
     before = await row()
     await start(tok)  # keep / без галки / keep
     after = await row()
-    assert after.recovery_hold is False
     for field in ("status", "waiting_until", "waiting_reason", "auto_pickup", "fencing_token"):
         assert getattr(after, field) == getattr(before, field), field
     [ev] = await events("start_approved")
@@ -199,20 +197,18 @@ async def test_start_auto_pickup_flag_both_ways(sqlite_db, auto):
     assert (await start(tok, auto_pickup=auto))["auto_pickup"] is (auto == "on")
 
 
-async def test_start_requires_hold_fresh_fencing_and_valid_modes(sqlite_db):
+async def test_start_requires_fresh_fencing_and_valid_modes(sqlite_db):
     tok = (await claim())["fencing_token"]
-    with pytest.raises(recovery.RecoverRefused, match="not_in_recovery_hold"):
-        await start(tok)
+    await start(tok)
     await expire()
     await do_recover(tok)
     with pytest.raises(tasks.StaleLease):
         await start(tok)
     with pytest.raises(ValueError, match="keep"):
         await start(tok + 1, status="done")
-    assert (await row()).recovery_hold is True  # отказы ничего не сняли
+    assert (await row()).lease_holder is None  # отказы ничего не сняли
     await start(tok + 1)
-    with pytest.raises(recovery.RecoverRefused, match="not_in_recovery_hold"):
-        await start(tok + 1)
+    await start(tok + 1)
 
 
 async def test_st20_start_open_with_answered_question_is_422_keep_passes(sqlite_db):
@@ -220,7 +216,7 @@ async def test_st20_start_open_with_answered_question_is_422_keep_passes(sqlite_
     with pytest.raises(recovery.UnresolvedQuestion, match="unresolved_question"):
         await start(tok, status="open")
     after = await row()
-    assert (after.status, after.recovery_hold) == ("blocked", True)
+    assert after.status == "blocked"
     assert (await start(tok, status="keep"))["status"] == "blocked"
 
 
@@ -233,8 +229,7 @@ async def test_start_open_with_open_question_is_also_refused(sqlite_db):
 # ---- ST13 / ST10: вопрос после смерти держателя ---------------------------------------------
 
 async def test_st13_answer_survives_recover_and_new_holder_acks_inherited(sqlite_db):
-    tok, qid = await recovered(with_question=True, answer=True)
-    await start(tok)
+    _, qid = await recovered(with_question=True, answer=True)
     got = await claim("codex", session="sess-2")
     assert got["status"] == "blocked"
     [aq] = got["answered_questions"]
@@ -249,7 +244,7 @@ async def test_st13_answer_survives_recover_and_new_holder_acks_inherited(sqlite
     assert (after.status, after.owner) == ("in_progress", None)
     seq = [k for k in await kinds() if k in {"question", "answered", "recovered",
                                               "start_approved", "claimed", "ack_answer"}]
-    assert seq == ["claimed", "question", "answered", "recovered", "start_approved",
+    assert seq == ["claimed", "question", "answered", "recovered",
                    "claimed", "ack_answer"]
     async with get_session() as s:
         answers = (await s.execute(select(RoomTaskAnswerRow))).scalars().all()

@@ -174,7 +174,7 @@ async def test_an_expired_task_is_reopened(sqlite_db):
     late = utc_naive_now() + timedelta(hours=3)
     await watchdog.run_once(late)
     r = await row_of("W8")
-    assert (r.status, r.lease_holder, r.recovery_hold) == ("open", None, False)
+    assert (r.status, r.lease_holder) == ("open", None)
     [notice] = await messages.history(room="main", task_id="W8", limit=10)
     assert notice["to"] is None and "claim" in notice["body"]
 

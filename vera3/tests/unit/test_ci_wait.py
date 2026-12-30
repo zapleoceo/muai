@@ -234,7 +234,7 @@ async def test_live_lease_is_neither_asked_about_nor_lost(sqlite_db, github):
     assert (await card()).lease_holder == "claude"
 
 
-@pytest.mark.parametrize("case", ["owner_pause", "priority", "hold", "question", "review", "dependency", "personal",
+@pytest.mark.parametrize("case", ["owner_pause", "priority", "question", "review", "dependency", "personal",
                                   "work", "other_lease", "replaced"])
 async def test_a_card_held_by_something_else_stays_and_costs_no_requests(sqlite_db, github, case):
     await held(CARD)
@@ -249,7 +249,7 @@ async def test_a_card_held_by_something_else_stays_and_costs_no_requests(sqlite_
         await held(DEP)
     if case == "replaced":
         await wait("жду тесты PR")
-    await change(CARD, **{"priority": {"priority": 3}, "hold": {"recovery_hold": True},
+    await change(CARD, **{"priority": {"priority": 3},
                           "dependency": {"depends_on": [DEP]}, "personal": {"personal": True},
                           "work": {"project": "itstep"}, "other_lease": {"fencing_token": 2}}.get(case, {}))
     github.runs, github.calls = [ci_run()], []

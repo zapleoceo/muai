@@ -37,7 +37,7 @@ async def source_holds(db: AsyncSession, cards: Iterable[Task]) -> dict[str, tup
                   and card.fencing_token == 0 and not card.lease_holder and not card.auto_pickup
                   and card.responsible == card.waiting_decision_owner == PM_WAITING_ASSIGNEE
                   and card.waiting_until is None and card.waiting_reason
-                  and not card.depends_on and not card.pending_handoff_to and not card.recovery_hold
+                  and not card.depends_on and not card.pending_handoff_to
                   and not is_personal(card)]
     policies = await pm_rows(db, candidates)
     found = {}

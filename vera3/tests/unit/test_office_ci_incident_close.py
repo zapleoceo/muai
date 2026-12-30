@@ -310,7 +310,7 @@ async def test_unproven_stays_open(sqlite_db, github, spoil):
     assert (await card(sqlite_db)).status == "open"
 
 
-@pytest.mark.parametrize("fields", [{"recovery_hold": True}, {"waiting_decision_owner": "owner",
+@pytest.mark.parametrize("fields", [{"waiting_decision_owner": "owner",
                                                              "waiting_reason": "ждём"},
                                     {"pending_handoff_to": "dot"}])
 async def test_paused_card_stays(sqlite_db, github, fields):

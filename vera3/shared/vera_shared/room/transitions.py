@@ -104,7 +104,6 @@ def give_lease(row: RoomTaskRow, agent: str, *, until: datetime, session: str | 
     row.lease_holder, row.lease_until = agent, until
     row.holder_session, row.holder_account = session, account
     row.holder_instance, row.holder_epoch = instance, epoch
-    row.recovery_hold = False  # иначе PM и сторож обходили бы карточку, которую уже ведут
 
 
 def left_by(row: RoomTaskRow) -> dict[str, Any]:
