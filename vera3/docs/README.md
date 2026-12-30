@@ -42,6 +42,8 @@
 | [media-worker.md](./media-worker.md) | Распознавание фото/голоса, повторы и деградация |
 | [media-requeue.md](./media-requeue.md) | Уход за очередью медиа: какой шаг в каком модуле |
 | [knowledge-wiki.md](./knowledge-wiki.md) | Единый слой знаний и сквозная очередь фактов |
+| [Справочник международной логистики](./logistics-international-contacts.md) | Публичные контакты и порядок эскалации, черновики VN/UA/EN |
+| [Проверка контактов и передача PM](./logistics-contacts-verification.md) | Источники, ограничения WhatsApp и Wiki, приёмка поручения |
 | [memory-entry.md](./memory-entry.md) | Память: один вход «запомни» и «найди» |
 | [links.md](./links.md) | Связи событий с людьми (`event_entities`) |
 | [identity.md](./identity.md) | Один человек сквозь каналы |
