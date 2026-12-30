@@ -7,6 +7,9 @@ from urllib.parse import urlsplit
 
 from vera_shared.hub.names import PROJECTS, HubNameError, valid_category, valid_slug
 
+TORRENT_SOURCES = ("releases.ubuntu.com", "cdimage.debian.org", "thepiratebay.org",
+                   "uindex.org", "1337x.to")
+
 HTTP_AUTH = ("none", "bearer", "header", "url", "oauth")
 STDIO_AUTH = ("none", "env")
 _HEADER = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
@@ -37,6 +40,8 @@ class UpstreamSpec:
     direct_for: list[str] = field(default_factory=list)
     cache_ttl_s: int = 60
 
+    torrent_sources: list[str] | None = None
+
     def validate(self) -> UpstreamSpec:
         if self.project not in PROJECTS:
             raise HubNameError(f"unknown project {self.project!r}")
@@ -46,6 +51,11 @@ class UpstreamSpec:
             raise HubNameError("timeout_s must be 1..120")
         if not 1 <= self.max_concurrency <= 16:
             raise HubNameError("max_concurrency must be 1..16")
+        if self.torrent_sources is not None:
+            sources = self.torrent_sources
+            if ((self.project, self.slug) != ("vera", "torrent")
+                    or len(set(sources)) != len(sources) or set(sources) - set(TORRENT_SOURCES)):
+                raise HubNameError("invalid torrent source selection")
         self._check_catalog()
         if self.transport == "http":
             self._check_http()

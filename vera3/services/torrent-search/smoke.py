@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastmcp import Client
-from server import api, server
+from server import server
 
 
 async def check() -> None:
@@ -20,7 +20,7 @@ async def check() -> None:
             '<a href="debian-13.8.0-amd64-netinst.iso.torrent">Debian</a>'
         ))
         with (
-            patch.object(api, "search_torrents_with_outcomes", find),
+            patch("server.search_torrents_detailed", find),
             patch("official_sources._listing", listing),
         ):
             reply = await client.call_tool("search_torrents", {"query": "Debian netinst"})
@@ -28,6 +28,11 @@ async def check() -> None:
             assert result["torrent_url"].endswith("debian-13.8.0-amd64-netinst.iso.torrent")
             assert result["download_reference_status"] == "available"
             assert result["license"] == "unknown"
+            with patch("server.get_http_headers", return_value={"x-vera-torrent-sources": "off"}):
+                calls = find.await_count, listing.await_count
+                disabled = await client.call_tool("search_torrents", {"query": "Debian netinst"})
+                assert disabled.data == {"results": [], "sources": []}
+                assert (find.await_count, listing.await_count) == calls
 
 
 if __name__ == "__main__":
