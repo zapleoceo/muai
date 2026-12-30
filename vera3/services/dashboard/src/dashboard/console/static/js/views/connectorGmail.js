@@ -1,5 +1,6 @@
 /** Ящики Gmail: что Вера может в каждом и повторный вход в этот же ящик. */
-import { h } from "../dom.js";
+import { box as group, h, sub } from "../kit.js";
+import { connectLink } from "./connectorCard.js";
 
 const access = box => {
   if (box.state === "expired") return "Доступ закончился";
@@ -9,13 +10,11 @@ const access = box => {
 };
 
 export function gmailMailboxes(row, view) {
-  return h("ul", {class:"mailboxes", "aria-label":"Ящики Gmail"}, ...row.mailboxes.map(box =>
-    h("li", {"data-mailbox":box.id},
-      h("div", {}, h("strong", {}, box.name), h("span", {class:"muted"}, access(box))),
-      row.connect && box.reconnect && h("a", {href:row.connect + "/" + box.id, target:"_blank", rel:"noreferrer",
-        class:"connector-start", "aria-label":"Переподключить " + box.name,
-        onclick:() => {
-          view.pending = view.key = row.key;
-          view.render();
-        }}, "Переподключить"))));
+  return h("ul", {class:"cn-list", "aria-label":"Ящики Gmail"}, ...row.mailboxes.map(box => {
+    const link = row.connect && box.reconnect && connectLink(box.state === "expired" ? "Войти" : "Переподключить",
+      row.connect + "/" + box.id, row.key, view, box.state === "expired" && !view.pending ? "primary" : "plain");
+    if (link) link.setAttribute("aria-label", "Переподключить " + box.name);
+    return h("li", {class:"cn-entry", "data-mailbox":box.id},
+      group("copy", h("b", {}, box.name), sub(access(box))), link);
+  }));
 }

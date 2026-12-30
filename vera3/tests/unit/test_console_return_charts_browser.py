@@ -67,7 +67,7 @@ async def test_touch_targets_keep_the_full_height(served, chromium):  # noqa: F8
     for section, selector in [
         ("summary", ".gantt-period button"),
         ("inbox", ".inbox-header > button.primary"),
-        ("connectors", ".connector-filters button"),
+        ("connectors", ".cn-page :is(.cn-open, .toolbar button)"),
         ("finance", ".fin-tabs button"),
         ("sniffer", ".sn-tabs a"),
     ]:

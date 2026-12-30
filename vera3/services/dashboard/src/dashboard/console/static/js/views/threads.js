@@ -1,57 +1,83 @@
-/** Official Threads connection and the read-only acceptance probe. */
+/** Личный профиль Threads: официальный вход и проверка чтения. */
 import { api } from "../api.js";
-import { h } from "../dom.js";
+import { box, button, fill, getStored, h, remember } from "../kit.js";
+import { note } from "./connectorRow.js";
 
-export function threadsPanel() {
-  const status = h("p", {}, "Проверяем подключение Threads…");
-  const secret = h("input", {type:"password", autocomplete:"new-password", "aria-label":"Секретный ключ Threads"});
+const NAME = "threads-name";
+const HOSTS = ["threads.net", "www.threads.net", "threads.com", "www.threads.com"];
+const METRICS = {views:"Просмотры", likes:"Лайки", replies:"Ответы", reposts:"Репосты", quotes:"Цитаты", shares:"Отправки"};
+
+function postLink(address) {
+  try {
+    const url = new URL(address);
+    if (url.protocol === "https:" && HOSTS.includes(url.hostname))
+      return h("a", {href:url.href, target:"_blank", rel:"noopener noreferrer"}, "Открыть в Threads");
+  } catch { /* Без ссылки пост всё равно показываем. */ }
+  return null;
+}
+
+const post = item => h("li", {class:"cn-post"}, h("p", {}, item.text || "Медиа"),
+  h("dl", {}, ...(item.insights?.data || []).map(({name, values}) =>
+    h("div", {}, h("dt", {}, METRICS[name] || name), h("dd", {}, String(values?.[0]?.value ?? "—"))))),
+  postLink(item.permalink));
+
+export function threadsAccount(changed) {
+  let status = "checking", configured = null;
+  const state = h("div", {class:"stack"}, note("Проверяем подключение…"));
   const result = h("div", {class:"stack", role:"status", "aria-label":"Результат проверки Threads"});
-  const connect = h("button", {type:"button", class:"primary", onclick:async () => {
-    connect.disabled = true;
-    try { location.assign((await api.threadsConnect()).url); }
-    catch (error) { result.textContent = error.message; connect.disabled = false; }
-  }}, "Подключить Threads");
-  const save = h("button", {type:"button", class:"primary", onclick:async () => {
-    save.disabled = true;
-    try {
+  const secret = h("input", {type:"password", autocomplete:"new-password", required:true, "aria-label":"Секретный ключ Threads"});
+  const save = h("button", {type:"submit"}, "Сохранить ключ");
+  const keyTitle = h("summary", {});
+  const key = h("details", {}, keyTitle, h("form", {class:"connector-form", onsubmit:event => {
+    event.preventDefault();
+    run(save, async () => {
       await api.threadsSecret(secret.value);
       secret.value = "";
       await refresh();
-    } catch (error) { result.textContent = error.message; }
-    finally { save.disabled = false; }
-  }}, "Сохранить ключ");
-  const probe = h("button", {type:"button", class:"ghost", onclick:async () => {
-    probe.disabled = true;
+    });
+  }}, h("label", {}, "Секретный ключ приложения", secret), box("toolbar", save)));
+  const connect = button("", () => run(connect, async () => location.assign((await api.threadsConnect()).url)));
+  const probe = button("Проверить", () => run(probe, async () => {
     result.textContent = "Читаем профиль, три последних поста и статистику…";
-    try {
-      const data = await api.threadsProbe();
-      result.replaceChildren(h("p", {}, "Профиль: @" + data.profile.username),
-        ...data.posts.map(post => {
-          let link = null;
-          try {
-            const url = new URL(post.permalink);
-            if (url.protocol === "https:" && ["threads.net", "www.threads.net", "threads.com", "www.threads.com"].includes(url.hostname))
-              link = h("a", {href:url.href, target:"_blank", rel:"noopener noreferrer"}, "Открыть пост в Threads");
-          } catch { /* Missing permalinks do not prevent displaying the read result. */ }
-          const metrics = (post.insights?.data || []).map(item =>
-            item.name + ": " + (item.values?.[0]?.value ?? "—")).join(" · ");
-          return h("article", {}, h("p", {}, post.text || "Медиа"), link, h("p", {}, metrics));
-        }), h("p", {}, "Проверка чтения выполнена. Постов: " + data.posts.length));
-    } catch (error) { result.textContent = error.message; }
-    finally { probe.disabled = false; }
-  }}, "Проверить профиль и три поста");
+    const {profile, posts} = await api.threadsProbe();
+    remember(NAME, profile.username);
+    changed();
+    fill(result, h("h3", {}, "Последние посты @" + profile.username),
+      posts.length ? h("ul", {class:"cn-list"}, ...posts.map(post)) : note("Постов пока нет."));
+  }), "plain");
+
+  async function run(control, work) {
+    control.disabled = true;
+    result.replaceChildren();
+    try { await work(); } catch (error) { result.textContent = error.message; }
+    finally { control.disabled = false; }
+  }
   async function refresh() {
     try {
       const data = await api.threadsStatus();
-      connect.disabled = !data.configured;
-      probe.disabled = !data.connected;
-      status.textContent = data.connected
-        ? "Threads подключён. Токен действует до " + new Date(data.expires_at * 1000).toLocaleDateString()
-        : data.configured ? "Ключ сохранён. Подтвердите вход в Threads." : "Вставьте секретный ключ приложения Threads BEER AI.";
-    } catch (error) { status.textContent = error.message; }
+      status = data.connected ? "ok" : data.configured ? "login" : "off";
+      fill(state, h("p", {}, data.connected
+        ? "Вход действует до " + new Date(data.expires_at * 1000).toLocaleDateString("ru-RU") + ". Публикации выходят от вашего имени."
+        : data.configured ? "Ключ сохранён. Подтвердите вход в Threads."
+          : "Вставьте секретный ключ приложения Threads BEER AI."));
+      connect.textContent = data.connected ? "Войти заново" : "Войти в Threads";
+      connect.className = data.connected ? "plain" : "primary";
+      connect.hidden = !data.configured;
+      probe.hidden = !data.connected;
+      save.className = data.configured ? "plain" : "primary";
+      keyTitle.textContent = data.configured ? "Сменить ключ" : "Ключ приложения";
+      if (configured !== data.configured) key.open = !data.configured;
+      configured = data.configured;
+    } catch (error) {
+      status = "down";
+      fill(state, h("p", {}, error.message));
+    }
+    changed();
   }
   void refresh();
-  return h("section", {class:"tile stack"}, h("h2", {}, "Threads"),
-    h("p", {}, "Личный профиль владельца. Публикации выходят от его имени."), status,
-    h("label", {}, "Секретный ключ приложения Threads", secret), save, connect, probe, result);
+  const node = h("div", {class:"stack"}, state, box("toolbar", connect, probe), result, key);
+  return {refresh, row:() => {
+    const name = getStored(NAME, "");
+    return {key:"threads", title:"Threads", sub:name ? "@" + name : "Личный профиль", status, node:() => node};
+  }};
 }

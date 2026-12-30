@@ -1,15 +1,31 @@
-import { h } from "../dom.js";
-import { icon } from "../kit.js";
-import { deviceActions, deviceInfo } from "./connectorDevices.js";
-import { zaloDetails } from "./connectorZalo.js";
-import { PERSONAL_ZALO, personalZaloDetails } from "./connectorZaloPersonal.js";
+/** Карточка аккаунта: состояние, что с ним делать, подробности и кнопки. Синяя кнопка одна — главная. */
+import { connectorLabel, connectorStatus } from "../connector-states.js";
+import { box, button, h, icon } from "../kit.js";
+import { deviceActions, deviceFacts } from "./connectorDevices.js";
 import { gmailMailboxes } from "./connectorGmail.js";
+import { note, question, statusMark } from "./connectorRow.js";
 import { telegramAccounts } from "./connectorTelegram.js";
 import { refusedNote, whatsappAccounts } from "./connectorWhatsApp.js";
+import { zaloDetails } from "./connectorZalo.js";
+import { PERSONAL_ZALO, personalZaloDetails } from "./connectorZaloPersonal.js";
 
-import { rowKey, descriptions, states, attention, connected, btn, line, note } from "./connectorCatalog.js";
+/** Источники экрана и их суть одной строкой. */
+export const PURPOSE = {
+  listener:"Голос с ноутбука", whatsapp:"Личные и групповые чаты", telegram:"Личные диалоги",
+  gmail:"Почта Google", slack:"Каналы и обсуждения", zalo:"Официальный аккаунт", [PERSONAL_ZALO]:"Личные и групповые чаты",
+};
+/** Проверку OA запускает владелец, поэтому давняя проверка не сбой. */
+export const statusOf = s => s.key === "zalo" && s.state === "stale" ? "ok" : connectorStatus(s.state);
+const guides = {
+  listener:"Для старых установок без кода статус устройства неизвестен. Голосовой сервис работает отдельно.",
+  whatsapp:"Подключите WhatsApp с телефона через QR-код. Приём идёт на сервере, даже когда ноутбук выключен.",
+  telegram:"Введите номер основного аккаунта в защищённой форме. После входа можно добавить другие аккаунты.",
+  gmail:"Выберите нужный ящик в Google и разрешите доступ. Если вход отменён или срок подтверждения истёк, откройте форму заново.",
+  slack:"Используйте пользовательский доступ в защищённой форме Веры. Доступ бота не подходит.",
+};
 
-function hint(s, guide) {
+function hint(s) {
+  const guide = guides[s.key];
   if (s.state === "unknown") return "Не удалось прочитать состояние. Обновите статус, прежде чем менять доступ.";
   if (s.key === "listener") {
     if (s.state === "online") return "Имя устройства появится после подтверждения установки.";
@@ -26,7 +42,7 @@ function hint(s, guide) {
   if (s.key === "whatsapp") {
     if (!s.server) return "Серверная привязка пока недоступна.";
     if (s.delivery_error) return "Доставка задерживается. Приёмник повторит попытку автоматически.";
-    if (s.state === "connected") return "Сведения о доступной истории — в данных устройства. Для отключения выйдите из связанного устройства на телефоне.";
+    if (s.state === "connected") return "Для отключения выйдите из связанного устройства на телефоне.";
     if (s.state === "connecting") return "Устанавливаем связь. Обновите статус через несколько секунд.";
     if (s.linked) return "Проверьте связанные устройства на телефоне и обновите статус.";
     return guide;
@@ -34,74 +50,71 @@ function hint(s, guide) {
   if (!s.connect) return "Вход недоступен. Для подключения нужна настройка сервера.";
   if (s.state === "partial") return "Работают " + s.usable + " из " + s.active + ". Войдите ещё раз в ящики, которым нужен доступ.";
   if (s.state === "error") return "Последний опрос завершился ошибкой. Проверьте доступ и обновите статус.";
-  if (s.state === "connected") return s.key === "gmail" ? "Активных ящиков — " + s.usable + "." : "В Вере включён доступ. Доставка сообщений проверяется отдельно.";
+  if (s.state === "connected") return s.key === "gmail" ? null : "В Вере включён доступ. Доставка сообщений проверяется отдельно.";
   return guide;
 }
 
-export function connectorCard(s, view) {
-  const selected = view.key === rowKey(s);
-  const heading = h("h2", {}, s.title);
-  const status = h("span", {class:"connector-state"}, states[s.state] || states.unknown);
-  const panel = h("article", {"data-connector":rowKey(s), tabIndex:-1, class:selected ? "chosen" : "",
-    "data-tone":attention(s) ? "warn" : connected(s) ? "ok" : "off", "aria-label":s.title},
-    line(heading, status));
-  if (s.key === "zalo") {
-    status.textContent = "OA · " + (states[s.state] || states.unknown);
-    panel.append(...zaloDetails(s, view));
-    return panel;
-  }
-  if (s.key === PERSONAL_ZALO) {
-    panel.append(...personalZaloDetails(s, view));
-    return panel;
-  }
-  if (s.key === "telegram" && s.accounts?.length) {
-    panel.append(...telegramAccounts(s, view, states));
-    return panel;
-  }
-  if (s.key === "whatsapp" && s.accounts?.length) {
-    panel.append(...whatsappAccounts(s, view, states));
-    return panel;
-  }
-  const [type, purpose, guide] = descriptions[s.key];
-  panel.append(deviceInfo(s),
-    ...(s.key === "listener" ? [] : [h("div", {}, h("strong", {}, type), note(purpose))]), h("p", {}, hint(s, guide)));
-  if (s.key === "whatsapp" && s.rejected > 0) panel.append(refusedNote(s));
-  if (s.key === "listener") {
-    const actions = deviceActions(s, view);
-    if (actions) panel.append(actions);
-    return panel;
-  }
-  if (s.mailboxes?.length) panel.append(gmailMailboxes(s, view));
-  const actions = line();
+/** Вход идёт в новой вкладке. Карточка ждёт, пока владелец вернётся и проверит результат. */
+export function connectLink(text, href, key, view, cls = "plain") {
+  return h("a", {href, target:"_blank", rel:"noreferrer", class:cls, onclick:() => {
+    view.pending = key;
+    if (view.body()) view.render();
+    else view.open(key);
+  }}, text, icon("external", 14));
+}
+
+/** Кнопка на строке: сразу форма входа, если понятно, какой аккаунт её ждёт, иначе карточка. */
+export function loginLink(s, view, title) {
+  const lost = s.mailboxes?.filter(box => box.reconnect && box.state === "expired")
+    ?? s.accounts?.filter(account => account.active && account.state !== "connected");
+  const id = lost?.length === 1 ? "/" + lost[0].id : "";
+  const link = s.connect && (id || !lost?.length) ? connectLink("Войти", s.connect + id, s.key, view)
+    : button("Войти", () => view.open(s.key), "plain");
+  link.replaceChildren("Войти");
+  link.setAttribute("aria-label", "Войти: " + title);
+  return link;
+}
+
+/** Источник без списка аккаунтов: один вход и одно отключение. */
+function catalogDetails(s, view) {
+  const actions = [], calm = view.pending || s.state === "connected" || s.state === "partial";
   if (s.key === "whatsapp" && s.server && !s.linked && s.state !== "unknown") {
-    actions.append(btn("Подключить WhatsApp", () => view.edit("whatsapp", s), "primary"));
+    actions.push(button("Подключить WhatsApp", () => view.edit("whatsapp", s), "primary"));
   }
-  const showForm = s.connect && s.state !== "unknown";
-  if (showForm) {
-    const title = s.mailboxes?.length ? "Добавить ящик" : s.state === "new" ? "Подключить" : "Переподключить";
-    const link = h("a", {href:s.connect, target:"_blank", rel:"noreferrer", class:"connector-start",
-      onclick:() => {
-        view.pending = view.key = s.key;
-        view.render();
-      }}, title, icon("external", 14));
-    actions.append(link);
+  if (s.connect && s.state !== "unknown") {
+    const text = s.mailboxes?.length ? "Добавить ящик" : s.state === "new" ? "Подключить" : "Переподключить";
+    actions.push(connectLink(text, s.connect, s.key, view, calm || s.mailboxes?.length ? "plain" : "primary"));
   }
-  if (s.disconnect) actions.append(btn("Отключить", () => view.confirm(s.key), "danger"));
-  if (view.pending === s.key) {
-    panel.append(note("Завершите вход в открытой вкладке. Если отказались или срок истёк, начните заново. Существующий доступ сохранится."));
-    actions.append(btn("Продолжить проверку", () => view.check(s.key), "primary"));
-  } else if (attention(s) || s.state === "connecting") {
-    actions.append(btn("Проверить статус", () => view.check(s.key)));
-  }
-  if (view.confirming === s.key) {
-    const extra = s.key === "slack" && "Серверный доступ Slack, если он задан отдельно, сохранится.";
-    const yes = btn("Подтвердить отключение", () => view.stop(s), "danger");
-    const cancel = btn("Отмена", () => view.confirm(null));
-    yes.disabled = cancel.disabled = view.busy;
-    panel.append(h("div", {class:"connector-confirm", role:"group", "aria-label":"Отключение"},
-      h("strong", {}, "Отключить " + s.title + "?"),
-      h("p", {}, "Все активные подключения в Вере (" + s.active + ") будут выключены. История сохранится. Доступ у провайдера не отзывается."),
-      extra && note(extra), line(cancel, yes)));
-  } else if (actions.childElementCount) panel.append(actions);
-  return panel;
+  const text = hint(s);
+  return {actions, body:[text && h("p", {}, text), s.key === "whatsapp" && refusedNote(s),
+    s.mailboxes?.length > 0 && gmailMailboxes(s, view), deviceFacts(s)],
+  danger:s.disconnect && {title:"Отключить " + s.title + "?", run:() => view.stop(s),
+    text:"Все активные подключения в Вере (" + s.active + ") будут выключены. История сохранится. Доступ у провайдера не отзывается." +
+      (s.key === "slack" ? " Серверный доступ Slack, если он задан отдельно, сохранится." : "")}};
+}
+
+function detailsOf(s, view) {
+  if (s.key === "zalo") return zaloDetails(s, view);
+  if (s.key === PERSONAL_ZALO) return personalZaloDetails(s, view);
+  if (s.key === "telegram" && s.accounts?.length) return telegramAccounts(s, view);
+  if (s.key === "whatsapp" && s.accounts?.length) return whatsappAccounts(s, view);
+  if (s.key === "listener") return {body:[h("p", {}, hint(s)), deviceFacts(s)], ...deviceActions(s, view)};
+  return catalogDetails(s, view);
+}
+
+/** @returns {Node[]} состояние, итог последнего действия, содержимое и кнопки */
+export function connectorDetails(s, view) {
+  const {body, actions = [], danger} = detailsOf(s, view);
+  const key = s.id ? s.key + "-" + s.id : s.key, pending = view.pending === key;
+  const off = {disabled:view.busy}, status = statusOf(s), risky = actions.filter(node => node?.classList?.contains("danger"));
+  const label = connectorLabel(s.state), plain = status === "ok" && s.state !== "online" || status === "off" && s.state !== "unlisted" && s.state !== "unsupported";
+  return [statusMark(status), !plain && h("p", {}, label + "."),
+    view.message && h("p", {role:"status", class:"connector-notice"}, view.message), ...body,
+    pending && note("Завершите вход в открытой вкладке. Если отказались или срок истёк, начните заново. Существующий доступ сохранится."),
+    danger && view.confirming === key
+      ? question(danger.title, danger.text, Object.assign(button("Отмена", () => view.confirm(null), "plain"), off),
+        Object.assign(button("Подтвердить отключение", danger.run, "plain danger"), off))
+      : box("toolbar", ...actions.filter(node => !risky.includes(node)),
+        button(pending ? "Продолжить проверку" : "Проверить статус", () => view.check(key), pending ? "primary" : "plain"),
+        ...risky, danger && button("Отключить", () => view.confirm(key), "plain danger"))];
 }

@@ -1,9 +1,8 @@
 /** Только OA. Личный вход: connectorZaloPersonal.js. */
 import { api } from "../api.js";
-import { h } from "../dom.js";
+import { box, button, h } from "../kit.js";
+import { note } from "./connectorRow.js";
 
-const note = text => h("p", {class:"muted"}, text);
-const button = (text, onclick, cls = "") => h("button", {type:"button", onclick, class:cls}, text);
 const link = (title, href) => h("a", {href, target:"_blank", rel:"noreferrer noopener"}, title);
 const issues = {
   denied:"Zalo отклонил доступ. Проверьте права приложения и получите новый OA Access Token.",
@@ -18,13 +17,11 @@ const issues = {
 const revokeNote = "Чтобы отозвать права у самого приложения, откройте OA Manager, выберите нужный OA и отмените доступ приложения в списке авторизованных приложений.";
 
 export function zaloDetails(s, view) {
-  const actions = h("div", {class:"connector-line"});
-  const start = mode => () => view.edit(mode, s);
+  const start = (text, mode, cls = "plain") => button(text, () => view.edit(mode, s), cls);
   let hint = "Подключить можно только официальный аккаунт организации. Нужны права администратора OA и приложения Zalo.";
-  if (s.version == null) {
-    hint = "Не удалось прочитать состояние OA. Обновите статус.";
-    actions.append(button("Обновить статус", () => view.check("zalo")));
-  } else {
+  const actions = [];
+  if (s.version == null) hint = "Не удалось прочитать состояние OA. Обновите статус.";
+  else {
     if (s.state === "unknown") hint = "Сохранённый доступ недоступен. Замените его или удалите из Веры.";
     if (s.state === "connected") hint = "При последней проверке Zalo подтвердил доступ к сведениям об OA.";
     if (s.state === "stale") hint = "С последней проверки прошло более пяти минут. Проверьте доступ к OA заново.";
@@ -32,20 +29,16 @@ export function zaloDetails(s, view) {
     if (s.state === "inactive") hint = "Доступ удалён из Веры. " + revokeNote;
     if (s.issue && (s.state === "error" || s.issue === "denied")) hint = issues[s.issue];
     if (!s.ready) hint = issues.setup;
-    if (s.ready && s.stored && !["expired","unknown"].includes(s.state)) {
-      actions.append(button("Проверить доступ", start("check")));
-    }
-    if (s.ready) actions.append(button(s.stored || s.state === "expired" ? "Переподключить OA" : "Подключить OA", start("connect"), "primary"));
-    if (s.stored) actions.append(button("Отозвать в Вере", start("revoke"), "danger"));
+    const usable = s.stored && !["expired", "unknown"].includes(s.state);
+    if (s.ready) actions.push(usable && start("Проверить доступ", "check"),
+      start(s.stored || s.state === "expired" ? "Переподключить OA" : "Подключить OA", "connect", usable ? "plain" : "primary"));
+    if (s.stored) actions.push(start("Отозвать в Вере", "revoke", "plain danger"));
   }
-  return [
-    h("div", {}, h("strong", {}, "Личный Zalo"), note(s.personal === "separate" ? "Личные чаты подключаются отдельно, в соседней карточке «Личный Zalo»." :
-      "Личные чаты подключить нельзя. Вход через Zalo Social не открывает переписку.")),
-    h("div", {}, h("strong", {}, "Zalo Official Account (OA)"), note("Только проверка доступа. Сообщения не загружаются и не отправляются.")),
-    h("p", {}, hint),
-    ...(s.last_seen ? [note("Последняя успешная проверка · " + new Date(s.last_seen).toLocaleString("ru-RU"))] : []),
-    actions,
-  ];
+  return {actions, body:[h("p", {}, hint),
+    note("Только проверка доступа. Сообщения не загружаются и не отправляются. " + (s.personal === "separate"
+      ? "Личные чаты подключаются отдельно, в строке «Личный Zalo»."
+      : "Личные чаты подключить нельзя: вход через Zalo Social не открывает переписку.")),
+    s.last_seen && note("Последняя успешная проверка · " + new Date(s.last_seen).toLocaleString("ru-RU"))]};
 }
 
 function guide(input) {
@@ -64,15 +57,15 @@ export function zaloForm(view) {
   const title = revoke ? "Отозвать доступ к OA в Вере?" : connect ? "Подключение Zalo OA" : "Проверка доступа к Zalo OA";
   const label = revoke ? "Подтвердить отзыв" : connect ? "Проверить и сохранить" : "Проверить сейчас";
   const input = h("input", {type:"password", autocomplete:"off", spellcheck:false, required:true, maxLength:4096});
-  const submit = h("button", {type:"submit", class:revoke ? "danger" : "primary"}, label);
-  const cancel = button("Отмена", () => { input.value = ""; view.edit(null); });
+  const submit = h("button", {type:"submit", class:revoke ? "plain danger" : "primary"}, label);
+  const cancel = button("Отмена", () => { input.value = ""; view.edit(null); }, "plain");
   const error = h("p", {role:"alert", class:"error"});
-  const form = h("form", {class:"connector-confirm connector-form", autocomplete:"off"},
-    h("h2", {tabIndex:-1}, title), connect && guide(input),
+  const form = h("form", {class:"connector-form", autocomplete:"off"},
+    h("h3", {}, title), connect && guide(input),
     !connect && !revoke && note("Вера запросит у Zalo только сведения об OA. При отказе в доступе недействительный токен будет удалён."),
     revoke && h("p", {}, "Вера удалит сохранённый токен. Это не отменяет права приложения в Zalo."),
     revoke && note(revokeNote), revoke && link("Открыть OA Manager", "https://oa.zalo.me/manage/oa"),
-    error, h("div", {class:"connector-line"}, cancel, submit));
+    error, box("toolbar", submit, cancel));
   form.onsubmit = async event => {
     event.preventDefault();
     if (view.busy) return;

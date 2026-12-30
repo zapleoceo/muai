@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 import test_console_browser as browser
-from test_console_browser import open_console, shot, view
+from test_console_browser import open_connector, open_console, shot, view
 
 served = browser.served
 chromium = browser.chromium
@@ -30,7 +30,7 @@ async def test_multiple_telegram_accounts(served, chromium, sqlite_db, monkeypat
     page, errors = await open_console(chromium, served, width, "#connectors")
     page.set_default_timeout(10000)
     section = view(page, "connectors")
-    panel = section.locator('[data-connector="telegram"]')
+    panel = await open_connector(page, "telegram")
     link = panel.get_by_role("link", name="Добавить ещё Telegram")
     assert (await link.get_attribute("href")).endswith("/sources/telegram/connect/new")
     assert await link.get_attribute("target") == "_blank"
@@ -44,6 +44,7 @@ async def test_multiple_telegram_accounts(served, chromium, sqlite_db, monkeypat
     confirm = row.get_by_role("button", name="Подтвердить отключение")
     await confirm.scroll_into_view_if_needed()
     assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth")
     await shot(page, f"{width}-telegram-revoke")
     await confirm.click()
     await row.get_by_text("Отключён", exact=True).wait_for()

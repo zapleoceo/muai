@@ -13,12 +13,9 @@
 .vera-page .control-group { background: var(--glass-card, var(--surface)); box-shadow: var(--glass-shine); }
 .vera-page .toolbar { flex-wrap: wrap; gap: 8px; }
 .vera-page .vera-links { margin-top: 4px; }
-.vera-page .vera-endpoint { flex-wrap: wrap; }
-.vera-page .vera-endpoint .copy { flex: 1 1 180px; }
 .vera-page details > summary { cursor: pointer; line-height: 1.45; }
 .vera-page input[type=search] { width: 100%; min-width: 0; }
 @container (max-width: 680px) {
-  .vera-page .vera-endpoint .toolbar { flex: 1 0 100%; margin: 0; }
   .vera-page .record { flex-wrap: wrap; }
   .vera-page .vera-call .copy { flex: 1 0 100%; }
 }
@@ -29,8 +26,6 @@
   .vera-page .control-row .copy { grid-column: 1 / -1; }
   .vera-page .control-row .tag { justify-self: start; }
   .vera-page .toolbar > button { flex: 1 1 auto; max-width: 100%; white-space: normal; }
-  .vera-page .vera-endpoint .copy { flex: 1 1 80%; }
-  .vera-page .vera-endpoint > .tag { margin-inline-start: 0; }
 }
 
 @container (max-width: 430px) {

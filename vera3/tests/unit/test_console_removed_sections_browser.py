@@ -79,9 +79,10 @@ async def test_sites_live_inside_connectors(served, chromium, width, link) -> No
         await page.evaluate("link => { location.hash = link; }", link)
         await page.wait_for_url("**/#connectors")
         screen = browser.view(page, "connectors")
-        block = screen.locator("[data-section=sites]")
-        await expect(screen.locator("article[data-connector]").first).to_be_attached()
-        await expect(block.get_by_role("heading", name="Сайты и Cloudflare")).to_be_in_viewport()
+        office = browser.window(page, "office")
+        block = office.locator(".inspector [data-connector=sites]")
+        await expect(screen.locator(".cn-row[data-key=slack]")).to_be_attached()
+        await expect(office.locator(".inspector").get_by_role("heading", name="Cloudflare", exact=True)).to_be_in_viewport()
         await expect(block.locator("form[data-cloudflare=connect]")).to_be_visible()
         await expect(block.get_by_role("heading", name="Страницы")).to_be_visible()
         await expect(block).to_contain_text("2400 мс")
@@ -93,12 +94,18 @@ async def test_sites_live_inside_connectors(served, chromium, width, link) -> No
         assert "days=30" in asked[-1]
         assert await browser.no_sideways_scroll(page)
         assert await screen.evaluate("node => node.scrollWidth <= node.clientWidth")
+        assert await block.evaluate("node => node.scrollWidth <= node.clientWidth")
 
-        # форма коннектора занимает весь экран, после неё блок на месте и токен не потерян
+        # другая карточка занимает его место, после неё токен не потерян
         await block.get_by_label("Токен Cloudflare").fill("draft")
-        await screen.get_by_role("button", name="Добавить Listener").click()
+        await office.get_by_role("button", name="Закрыть карточку").click()
+        listener = await browser.open_connector(page, "listener")
+        await listener.get_by_role("button", name="Подтвердить устройство").click()
         await expect(block).to_have_count(0)
-        await screen.get_by_role("button", name="Отмена").click()
+        await listener.get_by_role("button", name="Отмена").click()
+        await office.get_by_role("button", name="Закрыть карточку").click()
+        await screen.get_by_text("Служебное", exact=True).click()
+        await browser.open_connector(page, "sites")
         await expect(block.get_by_label("Токен Cloudflare")).to_have_value("draft")
         assert errors == []
     finally:
@@ -117,16 +124,19 @@ async def test_connectors_are_read_again_on_return_after_half_a_minute(served, c
         await page.route(re.compile(r"/console/api/connectors$"), rows)
         await page.reload()
         screen = browser.view(page, "connectors")
-        state = screen.locator("article[data-connector=slack] .connector-state")
+        state = screen.locator(".cn-row[data-key=slack] .cn-status")
         await expect(state).to_have_text("Подключён")
-        await screen.get_by_label("Токен Cloudflare").fill("draft")
+        await screen.get_by_text("Служебное", exact=True).click()
+        token = (await browser.open_connector(page, "sites")).get_by_label("Токен Cloudflare")
+        await token.fill("draft")
         await page.evaluate("location.hash = 'tasks'")
         await expect(browser.view(page, "tasks").locator(".board")).to_be_visible()
         row["state"] = "expired"
         await page.evaluate("() => { const now = Date.now; Date.now = () => now() + 31000; }")
         await page.evaluate("location.hash = 'connectors'")
-        await expect(state).to_have_text("Нужен повторный вход")
-        await expect(screen.get_by_label("Токен Cloudflare")).to_have_value("draft")
+        await expect(state).to_have_text("Нужен вход")
+        await browser.open_connector(page, "sites")
+        await expect(token).to_have_value("draft")
         assert errors == []
     finally:
         await page.context.close()
