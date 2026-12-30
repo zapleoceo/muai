@@ -3,7 +3,7 @@ import { exchange, LONG_MS } from "../api.js";
 import { h } from "../dom.js";
 
 export function instagramSection() {
-  const status = h("p", {role:"status"});
+  const status = h("p", {role:"status", "aria-label":"Статус Instagram"});
   const username = h("input", {name:"username", autocomplete:"username", required:true,
     "aria-label":"Логин Instagram"});
   const password = h("input", {name:"password", type:"password", autocomplete:"current-password",

@@ -27,7 +27,10 @@ async def operation(action: str, response: Response, args: dict | None = None) -
     response.headers["Referrer-Policy"] = "no-referrer"
     try:
         return await service.run(action, args)
-    except Exception:
+    except Exception as exc:
+        # The connector list also runs on hosts without the optional worker.
+        if action == "status" and isinstance(exc, FileNotFoundError):
+            return {"state": "unavailable", "linked": None, "hint": "Статус Instagram недоступен."}
         raise HTTPException(503, "Подключение Instagram недоступно") from None
 
 

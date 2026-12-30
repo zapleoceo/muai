@@ -48,6 +48,25 @@ async def test_get_status_needs_no_origin_and_cannot_return_settings(app, monkey
         assert response.json() == {"state": "new", "linked": False, "hint": ""}
 
 
+async def test_missing_worker_only_degrades_status(app, monkeypatch):
+    start = AsyncMock(side_effect=FileNotFoundError("private-path"))
+    monkeypatch.setattr(instagram.service.asyncio, "create_subprocess_exec", start)
+    async with client(app) as http:
+        response = await http.get(PATH)
+        assert response.status_code == 200
+        assert "no-store" in response.headers["cache-control"]
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert response.json() == {
+            "state": "unavailable",
+            "linked": None,
+            "hint": "Статус Instagram недоступен.",
+        }
+        start.assert_awaited_once()
+        response = await http.post(PATH + "/disconnect")
+        assert response.status_code == 503
+        assert "private-" not in response.text
+
+
 @pytest.mark.parametrize(
     "body",
     [
