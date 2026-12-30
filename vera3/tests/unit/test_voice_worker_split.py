@@ -32,7 +32,7 @@ FUNCTIONS = {
 PRIVATE = {
     "voice_step": {"_resolve", "_reason"},
     "voice_open": {"_ms"},
-    "voice_texts": {"_short"},
+    "voice_texts": {"_short", "_quote"},
 }
 CONSTANTS = {
     "voice_worker": {"POLL_S", "REVIVE_EVERY_S"},
