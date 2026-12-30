@@ -110,6 +110,17 @@ async def owner_answered(s: AsyncSession, keys: list[Any], by: Literal["external
         text(f"SELECT t.{by}{these} AND {await _answered(s)}").bindparams(several), args)).scalars())
 
 
+async def card_repeats(ref: str, hashes: list[str]) -> dict[str, str]:
+    from vera_shared.finance import auto_journal, card_repeat
+
+    if not hashes or ref == "bybit:":
+        return {}
+    async with get_session() as s:
+        if not await auto_journal.ready(s) or not await _has(s, "fin_auto_journal"):
+            return {}
+        return await card_repeat.applied(s, ref, hashes)
+
+
 async def owner_explanations(refs: set[str], keys: list[str]) -> dict[str, str]:
     """Операции этих счетов, которые владелец объяснил сам: `external_hash` -> его слова. Только чтение."""
     return {key: words for key, (words, _) in (await owner_answers(refs, keys)).items()}

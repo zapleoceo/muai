@@ -195,8 +195,13 @@ async def confirmed(items: Iterable[dict]) -> dict[str, dict]:
     The link is the operation number of the exchange and the account of the active key, never a name or an amount.
     """
     hashes = {HASH + item["proof"]: item["id"] for item in items}
-    said = await repo.owner_explanations({"bybit:" + bybit.account_scope()}, list(hashes))
-    return {hashes[key]: {"confirmed": True, "explanation": words, "needs_review": False} for key, words in said.items()}
+    ref = "bybit:" + bybit.account_scope()
+    said = await repo.owner_explanations({ref}, list(hashes))
+    repeats = await repo.card_repeats(ref, [key for key in hashes if key not in said])
+    marks = {hashes[key]: {"confirmed": True, "explanation": words, "needs_review": False} for key, words in said.items()}
+    for key, words in repeats.items():
+        marks[hashes[key]] = {"explained_by": "owner_rule", "explanation": words, "needs_review": False}
+    return marks
 
 
 async def review(month: str, size: int | None = budget_agent.PAGE) -> dict:
