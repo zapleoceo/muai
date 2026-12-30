@@ -27,7 +27,7 @@ async def search(find: Find, query: str, limit: int) -> dict[str, Any]:
             found, outcomes = await find(_cleaned(query), limit)
     except TimeoutError as exc:
         raise RuntimeError("Search sources timed out before the Hub deadline") from exc
-    if not any(outcome.status in ("ok", "empty") for outcome in outcomes):
+    if outcomes and not any(outcome.status in ("ok", "empty") for outcome in outcomes):
         raise RuntimeError(
             "Every search source is unavailable: "
             + ", ".join(f"{o.source}={o.status}" for o in outcomes)
@@ -39,14 +39,14 @@ async def search(find: Find, query: str, limit: int) -> dict[str, Any]:
 
 
 def _result(row: Any) -> dict[str, Any]:
-    magnet = getattr(row, "magnet_link", None)
-    torrent_url = getattr(row, "torrent_url", None)
+    official = getattr(row, "provenance", None) == "official_distribution"
+    torrent_url = getattr(row, "torrent_url", None) if official else None
     return {
         "name": row.filename,
         **{key: getattr(row, key, None) for key in FIELDS},
         "license": "unknown",
-        "magnet_uri": magnet,
+        "magnet_uri": None,
         "torrent_url": torrent_url,
-        "download_reference_status": "available" if magnet or torrent_url else "unavailable",
+        "download_reference_status": "available" if torrent_url else "unavailable",
         "provenance": getattr(row, "provenance", "unverified_index"),
     }

@@ -250,3 +250,28 @@ async def test_startup_without_office_tokens_returns_401(monkeypatch, sqlite_db,
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
         r = await c.get("/office/v1/tasks", headers=_h(OFFICE))
     assert r.status_code == 401
+
+
+@pytest.mark.parametrize("size", [30_000, 200_000])
+async def test_long_unicode_body_reaches_the_executor_whole(client, size):
+    import json
+
+    from vera_shared.room.task_card import read_card
+
+    text = "я" * size
+    response = await client.post("/office/v1/tasks", headers=_h(OFFICE),
+                                 content=json.dumps({**PAYLOAD, "body": text}))
+    assert response.status_code == 201, response.text
+    task_id = response.json()["task_id"]
+    card = await read_card(room=ROOM, task_id=task_id, events=1)
+    assert card["task"]["next_action"] == text
+    taken = await tasks.claim(room=ROOM, task_id=task_id, agent="claude", lease_seconds=300)
+    assert taken["next_action"] == text
+
+
+async def test_http_transport_ceiling_is_checked_while_reading(client, monkeypatch):
+    monkeypatch.setattr("vera_mcp.office_routes.MAX_BODY_BYTES", 100)
+    response = await client.post("/office/v1/tasks", headers=_h(OFFICE),
+                                 json={**PAYLOAD, "body": "я" * 100})
+    assert response.status_code == 400
+    assert response.json()["error"] == "malformed_request"

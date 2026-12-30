@@ -41,7 +41,7 @@ async def releases(repository: str, limit: int, *, stable_only: bool = False) ->
             continue
         title, body = entry.get("name"), entry.get("body")
         notes.append({"tag": redact_view(tag), "published_at": published,
-                      "title": redact_view(title if isinstance(title, str) else tag)[:240],
-                      "summary": redact_view(body)[:2400] if isinstance(body, str) else "",
+                      "title": redact_view(title if isinstance(title, str) else tag),
+                      "summary": redact_view(body) if isinstance(body, str) else "",
                       "url": f"https://github.com/{repository}/releases/tag/{quote(tag, safe='')}"})
     return notes

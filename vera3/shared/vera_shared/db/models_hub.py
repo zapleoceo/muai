@@ -47,6 +47,7 @@ class HubUpstreamRow(Base):
     category_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
     summary: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     direct_for: Mapped[list[str]] = mapped_column(JsonType, nullable=False, default=list)
+    torrent_sources: Mapped[list[str] | None] = mapped_column(JsonType, nullable=True)
     cache_ttl_s: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)

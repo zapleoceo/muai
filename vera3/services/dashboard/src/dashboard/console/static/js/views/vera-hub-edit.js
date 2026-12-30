@@ -5,6 +5,10 @@ import { invalidate } from "../store.js";
 import { forgetButton, saveAndCheck } from "./hub-save.js";
 
 const AUTH = [["none", "без ключа"], ["bearer", "Bearer"], ["header", "свой заголовок"], ["url", "ключ в адресе"], ["env", "переменная окружения"], ["oauth", "вход через браузер"]];
+const SOURCE_NAMES = {
+  "releases.ubuntu.com": "Ubuntu Releases", "cdimage.debian.org": "Debian CD",
+  "thepiratebay.org": "The Pirate Bay", "uindex.org": "UIndex", "1337x.to": "1337x",
+};
 const GUIDES = {
   "personal/telegram": "Служебный ключ задаёт оператор хаба. Когда ключ сохранён, включите коннектор. Используется серверная сессия Telegram Веры.",
   "personal/google": "Выберите личный аккаунт Google. Для чтения событий основного календаря нужно отдельное разрешение. Повторно подключать Gmail не нужно.",
@@ -109,6 +113,12 @@ function upstreamForm(item, {projects, categories = []}, done, saved) {
     enabled: h("input", { type: "checkbox", checked: item?.enabled ?? true }),
     hint: input(item?.has_hint ? "Задана. Оставьте пустым, чтобы не менять" : "Подсказка агентам", { maxLength: 2000 }),
     timeout: input("30", { type: "number", min: 1, max: 120, value: item?.timeout_s ?? 30 }), max: input("4", { type: "number", min: 1, max: 16, value: item?.max_concurrency ?? 4 }) };
+  const priorities = new Map();
+  const order = item?.torrent_sources ?? item?.supported_sources ?? [];
+  for (const source of item?.supported_sources ?? []) {
+    const rank = order.indexOf(source) + 1;
+    priorities.set(source, input("", {type: "number", min: 0, max: 5, value: rank, required: true}));
+  }
   const options = [label("Проект", f.project), label("Короткое имя", f.slug), label("Название", f.title),
     label("Категория", category), label("Протокол", f.transport), label("Адрес (для http)", f.url), label("Команда (для stdio)", f.command),
     label("Тип ключа", f.auth_kind), label("Заголовок или переменная", f.auth_header), label("Подсказка", f.hint),
@@ -116,6 +126,10 @@ function upstreamForm(item, {projects, categories = []}, done, saved) {
   const advanced = item ? h("details", {}, h("summary", {}, "Параметры сервера"), box("stack", ...options))
     : box("stack", ...options);
   modal(item ? `Сервер ${item.project}/${item.slug}` : "Новый сервер", form("Сохранить", async (close) => {
+    const ranked = [...priorities].filter(([, field]) => Number(field.value) > 0)
+      .sort((a, b) => Number(a[1].value) - Number(b[1].value));
+    if (new Set(ranked.map(([, field]) => Number(field.value))).size !== ranked.length)
+      throw new Error("У включённых источников должны быть разные приоритеты");
     const result = await saveAndCheck({ ...(item ? { id: item.id } : {}), project: f.project.value, slug: f.slug.value.trim().toLowerCase(), title: f.title.value.trim(),
       ...(item && !category.value && category.selectedIndex < 0 ? {} : {category_id: category.value || null}),
       transport: f.transport.value, url: f.url.value.trim(), auth_kind: f.auth_kind.value,
@@ -123,13 +137,16 @@ function upstreamForm(item, {projects, categories = []}, done, saved) {
       ...(f.auth_header.value.trim() ? { auth_header: f.auth_header.value.trim() } : item ? {} : { auth_header: "" }),
       ...(f.hint.value.trim() ? { hint: f.hint.value.trim() } : item ? {} : { hint: "" }),
       enabled: f.enabled.checked, timeout_s: Number(f.timeout.value) || 30, max_concurrency: Number(f.max.value) || 4,
+      ...(priorities.size ? {torrent_sources: ranked.map(([source]) => source)} : {}),
       secret: f.secret.value });
     if (close()) {
       if (result.row) upstreamForm(result.row, result.data, done, result);
       else toast(result.text, result.tone);
     }
     done();
-  }, saved && h("p", {class: saved.tone === "error" ? "error" : null, role: "status"}, saved.text), connectionGuide(item), !item && advanced, !item?.login && label("Секрет", f.secret),
+  }, saved && h("p", {class: saved.tone === "error" ? "error" : null, role: "status"}, saved.text), connectionGuide(item),
+  priorities.size > 0 && box("stack", sub("Приоритет источника от 1 до 5. Ноль выключает источник."),
+    ...[...priorities].map(([source, field]) => label(SOURCE_NAMES[source] ?? source, field))), !item && advanced, !item?.login && label("Секрет", f.secret),
   item?.has_secret && box("toolbar", forgetButton(item, done)), label("Включён", f.enabled), item && advanced));
 }
 

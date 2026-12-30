@@ -13,7 +13,7 @@ async def admitted(db: Any, task: Any, ranked: Iterable[str], now: datetime) -> 
     """The sessions of `ranked` that an automatic hand-out of this card may reach, in their order:
     the device rule of the common pool, the owner's choice and what the card needs.
 
-    One check for `eligible` and for `_better_free`: a session that would not get the card
+    One check for `eligible`: a session that would not get the card
     does not make another one wait for it."""
     from vera_shared.office import common_pool, fitness
 

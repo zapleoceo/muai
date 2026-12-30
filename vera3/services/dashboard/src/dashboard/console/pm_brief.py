@@ -9,7 +9,7 @@ import re
 
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.office import pm_model_fit
-from vera_shared.office.full_brief import FIELDS, NEXT_ACTION_MAX
+from vera_shared.office.full_brief import FIELDS
 from vera_shared.office.request_terms import terms, without_terms
 from vera_shared.redact_view import redact_view
 from vera_shared.room import estimate
@@ -40,8 +40,8 @@ def messages(row: dict, prompt: str, related: list[dict], *, rules_first: bool =
     scope = f"Подготовь ТЗ разработчику. {order_terms(row)}".strip()
     if row.get("ci_event_id") and row.get("ci_deploy_review"):
         scope = f"Оцени только сверку выпуска по фактам, без разработки и повторного CI/CD. {order_terms(row)}"
-    protocol = (f"Верни объект JSON. Итоговое ТЗ с заголовком и названиями полей должно поместиться в {NEXT_ACTION_MAX} "
-                        "символов. Строковые поля: "
+    protocol = ("Верни объект JSON. Сохрани весь контекст задания. "
+                        "Строковые поля: "
                         + ", ".join(FIELDS),
                         "Также поля complexity (simple, standard, complex), model (одно семейство в нижнем регистре: "
                         "simple → terra/haiku, standard → sonnet/sol, complex → astra/opus), "
@@ -110,7 +110,7 @@ def decision(row, data):
         level, reason = "complex", "Не подтверждено, что правка только визуальная и безопасная."
     allowed = pm_model_fit.CLASSES[level]
     return {"complexity": level, "models": sorted(allowed, key=lambda m: m != model),
-            "decision_reason": redact_view(reason.strip())[:300], "executor_model": None,
+            "decision_reason": redact_view(reason.strip()), "executor_model": None,
             "qa_required": bool(system_repo(row.get("project"))) or level == "complex"
                            or data["qa_required"] or not row["trusted"] or bool(_RISK.search(context))}
 
@@ -131,7 +131,7 @@ def _words(value: object) -> str:
 def valid_estimate(value: object) -> dict | None:
     if not isinstance(value, dict) or not isinstance(value.get("reason"), str):
         return None
-    reason = redact_view(value["reason"].strip())[:300]
+    reason = redact_view(value["reason"].strip())
     try:
         hours = estimate.hours(value.get("hours"))
     except ValueError:

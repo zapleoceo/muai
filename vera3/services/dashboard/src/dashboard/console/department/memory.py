@@ -10,6 +10,7 @@ from vera_shared.events import queries
 from vera_shared.events.visibility import HIDDEN_STATUS
 from vera_shared.redact_view import redact_view
 from vera_shared.search_client import SearchUnavailable, search_brain
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.plans import Form
@@ -19,7 +20,7 @@ _FOUND = ("event_id", "source", "occurred_at", "content_preview")
 
 
 class Search(Form):
-    query: str = Field(min_length=2, max_length=500)
+    query: str = Field(min_length=2, max_length=MAX_TEXT_CHARS)
     limit: int = Field(default=10, ge=1, le=30)
     source: str | None = Field(default=None, max_length=64, description="Например telegram, gmail, voice")
     start: str | None = Field(default=None, description="С даты, ГГГГ-ММ-ДД")

@@ -39,6 +39,8 @@ async def save_upstream(spec: UpstreamSpec, upstream_id: int | None = None,
                     "auth_header", "enabled", "hint", "timeout_s", "max_concurrency",
                     "category_id", "summary", "direct_for", "cache_ttl_s"):
             setattr(row, key, getattr(spec, key))
+        if spec.torrent_sources is not None:
+            row.torrent_sources = list(spec.torrent_sources)
         moved = before != (spec.auth_kind, spec.url) and "oauth" in (before[0], spec.auth_kind)
         if secret:
             row.secret_enc = seal(secret)

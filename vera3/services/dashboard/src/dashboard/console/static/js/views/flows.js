@@ -64,7 +64,7 @@ export function editFlow(ctx,p,first,preset){
   if(!ctx.agents.length){toast("Сначала добавьте агента");return;}
   const fresh=()=>({agent:"",prompt:preset?.prompt||"",review:false,read_only:!!preset});
   const steps=p?p.steps.map(({agent,prompt,review,models,read_only})=>({agent,prompt,review,models,read_only})):[{...fresh(),agent:first||""}];
-  const title=input("Например, обзор за неделю",{value:p?.title||preset?.title||"",maxLength:80,required:true});
+  const title=input("Например, обзор за неделю",{value:p?.title||preset?.title||"",required:true});
   const trigger=select([["manual","Вручную"],...TIMED_KINDS],p?.trigger||preset?.trigger||"manual");
   const timing=scheduleFields(p || preset);
   const enabled=h("input",{type:"checkbox",checked:!!p?.enabled&&!stale(ctx,p)});
@@ -80,7 +80,7 @@ export function editFlow(ctx,p,first,preset){
     stepsNode.replaceChildren(...steps.map((step,i)=>{
       const agent=select([["","Выберите сотрудника"],...ctx.agents.map(a=>[a.agent_def_id,a.name+" · "+a.policy.role+(a.active?"":" (черновик)")])],step.agent);
       agent.required=true;
-      const prompt=h("textarea",{rows:2,required:true,value:step.prompt,maxLength:5000,placeholder:"Что сотрудник должен сделать и вернуть?"});
+      const prompt=h("textarea",{rows:2,required:true,value:step.prompt,placeholder:"Что сотрудник должен сделать и вернуть?"});
       const models=input("ID моделей через запятую",{value:(step.models||[]).join(", ")});
       models.oninput=()=>{step.models=[...new Set(models.value.split(",").map(id=>id.trim()).filter(Boolean))];};
       const readOnly=h("input",{type:"checkbox",checked:!!step.read_only});

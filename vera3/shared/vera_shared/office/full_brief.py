@@ -1,6 +1,4 @@
-"""A brief longer than `next_action` of a card may hold. The step keeps its beginning.
-
-All of it stays in the history of the card: `note` belongs to the executors and gets replaced."""
+"""Full task text, including recovery of historical abbreviated cards."""
 from __future__ import annotations
 
 import re
@@ -10,10 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.room.source_kind import SERVICE
-from vera_shared.room.task_events import record_event
 
-NEXT_ACTION_MAX = 2000  # the check of the table
+NEXT_ACTION_MAX = 2000  # historical format, only for decoding old cards
 HEAD = "Полное ТЗ в поле full_brief (task_get) и в истории карточки. Начало:\n"
 # The fields of a brief of the PM, each on its own line as «name: content».
 FIELDS = ("Цель", "Сейчас", "Нужно", "Контекст", "Зависимости и доступы", "Критерии", "Тесты", "Проверка в проде")
@@ -26,21 +22,18 @@ def without_names(text: str) -> str:
     return _NAMES.sub("", text)
 
 
-def card_step(text: str) -> str:
+def legacy_card_step(text: str) -> str:
     if len(text) <= NEXT_ACTION_MAX:
         return text
     return HEAD + text[:NEXT_ACTION_MAX - len(HEAD) - 1] + "…"
 
 
-async def save_step(db: AsyncSession, row: RoomTaskRow, text: str) -> None:
-    step = card_step(text)
-    if step == row.next_action:
-        return
-    if step != text:
-        await record_event(db, room=row.room, task_id=row.task_id, kind="metadata_updated",
-                           agent=WRITER, source_kind=SERVICE, fencing_token=row.fencing_token,
-                           text=text, data={"action": ACTION})
-    row.next_action = step
+def card_step(text: str) -> str:
+    return text
+
+
+async def save_step(_db: AsyncSession, row: RoomTaskRow, text: str) -> None:
+    row.next_action = text
 
 
 async def whole_step(db: AsyncSession, room: str, task_id: str, step: str | None) -> str | None:
@@ -53,4 +46,4 @@ async def whole_step(db: AsyncSession, room: str, task_id: str, step: str | None
     text = await db.scalar(select(Event.text).where(
         Event.room == room, Event.task_id == task_id, Event.kind == "metadata_updated", Event.source_kind == "service",
         Event.agent == WRITER, Event.data["action"].as_string() == ACTION).order_by(Event.id.desc()).limit(1))
-    return text if text and card_step(text) == step else step
+    return text if text and legacy_card_step(text) == step else step

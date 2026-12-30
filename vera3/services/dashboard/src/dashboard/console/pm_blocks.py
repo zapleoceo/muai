@@ -278,7 +278,7 @@ def _question(key: str, block: int, text: str) -> roles.Done:
             if found := await _locked_find(db, key, block):
                 await delivered.only_rest(db, found.task, found.reason)
                 await _ask(db, found, redact_view(text) or
-                           f"Работа остановлена: {redact_view(found.reason)[:1500]} Как снять эту блокировку?")
+                           f"Работа остановлена: {redact_view(found.reason)} Как снять эту блокировку?")
 
     return roles.Done("Правила нет, PM задал вопрос", effect)
 

@@ -65,6 +65,7 @@ def test_start_targets_do_not_touch_dependencies_or_unrelated_services(tmp_path,
         docker() { printf '%s\n' "$*"; }
         roll_front() { printf 'front:%s\n' "$1"; }
         front_settle() { :; }
+        private_log() { echo "$TARGET_DIR/replace.log"; }
         sleep() { :; }
         start_stack "$TEST_PLAN"
         """
@@ -76,7 +77,7 @@ def test_start_targets_do_not_touch_dependencies_or_unrelated_services(tmp_path,
     calls = result.stdout.splitlines()
     ups = [call for call in calls if call.startswith("compose up")]
     if plan:
-        assert ups == ["compose up -d --no-deps --no-build dashboard dispatcher pult-worker"]
+        assert ups == [f"compose up -d --no-deps --no-build {service}" for service in plan.splitlines()]
         assert "front:dashboard" in calls
     else:
         assert not ups

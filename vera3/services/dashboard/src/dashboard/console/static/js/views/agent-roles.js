@@ -26,7 +26,7 @@ export function staffRegistry(redraw) {
     const who = h("select", {}, reading ? null : h("option", {value:"auto"}, "Выбрать автоматически"),
       ...allowed.map(role=>h("option", {value:role.id},role.name)));
     if (allowed.some(r=>r.id===preselect)) who.value = preselect;
-    const task = h("textarea", {rows:reading ? 3 : 5, maxLength:4000, required:true, placeholder:"Что нужно сделать?"});
+    const task = h("textarea", {rows:reading ? 3 : 5,  required:true, placeholder:"Что нужно сделать?"});
     task.value = draft;
     const scope = h("select", {"aria-label":"Доступ"});
     function scopes() {
@@ -98,7 +98,7 @@ export function staffRegistry(redraw) {
     const locked = busy || stale || !!issue;
     const prefix = role.prompt ? role.prompt + "\n\n" : "";
     const full = prefix + tool.prompt;
-    const field = h("textarea", {rows:10, required:true, maxLength:40002, disabled:busy, value:draft?.text ?? full});
+    const field = h("textarea", {rows:10, required:true,  disabled:busy, value:draft?.text ?? full});
     const status = h("small", {role:"status"}, notices.get(key) || "");
     const save = button("Сохранить", () => {
       if (pending.has(id) || save.disabled || !field.reportValidity()) return;

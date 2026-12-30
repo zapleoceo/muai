@@ -68,7 +68,6 @@ class RoomTaskRow(Base):
     __tablename__ = "room_tasks"
     __table_args__ = (
         CheckConstraint("priority BETWEEN 0 AND 3", name="ck_room_tasks_priority"),
-        CheckConstraint("length(next_action) <= 2000", name="ck_room_tasks_next_action_len"),
         CheckConstraint(f"status IN ({_STATUSES_SQL})", name="ck_room_tasks_status"),  # миграция 149
         # миграция 134: открытые по комнате и статусу, держатель, проект, waiting_until
         Index("ix_room_tasks_room_status", "room", "status",
@@ -127,6 +126,8 @@ class RoomTaskRow(Base):
     holder_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # видят только владелец, Дуэт и DOT (миграция 124); NULL — строка старого кода, решает проект
     personal: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    # шаги большой работы внутри карточки (миграция 161): [{text, done, ref?}], ведёт исполнитель
+    steps: Mapped[list[Any]] = mapped_column(JsonType, nullable=False, default=list, server_default=text("'[]'"))
 
     @validates("project")
     def _private_project_marks(self, _key: str, project: str | None) -> str | None:

@@ -8,7 +8,7 @@ import { projectAction } from "./office-project-actions.js";
 const areas = {work:"Работа", personal:"Личное"};
 const option = (value, label) => h("option", {value}, label);
 const field = (label, input) => h("label", {class:"pr-field"}, label, input);
-const text = (rows, value, placeholder) => h("textarea", {value, rows, placeholder, maxLength:2000});
+const text = (rows, value, placeholder) => h("textarea", {value, rows, placeholder});
 const norm = value => value.toLowerCase().trim();
 
 export function projectsView(root) {

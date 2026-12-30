@@ -19,7 +19,6 @@ from dashboard.console.studio_team import plans, seed, sources, torrent
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
-HANDOFF_CHARS = 24_000
 
 
 async def check_agent(agent: st.Row, version: int, rev: int) -> st.Row:
@@ -48,7 +47,7 @@ async def _context(policy: st.Row, previous: int | None) -> tuple[st.Row, str | 
     prior = await studio_broker.job_detail(previous)
     if prior.get("status") != "done" or not prior.get("text"):
         raise HTTPException(409, "Предыдущий результат недоступен")
-    context["previous_result"] = prior["text"][:HANDOFF_CHARS]
+    context["previous_result"] = prior["text"]
     return context, prior.get("agent") or ""
 
 

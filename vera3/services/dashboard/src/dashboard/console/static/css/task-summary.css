@@ -61,6 +61,10 @@
 
 .task-links li { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 4px 0; font-size: var(--fs-m); }
 .task-links li span { color: var(--text-2); }
+.page .task-plan h2 { margin: 0 0 6px; color: var(--text-2); font-size: var(--fs-s); font-weight: var(--fw-regular); }
+.task-plan li { display: flex; gap: 8px; padding: 4px 0; font-size: var(--fs-m); overflow-wrap: anywhere; }
+.task-plan li[data-done] { color: var(--text-2); }
+.task-plan-mark { flex: none; width: 1em; text-align: center; }
 .task-linked li { display: grid; gap: 1px; padding: 8px 0; border-top: 1px solid var(--line); }
 .task-linked li a { color: var(--ink); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
 .task-linked li small { color: var(--text-2); font-size: var(--fs-s); }

@@ -119,3 +119,57 @@ Ubuntu 24.04.3, 24.04.4 и 24.04.5 и Debian 13.8.0 amd64 netinst.
 
 Откат: штатным выпуском вернуть прежние файлы сервиса либо выключить upstream
 в Hub. Миграция 157 и права не менялись. Новая ревизия до отправки брокером неизвестна.
+
+## Проверка точной версии и настроек источников 30 декабря
+
+Продолжение ведётся в [карточке точной версии и настроек источников](https://my.zapleo.com/#task:main:muai-torrent-source-config-exact-version-20261230).
+[Исходная карточка готовой ссылки](https://my.zapleo.com/#task:main:muai-torrent-mcp-download-reference-20261230)
+закрыта после [выпуска исходной версии](https://github.com/zapleoceo/muai/actions/runs/52768808082).
+Брокер выдал исходники `4be89ca45ee0018f40fb99f2c23db238cc6958c7`.
+[Доработка №1497](https://github.com/zapleoceo/muai/pull/1497) слита.
+Сообщения Офиса §35155, §35160 и §35167 подтверждают требования к источникам,
+разрешённости ссылок, точной версии и сборочному smoke. PM связывает исходную
+карточку с продолжением. Запись в Офис выполняет исполнитель Офиса.
+
+В этом прогоне сервис читал реальные каталоги издателей. Запрос
+`Ubuntu 24.04.5 Server` вернул ISO размером 3.8G от 2026-09-09 09:12.
+Запрос `Debian netinst` вернул Debian 13.8.0 размером 758M от 2026-11-21 12:49.
+Обе ссылки ответили на HEAD статусом 200 с типом `application/x-bittorrent`.
+Время и единицы размера приведены в формате каталога.
+Запрос `Ubuntu 24.04.999 Server` дал статус `empty`.
+[Раздача Ubuntu Server](https://releases.ubuntu.com/24.04/ubuntu-24.04.5-live-server-amd64.iso.torrent) ·
+[Раздача Debian netinst](https://cdimage.debian.org/debian-cd/current/amd64/bt-cd/debian-13.8.0-amd64-netinst.iso.torrent).
+
+RuTracker отсутствует в списке поддерживаемых адаптеров пакета 4.9.0.
+Ответ главной страницы форума не подтверждает разрешённый поисковый интерфейс
+или право на распространение конкретного файла. Источник не подключён.
+
+Команда локальной регрессии из корня проекта:
+
+```sh
+export TMPDIR="$TMP" PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$PWD/vera3/services/torrent-search/src:$PWD/vera3/shared:$PWD/vera3/tests:$PWD/vera3/tests/unit"
+/opt/aibroker-test-envs/muai/cf9fa085572a2a94/venv/bin/python -m pytest -p no:cacheprovider -q -rs \
+  vera3/tests/unit/test_torrent*.py vera3/tests/unit/test_hub_upstreams.py \
+  vera3/tests/unit/test_hub_admin.py vera3/tests/unit/test_docs_index.py \
+  vera3/tests/integration/test_torrent_search_pg.py
+```
+
+Итог целевого pytest — **55 passed, 0 failed, 2 skipped** за 65,97 секунды.
+Пропущены PostgreSQL и smoke упакованного MCP-сервера.
+Журналы этого прогона сохранены в `$TMP/torrent-acceptance.log`,
+`$TMP/torrent-live.log` и `$TMP/torrent-smoke.log`. Проверки I001 и синтаксиса
+JavaScript прошли. Прямой запуск smoke.py остановился на импорте fastmcp.
+В среде отсутствуют Docker, fastmcp, torrent-search-mcp и PostgreSQL.
+
+Координатору проекта muai передать оператору CI и владельцу продового Hub запрос
+по [справочнику доступов muai](office-access-library.md#muai). Роль разработчика
+ограничена файлами и локальной проверкой. До выпуска оператор собирает изменённый
+образ со встроенным smoke.py и прогоняет CI с PostgreSQL. После выпуска DOT
+фиксирует SHA и идентификатор образа, проверяет оба поисковых запроса, смену
+приоритета, выключение источника и повторное открытие настроек, затем возвращает
+исходный порядок. Независимый ОТК прикладывает ответы и замечания в активную
+карточку. Срок перепроверки — сразу после штатного выпуска брокерской ревизии.
+Автоматическая проверка доступа отклонила чтение available_sources продового Hub.
+Оператор может выполнить проверку самостоятельно и передать результаты без секретов.
+Для отката оператор возвращает прежний образ и конфигурацию Hub штатным выпуском.

@@ -21,7 +21,7 @@ from vera_shared.hub.repo_upstreams import (
     set_upstream_enabled,
 )
 from vera_shared.hub.secrets import HubKeyMissing
-from vera_shared.hub.spec import takes_key
+from vera_shared.hub.spec import TORRENT_SOURCES, takes_key
 from vera_shared.hub.status import connector_view
 
 from dashboard.console.session import dashboard_base_url
@@ -51,6 +51,7 @@ class UpstreamBody(BaseModel):
     hint: str | None = Field(default=None, max_length=2000)
     timeout_s: int = Field(default=30, ge=1, le=120)
     max_concurrency: int = Field(default=4, ge=1, le=16)
+    torrent_sources: list[str] | None = Field(default=None, max_length=5)
     secret: str = ""
 
 
@@ -97,7 +98,7 @@ KEEP = ("command", "auth_header", "hint")
 
 def _fields(body: UpstreamBody, stored: Any | None) -> dict[str, Any]:
     """Поля, которых экран не показывает (команда, заголовок, подсказка), при правке остаются прежними."""
-    data = body.model_dump(exclude={"id", "secret", "enabled", "category_id"})
+    data = body.model_dump(exclude={"id", "secret", "enabled", "category_id", "torrent_sources"})
     old = {"command": "\n".join(stored.command or []) if stored else "",
            "auth_header": stored.auth_header if stored else "", "hint": stored.hint if stored else ""}
     for key in KEEP:
@@ -137,6 +138,9 @@ async def vera_hub_admin() -> dict[str, Any]:
     return {"categories": [{"id": cat.id, "title": cat.title} for cat in await list_categories()],
             "projects": [{"key": key, "title": title} for key, title in PROJECTS.items()],
             "upstreams": [{"id": u.id, "project": u.project, "slug": u.slug, "title": u.title,
+                           **({"supported_sources": TORRENT_SOURCES,
+                               "torrent_sources": getattr(u, "torrent_sources", None)}
+                              if (u.project, u.slug) == ("vera", "torrent") else {}),
                            "category_id": u.category_id,
                            "transport": u.transport, "url": _public_url(u.url), "auth_kind": u.auth_kind,
                            "has_secret": bool(u.secret_enc), "has_command": bool(u.command),
@@ -168,6 +172,7 @@ async def vera_hub_upstream(body: UpstreamBody) -> dict[str, bool]:
             if body.category_id and body.category_id not in {cat.id for cat in await list_categories()}:
                 raise HTTPException(422, "Категория не найдена")
             spec.category_id = body.category_id or None
+        spec.torrent_sources = body.torrent_sources
         await save_upstream(spec, body.id, secret=secret or None)
     except HubKeyMissing as error:
         raise HTTPException(503, "Ключ шифрования хаба не настроен") from error

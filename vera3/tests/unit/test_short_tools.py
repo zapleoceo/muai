@@ -285,3 +285,37 @@ async def test_contact_is_written_at_most_once_a_minute(sqlite_db):
 
     assert [await after(s) for s in (50, 70)] == [False, True]
     assert not await after(70, issued["instance_id"] + "~foreign")
+
+
+@pytest.mark.parametrize("size", [30_000, 200_000])
+async def test_long_task_text_survives_open_get_and_pickup(office, size):
+    text = "Задача: " + "я" * (size - 9) + "!"
+    assert len(text) == size
+    async with office() as o:
+        me = {"instance": await o.enter("claude")}
+        await o.call("claude", "task_open", **me, **{**CARD, "next_action": text, "title": text})
+        full = await o.call("claude", "task_get", **me, task_id=CARD["task_id"])
+        assert full["task"]["next_action"] == text
+        assert full["task"]["title"] == text
+        taken = await o.call("claude", "task_next", **me)
+        assert taken["task"]["next_step"] == text
+        token = taken["task"]["fencing_token"]
+        await o.call("claude", "task_update", **me, task_id=CARD["task_id"],
+                     fencing_token=token, progress=text, next_action=text)
+        full = await o.call("claude", "task_get", **me, task_id=CARD["task_id"])
+        assert full["task"]["next_action"] == text
+        assert any(event.get("text") == text for event in full["events"])
+        await o.call("claude", "task_finish", **me, task_id=CARD["task_id"],
+                     fencing_token=token, owner_result=text, note=text)
+        full = await o.call("claude", "task_get", **me, task_id=CARD["task_id"])
+        assert full["task"]["status"] == "done" and full["task"]["note"] == text
+
+
+async def test_long_message_is_read_whole_after_the_list_preview(office):
+    body = "Данные: " + "я" * 30_000
+    async with office() as o:
+        sender, reader = await o.enter("claude"), await o.enter("codex")
+        sent = await o.call("claude", "post", instance=sender, body=body,
+                            to="codex", message_id="long-message")
+        full = await o.call("codex", "inbox", instance=reader, message_id=sent["id"])
+        assert full["message"]["body"] == body

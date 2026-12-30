@@ -9,8 +9,6 @@ from typing import Any
 
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 
-#: доработок у одной карточки, кто бы их ни делал; следующая идёт координатору
-REWORK_LIMIT = 3
 #: агент сторожа (room/watchdog.py): его записи — не возврат на доработку
 WATCHDOG = "watchdog"
 #: единственный явный признак доработки: так начинается заметка. Смысл других слов Офис не угадывает

@@ -74,5 +74,5 @@ async def test_incoming_event_carries_id_for_full_text(sqlite_db, monkeypatch):
         seen.append(args)
     await listener.poll({("vera", "telegram")}, accept)
     payload = seen[0][3]
-    assert payload["content_truncated"] and payload["event_id"] == event_id
+    assert not payload["content_truncated"] and payload["event_id"] == event_id
     assert (await read("vera.event", event_id=event_id))["text"] == "Длинный текст " * 100

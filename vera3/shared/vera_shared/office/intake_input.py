@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from vera_shared.redact import redact_secrets
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 
 class InvalidInput(ValueError):
@@ -30,10 +31,10 @@ MAX_TASK_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_TASK_IMAGES = 4
 IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
 DOCUMENT_MIMES = frozenset({"text/plain", "text/csv", "application/json"})
-MAX_REPLY_TEXT = 2000
+MAX_REPLY_TEXT = MAX_TEXT_CHARS
 ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-MAX_TITLE = 200
-MAX_BODY = 8000
+MAX_TITLE = MAX_TEXT_CHARS
+MAX_BODY = MAX_TEXT_CHARS
 MAX_LIMIT = 100
 
 
@@ -73,7 +74,7 @@ def clean_context(value: Any) -> dict[str, Any]:
         raise InvalidInput("context must be an object with key reply_to")
     if "reply_to" not in value:
         return {}
-    reply = clean_map(value["reply_to"], "context.reply_to", REPLY_KEYS, max_len=20_000)
+    reply = clean_map(value["reply_to"], "context.reply_to", REPLY_KEYS, max_len=MAX_TEXT_CHARS)
     if "text" in reply:
         reply["text"] = redact_secrets(str(reply["text"]))[:MAX_REPLY_TEXT]
     return {"reply_to": reply}

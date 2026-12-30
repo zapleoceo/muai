@@ -25,7 +25,7 @@ async def test_profile_authorization_and_conflict(sqlite_db):
         assert by_key["sim"]["area"] == "work"
         assert by_key["itstep"]["rules"]["itstep"] == draft["expected_rules"]
         assert (await owner.put(ROOT + "/sim?scope=itstep", json=draft)).status_code == 404
-        assert (await owner.put(URL, json={**draft, "rules": "a" * 2001})).status_code == 422
+        assert (await owner.put(URL, json={**draft, "rules": "a" * 200_001})).status_code == 422
         assert (await owner.put(URL, json=draft)).json()["rev"] == 1
         assert "Тест" in (await load_policy("itstep", "dispatcher")).project_rules
         assert "Тест" in (await load_policy("itstep", "finance")).project_rules

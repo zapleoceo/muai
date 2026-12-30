@@ -35,7 +35,7 @@ async def test_prompts_read_and_write_are_scoped(sqlite_db, monkeypatch):
         assert [x["project"] for x in page.json()["items"]] == ["vera", "sniffer"]
         assert (await api.post(PATH, json=body, headers={"origin": "https://invalid.example"})).status_code == 403
         for invalid in [{"project": "sim"}, {"project": "veranda"}, {"id": "../agent"}, {"expected_version": -1},
-                        {"prompt": " "}, {"prompt": "x" * 20001}, {"queue": "agent.other"}]:
+                        {"prompt": " "}, {"prompt": "x" * 200_001}, {"queue": "agent.other"}]:
             assert (await api.post(PATH, json={**body, **invalid})).status_code == 422
         update.assert_not_awaited()
         assert (await api.post(PATH, json=body)).json()["version"] == 4

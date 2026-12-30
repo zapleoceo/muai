@@ -61,7 +61,7 @@ async def test_note_requires_owner_origin_and_exact_target(sqlite_db):
         assert foreign.status_code == 403
         for path in ("other/T-held", "main/missing"):
             assert (await c.post(f"/console/api/tasks/{path}/notes", json=NOTE)).status_code == 404
-        for invalid in ({"text": "   "}, {"client_id": ""}, {"status": "open"}, {"text": "x" * 16001}):
+        for invalid in ({"text": "   "}, {"client_id": ""}, {"status": "open"}, {"text": "x" * 200_001}):
             assert (await c.post(CARD + "/notes", json={**NOTE, **invalid})).status_code == 422
     async with sqlite_db() as db:
         assert not await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.text == NOTE["text"]))

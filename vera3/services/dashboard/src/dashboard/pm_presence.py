@@ -25,6 +25,7 @@ from vera_shared.office.pm_presence import (
 from vera_shared.office.pm_recovery import recover
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.personal import rights_names
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.task_attention import attention_map
@@ -106,7 +107,7 @@ async def _check(db, key, now, may_ask):
     task = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
     if (not task or task.status != "in_progress" or not task.lease_holder
             or is_self_pickup(task.project)  # the watchdog frees the card once the lease is over
-            or task.pending_handoff_to or task.recovery_hold or task.waiting_decision_owner in {"owner", "dima"}
+            or task.pending_handoff_to or task.recovery_hold or owner_wait(task)
             or area_of(task, load_rules()) != PERSONAL
             or any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in task.refs or ())):
         return False

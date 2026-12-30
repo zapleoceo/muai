@@ -23,7 +23,7 @@ from vera_mcp.auth import OFFICE_PRINCIPAL_KEY
 
 log = logging.getLogger(__name__)
 
-MAX_BODY_BYTES = 64 * 1024
+MAX_BODY_BYTES = 16 * 1024 * 1024
 Handler = Callable[[Request, OfficePrincipal], Awaitable[Response]]
 
 
@@ -41,9 +41,13 @@ def _principal(request: Request) -> OfficePrincipal | None:
 
 
 async def _json(request: Request) -> dict[str, Any]:
-    raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
-        raise ValueError("request body is too large")
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY_BYTES:
+            raise ValueError("request body is too large")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     try:
         data = json.loads(raw or b"{}")
     except ValueError:
