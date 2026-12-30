@@ -1,12 +1,22 @@
 """PM opens a card for what the executor lacks. The stopped card waits for it and returns by itself."""
+from __future__ import annotations
+
 from datetime import timedelta
 
 import pytest
 from dashboard import pm_supervision
-from dashboard.console import pm_blocks, pm_finished
+from dashboard.console import pm_blocks
 from dashboard.console.department import roles
 from sqlalchemy import select
-from test_pm_blocks import _block, _event, _questions, _reply, _row, _sent
+from test_pm_blocks import (
+    _block,
+    _event,
+    _finish_blocked,
+    _questions,
+    _reply,
+    _row,
+    _sent,
+)
 from test_pm_server_role import _finish, _run
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
@@ -143,24 +153,27 @@ async def test_an_improvement_asks_instead_of_opening_another(sqlite_db, events)
     assert question.task_id == lack and not (await _row(lack)).depends_on
 
 
-async def test_finished_work_goes_to_its_author_and_opens_nothing(sqlite_db, events):
-    await _block("t", reason="Проба завершена: 234 passed", next_action="Запусти тесты, назови числа. Карточку отменит claude")
+@pytest.mark.parametrize("author", ["claude", "owner", "office_dashboard", "intake", "svc-client", ""])
+async def test_finished_no_code_work_is_closed_by_server(sqlite_db, events, author):
+    note = "изменений в репозитории нет. Документ прочитан: порядок работы подтверждён"
+    result = "Документ прочитан, порядок работы подтверждён для самостоятельного выполнения задач."
+    await _finish_blocked("t", note, created_by=author, next_action="Прочитай документ и подтверди порядок работы")
     event = await _event(events, "t")
-    assert _sent(await pm_blocks.prepare(event))["task"].startswith("Запусти тесты")
-    await _finish(await _run(event, _reply("finished", text="тесты прогнаны, числа в отчёте")))
+    assert note in _sent(await pm_blocks.prepare(event))["reason"]
+    await _finish(await _run(event, _reply("finished", text=result)))
     row = await _row("t")
-    assert row.status == "blocked" and not row.depends_on and not await _questions()
+    assert row.status == "done" and row.note == note and not row.lease_holder
+    assert not row.depends_on and not await _questions()
     async with get_session() as db:
-        message, = await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == "t"))
-    assert (message.from_agent, message.to_agent, message.status) == ("pm", "claude", "request")
+        assert not list(await db.scalars(select(RoomMessageRow).where(RoomMessageRow.task_id == "t")))
+        done, = await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "done"))
+        assert done.text == note and done.data["owner_result"] == result
     count = len(events)
     await pm_blocks.intake()
     assert len(events) == count
-
-
-@pytest.mark.parametrize("author", ["office_dashboard", "intake", "svc-client", None])
-def test_a_card_of_a_service_is_closed_by_dot(author):
-    assert pm_finished.closer(RoomTaskRow(created_by=author)) == "dot"
+    await _finish(await _run(event, _reply("finished", text=result)))
+    async with get_session() as db:
+        assert len(list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "done")))) == 1
 
 
 @pytest.mark.parametrize("status", ["done", "cancelled"])

@@ -244,9 +244,9 @@ def _finished(key: str, block: int, result: str) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if found := await _locked_find(db, key, block):
-                await pm_finished.hand_over(db, found.task, block, redact_view(result))
+                await pm_finished.complete(db, found.task, block, redact_view(result), found.reason)
 
-    return roles.Done("Работа по заданию закончена, постановщику передано закрыть карточку", effect)
+    return roles.Done("Работа по заданию закончена, карточка закрыта сервером", effect)
 
 
 def _improve(key: str, block: int, ref: str, lack: str) -> roles.Done:
