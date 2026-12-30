@@ -16,6 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from office_e4_synthetic import open_task, ready_executor  # noqa: E402
 
+# Register the stored-run table before the PostgreSQL fixture creates the schema.
+from vera_shared.room.wait_expiry import _expire_wait  # noqa: E402
+
 pytestmark = [
     pytest.mark.skipif(not os.environ.get("RUN_INTEGRATION_TESTS"),
                        reason="Set RUN_INTEGRATION_TESTS=1 + provide TEST_DATABASE_URL"),
@@ -147,7 +150,6 @@ async def test_expired_wait_returns_to_queue_without_owner(pg_db, state):
     from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
     from vera_shared.office.executors.broker_marks import unresolved
     from vera_shared.room.task_events import record_event
-    from vera_shared.room.wait_expiry import _expire_wait
     from vera_shared.timeutil import utc_naive_now
 
     now = utc_naive_now()

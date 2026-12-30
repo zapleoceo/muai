@@ -5,7 +5,6 @@ from datetime import timedelta
 
 import pytest
 from dashboard import pm_supervision as pm
-from dashboard.console.queue_view import board_view
 from dashboard.watchdog_blocked import dispatch_blocked
 from office_pm_helpers import coordinator_on, listening
 from sqlalchemy import select
@@ -50,11 +49,7 @@ async def _journal(sqlite_db):
         return messages, checks
 
 
-async def _reason(now):
-    return next(card for card in (await board_view(now)).items if card.task_id == KEY).attention_reason
-
-
-async def test_block_asks_its_holder_once_then_keeps_one_reason(sqlite_db):
+async def test_block_asks_its_holder_once_then_returns_to_queue(sqlite_db):
     """A coordinator and a session of Duet listen all the time and get nothing."""
     await _blocked(sqlite_db)
     now = utc_naive_now() + timedelta(minutes=3)
@@ -73,15 +68,17 @@ async def test_block_asks_its_holder_once_then_keeps_one_reason(sqlite_db):
     assert await pm.reconcile_office(now + timedelta(minutes=16)) == [KEY]  # the lease ran out
     for hours in (1, 3, 8, 24):
         await listen(now + hours * HOUR)
-        assert not await pm.reconcile_office(now + hours * HOUR)
+        await pm.reconcile_office(now + hours * HOUR)
     messages, checks = await _journal(sqlite_db)
     assert [m.to_agent for m in messages] == ["claude"]
-    assert [c.data["parked"] for c in checks] == ["holder", "pm"]
-    reason = await _reason(now + 24 * HOUR)
-    assert "synthetic detail" in reason and "Нужно решение" in reason
+    assert sum(c.data.get("action") == "pm_requeue" for c in checks) == 1
+    assert not any("Нужно решение" in c.text for c in checks)
+    async with sqlite_db() as db:
+        current = await db.get(RoomTaskRow, ("main", KEY))
+        assert current.status == "open" and current.lease_holder is None
 
 
-async def test_private_block_ends_in_one_waiting_state(sqlite_db):
+async def test_private_block_returns_to_queue_without_public_messages(sqlite_db):
     await _blocked(sqlite_db, "personal")
     now = utc_naive_now() + timedelta(minutes=3)
     await coordinator_on(sqlite_db, now)
@@ -89,14 +86,17 @@ async def test_private_block_ends_in_one_waiting_state(sqlite_db):
     for hours in (1, 5, 24):
         await coordinator_on(sqlite_db, now + hours * HOUR)
         assert not await dispatch_blocked(now + hours * HOUR)
-        assert not await pm.reconcile_office(now + hours * HOUR)
+        await pm.reconcile_office(now + hours * HOUR)
     messages, checks = await _journal(sqlite_db)
-    assert not messages and len(checks) == 1
-    assert checks[0].text.startswith("Личная карточка") and "synthetic detail" not in checks[0].text
-    assert "Личная карточка заблокирована" in await _reason(now + 24 * HOUR)
+    assert not messages
+    assert sum(c.data.get("action") == "pm_requeue" for c in checks) == 1
+    assert not any("synthetic detail" in c.text for c in checks)
+    async with sqlite_db() as db:
+        current = await db.get(RoomTaskRow, ("main", KEY))
+        assert current.status == "open" and current.project == "personal"
 
 
-async def test_expired_private_wait_is_not_rechecked_forever(sqlite_db):
+async def test_expired_private_wait_returns_to_queue_once(sqlite_db):
     now = utc_naive_now()
     row = task(KEY, status="blocked", waiting_until=now - HOUR, waiting_reason="synthetic detail",
                next_checkpoint_at=now - timedelta(minutes=1))
@@ -104,12 +104,13 @@ async def test_expired_private_wait_is_not_rechecked_forever(sqlite_db):
     await add(sqlite_db, row)
     assert await pm.reconcile_office(now) == [KEY]
     for minutes in (16, 32, 300):
-        assert not await pm.reconcile_office(now + timedelta(minutes=minutes))
+        await pm.reconcile_office(now + timedelta(minutes=minutes))
     messages, checks = await _journal(sqlite_db)
-    assert not messages and len(checks) == 1 and checks[0].data["parked"] == "private"
+    assert not messages
+    assert sum(c.data.get("action") == "pm_requeue" for c in checks) == 1
     async with sqlite_db() as db:
         current = await db.get(RoomTaskRow, ("main", KEY))
-        assert current.status == "blocked" and current.next_checkpoint_at is None
+        assert current.status == "open" and current.waiting_until is None
         assert current.responsible == "Acer_Inbox" and not current.lease_holder
 
 

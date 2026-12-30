@@ -59,7 +59,8 @@ IDLE = {
     "mcp": _BOT - _SCALE,
     "bot-telegram": {"PULT_MCP_CLIENTS", "TELEGRAM_DUET_SETUP"},
     "dashboard": {*_BOT_AND_MCP, "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
-    "dispatcher": _PULT - _SCALE - {"ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ"},
+    "dispatcher": _PULT - _SCALE - {"ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ",
+                                     "OFFICE_BROKER_GITHUB_REPOS"},
     # The department adapters import console routes. The finance process does not call the HTTP attention summary.
     "finance": {*_PULT, "DISPATCHER_MODE", "FINANCE_BYBIT_LEDGER", "PM_ENGINE",
                 "FINANCE_FEED", "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},

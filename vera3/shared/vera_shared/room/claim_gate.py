@@ -26,7 +26,6 @@ from vera_shared.room.owner_block import (
 from vera_shared.room.question_view import load_questions, question_dict
 from vera_shared.room.release_wait import release_ref
 from vera_shared.room.task_status import FINAL_STATUSES
-from vera_shared.room.wait_expiry import _expire_wait
 
 Via = Literal["claim", "next", "accept"]
 
@@ -83,7 +82,6 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
         return GateRefusal("final", f"task {tid!r} is {row.status}; open a new task_id")
     if (refusal := _lease_refusal(row, now, agent=agent, via=via)) is not None:
         return refusal
-    await _expire_wait(s, row, now)
     if getattr(row, "recovery_hold", False):
         return GateRefusal("recovery_hold", f"task {tid!r} awaits the owner's start decision "
                            "after recover")
