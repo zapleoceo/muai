@@ -513,7 +513,7 @@ def _gh(tools: Path, heads: dict[int, str], reviews: dict[int, list[dict[str, st
     return dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("jq"), reason="bash and jq required")
 def test_release_train_takes_reviewed_commits_and_names_the_rest(repo, tmp_path_factory):
     git, commit, before, topic = repo
     git("checkout", "-qb", "conflict", before)
@@ -537,7 +537,7 @@ def test_release_train_takes_reviewed_commits_and_names_the_rest(repo, tmp_path_
     assert (Path.cwd() / "second").exists() and (Path.cwd() / "feature").read_text() == "x"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("jq"), reason="bash and jq required")
 def test_release_train_shows_reviews_and_pushes_nothing_when_a_gate_fails(repo, tmp_path_factory):
     git, _, _, topic = repo
     remote = tmp_path_factory.mktemp("remote") / "origin.git"
@@ -592,7 +592,7 @@ def test_release_train_takes_nothing_without_an_exact_pass(repo, tmp_path_factor
     assert [line for line in taken.splitlines() if line.startswith("- #")] == [f"- #9 @ {topic}"]
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash required")
+@pytest.mark.skipif(not shutil.which("bash") or not shutil.which("jq"), reason="bash and jq required")
 def test_release_train_keeps_deferred_migrations_for_after_the_merge(repo, tmp_path_factory):
     git, commit, before, _ = repo
     git("checkout", "-qb", "migrations", before)
