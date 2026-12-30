@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from vera_shared import flags
@@ -49,6 +49,17 @@ RULES = {rule.repo: rule for rule in (
     Rule("zapleo.com", "main", "deploy", "deploy", paths=r"(?!.*\.md$|docs/|\.archive/).+"),
     Rule("Webworms", "main"),
 )}
+
+
+def is_deploy_run(repo: str, run: Mapping[str, object]) -> bool:
+    """A post-deploy regression and its superseded dispatch share the deployment workflow."""
+    if run.get("event") != "workflow_dispatch":
+        return run.get("event") == "push"
+    key = repo.removeprefix(GITHUB_OWNER + "/").casefold()
+    rule = next((rule for name, rule in RULES.items() if name.casefold() == key), None)
+    if not rule or not rule.after:
+        return True
+    return run.get("display_title") not in (rule.after, "Superseded background dispatch")
 
 
 def _entries(raw: str | None = None) -> frozenset[tuple[str, int | None]]:
