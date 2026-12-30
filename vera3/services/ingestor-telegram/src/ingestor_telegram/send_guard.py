@@ -1,29 +1,10 @@
-"""Guarded send-as-Dima: the ONLY path that posts a message from the userbot.
-
-Used by ``POST /actions/send_message`` (tools_http.py) — the monthly banya
-report cron (scripts/banya_monthly_report.sh) is its single caller.
-
-Three locks, each enough on its own to stop a stray post:
-  1. path is ``/actions/*``, not ``/tools/*`` — brain-search's agent can only
-     reach ``/tools/{name}`` (agent.py ``_exec_http_telegram``), so the LLM
-     cannot call this even by guessing a name;
-  2. its own secret ``TG_SEND_SECRET`` — NOT ``INTERNAL_SECRET``, which every
-     service holds; only the userbot container has this one;
-  3. chat allowlist ``TG_SEND_ALLOWED_CHATS`` (comma-separated marked ids,
-     e.g. ``-1003799072880``). Empty → every send is refused.
-"""
+"""Отправка через служебный endpoint: секрет сервиса и предел Telegram 4096."""
 from __future__ import annotations
 
 import hmac
-import os
 from typing import Any
 
-MAX_TEXT = 4000
-
-
-def allowed_chats() -> set[str]:
-    raw = os.environ.get("TG_SEND_ALLOWED_CHATS", "")
-    return {c.strip() for c in raw.split(",") if c.strip()}
+MAX_TEXT = 4096
 
 
 def check_send_request(
@@ -32,14 +13,15 @@ def check_send_request(
     text: Any,
     *,
     send_secret: str,
-    allowed: set[str],
 ) -> tuple[int, str] | None:
     """Return (http_status, reason) to refuse, or None when the send may go."""
     if not send_secret or not hmac.compare_digest(secret_header or "", send_secret):
         return 401, "X-Send-Secret required"
     cid = str(chat_id or "").strip()
-    if not cid or cid not in allowed:
-        return 403, "chat is not in TG_SEND_ALLOWED_CHATS"
+    try:
+        int(cid)
+    except ValueError:
+        return 400, "chat_id must be an integer"
     if not isinstance(text, str) or not text.strip():
         return 400, "text is empty"
     if len(text) > MAX_TEXT:

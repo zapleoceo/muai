@@ -1090,7 +1090,8 @@ the migration and run the sync once.
 `/var/lib/banya-monthly-report/sent-YYYY-MM`, повторной отправки нет. Сбой —
 алерт владельцу ботом. Проверка без отправки:
 `YM=2026-09 DRY_RUN=1 bash /var/www/vera3/scripts/banya_monthly_report.sh`.
-Выключить — убрать строку из crontab или очистить `TG_SEND_ALLOWED_CHATS`.
+Выключить — убрать строку из crontab или очистить `TG_SEND_SECRET`.
+С 30.12.2026 список `TG_SEND_ALLOWED_CHATS` больше не ограничивает отправку.
 
 ## Слияние точных дублей графа: план → проверка → применение → откат
 
@@ -1279,7 +1280,7 @@ Server `.env` at `/var/www/vera3/infra/.env` (mode 600):
 | `BROKER_PROJECT_KEY` | one-shot from broker `/admin/projects` |
 | `VERA_DAILY_GLOBAL_CAP_USD` | daily LLM spend for the monitor alert (sent at 90%); no service stops at it |
 | `TG_SEND_SECRET` | `X-Send-Secret` для `/actions/send_message` (отправка от имени Димы); пусто = выключено |
-| `TG_SEND_ALLOWED_CHATS` | allowlist чатов для той же отправки, marked id через запятую |
+| `TG_SEND_ALLOWED_CHATS` | устаревшая переменная, с 30.12.2026 не применяется |
 | `BANYA_REPORT_SECRET` | `X-Report-Secret` к `veranda.my/internal/banya-month-summary` (тот же ключ в .env veranda) |
 | `BANYA_REPORT_CHAT_ID` | куда слать отчёт бани: `-1003799072880` («Веранда и Баня») |
 

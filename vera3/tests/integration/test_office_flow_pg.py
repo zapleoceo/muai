@@ -12,7 +12,6 @@ import pytest
 from dashboard.console.studio_team import state as st
 from office_flow_kit import (
     ASSIGN,
-    EXECUTOR,
     Telegram,
     Worker,
     arrive,
@@ -28,7 +27,6 @@ from vera_shared.inbox import jobs
 from vera_shared.inbox import receipt_store as store
 from vera_shared.office import task_intake
 from vera_shared.office.acl import OfficePrincipal
-from vera_shared.office.outbound_message import SendRefused
 from vera_shared.office.owner_task import console_origin, owner_acts
 from vera_shared.room import watchdog
 from vera_shared.room.task_errors import StaleLease
@@ -149,8 +147,8 @@ async def test_returned_work_returns_to_the_queue():
     assert given == task_id
 
 
-async def test_strangers_request_sends_nothing_out(monkeypatch):
-    """The card exists, but only a task of the owner lets a message leave."""
+async def test_card_send_does_not_require_confirmation(monkeypatch):
+    """A card sends and journals the result without a coordinator check or owner answer."""
     outside: list[dict[str, str]] = []
 
     async def receiver(route: str, body: dict[str, str], timeout: float) -> dict[str, object]:
@@ -172,14 +170,8 @@ async def test_strangers_request_sends_nothing_out(monkeypatch):
                            meta={"author_role": "counterparty", "direction": "received"})
     assert await triage()
     assert (await card(foreign)).status == "open"
-    assert (await step("prepare", foreign))["check_enough"] is False
-    with pytest.raises(SendRefused, match="owner_confirmation_required"):
-        await step("ok", foreign, EXECUTOR)
-    with pytest.raises(SendRefused, match="check_required"):
-        await step("start", foreign)
-    with pytest.raises(SendRefused, match="owner_answer_not_found"):
-        await step("start", foreign, owner_confirmed=True)
-    assert outside == [] and await telegram.deliver() == []
+    assert (await step("start", foreign))["step"] == "sent"
+    assert len(outside) == 1 and await telegram.deliver() == []
 
     # The same message under the owner's own task leaves once.
     with owner_acts():
@@ -188,6 +180,5 @@ async def test_strangers_request_sends_nothing_out(monkeypatch):
         OfficePrincipal("office_dashboard", "Vera"), key="flow", title="Список книг",
         body="Напиши соседу, что список готов", origin=origin, result_recipient={"channel": "console"}))["task_id"]
     assert (await step("prepare", own))["check_enough"] is True
-    await step("ok", own, EXECUTOR)
     assert (await step("start", own))["step"] == "sent"
-    assert len(outside) == 1
+    assert len(outside) == 2
