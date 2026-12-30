@@ -6,14 +6,16 @@ process_pending() после каждого triage-батча, в своей о�
 эмбеддингов."""
 from __future__ import annotations
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
+from vera_shared.projects.rules import BEER_AI
 from vera_shared.projects.source_identity import (
     is_sepay_sender,
     veranda_mail_pattern,
     veranda_mail_sql,
 )
+from vera_shared.projects.telegram_binding import bound_groups, primary_group
 
 from brain_triage.config import CHAT_CANON
 
@@ -22,15 +24,29 @@ async def apply_project_override(batch_ids: list[int]) -> None:
     if not batch_ids:
         return
     async with get_session() as s:
-        telegram = await s.execute(select(EventRow.id, EventRow.metadata_).where(
+        telegram = await s.execute(select(EventRow.id, EventRow.account, EventRow.metadata_).where(
             EventRow.id.in_(batch_ids),
             EventRow.source == "telegram",
         ))
-        sepay_ids = [event_id for event_id, meta in telegram if is_sepay_sender("telegram", meta)]
+        groups, sepay_ids = {}, []
+        for event_id, account, meta in telegram:
+            if is_sepay_sender("telegram", meta):
+                sepay_ids.append(event_id)
+            elif key := primary_group(account, meta or {}):
+                groups[event_id] = key
+        verified = await bound_groups(s, groups.values())
+        bound_ids = [ident for ident, key in groups.items() if key in verified]
+        if bound_ids:
+            await s.execute(update(EventRow).where(EventRow.id.in_(bound_ids),
+                            EventRow.project.is_distinct_from(BEER_AI)).values(project=BEER_AI))
+        await s.execute(update(EventRow).where(
+            EventRow.id.in_(batch_ids), EventRow.source == "telegram", EventRow.project == BEER_AI,
+            EventRow.id.not_in(bound_ids)).values(project="other"))
         await s.execute(text(f"""
             UPDATE events e SET project = pm.project
             FROM project_membership pm
             WHERE e.id = ANY(:ids) AND pm.kind='chat' AND e.source='telegram'
+              AND pm.project <> 'beer-ai'
               AND e.metadata->>'chat_id' IS NOT NULL
               AND {CHAT_CANON} = pm.key::bigint
               AND e.project IS DISTINCT FROM pm.project
@@ -48,6 +64,7 @@ async def apply_project_override(batch_ids: list[int]) -> None:
             UPDATE events e SET project = pm.project
             FROM project_membership pm
             WHERE e.id = ANY(:ids) AND pm.kind='account'
+              AND pm.project <> 'beer-ai'
               AND e.account ILIKE pm.key
               AND e.project IS DISTINCT FROM pm.project
         """), {"ids": batch_ids})

@@ -137,6 +137,18 @@ PK `(project, kind, key)` — a person/chat can belong to only one row per
 project (but the same key can appear under multiple projects if someone
 is in chats for two different projects).
 
+BEER AI uses one explicit owner assignment. Set `kind=chat`, `key` to the canonical
+group ID returned by `chat_key`, `project=beer-ai` and `source=owner:beer-ai`.
+The primary Telegram account (`userbot`) must identify the chat as a group
+(`chat_kind=group`, including supergroups). A conflicting chat membership blocks
+the assignment. Titles, message text and model output cannot establish it.
+
+The live ingestor applies this binding on insert. Triage checks it again for its
+current batch. Folder sync skips this owner assignment during bulk updates.
+Inbox filters use `events.project`. Fact extraction rechecks membership before
+using `project:beer-ai` and keeps the existing personal and source access checks.
+The memory vocabulary extends the model vocabulary only for this verified topic.
+
 `brain_triage/worker.py::process_pending()` applies this after every
 triage batch: chat/account membership overrides the LLM's `project`
 guess, and any LLM-guessed `itstep`/`veranda` on a telegram chat that

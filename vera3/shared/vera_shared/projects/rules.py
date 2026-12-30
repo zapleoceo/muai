@@ -23,6 +23,9 @@ import re
 #: промпте триажа.
 PROJECTS: tuple[str, ...] = ("itstep", "veranda", "family", "personal", "news", "other")
 VALID_PROJECTS: frozenset[str] = frozenset(PROJECTS)
+# membership only, outside the model's vocabulary
+BEER_AI = "beer-ai"
+MEMORY_PROJECTS = VALID_PROJECTS | {BEER_AI}
 
 # Репозиторий GitHub (нижний регистр) → проект писем-уведомлений: по тексту
 # письма модель путает CI репозитория с рестораном. Stepan — продукт IT STEP,

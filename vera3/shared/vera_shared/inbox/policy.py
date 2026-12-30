@@ -20,8 +20,9 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Doc
 from vera_shared.inbox.project_prompts import default_project_prompt
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key, same_project
 from vera_shared.office.routing.project_key import project_key_or_none
-from vera_shared.projects.rules import PROJECTS, chat_key
+from vera_shared.projects.rules import BEER_AI, PROJECTS, chat_key
 from vera_shared.projects.source_identity import is_sepay_sender, is_veranda_mail
+from vera_shared.projects.telegram_binding import OWNER_SOURCE, primary_group
 
 AGENT_RULES_KIND = "inbox_agent_rules"
 EVENT_KIND = "inbox_project_answer"
@@ -178,9 +179,11 @@ async def _bindings(rows: list[dict[str, Any]],
     members: dict[str, list[str]] = {}
     if chats := chats - {""}:
         membership = ProjectMembershipRow
-        for key, project in await session.execute(select(membership.key, membership.project).where(
-                membership.kind == "chat", membership.key.in_(sorted(chats)))):
-            members.setdefault(key, []).append(project)
+        for key, project, source in await session.execute(
+                select(membership.key, membership.project, membership.source).where(
+                    membership.kind == "chat", membership.key.in_(sorted(chats)))):
+            if project != BEER_AI or source == OWNER_SOURCE:
+                members.setdefault(key, []).append(project)
     refs = sorted({ref for row in rows for ref in _refs(row)})
     docs = await session.execute(select(Doc.kind, Doc.id, Doc.body).where(tuple_(Doc.kind, Doc.id).in_(refs)))
     return members, {(kind, ident): body for kind, ident, body in docs}
@@ -198,12 +201,14 @@ def _verified(row: dict[str, Any], members: dict[str, list[str]],
     except (ValueError, TypeError):
         return ProjectChoice(None, "invalid_chat", QUESTION, [])
     for name in sorted(members.get(chat or "", ())):
+        if name == BEER_AI and primary_group(account, meta) != chat:
+            continue
         if key := _key(name):
             verified["chat:" + key] = key
     if source == "gmail" and account.casefold().endswith("@itstep.org"):
         verified["account"] = "itstep"
     for ref in _refs(row):
-        if key := _key(docs.get(ref, {}).get("project", "")):
+        if (key := _key(docs.get(ref, {}).get("project", ""))) and key != BEER_AI:
             verified[ref[0]] = key
             break
     if not verified:
@@ -231,7 +236,7 @@ async def resolve_project(row: dict[str, Any], session: AsyncSession | None = No
     meta = row.get("meta") or {}
     hints: dict[str, str] = {}
     key = _key(row.get("project") or "")
-    if key and (key in KNOWN or await session.get(Doc, (PROJECT_RULES_KIND, key))):
+    if key and key != BEER_AI and (key in KNOWN or await session.get(Doc, (PROJECT_RULES_KIND, key))):
         hints["event"] = key
     for field, value in (("subject", meta.get("subject")), ("chat_title", meta.get("chat_title")),
                          ("content", row.get("content"))):
