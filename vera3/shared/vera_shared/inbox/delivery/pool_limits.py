@@ -10,9 +10,10 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import jobs
 from vera_shared.inbox.contracts import Row
-from vera_shared.office.pool_limits import KIND, closed
 
-__all__ = ["KIND", "answered", "closed", "missed"]
+KIND = "pool_principal"
+
+__all__ = ["KIND", "answered", "missed"]
 
 
 async def missed(db: AsyncSession, task: Task, ticket: Row, deadline: datetime) -> None:

@@ -15,7 +15,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow as Registrat
 from vera_shared.db.models_room import RoomMessageRow as Message
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.project_rules import inbox_project_key
-from vera_shared.office import common_pool, open_pool, pm_access, pm_presence, pool_limits
+from vera_shared.office import common_pool, open_pool, pm_access, pm_presence
 from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.registry import registry_repo
 from vera_shared.room.personal import private_recipient
@@ -124,7 +124,6 @@ class Reach:
     listening: dict[tuple[str, str], datetime]
     declined: frozenset[str]
     bearers: frozenset[str]  # see `_bearers`
-    held: Collection[str]
 
     async def way(self, db: AsyncSession, ident: str, *, fixed: Collection[str] = (), manual: bool = False,
                   standby: bool = False) -> Way | None:
@@ -149,7 +148,7 @@ class Reach:
         # does not prove that it will see a pickup request.
         if own and not heard and not manual and label not in fixed:
             return None
-        if pooled and (not self.pool or not heard or principal in self.held
+        if pooled and (not self.pool or not heard
                        or not open_pool.admits(await db.get(Instance, ident), label, self.now)):
             return None
         reg = self.registrations.get(ident)
@@ -175,5 +174,4 @@ async def look(db: AsyncSession, room: str, now: datetime, project: str | None, 
     for key, at in listening.items():
         seen[key] = max(at, seen.get(key, at))
     return Reach(now, project, private, pool, profiles, registrations, seen, listening, frozenset(declined),
-                 await _bearers(db, profiles),
-                 await pool_limits.closed(db, room, now, task_id) if pool else frozenset())
+                 await _bearers(db, profiles))

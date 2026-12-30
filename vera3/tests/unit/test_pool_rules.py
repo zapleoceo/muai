@@ -84,13 +84,11 @@ async def test_misses_are_counted_for_the_account_until_it_accepts(sqlite_db):
     ticket = {"pool": {"project": "vera"}, "recipient": "claude"}
     async with sqlite_db() as db:
         for number in range(10):
-            assert not await pool_limits.closed(db, "main", now)
             for _ in range(2):  # The same offer is counted once.
                 await pool_limits.missed(db, row, ticket, now + timedelta(seconds=number))
-        assert not await pool_limits.closed(db, "main", now)
-        assert not await pool_limits.closed(db, "main", now + timedelta(minutes=31))
+            assert (await db.get(Item, (pool_limits.KIND, "claude"))).body["count"] == number + 1
         await pool_limits.answered(db, ticket)
-        assert not await pool_limits.closed(db, "main", now)
+        assert (await db.get(Item, (pool_limits.KIND, "claude"))).body["count"] == 0
         await pool_limits.missed(db, row, {"recipient": "codex"}, now)
         assert await db.get(Item, (pool_limits.KIND, "codex")) is None
 
