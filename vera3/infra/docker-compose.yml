@@ -816,8 +816,8 @@ services:
       OFFICE_ACTIVE_WINDOW_HOURS: ${OFFICE_ACTIVE_WINDOW_HOURS:-72}
     ports:
       - "127.0.0.1:8003:8000"
-    # пульт + кэш статистики
-    mem_limit: 256m
+    # пульт + кэш статистики: в обычной работе 213 МБ своей памяти (docs/deploy-ops-memory.md)
+    mem_limit: 384m
     restart: unless-stopped
     logging: *default-logging
 
