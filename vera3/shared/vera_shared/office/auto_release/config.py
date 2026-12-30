@@ -3,52 +3,16 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass
 
 from vera_shared import flags
+from vera_shared.office.deploy_runs import GITHUB_OWNER, RULES
+from vera_shared.office.deploy_runs import Rule as Rule
 
 log = logging.getLogger(__name__)
 
 ENV = "OFFICE_AUTO_RELEASE"
-GITHUB_OWNER = "zapleoceo"
 _PULL = re.compile(rf"https://github\.com/{GITHUB_OWNER}/([\w.-]+)/pull/([1-9]\d*)/?")
 Pull = tuple[str, int]
-
-
-@dataclass(frozen=True)
-class Rule:
-    """ci и deploy: файлы workflow проверки PR и выкладки. None: в проекте такого нет, ждать нечего.
-    full: начало имени задания с тестами, которого нет в прогоне черновика. Прогон без него слияния не разрешает.
-    None: достаточно любого успешного прогона PR.
-    after: имя (run-name) полного прогона основной ветки после слияния. None: такого прогона ещё нет.
-    paths: файлы, правка которых запускает выкладку, как `paths` в workflow. None: любые.
-    ci_paths: CI этого репозитория запускают те же файлы."""
-    repo: str
-    branch: str
-    ci: str | None = None
-    deploy: str | None = None
-    full: str | None = None
-    after: str | None = None
-    paths: str | None = None
-    ci_paths: bool = False
-
-    def skips_deploy(self, files: Iterable[str]) -> bool:
-        """Ни один файл выкладку не запускает, ждать её нечего."""
-        return self.paths is not None and not any(re.fullmatch(self.paths, name) for name in files)
-
-
-RULES = {rule.repo: rule for rule in (
-    Rule("muai", "master", "deploy", "deploy", after="Full tests of master",
-         paths=r"vera3/(?!docs/.*\.md$).+|\.github/workflows/deploy\.yml", ci_paths=True),
-    Rule("AIbroker", "master", "deploy", "deploy", "affected", after="Full tests of master"),
-    Rule("sniffer", "master", "quality", "deploy", "ruff · mypy · pytest"),
-    Rule("veranda_my", "main", "ci", "deploy", "MCP на MariaDB"),
-    Rule("sim", "main", "ci", "ci"),
-    Rule("academy", "main", "ci"),
-    Rule("zapleo.com", "main", "deploy", "deploy", paths=r"(?!.*\.md$|docs/|\.archive/).+"),
-    Rule("Webworms", "main"),
-)}
 
 
 def _entries(raw: str | None = None) -> frozenset[tuple[str, int | None]]:

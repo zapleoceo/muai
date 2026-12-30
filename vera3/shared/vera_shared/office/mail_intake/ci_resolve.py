@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 import httpx
 
+from vera_shared.office.deploy_runs import is_deploy_run
 from vera_shared.office.mail_intake import ci_attempts, ci_github, ci_green_head, ci_listener
 from vera_shared.office.mail_intake.ci_github import (
     SHA,
@@ -25,7 +26,6 @@ from vera_shared.office.mail_intake.ci_github import (
     RunFacts,
 )
 
-DEPLOY_EVENTS = ("push", "workflow_dispatch")
 RECENT_RUNS = 5
 AIBROKER_REPO = "zapleoceo/aibroker"
 # AIbroker's older workflow used the same step name before requiring an exact server receipt.
@@ -224,7 +224,7 @@ async def _green(http: httpx.AsyncClient, repo: str, workflow: int, base: str,
     else:
         params = {"branch": base, "per_page": RECENT_RUNS, "status": "success"}
         body = await ci_github.get(http, f"/repos/{repo}/actions/workflows/{workflow}/runs", params)
-        run = next((r for r in body["workflow_runs"] if r["event"] in DEPLOY_EVENTS
+        run = next((r for r in body["workflow_runs"] if is_deploy_run(repo, r)
                     and (r["id"], r["run_attempt"]) > max(failures)), None)
     if not run:
         return None

@@ -13,6 +13,7 @@ import httpx
 from vera_shared.office.auto_release import SIGNED
 from vera_shared.office.auto_release.config import GITHUB_OWNER, Rule
 from vera_shared.office.auto_release.outside import outside_reason
+from vera_shared.office.deploy_runs import is_deploy_run
 from vera_shared.office.executors.broker_ci_github import (
     changed_files,
     failures,
@@ -131,7 +132,7 @@ class GitHub:
     async def deployed(self, rule: Rule, sha: str) -> Outcome:
         """Слияние на проде, если последняя успешная выкладка его содержит."""
         runs = [r for r in await self._master(rule) if r["path"] == f".github/workflows/{rule.deploy}.yml"
-                and not self._full(rule, r)]
+                and is_deploy_run(rule.repo, r)]
         return (await self._landed(rule, sha, runs, self._on_prod, self._outside))[0]
 
     async def checked(self, rule: Rule, sha: str) -> Outcome:
@@ -154,7 +155,8 @@ class GitHub:
 
     @staticmethod
     def _full(rule: Rule, run: Row) -> bool:
-        return rule.after is not None and run["display_title"] == rule.after
+        return (run["event"] == "workflow_dispatch" and rule.after is not None
+                and run["display_title"] == rule.after)
 
     async def _master(self, rule: Rule) -> list[Row]:
         """Прогоны основной ветки, новые первыми. Повтор сохраняет номер прогона, поэтому порядок по времени старта."""

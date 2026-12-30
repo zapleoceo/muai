@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 
+from vera_shared.office.deploy_runs import is_deploy_run
 from vera_shared.office.mail_intake import ci_github
 
 PAGE = 100
@@ -56,7 +57,7 @@ async def latest_deploy(http: httpx.AsyncClient, repo: str, workflow: int, base:
             if type(run.get("id")) is not int or run["id"] in seen or not run.get("event"):
                 return None
             seen.add(run["id"])
-            if run["event"] not in ("push", "workflow_dispatch"):
+            if not is_deploy_run(repo, run):
                 continue
             start = _started(run)
             if not start or run.get("head_branch") != base or type(run.get("run_attempt")) is not int:
