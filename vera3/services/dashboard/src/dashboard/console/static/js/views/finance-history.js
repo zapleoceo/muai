@@ -74,7 +74,7 @@ export function historyView(data, actions) {
   const groups=new Map();
   const selected=new Set();
   const controls=[];
-  const needsConfirmation=r=>r.confirmation_required??(!r.posted||r.payer==="unknown"||r.account_owner==="unknown");
+  const needsConfirmation=r=>r.confirmation_required??!r.posted;
   const queue=items.filter(needsConfirmation);
   const labelName=field("Получатель или источник дохода");
   const category=field("Основная категория");

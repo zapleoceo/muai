@@ -76,8 +76,8 @@ async def test_number_covers_the_whole_queue_once(sqlite_db):
     async with st.atomic():
         for n in range(510):
             await journal(f"done-{n}", title=f"Учтено {n}")
-        await journal("gap", day=old, payer="unknown")  # за пределами первой страницы обзора
-        await journal("series", kind="bill", day=(ledger.today() - timedelta(days=70)).isoformat(), repeat="monthly", account_owner="unknown",
+        await journal("gap", day=old, account="Новая карта", payer="unknown")  # за пределами первой страницы обзора
+        await journal("series", kind="bill", day=(ledger.today() - timedelta(days=70)).isoformat(), repeat="monthly", account="Вторая карта", account_owner="unknown",
                       payments={(ledger.today() - timedelta(days=d)).isoformat()[:7]: old for d in (70, 40)})
     await letters(*[f"Transaction {n + 1} USD" for n in range(205)], "Payment declined 7 USD")
     async with client(console_app()) as c:

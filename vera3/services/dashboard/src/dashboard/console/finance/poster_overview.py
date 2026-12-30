@@ -16,6 +16,7 @@ from vera_shared.finance.deposit_repo import (
 
 from dashboard.console.finance import (
     balances,
+    ledger,
     poster,
     poster_coverage,
     poster_names,
@@ -70,7 +71,8 @@ async def _shown(scope: str, row: dict) -> dict:
     owners = poster_owner.owners([*(r for r in rows if r["id"] != row["id"]), row], doc.get("decisions", {}), await _points(),
                                 covered=None if doc.get("pending") or doc.get("unclear") else
                                 poster_coverage.verified(doc, poster.coverage_stream()))
-    return {**poster_rows.item(row, owners[row["id"]]), "signed_amount": format(Decimal(str(row["amount"])), "f"),
+    shown = poster_rows.item({**row, "cash_since": await ledger.active_day()}, owners[row["id"]])
+    return {**shown, "signed_amount": format(Decimal(str(row["amount"])), "f"),
             "source_state": row["state"], "seen": poster_review.token(row, doc), "decision": poster_review.answer(row, doc)}
 
 
@@ -106,6 +108,7 @@ async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
         f"Пополнения: {poster_status.flow_status(TOPUP, flow, rows, owners)}. "
         f"Дивиденды: {poster_status.flow_status(DIVIDEND, flow, rows, owners)}. "
         "Оплата с депозита входит в расходы. Пополнение — перевод между своими деньгами. "
-        "Заказы и дивиденды показаны справочно, в доходы и в расходы не входят."
+        "Заказ, оплаченный наличными, — расход со счёта «Наличные». Остальные заказы и дивиденды показаны справочно."
         + await _reconciled(rows, doc, owners, state, through))}
-    return [poster_rows.item(r, owners[r["id"]]) for r in rows], [connection], coverage
+    active = await ledger.active_day()
+    return [poster_rows.item({**r, "cash_since": active}, owners[r["id"]]) for r in rows], [connection], coverage

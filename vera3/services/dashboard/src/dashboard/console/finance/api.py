@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 
 from dashboard.console import actions, session, studio_broker
 from dashboard.console.finance import (
+    accounts_api,
     balances,
     budget_agent,
     bybit_ledger,
@@ -42,6 +43,7 @@ router.include_router(fx_api.router)
 router.include_router(feed_api.router)
 router.include_router(queue_api.router)
 router.include_router(pairs_api.router)
+router.include_router(accounts_api.router)
 router.include_router(obligations_api.router)
 router.include_router(financier_api.router)
 Month = Annotated[str, Query(pattern=r"^(?:[0-9]{4}-[0-9]{2})?$")]
@@ -182,8 +184,6 @@ def _validate_candidate(record: ledger.Record, candidate: dict, rows: list[dict]
         return
     if candidate["classification"] in ("declined", "hold"):
         raise HTTPException(422, "Подтверждения нет. Можно только отклонить предложение")
-    if not {"payer", "account_owner"}.issubset(record.model_fields_set):
-        raise HTTPException(422, "Проверьте плательщика и владельца счёта")
     if not record.separate and letter_decisions.signature(candidate) in letter_decisions.known_signatures(rows):
         raise HTTPException(409, "Уже есть запись с этой суммой. Подтвердите отдельную операцию")
 
@@ -207,12 +207,18 @@ async def save(key: Key, record: ledger.Record) -> dict:
             ledger.validate_unique(record, key, await st.rows(ledger.STORE))
         body = {**record.clean(), "source": original.get("source", "Вручную"),
                 "proof": original.get("proof", ""), "classification": original.get("classification"),
-                "account_key": original.get("account_key", "")}
-        body.update({k: value for k in ("bank_code", "card") if (value := getattr(record, k) or original.get(k))})
+                "account_key": original.get("account_key", ""),
+                **{who: original.get(who, "unknown") for who in ("payer", "account_owner") if proposal and who not in record.model_fields_set}}
+        body.update({k: value for k in ("bank_code", "card", "target_key") if (value := getattr(record, k, "") or original.get(k))})
         if old and not old.get("reopened"):
-            for field in ("purpose", "rule_exception", "applied_rule", "verified_recipient"):
+            if (old.get("by") == "bank" or old.get("owner_inferred")) and not old.get("owner_answer") and all(
+                    old.get(k) == body.get(k) for k in ("payer", "account_owner")):
+                body["owner_inferred"] = True
+            for field in ("purpose", "rule_exception", "applied_rule", "verified_recipient", "provisional", "auto_since"):
                 if field in old:
                     body[field] = old[field]
+        else:
+            await ledger.provisional(body)
         if record.remove_link:
             body.pop("verified_recipient", None)
         elif record.recipient_code and not record.archived:

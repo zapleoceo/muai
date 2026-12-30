@@ -28,7 +28,7 @@ from dashboard.console.actions import require_same_origin
 from dashboard.console.agents_dispatcher import dispatcher_runtime
 from dashboard.console.department import api as department
 from dashboard.console.department import listener, routing, store
-from dashboard.console.finance import bybit_worker, mono_sync
+from dashboard.console.finance import bybit_worker, letter_post, mono_sync
 from dashboard.console.finance import service as finance_service
 from dashboard.console.studio_team import api as studio
 from dashboard.console.studio_team import engine, plans, schedule, scheduler
@@ -50,6 +50,7 @@ LOOPS = {  # имя цикла в `background.specs` → (название, гд
     "finance-mono": ("Финансы: Monobank", mono_sync.INTERVAL),
     "finance-fx": ("Финансы: курсы", None),
     "finance-poster": ("Финансы: Poster", None),
+    "finance-letters": ("Финансы: письма банка", letter_post.INTERVAL),
 }
 #: Циклы других служб и внешние правила. Значения взяты из кода и docs, живой проверки у Пульта нет.
 SERVICES = [
@@ -192,7 +193,7 @@ def _loops() -> list[Row]:
     where = "службе vera3-pult-worker" if not background.runs_in_console() else "процессе Пульта"
     sources = [(spec.name, where) for spec in background.specs(asyncio.Event())]
     if not finance_service.runs_in_console():
-        names = ["finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster"]
+        names = ["finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster", "finance-letters"]
         sources.extend((name, "службе vera3-finance по настройке FINANCE_SYNC") for name in names)
     rules = []
     for name, location in sources:

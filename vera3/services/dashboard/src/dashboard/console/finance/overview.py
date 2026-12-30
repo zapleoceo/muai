@@ -16,6 +16,7 @@ from dashboard.console.finance import (
     feed_rows,
     ledger,
     mono_sync,
+    own_accounts,
     own_transfers,
     poster,
     poster_names,
@@ -46,7 +47,7 @@ def account_options(operations: list[dict]) -> list[dict]:
             key = f"{field}_id"
             ident = row.setdefault(key, account_id("ledger", f"{owner}:{unit}:{name.strip().casefold()}"))
             options[ident] = {"id": ident, "name": name, "currency": unit, "owner": owner,
-                              "source": row.get("account_source", "Журнал") if field == "account" or row.get("status") == own_transfers.STATUS else "Журнал"}
+                              "source": row.get("account_source", "Журнал") if field == "account" or row.get("status") == own_transfers.STATUS and name != own_accounts.CASH else "Журнал"}
     return sorted(options.values(), key=lambda x: (x["name"].casefold(), x["currency"], x["source"], x["id"]))
 
 
@@ -82,6 +83,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     settings = await st.rows(balances.STORE)
     today = ledger.today()
     through = today.isoformat()
+    given = await same_purchase.known()
     operations = ledger.posted(rows, through)
     posted_ids = {row["id"] for row in rows}
     mono_docs = await st.rows(mono_sync.STORE)
@@ -140,7 +142,11 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
                 "status": "hold" if tx.get("hold") else "transfer_hint" if tx.get("transfer") else "bank",
                 "keys": ["mono:" + native], **({"conflict": True} if any(r.get("conflict") for r in records) else {}),
             })
-            if own and tx.get("at") and not tx.get("hold"):
+            if (own and not tx.get("hold") and tx["day"] >= given.active_day and tx["amount"].startswith("-")
+                    and own_accounts.withdrawn(tx.get("description"), atm=bool(tx.get("atm")))):
+                operations[-1].update(kind="transfer", title="Снятие наличных", status=own_transfers.STATUS, target=own_accounts.CASH,
+                                      target_currency=account["currency"], target_amount=operations[-1]["amount"])
+            elif own and tx.get("at") and not tx.get("hold"):
                 legs.append(own_transfers.Leg(operations[-1], "mono:" + native, tx))
     operations = await own_transfers.fold(operations, legs)
     if not all(own for own, _ in registered.values()):
@@ -182,8 +188,10 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
             topup["counterpart_id"] = bank.get("account_id", "")
         absorbed = {id(bank) for _, bank in funded}
         operations = [row for row in operations if id(row) not in absorbed]
-        operations.extend({**row, "account_id": account_id("poster", poster.account_scope() + (
-            "" if row["account"] == poster_names.ACCOUNT else deposit_repo.CAFE))} for row in charges)
+        cafe = {name: account_id("poster", poster.account_scope() + tail)
+                for name, tail in ((poster_names.ACCOUNT, ""), (poster_names.CAFE_ACCOUNT, deposit_repo.CAFE))}
+        # «Наличные» — общий счёт журнала: номер ему даёт `account_options`.
+        operations.extend({**row, **({"account_id": cafe[row["account"]]} if row["account"] in cafe else {})} for row in charges)
         connections.extend(connected)
         coverage.append(reading)
 
@@ -192,7 +200,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     initial = min([today, *dates])
     if named:
         await feed_rows.attach(operations, account_id)
-    given = await same_purchase.known()
+    own_accounts.mark(operations, own_accounts.read(rows))
     groups = same_purchase.Groups(operations, given)
     same_purchase.show(groups)
     statement_twins.mark(groups, given.days)

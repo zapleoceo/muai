@@ -5,8 +5,8 @@ import pytest
 import test_console_browser as browser
 from dashboard.console.finance import bybit, bybit_sync, ledger
 from dashboard.console.studio_team import state as st
-from financier_support import ddl, sql
-from test_finance_bybit_sync import ACCOUNTS, EDITS, FEED
+from finance_feed_schema import empty_feed
+from financier_support import sql
 from vera_shared.db.engine import get_session
 
 chromium, served = browser.chromium, browser.served
@@ -25,8 +25,8 @@ async def test_confirmed_operations_leave_the_review(served, chromium, monkeypat
               "merchant": {"name": "", "category": "", "id": "", "scope": "", "mixed": False}, "proof": letter * 64,
               "reason": "Сверьте", "preview": "Bybit", "evidence": [key], "monthly_hint": False}
         for (letter, key), amount in zip(ids.items(), ("11", "12"), strict=True)}})
-    await ddl(get_session, (ACCOUNTS, FEED, EDITS))
-    await sql(get_session, "INSERT INTO fin_accounts VALUES (1, 'Bybit', :r)", {"r": "bybit:" + SCOPE})
+    await empty_feed()
+    await sql(get_session, "INSERT INTO fin_accounts VALUES (1, 'bybit', 'Bybit', 'USD', :r)", {"r": "bybit:" + SCOPE})
     await sql(get_session, "INSERT INTO fin_transactions (id, account_id, external_hash, status, explained_by, explanation)"
               " VALUES (1, 1, :h, 'explained', 'owner', 'Обед')", {"h": bybit_sync.HASH + "c" * 64})
     record = ledger.Record(rev=0, kind="expense", title="Запись без счёта", amount="9", currency="USD", day=day)

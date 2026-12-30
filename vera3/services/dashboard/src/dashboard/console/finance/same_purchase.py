@@ -28,10 +28,11 @@ class Known:
     """Записанные решения о парах и курсы дней: без них суммы не посчитать."""
     docs: list[Row] = field(default_factory=list)
     days: fx_days.Days = field(default_factory=dict)
+    active_day: str = ""
 
 
 async def known() -> Known:
-    return Known(await st.rows(STORE), await fx_days.load())
+    return Known(await st.rows(STORE), await fx_days.load(), await ledger.active_day())
 
 
 def key(one: str, two: str) -> str:
@@ -55,9 +56,9 @@ def sort(row: Row) -> str:
 
 def live(row: Row) -> bool:
     """Деньги владельца, которые уже двинулись: только такие строки бывают парой."""
-    return (row.get("origin") in (None, "ledger", "statement") and row.get("kind") in (*IN, *OUT) and bool(moved_on(row))
+    return (row.get("origin") in (None, "ledger", "statement") and row.get("kind") in (*IN, *OUT, *(() if row.get("origin") == "statement" else ("transfer",))) and bool(moved_on(row))
             and row.get("status") in (None, "bank") and not row.get("archived") and not row.get("reopened") and not row.get("copy")
-            and not row.get("outside_owner") and all(row.get(who) in (None, "self") for who in ("payer", "account_owner")))
+            and not row.get("outside_owner") and not ledger.foreign(row))
 
 
 def days_apart(one: Row, two: Row) -> int:
@@ -78,7 +79,8 @@ def facts(row: Row) -> list[str]:
 
 
 def equal(one: Row, two: Row) -> bool:
-    return facts(one)[:3] == facts(two)[:3] and abs(days_apart(one, two)) <= NEAR
+    return (facts(one)[:3] == facts(two)[:3] and abs(days_apart(one, two)) <= NEAR
+            and ("transfer" not in (one["kind"], two["kind"]) or same_account(one, two)))
 
 
 def same_account(one: Row, two: Row) -> bool:
@@ -86,6 +88,16 @@ def same_account(one: Row, two: Row) -> bool:
     if all(r.startswith(ID) for r in refs):
         return refs[0] == refs[1]
     return bool(one.get("account")) and one["account"].strip().casefold() == (two.get("account") or "").strip().casefold()
+
+
+def alike(one: Row, two: Row, *, review: bool = False) -> bool:
+    """Один платёж по двум источникам: совпали направление, сумма, валюта и счёт. Чек своего счёта обычно не называет.
+    Разный код операции или карта — это разные платежи."""
+    differ = any(one.get(k) and two.get(k) and one[k].casefold() != two[k].casefold() for k in ("bank_code", "card"))
+    missing = any(sort(row) == RECEIPT and not row.get("account") for row in (one, two))
+    return (sort(one) != sort(two) and not differ and facts(one)[:3] == facts(two)[:3]
+            and (review or not (one.get("conflict") or two.get("conflict")))
+            and (same_account(one, two) or review and missing))
 
 
 def proven_account(one: Row, two: Row) -> bool:
@@ -110,8 +122,8 @@ def coded(note: Row, charge: Row) -> bool:
 
 
 def order(row: Row) -> tuple:
-    """Кто остаётся в суммах: журнал полнее строки выписки, а списание со счёта точнее письма о нём."""
-    return sort(row) == STATEMENT, letter(row), not row.get("account"), moved_on(row), ref(row)
+    """Кто остаётся в суммах: перевод сильнее расхода, журнал полнее выписки, списание со счёта точнее письма о нём."""
+    return row["kind"] != "transfer", sort(row) == STATEMENT, letter(row), not row.get("account"), moved_on(row), ref(row)
 
 
 class Groups:
@@ -132,6 +144,28 @@ class Groups:
                 self._join(*doc["pair"], doc["by"], doc["basis"])
         for one, two in self._by_code(given.days):
             self._join(ref(one), ref(two), BANK, "Совпали карта, код операции банка и сумма")
+        self._join_same_day(given.active_day)
+
+    def _near(self, side: Row, pool: list[Row]) -> list[Row]:
+        """Покупки, с которыми можно связать покупку этой строки: по одной строке от каждой."""
+        return list({id(self.of[ref(two)]): two for one in self.of[ref(side)] for two in pool
+                     if alike(one, two) and self.joinable(ref(one), ref(two))}.values())
+
+    def _join_same_day(self, active_day: str) -> None:
+        """Письмо, чек и списание одного дня связываются сами, если вариант с обеих сторон один. Несколько — решает владелец."""
+        days: dict[tuple, list[Row]] = defaultdict(list)
+        for row in self.rows.values():
+            if not row.get("stub") and moved_on(row) >= active_day:
+                days[tuple(facts(row)[:4])].append(row)
+        others = {LETTER, CHARGE, STATEMENT}
+        for left, right in ((LETTER, {CHARGE}), (LETTER, {STATEMENT}), (CHARGE, {STATEMENT}), (RECEIPT, others)):
+            for rows in days.values():
+                ones = [r for r in rows if sort(r) == left and not (r.get("statement_verified") and right == {STATEMENT})]
+                twos = [r for r in rows if sort(r) in right]
+                for one in ones:
+                    found = self._near(one, twos)
+                    if len(found) == 1 and len(self._near(found[0], ones)) == 1:
+                        self._join(ref(one), ref(found[0]), BANK, "Совпали сумма, валюта, счёт и день")
 
     def _by_code(self, days: fx_days.Days) -> list[tuple[Row, Row]]:
         codes: dict[str, tuple[list[Row], list[Row]]] = defaultdict(lambda: ([], []))

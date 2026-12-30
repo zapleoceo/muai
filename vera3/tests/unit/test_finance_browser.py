@@ -6,6 +6,7 @@ import test_console_browser as browser
 from dashboard.console import studio_broker
 from dashboard.console.finance import ledger, mono_sync
 from dashboard.console.studio_team import state as st
+from finance_feed_schema import empty_feed
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.timeutil import utc_naive_now
@@ -178,6 +179,7 @@ async def test_budget_on_team_and_finance(served, chromium, monkeypatch, width):
 
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_finance_history_shows_bank_archive_without_mail(served, chromium, monkeypatch, width):
+    await empty_feed()
     monkeypatch.delenv("VERA_FINANCE_SOURCES", raising=False)
     today = ledger.today().isoformat()
     at = int(utc_naive_now().replace(tzinfo=st.TZ).timestamp())

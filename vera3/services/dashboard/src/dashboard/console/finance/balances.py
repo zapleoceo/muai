@@ -135,7 +135,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
     for row in rows:
         if row.get("archived") or row.get("reopened") or row["kind"] == "budget":
             continue
-        if any(row.get(k, "self") != "self" for k in ("payer", "account_owner")):
+        if ledger.foreign(row):
             continue
         for entry in ledger._occurrences(row, start):
             kind = entry["kind"]

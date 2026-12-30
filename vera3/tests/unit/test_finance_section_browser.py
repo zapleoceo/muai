@@ -9,6 +9,7 @@ import pytest_asyncio
 import test_console_browser as browser
 from dashboard.console.finance import balances, fx_repo, ledger, mono_sync
 from dashboard.console.studio_team import state as st
+from finance_feed_schema import empty_feed
 from page_clock import on_day
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -44,6 +45,7 @@ async def household(served, monkeypatch) -> date:
         return {"base": base, "quote": quote, "rate": RATES.get(base), "gap": base not in RATES, "reason": None,
                 "source": "fixture", "quoted_at": None, "stale": False, "approximate": False}
 
+    await empty_feed()
     monkeypatch.setattr(fx_repo, "lookup", lookup)
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
     today = TODAY
@@ -151,6 +153,27 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         await panel.get_by_role("heading", name="Ожидается").wait_for()
         assert await panel.locator('[data-state="fact"]').count() == 0
         assert await browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_account_question_accept_undo_and_decline(served, chromium, household):
+    await journal("unknown-bank", kind="expense", title="Новый счёт", account="Пример", amount="6", day=household,
+                  payer="unknown", account_owner="unknown")
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        history = browser.window(page, "finance").locator(".fin-page").get_by_role("region", name="История транзакций")
+        entry = history.locator('.fin-entry[data-key="unknown-bank"]')
+        await entry.get_by_role("button", name="Мой счёт", exact=True).click()
+        undo = entry.get_by_text("Отменить ответ о счёте", exact=True)
+        await undo.wait_for(state="attached")
+        assert (await st.require(ledger.STORE, "unknown-bank"))["account_owner"] == "self"
+        await entry.locator("summary").first.click()
+        await undo.click()
+        await entry.get_by_role("button", name="Не мой", exact=True).click()
+        await undo.wait_for(state="attached")
+        assert (await st.require(ledger.STORE, "unknown-bank"))["account_owner"] == "other"
         assert not errors
     finally:
         await page.context.close()

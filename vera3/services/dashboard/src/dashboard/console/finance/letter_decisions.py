@@ -11,7 +11,7 @@ from dashboard.console.finance.letter_words import SETTLED
 
 def group_key(item: dict, record: dict) -> str:
     ident = record.get("verified_recipient") or item["merchant"]["id"]
-    if not ident or record.get("payer") != "self" or record.get("account_owner") != "self":
+    if not ident or "other" in (record.get("payer"), record.get("account_owner")):
         return ""
     return hashlib.sha256(json.dumps([ident, record["kind"], "self", "self"]).encode()).hexdigest()
 

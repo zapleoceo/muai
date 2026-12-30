@@ -24,6 +24,7 @@ from dashboard.console.finance.same_purchase import (
 )
 
 MAYBE = "maybe"
+PAIR_QUESTION = "pair"
 Row = dict[str, Any]
 Edges = dict[int, list[int]]
 
@@ -79,10 +80,10 @@ def find(groups: Groups, days: fx_days.Days) -> list[tuple[Row, Row]]:
             *((one, two) for n, one in enumerate(receipts) for two in receipts[n + 1:] if equal(one, two) and open_(one, two))]
 
 
-def options(groups: Groups, days: fx_days.Days) -> dict[str, dict[str, Row]]:
-    """Варианты каждой строки. Связанные строки — одна покупка и один вариант."""
+def options(groups: Groups, pairs: list[tuple[Row, Row]]) -> dict[str, dict[str, Row]]:
+    """Варианты каждой строки из `find`. Связанные строки — одна покупка и один вариант."""
     found: dict[str, dict[str, Row]] = {}
-    for one, two in find(groups, days):
+    for one, two in pairs:
         for row, other in ((one, two), (two, one)):
             main = groups.main(ref(other))
             found.setdefault(ref(row), {})[ref(main)] = main
@@ -96,7 +97,7 @@ def _alone(groups: Groups, found: dict[str, dict[str, Row]], side: str) -> bool:
 def suggested(groups: Groups, days: fx_days.Days) -> dict[str, tuple[Row, Row, bool]]:
     """Покупки, которые, возможно, одна: что связать, с чем и единственный ли это вариант. Письма о разных видах операций
     (покупка в кафе и перевод человеку) единственным вариантом не считаются."""
-    found = options(groups, days)
+    found = options(groups, find(groups, days))
     pairs = {}
     for side, choices in found.items():
         for other in choices.values():
@@ -108,7 +109,25 @@ def suggested(groups: Groups, days: fx_days.Days) -> dict[str, tuple[Row, Row, b
     return pairs
 
 
+def _tangles(pairs: list[tuple[Row, Row]]) -> list[list[str]]:
+    """Строки, связанные похожестью напрямую или через другие: на каждую такую группу нужен один ответ."""
+    groups: dict[str, list[str]] = {}
+    for one, two in pairs:
+        mine, theirs = (groups.setdefault(ref(row), [ref(row)]) for row in (one, two))
+        if mine is not theirs:
+            mine += theirs
+            groups.update(dict.fromkeys(theirs, mine))
+    return list({id(group): group for group in groups.values()}.values())
+
+
 def mark(groups: Groups, days: fx_days.Days) -> None:
-    """Ставит похожим строкам `twin: maybe` и варианты `twins`."""
-    for side, choices in options(groups, days).items():
+    """Ставит похожим строкам `twin: maybe` и варианты `twins`. Счёт и сумма те же, а пару выбрать нельзя — одна строка
+    группы несёт вопрос владельцу (`asks`)."""
+    pairs = find(groups, days)
+    found = options(groups, pairs)
+    for side, choices in found.items():
         groups.rows[side].update(twin=MAYBE, ref=side, twins=[same_purchase.brief(other) for other in choices.values()])
+    for group in _tangles([pair for pair in pairs if same_purchase.alike(*pair, review=True)]):
+        if any(groups.rows[side].get("asks") for side in group):
+            continue
+        groups.rows[max(group, key=lambda side: (len(found[side]), side))]["asks"] = PAIR_QUESTION

@@ -79,9 +79,10 @@ async def test_receipt_letter_and_charge_are_joined_one_by_one(served, chromium,
     """Чек продавца, письмо и списание: после первой связи третья строка ещё предлагается, потом видны обе связи."""
     monkeypatch.setitem(browser.WIDTHS, width, height)
     monkeypatch.setattr(ledger, "today", lambda: TODAY)
-    await st.put(fx_days.STORE, "2026-12-03", {"usd": {"VND": "25000"}})
+    for day in ("2026-12-02", "2026-12-03"):
+        await st.put(fx_days.STORE, day, {"usd": {"VND": "25000"}})
     await record("evt-1-0", "Письмо о подписке", "10", "USD", 3, proof="номер банка")
-    await record("evt-2-0", "Чек за подписку", "10", "USD", 3)
+    await record("evt-2-0", "Чек за подписку", "10", "USD", 2)
     await record("charge", "Списание по карте", "251000", "VND", 4)
     page, errors = await browser.open_console(chromium, served, width, "#finance")
     try:
@@ -95,7 +96,7 @@ async def test_receipt_letter_and_charge_are_joined_one_by_one(served, chromium,
         assert await view.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         await charge.scroll_into_view_if_needed()
         await browser.shot(page, f"finance-pairs-third-{width}")
-        await charge.get_by_role("button", name="Это одна покупка: 10 USD, 3 декабря").click()
+        await charge.get_by_role("button", name="Это одна покупка: 10 USD, 2 декабря").click()
         await history.locator('[data-key="pair:charge"]', has_text="Связанные строки: 2").wait_for(state="attached")  # вопроса больше нет: связь ушла в подробности
         assert not errors
     finally:

@@ -91,3 +91,8 @@ def month_letters(start: date, end: date, book: list[dict]):
     ids = {int(r["id"].split("-")[1]) for r in book if r["id"].startswith("evt-") and not r["archived"]
            and not r.get("reopened") and start.isoformat() <= r["day"] < end.isoformat()}
     return query().where(or_(received(left, right), E.id.in_(ids)))
+
+
+def new_bank_letters(start: date, end: date, since: datetime):
+    """Две границы нужны при дозагрузке архива и запоздалом завершении разбора."""
+    return month_letters(start, end, []).where(_bank_receipt(), E.received_at >= since, E.occurred_at >= since).order_by(E.id)

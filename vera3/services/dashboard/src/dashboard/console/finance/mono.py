@@ -89,7 +89,7 @@ async def statement(token: str, account: dict, start: int, end: int) -> tuple[di
         # amount and balance are in the account currency, unlike operationAmount.
         items[key] = {"at": ts, "day": local.date().isoformat(), "amount": money(r["amount"]),
                       "balance": money(r["balance"]), "hold": bool(r.get("hold")),
-                      "transfer": transfer, **texts(r)}
+                      "transfer": transfer, **({"atm": True} if r.get("mcc") == 6011 else {}), **texts(r)}
     # Keep the boundary second inclusive, deduplicate via statement id.
     following = min(r["time"] for r in rows) if len(rows) >= PAGE else start - 1
     if following >= end and len(rows) >= PAGE:

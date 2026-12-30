@@ -26,7 +26,7 @@ def direction(row: dict) -> str | None:
 
 
 def _owned(row: dict) -> bool:
-    return row.get("payer") in (None, "self") and row.get("account_owner") in (None, "self") and not row.get("outside_owner")
+    return not ledger.foreign(row) and not row.get("outside_owner")
 
 
 def state(row: dict) -> str:
@@ -34,7 +34,7 @@ def state(row: dict) -> str:
     удержания и чужие счета только показаны, как и вторая строка той же покупки."""
     if same_purchase.silent(row):
         return OTHER
-    if review_queue.waiting(row):
+    if review_queue.waiting(row) and not row.get("asks"):  # вопрос о счёте или паре сумму не задерживает
         return REVIEW
     if not direction(row):
         return OTHER

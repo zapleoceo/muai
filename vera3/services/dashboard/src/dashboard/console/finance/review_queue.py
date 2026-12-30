@@ -23,11 +23,12 @@ from dashboard.console.finance import (
     poster_review,
     receipt,
     review_queue_repo,
+    same_purchase,
 )
 from dashboard.console.financier import owner_queue
 from dashboard.console.studio_team import state as st
 
-KINDS = (ledger.STORE, "finance_review", bybit_sync.STORE, mono_sync.CACHE, poster_review.STORE)
+KINDS = (ledger.STORE, "finance_review", bybit_sync.STORE, mono_sync.CACHE, poster_review.STORE, same_purchase.STORE)
 # Mono отмечает в подключении каждое чтение банка. На строки очереди эти часы не влияют.
 CLOCKS = {"last", "due", "retry", "next_profile", "profile", "recent", "cursor"}
 # Письмо той же переписки за другой месяц отпечаток не видит, поэтому сборка живёт недолго.
@@ -42,16 +43,16 @@ def settled(row: dict) -> bool:
 
 
 def waiting(row: dict) -> bool:
-    """Строка ждёт владельца: предложение, операция кафе на проверке или запись, где неизвестно, чьи это деньги.
+    """Строка ждёт владельца: предложение, операция кафе на проверке, вопрос о счёте или о паре похожих строк (`asks`).
 
     Подтверждённое владельцем не спрашивают второй раз, даже если у записи нет счёта.
     """
+    if row.get("asks"):
+        return True
     if row["origin"] == "candidate" and row.get("needs_review", True) is False:
         return False
     if row.get("confirmed") or row.get("classification") == "offer":
         return False
-    if row["origin"] == "ledger":
-        return "unknown" in (row.get("payer"), row.get("account_owner"))
     return row["origin"] == "candidate" or row.get("review") == "pending"
 
 

@@ -79,7 +79,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             kind = lp._direction(before, local, subject)
             bank = letter if letter and index == letter.index else None
             if bank:
-                kind = "transfer" if bidv.between_own(bank, row["account"], own) else bank.kind
+                kind = bidv.movement(bank, row["account"], own)
             elif pair:
                 kind = "transfer" if any(rx.search(subject) for k, rx in lw.PATTERNS if k == "transfer") else "unknown"
             document = slip if total and index == slip.index and group == base else None
@@ -153,10 +153,8 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                 reason.append(f"Письмо говорит о давней оплате {named:%d.%m.%Y}, показана дата письма")
             elif cited and not named:
                 reason.append("Даты в цитате нет, показана дата письма")
-            if (bank or pair) and kind == "unknown" and status == "unverified":
-                reason = ["Деньги ушли с вашего счёта. Укажите, расход это или перевод на другой свой счёт"
-                          if account_key in own else
-                          "В одном переводе указаны дебет и кредит. Сверьте, какой счёт ваш"]
+            if pair and kind == "unknown" and status == "unverified":
+                reason = ["В одном переводе указаны дебет и кредит. Сверьте, какой счёт ваш"]
             elif kind == "unknown":
                 reason.append("Выберите направление по выписке")
             if owner == "other" or payer == "other":
@@ -180,7 +178,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             if bank:
                 merchant["name"] = merchant["name"] or lp._shown(bank.party)[:80]
                 fee = parse_money(matches[bank.fee]) if bank.fee is not None else None
-                if not dated and status in ("receipt", "refund"):
+                if not dated and status in ("receipt", "refund", "transfer"):
                     status = "unverified"
                 reason += lp._bank_notes(bank, dated, cur, fee)
             found.append({"id": key, "rev": 0, "source": src, "merchant": merchant, "day": day,
@@ -195,6 +193,6 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                           "paid_on": paid.date().isoformat() if paid else "",
                           "issuer": address[0] if len(address := lw.MAILBOX.findall(header)) == 1 else "" if cited else seller,
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
-                          "account_key": account_key, "bank_code": bank.code if bank else "", "card": bank.card if bank else "",
+                          "account_key": account_key, **bidv.route(bank, row["account"]), "bank_code": bank.code if bank else "", "card": bank.card if bank else "",
                           "excerpt": lp._shown(nearby)[:180]})
     return found

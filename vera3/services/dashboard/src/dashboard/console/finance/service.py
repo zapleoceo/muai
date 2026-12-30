@@ -13,6 +13,7 @@ from dashboard.console.finance import (
     bybit_worker,
     explain_worker,
     fx_worker,
+    letter_post,
     mono_sync,
     poster_sync,
 )
@@ -39,7 +40,7 @@ async def main() -> None:
         # Connect in the console cannot wake this process; the Bybit loop rechecks at least every 15 minutes.
         await asyncio.gather(
             _heartbeat(), bybit_worker.loop(asyncio.Event(), ledger=True), mono_sync.loop(), fx_worker.loop(),
-            explain_worker.loop(), poster_sync.loop(),
+            explain_worker.loop(), poster_sync.loop(), letter_post.loop(),
         )
     finally:
         await close_engine()
