@@ -12,7 +12,7 @@ const scheduleStates={...states,unmatched:"Без исполнителя",execut
 const planned=ctx=>ctx.team?.scheduler_enabled===true;
 const PLANNER_OFF="Плановые запуски на этом сервере выключены: расписание сохранится, но само не запустится. Запуск вручную работает.";
 const NO_SCHEDULE="Здесь появятся процессы и дежурства профилей Vera Studio с автозапуском: время следующего запуска и пауза.";
-const stale=(ctx,p)=>p.steps.some(s=>{const a=person(ctx,s.agent);return !a?.active||a.version!==s.version||a.policy.rev!==s.policy;});
+const stale=(ctx,p)=>p.steps.some(s=>{const a=person(ctx,s.agent);return !a?.active||a.policy.rev!==s.policy;});
 function route(ctx,p){
   return box("route",...p.steps.flatMap((s,i)=>[i>0&&span(p.steps[i-1].review?"✓ →":"→","edge"),
     button(box("row",face(s.agent),span(name(ctx,s.agent))),()=>ctx.profile(person(ctx,s.agent)),"path-node")]));
@@ -114,7 +114,7 @@ export function editFlow(ctx,p,first,preset){
     } finally {
       if(archive)archive.disabled=false;
     }
-  },label("Название",title),p&&stale(ctx,p)&&box("note","Проверьте состав и права. При сохранении будут использованы текущие версии сотрудников."),
+  },label("Название",title),p&&stale(ctx,p)&&box("note","Проверьте состав и права. При сохранении процесс запомнит текущие редакции прав сотрудников."),
     stepsNode,add,box("cols",label("Периодичность",trigger),label("Приоритет",priority)),scheduleNode,archive));
   closeOnRoute(editor);
   title.focus();

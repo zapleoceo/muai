@@ -1451,6 +1451,43 @@ async def test_late_process_save_stays_in_the_selected_section(served, chromium,
     assert not problems
 
 
+@pytest.mark.parametrize("case", ["no-version", "old-version", "missing", "inactive", "changed-policy"])
+async def test_flow_editor_pins_rights_but_uses_current_employee(served, chromium, monkeypatch, case):
+    team = json.loads(json.dumps(STUDIO["team"]))
+    team["scheduler_enabled"] = True
+    plan = team["plans"][0]
+    plan.update(trigger="daily", enabled=True)
+    step = plan["steps"][0]
+    agent = team["agents"][0]
+    if case == "no-version":
+        del step["version"]
+    elif case == "old-version":
+        agent["version"] += 1
+    elif case == "missing":
+        step["agent"] = "former-employee"
+    elif case == "inactive":
+        agent["active"] = False
+    else:
+        agent["policy"]["rev"] += 1
+    monkeypatch.setitem(STUDIO, "team", team)
+    valid = case in {"no-version", "old-version"}
+    page, problems = await open_console(chromium, served, 1280, "#flows")
+    content = window(page, "team").locator(".content")
+    status = "По расписанию" if valid else "Проверьте настройки"
+    await playwright.expect(content.get_by_text(status, exact=True)).to_be_visible()
+    await playwright.expect(content.get_by_role("button", name="Запустить", exact=True)).to_have_count(int(valid))
+    await content.get_by_role("button", name="Изменить", exact=True).click()
+    form = page.get_by_role("dialog", name="Настройка процесса", exact=True)
+    await playwright.expect(form.get_by_label("Включить автозапуск")).to_be_checked(checked=valid)
+    if valid:
+        async with page.expect_request("**/studio/plans/morning") as saved:
+            await form.get_by_role("button", name="Сохранить процесс").click()
+        body = (await saved.value).post_data_json
+        assert body["enabled"] is True
+        assert "version" not in body["steps"][0]
+    assert not problems
+
+
 @pytest.mark.parametrize("planner,has_run", [(None, True), (True, True), (True, False)])
 async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, planner, has_run):
     team = json.loads(json.dumps(STUDIO["team"]))
