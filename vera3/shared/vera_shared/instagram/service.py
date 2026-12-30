@@ -6,7 +6,7 @@ import asyncio
 import json
 from typing import Any
 
-from vera_shared.instagram import client, store, transport
+from vera_shared.instagram import client, transport
 
 HINTS = {
     "challenge": "Откройте Instagram и пройдите проверку, затем повторите вход в Пульте.",
@@ -22,6 +22,9 @@ def public(data: dict) -> dict:
 
 
 def _run(action: str, args: dict[str, Any]) -> dict:
+    # Keep the Linux worker's POSIX lock out of console and hub imports on Windows.
+    from vera_shared.instagram import store
+
     with store.locked():
         if action == "disconnect":
             store.save({"state": "new"})
