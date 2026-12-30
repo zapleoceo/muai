@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 from typing import Any
 
 from sqlalchemy import text
@@ -38,6 +39,7 @@ from vera_shared.room.source_kind import SERVICE, writing_as
 from vera_shared.timeutil import parse_iso_naive, utc_naive_now
 from vera_shared.voice_help.policy import AGENT, DEFAULT_PROJECT, help_room
 
+from bot_telegram import dispatch_wake
 from bot_telegram.dispatch_delivery import (
     _attempt,
     _delivered,
@@ -134,6 +136,7 @@ async def dispatch_one() -> bool:
                 key = int.from_bytes(hashlib.sha256(f"voice-dispatch:{help_room()}".encode()).digest()[:8],
                                      signed=True)
                 if not await db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}):
+                    log.debug("voice dispatcher: advisory lock busy")
                     return False
                 # The pass works in other sessions, and losing this one would release the key early.
                 await allow_longer(db, idle_s=PASS_IDLE_S)
@@ -141,8 +144,11 @@ async def dispatch_one() -> bool:
 
 
 async def _dispatch_one() -> bool:
-    if await _settle_pending():
-        return True
+    started = time.monotonic()
+    settled = await _settle_pending()
+    elapsed = time.monotonic() - started
+    if elapsed >= 5:
+        log.warning("voice dispatcher: settling pending took %.2fs", elapsed)
     task = await task_queue.next_task(
         room=help_room(), agent=AGENT, project="Veranda", lease_seconds=LEASE_S,
         session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX,
@@ -155,7 +161,7 @@ async def _dispatch_one() -> bool:
             session=None, account=None, skip_ref_prefix=DISPATCHED_PREFIX, created_by=AGENT,
             skip_origin=("office_dashboard", "vera-inbox-"), skip_office_intake=True, relay=True)
     if task is None:
-        return False
+        return settled
     try:
         await _attempt(task)
     except tasks.StaleLease:
@@ -167,11 +173,17 @@ async def run_forever(owner_id: int) -> None:
     if owner_id == 0:
         log.error("dispatcher: OWNER_TELEGRAM_ID is missing; dispatch disabled")
         return
-    while True:
-        try:
-            await dispatch_one()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("dispatcher: pass failed")
-        await asyncio.sleep(2.0)
+    async with asyncio.TaskGroup() as group:
+        group.create_task(dispatch_wake.listen())
+        while True:
+            dispatch_wake.ready.clear()
+            try:
+                await dispatch_one()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("dispatcher: pass failed")
+            try:
+                await asyncio.wait_for(dispatch_wake.ready.wait(), timeout=2)
+            except TimeoutError:
+                pass
