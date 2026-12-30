@@ -51,7 +51,6 @@ async def test_every_live_card_counted_even_when_recovery_fails(sqlite_db, monke
     caplog.set_level(logging.INFO, logger=pm_sweep.__name__)
     pm.free_ready_cards.side_effect = RuntimeError("private failure details")
     await store([card("private-closed", status="done"), card("private-ended", status="cancelled"),
-                 card("private-hold", recovery_hold=True),
                  card("private-own", status="open", project="muai"),
                  card("private-fresh", status="open", updated_at=NOW),
                  *[card(f"private-{i}", status="blocked") for i in range(60)]])
@@ -59,7 +58,7 @@ async def test_every_live_card_counted_even_when_recovery_fails(sqlite_db, monke
     assert len(await pm.reconcile_office(NOW)) == 60
     messages = " ".join(r.getMessage() for r in caplog.records if r.name == pm_sweep.__name__)
     assert "free_ready_cards (RuntimeError)" in messages
-    assert "total=63 early=1 excluded=1 scheduled=1 due=60 attempted=60 deferred=0" in messages
+    assert "total=62 early=0 excluded=1 scheduled=1 due=60 attempted=60 deferred=0" in messages
     assert "private" not in messages
 
 

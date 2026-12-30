@@ -44,6 +44,9 @@ async def test_question_overview(chromium, served, width, height):
         await page.set_viewport_size({"width": width, "height": height})
         page.set_default_timeout(7000)
         await fixtures(context, questions)
+        await context.route("**/api/prompt-proposals", lambda route: route.fulfill(json={"items": [
+            {"id": "one", "key": "policy:atlas", "label": "Правила Атласа", "status": "pending", "before": "Старое",
+             "after": "Новое", "reason": "Проверка", "created_at": "2026-12-30T00:00:00", "evidence": []}]}))
         await context.route("**/api/inbox/2/clarification", reply)
         await context.route("**/api/inbox/clarifications/revisit", lambda route: route.fulfill(
             json={"queued": 5, "pending": 2, "skipped": 23}))
@@ -55,9 +58,11 @@ async def test_question_overview(chromium, served, width, height):
             "3 группы · 15 отдельных"
         )
         await expect(app.locator(".inbox-item").first).to_be_in_viewport()
-        await expect(app.locator(".iq-proposals")).to_have_attribute(
-            "href", "#prompt-proposals"
-        )
+        await expect(app.locator('a[href="#prompt-proposals"]')).to_have_count(0)
+        proposals = app.locator('[data-view="prompt-proposals"]')
+        await expect(proposals.locator("summary", has_text="Предложения правил")).to_be_visible()
+        await expect(proposals.get_by_role("button", name="Принять", exact=True)).to_be_hidden()
+        await expect(app.locator(".inbox-item").first).to_be_in_viewport()
         await check(page, width, "overview")
         await summary.click()
         await expect(app.locator(".inbox-questions [data-group]")).to_have_count(3)

@@ -18,7 +18,6 @@ from vera_shared.room.attention import (
     DONE,
     LEASE_EXPIRED,
     PAUSED,
-    RECOVERY_HOLD,
     STALE_PROGRESS,
 )
 from vera_shared.timeutil import utc_naive_now
@@ -28,6 +27,7 @@ from dashboard.console.finance import review_queue
 from dashboard.console.inbox import clarifications
 from dashboard.console.studio_team import state as studio_state
 from dashboard.console.waits import asks_owner
+from dashboard.poll_read import PollRead
 from dashboard.tasks_service import TaskItem, load_open
 
 log = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 SOURCE_TIMEOUT_S = 8.0
 FINAL = (DONE, CANCELLED)
 #: Состояния, в которых работа стоит, если доска ещё не назвала стадию карточки.
-STANDING = (BLOCKED, STALE_PROGRESS, LEASE_EXPIRED, RECOVERY_HOLD)
+STANDING = (BLOCKED, STALE_PROGRESS, LEASE_EXPIRED)
 
 
 class Count(BaseModel):
@@ -140,7 +140,14 @@ async def _read(sections: tuple[str, ...], read: Source) -> tuple[dict[str, Coun
         return {}, list(sections)
 
 
+_summary = PollRead[AttentionSummary]()
+
+
 async def attention_summary() -> AttentionSummary:
+    return await _summary.get(_build_summary)
+
+
+async def _build_summary() -> AttentionSummary:
     parts = await asyncio.gather(*(_read(sections, read) for sections, read in _SOURCES))
     found: dict[str, Count] = {}
     missing: list[str] = []

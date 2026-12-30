@@ -35,8 +35,7 @@ async def test_studio_policy_edit_keeps_grants_and_revision(served, chromium, wi
         await page.reload()
         content = browser.window(page, "team").locator(".content")
         card = content.locator('[data-studio-policy="atlas"]')
-        await expect(content.get_by_role("heading", name="Правила работы Studio")).to_be_visible()
-        await expect(card.get_by_text("Запросов сегодня: 2")).to_be_visible()
+        await expect(content.get_by_role("heading", name="Работа агентов")).to_be_visible()
         await expect(card.get_by_text("Проверяй источники")).to_be_visible()
         assert not writes
 
@@ -58,7 +57,6 @@ async def test_studio_policy_edit_keeps_grants_and_revision(served, chromium, wi
         await rules.fill("Называй источник")
         await dialog.get_by_role("button", name="Сохранить", exact=True).click()
         await expect(card.get_by_text("Называй источник")).to_be_visible()
-        await expect(card.get_by_text("Запросов сегодня: 2")).to_be_visible()
         assert writes == [{**previous, "rules": "Называй источник"}]
         assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
         assert not errors

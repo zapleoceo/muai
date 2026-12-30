@@ -96,7 +96,7 @@ def incident_dependency(card: Task) -> str | None:
 
 
 async def _safe_card(s: AsyncSession, card: Task) -> bool:
-    return (card.status in (*LIVE_STATUSES, "done") and not card.recovery_hold
+    return (card.status in (*LIVE_STATUSES, "done")
             and not _owners(card) and not (await owner_block(s, card)).active)
 
 

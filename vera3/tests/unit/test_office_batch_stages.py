@@ -35,7 +35,8 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 SAME = {"paths": ["src/one.py"]}
 # queries of one request without the stages; they include the passports, the review marks and what the open card waits for
-BOARD, DELTA, CARD = 15, 13, 20
+# A cold delta also checks the journal revision for the shared read.
+BOARD, DELTA, CARD = 15, 14, 20
 PLAIN_BOARD = 13  # nobody has reported yet
 
 
@@ -106,8 +107,8 @@ async def test_cards_with_common_files_wait_and_name_the_one_before(sqlite_db, o
     assert board["a2"].since == done.at  # its turn, not the moment it was given
 
 
-async def test_the_board_agrees_with_the_refusal_and_the_watchdog(sqlite_db, on) -> None:  # noqa: F811
-    """Waiting is what not_its_turn refuses, next is what the watchdog asks about."""
+async def test_the_board_agrees_with_the_refusal(sqlite_db, on) -> None:  # noqa: F811
+    """Waiting is what not_its_turn refuses."""
     await _taken(sqlite_db, *_family(2, **SAME), _card("a3", refs=PR, paths=["b.py"]))
     board, now = await _board(), utc_naive_now()
     async with sqlite_db() as s:
@@ -224,7 +225,14 @@ async def test_an_expired_lease_has_no_stage(sqlite_db, on) -> None:  # noqa: F8
     assert _names(await _board()) == {"a1": None, "a2": "next"}
 
 
-async def test_without_batches_answers_and_queries_are_as_before(sqlite_db, monkeypatch) -> None:
+@pytest.fixture
+def cold_poll_reads(monkeypatch):
+    # Always count the full projection, including when the previous request was fast.
+    monkeypatch.setattr("dashboard.tasks_service._board._ttl", 0)
+    monkeypatch.setattr("dashboard.console.queue_changes._changes._read._ttl", 0)
+
+
+async def test_without_batches_answers_and_queries_are_as_before(sqlite_db, monkeypatch, cold_poll_reads) -> None:
     async def _never(*_args, **_kwargs):
         raise AssertionError("must not run")
 
@@ -245,7 +253,7 @@ async def test_without_batches_answers_and_queries_are_as_before(sqlite_db, monk
         assert count == queries, path
 
 
-async def test_query_count_does_not_grow_with_batches(sqlite_db, on) -> None:  # noqa: F811
+async def test_query_count_does_not_grow_with_batches(sqlite_db, on, cold_poll_reads) -> None:  # noqa: F811
     async def count() -> int:
         await _statements(sqlite_db)
         found, board = await _statements(sqlite_db)

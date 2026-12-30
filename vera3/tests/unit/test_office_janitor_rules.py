@@ -106,7 +106,7 @@ def test_pr_evidence_wins_over_waiting():
 
 
 @pytest.mark.parametrize("over", [
-    {"state": "needs_owner"}, {"state": "paused"}, {"state": "recovery_hold"},
+    {"state": "needs_owner"}, {"state": "paused"}, {"state": "answered"},
     {"state": "handoff_pending"}, {"status": "done", "state": "done"}, {"attested": True}])
 def test_owner_routes_and_finished_cards_are_left_alone(over):
     assert decide(card(prs=((MUAI_141, DEPLOYED),), **over), NOW) is None

@@ -26,13 +26,12 @@ UNASSIGNED, IN_PROGRESS, STALE_PROGRESS, LEASE_EXPIRED = (
     "unassigned", "in_progress", "stale_progress", "lease_expired")
 WAITING, NEEDS_OWNER, BLOCKED, PAUSED, DONE, CANCELLED = (
     "waiting", "needs_owner", "blocked", "paused", "done", "cancelled")
-RECOVERY_HOLD = "recovery_hold"  # после recover: владелец должен решить о старте
 HANDOFF_PENDING = "handoff_pending"  # передача предложена, получатель ещё не принял
 ANSWERED = "answered"  # владелец ответил, исполнитель ещё не подтвердил
 JIRA = "Jira"  # `question_with` рабочего вопроса: в Офисе его никто не получает
 IN_REVIEW = "ждёт проверки"  # работа сдана, помощь не нужна
 JIRA_QUESTION = "рабочий вопрос, решается в Jira"
-NEEDS_ATTENTION = (UNASSIGNED, STALE_PROGRESS, LEASE_EXPIRED, NEEDS_OWNER, RECOVERY_HOLD)
+NEEDS_ATTENTION = (UNASSIGNED, STALE_PROGRESS, LEASE_EXPIRED, NEEDS_OWNER)
 BoardStage = Literal["new", "work", "check", "release", "waiting", "me", "stuck", "paused", "done"]
 
 
@@ -120,9 +119,6 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
     if open_question_at is not None:
         return make(NEEDS_OWNER, f"ждёт ответа владельца {humanize(now - open_question_at)}",
                     open_question_at)
-    if getattr(task, "recovery_hold", False):
-        return make(RECOVERY_HOLD, "после recover требуется проверка запуска",
-                    task.updated_at)
     if answered_at is not None:
         return make(ANSWERED,
                     f"ответ получен, ждёт исполнителя {humanize(now - answered_at)}",

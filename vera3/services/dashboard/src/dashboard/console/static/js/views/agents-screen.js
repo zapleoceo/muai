@@ -1,3 +1,4 @@
+import { studioTemplates } from "./studio-policies.js";
 /** Маршрутизация Офиса и паспорта исполнителей: сам экран и его состояние. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
@@ -75,6 +76,12 @@ export function agentsView(root, ctx) {
       return;
     }
     if (!actors) return;
+    if(pending.studioPolicy){
+      const actor=[...actors.values()].find(a=>a.profile);
+      if(actor)return choose(actor.id,true);
+      if(extras.settled("team"))pending=null;
+      return;
+    }
     const {agent, reference, profile, actor, search:term} = pending;
     const id = reference ? registeredId(reference) : profile ? profileId(profile) : actor ? identity(actor) : null;
     if (id && (actors.has(id) || finder.find(id))) return choose(id, true);
@@ -179,6 +186,7 @@ export function agentsView(root, ctx) {
       h("div",{class:"role-heading"},h("h1", {}, "Работа агентов"),staff.actions(actors?.get(selection)?.role)),
       counters(present),
       extras.notes(() => view.refresh({keepInput:true})),
+      studioTemplates(ctx.studio),
       h("div",{class:"ag-routes","data-draft":"","data-key":"routes"}),
       h("div",{class:"ag-access-matrices","data-draft":"","data-key":"rights"}),
       agentMap(directory, people, selection, choose, open,
@@ -233,5 +241,8 @@ export function agentsView(root, ctx) {
     if (!root.isConnected) {clearInterval(timer);unsubscribe?.();}
     else if (!document.hidden && !root.closest("[hidden]")) view.refresh({ keepInput: true });
   }, POLL_MS);
-  return {...view, go, aim:go};
+  return {...view, refresh: opts => {
+    if(!opts?.keepInput)extras.drop("team");
+    return view.refresh(opts);
+  }, go, aim:go};
 }

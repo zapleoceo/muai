@@ -181,17 +181,17 @@ async def _hold(sqlite_db, kind: str) -> None:
 async def _handoff(sqlite_db, kind: str) -> None:
     async with sqlite_db() as s:
         await s.execute(update(RoomTaskRow).values(
-            **({"recovery_hold": True} if kind == "recovery" else {"pending_handoff_to": OWNER})))
+            pending_handoff_to=OWNER))
         await s.commit()
 
 
-@pytest.mark.parametrize("kind", ["pause", "question", "snooze", "recovery", "handoff"])
+@pytest.mark.parametrize("kind", ["pause", "question", "snooze", "handoff"])
 async def test_a_remark_does_not_move_a_held_card(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
     await _handed_in(sqlite_db)
     await _grant(PRINCIPAL, OWNER)
     await _handed_in_earlier(sqlite_db)
     await _remark(OWNER)
-    await (_handoff if kind in ("recovery", "handoff") else _hold)(sqlite_db, kind)
+    await (_handoff if kind == "handoff" else _hold)(sqlite_db, kind)
     before = await _card(sqlite_db)
     github.ci("success")
     await _look(github)
@@ -451,10 +451,10 @@ async def test_a_remark_reaches_a_stranded_card_and_an_old_one_does_not(sqlite_d
     assert (await _card(sqlite_db)).status == "open"
 
 
-@pytest.mark.parametrize("kind", ["pause", "question", "snooze", "recovery", "handoff"])
+@pytest.mark.parametrize("kind", ["pause", "question", "snooze", "handoff"])
 async def test_a_held_card_preserves_ci_wait(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
     await _handed_in(sqlite_db)
-    hold = _handoff if kind in ("recovery", "handoff") else _hold
+    hold = _handoff if kind == "handoff" else _hold
     await hold(sqlite_db, kind)
     before = await _card(sqlite_db)
     github.ci("success")

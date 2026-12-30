@@ -108,6 +108,23 @@ async def test_queue_is_rebuilt_only_when_something_changed(sqlite_db, builds):
         assert (await counts(c))["review"] == 1
 
 
+async def test_letter_edit_with_same_count_is_seen_after_expiry(
+    sqlite_db, builds, monkeypatch,
+):
+    await letters("Transaction 11 USD")
+    async with client(console_app()) as c:
+        assert {r["amount"] for r in await opened(c)} == {"11"}
+        async with get_session() as db:
+            await db.execute(update(EventRow).where(
+                EventRow.source_event_id == "q0"
+            ).values(content_text="Transaction 12 USD"))
+        assert {r["amount"] for r in await opened(c)} == {"11"}
+        assert len(builds) == 1
+        monkeypatch.setattr(review_queue, "MAX_AGE_S", 0)
+        assert {r["amount"] for r in await opened(c)} == {"12"}
+        assert len(builds) == 2
+
+
 async def test_reading_the_bank_again_does_not_rebuild_the_queue(sqlite_db, builds):
     account = {"account": "Mono", "currency": "UAH", "cursor": 5, "recent": 5}
     async with client(console_app()) as c:
@@ -121,6 +138,7 @@ async def test_reading_the_bank_again_does_not_rebuild_the_queue(sqlite_db, buil
 
 
 async def test_only_a_changed_letter_is_read_again_and_not_in_the_event_loop(sqlite_db, monkeypatch):
+    monkeypatch.setattr(review_queue, "MAX_AGE_S", 0)
     read, original = [], letter_extract.extract
 
     def spy(row, *args):

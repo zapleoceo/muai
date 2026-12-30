@@ -100,7 +100,7 @@ async def _return(s: AsyncSession, row: Task, gone: Instance, session: str | Non
         questions = await unresolved_questions(s, row.room, row.task_id)
         if questions:
             await requeue_answered(s, row)
-        elif not (owner_wait(row) or row.recovery_hold or _unconfirmed_voice(row.refs)
+        elif not (owner_wait(row) or _unconfirmed_voice(row.refs)
                   or await under_review(s, row) or await attestation_for(s, row.room, row.task_id)):
             return_to_queue(row, by=By.FORGOTTEN, now=now)
     who = await registered_name(s, gone.principal, session, gone.label)

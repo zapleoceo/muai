@@ -9,7 +9,6 @@ const SERIES = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7", "--s8"];
 /** Группа решает, где задача стоит на экране: сверху то, что требует владельца. */
 export const STATUS = {
   needs_owner: { word: "ждёт тебя", tone: "accent", group: "me" },
-  recovery_hold: { word: "проверка запуска", tone: "warning", group: "stuck" },
   stale_progress: { word: "нет движения", tone: "serious", group: "stuck", since: true },
   lease_expired: { word: "исполнитель пропал", tone: "serious", group: "stuck", since: true },
   unassigned: { word: "никто не взял", tone: "warning", group: "new", since: true },
@@ -43,7 +42,7 @@ const AGENT_SLOTS = { claude: "--s7", dot: "--s2", codex: "--s4", vera: "--s3", 
 const CHECK = { word: "нужна проверка", tone: "warning", group: "stuck" };
 
 export function checkpointText(item) {
-  if (item.owner_signal || !["blocked", "stale_progress", "lease_expired", "recovery_hold", "paused"].includes(item.state)) return "";
+  if (item.owner_signal || !["blocked", "stale_progress", "lease_expired", "paused"].includes(item.state)) return "";
   const at = item.next_checkpoint_at || item.checkpoint;
   if (!at && mayBeSilent(item)) return "";  // о ждущей карточке никого не спрашивают
   return at ? "Контроль " + when(at) : "Контроль не назначен";

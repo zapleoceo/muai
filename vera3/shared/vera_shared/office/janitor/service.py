@@ -98,7 +98,7 @@ async def _apply(row: RoomTaskRow, v: Verdict, now: datetime) -> bool:
                 row.status, row.fencing_token, row.updated_at):
             return False
         label = (await attention_map(s, [live], now))[live.room, live.task_id]
-        if (label.owner_paused or label.state in {"needs_owner", "paused", "answered", "recovery_hold"}
+        if (label.owner_paused or label.state in {"needs_owner", "paused", "answered"}
                 or live.waiting_decision_owner or live.pending_handoff_to
                 or (live.waiting_until and live.waiting_until > now)
                 or await under_review(s, live) or await attestation_for(s, live.room, live.task_id)):

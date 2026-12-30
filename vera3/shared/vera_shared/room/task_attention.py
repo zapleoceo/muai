@@ -38,7 +38,6 @@ from vera_shared.room.attention import (
     LEASE_EXPIRED,
     NEEDS_OWNER,
     PAUSED,
-    RECOVERY_HOLD,
     STALE_PROGRESS,
     UNASSIGNED,
     WAITING,
@@ -69,6 +68,7 @@ from vera_shared.room.owner_block import (
     snooze_of,
 )
 from vera_shared.room.personal import is_personal
+from vera_shared.room.question_wait import question_requeued
 from vera_shared.room.release_wait import exact_release_report, release_ref
 from vera_shared.room.review_guard import (
     SUBMISSIONS,
@@ -217,8 +217,6 @@ def _board_stage(row: RoomTaskRow, att: Attention, now: datetime, marks: dict[st
         return "check"
     if awaits_release:
         return "release" if snapshot and (snapshot.facts or {}).get("ci") == "success" else "check"
-    if att.state == RECOVERY_HOLD:
-        return "stuck"
     if (estimate_pending and row.status == "open" and not row.lease_holder
             and not row.waiting_decision_owner and row.waiting_reason == MISSING_ESTIMATE):
         return "new"
@@ -365,7 +363,8 @@ async def _question_helpers(s: AsyncSession, cards: dict[tuple[str, str], RoomTa
             select(q.room, q.task_id, q.asked_by, mark.body,
                    or_(pm_engine.confirmation().is_not(None), delivery.id.is_not(None)))
             .outerjoin(mark, pm_engine.mark_of(mark)).outerjoin(delivery, pm_engine.sent_to_owner(delivery))
-            .where(q.room.in_({room for room, _ in cards}), q.task_id.in_([tid for _, tid in cards]), q.status == "open"))).all():
+            .where(q.room.in_({room for room, _ in cards}), q.task_id.in_([tid for _, tid in cards]), q.status == "open",
+                   ~question_requeued(q)))).all():
         if (room, tid) not in cards:  # чужая пара из IN по комнатам и номерам
             continue
         body = body or {}
@@ -396,7 +395,8 @@ async def _first_question_marks(s: AsyncSession, part: list[Key],
     q, mine = RoomTaskQuestionRow, set(part)
     asked_rows = (await s.execute(
         select(q.room, q.task_id, func.min(q.asked_at))
-        .where(of_keys(q.room, q.task_id, part), q.status == "open")
+        .where(of_keys(q.room, q.task_id, part), q.status == "open",
+               ~question_requeued(q))
         .group_by(q.room, q.task_id))).all()
     answered_rows = (await s.execute(
         select(q.room, q.task_id, func.min(RoomTaskAnswerRow.answered_at))
@@ -414,7 +414,8 @@ async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: d
              and found[key].state in (UNASSIGNED, WAITING) and found[key].since == r.waiting_until
              and not found[key].question_with}
     pending = {key: {(r.room, dep) for dep in r.depends_on} for key, r in cards.items()
-               if r.depends_on and (found[key].state == UNASSIGNED or r.waiting_decision_owner
+               if r.status not in (DONE, CANCELLED) and r.depends_on
+               and (found[key].state == UNASSIGNED or r.waiting_decision_owner
                                     or key in pipeline_cards or key in timed)}
     statuses, cycles = await dependency_facts(s, cards, pending)
     unresolved: set[Key] = set()
@@ -538,7 +539,7 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                                  awaits_release=key in release, estimate_pending=pending)
             qa = last.get(key, {}).get(_LATEST_QA)
             clear = (key not in unresolved and not att.question_with and not row.pending_handoff_to
-                     and att.state not in (BLOCKED, RECOVERY_HOLD))
+                     and att.state != BLOCKED)
             wait = (
                 _post_deploy_wait(row, qa, snapshot)
                 if stage in ("release", "waiting") and key not in release and clear else None

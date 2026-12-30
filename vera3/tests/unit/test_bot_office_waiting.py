@@ -89,7 +89,7 @@ async def test_card_is_announced_again_only_after_it_was_taken_and_came_back(sql
 
 
 @pytest.mark.parametrize("held", [
-    {"status": "blocked"}, {"auto_pickup": False}, {"waiting_until": NOW + HOUR}, {"recovery_hold": True},
+    {"status": "blocked"}, {"auto_pickup": False}, {"waiting_until": NOW + HOUR},
     {"waiting_decision_owner": "owner"}, {"pending_handoff_to": "claude"}, {"depends_on": ["other"]},
     {"lease_holder": "claude", "lease_until": NOW + HOUR}, {"refs": [{"kind": "jira", "ref": "ABC-1"}]},
     {"hours": 3}, {"hours": 0.5, "priority": 1},

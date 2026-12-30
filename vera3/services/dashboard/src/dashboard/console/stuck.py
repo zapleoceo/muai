@@ -22,7 +22,6 @@ from vera_shared.room.attention import (
     LEASE_EXPIRED,
     NEEDS_OWNER,
     PAUSED,
-    RECOVERY_HOLD,
     STALE_PROGRESS,
     UNASSIGNED,
 )
@@ -40,7 +39,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("until", "ждут срока"), ("card", "ждут другую карточку"), ("paused", "на паузе"),
     ("blocked", "заблокированы"), ("handoff", "ждут приёма"), ("answered", "ответ получен"))
 _CANDIDATES = {UNASSIGNED, IN_PROGRESS, STALE_PROGRESS, LEASE_EXPIRED}
-_BY_STATE = {NEEDS_OWNER: "owner", RECOVERY_HOLD: "owner", PAUSED: "paused", BLOCKED: "blocked",
+_BY_STATE = {NEEDS_OWNER: "owner", PAUSED: "paused", BLOCKED: "blocked",
              HANDOFF_PENDING: "handoff", ANSWERED: "answered"}
 
 

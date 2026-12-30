@@ -41,7 +41,6 @@ def _scope(room: str):
         Task.fencing_token.label("fence"),
         Task.waiting_until,
         Task.waiting_decision_owner,
-        Task.recovery_hold,
         Task.room,
         batch_now(Task).label("batch"),
     ).where(Task.room == room)

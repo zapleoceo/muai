@@ -1,7 +1,6 @@
 """recover и start владельца (дизайн §2.3, §2.4, §2.6): смена владения без смены состояния работы.
 
-`recover` снимает с задачи мёртвую аренду и ставит `recovery_hold`: никто не берёт её, пока
-владелец не решит о старте (`start`). Статус, `owner`, ожидание, вопросы, паузы, `depends_on`,
+`recover` снимает с задачи мёртвую аренду. Отдельное разрешение старта не нужно. Статус, `owner`, ожидание, вопросы, паузы, `depends_on`,
 `auto_pickup`, `priority`, `next_action`, `refs`, `note` не меняются. Ключей аренды в B1 нет
 (PR-C1), поэтому `lease_key_hash` и журнал K здесь не трогаются.
 Оба действия — за `owner_post_gate`, без аренды; защита от гонки — `expected_fencing_token`.
@@ -75,7 +74,7 @@ async def recover(*, room: str, task_id: str, expected_fencing_token: int,
                   stop_source: str, effects: str, residual_risk_ack: bool,
                   run_ref: str | None = None, stop_ref: str | None = None,
                   actor: str = OWNER_AGENT) -> dict[str, Any]:
-    """Снимает истёкшую аренду: `fencing+1`, `recovery_hold=true`, событие `recovered`."""
+    """Снимает истёкшую аренду: `fencing+1`, событие `recovered`."""
     async with get_session() as s:
         row = await _locked(s, room, task_id)
         if row is None:
@@ -97,7 +96,6 @@ async def recover(*, room: str, task_id: str, expected_fencing_token: int,
                  "pending_handoff_to": row.pending_handoff_to}
         row.fencing_token = (row.fencing_token or 0) + 1
         drop_lease(row, HOLDER)
-        row.recovery_hold = True
         row.updated_at = now
         await record_event(s, room=room, task_id=task_id, kind="recovered", agent=OWNER_AGENT,
                            fencing_token=row.fencing_token,
@@ -115,7 +113,7 @@ async def start(*, room: str, task_id: str, expected_fencing_token: int,
                 status: StartStatus = "keep", clear_wait: bool = False,
                 auto_pickup: AutoPickup = "keep", reason: str | None = None,
                 actor: str = OWNER_AGENT) -> dict[str, Any]:
-    """Решение о старте после recover: снимает `recovery_hold`, меняет только отмеченное."""
+    """Решение владельца о старте: меняет только отмеченное."""
     if status not in ("keep", "open") or auto_pickup not in ("keep", "on", "off"):
         raise ValueError("status is keep|open, auto_pickup is keep|on|off")
     note = _field(reason, "reason")
@@ -128,9 +126,6 @@ async def start(*, room: str, task_id: str, expected_fencing_token: int,
                              f"(current {row.fencing_token})")
         if row.status in FINAL_STATUSES:
             raise RecoverRefused("final", f"task {task_id!r} is {row.status}")
-        if not row.recovery_hold:
-            raise RecoverRefused("not_in_recovery_hold",
-                                 f"task {task_id!r} has no recovery_hold to start from")
         if status == "open" and await unresolved_questions(s, room, task_id):
             raise UnresolvedQuestion(
                 "unresolved_question: the task has a question in open or answered without ack; "
@@ -153,7 +148,6 @@ async def start(*, room: str, task_id: str, expected_fencing_token: int,
             new = auto_pickup == "on"
             changes["auto_pickup"] = {"from": bool(row.auto_pickup), "to": new}
             row.auto_pickup = new
-        row.recovery_hold = False
         row.updated_at = utc_naive_now()
         await record_event(s, room=room, task_id=task_id, kind="start_approved",
                            agent=OWNER_AGENT, fencing_token=row.fencing_token, text=note,

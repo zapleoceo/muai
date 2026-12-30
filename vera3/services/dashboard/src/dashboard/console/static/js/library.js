@@ -7,12 +7,11 @@ export const ICONS = {
   "app:finance": "payroll", "app:vera": "module-ai",
   // Офис
   inbox: "inbox", tasks: "tasks", projects: "planned-projects",
-  "prompt-proposals": "planned-proposals", connectors: "integrations", "agent-access": "personal-tokens", sla: "planned-checkup",
+  connectors: "integrations", "agent-access": "personal-tokens", sla: "planned-checkup",
   "office-journal": "planned-daily-reports", events: "audit",
   // Агенты
   "agents-live": "org-chart", "agent-usage": "module-stats", schedule: "calendar", automation: "automation",
-  approvals: "approvals",
-  access: "access-roles", policy: "scripts", log: "time", department: "meetings", disconnected: "timeoff",
+  access: "access-roles", log: "time", department: "meetings", disconnected: "timeoff",
   org: "vacancies", duties: "time-team", dispatch: "report-catalog", tools: "module-ops",
   knowledge: "planned-websites", flows: "review-setup",
   // Брокер

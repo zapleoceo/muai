@@ -23,7 +23,6 @@ class StallFacts:
     status: str
     live_lease: bool
     owner_blocked: bool
-    recovery_hold: bool
     attested: bool
     waiting_until: datetime | None
     last_activity: datetime
@@ -33,8 +32,8 @@ class StallFacts:
 def is_stalled(f: StallFacts, now: datetime) -> bool:
     if f.status not in ACTIVE_STATUSES or f.live_lease or f.owner_blocked:
         return False
-    # recover и аттестация — свои маршруты владельца/dot; сторож их не подменяет
-    if f.recovery_hold or f.attested:
+    # Аттестация завершается по отдельному маршруту dot.
+    if f.attested:
         return False
     if f.waiting_until is not None and f.waiting_until > now:
         return False

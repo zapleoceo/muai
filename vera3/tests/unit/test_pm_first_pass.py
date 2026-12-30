@@ -159,7 +159,7 @@ async def test_slow_brief_does_not_trigger_a_false_assignment(broker):
 
 async def test_all_eligible_without_overwriting_holds(broker, monkeypatch):
     protected = [{"personal": True}, {"auto_pickup": False}, {"responsible": "Engineer"},
-                 {"status": "blocked"}, {"lease_holder": "taken"}, {"recovery_hold": True},
+                 {"status": "blocked"}, {"lease_holder": "taken"},
                  {"project": "itstep"}, {"created_by": "intake"}, {"priority": 3}, {"fencing_token": 1},
                  {"waiting_reason": "wait"}, {"pending_handoff_to": "other"}, {"estimate_hours": 2}]
     async with get_session() as db:
@@ -174,23 +174,6 @@ async def test_all_eligible_without_overwriting_holds(broker, monkeypatch):
     assert not broker.bodies
 
 
-async def test_pause_during_turn_reuses_accepted_brief(broker):
-    broker.replies = [BRIEF]
-    async with get_session() as db:
-        db.add(card("a"))
-    assert await pm_first_pass.start(utc_naive_now()) == ["a"]
-    await worker.tick(schedule=False)
-    async with get_session() as db:
-        (await db.get(Task, ("main", "a"))).recovery_hold = True
-    await worker.tick(schedule=False)
-    async with get_session() as db:
-        item = await db.get(Task, ("main", "a"))
-        assert not item.auto_pickup and item.next_action == "Добавить поле"
-        item.recovery_hold = False
-    for _ in range(4):
-        await worker.tick(schedule=False)
-    assert len(broker.bodies) == 1
-    assert (await st.require(office_pm.KIND, "a"))["state"] == "ready"
 
 
 @pytest.mark.parametrize(("ticket", "has_estimate"), [

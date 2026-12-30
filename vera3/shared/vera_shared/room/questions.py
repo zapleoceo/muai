@@ -209,7 +209,7 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     else:
         body = f"[ответ на вопрос #{qid} по {task_id}] {shown}"
     # Whoever works by the agent's answer now is told, even when it is not the author of the question.
-    holder = task.lease_holder if replaced and task is not None and task.lease_holder else q.asked_by
+    holder = task.lease_holder if task is not None and task.lease_holder else q.asked_by
     await add_message(s, room=room, message_id=f"task-a-{row.id}", from_agent=by,
                       to_agent=holder, task_id=task_id, status="info",
                       in_reply_to=question_message_id(qid), body=body)
@@ -238,20 +238,26 @@ async def _close(s: AsyncSession, task: RoomTaskRow, q: RoomTaskQuestionRow, age
                            fencing_token=token, data={"qid": q.qid})
 
 
+async def mark_read(s: AsyncSession, task: RoomTaskRow, qid: int, agent: str) -> RoomTaskQuestionRow:
+    """Ответ прочитан держателем карточки. Строку карточки под его арендой заблокировал вызывающий."""
+    q = await _question(s, task.room, task.task_id, qid)
+    if q.status != "answered":
+        raise QuestionState(f"question {qid} is {q.status}; only an answered one is acked")
+    q.status, q.acked_at, q.ack_by = "acked", utc_naive_now(), agent
+    # §2.8: ответ подтверждает текущий держатель, не обязательно задавший (после recover)
+    data = {"qid": qid, **({"inherited": True, "asked_by": q.asked_by}
+                           if q.asked_by != agent else {})}
+    await _close(s, task, q, agent, task.fencing_token, data)
+    return q
+
+
 async def ack(*, room: str, task_id: str, qid: int, agent: str, fencing_token: int,
               instance: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
         task = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id):
             raise QuestionState("attested task permits only receipt completion")
-        q = await _question(s, room, task_id, qid)
-        if q.status != "answered":
-            raise QuestionState(f"question {qid} is {q.status}; only an answered one is acked")
-        q.status, q.acked_at, q.ack_by = "acked", utc_naive_now(), agent
-        # §2.8: ответ подтверждает текущий держатель, не обязательно задавший (после recover)
-        data = {"qid": qid, **({"inherited": True, "asked_by": q.asked_by}
-                               if q.asked_by != agent else {})}
-        await _close(s, task, q, agent, fencing_token, data)
+        q = await mark_read(s, task, qid, agent)
         return question_dict(q, await _answers_of(s, q))
 
 
@@ -260,7 +266,7 @@ async def _withdraw_released(s: AsyncSession, room: str, task_id: str, qid: int,
     """Only the authenticated instance that asked in this exact lease may retract."""
     identity = await resolve_instance(s, agent, instance)
     task = await _locked(s, room, task_id)
-    if (not identity or not task or task.status not in ("blocked", "open") or task.recovery_hold
+    if (not identity or not task or task.status not in ("blocked", "open")
             or task.pending_handoff_to or task.fencing_token != token
             or task.lease_holder not in (None, agent)
             or (task.lease_until is not None and task.lease_until > utc_naive_now())):

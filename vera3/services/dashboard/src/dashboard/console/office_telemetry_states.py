@@ -139,7 +139,7 @@ async def _paused(
 def _task_state(
     row: Any, now: datetime, questions: set[str], paused: bool, snoozed: bool, waiting: set[Key]
 ) -> str:
-    if "open" in questions or row.waiting_decision_owner or row.recovery_hold:
+    if "open" in questions or row.waiting_decision_owner:
         return "owner"
     if "answered" in questions:
         return "answered"

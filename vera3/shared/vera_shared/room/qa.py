@@ -8,7 +8,7 @@ from typing import Literal, get_args
 from sqlalchemy import select
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
-from vera_shared.room.owner_block import owner_wait
+from vera_shared.room.owner_block import owner_wait, pause_state
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.timeutil import utc_naive_now
@@ -16,14 +16,17 @@ from vera_shared.timeutil import utc_naive_now
 
 def _paused(row, label):
     """The author's own wait is not a pause."""
-    return (row.recovery_hold or row.pending_handoff_to or label.owner_paused or label.question_with
-            or label.state in ("needs_owner", "paused", "answered")
+    return (row.pending_handoff_to or label.owner_paused or label.question_with
+            or label.state in ("needs_owner", "paused")
             or owner_wait(row) and (row.waiting_reason or row.waiting_until))
 
 
 async def _guard(db, row):
     labels = await attention_map(db, [row], utc_naive_now())
-    if _paused(row, labels[row.room, row.task_id]):
+    label = labels[row.room, row.task_id]
+    # The label of an answered question hides a pause of the holder. The answer itself holds nothing.
+    if _paused(row, label) or (
+            label.state == "answered" and any((await pause_state(db, row.room, row.task_id)).values())):
         raise TaskBusy("Карточка приостановлена: пауза, передача или вопрос владельцу")
 
 

@@ -548,7 +548,7 @@ async def test_pm_intake_failure_rolls_back_card_and_cursor(sqlite_db, github, m
     assert (await ci_service.run_once(github.transport()))["card_opened"] == 1
 
 
-@pytest.mark.parametrize("field", ["recovery_hold", "waiting_decision_owner", "pending_handoff_to", "responsible"])
+@pytest.mark.parametrize("field", ["waiting_decision_owner", "pending_handoff_to", "responsible"])
 async def test_prepared_ci_respects_owner_and_other_holds(sqlite_db, github, monkeypatch, field):
     from dashboard.console import office_pm
     from dashboard.console.studio_team import state as st
@@ -557,7 +557,7 @@ async def test_prepared_ci_respects_owner_and_other_holds(sqlite_db, github, mon
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
     subscription(monkeypatch, registered=False)
     key = await _unmatched(sqlite_db, github)
-    changes = {"recovery_hold": True, "waiting_decision_owner": "owner", "pending_handoff_to": "codex",
+    changes = {"waiting_decision_owner": "owner", "pending_handoff_to": "codex",
                "responsible": "Owner choice"}
     async with sqlite_db() as db:
         task = await db.get(RoomTaskRow, ("main", key))

@@ -101,7 +101,7 @@ async def reopened(s: AsyncSession, room: str, *, since: datetime, now: datetime
     rows = await s.execute(select(task.task_id, task.project).join(dispatch, and_(
         dispatch.room == task.room, dispatch.task_id == task.task_id)).where(
         task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
-        task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
+        task.pending_handoff_to.is_(None),
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now),
         or_(pending, and_(dispatch.offer_epoch > START_EPOCH, dispatch.updated_at >= since)),
@@ -121,7 +121,7 @@ async def offer_candidates(s: AsyncSession, room: str, *, since: datetime, now: 
     rows = await s.execute(select(task.task_id, task.project).where(
         task.room == room, task.status == "open", task.auto_pickup.is_(True), ~review_condition(),
         or_(task.created_at >= since, task.task_id.in_(just_ready)),
-        task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
+        task.pending_handoff_to.is_(None),
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now),
     ).order_by(task.priority, task.created_at, task.task_id))
