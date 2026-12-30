@@ -314,8 +314,8 @@ async def test_monthly_payment_is_linked_for_one_month_everywhere(sqlite_db):
     """Связано одно исполнение плана: письмо за ноябрь остаётся в суммах, план за декабрь тоже не пропадает."""
     await post("plan", kind="bill", title="Хостинг", amount="10", day="2026-10-05", repeat="monthly",
                payments={"2026-11": "2026-11-05", "2026-12": "2026-12-05"})
-    await post("evt-1-0", title="Письмо", amount="10", day="2026-11-06", proof="p1")
-    await post("evt-2-0", title="Письмо", amount="10", day="2026-12-06", proof="p2")
+    await post("evt-1-0", title="Письмо", amount="10", day="2026-11-04", proof="p1")
+    await post("evt-2-0", title="Письмо", amount="10", day="2026-12-04", proof="p2")
 
     async def sums(c, month):
         calendar = (await c.get(URL + "/calendar/month", params={"month": month})).json()["totals"]["fact"]["out"]["by"]["USD"]
