@@ -93,6 +93,16 @@ def test_fee_is_kept_apart_from_the_transfer():
     assert parse(transfer(), BETWEEN)["fee"] == ""
 
 
+@pytest.mark.parametrize(("operation", "expected"), [
+    ("ATM withdrawal", "transfer"),
+    ("ATM withdrawal fee", "expense"),
+    ("Retail", "expense"),
+])
+def test_card_without_vietnamese_label_still_distinguishes_atm_fees(operation, expected):
+    body = card().replace("Retail", operation).replace("Số tiền giao dịch gốc/ ", "")
+    assert parse(body, CARD)["kind"] == expected
+
+
 def test_purchase_currency_is_not_the_debited_amount():
     assert "списано со счёта в донгах" in parse(card("12.50 USD"), CARD)["reason"]
     assert "списано" not in parse(card(), CARD)["reason"]

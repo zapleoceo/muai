@@ -28,7 +28,7 @@ APPROVAL = re.compile(r"\bapproval\s+code\s*:\s*([a-z0-9]{4,12})\b", re.I)
 BENEFICIARY = re.compile(r"\bbeneficiary\s+name\s*:\s*(.{2,80}?)\s+số\s+tài\s+khoản", re.I | re.S)
 DEBITED = re.compile(r"\bdebit\s+account\s*:\s*(\w+)", re.I)
 CREDITED = re.compile(r"\bbeneficiary\s+account(?:/\s*card\s+number)?\s*:\s*(\S+)", re.I)
-TYPE = re.compile(r"\btransaction\s+type\s*:\s*(.{2,60}?)\s+số\s+tiền", re.I | re.S)
+TYPE = re.compile(r"\btransaction\s+type\s*:\s*(.{2,60}?)\s+(?:số\s+tiền|original\s+amount\s*:)", re.I | re.S)
 SHOP = re.compile(r"\btại/\s*at\s*:\s*(.{2,80}?)\s+(?:mã|trạng\s+thái)\s+giao\s+dịch", re.I | re.S)
 
 #: Время в письмах вьетнамское. Письма приходят и через неделю, поэтому месяц ищем с запасом.
