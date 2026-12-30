@@ -1,7 +1,7 @@
 /** Права агентов на коннекторы из двух источников: клиенты хаба и внутренние агенты Веры.
  * Здесь только чтение ответов сервера; экран — в agent-access.js. */
 
-export const GROUPS = [["client", "Внешние агенты"], ["agent", "Агенты Веры"], ["role", "Должности"]];
+export const GROUPS = [["client", "Внешние агенты"], ["agent", "Агенты Веры"]];
 
 const STATES = {
   ok:["Работает", "ok"], down:["Не отвечает", "warn"], pending:["Ещё не проверен", ""], off:["Выключен", ""],
@@ -22,7 +22,7 @@ export function accessModel(hub, inner) {
   const connectors = categories.flatMap(group => group.connectors);
   const clients = (hub?.clients || []).map(client => ({...client, key:"client:" + client.id, kind:"client", label:client.name || String(client.id)}));
   const staff = (inner?.subjects || []).map(subject => ({...subject, key:subject.id, label:subject.label || subject.id,
-    kind:subject.id.startsWith("role:") ? "role" : "agent"}));
+    kind:"agent", role:subject.id.startsWith("role:")}));
   return {categories, connectors, own, external, subjects:[...clients, ...staff].sort((a, b) => a.label.localeCompare(b.label, "ru"))};
 }
 
@@ -44,6 +44,7 @@ export function accessOf(model, subject, connector) {
   const level = subject.allow.includes(connector.id) ? "read" : "none";
   const direct = subject.direct?.includes(connector.id), inherited = subject.inherited?.includes(connector.id);
   const how = inherited ? (direct ? "Напрямую и по должности" : "По должности") : "";
+  if (subject.connector_reader === false) return {level, via:"", how, change:false, why:"Этот вызов не читает коннекторы"};
   if (!row) return {level, via:"", how, change:false, why:"Агентам Веры этот коннектор не выдаётся"};
   if (!hasRevision(subject)) return {level,via:"",how,change:false,why:"Версия прав не получена"};
   if (level !== "none") return {level, via:"", how, change:true, why:""};

@@ -26,7 +26,7 @@ export function matrixGrid(model, term, connectorFilter, busy, set, manage) {
   const norm = s => String(s||"").toLocaleLowerCase("ru");
   const words = norm(term).trim(), filter = norm(connectorFilter).trim();
   const groups = GROUPS.map(([kind,title])=>({kind,title,
-    agents:model.subjects.filter(s=>s.kind===kind&&norm(s.label).includes(words))})).filter(g=>g.agents.length);
+    agents:model.subjects.filter(s=>s.kind===kind&&!s.parent&&norm(s.label).includes(words))})).filter(g=>g.agents.length);
   const agents = groups.flatMap(g=>g.agents);
   const rows = model.categories.flatMap(group=>group.connectors
     .filter(c=>norm([group.title,c.title,c.id].join(" ")).includes(filter))

@@ -156,6 +156,8 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
     private = is_personal(task)
     known = await pm_executor_profiles.profiles(db, now, unknown=True)
     manual = policy.get("manual")
+    if manual and policy.get("room_event_id") and not task.auto_pickup and pm_access.is_server(agent):
+        return "Карточка адресована конкретной локальной сессии."
     if not chosen and not named and (target := pm_owner_choice.selected_target(task, policy)):
         profile = known.get(ident) if identity else None
         bound = policy.get("executor_instance")

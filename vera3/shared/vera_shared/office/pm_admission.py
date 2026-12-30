@@ -52,7 +52,20 @@ async def _inbox_recording(db: AsyncSession, card: Task) -> bool:
     return 0 < ident < 2**63 and await db.scalar(select(EventRow.source).where(EventRow.id == ident)) == "voice"
 
 
-async def available(db: AsyncSession, card: Task, now: datetime, *, pending: bool) -> bool:
+async def _addressed(db: AsyncSession, card: Task, proof: int | None) -> bool:
+    """Only a recorded reassignment after Room admission may pin a pending order."""
+    if not proof or not card.responsible or card.responsible in pm_owner_choice.DISPATCHERS:
+        return False
+    after = Event.data["after"]["responsible"].as_string()
+    latest = await db.scalar(select(after).where(
+        Event.room == card.room, Event.task_id == card.task_id, Event.id > proof,
+        Event.kind == "metadata_updated", Event.data["before"]["responsible"].as_string() != after,
+    ).order_by(Event.id.desc()).limit(1))
+    return latest == card.responsible
+
+
+async def available(db: AsyncSession, card: Task, now: datetime, *, pending: bool,
+                    proof: int | None = None) -> bool:
     if not new_order(card) or not auto_pickup() or await pm_owner_choice.owner_assigned(db, card):
         return False
     # An owner can resume a paused order before its first lease, so fencing_token is still zero.
@@ -67,7 +80,7 @@ async def available(db: AsyncSession, card: Task, now: datetime, *, pending: boo
     refusal = await check_new_lease(db, card, now, agent=pm_engine.PM, via="next")
     if pending:
         return bool(not refusal and not card.auto_pickup
-                    and card.responsible == pm_owner_choice.PM_WAITING_ASSIGNEE
+                    and (card.responsible == pm_owner_choice.PM_WAITING_ASSIGNEE or await _addressed(db, card, proof))
                     and card.waiting_reason == MISSING_ESTIMATE)
     return bool(not refusal and card.auto_pickup and not card.waiting_reason
                 and card.responsible in pm_owner_choice.PENDING_ASSIGNEES

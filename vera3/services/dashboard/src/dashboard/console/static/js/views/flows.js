@@ -12,7 +12,7 @@ const scheduleStates={...states,unmatched:"Без исполнителя",execut
 const planned=ctx=>ctx.team?.scheduler_enabled===true;
 const PLANNER_OFF="Плановые запуски на этом сервере выключены: расписание сохранится, но само не запустится. Запуск вручную работает.";
 const NO_SCHEDULE="Здесь появятся процессы и дежурства профилей Vera Studio с автозапуском: время следующего запуска и пауза.";
-const stale=(ctx,p)=>p.steps.some(s=>{const a=person(ctx,s.agent);return !a?.active||a.policy.rev!==s.policy;});
+const stale=(ctx,p)=>p.steps.some(s=>{const a=person(ctx,s.agent);return !a?.active;});
 function route(ctx,p){
   return box("route",...p.steps.flatMap((s,i)=>[i>0&&span(p.steps[i-1].review?"✓ →":"→","edge"),
     button(box("row",face(s.agent),span(name(ctx,s.agent))),()=>ctx.profile(person(ctx,s.agent)),"path-node")]));
@@ -62,7 +62,7 @@ const architectReview = {
 };
 export function editFlow(ctx,p,first,preset){
   if(!ctx.agents.length){toast("Сначала добавьте агента");return;}
-  const fresh=()=>({agent:"",prompt:preset?.prompt||"",review:true,read_only:!!preset});
+  const fresh=()=>({agent:"",prompt:preset?.prompt||"",review:false,read_only:!!preset});
   const steps=p?p.steps.map(({agent,prompt,review,models,read_only})=>({agent,prompt,review,models,read_only})):[{...fresh(),agent:first||""}];
   const title=input("Например, обзор за неделю",{value:p?.title||preset?.title||"",maxLength:80,required:true});
   const trigger=select([["manual","Вручную"],...TIMED_KINDS],p?.trigger||preset?.trigger||"manual");

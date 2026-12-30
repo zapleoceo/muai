@@ -9,6 +9,7 @@ from test_office_broker_ci import (  # noqa: F401
     BASE,
     OWNER,
     PRINCIPAL,
+    SHA,
     _card,
     _handed_in,
     _look,
@@ -17,9 +18,21 @@ from test_office_broker_ci import (  # noqa: F401
     github,
     pickup,
 )
-from test_office_release_queue import _grant, _hold, _review, _snapshot
+from test_office_release_queue import (
+    _grant,
+    _handed_in_earlier,
+    _hold,
+    _review,
+    _snapshot,
+)
 from vera_shared.db.models_room import RoomTaskEventRow
-from vera_shared.office.executors import broker_ci, broker_release, broker_release_retry
+from vera_shared.office.executors import (
+    broker_ci,
+    broker_lease,
+    broker_release,
+    broker_release_retry,
+    broker_runs,
+)
 from vera_shared.office.executors.broker_ci import CiWatch
 from vera_shared.room import release_queue
 
@@ -124,3 +137,72 @@ async def test_review_returns_work_before_release_is_retried(sqlite_db, pickup, 
     card = await _card(sqlite_db)
     assert card.status == "open" and card.waiting_until is None
     assert await _messages(sqlite_db) == []
+
+
+@pytest.mark.parametrize("guard", [
+    "ok", "legacy", "pause", "moved", "decision", "block", "auto", "wrong_base", "reminder", "dot",
+])
+async def test_retry_direct_review_without_ci_wait(
+    sqlite_db, pickup, github, monkeypatch, guard,  # noqa: F811
+) -> None:
+    monkeypatch.setenv(broker_release.OWNER_ENV, OWNER)
+    monkeypatch.setenv("OFFICE_AUTO_RELEASE", "")
+    monkeypatch.setattr(broker_runs, "full_ci", lambda *_: None)
+    monkeypatch.setattr(broker_runs, "release_target", broker_release.release_target)
+    legacy = guard in {"legacy", "pause", "auto", "decision", "dot", "reminder"}
+    if legacy:
+        async def old_submission(*_):
+            pass
+
+        monkeypatch.setattr(broker_lease, "queue_direct", old_submission)
+    await _handed_in(sqlite_db)
+    before = await _card(sqlite_db)
+    assert (before.waiting_reason is None) == legacy and before.lease_holder is None
+    assert "Выпуск никому не передан" in before.note
+    if guard == "pause":
+        await _hold(sqlite_db, "pause")
+    if guard == "auto":
+        monkeypatch.setenv("OFFICE_AUTO_RELEASE", "muai")
+    if guard == "decision":
+        async with sqlite_db() as s:
+            s.add(RoomTaskEventRow(room="main", task_id="t1", kind="metadata_updated",
+                                   agent="dot", text="Принято другое решение"))
+            await s.commit()
+    if guard in {"dot", "reminder"}:
+        from vera_shared.room.messages import add_message
+
+        await _handed_in_earlier(sqlite_db)
+        async with sqlite_db() as s:
+            await add_message(s, room="main", task_id="t1", message_id="receipt",
+                              from_agent="dot" if guard == "dot" else "watchdog",
+                              to_agent=PRINCIPAL, status="info", body="Состояние сдачи")
+            await s.commit()
+    if guard in {"pause", "auto", "decision", "dot"}:
+        await _look(github)
+        assert (await _card(sqlite_db)).waiting_reason is None
+        assert not [m for m in await _messages(sqlite_db) if m.status == "request"]
+        return
+    await _look(github)
+    assert release_queue.who(await _card(sqlite_db)).startswith(release_queue.NOBODY)
+    assert not [m for m in await _messages(sqlite_db) if m.status == "request"]
+    await _grant(OWNER, PRINCIPAL)
+    monkeypatch.setattr(broker_release_retry, "owner_live", _live)
+    github.ci("success", base="d" * 40 if guard == "wrong_base" else BASE)
+    if guard == "moved":
+        github.head = "d" * 40
+
+    def handler(request):
+        if request.url.path.endswith("/reviews"):
+            refusal = {"commit_id": SHA, "author_association": "OWNER", "state": "CHANGES_REQUESTED"}
+            return httpx.Response(200, json=[refusal] if guard == "block" else [])
+        return github(request)
+
+    await _look(handler)
+    await _look(handler)
+    if guard not in {"ok", "legacy", "reminder"}:
+        assert not await _messages(sqlite_db)
+        assert release_queue.who(await _card(sqlite_db)).startswith(release_queue.NOBODY)
+        return
+    (request,) = (m for m in await _messages(sqlite_db) if m.status == "request")
+    assert request.to_agent == OWNER and SHA in request.body and request.message_id == "office-release:101"
+    assert release_queue.who(await _card(sqlite_db)) == OWNER and github.merges == 0

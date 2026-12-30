@@ -146,9 +146,13 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
 
   function agentDetail(who) {
     return [head(who.label, who.kind === "client" && !who.enabled && sub("Агент выключен: права сохранены, но подключиться он не может."),
-      who.kind === "role" && sub("Доступ получают все инструменты этой должности, кроме явных исключений."),
+      who.role && sub("Доступ получают все инструменты этой должности, кроме явных исключений."),
       who.kind === "client" && sub(who.last_seen_at ? "Последнее подключение " + stamp(who.last_seen_at) : "Ещё не подключался"),
       who.kind === "client" && clientTools(who)),
+    ...model.subjects.filter(child => child.parent === who.id).map(child => h("details", {"data-key":child.key},
+      h("summary", {}, child.label),
+      child.connector_reader === false ? sub("Этот вызов не читает коннекторы.") :
+        h("ul", {class:"bare"}, ...model.connectors.map(what => row(child, what, what.title, stateTag(what)))))),
     ...model.categories.filter(group => group.connectors.length).map(group => h("section", {"data-key":"group:" + group.id},
       h("h3", {}, group.title), h("ul", {class:"bare"}, ...group.connectors.map(what => row(who, what, what.title, stateTag(what))))))];
   }
@@ -157,7 +161,7 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
     const allowed = model.subjects.filter(who => hasAccess(model, who, what));
     return [head(what.title, sub(what.id), stateTag(what), what.error && sub(what.error),
       sub(allowed.length ? "Есть доступ: " + allowed.map(who => who.label).join(", ") : "Доступа нет ни у кого.")),
-    ...GROUPS.map(([kind, title]) => [kind, title, model.subjects.filter(who => who.kind === kind)])
+    ...GROUPS.map(([kind, title]) => [kind, title, model.subjects.filter(who => who.kind === kind && !who.parent)])
       .filter(([, , rows]) => rows.length).map(([kind, title, rows]) => h("section", {"data-key":"group:" + kind},
         h("h3", {}, title), h("ul", {class:"bare"}, ...rows.map(who => row(who, what, who.label,
           who.kind === "client" && !who.enabled && sub("Агент выключен"))))))];
@@ -167,7 +171,7 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
     const match = text => text.toLocaleLowerCase("ru").includes(search.value.trim().toLocaleLowerCase("ru"));
     const total = model.connectors.length;
     const all = mode === "agents" ? GROUPS.map(([id, title]) => ({id, title, items:model.subjects
-      .filter(who => who.kind === id && match(who.label)).map(who => ({key:who.key, label:who.label,
+      .filter(who => who.kind === id && !who.parent && (match(who.label) || model.subjects.some(child => child.parent === who.id && match(child.label)))).map(who => ({key:who.key, label:who.label,
         note:`Коннекторов: ${model.connectors.filter(what => hasAccess(model, who, what)).length} из ${total}`}))}))
       : model.categories.map(({id, title, connectors}) => ({id, title, items:connectors.filter(what => match(what.title))
         .map(what => ({key:what.id, label:what.title,
@@ -215,7 +219,7 @@ export function agentAccessView(host, ctx, {matrix = false} = {}) {
     if (id) [mode, chosen.connectors] = ["connectors", id];
     else {
       mode = "agents";
-      chosen.agents = key ?? model?.subjects.find(row => row.kind === "client" && row.label === name)?.key ?? null;
+      chosen.agents = model?.subjects.find(row => row.key === key)?.parent ?? key ?? model?.subjects.find(row => row.kind === "client" && row.label === name)?.key ?? null;
     }
     wanted = null;
   }

@@ -313,12 +313,12 @@ async def test_legacy_daily_limit_does_not_stop_a_scheduled_run(broker):
     assert (await fire())["state"] == "done" and len(fake.calls) == 2
 
 
-async def test_late_hour_is_skipped_without_a_call(broker):
+async def test_late_hour_runs_after_downtime(broker):
     fake, _ = broker
     await plant(minutes=11)
     run = await drive()
-    assert run["state"] == "failed" and "Пропущено" in run["events"][-1]["message"]
-    assert not fake.calls and not await store.rows()
+    assert run["state"] == "done" and len(fake.calls) == 1
+    assert len(await store.rows()) == 1
     assert (await st.require("plan", "control"))["enabled"]
 
 
@@ -337,7 +337,7 @@ async def test_other_agents_and_manual_runs_keep_the_studio_way(broker):
     assert manual["state"] == "done" and "department" not in manual and len(fake.calls) == 2
 
 
-async def test_legacy_limit_is_ignored_and_changed_rights_switch_the_plan_off(broker):
+async def test_studio_way_limit_and_policy_changes_keep_the_plan_enabled(broker):
     fake, _ = broker
     await hourly("other", OTHER)
     policy = await st.policy(OTHER)
@@ -348,11 +348,11 @@ async def test_legacy_limit_is_ignored_and_changed_rights_switch_the_plan_off(br
     assert run["state"] == "done" and len(fake.calls) == 2
     assert (await st.require("plan", "other"))["enabled"]
     for key, agent in (("other", OTHER), ("control", AGENT)):
-        await st.put("policy", agent, {**await st.policy(agent), "rev": 9})
+        await st.put("policy", agent, {**await st.policy(agent), "rev": 9, "limit": None})
         await plant(key)
         await drive()
-        assert not (await st.require("plan", key))["enabled"]
-    assert len(fake.calls) == 2
+        assert (await st.require("plan", key))["enabled"]
+    assert len(fake.calls) == 4
 
 
 async def test_owner_stops_the_run_before_and_after_the_send(broker):

@@ -53,7 +53,7 @@ async def _remote() -> tuple[dict[str, str], list[str]]:
 
 async def _subjects(db: AsyncSession, remote: dict) -> dict[str, str]:
     people = {"persona:" + row.agent_def_id: row.name for row in await latest_defs(db, "vera")
-              if row.agent_def_id not in {"sim", "veranda"}}
+              if row.active and row.agent_def_id not in {"sim", "veranda"}}
     return {**remote, **_LOCAL, **people}
 
 
@@ -81,7 +81,9 @@ def _subject(key: str, label: str, docs: dict, inventory: dict[str, Upstream]) -
              access.role_members(key), [(k, access.binding(row)) for k, row in inventory.items()]]
     rev = int.from_bytes(sha256(json.dumps(stamp).encode()).digest()[:6], "big")
     return {"id": key, "label": redact_view(label), "rev": rev, "allow": sorted(direct | inherited),
-            "direct": sorted(direct), "inherited": sorted(inherited)}
+            "direct": sorted(direct), "inherited": sorted(inherited),
+            "parent": parent, "connector_reader": not key.startswith("tool:vera:")
+            or key.removeprefix("tool:vera:") in {"search", "agent-loop", "draft", "translate"}}
 
 
 @router.get("")

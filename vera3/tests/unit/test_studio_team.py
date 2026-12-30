@@ -111,7 +111,7 @@ async def test_handoff_text_is_capped(broker, monkeypatch):
     assert "x" * 24_000 in broker.calls[0][1] and "x" * 24_001 not in broker.calls[0][1]
 
 
-async def test_invalid_grants_and_stale_plan(broker):
+async def test_invalid_grants_and_current_policy(broker):
     k = "staff-atlas"
     for fields in [{"lead": "staff-pixel"}, {"sources": ["unknown"]}, {"peers": [k]}]:
         with pytest.raises(HTTPException):
@@ -120,13 +120,13 @@ async def test_invalid_grants_and_stale_plan(broker):
     await api.start("morning", launch)
     await api.policy(k, await policy(k, rules="Новое правило"))
     await scheduler.tick()
-    assert (await api.run_detail(launch.request_id))["state"] == "failed"
-    with pytest.raises(HTTPException):
-        await api.start("morning", api.Launch(request_id=str(uuid4()), rev=1))
+    assert (await api.run_detail(launch.request_id))["state"] == "running"
+    await scheduler.tick()
+    await api.start("morning", api.Launch(request_id=str(uuid4()), rev=1))
     await api.policy("staff-iris", await policy("staff-iris", peers=[]))
     with pytest.raises(HTTPException, match="не может передать"):
         await plans.validate(await st.require("plan", "morning"), await plans.roster(), pin=True)
-    assert not broker.calls
+    assert len(broker.calls) == 1
 
 
 async def test_legacy_daily_cap_does_not_stop_sends(broker):
@@ -223,7 +223,7 @@ async def test_two_models_and_quota_fallback(broker, monkeypatch):
     assert len(broker.calls) == 3
 
 
-@pytest.mark.parametrize("state", ["queued", "sending", "running", "review"])
+@pytest.mark.parametrize("state", ["queued", "sending", "running"])
 async def test_schedule_waits_for_previous_revision(broker, state):
     plan = await st.require("plan", "report")
     old = await engine.enqueue(plan, str(uuid4()), "schedule")
@@ -272,8 +272,8 @@ async def test_schedule_and_stop(broker, monkeypatch, timing, expected):
     assert not (await st.require("plan", "report"))["enabled"] and not broker.calls
     await st.put("plan", "report", {**plan, "next": (datetime.now(UTC) - timedelta(days=1)).isoformat()})
     await scheduler.tick()
-    assert sorted(r["state"] for r in await st.rows("run")) == ["cancelled", "failed"]
-    assert not broker.calls
+    assert sorted(r["state"] for r in await st.rows("run")) == ["cancelled", "running"]
+    assert len(broker.calls) == 1
 
 
 @pytest.mark.parametrize(("now", "expected"), [

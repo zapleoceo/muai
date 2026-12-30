@@ -232,7 +232,7 @@ async def dispatch(key: str) -> None:
         if row["revision"] != plan["rev"] or plan.get("archived"):
             await change(row, "failed", "Процесс изменён. Нужен новый запуск")
             return
-        row = await change(row, "sending", "Проверка прав")
+        row = await change(row, "sending", "Проверка прав", submission=None)
     idx = row["index"]
     step = row["steps"][idx]
     agents = await plans.roster()
@@ -243,6 +243,8 @@ async def dispatch(key: str) -> None:
     retry = row.get("model_retry") or {}
     start = retry.get("position", 0) if retry.get("step") == idx else 0
     previous = retry["previous"] if start else (row["jobs"][-1] if idx else None)
+    from dashboard.console.studio_team import sending
+
     for position in range(start, len(models)):
         model = models[position]
         attempt = str(uuid5(NAMESPACE_URL, f"{ticket}:{position}")) if position else ticket
@@ -250,7 +252,9 @@ async def dispatch(key: str) -> None:
             result = await send(
                 {**agent, "model": model, "no_shell": bool(step.get("read_only") or step.get("models"))}, step["prompt"], row["priority"], attempt,
                 run=key, index=idx, previous=previous,
-                revision=step["policy"],
+                before_post=sending.hold(row, attempt, {
+                    "step": idx, "position": position + 1, "previous": previous,
+                } if position + 1 < len(models) else None),
             )
             break
         except studio_broker.BrokerError as exc:
@@ -258,7 +262,7 @@ async def dispatch(key: str) -> None:
                 raise
     retry = {"step": idx, "position": position + 1, "previous": previous}
     if await transition(row, "running", "Задание принято Брокером", job=result["job_id"],
-                        model_retry=retry if position + 1 < len(models) else None) is None:
+                        submission=None, model_retry=retry if position + 1 < len(models) else None) is None:
         log.warning("Studio run %s changed while sending; cancelling job %s", key, result["job_id"])
         await cancel_quietly(result["job_id"])
 

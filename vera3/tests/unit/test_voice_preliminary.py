@@ -438,3 +438,28 @@ async def test_protocol_marker_never_reaches_owner(note):
 async def test_quick_answer_with_marker_falls_back_to_handoff():
     rec, _, _ = await _open(quick=_brain(f"{CONFIRM_MARK}\n289"))
     assert rec.sent == [handoff_text(QUESTION)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("instruction", "answer"), [
+    ("Вера, который сейчас час?", "Сейчас 00:01 (UTC+0700)."),
+    ("Какая сегодня дата?", "Сегодня 31.12.2026 (UTC+0700)."),
+])
+async def test_local_clock_answers_without_brain(instruction: str, answer: str) -> None:
+    with patch.object(preliminary, "utc_naive_now", return_value=datetime(2026, 12, 30, 17, 1)), \
+        patch.object(preliminary, "ask_brain", new_callable=AsyncMock) as brain:
+        assert await preliminary.compose_preliminary(instruction, OWNER) == (ANSWER, answer)
+        brain.assert_not_awaited()
+
+
+@uses_db
+async def test_incident_phrase_uses_trusted_wake_and_existing_receipt(monkeypatch):
+    from asyncio import Event
+
+    ready = Event()
+    monkeypatch.setattr(voice_open.dispatch_wake, "ready", ready)
+    rec, brain, _ = await _open("который час")
+    brain.assert_not_awaited()
+    assert ready.is_set()
+    assert len(rec.sent) == 1 and rec.sent[0].startswith("Сейчас ")
+    assert confirmable((await queue_row("vc-q1")).source)

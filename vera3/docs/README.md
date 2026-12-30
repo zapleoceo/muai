@@ -108,11 +108,13 @@
 |---|---|
 | [mcp-claude.md](./mcp-claude.md) | Remote MCP: агенты ↔ мозг Веры |
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp`, токены и права, журнал |
+| [Обнаружение новых инструментов Hub](./mcp-hub-catalog-discovery.md) | Обновление каталога в ChatGPT, диагностика и приёмка в DOT |
 | [mcp-events.md](./mcp-events.md) | MCP Events комнаты агентов |
 | [agent-room.md](./agent-room.md) | Комната агентов: переписка и задачи (аренда + fencing) |
 | [room-task-lifecycle.md](./room-task-lifecycle.md) | Жизненный цикл карточки Комнаты по модулям: взятие, правка, освобождение |
 | [agent-runtime.md](./agent-runtime.md) | Логика серверных агентов (`vera_shared/agent_runtime`) |
 | [agent-connectors.md](./agent-connectors.md) | Доступы агентов к коннекторам |
+| [Должности в доступах к коннекторам](./connector-agent-roles.md) | Группировка вызовов, активные профили и приёмка выпуска |
 | [agent-connector-tools.md](./agent-connector-tools.md) | Исполнение инструментов агентов через Хаб |
 | [agent-usage.md](./agent-usage.md) | Расходы агентов |
 | [agent-billing-evidence.md](./agent-billing-evidence.md) | Квитанции расходов агентов |
@@ -138,6 +140,7 @@
 | [prompt-proposals.md](./prompt-proposals.md) | Согласование правок инструкций |
 | [Обзор архитектуры](./evidence/muai-six-hour-architect-review-agent-20261230.md) | Проверки обзора и согласования в Telegram |
 | [vera-studio.md](./vera-studio.md) | Студия Веры в пульте (бэкенд) |
+| [Устойчивость расписания Студии](./evidence/studio-scheduler-no-manual-stops-20261230.md) | Проверки восстановления отправки и продолжения процессов без пересохранения |
 
 ## Брокер
 
