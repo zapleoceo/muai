@@ -55,6 +55,7 @@ from vera_shared.office.executors.broker_run_state import (
     settled,
 )
 from vera_shared.office.executors.broker_run_store import LEASE_S, led_by_another
+from vera_shared.office.executors.broker_voice import voice_answer
 from vera_shared.room import task_update
 from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.task_errors import StaleLease
@@ -146,7 +147,8 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
     handed_in = status == "blocked" and not stopped and run.pr is not None and run.pr.url
     ci = (run.ci, HandIn(run.run_id, run.project_key, run.pr.notice)) if run.ci and run.pr else None
     waits = await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
-                              temporary, review=handed_in or None, ci=ci if handed_in else None)
+                              temporary, review=handed_in or None, ci=ci if handed_in else None,
+                              answer=voice_answer(run, outcome))
     if run.ci is not None and handed_in and not waits:  # карточка ждёт владельца: ожидания CI нет
         run.release_to, _ = await release_target(run.project_key)
     if outcome.out_of_quota and faults >= QUOTA_ALERT_LIMIT:
