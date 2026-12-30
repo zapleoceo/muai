@@ -29,6 +29,8 @@ Row = dict[str, Any]
 MAX_REFUSED = 5
 #: сколько ждать начала выкладки после слияния
 STARTS = timedelta(minutes=20)
+#: слияние в этот срок после своей просьбы считается своим: ответ GitHub теряется, если бота перезапустили
+ANSWER = timedelta(minutes=1)
 
 
 async def step(gh: GitHub, release: Release) -> None:
@@ -37,6 +39,10 @@ async def step(gh: GitHub, release: Release) -> None:
     if release.ours:
         await renew(release.ours)
         if pull.get("merged"):
+            if _unrecorded(release, pull):
+                await note(release.ours, MERGED, f"PR #{release.pr} слит, жду выкладку. Запись восстановлена по GitHub",
+                           merge=pull["merge_commit_sha"])
+                return
             await _landed(gh, release, pull)
             return
     elif pull["state"] != "open" or pull["draft"]:
@@ -54,6 +60,15 @@ async def step(gh: GitHub, release: Release) -> None:
         await back(release, f"конфликт с {rule.branch}. Влейте {rule.branch} в ветку и сдайте PR снова.")
     elif await ci_ready(gh, release, pull, CI) and pull.get("mergeable"):
         await _merge(gh, release, pull["head"]["sha"])
+
+
+def _unrecorded(release: Release, pull: Row) -> bool:
+    """Слил сервер, а записать не успел: просил слить этот же коммит, отказа не было, слияние вышло сразу после."""
+    asked, refused = release.step(MERGING), release.step(REFUSED)
+    if release.step(MERGED) or asked is None or refused and refused.at >= asked.at:
+        return False
+    waited = at(pull["merged_at"]) - asked.at  # GitHub отдаёт время без долей секунды
+    return asked.data["sha"] == pull["head"]["sha"] and timedelta(seconds=-2) <= waited <= ANSWER
 
 
 async def _merge(gh: GitHub, release: Release, sha: str) -> None:

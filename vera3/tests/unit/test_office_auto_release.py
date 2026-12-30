@@ -677,6 +677,30 @@ async def test_merge_made_by_a_person_is_never_reverted(sqlite_db, hub) -> None:
     assert not {"retry", "revert"} & set(hub.calls) and f"git revert -m 1 {MERGE}" in (await _card(sqlite_db)).note
 
 
+@pytest.mark.parametrize("case", ["restart", "later", "other_commit"])
+async def test_merge_lost_in_a_restart_is_recorded_from_github(sqlite_db, hub, monkeypatch, case) -> None:
+    """Бота пересоздала выкладка, пока он ждал ответа GitHub: PR слит, а шага merged в журнале нет."""
+    await _handed(sqlite_db)
+    hub.run("success")
+    merge = hub._merge
+
+    def killed(pull: dict, sent: dict) -> httpx.Response:
+        merge(pull, sent)
+        raise httpx.ReadError("bot restarted")
+
+    monkeypatch.setattr(hub, "_merge", killed)
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge"] and "merged" not in await _steps(sqlite_db)
+    hub.pr["merged_at"] = _iso(180 if case == "later" else 1)
+    if case == "other_commit":
+        hub.pr["head"]["sha"] = LATER
+    hub.deploy("failure")
+    await _ticks(hub, 2)
+    mine = case == "restart"
+    assert ("merged" in await _steps(sqlite_db)) is mine and ("retry" in hub.calls) is mine
+    assert (f"git revert -m 1 {MERGE}" in ((await _card(sqlite_db)).note or "")) is not mine
+
+
 async def test_human_merge_after_a_refused_server_one_is_never_reverted(sqlite_db, hub) -> None:
     await _handed(sqlite_db)
     hub.run("success")
