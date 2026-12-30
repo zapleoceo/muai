@@ -105,11 +105,17 @@ async def test_receipt_alone_is_not_proof(sqlite_db, journaled):
     {"waiting_decision_owner": "owner"},
     {"waiting_decision_owner": "dima"}, {"waiting_decision_owner": " Dima "}, {"responsible": "dima"},
     {"pending_handoff_to": "dima"}, {"owner": "owner"}, {"personal": True}, {"project": "personal"},
-    {"pending_handoff_to": "other"}])
+    {"pending_handoff_to": " Owner "}])
 async def test_card_that_waits_for_the_owner(sqlite_db, changes):
     await card(**changes)
     await journal()
     assert not await admitted(*ci_letter())
+
+
+async def test_handoff_to_another_worker_does_not_imply_an_owner_wait(sqlite_db):
+    await card(pending_handoff_to="other")
+    await journal()
+    assert await admitted(*ci_letter())
 
 
 async def test_every_linked_card_is_checked(sqlite_db):
