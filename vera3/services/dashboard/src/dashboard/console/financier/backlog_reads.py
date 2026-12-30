@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import BigInteger, DateTime, Numeric, bindparam, text
 from vera_shared.db.engine import get_session
+from vera_shared.finance.explain_rules import RuleIndex
 from vera_shared.finance.explain_view import OWNER_ANSWER
 from vera_shared.inbox.finance_source import POSTINGS
 
@@ -47,18 +48,20 @@ async def ruled_ids(refs: set[str], only: Iterable[int] | None = None) -> dict[s
             {"refs": sorted(refs), "kinds": list(POSTINGS), "only": sorted(only or ())})
         operations = rows(await s.execute(stmt.columns(
             at=DateTime(timezone=True), amount=Numeric(38, 8), seen_at=DateTime()), params))
+    known, revoked = RuleIndex(rules), RuleIndex(gone)
     for tx in operations:
-        fits = [r for r in rules if deps_plan.by_rules(tx, [r])]
+        near, near_gone = known.near(tx["counterparty_raw"]), revoked.near(tx["counterparty_raw"])
+        fits = [r for r in near if deps_plan.by_rules(tx, [r])]
         if fits:
             # Подходящие правила с разными ответами операцию не объясняют, отменённое владельцем тоже.
-            chosen = deps_plan.by_rules(tx, rules, gone, withdrawn)
+            chosen = deps_plan.by_rules(tx, near, near_gone, withdrawn)
             if chosen and (tx["id"], chosen.rule) not in undone:
                 found["ruled"].append(tx["id"])
             if tx["seen_at"] and any(created.get(r.id) and created[r.id] > tx["seen_at"] for r in fits):
                 found["renewed"].append(tx["id"])
                 continue
         if tx["seen_at"] and any(r.revoked_at > tx["seen_at"] and deps_plan.by_rules(tx, [r])
-                                 for r in gone):
+                                 for r in near_gone):
             found["renewed"].append(tx["id"])
     return found
 

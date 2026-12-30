@@ -178,6 +178,23 @@ def owner_rule(tx: Tx, rules: Iterable[OwnerRule], revoked: Iterable[OwnerRule] 
     return Explained(best.explanation, "owner", 1.0, f"owner_rule:{best.id}")
 
 
+class RuleIndex:
+    """Правила по получателю. Точное правило подходит только своему получателю, поэтому операция сверяется
+    с ним и с правилами-подстроками, а не со всеми подряд."""
+
+    def __init__(self, rules: Iterable[OwnerRule]) -> None:
+        self._exact: dict[str, list[OwnerRule]] = {}
+        self._loose: list[OwnerRule] = []
+        for rule in rules:
+            if rule.exact:
+                self._exact.setdefault(recipient(rule.pattern), []).append(rule)
+            else:
+                self._loose.append(rule)
+
+    def near(self, counterparty_raw: str | None) -> list[OwnerRule]:
+        return [*self._exact.get(recipient(counterparty_raw), ()), *self._loose]
+
+
 def explain(tx: Tx, others: Iterable[Tx], rules: Iterable[OwnerRule],
             confirmed: Iterable[frozenset[int]] = (), revoked: Iterable[OwnerRule] = (),
             withdrawn: Collection[int] = ()) -> Explained | None:

@@ -438,3 +438,13 @@ async def test_only_the_owner_answers_when_there_is_a_choice(sqlite_db, same):
             VIA_MCP.reset(mark)
         assert await st.rows(same_purchase.STORE) == []
         assert (await c.post(URL + "/pairs", json=body)).json() == {"saved": 1}
+
+
+def test_rows_far_apart_are_not_compared(monkeypatch):
+    """Полный перебор истории занимал Пульт на секунды; дальше трёх дней пары не бывает."""
+    rows = [row(f"evt-{n}-0", "10", "USD", 1 + n % 19) for n in range(1, 58)] + [row(f"c{n}", "10", "USD", 1 + n % 19) for n in range(1, 58)]
+    groups = same_purchase.Groups(rows, same_purchase.Known([], DAYS))
+    apart, real = [], statement_twins.equal
+    monkeypatch.setattr(statement_twins, "equal", lambda one, two: apart.append(abs(same_purchase.days_apart(one, two))) or real(one, two))
+    assert statement_twins.find(groups, DAYS)
+    assert apart and max(apart) <= same_purchase.NEAR
