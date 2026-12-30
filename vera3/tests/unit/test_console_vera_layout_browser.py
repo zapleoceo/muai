@@ -55,10 +55,11 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
             await page.evaluate("key => location.hash = key", section)
             vera = {"family-tree", "vera-people", "sources", "processing", "vera-search"}
             panel = window(page, "vera" if section in vera else "office")
-            view = panel.locator(".content h1:visible").first
+            # Журнал вызовов открывается карточкой: на узком экране она закрывает список.
+            view = panel.locator(".inspector h2" if section == "hublog" else ".content h1:visible").first
             await view.wait_for()
             if section == "hub":
-                await panel.get_by_role("heading", name="Серверы MCP", exact=True).wait_for()
+                await panel.get_by_role("heading", name="Инструменты агентов", exact=True).wait_for()
             if section == "family-tree":
                 await panel.locator(".ft-graph-node").first.wait_for()
             if section == "vera-people":
@@ -68,7 +69,7 @@ async def test_vera_layout(served, chromium, width, monkeypatch):
                 await title.wait_for()
                 assert await title.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
             if section == "connectors":
-                await panel.locator(".connector-filters button").first.wait_for()
+                await panel.locator(".cn-row").first.wait_for()
             if folder := os.environ.get("VERA_SHOTS"):
                 await page.screenshot(path=Path(folder) / f"{section}-{width}.png")
             scroll = await panel.locator(".content").evaluate("e => e.scrollWidth - e.clientWidth")

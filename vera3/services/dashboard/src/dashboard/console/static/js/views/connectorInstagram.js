@@ -1,7 +1,7 @@
 /** Owner credentials stay in this form only until the request completes. */
 import { exchange, LONG_MS } from "../api.js";
 import { box, button, fill, h } from "../kit.js";
-import { note, statusMark } from "./connectorRow.js";
+import { note } from "./connectorRow.js";
 
 const STATUS = {connected:"ok", new:"off", challenge:"login", two_factor:"login", expired:"login"};
 
@@ -20,22 +20,23 @@ export function instagramAccount(changed) {
     h("label", {}, "Код подтверждения, если запрошен", code), box("toolbar", login),
     note("Если Instagram запросит проверку, пройдите её в приложении Instagram и повторите вход.")));
   const disconnect = button("Отключить Instagram", () => run("disconnect"), "plain danger");
-  const check = button("Проверить статус", () => refresh(), "plain");
+  const check = button("Проверить", () => refresh(), "plain");
 
   function show(next, text) {
     status = next;
     const on = next === "ok";
-    fill(state, statusMark(next), h("p", {}, text));
-    disconnect.hidden = next === "off";
+    fill(state, text && h("p", {}, text));
+    disconnect.hidden = next === "off" || next === "login";
     login.className = on ? "plain" : "primary";
     again.textContent = on ? "Войти заново" : "Вход";
     if (linked !== on) entry.open = !on;
     linked = on;
     changed();
   }
-  const read = data => show(STATUS[data.state] ?? "down", data.hint || data.error || (data.linked
-    ? "Редактор BEER AI работает с постами, комментариями и сообщениями."
-    : "Войдите, чтобы редактор BEER AI работал с постами, комментариями и сообщениями."));
+  const read = data => show(STATUS[data.state] ?? "down", // Форма входа уже на экране: просить войти словами незачем.
+    data.state === "expired" ? "" : data.hint || data.error || (data.linked
+    ? "Агенты работают с постами, комментариями и сообщениями от вашего имени."
+    : "Войдите, чтобы агенты работали с постами, комментариями и сообщениями."));
   async function run(action) {
     login.disabled = disconnect.disabled = true;
     try {
@@ -56,5 +57,5 @@ export function instagramAccount(changed) {
   }
   void refresh();
   const node = h("div", {class:"stack"}, state, box("toolbar", check, disconnect), entry);
-  return {refresh, row:() => ({key:"instagram", title:"Instagram", sub:"Редактор BEER AI", status, node:() => node})};
+  return {refresh, row:() => ({key:"instagram", title:"Instagram", sub:"Личный профиль", status, node:() => node})};
 }

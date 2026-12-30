@@ -4,7 +4,7 @@ import { box, h, icon } from "../kit.js";
 
 const ART = {
   threads:["at", "--ink"], instagram:["camera", "--s5"], telegram:["send", "--s1"], gmail:["mail", "--s8"],
-  google:["mail", "--s8"], slack:["hash", "--s4"], whatsapp:["phone", "--s2"], zalo:["chat", "--s6"],
+  google:["mail", "--s8"], calendar:["calendar", "--s8"], slack:["hash", "--s4"], whatsapp:["phone", "--s2"], zalo:["chat", "--s6"],
   zalo_personal:["chat", "--s6"], listener:["mic", "--s3"], cloudflare:["cloud", "--s3"], sites:["cloud", "--s3"],
   "duet-wake":["clock", "--s7"], "duet-dot":["chat", "--s7"], "cloud-pickup":["play", "--s7"],
 };

@@ -30,7 +30,7 @@ export function connectionsView(host, ctx) {
   };
   const hub = hubServers(ctx, page), log = hubLog();
   const sources = connectorSources(page, accounts);
-  const own = [threadsAccount, instagramAccount].map(create => create(() => paint()));
+  const own = [threadsAccount, instagramAccount].map(create => create(() => paint(hub)));
   const extra = [sites, duetWake, dotSubscription, changed => duetWake(changed, true)].map(create => create(() => paint()));
 
   function mount(body, node, ...rest) {
@@ -39,13 +39,18 @@ export function connectionsView(host, ctx) {
   /** Сервер аккаунта стоит внутри его карточки, поэтому сбой сервера виден на строке аккаунта. */
   function account(item) {
     const server = hub.server("vera/" + item.key);
-    const broken = server && item.status === "ok" && ["login", "down"].includes(server.status);
+    const fault = ["login", "down"].includes(server?.status);
+    const broken = fault && item.status === "ok";
     const enter = item.status === "login" && button("Войти", () => open(item.key), "plain");
     if (enter) enter.setAttribute("aria-label", "Войти: " + item.title);
     return {...item, owner:hub, action:enter, ...(broken ? {status:server.status, sub:"Сервер для агентов: " + server.sub} : {}),
       draw(body) {
-        mount(body, item.node(), h("section", {class:"stack"}));
-        patchChildren(body.lastChild, server ? [h("h3", {}, "Сервер для агентов"), ...server.details()] : [], true);
+        const [top, more] = [h("div", {class:"stack"}), h("details", {}, h("summary", {}, "Подробнее"), h("div", {class:"stack"}))];
+        if (item.node().parentNode !== body) body.replaceChildren(top, item.node(), more);
+        patchChildren(body.firstChild, [statusMark(broken ? server.status : item.status),
+          fault && h("p", {class:"error"}, "Сервер для агентов: " + server.reason)].filter(Boolean), true);
+        body.lastChild.hidden = !server;
+        patchChildren(body.lastChild.lastChild, server ? [h("h3", {}, "Сервер для агентов"), ...server.details()] : [], true);
       }};
   }
   const mounted = item => ({...item, draw:body => mount(body, item.node())});

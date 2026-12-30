@@ -1,7 +1,7 @@
 /** Личный профиль Threads: официальный вход и проверка чтения. */
 import { api } from "../api.js";
 import { box, button, fill, getStored, h, remember } from "../kit.js";
-import { note, statusMark } from "./connectorRow.js";
+import { note } from "./connectorRow.js";
 
 const NAME = "threads-name";
 const HOSTS = ["threads.net", "www.threads.net", "threads.com", "www.threads.com"];
@@ -56,7 +56,7 @@ export function threadsAccount(changed) {
     try {
       const data = await api.threadsStatus();
       status = data.connected ? "ok" : data.configured ? "login" : "off";
-      fill(state, statusMark(status), h("p", {}, data.connected
+      fill(state, h("p", {}, data.connected
         ? "Вход действует до " + new Date(data.expires_at * 1000).toLocaleDateString("ru-RU") + ". Публикации выходят от вашего имени."
         : data.configured ? "Ключ сохранён. Подтвердите вход в Threads."
           : "Вставьте секретный ключ приложения Threads BEER AI."));
@@ -70,7 +70,7 @@ export function threadsAccount(changed) {
       configured = data.configured;
     } catch (error) {
       status = "down";
-      fill(state, statusMark(status), h("p", {}, error.message));
+      fill(state, h("p", {}, error.message));
     }
     changed();
   }

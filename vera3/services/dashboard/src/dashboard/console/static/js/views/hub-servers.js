@@ -1,6 +1,6 @@
 /** Серверы MCP и внешние агенты «Коннекторов»: строки по категориям и карточки с проверкой и включением. */
 import { api } from "../api.js";
-import { byStatus } from "../connector-states.js";
+import { byStatus, STATUS } from "../connector-states.js";
 import { box, button, h, stamp, sub, toast } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { hubData, invalidate } from "../store.js";
@@ -51,8 +51,7 @@ export function hubServers(ctx, page) {
   function server(item) {
     const [status, text] = hubStatus(item), login = status === "login" && item.login && item.row_id;
     const tools = item.tools == null ? "Сервер MCP" : item.tools + " " + plural(item.tools, "инструмент", "инструмента", "инструментов");
-    const details = () => [statusMark(status, text), item.error && !(status === "login" && item.login) && h("p", {class:"error"}, item.error),
-      facts([["Проверка", item.checked_at ? stamp(item.checked_at) : "Ещё не было"],
+    const details = () => [facts([["Проверка", item.checked_at ? stamp(item.checked_at) : "Ещё не было"],
         ...(item.last_ok_at ? [["Последний успех", stamp(item.last_ok_at)]] : []),
         ...(item.tools == null ? [] : [["Инструментов", item.tools]]),
         ["Категория", item.category]]),
@@ -64,10 +63,12 @@ export function hubServers(ctx, page) {
         item.enabled && hubSwitch(item, refresh))].filter(Boolean);
     const action = login && loginButton({id:item.row_id}, "Войти", "plain");
     if (action) action.setAttribute("aria-label", "Войти: " + item.title);
-    return {key:item.id, art:Object.hasOwn(item, "slug") ? item.slug : "", title:item.title, status, action, owner:hub, details,
+    return {key:item.id, art:/календар|calendar/i.test(item.title) ? "calendar" : item.slug, title:item.title, status, action, owner:hub, details, reason:item.error || text,
       sub:status === "down" ? (item.last_ok_at ? "Работал " + stamp(item.last_ok_at) : "Нет ответа")
         : status === "checking" || (status === "login" && !item.login) ? text : tools,
-      draw:body => patchChildren(body, details(), true)};
+      draw:body => patchChildren(body, [statusMark(status),
+        status === "down" ? h("p", {class:"error"}, item.error || text) : text !== STATUS[status] && h("p", {}, text),
+        ...details()].filter(Boolean), true)};
   }
 
   async function refresh({live = false} = {}) {

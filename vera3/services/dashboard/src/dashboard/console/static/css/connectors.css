@@ -46,10 +46,11 @@
 
 /* Узко: название во всю ширину, под ним состояние и суть. */
 @container (max-width: 480px) {
-  .cn-open { grid-template-columns: 30px auto minmax(0, 1fr); }
+  .cn-row { gap: 6px; padding-inline-end: 10px; }
+  .cn-open { grid-template-columns: 30px auto minmax(0, 1fr); column-gap: 10px; padding-inline-start: 10px; }
   .cn-open > .cn-icon { grid-column: 1; }
   .cn-open > b { grid-column: 2 / -1; }
-  .cn-open > .cn-status { grid-area: 2 / 2; margin-inline-end: calc(var(--space-2) - var(--space-3)); }
+  .cn-open > .cn-status { grid-area: 2 / 2; margin-inline-end: -3px; }
   .cn-open > .cn-status + small { grid-column: 3; }
   .cn-page header input[type=search] { flex: 1 0 100%; }
 }

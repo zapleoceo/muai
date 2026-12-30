@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 import test_console_browser as browser
-from test_console_browser import open_console, shot, view
+from test_console_browser import open_connector, open_console, shot, view, window
 from test_dot_subscription import subscribe
 from vera_shared import duet_wake
 from vera_shared.timeutil import utc_naive_now
@@ -32,18 +32,22 @@ async def test_save_then_check(served, chromium, monkeypatch, width, cloud):
         await subscribe("console", utc_naive_now() + timedelta(days=10))
     page, errors = await open_console(chromium, served, width, "#connectors")
     section_name = "cloud-pickup" if cloud else "duet-wake"
-    section = view(page, "connectors").locator(f"[data-section='{section_name}']")
-    await section.get_by_text("Не настроен.").wait_for()
+    screen, office = view(page, "connectors"), window(page, "office")
+    await screen.get_by_text("Служебное", exact=True).click()
     status = "Подписка DOT на сообщения действует до" if width == 1280 else "У DOT нет действующей подписки"
     if not cloud:
-        await section.get_by_text(status).wait_for()
+        dot = await open_connector(page, "duet-dot")
+        await dot.get_by_text(status).wait_for()
+        await office.get_by_role("button", name="Закрыть карточку").click()
+    section = await open_connector(page, section_name)
+    await section.get_by_text("Не настроен.").wait_for()
     check = section.get_by_role("button", name="Проверить")
     assert await check.is_disabled()
     key = section.get_by_label("Ключ", exact=True)
     assert await key.get_attribute("type") == "password"
     await section.get_by_label("Адрес вызова").fill("trig_01ABC")
     await key.fill("".join(('sk-ant-o', 'at01-012', '3456789a', 'bcdef')))
-    await view(page, "connectors").get_by_role("button", name="Обновить статус").click()
+    await office.get_by_role("button", name="Обновить раздел", exact=True).click()
     assert await key.input_value()
     await section.get_by_role("button", name="Сохранить").click()
     await section.get_by_text("Сохранено.", exact=False).wait_for()
@@ -56,5 +60,6 @@ async def test_save_then_check(served, chromium, monkeypatch, width, cloud):
     assert texts == ["проверка", "проверка"]
     await section.scroll_into_view_if_needed()
     await shot(page, f"{width}-{section_name}")
-    assert await view(page, "connectors").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert await screen.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
     assert not [e for e in errors if "status of 422" not in e]

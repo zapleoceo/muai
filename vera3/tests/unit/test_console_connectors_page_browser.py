@@ -130,6 +130,9 @@ async def test_rows_share_one_look_and_trouble_comes_first(served, chromium, mon
             await screen.locator(f"[data-key='{key}'] .cn-open").click()
             await expect(panel.locator(f"[data-connector='{key}']")).to_be_visible()
             assert await panel.locator(".primary:visible").count() <= 1, key
+            state = screen.locator(f"[data-key='{key}'] .cn-status")
+            if key not in ("sites", "clients"):
+                assert await panel.locator(".cn-status").first.inner_text() == await state.text_content(), key
             assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth"), key
             await browser.shot(page, f"panel-{key.replace('/', '-')}-{width}-{theme}")
         assert not errors
@@ -150,8 +153,10 @@ async def test_threads_card_hides_the_key_and_names_the_numbers(served, chromium
         key = panel.get_by_label("Секретный ключ Threads")
         await expect(key).to_be_hidden()
         assert not await panel.locator(".primary:visible").count()
-        await expect(panel.get_by_role("heading", name="Сервер для агентов")).to_be_visible()
-        await expect(panel).to_contain_text("Инструментов")
+        # Один статус и одна проверка; сервер агентов ждёт под «Подробнее».
+        assert await panel.locator(".cn-status:visible").count() == 1
+        assert await panel.get_by_role("button", name=re.compile("Проверить")).count() == 1
+        await expect(panel.get_by_role("heading", name="Сервер для агентов")).to_be_hidden()
         await browser.shot(page, f"threads-{width}-{theme}")
         await panel.get_by_role("button", name="Проверить", exact=True).click()
         await expect(panel.locator(".cn-post")).to_have_count(3)
@@ -160,6 +165,9 @@ async def test_threads_card_hides_the_key_and_names_the_numbers(served, chromium
         # Набранный ключ переживает обновление раздела.
         await panel.get_by_text("Сменить ключ").click()
         await key.fill("fixture-draft")
+        await panel.get_by_text("Подробнее", exact=True).click()
+        await expect(panel.get_by_role("button", name="Проверить сейчас")).to_be_visible()
+        await expect(panel).to_contain_text("Инструментов")
         async with page.expect_response(re.compile("api/hub/status")):
             await browser.window(page, "office").get_by_role("button", name="Обновить раздел", exact=True).click()
         await expect(key).to_have_value("fixture-draft")
@@ -189,6 +197,8 @@ async def test_instagram_card_sends_the_form_and_forgets_the_password(served, ch
         await row.locator(".cn-open").click()
         await expect(panel.get_by_role("button", name="Войти в Instagram")).to_be_visible()
         assert await panel.locator(".primary:visible").count() == 1
+        assert not await panel.get_by_role("button", name="Отключить Instagram").count()
+        await expect(panel).not_to_contain_text("Войдите в Instagram заново")
         await browser.shot(page, f"instagram-{width}-{theme}")
         await panel.get_by_label("Логин Instagram").fill("demo")
         password = panel.get_by_label("Пароль Instagram")
@@ -198,6 +208,7 @@ async def test_instagram_card_sends_the_form_and_forgets_the_password(served, ch
         await expect(panel.get_by_text("Подключён", exact=True).first).to_be_visible()
         assert sent == [{"username": "demo", "password": "fixture", "code": ""}]
         await expect(password).to_be_hidden()
+        await expect(panel.get_by_role("button", name="Отключить Instagram")).to_be_visible()
         assert not await password.input_value() and not await panel.locator(".primary:visible").count()
         await browser.shot(page, f"instagram-on-{width}-{theme}")
         await expect(row).to_contain_text("Подключён")
@@ -215,7 +226,9 @@ async def test_broken_server_of_an_account_is_seen_on_its_row(served, chromium):
         row = screen.locator("[data-key='threads']")
         await expect(row).to_contain_text("Не отвечает")
         await row.locator(".cn-open").click()
-        await expect(panel).to_contain_text("нет ответа (timeout)")
+        await expect(panel.locator(".cn-status:visible")).to_have_text("Не отвечает")
+        await expect(panel.get_by_text("Сервер для агентов: нет ответа (timeout)")).to_be_visible()
+        await panel.get_by_text("Подробнее", exact=True).click()
         await expect(panel.get_by_role("button", name="Проверить сейчас")).to_be_visible()
         assert not errors
     finally:

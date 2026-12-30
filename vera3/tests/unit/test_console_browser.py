@@ -77,7 +77,7 @@ STUDIO_SECTIONS = {
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "agent-access", "office-journal"]
 SEARCH_READS = ["overview", "queue"]
-CONNECTOR_READS = ["connectors", "sites", "sites/cloudflare", "duet-wake", "dot-subscription",
+CONNECTOR_READS = ["connectors", "sites/cloudflare", "duet-wake", "dot-subscription",
                    "hub/status", "vera/hub/admin"]
 
 
@@ -314,23 +314,22 @@ async def test_listener_before_pairing(served, chromium, sqlite_db, width):
     page.on("request", lambda r: writes.append(r.method) if r.method != "GET" else None)
     await go(page, "office", "connectors")
     section = view(page, "connectors")
-    card = section.locator('[data-connector="listener"]')
-    assert await section.locator("article").first.get_attribute("data-connector") == "listener"
-    await section.get_by_role("button", name=re.compile("^Подключены")).click()
-    await card.get_by_text("На связи", exact=True).wait_for()
+    await section.locator(".cn-row[data-key='listener']").get_by_text("Подключён", exact=True).wait_for()
+    card = await open_connector(page, "listener")
+    await card.get_by_text("На связи.", exact=True).wait_for()
     await card.get_by_text("Имя устройства появится после подтверждения установки.").wait_for()
-    assert (await card.locator("summary").inner_text()).startswith("Последний сигнал · ")
+    await card.locator("dt").get_by_text("Последний сигнал", exact=True).wait_for()
     assert not await card.get_by_text("Клиент на связи", exact=False).count()
-    await card.locator("summary").click()
     await card.get_by_text("Устройство не подтверждено", exact=True).wait_for()
     assert not await card.get_by_text("Подтверждено владельцем").count()
     assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
     await shot(page, f"{width}-listener-online")
     await card.get_by_role("button", name="Подтвердить устройство").click()
-    await section.locator("form code").filter(has_text="--device-code").wait_for()
+    await card.locator("form code").filter(has_text="--device-code").wait_for()
     assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
-    await section.get_by_role("button", name="Отмена").click()
-    await card.wait_for()
+    assert await card.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await card.get_by_role("button", name="Отмена").click()
+    await card.get_by_role("button", name="Подтвердить устройство").wait_for()
     assert not writes and not errors
     assert not await state.rows("listener_device")
     await page.context.close()
@@ -344,52 +343,61 @@ async def test_listener_devices(served, chromium, sqlite_db, width):
     page, errors = await open_console(chromium, served, width, "#connectors")
     page.set_default_timeout(7000)
     section = view(page, "connectors")
-    await section.get_by_text("Облако · Google API").wait_for()
-    await section.get_by_text("Сервер · Telegram MTProto").wait_for()
+    office = window(page, "office")
+    panel = office.locator(".inspector")
+
+    async def close():
+        await office.get_by_role("button", name="Закрыть карточку").click()
+
+    for key, texts in (("gmail", ("Облако", "Google API")), ("telegram", ("Сервер", "Telegram MTProto"))):
+        card = await open_connector(page, key)
+        for text in texts:
+            await card.get_by_text(text, exact=True).wait_for()
+        await close()
     await section.get_by_text("Нет привязки к пульту", exact=True).wait_for()
     first, second = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
 
     async def submit(key):
-        form = section.locator(".connector-form")
+        form = panel.locator(".connector-form")
         await form.get_by_label("Код установки").fill(approval(key)["code"])
         await form.get_by_label("Имя устройства").fill("Demo")
         await form.get_by_label("Модель").fill("Notebook")
         await form.get_by_text("Подтвердить устройство").click()
         await form.wait_for(state="detached")
-        await section.get_by_text("Ждём сигнал", exact=True).first.wait_for()
+        await panel.get_by_text("Ждём сигнал.", exact=True).wait_for()
         reply = await page.request.post(served + "/console/listener/signal", data=proof(key))
         assert reply.status == 204
-        await section.get_by_text("Обновить статус").click()
-        await section.get_by_text("Ждём сигнал", exact=True).first.wait_for(state="detached")
+        await panel.get_by_text("Проверить статус").click()
+        await panel.get_by_text("Ждём сигнал.", exact=True).wait_for(state="detached")
 
-    for key in (first, second):
-        await section.get_by_text("Добавить Listener").click()
+    card = await open_connector(page, "listener")
+    for key, begin in ((first, "Подтвердить устройство"), (second, "Добавить ещё Listener")):
+        await panel.get_by_role("button", name=begin).click()
         await submit(key)
-    cards = section.locator('article[data-connector^="listener-"]')
+    await close()
+    cards = section.locator('.cn-row[data-key^="listener-"]')
     assert await cards.count() == 2
-    assert len(set(await cards.locator("h2").all_text_contents())) == 2
-    selected = await cards.first.get_attribute("data-connector")
-    await section.get_by_role("combobox").select_option(selected)
-    card = section.locator('[data-connector="' + selected + '"].chosen')
-    await card.locator("summary").click()
+    assert len(set(await cards.locator("b").all_text_contents())) == 2
+    selected = await cards.first.get_attribute("data-key")
+    card = await open_connector(page, selected)
     await card.get_by_text("Подтверждено владельцем").wait_for()
     assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
-    await card.evaluate("el => el.scrollIntoView({block:'start'})")
+    assert await card.evaluate("el => el.scrollWidth <= el.clientWidth")
     await shot(page, f"{width}-listener-devices")
     await card.get_by_text("Переименовать").click()
-    await section.get_by_label("Имя устройства").fill("Office")
-    await section.get_by_text("Сохранить название").click()
-    await card.get_by_role("heading", name="Listener · Office").wait_for()
+    await card.get_by_label("Имя устройства").fill("Office")
+    await card.get_by_text("Сохранить название").click()
+    await panel.get_by_role("heading", name="Listener · Office").wait_for()
     await card.get_by_role("button", name="Отключить от пульта").click()
-    await section.locator("form").get_by_role("button", name="Отключить от пульта").click()
-    await card.get_by_text("Отключён", exact=True).wait_for()
+    await card.locator("form").get_by_role("button", name="Отключить от пульта").click()
+    await card.locator(".cn-status").get_by_text("Выключен", exact=True).wait_for()
     assert await cards.get_by_text("Подключён", exact=True).count() == 1
     await card.get_by_text("Переподключить").click()
     from dashboard.console.listener_devices import device_id
 
     target = first if selected.endswith(device_id(approval(first)["code"])) else second
     await submit(target)
-    assert await cards.get_by_text("Подключён", exact=True).count() == 2
+    assert await cards.locator(".cn-status").all_text_contents() == ["Подключён", "Подключён"]
     assert not errors
     await page.context.close()
 
@@ -420,17 +428,17 @@ async def test_multiple_whatsapp_accounts(served, chromium, sqlite_db, monkeypat
     page, errors = await open_console(chromium, served, width, "#connectors")
     page.set_default_timeout(8000)
     section = view(page, "connectors")
-    panel = section.locator('[data-connector="whatsapp"]')
+    panel = await open_connector(page, "whatsapp")
     await panel.get_by_role("button", name="Добавить ещё WhatsApp").click()
-    start = section.get_by_role("button", name="Показать QR-код")
+    start = panel.get_by_role("button", name="Показать QR-код")
     await start.click()
-    await section.get_by_label("Имя аккаунта").fill("Рабочий")
+    await panel.get_by_label("Имя аккаунта").fill("Рабочий")
     assert not calls
-    assert not await section.get_by_text("Введите имя.", exact=False).count()
+    assert not await panel.get_by_text("Введите имя.", exact=False).count()
     await shot(page, f"{width}-wa-add")
     await start.click()
-    await section.get_by_text("Устройство привязано", exact=False).wait_for()
-    await section.get_by_role("button", name="Назад", exact=True).click()
+    await panel.get_by_text("Устройство привязано", exact=False).wait_for()
+    await panel.get_by_role("button", name="Назад", exact=True).click()
     second = panel.locator("details", has_text="Рабочий")
     await second.locator("summary").click()
     await second.get_by_role("button", name="Отключить", exact=True).click()
@@ -438,7 +446,7 @@ async def test_multiple_whatsapp_accounts(served, chromium, sqlite_db, monkeypat
     assert calls == ["start"]
     await second.get_by_role("button", name="Отключить", exact=True).click()
     await second.get_by_role("button", name="Подтвердить отключение").scroll_into_view_if_needed()
-    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth")
     await shot(page, f"{width}-wa-revoke")
     await second.get_by_role("button", name="Подтвердить отключение").click()
     await second.get_by_text("Не подключён", exact=True).wait_for()
@@ -518,29 +526,29 @@ async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, s
     page, errors = await open_console(chromium, served, width, "#connectors")
     page.set_default_timeout(8000)
     section = view(page, "connectors")
-    panel = section.locator('[data-connector="whatsapp"]')
+    panel = await open_connector(page, "whatsapp")
     # Connectors list the accounts separately.
     await panel.locator("details", has_text="Основной").wait_for()
     await panel.locator("details", has_text="Рабочий").wait_for()
-    assert await panel.locator("details.wa-account").count() == 2
+    assert await panel.locator("details.cn-account").count() == 2
     # Old QR: leaving the form cancels the attempt for that account; a new one is a new code.
     await panel.get_by_role("button", name="Добавить ещё WhatsApp").click()
-    await section.get_by_label("Имя аккаунта").fill("Третий")
-    await section.get_by_role("button", name="Показать QR-код").click()
-    await section.locator("canvas").wait_for()
-    shown = await section.locator("canvas").evaluate("el => el.toDataURL()")
+    await panel.get_by_label("Имя аккаунта").fill("Третий")
+    await panel.get_by_role("button", name="Показать QR-код").click()
+    await panel.locator("canvas").wait_for()
+    shown = await panel.locator("canvas").evaluate("el => el.toDataURL()")
     async with page.expect_response(re.compile("whatsapp/cancel")):
-        await section.get_by_role("button", name="Отменить", exact=True).click()
+        await panel.get_by_role("button", name="Отменить", exact=True).click()
     assert [c[0] for c in calls] == ["start", "cancel"] and not live
-    assert not await section.locator("canvas").count()
+    assert not await panel.locator("canvas").count()
     await panel.get_by_role("button", name="Добавить ещё WhatsApp").click()
-    await section.get_by_label("Имя аккаунта").fill("Третий")
-    await section.get_by_role("button", name="Показать QR-код").click()
-    await section.locator("canvas").wait_for()
-    assert await section.locator("canvas").evaluate("el => el.toDataURL()") != shown
+    await panel.get_by_label("Имя аккаунта").fill("Третий")
+    await panel.get_by_role("button", name="Показать QR-код").click()
+    await panel.locator("canvas").wait_for()
+    assert await panel.locator("canvas").evaluate("el => el.toDataURL()") != shown
     # Closing the form refreshes the statuses and rebuilds the rows. Wait for that before touching them.
     async with page.expect_response(re.compile(r"api/connectors$")):
-        await section.get_by_role("button", name="Отменить", exact=True).click()
+        await panel.get_by_role("button", name="Отменить", exact=True).click()
     busy = "[data-view='connectors']"
     await page.locator(f"{busy}[aria-busy], {busy} [aria-busy]").wait_for(state="detached")
     # Revoking only the selected account.
@@ -598,23 +606,24 @@ async def test_server_whatsapp_explicit_pairing(served, chromium, monkeypatch, w
     monkeypatch.setattr(whatsapp, "call", receiver)
     page, errors = await open_console(chromium, served, width, "#connectors")
     section = view(page, "connectors")
-    begin = section.get_by_role("button", name="Подключить WhatsApp", exact=True)
+    panel = await open_connector(page, "whatsapp")
+    begin = panel.get_by_role("button", name="Подключить WhatsApp", exact=True)
     await begin.click()
-    await section.get_by_text("WhatsApp на сервере", exact=True).wait_for()
+    await panel.get_by_text("WhatsApp на сервере", exact=True).wait_for()
     assert set(calls) == {"status"}
-    await section.get_by_role("button", name="Показать QR-код").click()
-    await section.locator("canvas").wait_for()
-    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    await panel.get_by_role("button", name="Показать QR-код").click()
+    await panel.locator("canvas").wait_for()
+    assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth")
     assert calls.count("start") == 1
-    assert await section.locator("canvas").evaluate("""el => {
+    assert await panel.locator("canvas").evaluate("""el => {
         const rect = el.getBoundingClientRect();
         return [rect.top+1, rect.bottom-1].every(y => document.elementFromPoint(rect.x+10, y) === el);
     }""")
     await shot(page, f"{width}-wa-fixture")
     async with page.expect_response(re.compile("whatsapp/cancel")):
-        await section.get_by_role("button", name="Отменить", exact=True).click()
+        await panel.get_by_role("button", name="Отменить", exact=True).click()
     await begin.wait_for()
-    assert not await section.locator("canvas").count()
+    assert not await panel.locator("canvas").count()
     assert not errors
     await page.context.close()
 
@@ -658,32 +667,37 @@ async def test_connectors_navigation_and_reauth(served, chromium, sqlite_db, mon
     page.on("request", lambda r: writes.append(r.url) if r.method == "POST" else None)
     await go(page, "office", "connectors")
     section = view(page, "connectors")
-    gmail = section.locator('[data-connector="gmail"]')
-    await gmail.get_by_text("Не подключён", exact=True).wait_for()
+    row = section.locator(".cn-row[data-key='gmail']")
+    await row.get_by_text("Выключен", exact=True).wait_for()
     assert not forms and not writes
     assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
-    assert not await section.locator('[data-connector="zalo"] a, [data-connector="whatsapp"] a').count()
     await shot(page, f"{width}-connectors")
-    jump = section.get_by_role("combobox", name="Перейти к коннектору")
+    close = window(page, "office").get_by_role("button", name="Закрыть карточку")
     for key in ("whatsapp", "zalo", "gmail"):
-        await jump.select_option(key)
-        await section.locator(f'[data-connector="{key}"].chosen').wait_for()
+        gmail = await open_connector(page, key)
+        assert await gmail.locator("a").count() == (key == "gmail")
         if key == "whatsapp":
             await shot(page, f"{width}-device")
+        if key != "gmail":
+            await close.click()
+    status = gmail.locator(".cn-status")
+    assert not forms and not writes
     async with page.expect_popup() as popup:
         await gmail.get_by_role("link", name="Подключить", exact=True).click()
     await (await popup.value).close()
     assert forms == ["https://dashboard.invalid/sources/gmail/connect"]
     await gmail.get_by_text("Продолжить проверку").click()
-    await section.get_by_role("status").filter(has_text="Gmail").wait_for()
-    await gmail.get_by_text("Не подключён", exact=True).wait_for()
+    await gmail.get_by_role("status").filter(has_text="Gmail").wait_for()
+    await status.get_by_text("Выключен", exact=True).wait_for()
     async with sqlite_db() as db:
         db.add(GmailAccountRow(email="fixture", refresh_token_enc="fixture", needs_reauth=True))
     await go(page, "office", "tasks")
     assert not await view(page, "tasks").locator(".connector-alerts").count()
     await go(page, "office", "connectors")
     await page.get_by_role("button", name="Обновить раздел").click()
-    await gmail.get_by_text("Нужен повторный вход").wait_for()
+    await row.get_by_text("Нужен вход", exact=True).wait_for()
+    gmail = await open_connector(page, "gmail")
+    await gmail.get_by_text("Нужен повторный вход.", exact=True).wait_for()
     await shot(page, f"{width}-reauth")
     async with page.expect_popup() as popup:
         await gmail.get_by_role("link", name="Переподключить").click()
@@ -691,14 +705,14 @@ async def test_connectors_navigation_and_reauth(served, chromium, sqlite_db, mon
     async with sqlite_db() as db:
         await db.execute(update(GmailAccountRow).values(needs_reauth=False))
     await gmail.get_by_text("Продолжить проверку").click()
-    await gmail.get_by_text("Подключён", exact=True).wait_for()
+    await status.get_by_text("Подключён", exact=True).wait_for()
     await gmail.get_by_text("Отключить", exact=True).click()
     await gmail.get_by_text("Отмена").click()
     assert not writes
     await gmail.get_by_text("Отключить", exact=True).click()
     await shot(page, f"{width}-disconnect")
     await gmail.get_by_text("Подтвердить отключение").click()
-    await gmail.get_by_text("Отключён", exact=True).wait_for()
+    await status.get_by_text("Выключен", exact=True).wait_for()
     assert len(writes) == 1 and writes[0].endswith("/connectors/gmail/disconnect")
     assert len(forms) == 2 and not errors
     await page.context.close()
@@ -772,7 +786,8 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
     await view(page, "sla").get_by_role("heading", name="Все задачи Офиса по дням").wait_for()
 
     await go(page, "office", "connectors")
-    sites = view(page, "connectors").locator("[data-section='sites']")
+    await view(page, "connectors").get_by_text("Служебное", exact=True).click()
+    sites = await open_connector(page, "sites")
     await sites.get_by_text("Cloudflare не подключён").wait_for()
     connect = sites.locator("form[data-cloudflare='connect']")
     field = connect.get_by_label("Токен Cloudflare")
@@ -787,7 +802,7 @@ async def test_every_office_section_and_owner_actions(served, chromium, width):
 
     await page.evaluate("location.hash = 'cloudflare'")
     await page.wait_for_url("**/#connectors")
-    await sites.get_by_role("heading", name="Сайты и Cloudflare").wait_for()
+    await connect.wait_for()
 
     for section in OFFICE_SECTIONS:
         assert await window(page, "office").locator(f".sections-menu option[value='{section}']").count() == 1
@@ -1070,7 +1085,7 @@ async def test_hash_opens_the_matching_app_section_or_task(served, chromium):
     await card.get_by_text("Какой домен?").first.wait_for()
     assert await window(page, "office").is_visible()
     await page.evaluate("location.hash = 'hub'")
-    await view(page, "connectors").get_by_role("heading", name="Серверы MCP").wait_for()
+    await view(page, "connectors").get_by_role("heading", name="Инструменты агентов").wait_for()
     assert await window(page, "office").is_visible()
 
     phone, phone_problems = await open_console(chromium, served, 375, "#settings")
@@ -1100,7 +1115,8 @@ async def test_phone_layout_full_screen_window_and_scrolling_sections(served, ch
     for app in ["office", "team", "broker", "finance", "vera"]:
         assert await page.locator(f"#dock [data-id='{app}']").is_visible()
     await side.locator("[data-section='connectors']").click()
-    await view(page, "connectors").locator("form[data-cloudflare='connect']").wait_for()
+    await view(page, "connectors").get_by_text("Служебное", exact=True).click()
+    await (await open_connector(page, "sites")).locator("form[data-cloudflare='connect']").wait_for()
     assert await no_sideways_scroll(page)
     await shot(page, "375-phone")
     assert problems == []
@@ -1994,22 +2010,31 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
     await screen.get_by_role("heading", name="Демо", exact=True).wait_for()
     await screen.get_by_text("Ещё нет проверки", exact=True).wait_for()
     await screen.get_by_text("Нужен ключ", exact=True).wait_for()
-    assert await screen.get_by_role("button", name="Проверить сейчас").count() == 1
+    office = window(page, "office")
+    close = office.get_by_role("button", name="Закрыть карточку")
+    for key, checks in (("Demo-Site/demo", 1), ("Demo-Site/demo-y", 0)):
+        card = await open_connector(page, key)
+        assert await card.get_by_role("button", name="Проверить сейчас").count() == checks
+        await close.click()
     await screen.get_by_role("button", name="Добавить сервер").click()
     await page.get_by_text("Новый сервер", exact=True).wait_for()
     await page.get_by_role("button", name="Отмена", exact=True).click()
     await screen.get_by_role("button", name="Добавить категорию").click()
     await page.get_by_text("Новая категория", exact=True).wait_for()
     await page.get_by_role("button", name="Отмена", exact=True).click()
-    row = screen.locator(".record").filter(has_text="Endpoint Off")
-    await row.get_by_text("Не активен", exact=True).wait_for()
-    assert await row.get_by_role("button", name="Включить Endpoint Off", exact=True).count() == 1
-    await row.get_by_role("button", name="Подключить Endpoint Off", exact=True).click()
+    await screen.locator(".cn-row").filter(has_text="Endpoint Off").get_by_text("Выключен", exact=True).wait_for()
+    row = await open_connector(page, "Demo-Site/demo-off")
+    assert await row.get_by_role("button", name="Включить", exact=True).count() == 1
+    await row.get_by_role("button", name="Настроить", exact=True).click()
     await page.get_by_text("Возьмите ключ в настройках сервиса", exact=False).wait_for()
     assert await page.get_by_text("Параметры сервера", exact=True).count() == 1
     await page.get_by_role("button", name="Отмена", exact=True).click()
-    await screen.get_by_text("Журнал вызовов", exact=True).click()
-    await screen.get_by_text("Вызовов через хаб ещё не было", exact=False).wait_for()
+    if await close.is_visible():
+        await close.click()
+    await screen.get_by_text("Служебное", exact=True).click()
+    log = await open_connector(page, "hublog")
+    await log.get_by_text("Вызовов через хаб ещё не было", exact=False).wait_for()
+    assert await log.evaluate("e => e.scrollWidth <= e.clientWidth")
     assert await screen.evaluate("e => e.scrollWidth <= e.clientWidth")
     assert not errors
 

@@ -107,7 +107,8 @@ export function connectorDetails(s, view) {
   const {body, actions = [], danger} = detailsOf(s, view);
   const key = s.id ? s.key + "-" + s.id : s.key, pending = view.pending === key;
   const off = {disabled:view.busy}, status = statusOf(s), risky = actions.filter(node => node?.classList?.contains("danger"));
-  return [statusMark(status, connectorLabel(status === "ok" ? "connected" : s.state)),
+  const label = connectorLabel(s.state), plain = status === "ok" && s.state !== "online" || status === "off" && s.state !== "unlisted" && s.state !== "unsupported";
+  return [statusMark(status), !plain && h("p", {}, label + "."),
     view.message && h("p", {role:"status", class:"connector-notice"}, view.message), ...body,
     pending && note("Завершите вход в открытой вкладке. Если отказались или срок истёк, начните заново. Существующий доступ сохранится."),
     danger && view.confirming === key

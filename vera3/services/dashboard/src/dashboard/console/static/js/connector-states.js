@@ -18,11 +18,11 @@ export const connectorTone = state => needsAttention(state) ? "warn" : isConnect
 
 /** Слово состояния в строке «Коннекторов». Порядок — место в группе: сначала то, что требует владельца. */
 export const STATUS = {
-  login: "Нужен вход", down: "Не отвечает", checking: "Проверяется", ok: "Подключён", off: "Выключен",
+  login: "Нужен вход", down: "Не отвечает", paused: "На паузе", checking: "Проверяется", ok: "Подключён", off: "Выключен",
 };
 const WORD = {
   partial: "login", expired: "login", pairing: "login", connecting: "checking", unverified: "checking",
-  connected: "ok", online: "ok", new: "off", inactive: "off", unlisted: "off", unsupported: "off", replaced: "off",
+  connected: "ok", online: "ok", new: "off", inactive: "off", unlisted: "off", unsupported: "off", replaced: "paused",
 };
 export const connectorStatus = state => WORD[state] || "down";
 export const byStatus = (a, b) => Object.keys(STATUS).indexOf(a.status) - Object.keys(STATUS).indexOf(b.status);
