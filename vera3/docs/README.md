@@ -5,8 +5,6 @@
 Каждый файл `vera3/docs` назван в этом оглавлении: это проверяет
 `vera3/tests/unit/test_docs_index.py`.
 
-[Проверка ссылок torrent и передача PM](torrent-download-reference-verification.md).
-
 ## Docs gate
 
 `vera3/scripts/ci_gate_docs.sh` (job `docs` и `scripts/preflight.sh`) не
