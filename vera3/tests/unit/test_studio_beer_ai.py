@@ -1,0 +1,107 @@
+"""Exercise the real Studio system messages up to the Broker transport on a test database."""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from dashboard.console import studio_broker
+from dashboard.console.department import api as department
+from dashboard.console.department import decision
+from dashboard.console.studio_team import engine, plans, scheduler
+from dashboard.console.studio_team import state as st
+from fastapi import HTTPException
+from studio_kit import CATALOG, MODEL_ID, policy
+from vera_shared.hub.connector_reads import Observation
+from vera_shared.inbox.policy import BOTH, load_policy
+from vera_shared.inbox.project_prompts import DEFAULT_PROJECT
+from vera_shared.llm.agent_registry import get_agent
+from vera_shared.office.agents import builder
+from vera_shared.office.agents.draft import AgentDraft
+
+pytestmark = pytest.mark.asyncio
+EDITOR = "staff-beer-ai"
+PLAN = "beer-ai-weekly"
+
+
+@pytest_asyncio.fixture
+async def transport(sqlite_db, monkeypatch):
+    for key in (EDITOR, "staff-beer-ai-other"):
+        draft = AgentDraft(key, key, MODEL_ID, "vera", persona="Editorial mission", active=True)
+        await builder.save_agent_def(draft, expected_version=0, changed_by="test", catalog=CATALOG)
+    await plans.save_policy(EDITOR, await policy(EDITOR, rules="Role restrictions"), await plans.roster())
+    await st.put("inbox_project_rules", "vera", {"text": "Different project"})
+    await st.put("inbox_agent_rules", EDITOR, {"text": "Editor restrictions"})
+    model = AsyncMock(return_value={"id": MODEL_ID, "chat": "chat:fast"})
+    post = AsyncMock(return_value={"job_id": 1})
+    monkeypatch.setattr(studio_broker, "resolve_model", model)
+    monkeypatch.setattr(studio_broker, "post_job", post)
+    monkeypatch.setattr(engine, "read_context", AsyncMock(return_value=Observation()))
+    return post
+
+
+@pytest.mark.parametrize("prefetch", [True, False])
+async def test_weekly_editor_system_messages(transport, prefetch):
+    await st.put("inbox_project_rules", "beer-ai", {"text": "Edition brief"})
+    if prefetch:
+        await department.save_grants(EDITOR, department.Grants(
+            rev=0, tools=["knowledge.list"], documents=[],
+            prefetch=[decision.Action(tool="knowledge.list", args={})]))
+    plan = await plans.save(PLAN, plans.Plan(
+        rev=0, title="BEER AI", trigger="weekly", weekday=5, time="11:00", enabled=True,
+        steps=[plans.Step(agent=EDITOR, prompt="Prepare the issue", review=False)]), await plans.roster())
+    await st.put("plan", PLAN, {**plan, "next": (datetime.now(UTC) - timedelta(minutes=1)).isoformat()})
+    for _ in range(8):
+        await scheduler.tick(schedule=True)
+        if transport.await_count:
+            break
+    transport.assert_awaited_once()
+    payload, ticket, _ = transport.await_args.args
+    global_rules, instruction, task = payload["messages"]
+    assert global_rules == {"role": "system", "content": (await get_agent("studio", runtime=True))["prompt"]}
+    assert instruction["role"] == "system"
+    for marker in ("Editorial mission", "Role restrictions", "Editor restrictions", "Edition brief", BOTH):
+        assert marker in instruction["content"]
+    assert "Different project" not in str(payload)
+    assert task["role"] == "user" and task["content"].startswith("Prepare the issue")
+    assert "Edition brief" not in task["content"]
+    assert payload["no_shell"] and "tools" not in payload
+    engine.read_context.assert_not_awaited()
+    assert (await st.require("attempt", ticket))["rules"] == (await load_policy("beer-ai", EDITOR)).receipt
+    if prefetch:
+        context = json.loads(task["content"].split("\n", 1)[1])
+        assert [tool["id"] for tool in context["tools"]] == ["knowledge.list"]
+        assert not context["documents"] and not context["conversation"]
+
+
+async def test_missing_editor_rules_keep_the_editor_scope(transport):
+    await engine.send(await plans.current(EDITOR), "Prepare", "batch", "missing")
+    payload = transport.await_args.args[0]
+    assert DEFAULT_PROJECT in payload["messages"][1]["content"]
+    assert "Different project" not in str(payload)
+    assert (await st.require("attempt", "missing"))["rules"]["project"] == "beer-ai"
+    engine.read_context.assert_not_awaited()
+
+
+@pytest.mark.parametrize("project", [None, "office"])
+async def test_other_profiles_keep_their_project_and_connectors(transport, project):
+    await st.put("inbox_project_rules", "beer-ai", {"text": "Edition brief"})
+    agent = await plans.current("staff-beer-ai-other")
+    await engine.send({**agent, "project": project}, "BEER AI", "batch", "other")
+    payload = transport.await_args.args[0]
+    assert (await load_policy(project or "vera", agent["agent_def_id"])).prompt in payload["messages"][1]["content"]
+    assert "Edition brief" not in str(payload)
+    engine.read_context.assert_awaited_once()
+
+
+async def test_project_edit_blocks_stale_submission(transport):
+    async def update(model_id):
+        await st.put("inbox_project_rules", "beer-ai", {"text": "Revised brief"})
+        return {"id": model_id, "chat": "chat:fast"}
+
+    studio_broker.resolve_model.side_effect = update
+    with pytest.raises(HTTPException, match="Правила изменились"):
+        await engine.send(await plans.current(EDITOR), "Prepare", "batch", "race")
+    transport.assert_not_awaited()

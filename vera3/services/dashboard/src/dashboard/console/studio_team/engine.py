@@ -91,8 +91,10 @@ async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: s
     key = agent["agent_def_id"]
     rev = (await st.policy(key))["rev"] if revision is None else revision
     policy = await check_agent(agent, agent["version"], rev)
-    # Studio owns Vera agents. A scoped task may supply a more specific project.
-    scope = await load_policy(agent.get("project") or "vera", key)
+    # Bind the editor by profile ID, never by a plan title or untrusted event data.
+    editor = key == "staff-beer-ai"
+    project = "beer-ai" if editor else agent.get("project") or "vera"
+    scope = await load_policy(project, key)
     if not scope.allowed:
         raise HTTPException(409, "Нужно уточнить проект и агента")
     fingerprint = hashlib.sha256(json.dumps(
@@ -108,7 +110,9 @@ async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: s
         model = await studio_broker.resolve_model(agent["model"])
         # Department decisions carry untrusted event data and can trigger actions.
         # Only ordinary Studio jobs expose their original instruction to the isolated selector.
-        if before_submit is None:
+        if editor:
+            agent = {**agent, "no_shell": True}
+        elif before_submit is None:
             observation = await read_context("persona:" + key, prompt, model=model["id"], capability=model["chat"])
             if observation.text:
                 prompt += observation.context()
