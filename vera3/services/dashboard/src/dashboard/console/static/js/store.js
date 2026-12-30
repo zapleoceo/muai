@@ -107,6 +107,17 @@ function full(r) {
   return promise;
 }
 
+/** Фоновое чтение целиком (поток, таймер, опрос): пока идёт одно, второе такое же не начинается.
+ * Сигналы за это время сливаются в одно чтение сразу после него: оно увидит всё, что изменилось. */
+function background(r) {
+  if (!r.loading) return full(r);
+  r.queued ??= r.loading.then(() => {
+    r.queued = null;
+    return background(r);
+  });
+  return r.queued;
+}
+
 /** Изменения с курсора; пока идёт одно чтение, следующие сигналы сливаются в одно.
  * Ресурс без `changes` (страница целиком) перечитывается с курсором-etag: без изменений
  * сервер отвечает `{unchanged}` без тела. */
@@ -147,7 +158,7 @@ function wake(r) {
     r.stale = true;
     return Promise.resolve(true);
   }
-  if (!r.state.ready || (r.spec.changes && r.state.cursor === null)) return full(r);
+  if (!r.state.ready || (r.spec.changes && r.state.cursor === null)) return background(r);
   return delta(r);
 }
 
@@ -169,7 +180,7 @@ export const store = {
     resources.set(key, {
       spec, params: spec.params ?? null, listeners: new Set(), seen: {}, version: 0,
       state: { items: new Map(), order: [], meta: null, cursor: null, ready: false, error: null, lost: false, denied: false, at: null },
-      loading: null, deltaRun: null, deltaAgain: false, stale: false, applied: 0, fullGen: 0,
+      loading: null, queued: null, deltaRun: null, deltaAgain: false, stale: false, applied: 0, fullGen: 0,
     });
   },
 
@@ -202,6 +213,9 @@ export const store = {
 
   refresh: (key) => full(resource(key)),
 
+  /** То же без участия человека: не начинает второе чтение ресурса, пока идёт первое. */
+  reread: (key) => background(resource(key)),
+
   /** Новые параметры ресурса (фильтр на сервере, страница): перечитать целиком. */
   setParams(key, params) {
     const r = resource(key);
@@ -217,7 +231,7 @@ export const store = {
     for (const r of resources.values()) {
       if (topic !== "*" && !r.spec.topics.includes(topic)) continue;
       if (topic === "*") {
-        jobs.push(r.listeners.size ? full(r) : Promise.resolve(r.stale = true));
+        jobs.push(r.listeners.size ? background(r) : Promise.resolve(r.stale = true));
         continue;
       }
       const known = r.seen[topic];
@@ -326,7 +340,15 @@ const reads = new Map();
 
 function read(key, load, fresh = FRESH_MS) {
   const current = reads.get(key);
-  if (current && Date.now() < current.until) return current.promise;
+  if (current && !current.stale && Date.now() < current.until) return current.promise;
+  // Ответ в пути уже устарел: второй такой же запрос не начинается, все ждут одно чтение после него.
+  if (current?.stale) {
+    current.next ??= current.promise.catch(() => {}).then(() => {
+      if (reads.get(key) === current) reads.delete(key);
+      return read(key, load, fresh);
+    });
+    return current.next;
+  }
   const entry = { until: Infinity };
   entry.promise = load().then((data) => {
     entry.until = Date.now() + fresh;
@@ -339,23 +361,32 @@ function read(key, load, fresh = FRESH_MS) {
   return entry.promise;
 }
 
-export const invalidate = () => reads.clear();
+/** Сводки стола перечитываются по каждому событию потока: чтение в пути не бросается, а помечается
+ * устаревшим. Карточка задачи (ключ с "[") по-прежнему читается сразу: её ждёт человек. */
+function drop(key) {
+  const entry = reads.get(key);
+  if (entry?.until === Infinity && !key.startsWith("[")) entry.stale = true;
+  else reads.delete(key);
+}
+export const invalidate = () => { for (const key of [...reads.keys()]) drop(key); };
 export const invalidateTask = (room, id) => reads.delete(JSON.stringify([room, id]));
 /** Task signals have no card key until the queue delta returns: widgets can read in parallel. */
 export function invalidateNonTaskReads() {
-  for (const key of reads.keys()) if (!key.startsWith("[")) reads.delete(key);
+  for (const key of [...reads.keys()]) if (!key.startsWith("[")) drop(key);
 }
 /** Changed-task IDs come from the existing queue delta. Its absent/full fallback
  * keeps the broad invalidation; other widgets still refresh on a task signal. */
 function invalidateTaskReads(keys) {
   if (!keys.length) return invalidate();
   const affected = new Set(keys);
-  for (const key of reads.keys()) if (!key.startsWith("[") || affected.has(key)) reads.delete(key);
+  for (const key of [...reads.keys()]) if (!key.startsWith("[") || affected.has(key)) drop(key);
 }
 export const activeQueue = () => read("active", () => api.queue("active"));
 export const overviewData = () => read("overview", api.overview);
 export const hubData = () => read("hub", api.hubStatus);
 export const daySla = () => read("sla", () => api.sla(1));
+/** Лента стола читает своим запросом из kit.js: здесь только общий кэш и запрет на второе чтение. */
+export const activityFeed = (load) => read("activity", load);
 export const ganttData = (period,offset=0) => read("desktop-gantt:" + period + ":" + offset, () => api.desktopGantt(period,offset), 20000);
 
 /** Открытая карточка и вопросы на сводке могут запрашивать одну задачу одновременно. */
