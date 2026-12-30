@@ -116,7 +116,7 @@ async def test_the_log_never_names_private_or_jira_cards(sqlite_db, monkeypatch,
 
 
 @pytest.mark.parametrize(("fields", "taken"), [
-    ({}, None), ({"status": "blocked"}, "small"), ({"recovery_hold": True}, "small"),
+    ({}, None), ({"status": "blocked"}, "small"), ({"recovery_hold": True}, None),
     ({"depends_on": ["gone"]}, "small"), ({"auto_pickup": False}, "small"),
     ({"waiting_until": utc_naive_now() + timedelta(days=30)}, "small"),
     ({"waiting_decision_owner": "owner"}, "small"), ({"pending_handoff_to": "codex"}, "small"),

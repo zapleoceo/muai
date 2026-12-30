@@ -4,7 +4,7 @@ The common id lies in the events that gave the leases, so there is no table and 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import and_, exists, or_, select
@@ -14,13 +14,12 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.batches import Card, batch_mode, bonds, one_after_another
 from vera_shared.room.claim_gate import answered_questions
+from vera_shared.room.late_renewal import RENEWAL
 from vera_shared.room.privacy import may_name
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH, CLAIMS
 
-#: a waiting card is free again this long after the last sign of life of its session
-WAIT_LEASE = timedelta(minutes=30)
 RULE = ("Карточку с непустым after начинайте только после названных в нём: их файлы общие или не указаны. Не отдавайте "
         "такие карточки параллельным субагентам. Продление или отчёт по одной карточке бережёт аренду остальных. "
         "Ненужную карточку сразу верните через room_task_release со status=open и причиной в note, остальные останутся у вас.")
@@ -82,7 +81,7 @@ async def keep_waiting(s: AsyncSession, row: RoomTaskRow, now: datetime) -> None
         return
     for mate in await s.scalars(_in_hand(row, _batch_of(row), now).where(RoomTaskRow.task_id != row.task_id)
                                 .with_for_update(skip_locked=True, of=RoomTaskRow)):
-        mate.lease_until = max(mate.lease_until, now + WAIT_LEASE)
+        mate.lease_until = max(mate.lease_until, now + RENEWAL)
 
 
 def led(held: Sequence[Any], now: datetime) -> Any | None:
@@ -101,23 +100,6 @@ def turn_began(at: datetime, mates: Iterable[tuple[str, datetime]]) -> datetime:
     # the first parking counts, not the last: parking one card again and again must not silence the others
     parked = min((when for kind, when in later if kind == "waiting"), default=at)
     return max([at, parked, *(when for kind, when in later if kind in _ENDS)])
-
-
-async def turn(s: AsyncSession, row: RoomTaskRow, batch: str, now: datetime) -> datetime | None:
-    """Since when the session leads this card of its batch. None: the card waits, so nobody asks about it."""
-    task, event = RoomTaskRow, RoomTaskEventRow
-    held = (await s.execute(_in_hand(row, batch, now, task.task_id, task.last_progress_at, task.waiting_until).where(
-        task.status == "in_progress"))).all()
-    current = led(held, now)
-    if current is None or current.task_id != row.task_id:
-        return None
-    claim = aliased(event)
-    mates = await s.execute(select(event.kind, event.at).join(claim, and_(
-        claim.room == event.room, claim.task_id == event.task_id, claim.fencing_token == event.fencing_token,
-        claim.kind.in_(CLAIMS), claim.data[BATCH].as_string() == batch)).where(
-            event.room == row.room, event.task_id != row.task_id, event.at >= current.at,
-            event.kind.in_((*_ENDS, "waiting"))))
-    return turn_began(current.at, mates.all())
 
 
 async def declined_by(s: AsyncSession, room: str, instance_id: str, after: datetime) -> set[str]:

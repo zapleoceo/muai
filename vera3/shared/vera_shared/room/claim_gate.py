@@ -82,9 +82,6 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
         return GateRefusal("final", f"task {tid!r} is {row.status}; open a new task_id")
     if (refusal := _lease_refusal(row, now, agent=agent, via=via)) is not None:
         return refusal
-    if getattr(row, "recovery_hold", False):
-        return GateRefusal("recovery_hold", f"task {tid!r} awaits the owner's start decision "
-                           "after recover")
     pauses = await pause_state(s, row.room, tid)
     if pauses[BY_OWNER]:
         return GateRefusal("paused", f"task {tid!r} is paused by the owner; "

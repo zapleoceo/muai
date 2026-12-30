@@ -121,7 +121,7 @@ async def _stopped(s: AsyncSession, row: RoomTaskRow, agent: str, now: datetime,
     if row.status == "open":  # файлы уже проверил regain
         return gate.message if gate else None
     # свой вопрос владельцу держатель вправе снять или подтвердить и после срока, паузу владельца обойти не может
-    if gate and gate.code in ("paused", "recovery_hold"):
+    if gate and gate.code == "paused":
         return gate.message
     if not files:
         return None

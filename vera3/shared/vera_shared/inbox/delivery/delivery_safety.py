@@ -32,7 +32,6 @@ async def _safe(db: AsyncSession, task: Task, *, known_intake_wait: bool = False
         or (task.waiting_reason and not known_intake_wait and not due)
         or (task.waiting_until and not due)
         or task.waiting_decision_owner
-        or task.recovery_hold
         or _unconfirmed_voice(task.refs)
         or await attestation_for(db, task.room, task.task_id)
     ):

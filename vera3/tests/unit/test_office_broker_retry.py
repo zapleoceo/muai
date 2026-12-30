@@ -504,17 +504,16 @@ async def test_named_quota_pause_is_not_counted_as_waiting(sqlite_db, env) -> No
     assert await retry.retry_pass(router()) == 1
 
 
-async def test_a_held_card_waits_without_using_up_attempts(sqlite_db, env) -> None:  # noqa: F811
+async def test_a_recovered_card_is_offered_without_a_separate_start(sqlite_db, env) -> None:  # noqa: F811
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     broker.capacity_refusal = "quota"
     await _offered(sqlite_db, ex)
     await _due(sqlite_db)
-    for held, sent in ((True, 0), (False, 1)):
-        async with sqlite_db() as s:
-            (await s.get(RoomTaskRow, KEY)).recovery_hold = held
-            await s.commit()
-        assert await retry.retry_due(router(), "main", "t1") == sent
+    async with sqlite_db() as s:
+        (await s.get(RoomTaskRow, KEY)).recovery_hold = True
+        await s.commit()
+    assert await retry.retry_due(router(), "main", "t1") == 1
 
 
 async def test_ordinary_executor_is_not_offered_again(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
