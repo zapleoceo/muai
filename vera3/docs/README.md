@@ -108,6 +108,7 @@
 |---|---|
 | [mcp-claude.md](./mcp-claude.md) | Remote MCP: агенты ↔ мозг Веры |
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp`, токены и права, журнал |
+| [Обнаружение новых инструментов Hub](./mcp-hub-catalog-discovery.md) | Обновление каталога в ChatGPT, диагностика и приёмка в DOT |
 | [mcp-events.md](./mcp-events.md) | MCP Events комнаты агентов |
 | [agent-room.md](./agent-room.md) | Комната агентов: переписка и задачи (аренда + fencing) |
 | [room-task-lifecycle.md](./room-task-lifecycle.md) | Жизненный цикл карточки Комнаты по модулям: взятие, правка, освобождение |

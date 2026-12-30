@@ -94,6 +94,24 @@ Vera Hub; совпадений torrent, Wiki и WhatsApp нет.
 
 ## Передача PM и оставшаяся приёмка
 
+Доработка №1 к [исходному PR диагностики](https://github.com/zapleoceo/muai/pull/1473):
+проверена история возврата на ревизии `5f344d9cb5cfa4f766733615ba5bfebe85685b7b`.
+Причина красного CI — этот документ отсутствовал в общем оглавлении.
+Добавлена ссылка в [индекс документации](README.md), раздел «MCP и агенты».
+Прошлые правки и регрессионный тест присутствуют в рабочем каталоге.
+Новая ревизия и результат CI появятся после отправки файлов брокером;
+выпуск и приёмку DOT эта правка не подтверждает.
+
+Проверка доработки: **3 passed, 0 failed, 0 skipped**, 20,03 секунды.
+Проверены полнота индекса, существование его ссылок и имена файлов хроники.
+Сырой журнал: `$TMP/muai-catalog-rework1-pytest.log`.
+
+```sh
+PYTHONPATH="$PWD/vera3/shared:$PWD/vera3/services/mcp-hub/src:$PWD/vera3/tests" \
+  /opt/aibroker-test-envs/muai/cf9fa085572a2a94/venv/bin/python -m pytest \
+  -p no:cacheprovider vera3/tests/unit/test_docs_index.py
+```
+
 Проект: muai. Роль: broker-codex, диагностика и локальные тесты.
 Нужные ресурсы: существующее подключение Vera Hub текущего DOT, штатный локальный
 Codex с уже разрешённой ролью DOT и результаты CI/выпуска muai.
