@@ -26,8 +26,13 @@ export function connectorSources(page, list) {
   const view = {
     rows:[], editing:null, pending:null, confirming:null, busy:false, message:"", failed:false, last:0, sequence:0,
     body:() => page.body(view), render:() => page.paint(view), open:page.open, retarget:page.retarget, refresh,
-    /** Карточку открыли заново: незаконченное в прежней к ней не относится. */
-    reset:() => { view.editing = view.confirming = null; view.message = ""; },
+    /** Карточку открыли заново: набранное для устройства возвращаем, вход с кодом или ключом начинается сначала. */
+    reset(key) {
+      const {form, key:owner} = view.editing ?? {};
+      if (owner !== key || !form?.matches("[data-draft]")) view.editing = null;
+      view.confirming = null;
+      view.message = "";
+    },
   };
   Object.assign(view, connectorOwnerActions(view));
 
@@ -68,7 +73,8 @@ export function connectorSources(page, list) {
       action:status === "login" && loginLink(s, view, title),
       draw(body) {
         // Открытую форму не пересобираем: в ней набранное.
-        if (!view.editing) preserve(body, () => fill(body, ...connectorDetails(s, view)));
+        if (!view.editing) return preserve(body, () => fill(body, ...connectorDetails(s, view)));
+        if (!view.editing.form.isConnected) body.replaceChildren(view.editing.form);
       }};
   });
   return {items, refresh,

@@ -18,6 +18,7 @@ export function connectorOwnerActions(view) {
       view.editing = mode ? {mode, row} : null;
       if (!mode) return view.render();
       const body = view.body(), form = formOf(view.editing)(view);
+      Object.assign(view.editing, {form, key:body.dataset.connector});
       body.replaceChildren(form);
       body.parentElement.scrollTop = 0;
       form.querySelector("input, button").focus({preventScroll:true});

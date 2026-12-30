@@ -46,7 +46,7 @@ export function deviceForm(view) {
   const submit = h("button", {type:"submit", class:disable ? "plain danger" : "primary"}, title);
   const cancel = button("Отмена", () => view.edit(null), "plain");
   const error = h("p", {role:"alert", class:"error"});
-  const form = h("form", {class:"connector-form"},
+  const form = h("form", {class:"connector-form", "data-draft":""},
     h("h3", {}, row?.id ? row.title : "Добавить Listener"),
     disable && note("Пульт перестанет принимать сигнал этой установки. Передача голоса и другие устройства сохранятся."),
     approve && note("На своём ноутбуке откройте PowerShell. Если Listener установлен в стандартную папку, выполните команду ниже."),

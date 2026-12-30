@@ -255,6 +255,14 @@ def view(page, section: str):
     return page.locator(f".win[data-win='office'] [data-view='{section}']")
 
 
+async def open_connector(page, key: str):
+    """Карточка подключения из строки «Коннекторов»: щелчок по строке, ответ — тело карточки."""
+    await view(page, "connectors").locator(f".cn-row[data-key='{key}'] .cn-open").click()
+    panel = window(page, "office").locator(f".inspector [data-connector='{key}']")
+    await panel.wait_for()
+    return panel
+
+
 async def go(page, app: str, section: str) -> None:
     """Кнопка приложения в доке, затем раздел в боковой панели окна."""
     if section == "summary":

@@ -91,7 +91,7 @@ export function connectionsView(host, ctx) {
     const item = find(key);
     wanted = null;
     hide();
-    item.owner?.reset?.();
+    item.owner?.reset?.(item.key);
     const body = modal(item.title);
     body.classList.add("ov", "cn-panel");
     body.dataset.connector = item.key;
