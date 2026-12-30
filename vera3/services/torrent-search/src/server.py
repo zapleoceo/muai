@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import Any
 
 from fastmcp import FastMCP
+from official_sources import OFFICIAL_SOURCES
+from search_sources import find_sources
 from torrent_policy import search
 from torrent_search.wrapper import TorrentSearchApi
 
@@ -11,20 +13,26 @@ server = FastMCP("Vera torrent search")
 api = TorrentSearchApi()
 
 
+async def _find(query: str, limit: int) -> tuple[list[Any], list[Any]]:
+    return await find_sources(api.search_torrents_with_outcomes, query, limit)
+
+
 @server.tool
 async def search_torrents(query: str, limit: int = 20) -> dict[str, Any]:
-    """Search torrent indexes by name. Returns name, source, category, size, seeders, leechers and date, best seeded first.
+    """Search torrent indexes by name. Returns name, source, category, size, seeders, leechers and date.
 
-    Metadata only: no magnet, link or download. The license of a result is not checked. Use it for material
-    that may be shared legally. `sources` shows which indexes answered.
+    Returns source-provided magnet_uri or official torrent_url in the same response.
+    Missing references are marked unavailable. No content is downloaded. Licenses remain unknown;
+    official_distribution identifies publisher provenance, not a license. Use legal material.
+    `sources` distinguishes empty, timeout and error responses.
     """
-    return await search(api.search_torrents_with_outcomes, query, limit)
+    return await search(_find, query, limit)
 
 
 @server.tool
 async def available_sources() -> list[str]:
-    """List the configured torrent search indexes."""
-    return api.available_sources()
+    """List search indexes and official distribution catalogs."""
+    return [*api.available_sources(), *OFFICIAL_SOURCES]
 
 
 if __name__ == "__main__":
