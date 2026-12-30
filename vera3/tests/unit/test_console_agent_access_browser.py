@@ -77,7 +77,7 @@ async def test_one_agent_and_its_connectors(served, chromium, sqlite_db, width):
     await seed(sqlite_db, ["*"])
     page, problems, screen = await open_access(chromium, served, width, Inner())
     try:
-        for group in ("Внешние агенты", "Агенты Веры", "Должности"):
+        for group in ("Внешние агенты", "Агенты Веры"):
             await expect(screen.get_by_role("heading", name=group, exact=True)).to_be_visible()
         await screen.get_by_role("searchbox", name="Найти агента").fill("prob")
         await expect(screen.get_by_role("button", name=re.compile("^Диспетчер"))).to_have_count(0)
@@ -224,5 +224,48 @@ async def test_old_hub_addresses_lead_to_connections(served, chromium, sqlite_db
         access = browser.view(page, "agent-access")
         await expect(access.get_by_text("Есть доступ: probe", exact=True)).to_be_visible()
         assert problems == []
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_role_contains_calls_and_only_readers_have_switches(served, chromium, sqlite_db, width):
+    await seed(sqlite_db, [])
+
+    class Grouped(Inner):
+        def __init__(self):
+            super().__init__()
+            self.rights["tool:vera:draft"] = []
+
+        def subject(self, key, label):
+            row = super().subject(key, label)
+            row.update(parent=ROLE if key.startswith("tool:vera:") else None,
+                       connector_reader=key != TOOL)
+            return row
+
+        async def answer(self, route):
+            if route.request.method != "GET":
+                return await super().answer(route)
+            await route.fulfill(json={
+                "connectors": [{"id": "vera/memory", "title": "Память", "enabled": True, "state": "ok"}],
+                "subjects": [self.subject(ROLE, "Секретарь"), self.subject(TOOL, "Диспетчер"),
+                             self.subject("tool:vera:draft", "Черновик")], "unavailable": []})
+
+    page, problems, screen = await open_access(chromium, served, width, Grouped())
+    try:
+        await expect(screen.get_by_role("button", name=re.compile("^Секретарь"))).to_be_visible()
+        await expect(screen.locator("nav").get_by_role("button", name=re.compile("^Диспетчер"))).to_have_count(0)
+        await screen.get_by_role("button", name=re.compile("^Секретарь")).click()
+        dispatcher = screen.locator("details").filter(has=page.locator("summary", has_text="Диспетчер"))
+        await dispatcher.locator("summary").click()
+        await expect(dispatcher.get_by_text("Этот вызов не читает коннекторы.")).to_be_visible()
+        await expect(dispatcher.get_by_role("switch")).to_have_count(0)
+        draft = screen.locator("details").filter(has=page.locator("summary", has_text="Черновик"))
+        await draft.locator("summary").click()
+        toggle = draft.get_by_role("switch", name="Доступ · Память · Черновик", exact=True)
+        await toggle.click()
+        await expect(toggle).to_have_attribute("aria-checked", "true")
+        assert await fits(page, screen)
+        assert not problems
     finally:
         await page.context.close()

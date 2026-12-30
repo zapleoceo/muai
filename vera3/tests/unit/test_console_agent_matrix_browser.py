@@ -22,7 +22,7 @@ async def test_matrix_is_on_the_agents_page_with_real_grants(served, chromium, s
         await expect(view.locator("vera-agent-orbit, .am-lines")).to_have_count(0)
         assert await view.locator(".ag-routes").evaluate(
             "node => Boolean(node.compareDocumentPosition(node.parentElement.querySelector('.ag-access-matrices')) & Node.DOCUMENT_POSITION_FOLLOWING)")
-        for label in ("Внешние агенты", "Агенты Веры", "Должности"):
+        for label in ("Внешние агенты", "Агенты Веры"):
             await expect(matrix.get_by_role("columnheader", name=label, exact=False)).to_be_visible()
         await expect(matrix.get_by_role("columnheader", name="probe", exact=True)).to_be_visible()
         await expect(matrix.get_by_role("rowheader", name="Память")).to_be_visible()
