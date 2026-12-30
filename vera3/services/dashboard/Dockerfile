@@ -9,12 +9,14 @@ COPY services/dashboard/pyproject.toml ./
 COPY services/brain-triage/src/brain_triage/ ./src/brain_triage/
 COPY services/dashboard/src/ ./src/
 RUN pip install --no-cache-dir -c /constraints/default.txt -e .
+RUN python -m venv --system-site-packages /opt/instagram && /opt/instagram/bin/python -m pip install --no-cache-dir -c /constraints/instagram.txt instagrapi==3.2.26 Pillow==13.0.0
 EXPOSE 8000
 # Непривилегированный пользователь. Раньше все контейнеры шли под root — на
 # хосте с общим демоном и смонтированным docker.sock (контейнер prune) это
 # лишняя ступень для эскалации. Ставится ПОСЛЕ pip install: установка пишет в
 # системный site-packages.
 RUN useradd --system --no-create-home --uid 10001 vera && chown -R vera /app
+RUN mkdir -p /data/instagram && chown vera:vera /data/instagram && chmod 700 /data/instagram
 USER vera
 
 HEALTHCHECK --interval=30s --timeout=5s CMD curl -fsS http://localhost:8000/healthz || exit 1

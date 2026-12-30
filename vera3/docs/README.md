@@ -34,6 +34,7 @@
 | [flags.md](./flags.md) | Переключатели поведения: значения, умолчания, сроки, какие службы читают |
 | [conventions.md](./conventions.md) | File layout, async, types, comments, tests, risk levels |
 | [security.md](./security.md) | OAuth permanence, owner gate, encryption at rest |
+| [Threads — личный профиль](./threads.md) | Официальный коннектор Threads: вход, инструменты, продление и отзыв |
 | [deploy-ops.md](./deploy-ops.md) | Выкладка, откат, миграции, монитор, бэкапы, runbook |
 | [deploy-ops-memory.md](./deploy-ops-memory.md) | Потолки памяти контейнеров — замеры |
 | [pinned-versions.md](./pinned-versions.md) | Закреплённые версии библиотек для образов и CI |
@@ -295,3 +296,4 @@
 добавьте в оглавление, иначе упадёт `test_docs_index.py`.
 
 - [Доставка официальных torrent в Download Station](nas-delivery.md)
+- [Instagram: вход владельца, инструменты и приёмка](instagram.md)
