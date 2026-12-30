@@ -53,7 +53,7 @@ async def test_calculations_without_dom(served, chromium) -> None:
         assert found["backlogEmpty"] == []
         backlog = dict(found["backlog"])
         assert backlog["Объяснено операций"] == "3 из 5"
-        assert backlog["Проверено, объяснения нет"] == "2 · ждут вашего решения: 1 · пока ничего: 1"
+        assert backlog["Проверено, объяснения нет"] == "2 · ждут вашего ответа: 1 · вы решили не отвечать: 1"
         assert backlog["Осталось"] == "2 · ещё не разбирались: 1, strange: 1"
         assert backlog["Последний проход очереди"].endswith(" · разобрано моделью: 3")
         assert backlog["Версия правил"] == "v7"

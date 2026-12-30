@@ -103,7 +103,7 @@ async def _stored(conn: asyncpg.Connection) -> str:
                        for row in await conn.fetch(f"SELECT * FROM department_{table}")])
 
 
-async def test_one_review_one_question_no_texts(ledger, broker):
+async def test_one_review_no_stored_question_no_texts(ledger, broker):
     from dashboard.console.department import worker
 
     assert await service.cycle(datetime.now(UTC)) == ["daily"]
@@ -117,10 +117,10 @@ async def test_one_review_one_question_no_texts(ledger, broker):
     stored = await _stored(ledger)
     assert "Secret" not in stored and "777.125" not in stored and "sonnet" in stored
     assert await ledger.fetchval("SELECT count(*) FROM department_calls WHERE request IS NULL AND reply IS NULL") == 2
-    assert await ledger.fetchval("SELECT count(*) FROM financier_suggestions WHERE kind = 'question' AND tx_id = 1") == 1
+    assert await ledger.fetchval("SELECT count(*) FROM financier_suggestions") == 0  # вопрос модели не хранится
     assert await ledger.fetchval("SELECT outcome FROM financier_seen WHERE subject = 'tx:1'") == "done"
 
     await service.cycle(datetime.now(UTC))
     await worker.tick(schedule=False)
     assert len(await store.rows()) == 1 and len(broker) == 2
-    assert await ledger.fetchval("SELECT count(*) FROM financier_suggestions") == 1
+    assert await ledger.fetchval("SELECT count(*) FROM financier_suggestions") == 0

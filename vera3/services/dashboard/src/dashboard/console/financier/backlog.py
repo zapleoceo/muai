@@ -21,15 +21,11 @@ from dashboard.console.financier import (
     event_queue,
     event_review,
     flag,
-    hidden_offers,
-    one_question,
     own_transfer,
-    pair_questions,
     resume,
     review_memory,
     suggestion_groups,
     suggestions,
-    text_questions,
     transfer_scan,
 )
 from dashboard.console.financier.gate import (
@@ -142,10 +138,7 @@ async def _batch(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
     bank = await transfer_scan.advance(ctx.refs, before.get("bank") or {}, bank_rule.waiting)
     now = utc_naive_now()
     version = rules_version(await load_policy("personal", "finance"))
-    await hidden_offers.narrow(ctx.refs, now)
-    await hidden_offers.recheck_rules(ctx.refs)
     cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS, await _share_answers(ctx.refs))
-    await one_question.refresh(ctx.refs, version, now)
     waiting = await resume.pending_transactions(resume.BACKLOG)
     elsewhere = set(await resume.pending_transactions())
     queue = await backlog_queue.due(ctx.refs, version, now, fresh=(now - FRESH).replace(tzinfo=UTC), after=cursor,
@@ -160,14 +153,11 @@ async def _batch(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
     await bank_offers.refresh(ctx.refs)
     handled = {*waiting, *queue}
     scan = scan.without(handled)
-    await pair_questions.refresh(ctx.refs, version, utc_naive_now(), scan.waiting)
-    asked = await text_questions.refresh(ctx.refs, version, utc_naive_now(), before.get("texts") or {},
-                                         touched=handled, paired=scan.waiting)
     events = await _retry_events(ctx, ask, gate)
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
             **await backlog_queue.progress(ctx.refs, version, utc_naive_now(), scan.waiting,
                                            await bank_rule.unreviewed(ctx.refs, bank.waiting)),
-            "bank": {"cursor": bank.cursor, "waiting": bank.without(handled).waiting}, "texts": asked.place,
+            "bank": {"cursor": bank.cursor, "waiting": bank.without(handled).waiting},
             "transfers": {"recheck": recheck, "cursor": scan.cursor, "waiting": scan.waiting},
             "events": {**await event_queue.progress(), **events}}
     await backlog_state.save_state(body)

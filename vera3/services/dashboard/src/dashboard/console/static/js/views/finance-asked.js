@@ -1,14 +1,14 @@
-/** Пункты «Вопросы» и «Предложения» Финансиста: панель вопросов и что меняется после ответа владельца. */
+/** Пункт «Вопросы» Финансиста: панель с одним вопросом и что меняется после ответа владельца. */
 import { feedState, presets } from "./finance-feed.js";
 import { questionsPanel } from "./finance-questions.js";
 import { finance } from "./finance-request.js";
 
-export const ASKED=["questions","proposals"];
+export const ASKED=["questions"];
 
-/** Открытая панель лежит в `s.panel`, число её строк — в `s.shown`: по ним меню догоняет сервер. */
+/** Открытая панель лежит в `s.panel`, число вопросов в очереди — в `s.shown`: по ним меню догоняет сервер. */
 export function questionsView(s, act){
   s.shown=null;
-  s.panel=questionsPanel({finance,presets,proposals:s.primary==="proposals",
+  s.panel=questionsPanel({finance,presets,
     onShown:count=>{s.shown=count;if(s.menu&&s.menu[s.primary]!=null&&s.menu[s.primary]!==count) act.recount(s.month);},
     onAnswered:()=>{
       act.recount(s.month);
