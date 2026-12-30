@@ -11,12 +11,13 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from vera_shared.hub.names import PROJECTS, valid_slug
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 App = Literal["vera", "sim"]
 APPS: tuple[App, ...] = ("vera", "sim")
 PRIORITIES = ("interactive", "batch")
-MAX_PERSONA = 20_000
-MAX_PROMPT = 20_000
+MAX_PERSONA = MAX_TEXT_CHARS
+MAX_PROMPT = MAX_TEXT_CHARS
 MAX_CONNECTORS = 16
 MAX_TOOLS = 20
 AGENT_KEYS = frozenset({"name", "model", "app", "persona", "connectors", "active"})

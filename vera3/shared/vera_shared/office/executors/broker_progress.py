@@ -109,7 +109,7 @@ def outcome_of(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> RunOutcom
 
 def checkpoint_note(run_id: int, last_seq: int, outcome: RunOutcome) -> str:
     return (f"checkpoint: broker run {run_id}, seq {last_seq}, {outcome.kind}"
-            + (f" — {outcome.detail}" if outcome.detail else ""))[:4000]
+            + (f" — {outcome.detail}" if outcome.detail else ""))
 
 
 def full_sha(published: dict[str, Any]) -> str | None:

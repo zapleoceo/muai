@@ -2,7 +2,7 @@
 
 Ответ на постановку потерян, события не читаются или отмена не подтверждена: прогон может идти,
 поэтому карточку нельзя ни ставить заново, ни отдать. Сверка повторяется сама. Дольше CHECK_MAX
-ответа нет: карточка blocked с причиной."""
+ответа нет: постановка закрывается по сроку, карточка возвращается в очередь."""
 from __future__ import annotations
 
 import logging
@@ -12,7 +12,7 @@ from datetime import timedelta
 from vera_shared.office.executors.broker_continue_lost import without_session
 from vera_shared.office.executors.broker_journal import journal
 from vera_shared.office.executors.broker_lease import release_run
-from vera_shared.office.executors.broker_marks import UNREAD_MAX_S
+from vera_shared.office.executors.broker_marks import CHECKED, UNREAD_MAX_S
 from vera_shared.office.executors.broker_model import unsafe_replay
 from vera_shared.office.executors.broker_port import (
     MAX_CONFLICTS,
@@ -21,7 +21,6 @@ from vera_shared.office.executors.broker_port import (
     BrokerRunRequest,
 )
 from vera_shared.office.executors.broker_run_state import (
-    CLOSE_HINT,
     ActiveRun,
     LeaseHolder,
     ModelPick,
@@ -42,14 +41,16 @@ def too_early(run: ActiveRun) -> bool:
 
 
 async def unclear(who: LeaseHolder, run: ActiveRun, why: str) -> bool:
-    """Сверка не удалась. True — срок вышел, карточка освобождена и ждёт человека."""
+    """Сверка не удалась. True — срок вышел, карточка возвращена в очередь."""
     now = utc_naive_now()
     run.unclear_since = run.unclear_since or now
     if now - run.unclear_since >= CHECK_MAX:
         name = f"run {run.run_id}" if run.run_id else f"submission {run.key}"
-        await release_run(who, run, "blocked", with_publication(run, "unclear", (
+        await journal(who, run, CHECKED)
+        await release_run(who, run, "open", with_publication(run, "unclear", (
             f"checkpoint: the Broker did not confirm {name} for "
-            f"{int(CHECK_MAX.total_seconds() // 60)} minutes ({why}){CLOSE_HINT}")))
+            f"{int(CHECK_MAX.total_seconds() // 60)} minutes ({why}); "
+            "deadline expired, returned to the queue")), "host_fault")
         return True
     if not too_early(run):
         run.next_check = now + DELAYS[min(run.checks, len(DELAYS) - 1)]

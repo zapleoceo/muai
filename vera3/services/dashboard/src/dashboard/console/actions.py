@@ -13,6 +13,7 @@ from vera_shared.room.owner_actions import OWNER_DEFAULT_REASON
 from vera_shared.room.questions import QuestionNotFound, QuestionState
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import (
     deps,
@@ -72,18 +73,18 @@ router = APIRouter(prefix="/console/api", dependencies=[
 
 
 class ReasonBody(BaseModel):
-    reason: str = Field(min_length=1, max_length=2000)
+    reason: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
 
 
 # Кнопки задачи в Пульте: владельцу причина по желанию; агенту через MCP (ACTOR) — по-прежнему обязательна.
 class TaskActionBody(BaseModel):
-    reason: str = Field(default="", max_length=2000)
+    reason: str = Field(default="", max_length=MAX_TEXT_CHARS)
     request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")  # ключ повтора «Отложить»
 
 
 class AnswerBody(BaseModel):
     qid: int = Field(ge=1, le=2**31 - 1)
-    text: str = Field(min_length=1, max_length=8000)
+    text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
 
 
 class CloseQuestionBody(ReasonBody):

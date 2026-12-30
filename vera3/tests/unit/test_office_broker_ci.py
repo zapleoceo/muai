@@ -26,7 +26,6 @@ from vera_shared.office.executors.broker_ci import CONFLICT, NO_CI, CiWatch
 from vera_shared.office.executors.broker_ci_github import full_ci
 from vera_shared.office.executors.broker_instructions import apply_first
 from vera_shared.office.executors.broker_pr import OwnPull, PullRequest
-from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST, SUBMITTED
 from vera_shared.office.mail_intake.ci_rules import refers_to, verified_targets
 from vera_shared.room import ci_hand_in, release_queue
@@ -221,21 +220,18 @@ async def test_a_refused_session_starts_a_clean_one(sqlite_db, pickup, github) -
     assert len(ex.runs) == 1
 
 
-async def test_the_fourth_red_in_a_row_goes_to_the_coordinator(sqlite_db, pickup, github) -> None:  # noqa: F811
+async def test_fourth_red_ci_returns_to_work_without_a_coordinator(sqlite_db, pickup, github) -> None:  # noqa: F811
     ex, broker = await _handed_in(sqlite_db)
     github.ci("failure")
-    for number in range(1, REWORK_LIMIT + 1):
+    for number in range(1, 5):
         await _look(github)
         assert (await _past(sqlite_db)).reworks == number
         await ex.tick()
         await _finish(ex, broker, 101 + number)
     await _look(github)
-    await _look(github)
-    (alert,) = await _messages(sqlite_db)
-    assert alert.message_id.startswith("broker-reworks:") and TEST in alert.body
-    assert len(broker.submitted) == REWORK_LIMIT + 1
-    card = await _card(sqlite_db)
-    assert card.status == "blocked" and card.waiting_until is None
+    assert not [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
+    assert len(broker.submitted) == 5
+    assert (await _card(sqlite_db)).status == "open"
 
 
 async def test_master_is_merged_before_the_first_return(sqlite_db, pickup, github) -> None:  # noqa: F811

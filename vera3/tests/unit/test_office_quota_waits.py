@@ -61,14 +61,17 @@ async def test_quota_refusal_stays_queued_even_without_the_mode(sqlite_db, env, 
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow"])
-async def test_nonquota_refusal_still_has_ordinary_offer_limit(sqlite_db, env, monkeypatch, mode) -> None:  # noqa: F811
+async def test_nonquota_refusal_stays_queued_after_a_day(sqlite_db, env, monkeypatch, mode) -> None:  # noqa: F811
     monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
     ex = await _refused_once(sqlite_db, reason="disabled")
     async with sqlite_db() as s:
         (await s.get(retry_repo.OfficeExecutorRow, ex.holder.instance_id)).projects_available = []
     await _age(sqlite_db, timedelta(hours=30))
     assert await retry.retry_pass(router()) == 0
-    assert (await _row(sqlite_db, RoomTaskRow, KEY)).note.startswith(retry_repo.GAVE_UP)
+    assert (await _row(sqlite_db, RoomTaskRow, KEY)).note is None
+    async with sqlite_db() as s:
+        (await s.get(retry_repo.OfficeExecutorRow, ex.holder.instance_id)).projects_available = ["office"]
+    assert await retry.retry_pass(router()) == 1
 
 
 async def test_a_claim_ends_the_time_too(sqlite_db) -> None:
@@ -92,8 +95,8 @@ async def _busy(ex, broker) -> None:
 
 
 @pytest.mark.parametrize("mode", ["off", "on"])
-async def test_the_wait_of_a_holder_does_not_use_up_the_day(sqlite_db, env, monkeypatch, mode) -> None:  # noqa: F811
-    """Refused for a time, taken by a session, set to wait for 30 hours and given back: only the rest counts."""
+async def test_expired_holder_wait_does_not_end_automatic_selection(sqlite_db, env, monkeypatch, mode) -> None:  # noqa: F811
+    """An expired wait and another day without a free project never stop selection."""
     monkeypatch.setenv("OFFICE_PM_BATCHES", "off")  # the quota of the session is not the subject here
     ex = await _refused_once(sqlite_db)
     card = await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
@@ -114,11 +117,14 @@ async def test_the_wait_of_a_holder_does_not_use_up_the_day(sqlite_db, env, monk
 
     assert await _later(hours=30, minutes=1) is None
     assert await _later(hours=23) is None
-    assert "нет уже 24 ч" in await _later(hours=1)
+    assert await _later(hours=1) is None
+    async with sqlite_db() as s:
+        (await s.get(retry_repo.OfficeExecutorRow, ex.holder.instance_id)).projects_available = ["office"]
+    assert await retry.retry_pass(router()) == 1
 
 
-async def test_a_wait_given_up_with_a_block_counts_only_its_own_time(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
-    """Set to wait for seven days and given back blocked at once: the card is free again after the answer, the day runs."""
+async def test_lifted_block_keeps_the_card_queued_after_a_day(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+    """A lifted block remains eligible for an offer even after a day without a free project."""
     monkeypatch.setenv("OFFICE_PM_BATCHES", "off")
     ex = await _refused_once(sqlite_db)
     card = await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
@@ -132,7 +138,10 @@ async def test_a_wait_given_up_with_a_block_counts_only_its_own_time(sqlite_db, 
     await _busy(ex, ex._broker)
     await _age(sqlite_db, timedelta(hours=25))
     assert await retry.retry_pass(router()) == 0
-    assert "нет уже 25 ч" in (await _row(sqlite_db, RoomTaskRow, KEY)).note
+    assert (await _row(sqlite_db, RoomTaskRow, KEY)).note is None
+    async with sqlite_db() as s:
+        (await s.get(retry_repo.OfficeExecutorRow, ex.holder.instance_id)).projects_available = ["office"]
+    assert await retry.retry_pass(router()) == 1
 
 
 async def test_a_lifted_block_alone_does_not_end_the_wait(sqlite_db, env, monkeypatch) -> None:  # noqa: F811

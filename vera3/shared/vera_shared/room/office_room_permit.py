@@ -13,6 +13,7 @@ from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.room.office_notice import OPEN_STATES, _report
 from vera_shared.room.office_room_attestation import parse_room_permit
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 
 def private_permit_cutover() -> datetime | None:
@@ -46,7 +47,7 @@ async def stage_room_permit(*, agent: str, task_id: str, message_id: str, body: 
     since = private_permit_cutover()
     if since is None:
         raise ValueError("private closure permits are disabled")
-    if not 1 <= len(task_id) <= 128 or not 1 <= len(message_id) <= 128 or len(body) > 4000:
+    if not 1 <= len(task_id) <= 128 or not 1 <= len(message_id) <= 128 or len(body) > MAX_TEXT_CHARS:
         raise ValueError("invalid closure permit envelope")
     try:
         return await _write_permit(since, task_id, message_id, body)

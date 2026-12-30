@@ -71,6 +71,8 @@ class Upstream:
     health_at: datetime | None = field(default=None, compare=False)
     tool_count: int | None = field(default=None, compare=False)
 
+    torrent_sources: tuple[str, ...] | None = None
+
     @classmethod
     def of(cls, row: HubUpstreamRow) -> Upstream:
         oauth = row.auth_kind == "oauth"
@@ -79,7 +81,8 @@ class Upstream:
                    None if oauth else row.secret_enc,
                    row.enabled, row.timeout_s, row.max_concurrency, row.updated_at,
                    int(getattr(row, "cache_ttl_s", None) or 0), row.secret_enc if oauth else None,
-                   row.health, row.health_error, row.health_at, row.tool_count)
+                   row.health, row.health_error, row.health_at, row.tool_count,
+                   tuple(row.torrent_sources) if getattr(row, "torrent_sources", None) is not None else None)
 
     def blocker(self) -> str | None:
         """Почему апстрим не вызывается: disabled | needs_login | needs_secret | needs_config."""
@@ -121,6 +124,8 @@ def _build(up: Upstream, http: httpx.AsyncClient) -> Client:
         headers[up.auth_header] = secret
     elif up.auth_kind == "url":
         url = secret
+    if (up.project, up.slug) == ("vera", "torrent") and up.torrent_sources is not None:
+        headers["X-Vera-Torrent-Sources"] = ",".join(up.torrent_sources) or "off"
     return HttpUpstream(http, url, headers, internal=urlsplit(url).hostname in internal_hosts())
 
 

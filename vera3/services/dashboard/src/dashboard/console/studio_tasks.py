@@ -25,6 +25,7 @@ from vera_shared.office.task_intake import submit
 from vera_shared.redact_view import redact_view
 from vera_shared.room.jira_only import JIRA_ONLY_TEXT, is_jira_only
 from vera_shared.room.task_fields import PROJECT_RE
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import actions, office_pm, routes, session
 from dashboard.console.contracts import TaskCard
@@ -37,8 +38,8 @@ WRITE = [Depends(actions.require_same_origin)]
 
 class NewTask(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    title: str = Field(min_length=1, max_length=300)
-    goal: str = Field(min_length=1, max_length=1800)
+    title: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+    goal: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     project: str = Field(pattern=PROJECT_RE.pattern)
     priority: int | None = Field(default=None, ge=0, le=3)  # None: приоритет по умолчанию (2)
     client_id: str = Field(pattern=r"^[a-f0-9]{32}$")

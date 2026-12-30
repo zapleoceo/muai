@@ -23,7 +23,7 @@ RESULT = "В Офисе документы открываются прямо в 
 
 @pytest.mark.parametrize("bad", [
     "", "Готово!", "Результат №15809 AI Broker CI/CD успешный, прод проверен",
-    "Обновили бота PR #393", "Сборка 65ea02b1", "Тесты\nуспешны", "X" * 501,
+    "Обновили бота PR #393", "Сборка 65ea02b1", "Тесты\nуспешны", "X" * 200_001,
     "Смена пароля password=supersecret", "Проверить https://example.invalid",
     "Откройте [сводку](http://example.org)", "Откройте [сводку](javascript:alert(1))",
     "Откройте [сводку](https://user@example.org)", "Откройте [сводку](https://user:password@example.org)",

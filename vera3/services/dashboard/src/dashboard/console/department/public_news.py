@@ -100,9 +100,9 @@ def _topic(title: str, summary: str) -> str | None:
 def _article(title: str, url: str, publisher: str, published: datetime, summary: str, *,
              topic: str, source: str = "publisher", date_precision: str = "time") -> Row:
     clean = " ".join(unescape(re.sub(r"<[^>]*>", " ", summary)).split())
-    return {"title": title.strip()[:240], "url": url, "publisher": publisher,
+    return {"title": title.strip(), "url": url, "publisher": publisher,
             "published_at": published.astimezone(ICT).isoformat(), "date_precision": date_precision,
-            "summary": clean[:400], "topic": topic, "source": source}
+            "summary": clean, "topic": topic, "source": source}
 
 
 def _articles(body: bytes, publisher: str, first: datetime, last: datetime) -> list[Row]:

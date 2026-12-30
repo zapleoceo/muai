@@ -25,6 +25,7 @@ from vera_shared.redact import redact_secrets
 from vera_shared.room import questions
 from vera_shared.room.task_events import record_event
 from vera_shared.room.tasks import TaskNotFound, _locked
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.voice_help.hold import lift_attested
 from vera_shared.voice_help.policy import (
     AGENT,
@@ -35,7 +36,7 @@ from vera_shared.voice_help.policy import (
 
 ATTESTED_BY = "dot-attested"
 CLASSIFICATION = "owner_direct_in_dot_chat"
-MAX_QUOTE = 500
+MAX_QUOTE = MAX_TEXT_CHARS
 MAX_ID = 128
 
 

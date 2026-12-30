@@ -73,7 +73,7 @@ async def test_card_with_a_live_run_is_not_claimed_around_the_broker(
     from vera_shared.timeutil import utc_naive_now
 
     await _left_running(sqlite_db)
-    with pytest.raises(tasks.TaskBusy, match="unfinished broker run 101.*owner checks it"):
+    with pytest.raises(tasks.TaskBusy, match="unfinished broker run 101.*after the check deadline PM closes"):
         await _claim()
     assert await _next("codex") is None
     async with sqlite_db() as s:
@@ -126,16 +126,12 @@ async def test_submission_without_a_run_number_is_closed_by_its_key(
     broker.refuse_submit = "unavailable"
     await ex.pump()
     task = await _task(sqlite_db)
-    assert task.status == "blocked" and "submission office:main:t1:1 for 75 minutes" in task.note
-    assert "the owner closes the run on the card page" in task.note
-    with pytest.raises(tasks.TaskBusy, match="прогон с ключом office:main:t1:1 не закончен"):
-        await close_run_by_owner(room="main", task_id="t1", reason="сверено",
-                                 expected_fencing_token=task.fencing_token)
-    async with owner_client() as c:
-        assert 'name="run_ended"' in (await c.get("/office/hourly/detail/main/t1")).text
+    assert task.status == "open" and "submission office:main:t1:1 for 75 minutes" in task.note
+    assert await _open_by_both_rules(sqlite_db) == (False, False)
+    assert (await _marks(sqlite_db))[-1]["state"] == "checked"
     closed = await close_run_by_owner(room="main", task_id="t1", reason="сверено", run_ended=True,
                                       expected_fencing_token=task.fencing_token)
-    assert closed["changed"] and await _open_by_both_rules(sqlite_db) == (False, False)
+    assert not closed["changed"]
 
 
 async def test_owner_closes_the_run_and_the_card_can_be_claimed(sqlite_db, env) -> None:  # noqa: F811

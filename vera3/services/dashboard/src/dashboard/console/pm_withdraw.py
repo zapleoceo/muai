@@ -36,7 +36,7 @@ from dashboard.console.studio_team import state as st
 log = logging.getLogger(__name__)
 WITHDRAW = "withdraw"
 FAILURES = 3
-RECENT, FACT = 12, 1500
+RECENT = 12
 WAIT_S = 600
 GONE = "Вопрос уже закрыт"
 Row = dict[str, Any]
@@ -119,7 +119,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done:
     if event.get("failures", 0) >= FAILURES:
         return roles.Done("PM не разобрал сообщения, вопрос остаётся открытым")
     data = {"question": redact_view(question.question),
-            "facts": [{"id": str(row.id), "from": row.from_agent, "text": redact_view(row.body)[:FACT]} for row in facts]}
+            "facts": [{"id": str(row.id), "from": row.from_agent, "text": redact_view(row.body)} for row in facts]}
     return roles.Request([{"role": "system", "content": _PROMPT}, {"role": "user", "content": masked_json(data)}],
                          {"temperature": 0.1}, {"facts": [str(row.id) for row in facts]})
 
@@ -138,6 +138,6 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again:
         return roles.Again("Нужны причина и id сообщения из facts")
 
     async def effect() -> None:
-        await _take_back(event["data"]["payload"]["qid"], f"{redact_view(reason)[:500]} Сообщение §{ref}.", int(ref))
+        await _take_back(event["data"]["payload"]["qid"], f"{redact_view(reason)} Сообщение §{ref}.", int(ref))
 
     return roles.Done("Вопрос отозван", effect)

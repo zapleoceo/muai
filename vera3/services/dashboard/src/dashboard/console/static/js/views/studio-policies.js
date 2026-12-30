@@ -12,7 +12,7 @@ const quota=a=>"Запросов сегодня: "+count(a);
 
 function editPolicy(ctx,a){
   const p=a.policy;
-  const rules=h("textarea",{rows:5,value:p.rules,maxLength:3000,autofocus:true});
+  const rules=h("textarea",{rows:5,value:p.rules,autofocus:true});
   dialogSheet("Правила · "+a.name,form("Сохранить",async close=>{
     if(rules.value===p.rules){close();return;}
     // Сервер требует полную политику с текущей ревизией.

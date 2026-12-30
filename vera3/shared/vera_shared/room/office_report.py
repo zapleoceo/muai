@@ -5,6 +5,7 @@ import re
 from urllib.parse import quote, unquote, urlsplit
 
 from vera_shared.redact import redact_secrets
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 _TECHNICAL = re.compile(
     r"(?i)https?://|\b(?:CI/CD|CI|CD|pytest|ruff|SHA|fencing_token|task_id|event_id)\b"
@@ -59,8 +60,8 @@ def result_parts(text: str) -> list[tuple[str, str | None]]:
 def owner_result_text(value: str) -> str:
     """Reject an unsuitable message instead of guessing its meaning or losing a limitation."""
     value = value.strip()
-    if not 1 <= len(value) <= 500:
-        raise ValueError("Итог для владельца должен содержать от 1 до 500 символов.")
+    if not 1 <= len(value) <= MAX_TEXT_CHARS:
+        raise ValueError(f"Итог для владельца должен содержать от 1 до {MAX_TEXT_CHARS} символов.")
     visible = "".join(words for words, _ in result_parts(value))
     if (_TECHNICAL.search(visible) or _ADDRESS.search(visible) or redact_secrets(value) != value
             or redact_secrets(visible) != visible or any(ord(c) < 32 for c in value)

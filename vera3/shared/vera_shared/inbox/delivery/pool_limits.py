@@ -1,4 +1,4 @@
-"""Pool limits per account. Many sessions of one account must not hold or miss every card."""
+"""Historical pool delivery counters; missed offers never close the account."""
 
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import jobs
 from vera_shared.inbox.contracts import Row
-from vera_shared.office.pool_limits import KIND, MISSES, OFFERS, PAUSE, closed
 
-__all__ = ["KIND", "MISSES", "OFFERS", "PAUSE", "answered", "closed", "missed"]
+KIND = "pool_principal"
+
+__all__ = ["KIND", "answered", "missed"]
 
 
 async def missed(db: AsyncSession, task: Task, ticket: Row, deadline: datetime) -> None:
