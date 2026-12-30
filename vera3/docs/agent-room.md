@@ -1075,7 +1075,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 
 Дизайн `room-stage1b-design-v10` §2.3–2.8, §3, §8. Код: `vera_shared/room/claim_gate.py`,
 `recovery.py`, `owner_actions.py`; маршруты — `dashboard/tasks_owner_routes.py`.
-Схема — миграция 060: таблица `room_singletons`; поле удержания удалено миграцией 162
+Схема — миграция 060: таблица `room_singletons`; поле удержания удалено миграцией 163
 (модель `RoomSingletonRow`, в B1 не пишется), 6 новых видов событий (`EVENT_KINDS` = 28).
 Решения владельца 23.10: правило состояния; защищённые действия `pause`/`resume`/`wait/resolve`/
 закрытие вопроса с причиной/`recover`/`start`; наследование `ack` нового держателя
@@ -1422,7 +1422,7 @@ The existing `room_post` without a task ID remains available for ordinary chat, 
 ### Миграция 060 (PR-B1m, схема единственного исполнителя)
 
 Исторически файл `infra/migrations/060_room_single_executor.sql` добавил
-`room_tasks.recovery_hold BOOLEAN NOT NULL DEFAULT false` (удалено миграцией 162) (константный DEFAULT, без
+`room_tasks.recovery_hold BOOLEAN NOT NULL DEFAULT false` (удалено миграцией 163) (константный DEFAULT, без
 перезаписи таблицы), таблица `room_singletons(name PK, owner_run, epoch, expires_at)`
 и расширение CHECK `ck_room_task_events_kind` видами `recovered`, `start_approved`,
 `wait_resolved`, `rebind`, `run_unverified`, `question_closed` (`NOT VALID`, затем
@@ -1617,7 +1617,7 @@ base, замечания проверяющего, новое решение п�
 Если после приёма задачи в Room назначен конкретный исполнитель, PM заново проверяет изменённое поручение и записывает обоснованную оценку. Назначение сохраняется. Такая карточка остаётся доступной для прямого принятия указанной локальной сессией и не уходит в автоматический подбор.
 
 
-### Удаление удержания после восстановления (миграция 162)
+### Удаление удержания после восстановления (миграция 163)
 
 Поле `recovery_hold` удалено из модели, API, выдачи и интерфейса. Ручной `recover`
 сохраняет подтверждение остановки, проверку истёкшей аренды и смену fencing;
@@ -1630,5 +1630,5 @@ base, замечания проверяющего, новое решение п�
 версии всех служб применить файл штатным `apply_migration.sh`, проверить учёт и отсутствие
 колонки. Если первый выпуск переносится на 06.01 или позднее, перед публикацией нужно
 перенести дату отложенного наката. Перед откатом кода восстановить колонку через
-[откат миграции 162](../infra/migrations/rollback/163_remove_recovery_hold.down.sql).
+[откат миграции 163](../infra/migrations/rollback/163_remove_recovery_hold.down.sql).
 Прежние значения удержания не восстанавливаются; ожидания, вопросы и история остаются.
