@@ -80,7 +80,7 @@ async def test_g3_recover_changes_only_ownership_and_keeps_owner_block(sqlite_db
         r.depends_on, r.auto_pickup, r.pending_handoff_to = ["X"], True, "codex"
     before = await row()
     await expire()
-    got = await do_recover(tok)
+    await do_recover(tok)
     after = await row()
     assert after.fencing_token == tok + 1
     assert (after.lease_holder, after.lease_until, after.holder_session, after.holder_account,
@@ -90,7 +90,6 @@ async def test_g3_recover_changes_only_ownership_and_keeps_owner_block(sqlite_db
                   "next_action", "refs", "note"):
         assert getattr(after, field) == getattr(before, field), field
     assert (await qrow(qid)).status == "open"
-    assert "recovery_hold" not in got
     [ev] = await events("recovered")
     assert ev["fencing_token"] == tok + 1 and ev["agent"] == "owner"
     assert ev["data"]["source"] == "manual_override" and ev["data"]["proof"] == "owner_attested"

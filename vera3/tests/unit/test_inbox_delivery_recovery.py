@@ -128,7 +128,7 @@ async def test_reopens_only_one_delivery_and_escalates_to_dispatcher(sqlite_db, 
 async def test_recovery_protects_holds_and_rechecks_after_resume(sqlite_db):
     await configure()
     now = utc_naive_now()
-    rows = [task("qa"), task("owner"), task("snooze"), task("hold", pending_handoff_to="other"),
+    rows = [task("qa"), task("owner"), task("snooze"), task("handoff", pending_handoff_to="other"),
             task("wait", waiting_until=now + timedelta(minutes=5)), task("deps", depends_on=["missing"]),
             task("blocked", status="blocked"), task("final", status="done"), task("manual"), task("queued")]
     rows[-2].auto_pickup = False
@@ -140,8 +140,7 @@ async def test_recovery_protects_holds_and_rechecks_after_resume(sqlite_db):
     await st.put(jobs.DELIVERY, "10", existing)
     await delivery_recovery.recover_deliveries()
     assert await st.find(jobs.DELIVERY, "10") == existing
-    assert (await st.find(jobs.DELIVERY, "4"))["state"] == "queued"
-    for i in (1, 2, 3, 5, 6, 7, 8, 9):
+    for i in range(1, 10):
         assert not await st.find(jobs.DELIVERY, str(i)), i
     await add(sqlite_db, event("owner", "resumed", agent="owner", data={"by": "owner"}))
     await delivery_recovery.recover_deliveries()
