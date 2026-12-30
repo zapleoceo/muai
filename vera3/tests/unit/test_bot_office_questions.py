@@ -364,7 +364,7 @@ async def test_second_unknown_outcome_is_the_last_one(sqlite_db):
 
 
 @pytest.mark.parametrize(("claimed_ago", "sent"), [
-    (timedelta(minutes=1), 0), (timedelta(minutes=6), 1), (timedelta(hours=25), 0)])
+    (timedelta(minutes=1), 0), (timedelta(minutes=6), 1), (timedelta(hours=25), 1), (timedelta(days=7, minutes=1), 0)])
 async def test_a_claim_left_by_a_stopped_bot_is_settled_by_its_age(sqlite_db, claimed_ago, sent):
     asked = await ask()
     with pytest.raises(asyncio.CancelledError):

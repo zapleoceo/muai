@@ -197,7 +197,7 @@ async def test_no_receipt_means_not_closed():
 
 
 @uses_db
-async def test_definite_refusals_are_retried_with_growing_pauses_until_a_day_passes():
+async def test_definite_refusals_are_retried_with_growing_pauses_until_a_week_passes():
     opened, _ = await _opened()
     await _finish("итог")
     rec = Flaky(fail=999)
@@ -206,7 +206,7 @@ async def test_definite_refusals_are_retried_with_growing_pauses_until_a_day_pas
     assert rec.calls == 5  # 0, 30 с, 1,5 мин, 3,5 мин, 7,5 мин
     row = await queue_row("vc-help1")
     assert row.help_state == "result_error" and not row.source.get("result_message_id")
-    await help_worker.track_help(rec, opened + timedelta(hours=25))
+    await help_worker.track_help(rec, opened + timedelta(days=7, hours=1))
     row = await queue_row("vc-help1")
     assert (rec.calls, row.help_state, row.source["result_review_reason"]) == (5, "result_review", "delivery_expired")
 

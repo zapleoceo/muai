@@ -118,3 +118,13 @@ def test_mutations_processed_in_reverse_order_leave_the_newest():
             done.append(mutation.seq)
     assert done == [3]
     assert not applies(2, Mutation(REF, Change.NEW, 1))
+
+
+def test_only_explicit_transaction_rollbacks_can_retry_indefinitely():
+    for reason in ("error:DeadlockDetectedError", "error:SerializationError"):
+        for i in range(20):
+            result = after_failure(i, reason, NOW)
+            assert result.status is QueueStatus.PENDING and result.attempts == i + 1
+            assert result.retry_at == NOW + timedelta(minutes=min(5 * (i + 1), 15))
+    for reason in ("timeout", "error", "error:PermissionError", "bad_answer", "model_failed", "unknown"):
+        assert after_failure(20, reason, NOW).status is QueueStatus.FAILED

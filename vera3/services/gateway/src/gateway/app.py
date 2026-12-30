@@ -19,6 +19,7 @@ from gateway.claude_session import router as claude_session_router
 from gateway.config import get_settings
 from gateway.events import router as events_router
 from gateway.locations import router as locations_router
+from gateway.nas_queue import router as nas_queue_router
 from gateway.query import router as query_router
 from gateway.voice import router as voice_router
 from gateway.voice_command import router as voice_command_router
@@ -97,6 +98,7 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(MaxBodySizeMiddleware)
 
+    app.include_router(nas_queue_router)
     app.include_router(events_router)
     app.include_router(claude_router)
     app.include_router(claude_session_router)

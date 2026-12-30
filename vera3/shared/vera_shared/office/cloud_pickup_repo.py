@@ -25,7 +25,7 @@ KIND = "office_cloud_pickup"
 CLOUD = "claude-cloud"
 AUTHOR = "vera"
 SECRET = "office_cloud_claude"
-DEADLINE = timedelta(minutes=10)
+DEADLINE = timedelta(days=7)
 WHY = {
     "reserved": "сервис перезапустился до ответа на вызов",
     "accepted": "вызов принят, но сессия карточку не взяла",
@@ -115,7 +115,7 @@ async def expire(room: str) -> None:
             if task and task.status == "open" and not taken:
                 await record_event(
                     s, room=room, task_id=task_id, kind="progress", agent=AUTHOR,
-                    text="За 10 минут облачная сессия карточку не взяла: " + WHY[mark.body["state"]]
+                    text="За 7 суток облачная сессия карточку не взяла: " + WHY[mark.body["state"]]
                          + ". Карточка остаётся в общей очереди, повтора нет.",
                     data={"action": KIND, "state": "not_claimed"}, source_kind="service")
             await s.commit()

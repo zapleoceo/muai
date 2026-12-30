@@ -141,7 +141,7 @@ async def _winner(s: Any, command_id: str) -> tuple[int | None, bool]:
 def retry_delay(attempts: int) -> timedelta:
     """Пауза перед следующей попыткой: 30 с, минута, две. Три подряд без паузы
     — это три отказа одного и того же упавшего поиска за секунду."""
-    return timedelta(seconds=exp_backoff(attempts, RETRY_BASE_S))
+    return timedelta(seconds=exp_backoff(attempts, RETRY_BASE_S, cap=900, max_exponent=5))
 
 
 async def claim_command(
@@ -153,7 +153,8 @@ async def claim_command(
     целиком — лишь взятая строка."""
     now = utc_naive_now()
     q = VoiceCommandRow
-    due = and_(q.status == "pending", q.attempts < MAX_ATTEMPTS,
+    due = and_(q.status == "pending",
+               or_(q.attempts < MAX_ATTEMPTS, q.error == "BrainError HTTP 429"),
                or_(q.next_attempt_at.is_(None), q.next_attempt_at <= now))
     narrow = load_only(*(getattr(q, name) for name in SKIP_COLUMNS), raiseload=True)
     async with get_session() as s:
@@ -209,7 +210,7 @@ async def fail_command(command_id: str, reason: str, attempts: int) -> str:
     На error текст поручения ещё нужен — сказать владельцу, ЧТО не вышло;
     стирается он в `mark_notified`.
     """
-    if attempts >= MAX_ATTEMPTS:
+    if attempts >= MAX_ATTEMPTS and reason != "BrainError HTTP 429":
         await _set(command_id, status="error", error=reason[:200])
         return "error"
     await _set(command_id, status="pending", error=reason[:200],
