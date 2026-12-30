@@ -21,6 +21,7 @@ from vera_shared.office.executors.broker_progress import (
     outcome_of,
     progress_text,
 )
+from vera_shared.office.executors.broker_prompt import MUAI_COMPLETION
 
 pytestmark = pytest.mark.asyncio
 KEY = "aib_test_executor_key"
@@ -189,3 +190,33 @@ async def test_progress_skips_model_text_and_outcome_finds_the_end() -> None:
     out = outcome_of(events)
     assert (out.kind, out.detail) == ("failed", "adapter_error: m")
     assert checkpoint_note(5, 4, out) == "checkpoint: broker run 5, seq 4, failed — adapter_error: m"
+
+
+@pytest.mark.parametrize("project", ["muai", "office"])
+async def test_completion_reaches_broker_with_saved_studio_prompt(
+        monkeypatch: pytest.MonkeyPatch, project: str) -> None:
+    import vera_shared.office.executors.broker_http as module
+
+    async def saved_agent(agent_id: str, *, runtime: bool) -> dict:
+        assert agent_id == "office_executor" and runtime
+        return {"id": agent_id, "version": 12, "prompt": "Сохранённое поручение"}
+
+    monkeypatch.setattr(module, "get_agent", saved_agent)
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(202, json={"run_id": 8})
+
+    await _client(handler).submit(BrokerRunRequest(
+        "agent:codex", "acc", project, "t1", "Измени поведение", "k"))
+    body = json.loads(seen[0].content)
+    assert body["prompt"].startswith("Сохранённое поручение")
+    assert seen[0].headers["X-Prompt-Version"] == "12"
+    assert body["project_key"] == project
+    assert (MUAI_COMPLETION in body["prompt"]) is (project == "muai")
+    if project == "muai":
+        assert body["prompt"].endswith(MUAI_COMPLETION)
+        assert "tests/unit/test_docs_index.py" in body["prompt"]
+        assert "не создавай его в vera3/docs" in body["prompt"]
+        assert "В этом каталоге без git его не выполняй" in body["prompt"]

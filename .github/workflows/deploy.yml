@@ -752,7 +752,6 @@ jobs:
       - id: changed
         shell: bash
         env:
-          CI_HEAD_REF: ${{ github.head_ref }}
           CHECK_BASE: ${{ needs.docs.outputs.base }}
         run: |
           services=$(python3 vera3/scripts/ci_docker_services.py "$CHECK_BASE" "$CI_HEAD")

@@ -30,6 +30,19 @@ WORKSPACE_RULES = (
     "отправлена ни одна правка. Если задача этого требует, не начинай правки и "
     "напиши об этом в итоге.")
 
+
+MUAI_COMPLETION = (
+    "Завершение muai: перед итогом прогони затронутые тесты и отдельно "
+    "tests/unit/test_docs_index.py из vera3, с исходниками рабочего каталога в PYTHONPATH "
+    "и -p no:cacheprovider. Исправь падения до сдачи. Отчёт для PM верни итоговым ответом "
+    "для записи в карточку, не создавай его в vera3/docs; там обновляй только документацию "
+    "поведения и эксплуатации. Укажи команды, passed/failed/skipped, непроверенное и версию. "
+    "Сырые логи храни в $TMP, вне репозитория. "
+    "Слияние свежей origin/<основная ветка>, разрешение конфликтов и повторная проверка "
+    "scripts/affected_tests.py по диффу с основной веткой перед публикацией — этап службы "
+    "AIbroker с git-каталогом. В этом каталоге без git его не выполняй; локальные тесты "
+    "не подтверждают этот этап. Если подтверждения нет, укажи PM оставшийся шаг.")
+
 @dataclass(frozen=True)
 class ExecutorRules:
     """Общие правила и правила проекта: из Студии, а без правок из кода."""
@@ -73,7 +86,8 @@ def _data_block(remarks: tuple[str, ...], note: str) -> str:
 
 def run_text(instruction: str, project_key: str, task_id: str, prompt: str) -> str:
     """Весь текст, который получает модель: инструкция Разработчика, затем задание."""
-    return f"{instruction}\nКонтекст — проект {project_key}, карточка {task_id}.\nЗадание\n{prompt}"
+    completion = f"\n\n{MUAI_COMPLETION}" if project_key == "muai" else ""
+    return f"{instruction}\nКонтекст — проект {project_key}, карточка {task_id}.\nЗадание\n{prompt}{completion}"
 
 
 def task_prompt(task: OfferedTask, rules: ExecutorRules | None = None) -> str:

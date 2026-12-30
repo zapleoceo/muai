@@ -117,15 +117,17 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    Selector-only changes use the scope unit tests. If browser scope cannot be determined, the
    full Chromium suite runs. If a draft cannot select
    affected tests, it reports a failure even if Chromium passed.
-4. **`image-plan` and `build` jobs** — in a full pull request run, the exact
+4. **`image-plan` and `build` jobs** — in every non-static pull request run, the exact
    diff selects Docker images for an early build check (`push: false`).
-   The build does not wait for the tests. A `release/*` branch checks every affected image. Any other branch checks
-   them only when a Dockerfile or a dependency list changed: the images are
-   checked once per batch, not once per pull request.
+   The build does not wait for the tests. Every branch builds every affected image,
+   including source-only and smoke.py changes. A failed Dockerfile step makes
+   the PR workflow fail before release; images are not published. Per-service
+   GitHub Actions caches keep unchanged dependency layers reusable.
    Dashboard changes also test the Dispatcher image, which copies Dashboard
-   sources. Shared changes affect every Python image. Unknown inputs,
-   Dockerfile changes, and an unavailable comparison base check all known
-   images. Docs, tests, and CI or deploy scripts skip image builds.
+   sources. Shared changes affect every Python image. A service Dockerfile
+   change selects that service and its known dependants. Unknown inputs and an
+   unavailable comparison base check all known images. Docs, tests, and CI or
+   deploy scripts skip image builds.
    Production uses the same planner with the last healthy Git commit and
    builds the affected Compose services once on the VPS. Finance uses the
    Dashboard Dockerfile and builds when that image changes and its profile
@@ -181,8 +183,9 @@ successful full run on that SHA with a successful `test` job. It records the exi
 that result. A pending, cancelled or failed run does not suppress the checks.
 `sqlite_db` creates the tables once per process and hands every test a copy of that file:
 creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
-Images are built early only when a Dockerfile or a dependency list changed; otherwise the deploy builds
-them and returns the previous ones if they fail. Migrations are never rolled back.
+Affected images are built on every non-static PR, including source and smoke.py changes.
+The deploy builds them again and returns the previous ones if deployment fails.
+Migrations are never rolled back.
 
 ### Changes without tests
 
@@ -410,9 +413,9 @@ The wrapper does:
 ### Выкладка только изменённых служб
 
 Список сборки берётся из того же `scripts/ci_docker_services.py`, что и `image-plan`:
-на сервере сравниваются последняя подтверждённая версия и версия выпуска. PR-проверка
-может пропустить раннюю сборку обычной ветки; сервер использует формат `compose`,
-который этот пропуск не применяет. Dashboard затрагивает также dispatcher,
+на сервере сравниваются последняя подтверждённая версия и версия выпуска.
+PR собирает затронутые образы независимо от имени ветки; сервер использует
+тот же выбор в формате `compose`. Dashboard затрагивает также dispatcher,
 pult-worker и включённый профиль finance. Изменение shared затрагивает Python-образы;
 при неизвестных входах сборка остаётся полной.
 
