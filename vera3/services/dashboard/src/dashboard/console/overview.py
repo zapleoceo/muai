@@ -128,7 +128,9 @@ async def _tasks(gate: asyncio.Semaphore, now: datetime) -> tuple[
                 await reserved(s, leases, now))
 
 
-_snapshot = PollRead[Overview]()
+# Presence, registry and timeline changes need not advance the task journal.
+# Share concurrent reads only. A subsequent refresh must see those changes.
+_snapshot = PollRead[Overview](ttl=0)
 
 
 async def overview() -> Overview:

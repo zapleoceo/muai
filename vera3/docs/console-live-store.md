@@ -311,9 +311,10 @@ result is kept for up to 2.5 seconds within the same 2.5-second time window.
 A request that has seen a newer journal event starts its own computation immediately;
 errors are never cached. Time windows prevent stale lease and waiting-time projections
 (`test_shared_read.py`).
-The attention summary and overview also keep their own successful snapshots for
-up to 2.5 seconds, keyed by journal revision and time window. Concurrent callers
-share the running read; a new task event bypasses the old snapshot. Queue changes
+The attention summary keeps a successful snapshot for up to 2.5 seconds, keyed
+by journal revision and time window. Overview only shares an in-flight read:
+presence, timeline and registry changes can occur without a task journal event.
+The stuck view reads current task timestamps directly for the same reason. Queue changes
 cache only identical cursor/options and still load only changed card keys.
 Owner questions share the board projection with attention. These caches live in
 one dashboard process and introduce no configuration flags.

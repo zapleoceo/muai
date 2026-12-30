@@ -151,9 +151,14 @@ async def load_board(now: datetime, revision: int | None = None) -> tuple[dict[s
         return split_tabs(items), await _completed_count(s, items)
 
 
-async def load_open(now: datetime) -> list[TaskItem]:
+async def load_open(now: datetime, *, fresh: bool = False) -> list[TaskItem]:
     """Незакрытые карточки и завершённые, чей результат ещё доставляется. Архив не читается."""
-    tabs = split_tabs(await _shared_board(now))
+    if fresh:
+        async with get_session() as s:
+            items = await _board_items(s, now)
+    else:
+        items = await _shared_board(now)
+    tabs = split_tabs(items)
     return [*tabs["me"], *tabs["work"]]
 
 

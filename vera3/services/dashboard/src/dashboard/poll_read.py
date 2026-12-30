@@ -11,8 +11,8 @@ from dashboard.shared_read import SharedRead
 
 
 class PollRead[T]:
-    def __init__(self) -> None:
-        self._read = SharedRead[T](ttl=2.5)
+    def __init__(self, *, ttl: float = 2.5) -> None:
+        self._read = SharedRead[T](ttl=ttl)
 
     async def get(self, build: Callable[[], Awaitable[T]], *, key: Hashable = None) -> T:
         async with get_session() as session:
