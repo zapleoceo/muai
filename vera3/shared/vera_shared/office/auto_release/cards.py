@@ -246,10 +246,10 @@ async def take(card: Card) -> bool:
         return False
 
 
-async def _journal(s: AsyncSession, row: Task, card: Card, step: str, text: str, now: datetime, data: dict) -> None:
-    await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=NAME, at=now,
-                       source_kind=SERVICE, fencing_token=row.fencing_token, text=text,
-                       data={"action": ACTION, "step": step, "repo": card.repo, "pr": card.pr, **data})
+async def _journal(s: AsyncSession, row: Task, card: Card, step: str, text: str, now: datetime, data: dict) -> Event:
+    return await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=NAME, at=now,
+                              source_kind=SERVICE, fencing_token=row.fencing_token, text=text,
+                              data={"action": ACTION, "step": step, "repo": card.repo, "pr": card.pr, **data})
 
 
 async def note(cards: Iterable[Card], step: str, text: str, **data: Any) -> None:
@@ -316,10 +316,10 @@ async def give_back(card: Card, reason: str, *, urgent: bool = False) -> bool:
             text = f"{RETURN} {reason}"
             if others := [pull for pull in card_now.pulls if pull != (card.repo, card.pr)]:
                 now = utc_naive_now()
-                await _journal(s, row, card, DROPPED, text, now, {})
+                event = await _journal(s, row, card, DROPPED, text, now, {})
                 _report(row, text, now)
                 await _tell(s, row, f"{text}\nКарточку пока держит сервер: ждёт {_names(others)}. Исправленный PR "
-                                    "сдай через room_task_qa_submit с прежним fencing_token.", f"{now:%d%H%M%S}")
+                                    "сдай через room_task_qa_submit с прежним fencing_token.", f"drop-{event.id}")
                 return True
             await _return(s, row, "\n".join((text, *card_now.reasons())))
             return True
