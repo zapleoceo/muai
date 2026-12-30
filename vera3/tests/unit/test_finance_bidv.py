@@ -73,6 +73,7 @@ async def _letter(key, body, subject, at):
     (card(code=""), REFUND, "refund", "refund"),
     (card().replace("Retail", "ATM withdrawal"), CARD, "transfer", "transfer"),
     (transfer(), BETWEEN, "expense", "receipt"),
+    (transfer(number=""), BETWEEN, "unknown", "unverified"),
     (transfer(note="(The actual amount customer enters, not include fee and tax)"), WITHIN, "expense", "receipt"),
     (transfer(to="OWNER SAMPLE"), BETWEEN, "expense", "receipt"),
 ])

@@ -140,7 +140,7 @@ def movement(letter: Letter, mailbox: str, own: frozenset[str]) -> str:
     """Вид операции. Письмо приходит тому, с чьего счёта ушли деньги: не свой перевод и не снятие — это расход."""
     if letter.cash and letter.kind == "expense" or between_own(letter, mailbox, own):
         return "transfer"
-    return "expense" if letter.kind == "unknown" else letter.kind
+    return "expense" if letter.kind == "unknown" and letter.reference else letter.kind
 
 
 def route(letter: Letter | None, mailbox: str) -> dict[str, str | bool]:

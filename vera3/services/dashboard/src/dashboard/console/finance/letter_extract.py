@@ -117,7 +117,7 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                 status = "declined"
             elif lw.HOLD.search(context):
                 status = "hold"
-            if bank:
+            if bank and kind != "unknown":
                 status = "receipt" if kind == "expense" else kind
             if refused:
                 status = "declined"
