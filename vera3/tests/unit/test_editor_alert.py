@@ -23,7 +23,7 @@ async def told() -> list[str]:
 
 
 async def run(state: str) -> None:
-    await st.put("run", "r", {"plan": editor_alert.PLAN, "state": state, "at": PLANNED.isoformat(),
+    await st.put("run", "r", {"plan": editor_alert.PLAN, "trigger": "schedule", "state": state, "at": PLANNED.isoformat(),
                               "scheduled_at": PLANNED.isoformat()})
 
 
@@ -111,6 +111,33 @@ async def test_one_early_message_and_one_about_the_failure(sqlite_db, monkeypatc
             await editor_alert.check()
     titles = sorted(text.split("\n")[0] for text in await told())
     assert titles == sorted([message[0], editor_alert.FAILED])
+
+
+async def by_hand(state: str) -> None:
+    await st.put("run", "hand", {"plan": editor_alert.PLAN, "trigger": "manual", "state": state, "at": LATE})
+
+
+@pytest.mark.parametrize("hand", [None, "done", "failed"])
+async def test_planned_run_that_did_not_start_is_told_once(sqlite_db, monkeypatch, hand):
+    if hand:
+        await by_hand(hand)
+    install(monkeypatch, SOON)
+    await editor_alert.check()
+    assert await told() == []  # it still may start
+    for now in ("2026-12-26T04:31:00+00:00", LATE):
+        install(monkeypatch, now)
+        await editor_alert.check()
+    [message] = await told()
+    assert message.startswith("\n".join(editor_alert.NOT_STARTED))
+
+
+@pytest.mark.parametrize(("planned", "hand", "count"), [("failed", "done", 1), ("done", "failed", 0)])
+async def test_run_by_hand_does_not_speak_for_the_planned_one(sqlite_db, monkeypatch, planned, hand, count):
+    install(monkeypatch, LATE)
+    await run(planned)
+    await by_hand(hand)
+    await editor_alert.check()
+    assert len(await told()) == count
 
 
 async def test_failure_of_an_earlier_week_is_not_told_today(sqlite_db, monkeypatch):

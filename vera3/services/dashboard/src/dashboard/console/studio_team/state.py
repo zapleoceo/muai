@@ -55,9 +55,9 @@ async def plan_busy(plan: str) -> bool:
         return await repo.plan_busy(session, plan, states)
 
 
-async def last_plan_run(plan: str) -> Row | None:
+async def last_scheduled_run(plan: str) -> Row | None:
     async with _use() as session:
-        return await repo.last_plan_run(session, plan)
+        return await repo.last_scheduled_run(session, plan)
 
 
 async def count_plan_runs(plan: str) -> int:

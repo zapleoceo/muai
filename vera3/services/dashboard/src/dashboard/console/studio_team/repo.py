@@ -72,8 +72,10 @@ async def count_plan_runs(s: AsyncSession, plan: str) -> int:
     return (await s.execute(query)).scalar_one()
 
 
-async def last_plan_run(s: AsyncSession, plan: str) -> dict[str, Any] | None:
-    query = select(Item.body).where(Item.kind == "run", field("plan") == plan).order_by(field("at").desc()).limit(1)
+async def last_scheduled_run(s: AsyncSession, plan: str) -> dict[str, Any] | None:
+    query = select(Item.body).where(
+        Item.kind == "run", field("plan") == plan, Item.body["trigger"].as_string() == "schedule",
+    ).order_by(field("at").desc()).limit(1)
     return await s.scalar(query)
 
 

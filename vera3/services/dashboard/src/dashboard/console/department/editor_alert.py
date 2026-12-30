@@ -25,11 +25,13 @@ from dashboard.console.studio_team import state as st
 
 PLAN = "beer-ai-weekly"
 WATCH, LATE = timedelta(days=1), timedelta(hours=3)  # a run of the plan also lives three hours
+START = timedelta(minutes=30)  # the planned run appears within seconds
 GRACE = timedelta(minutes=10)  # a send begun before midnight gets its answer
 PULT = "https://my.zapleo.com/#department"
 ASK = "напишите DOT «Разберись с выпуском BEER AI»."
 FAILED = "Субботний пост BEER AI не вышел"
 NOT_WRITTEN = (FAILED, f"Редактор не закончил работу, поста нет. В группу ничего не ушло. Что сделать: {ASK}")
+NOT_STARTED = (FAILED, f"Сервер не начал выпуск по расписанию, поста нет. В группу ничего не ушло. Что сделать: {ASK}")
 NO_COVER = (FAILED, f"Пост написан, но обложка не получилась. В группу ничего не ушло. Что сделать: {ASK}")
 NOT_SENT = (FAILED, f"Пост написан, но отправить его не удалось. В группу ничего не ушло. Что сделать: {ASK}")
 UNCLEAR = ("Не знаю, вышел ли субботний пост BEER AI",
@@ -63,9 +65,10 @@ async def _trouble(edition: str, now: datetime) -> tuple[str, str] | None:
     cover = await st.find(editor_cover.KIND, edition)
     if post := await st.find(editor_media.KIND, post_key(edition, CHANNEL)):
         return _post_trouble(post, cover, now)
-    run = await st.last_plan_run(PLAN)
-    if run is None or edition_of(datetime.fromisoformat(run.get("scheduled_at") or run["at"])) != edition:
-        return None
+    # A run by hand is not the edition: it neither replaces the planned one nor speaks for it.
+    run, slot = await st.last_scheduled_run(PLAN), edition_end(now)
+    if run is None or datetime.fromisoformat(run["scheduled_at"]) != slot:
+        return NOT_STARTED if now - slot > START else None
     # A cover is ordered only for an edition worth publishing: without it a finished run is a skip.
     return NOT_WRITTEN if run["state"] == "failed" or (run["state"] == "done" and cover) else None
 
