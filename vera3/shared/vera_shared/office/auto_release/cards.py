@@ -16,7 +16,8 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.auto_release import ACTION, DEPLOYED, HAND_IN, NAME
-from vera_shared.office.auto_release.config import Pull, Rule, known, rule_for
+from vera_shared.office.auto_release.config import Pull, Rule, rule_for
+from vera_shared.office.auto_release.pulls import pulls_of, submitted_pull
 from vera_shared.office.auto_release.words import RETURN, owner_text, rest_of
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
@@ -24,7 +25,6 @@ from vera_shared.room import qa
 from vera_shared.room.after_release import taken_by_server
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
-from vera_shared.room.release_wait import project_repo
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -50,17 +50,6 @@ DROPPED = "dropped"
 ACTS = (MERGING, RETRY, RETRY_AFTER, WAITING, REVERT, UNDOING)
 #: сдачу отменяет взятие, возврат, пауза или новая работа; запись о ходе работы её не отменяет
 _ENDS = ("claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
-
-
-def _pulls(refs: Iterable[Any] | None) -> list[Pull]:
-    urls = [ref.get("ref") or ref.get("url") for ref in refs or () if isinstance(ref, dict)]
-    return [pull for url in urls if (pull := known(url))]
-
-
-def _submitted(row: Task, data: dict[str, Any]) -> Pull | None:
-    """PR из room_task_qa_submit. Чужой проекту карточки PR годится, только если он в ней указан."""
-    pull = data["repo"], data["pr"]
-    return pull if project_repo(row.project) == pull[0].casefold() or pull in _pulls(row.refs) else None
 
 
 @dataclass(frozen=True)
@@ -131,7 +120,7 @@ async def _taken(s: AsyncSession, room: str, *only: Any) -> dict[str, Taken]:
         data, card = event.data or {}, found.setdefault(row.task_id, Taken(row))
         if event.kind == "claimed" and data.get("via") == ACTION:
             card.pulls[data["repo"], data["pr"]] = []
-        elif data.get("action") == HAND_IN and (pull := _submitted(row, data)) and pull not in card.out:
+        elif data.get("action") == HAND_IN and (pull := submitted_pull(row, data)) and pull not in card.out:
             card.pulls.setdefault(pull, [])
             card.dropped.pop(pull, None)
         elif data.get("action") == ACTION and (pull := (data["repo"], data["pr"])) in card.pulls:
@@ -163,9 +152,9 @@ async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pu
     for row, event in rows:
         if event.kind == "review":
             # ссылка, которая уже была при вызове room_task_qa_submit, названный в нём PR не заменяет
-            pull = next((p for p in _pulls(row.refs)[-1:] if p not in before.get(row.task_id, ())), None)
-        elif pull := _submitted(row, event.data):
-            before[row.task_id] = _pulls(event.data.get("refs"))
+            pull = next((p for p in pulls_of(row.refs)[-1:] if p not in before.get(row.task_id, ())), None)
+        elif pull := submitted_pull(row, event.data):
+            before[row.task_id] = pulls_of(event.data.get("refs"))
         if pull and not is_personal(row):
             found[row.task_id] = row, pull
     return list(found.values())

@@ -184,9 +184,8 @@ async def room_inbox(
         policy["rules"] = office_rules.snapshot()
     return {"agent": me, "consumer": consumer, "room": room, **policy,
             **({"development_qa": qa, "qa_instruction": (
-                "Проверка кода в ОТК необязательна: выпуск и закрытие ждут только зелёный полный CI. "
-                "Сдача PR через room_task_qa_submit тоже запускает выпуск. Заключение ничего не держит: "
-                "нужен совет до выпуска, держите PR в черновике. "
+                "Проверки кода в ОТК нет: выпуск и закрытие ждут только зелёный CI. "
+                "Сдача PR через room_task_qa_submit запускает выпуск. "
                 "Если PR уже слит в master, повторно не сливайте и не выкладывайте: проверьте прод и закройте карточку."
             )} if qa else {}),
             "messages": viewed,

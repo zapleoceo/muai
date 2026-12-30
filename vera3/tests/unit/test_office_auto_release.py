@@ -809,12 +809,36 @@ async def _held(db, *, project: str = "muai", refs: tuple[str, ...] = ()) -> Non
 async def test_pr_submitted_to_qa_is_released_without_a_verdict(sqlite_db, hub, case) -> None:
     """В карточке мог остаться прежний PR: выходит тот, что назван в сдаче."""
     await _held(sqlite_db, refs=("muai/pull/5",) if case.startswith("old_ref") else ())
-    assert (await _submit())["status"] == "qa_submitted"
+    assert (await _submit())["status"] == "qa_not_required"
+    assert not await _events(sqlite_db, "qa_submitted")
     if case.endswith("then_review"):
         await _record(sqlite_db, "review")
     hub.run("success")
     await _ticks(hub, 2)
     assert hub.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+
+
+@pytest.mark.parametrize("rule", ["muai", "muai#7", "muai#8", ""])
+async def test_only_a_pr_outside_the_release_goes_to_qa(sqlite_db, monkeypatch, rule) -> None:
+    """PR под автовыпуском виден в карточке и без заявки в ОТК, повторная сдача ссылку не удваивает."""
+    monkeypatch.setenv(ENV, rule)
+    await _held(sqlite_db)
+    answers = [await _submit(), await _submit()]
+    released = rule in ("muai", "muai#7")
+    assert {a["status"] for a in answers} == {"qa_not_required" if released else "qa_submitted"}
+    assert len(await _events(sqlite_db, "qa_submitted")) == (0 if released else 1)
+    assert [r["ref"].rpartition("/")[2] for r in (await _card(sqlite_db)).refs or ()] == (["7"] if released else [])
+
+
+async def test_server_executor_continues_the_pr_submitted_to_the_release(sqlite_db, hub) -> None:
+    await _held(sqlite_db)
+    await _submit()
+    hub.run("failure")
+    await _ticks(hub, 2)
+    async with sqlite_db() as s:
+        past = await pickup_returns(s, "main", "t1")
+    assert (await _card(sqlite_db)).status == "open" and past.rework
+    assert (past.handed.sha, past.handed.pr) == (SHA, "https://github.com/zapleoceo/muai/pull/7")
 
 
 async def test_new_ref_after_a_submission_is_a_later_hand_in(sqlite_db, hub) -> None:
