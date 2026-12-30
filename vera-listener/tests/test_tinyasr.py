@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
+
 from vera_listener.config import Config
 from vera_listener.stitch import Segment
 from vera_listener.tinyasr import TinyASR
