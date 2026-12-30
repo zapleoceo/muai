@@ -143,11 +143,13 @@ class MessageSpool:
                     item.path.unlink(missing_ok=True)
             except Exception as exc:  # noqa: BLE001 — one message must not hold the others
                 item.waits += 1
-                item.attempts += fault_of(exc) is not Fault.OUTAGE
+                outage = fault_of(exc) is Fault.OUTAGE
+                item.attempts += not outage
                 item.due = monotonic() + min(RETRY_MAX_S, RETRY_FIRST_S * 2 ** min(item.waits, 10))
                 log.warning("Telegram message still not saved, attempt %d (%s)",
                             item.waits, type(exc).__name__)
-                self._give_up(name, item, exc)
+                if not outage:
+                    self._give_up(name, item, exc)
                 continue
             if self._waiting.get(name) is item:
                 del self._waiting[name]

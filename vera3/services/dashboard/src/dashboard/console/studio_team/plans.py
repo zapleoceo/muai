@@ -53,7 +53,7 @@ class Plan(ScheduleFields):
     rev: int = Field(ge=0)
     title: Annotated[str, StringConstraints(
         min_length=1, max_length=MAX_TEXT_CHARS, strip_whitespace=True)]
-    steps: list[Step] = Field(min_length=1, max_length=8)
+    steps: list[Step] = Field(min_length=1)
     trigger: Literal["manual", "daily", "workdays", "weekly", "hourly", "interval", "cron"]
     enabled: bool
     priority: Literal["interactive", "batch"] = "batch"

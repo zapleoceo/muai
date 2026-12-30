@@ -84,7 +84,7 @@ async def save_event(chat_id: int, msg_id: int, role: str, content: str,
         "source_event_id": f"tg:{chat_id}:{msg_id}:{role}",
         "account": f"chat:{chat_id}",
         "category": role,
-        "content_text": content[:8000],
+        "content_text": content,
         "occurred_at": (occurred_at or utc_naive_now()).isoformat(),
         "metadata": {
             "chat_id": chat_id,

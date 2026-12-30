@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(__file__), "..", "..", "services", "ingestor-slack", "src"))
@@ -74,7 +74,7 @@ class TestMapping:
         assert _event()["source_event_id"] == "C1:1756200000.000100"
 
     def test_ts_becomes_naive_utc(self):
-        expected = datetime.fromtimestamp(1756200000, tz=timezone.utc).replace(tzinfo=None)
+        expected = datetime.fromtimestamp(1756200000, tz=UTC).replace(tzinfo=None)
         assert parse_ts("1756200000.000100") == expected
 
     def test_authorship_contract_first_line(self):
@@ -135,6 +135,6 @@ class TestMapping:
     def test_bot_message_is_dropped(self):
         assert _event(bot_id="B1") is None
 
-    def test_body_is_capped(self):
+    def test_long_body_is_preserved(self):
         spec = _event(text="я" * 20000)
-        assert len(spec["content_text"]) == 8000
+        assert spec["content_text"].endswith("я" * 20000)

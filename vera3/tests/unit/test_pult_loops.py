@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard import app, background, loops, loops_owner, pult_worker
+from dashboard import app, background, loops, loops_owner, pult_worker, threads_worker
 from dashboard.loops import Loops, Spec, pause
 from dashboard.loops_owner import Owner
 
@@ -200,13 +200,16 @@ async def test_every_loop_of_the_console_marks_its_rest(monkeypatch):
     """Новый цикл с `asyncio.sleep` вместо `pause` служба считала бы зависшим."""
     monkeypatch.setenv("FINANCE_BYBIT_LEDGER", "on")
     monkeypatch.setenv("FINANCIER", "on")
-    names = {spec.name for spec in background.specs(asyncio.Event())}
-    assert len(names) == 14
+    specs = background.specs(asyncio.Event())
+    names = {spec.name for spec in specs}
+    assert len(names) == len(specs) == 15
+    assert [spec.start for spec in specs if spec.name == "threads-refresh"] == [threads_worker.loop]
     assert "office-dependency-ready" in names
     assert "office-dependency-replay" in names
     assert "office-pm" not in names
     folder = Path(loops.__file__).parent
-    for file in ("watchdog_loop", "dependency_ready", "console/prompt_nightly", "console/office_telemetry",
+    for file in ("threads_worker", "watchdog_loop", "dependency_ready", "console/prompt_nightly",
+                 "console/office_telemetry",
                  "console/inbox/worker", "console/inbox/catchup", "console/inbox/finance_worker",
                  "console/studio_team/scheduler", "console/finance/bybit_worker", "console/finance/mono_sync",
                  "console/finance/fx_worker", "console/finance/poster_sync", "console/financier/service"):

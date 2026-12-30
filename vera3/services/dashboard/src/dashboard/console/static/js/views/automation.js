@@ -205,7 +205,7 @@ export function automationView(root, ctx) {
   function edit(rule) {
     const fresh = !rule;
     const kind = select([["time", "По времени"], ["event", "По событию"]], rule?.kind || "time");
-    const title = input("Название", { value: rule?.title || "", maxLength: 160, required: true });
+    const title = input("Название", { value: rule?.title || "", required: true });
     const who = select([["", "Выберите агента"], ...people()], rule?.agent || "");
     const every = select(TIMED_KINDS, rule?.schedule?.kind || "daily");
     const fields = scheduleFields(rule?.schedule || undefined);
@@ -215,7 +215,7 @@ export function automationView(root, ctx) {
     eventKind.setAttribute("list", "auto-kinds");  // у `list` нет сеттера в DOM
     const kinds = h("datalist", { id: "auto-kinds" });
     const match = h("textarea", { rows: 3, spellcheck: false, value: JSON.stringify(rule?.event?.match || {}, null, 2) });
-    const prompt = h("textarea", { rows: 5, maxLength: 20000, required: true, value: rule?.instruction || "",
+    const prompt = h("textarea", { rows: 5, required: true, value: rule?.instruction || "",
       placeholder: "Что сделать и какой результат вернуть" });
     const enabled = h("input", { type: "checkbox", checked: rule ? rule.enabled : true });
     const timeFields = box("stack", label("Как часто", every), fields.node);

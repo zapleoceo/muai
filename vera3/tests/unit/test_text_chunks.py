@@ -29,7 +29,7 @@ def test_empty_and_short():
 def test_chunks_respect_size_and_cover_the_whole_text():
     words = [f"слово{i}" for i in range(2000)]
     text = " ".join(words)
-    chunks = tc.split_chunks(text, size=500, overlap=80, max_chunks=1000)
+    chunks = tc.split_chunks(text, size=500, overlap=80)
     assert all(len(c) <= 500 for c in chunks)
     joined = " ".join(chunks)
     assert all(w in joined for w in words)
@@ -38,7 +38,7 @@ def test_chunks_respect_size_and_cover_the_whole_text():
 
 def test_neighbours_overlap_and_start_on_a_word():
     text = " ".join(f"w{i:04d}" for i in range(600))
-    chunks = tc.split_chunks(text, size=300, overlap=60, max_chunks=100)
+    chunks = tc.split_chunks(text, size=300, overlap=60)
     for a, b in zip(chunks, chunks[1:], strict=False):
         first = b.split(" ")[0]
         assert first in a.split(" "), "у соседей нет общего слова"
@@ -55,19 +55,22 @@ def test_cut_prefers_paragraph_then_sentence():
 
 def test_unicode_is_never_split_inside_a_character():
     text = "😀кот🐈 " * 1000
-    chunks = tc.split_chunks(text, size=333, overlap=40, max_chunks=100)
+    chunks = tc.split_chunks(text, size=333, overlap=40)
     assert chunks and all(isinstance(c, str) for c in chunks)
     assert all(c.encode("utf-8").decode("utf-8") == c for c in chunks)
     assert all(set(c) <= set("😀кот🐈 ") for c in chunks)
 
 
 def test_text_without_spaces_is_cut_by_window_and_progresses():
-    chunks = tc.split_chunks("x" * 5000, size=1000, overlap=100, max_chunks=100)
+    chunks = tc.split_chunks("x" * 5000, size=1000, overlap=100)
     assert len(chunks) == 6 and all(len(c) <= 1000 for c in chunks)
 
 
-def test_chunk_limit_per_event():
-    assert len(tc.split_chunks("слово " * 50_000)) == tc.MAX_CHUNKS
+def test_chunks_cover_long_event():
+    text = "".join(f"{i:05d}" for i in range(40_000))
+    chunks = tc.split_chunks(text)
+    assert max(map(len, chunks)) <= tc.CHUNK_CHARS
+    assert chunks[0] + "".join(chunk[tc.CHUNK_OVERLAP:] for chunk in chunks[1:]) == text
 
 
 def test_overlap_must_be_smaller_than_size():
@@ -75,10 +78,8 @@ def test_overlap_must_be_smaller_than_size():
         tc.split_chunks("abc", size=10, overlap=10)
 
 
-def test_limits_cover_the_content_ceiling():
-    step = tc.CHUNK_CHARS - tc.CHUNK_OVERLAP
-    assert tc.MAX_CHUNKS * step >= tc.MAX_CONTENT_CHARS * 0.95
-    assert tc.CHUNK_THRESHOLD < tc.LLM_EXCERPT_CHARS < tc.MAX_CONTENT_CHARS
+def test_model_limits():
+    assert 0 <= tc.CHUNK_OVERLAP < tc.CHUNK_CHARS < tc.CHUNK_THRESHOLD < tc.LLM_EXCERPT_CHARS
 
 
 def test_needs_chunks_threshold():
@@ -97,7 +98,7 @@ def test_llm_excerpt_keeps_head_and_tail_within_limit():
 
 
 def test_clip_content():
-    assert len(tc.clip_content("y" * 50_000)) == tc.MAX_CONTENT_CHARS
+    assert tc.clip_content("y" * 50_000) == "y" * 50_000
     assert tc.clip_content("abc") == "abc"
 
 

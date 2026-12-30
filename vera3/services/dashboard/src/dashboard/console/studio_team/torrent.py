@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 from fastapi import HTTPException
-from vera_shared.hub import agent_tools
 from vera_shared.redact_view import redact_view
 
 PROFILE = "staff-torrent-search"
@@ -44,24 +45,30 @@ def query_for(task: str) -> str:
     return " ".join(dict.fromkeys(terms))
 
 
-def download_reference(row: dict) -> dict[str, str]:
-    magnet = row.get("magnet_uri")
-    if isinstance(magnet, str):
-        uri = urlsplit(magnet)
-        hashes = parse_qs(uri.query).get("xt", [])
-        if uri.scheme == "magnet" and any(
-            re.fullmatch(r"urn:btih:(?:[0-9a-f]{40}|[a-z2-7]{32})", h, re.I) for h in hashes
-        ):
-            return {"magnet_uri": magnet}
-    url = row.get("torrent_url")
-    if not isinstance(url, str):
-        return {}
-    parsed = urlsplit(url)
-    if (parsed.scheme == "https" and parsed.netloc == row["source"]
-            and not parsed.query and not parsed.fragment
-            and parsed.path.endswith("/" + str(row.get("name")) + ".torrent")):
-        return {"torrent_url": url}
-    return {}
+def download_reference(row: dict) -> dict[str, str | None]:
+    references: dict[str, str | None] = {"magnet_uri": None, "torrent_url": None}
+    for key in references:
+        value = row.get(key)
+        if not isinstance(value, str):
+            continue
+        try:
+            uri = urlsplit(value)
+            if key == "magnet_uri":
+                hashes = parse_qs(uri.query).get("xt", [])
+                valid = uri.scheme == "magnet" and any(
+                    re.fullmatch(r"urn:btih:(?:[0-9a-f]{40}|[a-z2-7]{32})", h, re.I)
+                    for h in hashes
+                )
+            else:
+                valid = (uri.scheme == "https" and uri.netloc in HOSTS
+                         and uri.netloc == row.get("source")
+                         and not uri.query and not uri.fragment
+                         and uri.path.endswith("/" + str(row.get("name")) + ".torrent"))
+        except ValueError:
+            continue
+        if valid:
+            references[key] = value
+    return references
 
 
 def byte_count(match: re.Match) -> Decimal:
@@ -92,20 +99,39 @@ def matches(task: str, row: dict) -> bool:
     return True
 
 
-async def context(task: str) -> str:
-    reply = await agent_tools.call_tool("persona:" + PROFILE, TOOL, {"query": query_for(task)})
-    if reply.get("isError") is not False:
-        raise HTTPException(503, "Поиск раздач недоступен. Проверьте право профиля и состояние Хаба")
-    try:
-        data = json.loads(reply["content"][0]["text"])
-        rows = [r for r in data["results"] if matches(task, r)]
-        fields = ("name", "category", "size", "date", "seeders", "source", "provenance")
-        with_reference = [
-            {**{k: row.get(k) for k in fields}, **reference} for row in rows
-            if (reference := download_reference(row))
-        ]
-        sources = data["sources"]
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(502, "Хаб вернул неполные метаданные поиска") from exc
-    return json.dumps({"results": with_reference, "sources": sources,
-                       "matches_without_reference": len(rows) - len(with_reference)}, ensure_ascii=False)
+async def queue_delivery(row: dict) -> dict:
+    token = os.environ.get("NAS_QUEUE_PRODUCER_TOKEN")
+    if not token:
+        raise HTTPException(503, "Доступ агента к очереди NAS не настроен")
+    reference = row.get("torrent_url")
+    if not reference:
+        hashes = parse_qs(urlsplit(row["magnet_uri"]).query).get("xt", [])
+        if len(hashes) != 1 or not re.fullmatch(r"urn:btih:[0-9a-f]{40}", hashes[0], re.IGNORECASE):
+            raise HTTPException(422, "Нет подтверждённого magnet для Download Station")
+        reference = "magnet:?xt=" + hashes[0].lower()
+    async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+        try:
+            response = await client.post(
+                "https://dima.veranda.my/v1/nas-queue/jobs",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"torrent_url": reference},
+            )
+            if response.status_code == 422:
+                raise HTTPException(422, "Шлюз не подтвердил официальную раздачу для NAS")
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "Шлюз не подтвердил постановку в очередь NAS") from exc
+    return response.json()
+
+
+async def context(task: str | list[str]) -> str:
+    from dashboard.console.studio_team.torrent_batch import search_batch
+
+    result = await search_batch(task)
+    if not isinstance(task, str) or not task.startswith("В Download Station:"):
+        return result
+    data = json.loads(result)
+    items = data["items"]
+    if len(items) == 1 and items[0]["status"] != "error" and items[0]["download_reference"]:
+        data["delivery"] = await queue_delivery(items[0]["candidate"])
+    return json.dumps(data, ensure_ascii=False)

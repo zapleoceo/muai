@@ -169,11 +169,20 @@ async def test_nested_sums_open_as_separate_operations(served, chromium, width):
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         history = view.get_by_role("region", name="История транзакций")
-        await history.get_by_text("Другие суммы в письме · 1", exact=True).wait_for()  # под проведённой операцией
+        async def unfold():
+            await history.locator(".fin-more > summary").first.wait_for()
+            await page.wait_for_load_state("networkidle")  # догрузка перерисовывает список
+            for summary in await history.locator(".fin-more > summary").all():
+                await summary.click()
+
+        await unfold()
+        await history.get_by_text("Другие суммы в письме · 1", exact=True).wait_for()  # в подробностях проведённой операции
         await view.get_by_role("button", name="На разбор", exact=True).click()
+        await history.get_by_text("Требует подтверждения", exact=False).first.wait_for()
+        assert await history.locator(".fin-entry").count() == 2
+        await unfold()
         others = history.get_by_text("Другие суммы в письме · 2", exact=True)
         await others.wait_for()
-        assert await history.locator(".fin-entry").count() == 2
         assert await history.get_by_text("Копии · 1", exact=True).count() == 1
         await browser.shot(page, f"synthetic-finance-nested-closed-{width}")
         await others.click()
