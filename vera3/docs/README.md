@@ -186,6 +186,7 @@
 | [office-pm-blocks.md](./office-pm-blocks.md) | Как PM снимает блокировки по правилам |
 | [office-pm-quick-intake.md](./office-pm-quick-intake.md) | Первый проход PM по новым поручениям Room |
 | [office-pm-recovery.md](./office-pm-recovery.md) | Восстановление подготовки ТЗ PM |
+| [office-text-lengths.md](./office-text-lengths.md) | Длинный текст в карточках, сообщениях и формах Офиса: единая техническая граница |
 | [office-pm-model-selection.md](./office-pm-model-selection.md) | Выбор модели и допуск исполнителя PM |
 | [pm-release-fairness.md](./pm-release-fairness.md) | Очерёдность проверки PR в ожидании выпуска |
 | [tasks/office-pm-completion-agents-tokens-20261228.md](./tasks/office-pm-completion-agents-tokens-20261228.md) | Проверка результата и следующего действия в Офисе |

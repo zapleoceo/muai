@@ -251,7 +251,7 @@ async def test_owner_cancels_waiting_connected_card_only_once(sqlite_db, base):
         assert (await guest.post(url, json=body)).status_code == 401
     async with client(app) as c:
         assert (await c.post(url, json=body, headers={"origin": "https://elsewhere.test"})).status_code == 403
-        assert (await c.post(url, json={"reason": "x" * 2001})).status_code == 422
+        assert (await c.post(url, json={"reason": "x" * 200_001})).status_code == 422
         assert {"pause", "wait_resolve", "cancel"} <= set((await c.get(path)).json()["actions"])
         assert (await c.post(url, json=body)).status_code == 200
         assert (await c.post(url, json=body)).status_code == 200
@@ -275,6 +275,22 @@ async def test_protected_guards_on_both_url_groups(sqlite_db):
         assert (await c.post(base + "protected_branch", json=body)).status_code == 409
         rollback = {"to_version": 1, "reason": "Тест", "expected_version": 2}
         assert (await c.post(base + "protected_branch/rollback", json=rollback)).status_code == 200
+
+
+@pytest.mark.parametrize("size", [30_000, 200_000])
+async def test_long_studio_text_survives_validation_and_storage(sqlite_db, size):
+    from dashboard.console.studio_team import plans
+
+    text = "я" * size
+    step = plans.Step(agent="iris", prompt=text)
+    policy = plans.Policy(rev=0, role="Редактор", department="Новости", sources=[], peers=[], rules=text)
+    plan = plans.Plan(rev=0, title=text, steps=[step], trigger="manual", enabled=False)
+    assert policy.rules == step.prompt == plan.title == text
+    async with client(console_app()) as c:
+        response = await c.post(PATH, json={**AGENT, "zone": None, "persona": text})
+        assert response.status_code == 200, response.text
+        assert response.json()["persona"] == text
+        assert (await builder.get_agent_view("iris"))["persona"] == text
 
 
 async def test_torrent_studio_run_pins_subscription(sqlite_db, monkeypatch):

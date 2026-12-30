@@ -6,7 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import pm_engine
-from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.office.pm_recovery import stopped
@@ -21,7 +20,6 @@ from vera_shared.timeutil import utc_naive_now
 
 PREFIX = "pm-lack-"
 CANCELLED_RECHECK = "pm_improvement_cancelled"
-MAX_LACK = 1000
 _SOURCE = "room_task:"
 _RIGHTS = ("Выдачу прав, деньги и сообщения людям решает владелец: если без этого нельзя, задайте ему один вопрос "
            "в этой карточке.")
@@ -40,11 +38,11 @@ async def open_ones(db: AsyncSession, project: str | None) -> dict[str, str]:
 
 
 def _step(task_id: str, lack: str, reason: str) -> str:
-    """The reason takes the room that is left: a longer text is refused and the card never opens."""
-    head = f"Исполнителю карточки {task_id} не хватает: {lack[:MAX_LACK]}\nПричина остановки: "
+    """Keep the executor blocker intact in the follow-up card."""
+    head = f"Исполнителю карточки {task_id} не хватает: {lack}\nПричина остановки: "
     tail = ("\nСделать так, чтобы это было у исполнителей и дальше, а не только для одной карточки. "
             f"Готово, когда {task_id} можно продолжить, и это проверено. {_RIGHTS}")
-    return head + reason[:NEXT_ACTION_MAX - len(head) - len(tail)] + tail
+    return head + reason + tail
 
 
 async def link(db: AsyncSession, task: Task, block: int, ref: str, lack: str, reason: str) -> str:
@@ -53,7 +51,7 @@ async def link(db: AsyncSession, task: Task, block: int, ref: str, lack: str, re
     if not ref:
         lack = redact_view(lack)
         await open_in_session(
-            db, room=task.room, task_id=key, agent=pm_engine.PM, title=f"Доработка: {lack}"[:200],
+            db, room=task.room, task_id=key, agent=pm_engine.PM, title=f"Доработка: {lack}",
             project=task.project, priority=task.priority, auto_pickup=True, responsible=PM_WAITING_ASSIGNEE,
             next_action=_step(task.task_id, lack, redact_view(reason)),
             refs=[{"kind": "source", "ref": f"{_SOURCE}{task.task_id}"}])
@@ -103,7 +101,7 @@ async def read_again(db: AsyncSession, task: Task, link_event: int) -> None:
     ).order_by(Event.id.desc()).limit(1))
     text = "Связанная доработка отменена. Уточните, что осталось выполнить в исходной карточке."
     if original:
-        text += f"\nИсходная причина остановки: {redact_view(original)[:MAX_LACK]}"
+        text += f"\nИсходная причина остановки: {redact_view(original)}"
     await record_event(db, room=task.room, task_id=task.task_id, kind="blocked", agent=pm_engine.PM,
                        source_kind=SERVICE, fencing_token=task.fencing_token, text=text,
                        data={"action": CANCELLED_RECHECK, "link_event": link_event})

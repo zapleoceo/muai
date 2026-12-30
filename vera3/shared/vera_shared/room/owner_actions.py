@@ -17,10 +17,11 @@ from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound, _locked, task_dict
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.timeutil import utc_naive_now
 
 OWNER_AGENT = "owner"
-MAX_REASON = 2000
+MAX_REASON = MAX_TEXT_CHARS
 
 
 def _clean_reason(reason: str) -> str:

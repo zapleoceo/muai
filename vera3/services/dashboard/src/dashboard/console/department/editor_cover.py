@@ -19,6 +19,7 @@ from pydantic import Field, field_validator
 from vera_shared.beer_ai import edition_of, visible_problem
 from vera_shared.llm.agent_registry import prepare_payload
 from vera_shared.llm.subscription_route import only_these
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import studio_broker
 from dashboard.console.studio_team import state as st
@@ -54,17 +55,17 @@ def after(seconds: int) -> str:
 class Order(Form):
     """What the picture shows. The descriptions are the rules the editor sees."""
 
-    story: Annotated[str, Field(min_length=20, max_length=300, description=(
+    story: Annotated[str, Field(min_length=20, max_length=MAX_TEXT_CHARS, description=(
         "Главная новость выпуска одним предложением: кто, что сделал и что изменилось"))]
-    anchors: Annotated[list[Annotated[str, Field(min_length=3, max_length=120)]], Field(
+    anchors: Annotated[list[Annotated[str, Field(min_length=3, max_length=MAX_TEXT_CHARS)]], Field(
         min_length=2, max_length=3, description=(
             "Конкретные видимые предметы или события из этой новости, по которым её узнают без подписи. "
             "Пример для новости о видеоиграх: игровой персонаж на экране ноутбука, а не настольная игра"))]
-    scene: Annotated[str, Field(min_length=20, max_length=600, description=(
+    scene: Annotated[str, Field(min_length=20, max_length=MAX_TEXT_CHARS, description=(
         "Один момент из жизни, как на репортажном фото: где это происходит, что человек делает с предметом новости, "
         "свет. Человек со спины или без узнаваемого лица. Не метафора, не общий рабочий стол, не монитор "
         "со схемой, окнами или этапами работы"))]
-    headline: Annotated[str, Field(min_length=3, max_length=60, description=(
+    headline: Annotated[str, Field(min_length=3, max_length=MAX_TEXT_CHARS, description=(
         "Короткий русский заголовок картинки по главной мысли готового текста. "
         "Пиши AI латиницей, не показывай адреса ссылок"))]
 

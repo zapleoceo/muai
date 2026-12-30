@@ -9,6 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import broker_api, session
 from dashboard.console.actions import require_same_origin
@@ -65,7 +66,7 @@ class _Add(BaseModel):
     model: str = Field(min_length=3, max_length=160)
     price: _Price | None = None
     abilities: _Abilities
-    note: str = Field(default="", max_length=500)
+    note: str = Field(default="", max_length=MAX_TEXT_CHARS)
 
 
 class _Edit(BaseModel):

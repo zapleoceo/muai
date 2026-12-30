@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from vera_shared.redact import redact_secrets
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 DESTINATION = "office-closure-sender"
 MAGIC = "OFFICE_CLOSURE_PERMIT_V1"
@@ -45,12 +46,12 @@ def _unique_pairs(pairs: list[tuple[str, str]]) -> dict[str, str]:
 
 def parse_room_permit(body: str, message_id: str, now: datetime) -> RoomPermit:
     match = ID_PATTERN.fullmatch(message_id)
-    if not match or not body.startswith(PREFIX) or len(body) > 4000:
+    if not match or not body.startswith(PREFIX) or len(body) > MAX_TEXT_CHARS:
         raise ValueError("invalid closure permit envelope")
     try:
         params = json.loads(body[len(PREFIX):], object_pairs_hook=_unique_pairs)
         if (type(params) is not dict or set(params) != _FIELDS
-                or any(type(value) is not str or not 1 <= len(value.strip()) <= 500
+                or any(type(value) is not str or not 1 <= len(value.strip()) <= MAX_TEXT_CHARS
                        for value in params.values())):
             raise ValueError("invalid fields")
         for value in params.values():

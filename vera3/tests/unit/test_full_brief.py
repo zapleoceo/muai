@@ -4,7 +4,8 @@ from console_kit import client, console_app
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.full_brief import ACTION, HEAD, WRITER, card_step, whole_step
+from vera_shared.office.full_brief import ACTION, HEAD, WRITER, whole_step
+from vera_shared.office.full_brief import legacy_card_step as card_step
 from vera_shared.room.task_card import read_card
 from vera_shared.room.task_events import record_event
 

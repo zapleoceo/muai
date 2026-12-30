@@ -54,7 +54,6 @@ log = logging.getLogger(__name__)
 EVERY_S = 60.0
 #: GitHub вливает master за секунды; дольше — не влил
 MERGE_WAIT = timedelta(minutes=10)
-MAX_NOTE = 4000
 NO_CI = "Итог CI исходного PR не получен"
 DENIED = ("GitHub не дал влить master в ветку красного PR. Токену Офиса нужно право Pull requests: Read and write "
           "на репозиторий {repo}. Пока его нет, красные PR возвращаются исполнителю без вливания. "
@@ -113,7 +112,7 @@ async def _finish(card: _Card, line: str) -> bool:
 
 async def _checked(s: AsyncSession, row: RoomTaskRow, line: str) -> None:
     clear_holder_wait(row)
-    row.note = f"{line}. {row.note or ''}"[:MAX_NOTE]
+    row.note = f"{line}. {row.note or ''}"
     await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated",
                        source_kind=SERVICE, text=line, data={"action": "ci_checked"})
 

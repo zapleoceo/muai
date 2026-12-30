@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from vera_shared import control
 from vera_shared.office.agents import builder
 from vera_shared.office.agents.draft import InvalidDraft, agent_draft_from
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
@@ -29,14 +30,14 @@ class AgentForm(Form):
     name: str = Field(min_length=1, max_length=128)
     model: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$")
     zone: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[^\r\n]+$")
-    persona: str = Field(min_length=1, max_length=20_000)
+    persona: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     active: bool = False
 
 
 class RunForm(Form):
     policy_rev: int = Field(default=0, ge=0)
     version: int = Field(ge=1)
-    prompt: str = Field(min_length=1, max_length=20_000)
+    prompt: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     priority: Literal["batch", "interactive"]
     request_id: str = Field(pattern=r"^[a-f0-9-]{36}$")
 
@@ -75,8 +76,8 @@ async def studio_save(agent_id: AgentId, body: AgentForm) -> dict[str, Any]:
     persona = body.persona.strip()
     if body.zone:
         persona = f"Зона ответственности: {body.zone.strip()}\n{persona}"
-    if len(persona) > 20_000:
-        raise HTTPException(422, "Сократите промпт до 20 000 символов")
+    if len(persona) > MAX_TEXT_CHARS:
+        raise HTTPException(422, f"Промпт превышает технический предел {MAX_TEXT_CHARS} символов")
     try:
         draft = agent_draft_from(agent_id, {"app": "vera", "model": body.model,
                                             "name": body.name.strip(), "persona": persona,

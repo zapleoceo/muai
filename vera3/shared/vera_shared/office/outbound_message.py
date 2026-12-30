@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
+from vera_shared.text_limits import MAX_TEXT_CHARS
+
 KIND = "metadata_updated"
 DUET, DOT = "claude-duet", "dot"
 CHECKERS = (DUET, DOT)
@@ -17,7 +19,7 @@ CHECK_LIFE = timedelta(hours=24)
 PREPARED, CHECKED, REFUSED, STARTED = "prepared", "checked", "refused", "started"
 SENT, FAILED, UNKNOWN = "sent", "failed", "unknown"
 OUTCOMES = (SENT, FAILED, UNKNOWN)
-MAX_LABEL, MAX_NOTE = 60, 300
+MAX_LABEL, MAX_NOTE = 60, MAX_TEXT_CHARS
 ZALO, WHATSAPP = "zalo", "whatsapp"
 #: Отправляет сам сервер на шаге start, поэтому у заявки есть request_id.
 SERVER_SENT = (ZALO, WHATSAPP)

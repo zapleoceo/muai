@@ -1,7 +1,6 @@
 """Studio quota, source outages and timeout cancellation preserve autonomous progress."""
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -111,18 +110,19 @@ async def test_timeout_cancels_broker_and_retries_failed_cancellation(broker, mo
     assert broker.cancelled == [1] and (await st.require("run", row["id"]))["state"] == "failed"
 
 
-async def test_large_source_is_truncated_valid_json_and_used(broker, monkeypatch):
+async def test_large_source_is_complete_and_used(broker, monkeypatch):
     row = await ready()
     policy = await st.policy("staff-prism")
     await st.put("policy", policy["id"], {**policy, "sources": ["queue"]})
     monkeypatch.setitem(sources.READERS, "queue", AsyncMock(return_value={"records": ['\\"текст' * 20000]}))
     monkeypatch.setattr(sources, "collect", COLLECT)
     data = await sources.collect(["queue"])
-    assert data["truncated"] and len(json.dumps(data, ensure_ascii=False)) <= 30000
+    assert data["queue"]["records"] == ['\\"текст' * 20000]
     await scheduler.advance_runs()
     await scheduler.advance_runs()
     assert (await st.require("run", row["id"]))["state"] == "done"
-    assert "truncated" in broker.calls[0][1]
+    assert "текст" in broker.calls[0][1]
+    assert "truncated" not in broker.calls[0][1]
 
 
 async def test_handoff_after_quota_uses_previous_successful_step(broker, monkeypatch):

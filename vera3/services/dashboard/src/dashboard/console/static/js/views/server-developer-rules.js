@@ -6,7 +6,7 @@ const LONG = "white-space:pre-wrap;overflow-wrap:anywhere";
 
 function editor(rule, reload) {
   const status = h("small", {role:"status"});
-  const field = h("textarea", {rows:6, required:true, maxLength:20000, value:rule.prompt});
+  const field = h("textarea", {rows:6, required:true,  value:rule.prompt});
   const run = (el, work) => pending(el, async () => {
     status.textContent = "";
     try { await work(); } catch (err) { status.textContent = err.message; }
