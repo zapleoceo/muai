@@ -231,7 +231,7 @@ export const store = {
     for (const r of resources.values()) {
       if (topic !== "*" && !r.spec.topics.includes(topic)) continue;
       if (topic === "*") {
-        jobs.push(r.listeners.size ? background(r) : Promise.resolve(r.stale = true));
+        jobs.push(r.listeners.size ? full(r) : Promise.resolve(r.stale = true));
         continue;
       }
       const known = r.seen[topic];

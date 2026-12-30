@@ -133,18 +133,20 @@ async def _board_items(s: AsyncSession, now: datetime, predicate=True) -> list[T
 _board = SharedRead[list[TaskItem]]()
 
 
-async def _shared_board(now: datetime) -> list[TaskItem]:
+async def _shared_board(now: datetime, revision: int | None = None) -> list[TaskItem]:
     """The board for readers of one journal revision: polls that overlap share one computation."""
     async def build() -> list[TaskItem]:
         async with get_session() as s:
             return await _board_items(s, now)
-    async with get_session() as s:
-        revision = await live_repo.last_event_id(s)
+    if revision is None:
+        async with get_session() as s:
+            revision = await live_repo.last_event_id(s)
     return await _board.get(revision, build)
 
 
-async def load_board(now: datetime) -> tuple[dict[str, list[TaskItem]], int]:
-    items = await _shared_board(now)
+async def load_board(now: datetime, revision: int | None = None) -> tuple[dict[str, list[TaskItem]], int]:
+    """revision: the journal cursor the caller has just read, so that it is not read twice."""
+    items = await _shared_board(now, revision)
     async with get_session() as s:
         return split_tabs(items), await _completed_count(s, items)
 
