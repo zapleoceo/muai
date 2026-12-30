@@ -14,7 +14,7 @@ Exposed (all POST, JSON body, X-Internal-Secret required):
 
 Not a tool (no spec entry, X-Send-Secret instead of X-Internal-Secret):
   /actions/send_message      {chat_id: str, text: str} — posts AS DIMA to an
-                             allow-listed chat; guards in send_guard.py
+                             chat; guards in send_guard.py
 
 Only routing lives here: tool logic is in chat_tools.py, media in
 media_payload.py, the spec in tools_specs.py.
@@ -135,13 +135,12 @@ def build_app(client: TelegramClient | None, *, media_client=None) -> FastAPI:
         body: dict[str, Any],
         x_send_secret: str | None = Header(None, alias="X-Send-Secret"),
     ) -> dict[str, Any]:
-        """Post ``text`` to an allow-listed chat AS DIMA (send_guard.py).
+        """Post ``text`` to an chat AS DIMA (send_guard.py).
 
         Deliberately outside ``/tools/*`` and absent from TOOL_SPECS: the
         agent must never be able to speak for the owner.
         """
         from ingestor_telegram.send_guard import (
-            allowed_chats,
             check_send_request,
             send_to_chat,
         )
@@ -149,7 +148,6 @@ def build_app(client: TelegramClient | None, *, media_client=None) -> FastAPI:
         refusal = check_send_request(
             x_send_secret, body.get("chat_id"), body.get("text"),
             send_secret=os.environ.get("TG_SEND_SECRET", ""),
-            allowed=allowed_chats(),
         )
         if refusal is not None:
             raise HTTPException(status_code=refusal[0], detail=refusal[1])

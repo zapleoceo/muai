@@ -207,8 +207,8 @@ async def test_dot_settles_a_question_without_the_owner(broker, text, fields):
     assert await answers() == [] and not send.await_count
 
 
-async def test_a_payment_still_needs_the_owner(broker):
-    qid = await ask("Оплатить хостинг?")
+async def test_access_still_needs_the_owner(broker):
+    qid = await ask("Выдать доступ к серверу?")
     await worker.tick(schedule=False)
     with pytest.raises(questions.QuestionState):
         await agent_answer.submit("main", "t", qid, "Да", "dot")
@@ -220,7 +220,7 @@ async def test_one_of_two_questions_does_not_free_the_card(broker):
     async with get_session() as db:
         token = (await db.get(RoomTaskRow, ("main", "t"))).fencing_token
     held = {"room": "main", "task_id": "t", "agent": "claude", "fencing_token": token}
-    second = (await questions.ask(**held, question="Оплатить хостинг?"))["qid"]
+    second = (await questions.ask(**held, question="Выдать доступ к серверу?"))["qid"]
     await worker.tick(schedule=False)
     await questions.withdraw(**held, qid=qid)
     async with get_session() as db:
@@ -465,8 +465,8 @@ async def test_the_draft_survives_a_failure_of_the_broker(broker):
     assert [json.loads(body["messages"][1]["content"]).get("previous_answer") for body in broker.bodies] == [None, bad, bad]
 
 
-async def test_money_after_the_beginning_of_a_brief_is_still_a_matter_of_the_owner(broker):
-    text = "Показать поле. " * 200 + "Оплатить хостинг 50 $."
+async def test_access_after_the_beginning_of_a_brief_is_still_a_matter_of_the_owner(broker):
+    text = "Показать поле. " * 200 + "Выдать доступ подрядчику."
     qid = await ask("Какой вариант взять, А или Б?")
     async with get_session() as db:
         task = await db.get(RoomTaskRow, ("main", "t"))

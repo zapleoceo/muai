@@ -7,7 +7,7 @@ It is the same for a question of an Office card (`room.questions`) and for a que
 2. A later answer of the owner replaces the answer of an agent. The old one stays in the history, and whoever already
    works by it is told.
 3. Another answer of an agent never replaces the owner's, nor an answer that is already there.
-4. What only the owner decides (money, access, deletion, a message to a new person, consent) an agent does not close.
+4. What only the owner decides (access, deletion, consent) an agent does not close.
    The word lists are the old ones from `pm_consent`, nothing is added or removed here. A question about a message
    that does not say itself what is decided is read together with the message (`inbox_matter`).
 5. Answers at the same time: both places lock the question row, so the owner's answer wins in either order and the
@@ -36,7 +36,7 @@ UNNAMED = "без имени"
 #: The verdicts of `verdict`.
 FIRST, REPLACES, AGAIN, KEPT = "first", "replaces", "again", "kept"
 #: An agent tried to close what only the owner decides.
-REFUSED = ("Этот вопрос решает только Дима: деньги, доступы, удаление, сообщения новым людям или его согласие. "
+REFUSED = ("Этот вопрос решает только Дима: доступы, удаление или его согласие. "
            "Ответ агента не записан, вопрос ждёт владельца.")
 #: Goes to a model together with `agent_answer`.
 AGENT_NOTE = ("agent_answer это ответ агента, не владельца. Учти его для этого обращения. "

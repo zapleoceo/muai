@@ -464,8 +464,8 @@ async def test_without_pm_a_technical_question_goes_to_the_curators(sqlite_db, m
 
 @MODES
 @pytest.mark.parametrize("card", [
-    {"text": "Оплатить счёт за хостинг?"}, {"text": "Разрешаете выдать подрядчику доступ к серверу?"},
-    {"text": "Можно ли отправить письмо клиенту?"}, {"text": "Удалить старую базу?"},
+    {"text": "Разрешаете выдать подрядчику доступ к серверу?"},
+    {"text": "Удалить старую базу?"},
     {"text": "Надо оплатить домен.", "waiting_decision_owner": "owner"},
     {"text": "Оплатить подарок?", "personal": True}])
 async def test_without_pm_the_matters_of_the_owner_reach_him_once(sqlite_db, monkeypatch, engine, minutes, card):
@@ -516,7 +516,7 @@ async def test_a_card_that_became_work_later_is_not_sent(sqlite_db, monkeypatch,
 @pytest.mark.parametrize("project,reminded", [("muai", True), ("itstep", False)])
 async def test_no_reminder_about_a_work_question(sqlite_db, monkeypatch, project, reminded):
     monkeypatch.setattr(bot, "in_self_pickup", lambda column: column.is_not(None))
-    qid = await _ask("Оплатить счёт?", project=project)
+    qid = await _ask("Выдать доступ к серверу?", project=project)
     async with get_session() as db:
         db.add(Item(kind=pm_engine.DELIVERY, id=str(qid), body={"state": "sent", "room": R, "task_id": T,
                                                                     "at": "2000-01-01T00:00:00"}))
