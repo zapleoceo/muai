@@ -13,7 +13,7 @@ from vera_shared.room.office_report import owner_result_text
 
 RETURN = "Возврат на доработку:"
 _RESULT = re.compile(r"^\W*Итог для владельца:\W*(\S.*)$", re.IGNORECASE | re.MULTILINE)
-_REST = re.compile(r"^\W*Не закрывать:\W*(\S.*)$", re.IGNORECASE | re.MULTILINE)
+_REST = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?Не закрывать:[ \t]*(\S[^\r\n]*)\r?$", re.IGNORECASE | re.MULTILINE)
 PLAIN = "Изменение по этой карточке проверено, выпущено и работает."
 
 
