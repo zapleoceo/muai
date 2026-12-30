@@ -125,11 +125,11 @@ async def _vera_approvals() -> dict[str, Count]:
 
 @source("finance")
 async def _finance() -> dict[str, Count]:
-    """Операции на разбор, вопросы и предложения Финансов: то же, что числа в их меню."""
+    """Операции на разбор и вопросы Финансиста: то же, что числа в меню Финансов."""
     numbers = await review_queue.counts()
-    if numbers["questions"] is None or numbers["proposals"] is None:
+    if numbers["questions"] is None:
         raise SourceUnavailable("finance")
-    return {"finance": Count(questions=numbers["review"] + numbers["questions"] + numbers["proposals"])}
+    return {"finance": Count(questions=numbers["review"] + numbers["questions"])}
 
 
 async def _read(sections: tuple[str, ...], read: Source) -> tuple[dict[str, Count], list[str]]:

@@ -23,9 +23,8 @@
 `threads_location_tagging`, `threads_manage_insights`, `threads_manage_mentions`,
 `threads_manage_replies`, `threads_profile_discovery`, `threads_read_replies`,
 `threads_share_to_instagram`. Включённая в Meta функция Trending Topics не является
-отдельным разрешением OAuth. Перед сохранением токена сервер проверяет через
-Meta, что он действителен, принадлежит этому приложению и получил все 11 прав.
-При неполном согласии подключение не считается успешным.
+отдельным разрешением OAuth. Токен, выданный Meta, сохраняется сразу. Если какого-то
+права не хватает, откажет только его операция, остальные работают.
 
 Адреса в кабинете Meta должны в точности совпадать с обработчиками:
 

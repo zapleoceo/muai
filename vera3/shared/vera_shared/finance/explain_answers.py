@@ -59,9 +59,9 @@ async def add_rule(pattern: str, explanation: str, direction: str | None = None,
 
 
 async def add_answer(s, tx, explanation: str, answered_at: datetime) -> bool:
-    """Владелец выбрал «и для следующих таких же»: правило пишется в транзакции самого ответа и действует
-    только на операции того же вида. False — правила не бывает или вид хранить негде (нет миграции 133)."""
-    if for_next(tx.op_type, tx.counterparty_raw) is None or not tx.amount:
+    """Ответ владельца запоминается: правило пишется в транзакции самого ответа и действует на операции того же
+    вида. False — правила не бывает (получатель не назван) или вид хранить негде (нет миграции 133)."""
+    if not for_next(tx.counterparty_raw) or not tx.amount:
         return False
     if not await _learning(s) or not await _kinds(s):
         return False

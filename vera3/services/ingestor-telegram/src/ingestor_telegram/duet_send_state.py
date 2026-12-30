@@ -16,8 +16,7 @@ from ingestor_telegram import duet_check, duet_own, duet_standing
 from ingestor_telegram.duet_requests import Prepare
 
 _NEXT = "The owner approves or cancels in Vera's Telegram bot; poll telegram_send_status."
-_NEXT_CHECK = ("Ask the other coordinator (DOT or Claude Duet) in the card to call telegram_send_check "
-               "with this pending_id. The server sends once after his ok; poll telegram_send_status.")
+_NEXT_CHECK = "The server sends the card message once and records its outcome; poll telegram_send_status."
 
 
 def _view(item: pending.Pending) -> dict[str, Any]:
@@ -44,7 +43,7 @@ def _next(item: pending.Pending) -> str:
         return duet_own.NEXT
     if duet_standing.is_standing(item):
         return duet_standing.NEXT
-    return _NEXT_CHECK if item.status == pending.CHECKING else _NEXT
+    return _NEXT_CHECK if item.status in (pending.CHECKING, "approved") else _NEXT
 
 
 async def queued(args: Prepare, preview: dict[str, Any], family: str) -> dict[str, Any]:
@@ -65,9 +64,7 @@ async def queued(args: Prepare, preview: dict[str, Any], family: str) -> dict[st
         elif args.task_id and await duet_check.tie_to_card(
                 args.task_id, pending.prepare_key(family, args.request_id),
                 args.chat_id, args.text, preview["chat_title"], family_agent(family), to_bot,
-                attachment_id=args.attachment_id, filename=preview.get("attachment", {}).get("filename", "")):
-            status = pending.CHECKING
-        elif duet_standing.permits(args, family):
+                attachment_id=args.attachment_id, filename=preview.get("attachment", {}).get("filename", "")) or duet_standing.permits(args, family):
             status = "approved"
         item = await pending.create(duet.pinned_client(), family, args.chat_id,
                                     preview["chat_title"], args.reply_to, args.text,

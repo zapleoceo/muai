@@ -19,7 +19,7 @@ from vera_shared.office.policy.settings import (
 
 pytestmark = pytest.mark.asyncio
 
-PAY = GuardAction(kind="payment", actor="codex", room="main", task_id="t1",
+SECRET = GuardAction(kind="secret_read", actor="codex", room="main", task_id="t1",
                   facts=GuardFacts(project="Vera"))
 
 
@@ -32,12 +32,12 @@ async def test_all_guards_start_in_observe_version_1(sqlite_db):
 
 
 async def test_observe_allows_and_journals_would_block(sqlite_db):
-    decision = await check_action(PAY)
+    decision = await check_action(SECRET)
     assert decision.allowed and decision.blocked_by == ()
     [hit] = await list_guard_hits("money_and_secrets")
     assert (hit["mode"], hit["would_block"], hit["actor"], hit["task_id"], hit["action"]) == (
-        "observe", True, "codex", "t1", "payment")
-    assert hit["data"] == {"reason": "платёж — только руками владельца",
+        "observe", True, "codex", "t1", "secret_read")
+    assert hit["data"] == {"reason": "чтение секрета — только руками владельца",
                            "facts": {"project": "Vera"}}
     assert await list_guard_hits("protected_branch") == []
 
@@ -47,10 +47,10 @@ async def test_enforce_is_refused_without_a_trusted_adapter_and_off_is_silent(sq
     with pytest.raises(InvalidChange, match="observe-only"):
         await set_guard_mode("money_and_secrets", "enforce", expected_version=1,
                              changed_by="owner", reason="наблюдал неделю")
-    assert (await check_action(PAY)).allowed
+    assert (await check_action(SECRET)).allowed
     await set_guard_mode("money_and_secrets", "off", expected_version=1,
                          changed_by="owner", reason="мешает")
-    assert (await check_action(PAY)).hits == ()
+    assert (await check_action(SECRET)).hits == ()
     assert [h["mode"] for h in await list_guard_hits()] == ["observe"]
     assert {g["guard_key"] for g in await list_guards() if g["enforceable"]} == {"task_janitor"}
 

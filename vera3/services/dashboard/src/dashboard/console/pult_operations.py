@@ -28,8 +28,7 @@ GET finance/evidence/{key}
 GET finance/feed
 GET finance/feed/state
 GET finance/financier
-GET finance/financier/questions
-GET finance/financier/suggestions
+GET finance/financier/question
 GET finance/fx
 GET finance/history
 GET finance/mono

@@ -25,7 +25,7 @@ from dashboard.console.finance import (
     review_queue_repo,
     same_purchase,
 )
-from dashboard.console.financier import open_questions
+from dashboard.console.financier import owner_queue
 from dashboard.console.studio_team import state as st
 
 KINDS = (ledger.STORE, "finance_review", bybit_sync.STORE, mono_sync.CACHE, poster_review.STORE, same_purchase.STORE)
@@ -132,15 +132,11 @@ async def read(month: str = "") -> dict:
         return built
 
 
-async def _asked() -> dict:
-    return await open_questions.open_questions() if feed.shown() else {"items": [], "has_more": False, "available": True}
-
-
 async def counts(month: str = "") -> dict:
     """Числа для меню. `None` — неизвестно, это не ноль."""
-    queue, asked = await asyncio.gather(read(month), _asked())
+    queue = await read(month)
     numbers = {"month": queue["month"], "cursor": queue["cursor"], "review": queue["count"]}
-    if not asked["available"]:
-        return {**numbers, "questions": None, "proposals": None, "more": False}
-    questions = sum(item["kind"] == "question" for item in asked["items"])
-    return {**numbers, "questions": questions, "proposals": len(asked["items"]) - questions, "more": asked["has_more"]}
+    if not feed.shown():
+        return {**numbers, "questions": 0}
+    asked = await owner_queue.current()
+    return {**numbers, "questions": asked["left"] + bool(asked["question"]) if asked["available"] else None}

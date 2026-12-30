@@ -119,8 +119,8 @@ async def test_pm_sends_a_fact_once_and_leaves_the_question_open(sqlite_db, engi
 
 
 @pytest.mark.parametrize("fields", [
-    {"text": "Оплатить печать обложки?"},
-    {"text": "Надо оплатить печать обложки.", "waiting_decision_owner": "owner"}])
+    {"text": "Удалить старую базу?"},
+    {"text": "Надо удалить старую базу.", "waiting_decision_owner": "owner"}])
 async def test_owner_matters_are_not_queued(sqlite_db, engine, fields):
     qid = await _ask(**fields)
     await pm_questions.intake()
