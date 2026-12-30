@@ -24,6 +24,7 @@ from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.executors.broker_run_state import ModelPick
 from vera_shared.office.executors.broker_run_store import rework_of, stored_request
 from vera_shared.office.full_brief import whole_step
+from vera_shared.room.claim_gate import answered_questions
 
 #: текст карточки, с которым ставился прогон: по нему видно правку, и им повторяется постановка
 CARD_FIELDS = ("project", "title", "next_action", "note")
@@ -42,6 +43,8 @@ class OfferedTask:
     personal: bool | None = None
     #: доработка после проверки: прошлая сдача (broker_return_state.PickupReturns.rework_brief)
     rework: Rework | None = None
+    #: вопросы с ответами, которых исполнитель ещё не читал (claim_gate.answered_questions)
+    answers: tuple[dict[str, Any], ...] = ()
     steps: tuple[dict[str, Any], ...] = ()
 
 
@@ -112,13 +115,15 @@ async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> Offe
     row = (await s.execute(
         select(OfficeOfferRow.offer_epoch, OfficeOfferRow.room, OfficeOfferRow.task_id,
                RoomTaskRow.project, RoomTaskRow.title, RoomTaskRow.note,
-               RoomTaskRow.next_action, RoomTaskRow.personal, RoomTaskRow.steps)
+               RoomTaskRow.next_action, RoomTaskRow.personal, RoomTaskRow)
         .join(RoomTaskRow, (RoomTaskRow.room == OfficeOfferRow.room)
               & (RoomTaskRow.task_id == OfficeOfferRow.task_id))
         .where(OfficeOfferRow.offer_id == offer_id,
                OfficeOfferRow.executor_id == executor_id))).one_or_none()
     if row is None:
         return None
-    found = OfferedTask(offer_id, *row[:-1], steps=tuple(row.steps or ()))
+    *fields, task = row
+    found = OfferedTask(offer_id, *fields, steps=tuple(task.steps or ()))
     return replace(found, next_action=await whole_step(s, found.room, found.task_id, found.next_action),
-                   rework=(await pickup_returns(s, found.room, found.task_id)).rework_brief())
+                   rework=(await pickup_returns(s, found.room, found.task_id)).rework_brief(),
+                   answers=tuple(await answered_questions(s, task)))

@@ -66,7 +66,7 @@ async def test_watcher_marks_only_when_actual_source_is_handled(sqlite_db, monke
 @pytest.mark.parametrize("changes", [
     {"refs": [{"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/999"}]},
     {"status": "cancelled"}, {"status": "blocked"}, {"personal": True},
-    {"waiting_decision_owner": "owner"}, {"owner": "dima"}, {"recovery_hold": True},
+    {"waiting_decision_owner": "owner"}, {"owner": "dima"},
     {"lease_until": utc_naive_now() - timedelta(minutes=1)},
 ])
 async def test_a_different_or_unsafe_source_does_not_admit(sqlite_db, monkeypatch, changes):

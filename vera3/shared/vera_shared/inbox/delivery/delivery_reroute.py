@@ -15,7 +15,6 @@ from vera_shared.inbox.delivery import (
     delivery_hold,
     delivery_issue,
     pickup_backoff,
-    pool_limits,
     selection,
 )
 from vera_shared.office import (
@@ -111,8 +110,6 @@ async def _retry_automatic(db, item, task, now, *, server_routing=False) -> bool
     if (deadline and closes and deadline <= now and task.responsible == details.get("target")
             and task.responsible and task.responsible not in DISPATCHERS):
         missed[task.responsible] = min(now, closes)
-        if not await pickup_backoff.unread_until(db, task.room, details, now):
-            await pool_limits.missed(db, task, details, missed[task.responsible])
 
     goal, role = _role(task)
     profile = fitness.inbox_profile(task)

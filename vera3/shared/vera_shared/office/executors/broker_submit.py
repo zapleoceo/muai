@@ -220,7 +220,9 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             run.card, run.stale = prior.card, _stale(prior) if prior.request else None
             if prior.card and _stale(prior) is None:
                 run.card = {name: prior.card.get(name) for name in CARD_FIELDS}
-                task = replace(task, **run.card, rework=prior.rework)
+                # без записанного запроса повтор обязан нести прежний текст: новый ответ уйдёт в следующий прогон
+                task = replace(task, **run.card, rework=prior.rework,
+                               answers=task.answers if prior.request else ())
         if not may_start:
             return await _no_room(who, run, prior, "busy")
         policy = await load_policy(task.project, w.principal)

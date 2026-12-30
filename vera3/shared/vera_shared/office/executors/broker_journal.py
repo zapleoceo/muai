@@ -3,6 +3,7 @@
 `submitting` пишется до постановки, `refused` — если брокер точно ничего не создал, `started` —
 с номером прогона, `settled` — перед освобождением карточки с итогом. Текст карточки, с которым
 ставился прогон, пишется один раз, в `submitting`; в остальных событиях — только его отпечаток.
+Вместе со `started` отмечаются прочитанными ответы, вошедшие в задание этого прогона.
 В `settled` поле `work` — отрезки работы по часам брокера, если известны все их границы.
 После аварии или потери аренды следующий исполнитель находит прежний прогон
 (broker_repo.open_submission) и не ставит второй."""
@@ -18,8 +19,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.office.executors.broker_marks import CHECKED, card_sha
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs
 from vera_shared.office.executors.broker_progress import full_sha, outcome_of
+from vera_shared.office.executors.broker_prompt import answer_text
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_run_store import close_left, finish_run, keep_run
+from vera_shared.room.claim_gate import answered_questions
+from vera_shared.room.questions import mark_read
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
 
@@ -78,13 +82,17 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         text = (f"broker: прогон {run.lost_run} прервал перезапуск Брокера, продолжаю"
                 f"{' ту же сессию' if run.resumed else ''}")
     async with get_session() as s:
-        await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
+        task = await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance)
         if replaces is not None:
             await finish_run(s, replaces, "continued")
         await close_left(s, run)
         await record_event(s, room=run.room, task_id=run.task_id, kind="progress",
                            agent=who.principal, fencing_token=run.fencing,
                            text=text, data={"broker_run": mark})
+        if state == "started" and run.request:
+            for question in await answered_questions(s, task):
+                if answer_text(question) in run.request.prompt:
+                    await mark_read(s, task, question["qid"], who.principal)
         await keep_run(s, who, run, state)
         await s.commit()
 

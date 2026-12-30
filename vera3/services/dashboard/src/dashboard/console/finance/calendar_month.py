@@ -37,6 +37,10 @@ def _sides(sums: calendar_facts.Sums, rates: Rates) -> dict:
     return {side: _usd(sums[side], rates) for side in ("in", "out")}
 
 
+def _activity(rows: list[dict], rates: Rates) -> dict:
+    return {name: _usd(sums, rates) for name, sums in calendar_facts.activity(rows).items()}
+
+
 def _awaited(entries: list[dict]) -> calendar_facts.Sums:
     sums: calendar_facts.Sums = {"in": {}, "out": {}}
     for e in entries:
@@ -65,11 +69,13 @@ async def read(month: str = "") -> dict:
         day = (start + timedelta(days=number)).isoformat()
         here, ahead = grouped.get(day, []), [e for e in expected if e["day"] == day]
         days.append({"day": day, "fact": _sides(calendar_facts.totals(here, calendar_facts.FACT), rates),
+                     "activity": _activity(here, rates),
                      "review": calendar_facts.counts(here)[calendar_facts.REVIEW], "count": len(here),
                      "expected": _sides(_awaited(ahead), rates), "awaited": len(ahead)})
     coming = [e for e in expected if e["day"].startswith(month) and e["day"] >= today]
     return {"month": month, "today": today, "days": days, "rows": rows, "expected": expected,
-            "totals": {"fact": _sides(calendar_facts.totals(rows, calendar_facts.FACT), rates),
+            "totals": {"activity": _activity(rows, rates),
+                       "fact": _sides(calendar_facts.totals(rows, calendar_facts.FACT), rates),
                        "review": {"count": calendar_facts.counts(rows)[calendar_facts.REVIEW],
                                   **_sides(calendar_facts.totals(rows, calendar_facts.REVIEW), rates)},
                        "expected": _sides(_awaited(coming), rates)}}

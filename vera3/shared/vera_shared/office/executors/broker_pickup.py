@@ -41,6 +41,7 @@ from vera_shared.office.routing import policy_repo
 from vera_shared.office.routing.policy_lock import hold_policy
 from vera_shared.office.routing.project_key import access_key, access_key_or_none
 from vera_shared.office.self_pickup import is_self_pickup, self_pickup_projects
+from vera_shared.room.claim_gate import answered_questions
 from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 from vera_shared.room.personal import private_project
 from vera_shared.room.task_events import record_event
@@ -146,7 +147,8 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
         picked = OfferedTask("", 0, room, task_id, task.project, task.title, task.note,
                              await whole_step(s, room, task_id, task.next_action), steps=tuple(task.steps or ()))
         prior = await open_submission(s, picked)
-        picked = replace(picked, rework=(await pickup_returns(s, room, task_id)).rework_brief())
+        picked = replace(picked, rework=(await pickup_returns(s, room, task_id)).rework_brief(),
+                         answers=tuple(await answered_questions(s, task)))
         fencing = task.fencing_token
         await s.commit()
         return PickedTask(picked, fencing, prior)

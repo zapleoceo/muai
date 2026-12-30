@@ -29,7 +29,7 @@ INBOX_PREFIX = "vera-inbox-"
 
 def new_order(card: Task) -> bool:
     return bool(card.status == "open" and not card.fencing_token and not card.owner and not card.lease_holder
-                and not card.holder_session and not card.pending_handoff_to and not card.recovery_hold
+                and not card.holder_session and not card.pending_handoff_to
                 and not card.waiting_decision_owner and not card.waiting_until and not card.last_progress_at
                 and card.estimate_hours is None and not card.next_checkpoint_at and card.priority < PAUSE_PRIORITY
                 and card.project and card.title and card.created_by != "intake"

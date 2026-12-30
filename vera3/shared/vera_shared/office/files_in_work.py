@@ -147,7 +147,7 @@ async def _free_before(s: AsyncSession, row: RoomTaskRow, now: datetime) -> list
     task = RoomTaskRow
     rows = await s.execute(select(*FIELDS).where(
         task.room == row.room, task.task_id != row.task_id, _in_project(Card.of(row).project),
-        task.status == "open", task.auto_pickup.is_(True), task.recovery_hold.is_(False),
+        task.status == "open", task.auto_pickup.is_(True),
         task.pending_handoff_to.is_(None), task.priority <= row.priority,
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now)))

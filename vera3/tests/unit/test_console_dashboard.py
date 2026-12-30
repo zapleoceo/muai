@@ -23,7 +23,7 @@ def task(task_id="T-1", **kw) -> TaskItem:
             "lease_holder": "claude", "lease_until": NOW - HOUR,
             "last_progress_at": NOW - timedelta(minutes=90), "last_progress_text": "шаг",
             "next_checkpoint_at": None, "waiting_until": None, "updated_at": NOW,
-            "priority": 2, "depends_on": [], "recovery_hold": False, "pending_handoff_to": None}
+            "priority": 2, "depends_on": [], "pending_handoff_to": None}
     base.update(kw)
     r = SimpleNamespace(**base)
     return TaskItem(r, attention(r, NOW))

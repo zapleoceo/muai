@@ -18,7 +18,6 @@ from vera_shared.room.attention import (
     DONE,
     LEASE_EXPIRED,
     PAUSED,
-    RECOVERY_HOLD,
     STALE_PROGRESS,
 )
 from vera_shared.timeutil import utc_naive_now
@@ -35,7 +34,7 @@ log = logging.getLogger(__name__)
 SOURCE_TIMEOUT_S = 8.0
 FINAL = (DONE, CANCELLED)
 #: Состояния, в которых работа стоит, если доска ещё не назвала стадию карточки.
-STANDING = (BLOCKED, STALE_PROGRESS, LEASE_EXPIRED, RECOVERY_HOLD)
+STANDING = (BLOCKED, STALE_PROGRESS, LEASE_EXPIRED)
 
 
 class Count(BaseModel):
@@ -125,11 +124,11 @@ async def _vera_approvals() -> dict[str, Count]:
 
 @source("finance")
 async def _finance() -> dict[str, Count]:
-    """Операции на разбор, вопросы и предложения Финансов: то же, что числа в их меню."""
+    """Операции на разбор и вопросы Финансиста: то же, что числа в меню Финансов."""
     numbers = await review_queue.counts()
-    if numbers["questions"] is None or numbers["proposals"] is None:
+    if numbers["questions"] is None:
         raise SourceUnavailable("finance")
-    return {"finance": Count(questions=numbers["review"] + numbers["questions"] + numbers["proposals"])}
+    return {"finance": Count(questions=numbers["review"] + numbers["questions"])}
 
 
 async def _read(sections: tuple[str, ...], read: Source) -> tuple[dict[str, Count], list[str]]:

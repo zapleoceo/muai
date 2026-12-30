@@ -1,4 +1,6 @@
 """Recognize replies to factual PM requests under the existing task lock."""
+from __future__ import annotations
+
 from hashlib import sha256
 
 from sqlalchemy import and_, or_, select
@@ -21,7 +23,7 @@ def request_id(room: str, task_id: str, event_id: int) -> str:
 async def record_reply(db: AsyncSession, task: RoomTaskRow, reply: RoomMessageRow,
                        identity: LeaseIdentity) -> None:
     """Record one reply under the task lock in the message transaction."""
-    if task.recovery_hold or task.waiting_decision_owner or task.pending_handoff_to:
+    if task.waiting_decision_owner or task.pending_handoff_to:
         return
     if task.status != "blocked" or not task.waiting_until or reply.status != "blocked":
         return

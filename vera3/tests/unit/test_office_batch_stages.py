@@ -106,8 +106,8 @@ async def test_cards_with_common_files_wait_and_name_the_one_before(sqlite_db, o
     assert board["a2"].since == done.at  # its turn, not the moment it was given
 
 
-async def test_the_board_agrees_with_the_refusal_and_the_watchdog(sqlite_db, on) -> None:  # noqa: F811
-    """Waiting is what not_its_turn refuses, next is what the watchdog asks about."""
+async def test_the_board_agrees_with_the_refusal(sqlite_db, on) -> None:  # noqa: F811
+    """Waiting is what not_its_turn refuses."""
     await _taken(sqlite_db, *_family(2, **SAME), _card("a3", refs=PR, paths=["b.py"]))
     board, now = await _board(), utc_naive_now()
     async with sqlite_db() as s:

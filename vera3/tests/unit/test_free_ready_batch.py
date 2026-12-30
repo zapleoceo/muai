@@ -35,7 +35,6 @@ KINDS = {
     "expired": (PAST, [], True),
     "expired_vera": (PAST | {"project": "Vera"}, [], False),
     "expired_undone": (PAST | {"depends_on": ["dep"]}, [], False),
-    "expired_hold": (PAST | {"recovery_hold": True}, [], True),
     "expired_for_owner": (PAST | {"waiting_decision_owner": "dima"}, [], True),
     "expired_paused": (PAST, [("paused", None)], True),
     "expired_review": (PAST, [("review", None)], False),

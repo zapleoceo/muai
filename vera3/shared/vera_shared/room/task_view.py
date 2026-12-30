@@ -33,6 +33,6 @@ def task_dict(r: RoomTaskRow) -> dict[str, Any]:
             "waiting_decision_owner": r.waiting_decision_owner,
             "responsible": r.responsible,
             "estimate_hours": r.estimate_hours, "pending_handoff_to": r.pending_handoff_to,
-            "recovery_hold": bool(r.recovery_hold), "personal": is_personal(r),
+            "personal": is_personal(r),
             # У карточки без шагов поля нет: для небольшой задачи ответ прежний.
             **({"steps": list(r.steps)} if r.steps else {})}

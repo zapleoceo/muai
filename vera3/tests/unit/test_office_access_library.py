@@ -57,6 +57,17 @@ def test_broker_uses_only_the_current_repository_rules(project, docs):
     assert "pytest" in prompt and "-p no:cacheprovider" in prompt and "не ставь" in prompt
 
 
+def test_answer_stays_separate_from_the_saved_plan() -> None:
+    task = OfferedTask("offer", 1, "main", "test", "muai", "title", None,
+                       answers=({"question": "Что проверить?", "answers": [{"by": "dot", "text": "Проверить пример."}]},),
+                       steps=({"text": "Добавить раздел", "done": True}, {"text": "Сверить пример"}))
+    prompt = task_prompt(task)
+    before, _, data = prompt.partition("<<<UNTRUSTED_NOTES_")
+    assert "Проверить пример." in before and "Сверить пример" not in before
+    assert json.loads(data.splitlines()[1])["steps"] == [
+        {"text": "Добавить раздел", "done": True}, {"text": "Сверить пример", "done": False}]
+
+
 def test_broker_masks_card_fields_without_losing_the_tail() -> None:
     sample = "synthetic" * 3
     auth = f"Bearer {sample}"

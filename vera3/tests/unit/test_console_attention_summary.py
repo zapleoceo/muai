@@ -62,7 +62,7 @@ def test_voice_delivery_check_is_not_counted():
     assert task_kind(item("blocked", stage="stuck", voice_delivery="check")) is None
 
 
-@pytest.mark.parametrize("state", ["blocked", "stale_progress", "lease_expired", "recovery_hold"])
+@pytest.mark.parametrize("state", ["blocked", "stale_progress", "lease_expired"])
 def test_without_board_stage_standing_states_are_blocked(state):
     assert task_kind(item(state)) == "blocked"
 
@@ -96,7 +96,7 @@ async def test_new_source_is_added_by_registration_and_a_failed_one_is_not_zero(
 
 async def test_finance_numbers_unknown_make_the_section_unavailable(monkeypatch):
     async def counts(month=""):
-        return {"review": 3, "questions": None, "proposals": None, "more": False}
+        return {"review": 3, "questions": None}
 
     monkeypatch.setattr(summary.review_queue, "counts", counts)
     monkeypatch.setattr(summary, "_SOURCES", [(("finance",), summary._finance)])
@@ -104,9 +104,9 @@ async def test_finance_numbers_unknown_make_the_section_unavailable(monkeypatch)
     assert result.sections == {} and result.unavailable == ["finance"]
 
 
-async def test_finance_sums_review_questions_and_proposals(monkeypatch):
+async def test_finance_sums_review_and_questions(monkeypatch):
     async def counts(month=""):
-        return {"review": 3, "questions": 2, "proposals": 1, "more": False}
+        return {"review": 3, "questions": 3}
 
     monkeypatch.setattr(summary.review_queue, "counts", counts)
     monkeypatch.setattr(summary, "_SOURCES", [(("finance",), summary._finance)])

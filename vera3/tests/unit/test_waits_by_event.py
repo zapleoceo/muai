@@ -148,7 +148,7 @@ async def test_every_marked_card_has_to_be_done(sqlite_db):
 
 
 @pytest.mark.parametrize("case", ["other_reason", "finished_before", "cancelled", "personal", "work", "jira",
-                                  "pause", "owner_pause", "snooze", "question", "agent_question", "hold", "review", "other_open",
+                                  "pause", "owner_pause", "snooze", "question", "agent_question", "review", "other_open",
                                   "other_lease", "other_text"])
 async def test_nothing_else_ends_the_wait(sqlite_db, case):
     await held(DEP)
@@ -164,7 +164,7 @@ async def test_nothing_else_ends_the_wait(sqlite_db, case):
     elif case != "finished_before":
         await finish()
     fields = {"personal": {"personal": True}, "work": {"project": "itstep"}, "pause": {"priority": 3},
-              "jira": {"refs": [{"kind": "jira", "ref": "X-1"}]}, "hold": {"recovery_hold": True},
+              "jira": {"refs": [{"kind": "jira", "ref": "X-1"}]},
               "other_open": {"depends_on": [DEP, OLD]}, "other_lease": {"fencing_token": 2},
               "other_text": {"waiting_reason": f"depends_on={DEP}, доступ"}, "agent_question": {"status": "in_progress"}}
     await change(CARD, **fields.get(case, {}))
@@ -339,7 +339,7 @@ async def test_claim_milestone_requires_a_real_lease_and_wakes_once(sqlite_db, e
         assert row.fencing_token == 1 and row.next_checkpoint_at <= row.lease_until
 
 
-@pytest.mark.parametrize("case", ["paused", "hold", "new_lease", "pending", "expired", "prose"])
+@pytest.mark.parametrize("case", ["paused", "new_lease", "pending", "expired", "prose"])
 async def test_claim_wait_safeguards(sqlite_db, case):
     await held(DEP)
     await held(CARD)
@@ -347,8 +347,6 @@ async def test_claim_wait_safeguards(sqlite_db, case):
     now = utc_naive_now() + timedelta(minutes=1)
     if case == "paused":
         await change(CARD, waiting_decision_owner="owner")
-    if case == "hold":
-        await change(CARD, recovery_hold=True)
     if case == "new_lease":
         await change(CARD, fencing_token=2)
     if case == "pending":

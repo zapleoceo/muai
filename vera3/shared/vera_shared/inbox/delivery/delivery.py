@@ -24,7 +24,6 @@ from vera_shared.inbox.delivery import (
     delivery_reroute,
     delivery_safety,
     delivery_wait,
-    pool_limits,
     selection,
 )
 from vera_shared.office import (
@@ -54,7 +53,6 @@ async def _advance(db: AsyncSession, item: Item, task: Task, now: datetime, *,
         return False
     recipient = details.get("recipient") if details.get("target") == task.responsible else None
     if proof := await delivery_accept._accepted(db, task, now, recipient=recipient):
-        await pool_limits.answered(db, details)
         jobs.finish(
             item,
             "accepted",
