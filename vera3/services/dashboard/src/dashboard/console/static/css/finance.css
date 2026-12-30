@@ -495,7 +495,7 @@ body.dark {
 .fin-now .fin-tile { border:0; border-inline-start:1px solid var(--separator); border-radius:0; padding:2px 12px; }
 .fin-portfolio { display:grid; grid-template-columns:minmax(0,1fr) minmax(275px,32%); gap:22px; margin-top:10px; }
 .fin-portfolio :is(.fin-trend,.fin-wallet,.fin-totals,.fin-usd-total) { min-width:0; }
-.fin-trend { display:grid; align-content:start; gap:8px; }
+.fin-trend { display:grid; align-self:start; align-content:start; gap:8px; }
 .fin-wallet { border-inline-start:1px solid var(--separator); padding-inline-start:18px; }
 .fin-wallet header,.fin-change>div { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
 .fin-wallet-list { display:grid; max-height:440px; overflow:auto; margin-top:8px; }
