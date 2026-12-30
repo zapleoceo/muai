@@ -15,7 +15,7 @@ import types
 def _soundcard_importable() -> bool:
     try:
         importlib.import_module("soundcard")
-    except (ImportError, OSError):
+    except (ImportError, OSError, AssertionError):
         for name in [m for m in sys.modules if m == "soundcard" or m.startswith("soundcard.")]:
             del sys.modules[name]
         return False
