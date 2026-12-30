@@ -111,10 +111,7 @@ async def update_held(s: AsyncSession, row: RoomTaskRow, *, status: str | None =
     if note is not None:
         row.note = note
     if extend_seconds is not None:
-        from vera_shared.room.qa_release import preserve_review_lease
-        previous_until = row.lease_until
         row.lease_until = now + timedelta(seconds=extend_seconds)
-        await preserve_review_lease(s, row, previous_until)
     if next_action is not None:
         row.next_action = next_action
     if priority is not None:

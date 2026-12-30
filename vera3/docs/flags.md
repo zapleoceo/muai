@@ -47,7 +47,6 @@
 | `CONSOLE_WORK_PROJECTS` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Рабочие проекты через запятую; пусто — список в коде. |
 | `CONSOLE_WORK_HOSTS` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Рабочие хосты через запятую; пусто — список в коде. |
 | `PM_ENGINE` | mode | `off` | off, on, drain | 2027-03-31 | dashboard, dispatcher, mcp, bot-telegram | PM как роль движка: работает, доделывает начатое или выключен. |
-| `OFFICE_QA_ENGINE` | mode | `off` | off, on, `\S+@[0-9a-f]{40}` | 2027-03-31 | dashboard, mcp, bot-telegram | Не действует: ОТК отключён при любом значении. |
 | `OFFICE_DISPATCH` | mode | `old` | old, shadow, new | 2027-03-31 | bot-telegram | Диспетчер раундов; new пока останавливает запуск. |
 | `OFFICE_OFFER_MISSED` | toggle | `off` | on, off | постоянный | bot-telegram | Предлагать старые карточки, которых исполнителям не предлагали. |
 | `OFFICE_BROKER_PROJECT_ACCESS` | mode | `none` | none, attested | постоянный | bot-telegram | Как серверный исполнитель доказывает доступ к проекту. |

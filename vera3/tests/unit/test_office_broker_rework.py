@@ -251,31 +251,6 @@ async def test_handed_branch_is_read_from_an_older_release_note(sqlite_db, picku
     assert (handed.pr, handed.branch, handed.sha) == (PR, "office/t1-2", "b" * 40)
 
 
-async def test_real_qa_refusal_and_release_give_one_run(sqlite_db, pickup) -> None:  # noqa: F811
-    """Те же события пишут сами функции комнаты: захват, сдача в ОТК, отказ, освобождение."""
-    from vera_shared.room import (
-        qa_submit,
-        qa_take,
-        qa_verdict,
-        task_lifecycle,
-        task_take,
-    )
-
-    ex, broker = await _submitted_card(sqlite_db)
-    async with sqlite_db() as s:
-        await s.execute(update(RoomTaskRow).values(status="blocked"))
-        await record_event(s, room="main", task_id="t1", kind="qa_required", agent="office-pm")
-        await s.commit()
-    card = {"room": "main", "task_id": "t1"}
-    held = await task_take.claim(**card, agent="claude-duet", lease_seconds=900)
-    lease = {**card, "agent": "claude-duet", "fencing_token": held["fencing_token"]}
-    sent = await qa_submit.submit(**lease, repo="muai", pr=833, sha=SHA)
-    started, _, _ = await qa_take.start("main", "t1", sent["revision"], 1, "c" * 40, "d" * 40)
-    await qa_verdict.finish("main", "t1", started, False, REVIEW)
-    await task_lifecycle.release(**lease, status="open")
-    assert await _runs(ex, broker) == 1 and REVIEW in broker.submitted[0].prompt
-
-
 QUOTA = ("released", "claude-duet", {"status": "open", "executor_quota": True})
 TECHNICAL = ("qa_rejected", "office-qa", QA)
 #: чем кончилась сданная работа → берёт ли её серверный исполнитель

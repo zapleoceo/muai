@@ -10,7 +10,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.pm_owner_choice import ISSUED, awaits_pick, policy_for
 from vera_shared.office.revision_snapshot import Snapshot
-from vera_shared.room import qa, qa_queue, task_metadata
+from vera_shared.room import qa, task_metadata
 from vera_shared.room.free_cards import free_cards
 from vera_shared.room.review_guard import VERIFICATION_SLOT, under_review
 from vera_shared.room.task_attention import attention_map
@@ -87,10 +87,6 @@ async def test_exact_deployed_return_selects_pm_and_blocks_stale_verdict(sqlite_
         await s.flush()
         assert await waits._reviews(s, [row]) == {}
         assert (await _signals(s, "main", ["t1"])).get("t1", {}).get("stage") is None
-        with pytest.raises(TaskBusy, match="отдельная фактическая проверка"):
-            await qa._current(s, "main", "t1", revision, ("qa_passed",))
-    assert await qa_queue.pending("main") == []
-    assert await qa_queue.instructions("main", [{"task_id": "t1"}]) == {}
     # A genuinely new submission re-enters normal review; the old marker cannot
     # suppress it. This is not an invitation to create new code for this task.
     async with sqlite_db() as s:

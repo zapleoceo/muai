@@ -53,16 +53,13 @@ _REACT = {"TELEGRAM_REACT_ENABLED", "TELEGRAM_REACT_NOTIFY_PER_HOUR", "TELEGRAM_
 _BOT = {*_SCALE, *_REACT, "OFFICE_OFFER_MISSED"}
 _BOT_AND_MCP = {*_BOT, "OFFICE_BROKER_GITHUB_REPOS", "OFFICE_BROKER_PROJECT_ACCESS", "OFFICE_OWNER_DISPATCH_CHATS",
                 "TELEGRAM_DUET_SETUP"}
-_PULT = {*_BOT_AND_MCP, "FINANCE_INBOX", "FINANCE_READ", "OFFICE_QA_ENGINE",
-         "PULT_MCP_CLIENTS", "ROOM_OAUTH_ENABLED"}
+_PULT = {*_BOT_AND_MCP, "FINANCE_INBOX", "FINANCE_READ", "PULT_MCP_CLIENTS", "ROOM_OAUTH_ENABLED"}
 #: Модуль с чтением загружается, но служба эту функцию не зовёт. Вызов появился — имя переезжает в services.
 IDLE = {
     "mcp": _BOT - _SCALE,
     "bot-telegram": {"PULT_MCP_CLIENTS", "TELEGRAM_DUET_SETUP"},
     "dashboard": {*_BOT_AND_MCP, "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
-    "dispatcher": _PULT - _SCALE - {
-        "OFFICE_QA_ENGINE", "ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ",
-    },
+    "dispatcher": _PULT - _SCALE - {"ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ"},
     # The department adapters import console routes. The finance process does not call the HTTP attention summary.
     "finance": {*_PULT, "DISPATCHER_MODE", "FINANCE_BYBIT_LEDGER", "PM_ENGINE",
                 "FINANCE_FEED", "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
@@ -107,9 +104,7 @@ def test_an_unknown_inbox_store_stops_the_start() -> None:
         flags.mode("INBOX_STORE", {"INBOX_STORE": "maybe"})
 
 
-def test_the_reviewer_trial_and_the_dispatcher_name_keep_their_spelling() -> None:
-    trial = "Task-1@" + "a" * 40
-    assert flags.mode("OFFICE_QA_ENGINE", {"OFFICE_QA_ENGINE": trial}) == trial
+def test_the_dispatcher_name_keeps_its_spelling() -> None:
     assert flags.mode("DISPATCHER_NAME", {"DISPATCHER_NAME": "Server_Dispatcher"}) == "Server_Dispatcher"
 
 

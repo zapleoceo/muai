@@ -20,9 +20,6 @@ from vera_shared.room import (
     lease_instances,
     lease_names,
     messages,
-    qa_queue,
-    qa_submit,
-    qa_take,
     tasks,
 )
 from vera_shared.timeutil import utc_naive_now
@@ -77,19 +74,6 @@ async def _card(task_id: str, holder: str) -> None:
                           lease_until=utc_naive_now() + timedelta(minutes=30), personal=False))
 
 
-async def test_the_author_cannot_review_its_own_work_under_the_other_name(rename):
-    await _card("Q1", "hub/claude-duet")
-    async with get_session() as s:
-        s.add(RoomTaskEventRow(room="main", task_id="Q1", kind="qa_required", agent="owner", fencing_token=3,
-                               data={"qa_required": True}))
-    sent = await qa_submit.submit(room="main", task_id="Q1", agent="hub/claude-duet", fencing_token=3, repo="muai", pr=1, sha=SHA)
-    await rename()
-    with pytest.raises(tasks.TaskBusy):
-        await qa_take.take("main", "Q1", sent["revision"], SHA, "claude-duet")
-    await tasks.claim(room="main", task_id="Q1", agent="claude-duet", lease_seconds=600)
-    assert [row["task_id"] for row in await qa_queue.pending("main")] == ["Q1"]
-
-
 async def test_the_reviewer_in_the_journal_is_the_agent_itself(rename):
     await _card("R1", "codex")
     proof = {"pr": 1, "base": "b"*40, "tree": "c"*40, "ci": 29, "ci_attempt": 1}
@@ -98,9 +82,9 @@ async def test_the_reviewer_in_the_journal_is_the_agent_itself(rename):
         s.add(RoomTaskEventRow(room="main", task_id="R1", kind="qa_passed", agent="hub/claude", fencing_token=3,
                                data=verdict))
     await rename()
-    assert await qa_queue.prior_verdict("main", "R1", "muai", SHA, "claude", **proof) is None
-    kept = await qa_queue.prior_verdict("main", "R1", "muai", SHA, "codex", **proof)
-    assert kept["reviewed_by"] == "claude" and kept["reason"] == "ok"
+    async with get_session() as s:
+        kept = (await s.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.task_id == "R1"))).data
+    assert kept["reviewed_by"] == "claude" and kept["review"] == "ok"
 
 
 async def test_a_letter_unread_under_the_old_name_is_not_lost(rename):

@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from vera_shared.llm.subscription_route import UNAVAILABLE
 
 from dashboard.console import studio_broker
+from dashboard.console.department import role_worker
 from dashboard.console.department import sending as department
 from dashboard.console.studio_team import engine
 from dashboard.console.studio_team import state as st
@@ -53,7 +54,8 @@ async def recover(row: st.Row) -> None:
             await _accepted(row, call, job_id)
         elif exc.status is None or exc.status >= 500 or exc.status in department.TEMPORARY or exc.kind == UNAVAILABLE:
             log.warning("Studio recovery %s: %s", row["id"], exc)
-            await engine.transition(row, "sending", department.UNANSWERED)
+            seconds = role_worker.quota_wait({})[1] if exc.status == 429 else department.PAUSE
+            await engine.transition(row, "sending", department.UNANSWERED, due=department.after(seconds))
         else:
             raise
     else:

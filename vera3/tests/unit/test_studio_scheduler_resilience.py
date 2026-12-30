@@ -41,7 +41,7 @@ async def _due(plan: st.Row) -> st.Row:
     return next(row for row in await st.rows("run") if row.get("scheduled_at") == slot)
 
 
-@pytest.mark.parametrize("status", [409, 422, 502])
+@pytest.mark.parametrize("status", [409, 422])
 async def test_refusal_keeps_schedule_and_next_slot_runs(broker, monkeypatch, status):
     plan = await _plan()
     first = await _due(plan)
@@ -99,7 +99,7 @@ async def test_restart_replays_exact_request_and_one_job(broker, monkeypatch, in
     await scheduler.advance_runs()
     assert len(transport.posts) == 1
     await api.policy("staff-prism", await policy("staff-prism", rules="Правка после перезапуска"))
-    await st.put("run", row["id"], {**row, "updated": (datetime.now(UTC) - timedelta(minutes=4)).isoformat()})
+    await st.put("run", row["id"], {**row, "due": None, "updated": (datetime.now(UTC) - timedelta(minutes=4)).isoformat()})
     await scheduler.advance_runs()
     recovered = await st.require("run", row["id"])
     assert recovered["state"] == "running" and recovered["jobs"] == [1]
@@ -165,7 +165,7 @@ async def test_saved_submission_waits_through_outage_but_never_replays_an_expire
         assert current["state"] == "sending" and len(transport.posts) == 2
         await scheduler.advance_runs()
         assert len(transport.posts) == 2
-        await st.put("run", row["id"], {**current, "updated": row["updated"]})
+        await st.put("run", row["id"], {**current, "due": None, "updated": row["updated"]})
         await scheduler.advance_runs()
         assert (await st.require("run", row["id"]))["jobs"] == [1]
         assert len(transport.posts) == 3 and len(transport.jobs) == 1

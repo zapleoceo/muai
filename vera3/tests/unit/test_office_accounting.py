@@ -9,7 +9,6 @@ from console_kit import client, console_app
 from dashboard.console import office_telemetry
 from dashboard.console.department.card_link import card_of
 from dashboard.console.office_accounting import percentile
-from dashboard.console.office_qa_role import _ci_span
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow as Usage
@@ -182,12 +181,6 @@ async def test_a_role_receipt_carries_the_card_and_the_account(sqlite_db, monkey
         rows = list(await db.scalars(select(Usage).order_by(Usage.id)))
     assert [(r.meter.get("room"), r.meter["task"], r.key_label) for r in rows] == [
         ("side", "T-ask", "account-1"), (None, None, None)]
-
-
-def test_ci_time_needs_both_moments():
-    began, ended = "2026-12-23T10:00:00Z", "2026-12-23T10:30:00Z"
-    assert _ci_span({"run_started_at": began, "updated_at": ended}) == [began, ended]
-    assert _ci_span({"run_started_at": began}) is None and _ci_span({}) is None
 
 
 def told(data: dict) -> list:

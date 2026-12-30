@@ -25,8 +25,6 @@ FLAGS = (
     Flag("CONSOLE_WORK_HOSTS", "text", "", "Рабочие хосты через запятую; пусто — список в коде", OFFICE),
     Flag("PM_ENGINE", "mode", "off", "PM как роль движка: работает, доделывает начатое или выключен",
          ("dashboard", "dispatcher", "mcp", "bot-telegram"), ("off", "on", "drain"), until="2027-03-31"),
-    Flag("OFFICE_QA_ENGINE", "mode", "off", "Не действует: ОТК отключён при любом значении",
-         ("dashboard", "mcp", "bot-telegram"), ("off", "on"), pattern=r"\S+@[0-9a-f]{40}", until="2027-03-31"),
     Flag("OFFICE_DISPATCH", "mode", "old", "Диспетчер раундов; new пока останавливает запуск", _BOT,
          ("old", "shadow", "new"), until="2027-03-31"),
     Flag("OFFICE_OFFER_MISSED", "toggle", "off", "Предлагать старые карточки, которых исполнителям не предлагали", _BOT),

@@ -760,10 +760,8 @@ async def _qa_events(db) -> list[str]:
 
 
 @pytest.mark.parametrize("case", ["submit", "submit_then_review", "old_ref", "old_ref_then_review"])
-@pytest.mark.parametrize("engine", ["0", "1"])
-async def test_handed_in_pr_is_released_without_a_review(sqlite_db, hub, monkeypatch, case, engine) -> None:
-    """В карточке мог остаться прежний PR: выходит тот, что назван в сдаче. Проверки кода нет при любом ключе."""
-    monkeypatch.setenv("OFFICE_QA_ENGINE", engine)
+async def test_handed_in_pr_is_released_without_a_review(sqlite_db, hub, case) -> None:
+    """В карточке мог остаться прежний PR: выходит тот, что назван в сдаче. Проверки кода нет."""
     await _held(sqlite_db, refs=("muai/pull/5",) if case.startswith("old_ref") else ())
     assert (await _submit())["status"] == "qa_not_required"
     if case.endswith("then_review"):
