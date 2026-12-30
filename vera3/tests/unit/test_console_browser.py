@@ -1370,13 +1370,34 @@ async def test_architect_preset_uses_common_schedule_editor(served, chromium, wi
     await playwright.expect(title).to_be_focused()
     await playwright.expect(title).to_have_value("Утренняя планёрка")
     await title.fill("Утренний обзор")
-    await editor.get_by_role("button", name="В архив", exact=True).click()
+    archive = editor.get_by_role("button", name="В архив", exact=True)
+    save = editor.get_by_role("button", name="Сохранить процесс")
     confirm = page.get_by_role("dialog", name="Архивировать?", exact=True)
+    path = "**/studio/plans/morning"
+    saving, resume = asyncio.Event(), asyncio.Event()
+
+    async def reject_edit(route):
+        saving.set()
+        await resume.wait()
+        await route.fulfill(status=409, json={"detail": "Процесс изменился"})
+
+    await page.route(path, reject_edit, times=1)
+    await save.click()
+    try:
+        await asyncio.wait_for(saving.wait(), timeout=5)
+        await playwright.expect(archive).to_be_disabled()
+        await archive.evaluate("button => button.click()")
+        await playwright.expect(confirm).to_be_hidden()
+    finally:
+        resume.set()
+    await playwright.expect(editor.get_by_text("Процесс изменился", exact=True)).to_be_visible()
+    await playwright.expect(archive).to_be_enabled()
+    await archive.click()
     await confirm.get_by_role("button", name="Отмена", exact=True).click()
     await playwright.expect(confirm).to_be_hidden()
     await playwright.expect(title).to_have_value("Утренний обзор")
-    async with page.expect_response("**/studio/plans/morning") as update:
-        await editor.get_by_role("button", name="Сохранить процесс").click()
+    async with page.expect_response(path) as update:
+        await save.click()
     response = await update.value
     assert response.ok and response.request.method == "POST"
     body = response.request.post_data_json
@@ -1384,7 +1405,7 @@ async def test_architect_preset_uses_common_schedule_editor(served, chromium, wi
     assert body["steps"][0]["prompt"] == "Сводка"
     await playwright.expect(editor).to_be_hidden()
     await playwright.expect(page).to_have_url(re.compile("#flows$"))
-    assert not problems
+    assert not [problem for problem in problems if not problem.endswith("409 (Conflict)")]
 
 
 @pytest.mark.parametrize("existing", [False, True], ids=["new", "edit"])
