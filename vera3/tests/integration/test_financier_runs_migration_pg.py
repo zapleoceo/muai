@@ -97,6 +97,7 @@ async def test_108_rollback_drops_empty_table(db):
 @pytest.mark.asyncio
 async def test_financier_recovers_low_inbox_id_after_migration(db, monkeypatch):
     monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", "payments+1@example.invalid")
+    monkeypatch.setenv("FINANCIER", "off")  # счётчик без событий: в этой схеме у входящих нет полей карточки
     conn, schema = db
     await conn.execute(
         "CREATE TABLE inbox_items(id bigint PRIMARY KEY, tx_id bigint, summary text, status text, reaction text);"
