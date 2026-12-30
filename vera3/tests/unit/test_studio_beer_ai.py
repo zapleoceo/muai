@@ -105,3 +105,37 @@ async def test_project_edit_blocks_stale_submission(transport):
     with pytest.raises(HTTPException, match="Правила изменились"):
         await engine.send(await plans.current(EDITOR), "Prepare", "batch", "race")
     transport.assert_not_awaited()
+
+
+@pytest.mark.parametrize("prefetch", [True, False])
+async def test_editor_schedule_survives_downtime_policy_edit_and_temporary_refusal(transport, monkeypatch, prefetch):
+    if prefetch:
+        await department.save_grants(EDITOR, department.Grants(
+            rev=0, tools=["knowledge.list"], documents=[],
+            prefetch=[decision.Action(tool="knowledge.list", args={})]))
+    plan = await plans.save(PLAN, plans.Plan(
+        rev=0, title="BEER AI", trigger="weekly", weekday=5, time="11:00", enabled=True,
+        steps=[plans.Step(agent=EDITOR, prompt="Prepare the issue")]), await plans.roster())
+    await plans.save_policy(EDITOR, await policy(EDITOR, rules="Current editorial rules"), await plans.roster())
+    resolve = studio_broker.resolve_model
+    monkeypatch.setattr(studio_broker, "resolve_model", AsyncMock(side_effect=HTTPException(409, "Временный отказ")))
+    old = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    await st.put("plan", PLAN, {**plan, "next": old})
+    for _ in range(8):
+        await scheduler.tick(schedule=True)
+    [failed] = await st.rows("run")
+    assert failed["state"] == "failed"
+    current = await st.require("plan", PLAN)
+    assert current["enabled"] and current["next"] > old and current["rev"] == plan["rev"]
+    transport.assert_not_awaited()
+    monkeypatch.setattr(studio_broker, "resolve_model", resolve)
+    monkeypatch.setattr(studio_broker, "job_detail", AsyncMock(return_value={
+        "status": "done", "text": json.dumps({"answer": "Готово"}), "agent": EDITOR}))
+    await st.put("plan", PLAN, {**current, "next": st.clock()})
+    for _ in range(8):
+        await scheduler.tick(schedule=True)
+    runs = await st.rows("run")
+    assert sorted(row["state"] for row in runs) == ["done", "failed"]
+    transport.assert_awaited_once()
+    assert "Current editorial rules" in str(transport.await_args.args[0]["messages"])
+    assert (await st.require("plan", PLAN))["rev"] == plan["rev"]

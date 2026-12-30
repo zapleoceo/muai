@@ -1444,6 +1444,7 @@ async def test_late_process_save_stays_in_the_selected_section(served, chromium,
     assert response.ok
     body = response.request.post_data_json
     assert body["title"] == "Разовый обзор" and body["rev"] == int(existing)
+    assert body["steps"][0]["review"] is False
     assert body["trigger"] == "manual" and not body["enabled"]
     await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     await playwright.expect(page).to_have_url(re.compile("#approvals$"))
@@ -1452,7 +1453,7 @@ async def test_late_process_save_stays_in_the_selected_section(served, chromium,
 
 
 @pytest.mark.parametrize("case", ["no-version", "old-version", "missing", "inactive", "changed-policy"])
-async def test_flow_editor_pins_rights_but_uses_current_employee(served, chromium, monkeypatch, case):
+async def test_flow_editor_uses_current_rights_and_employee(served, chromium, monkeypatch, case):
     team = json.loads(json.dumps(STUDIO["team"]))
     team["scheduler_enabled"] = True
     plan = team["plans"][0]
@@ -1470,7 +1471,7 @@ async def test_flow_editor_pins_rights_but_uses_current_employee(served, chromiu
     else:
         agent["policy"]["rev"] += 1
     monkeypatch.setitem(STUDIO, "team", team)
-    valid = case in {"no-version", "old-version"}
+    valid = case in {"no-version", "old-version", "changed-policy"}
     page, problems = await open_console(chromium, served, 1280, "#flows")
     content = window(page, "team").locator(".content")
     status = "По расписанию" if valid else "Проверьте настройки"
