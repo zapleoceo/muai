@@ -95,6 +95,13 @@ class PublicRouteCard(BaseModel):
         return cls(room=card.room, task_id=card.task_id, title=redact_view(title or card.title or card.task_id))
 
 
+class CardStep(BaseModel):
+    """Шаг большой работы внутри карточки: его пишет и отмечает исполнитель."""
+    text: str
+    done: bool = False
+    ref: str | None = None
+
+
 class QueueItem(BaseModel):
     task_number: int | None = None
     public_route: PublicRouteCard | None = None
@@ -151,6 +158,8 @@ class QueueItem(BaseModel):
     # Связки доски (docs/console-board-cards.md): общая пачка нынешней аренды и открытые карточки, которых ждёт эта.
     batch_id: str | None = None
     depends_on: list[str] | None = None
+    # Шаги большой работы. У карточки без шагов поля в ответе нет.
+    steps: list[CardStep] | None = None
     # Где работа, сданная на проверку. У остальных поля в ответе нет.
     review: ReviewPlace | None = None
     # Только у карточки со сроком ожидания без законного основания (docs/office-wait-reason.md):
@@ -161,7 +170,7 @@ class QueueItem(BaseModel):
     def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
         for key in ("task_number", "batch", "review", "wait_basis", "wait_obstacle", "revisions", "board_stage", "board_action", "forecast_at",
-                    "assignment_reason", "pm_work_estimate", "progress_at", "batch_id", "depends_on"):
+                    "assignment_reason", "pm_work_estimate", "progress_at", "batch_id", "depends_on", "steps"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data

@@ -13,8 +13,8 @@
 | `task_next` | Взять следующую карточку или продолжить свою. `batch` называют один раз, если `hello` это предложил, дальше сервер сам даёт несколько смежных ([office-batches.md](./office-batches.md)) | `room_task_next` |
 | `task_claim` | Взять названную карточку или продлить свою | `room_task_claim` |
 | `task_get` | Карточка целиком, вопросы и последние записи журнала (`read_card`) | `room_task_history` |
-| `task_list` | Карточки строками `id \| название \| статус \| держатель \| следующий шаг`. `queue`: `open`, `unclaimed`, `mine`, `all` | `room_tasks`, `room_task_inventory` |
-| `task_update` | Ход работы, начало и конец работы (`run`), оценка, продление, ожидание, состояние и поля карточки | `room_task_update`, `room_task_progress`, `room_task_state`, `room_task_wait` |
+| `task_list` | Карточки строками `id \| название \| статус \| держатель \| следующий шаг`, у карточки с шагами в конце `шаги сделано/всего`. `queue`: `open`, `unclaimed`, `mine`, `all` | `room_tasks`, `room_task_inventory` |
+| `task_update` | Ход работы, начало и конец работы (`run`), оценка, продление, ожидание, состояние, поля карточки и её шаги (`steps`, `step_done`, см. [agent-room.md](agent-room.md#шаги-внутри-карточки-миграция-161)) | `room_task_update`, `room_task_progress`, `room_task_state`, `room_task_wait` |
 | `task_finish` | `done`, `open` (вернуть в очередь, в том числе [закрытую сервером](office-auto-release.md#сервер-закрыл-карточку-рано)), `blocked` (нужна помощь), `cancelled` | `room_task_release`, `room_task_cancel` |
 | `ask_owner` | Вопрос владельцу, чтение ответа, `ack_qid`, `withdraw_qid`. `matter` называет [вид решения](owner-inbox.md#вид-решения) | `room_task_ask`, `room_task_answer_ack`, `room_task_questions` |
 | `event_get` | Входящее: личное только DOT и Claude Duet, обычное ещё и держатель его карточки. `answer`: действующий ответ на уточнение | `room_inbox_event` |
