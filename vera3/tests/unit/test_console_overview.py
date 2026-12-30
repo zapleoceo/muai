@@ -126,6 +126,7 @@ async def test_active_task_behind_500_newer_closures_remains_in_queue(sqlite_db,
     from vera_shared.db.models_room import RoomTaskRow
 
     monkeypatch.setattr("dashboard.console.queue_view.utc_naive_now", lambda: NOW)
+    monkeypatch.setattr("dashboard.tasks_repo.CLOSED_LIMIT", 500)
     async with sqlite_db() as db:
         db.add(RoomTaskRow(room="main", task_id="active", created_by="dot", status="open",
                            updated_at=NOW - timedelta(days=7)))

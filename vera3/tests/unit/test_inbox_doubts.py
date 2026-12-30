@@ -7,7 +7,7 @@ from dashboard.console.studio_team import state as st
 from test_inbox_one_triage import card, incoming, run, said
 from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
-from vera_shared.inbox import doubts, jobs, limits
+from vera_shared.inbox import doubts, jobs
 from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import (
     KIND as QUESTION,
@@ -160,9 +160,9 @@ async def test_an_exception_never_decides(sqlite_db, error, counted):
     assert bool(job.get("failures")) == counted
     if counted:
         assert job["error"] == "ValueError" and "текст" not in str(job)
-        await rapid.process_event(await lease(1, rechecks=9, failures=limits.FAULTS - 1), agent=AsyncMock(side_effect=error))
+        await rapid.process_event(await lease(1, rechecks=9, failures=30), agent=AsyncMock(side_effect=error))
         job = await st.find(jobs.INPUT, "1")
-        assert job["state"] == "failed" and not job.get("due") and "ValueError" in job["failed_why"]
+        assert job["state"] == "fallback" and job["due"] and job["failures"] == 31
 
 
 @pytest.mark.asyncio

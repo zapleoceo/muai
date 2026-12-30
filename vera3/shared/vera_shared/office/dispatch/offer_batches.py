@@ -18,7 +18,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import batch_capacity, pm_access
-from vera_shared.office.batch_claims import WAIT_LEASE, declined_by, held_batch
+from vera_shared.office.batch_claims import declined_by, held_batch
 from vera_shared.office.batch_delivery import Fits, batch_limit
 from vera_shared.office.batch_queue import RECENT
 from vera_shared.office.batches import URGENT, Card, batch_mode, related
@@ -27,6 +27,7 @@ from vera_shared.office.dispatch.retry_repo import with_open_offer
 from vera_shared.office.files_in_work import FIELDS
 from vera_shared.office.ports.executor import Accepted
 from vera_shared.office.registry import registry_repo
+from vera_shared.room.late_renewal import RENEWAL
 from vera_shared.room.lease_check import LeaseIdentity
 from vera_shared.room.queue_picker import Picker, picker
 from vera_shared.room.task_attention import actionable_leases
@@ -88,7 +89,7 @@ class OfferBatch:
     async def fill(self, s: AsyncSession, room: str) -> None:
         """After the lease of the lead, which stays whatever happens here."""
         async def take(key: str, fits: Fits) -> Any:
-            taken = await self._pick.take(s, key, self._ident, int(WAIT_LEASE.total_seconds()), fits)
+            taken = await self._pick.take(s, key, self._ident, int(RENEWAL.total_seconds()), fits)
             if taken:
                 await offers_repo.withdraw_open(s, room, key, utc_naive_now(), "accepted")
             return taken
