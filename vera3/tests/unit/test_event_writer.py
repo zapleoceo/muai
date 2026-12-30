@@ -15,7 +15,6 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.ingest import START_STATUSES, clean_text, event_values, insert_events
-from vera_shared.text_chunks import MAX_CONTENT_CHARS, MAX_TRANSCRIPT_CHARS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -47,13 +46,12 @@ class TestEmptyText:
 
 
 class TestLength:
-    def test_content_is_clipped_to_the_ceiling(self):
-        row = event_values(_spec(content_text="я" * (MAX_CONTENT_CHARS + 10)))
-        assert len(row["content_text"]) == MAX_CONTENT_CHARS
-
-    def test_transcript_has_its_own_ceiling(self):
-        row = event_values(_spec(transcript_text="я" * (MAX_TRANSCRIPT_CHARS + 10)))
-        assert len(row["transcript_text"]) == MAX_TRANSCRIPT_CHARS
+    def test_long_text_and_transcript_survive(self):
+        body = "я" * 200_000
+        transcript = "ж" * 300_000
+        row = event_values(_spec(content_text=body, transcript_text=transcript))
+        assert row["content_text"] == body
+        assert row["transcript_text"] == transcript
 
     def test_short_columns_are_clipped_to_the_model(self):
         row = event_values(_spec(account="a" * 300, category="c" * 80))
