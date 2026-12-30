@@ -134,3 +134,22 @@ async def test_live_renewals_do_not_extend_an_expired_human_wait(
         row.waiting_until = now - timedelta(seconds=1)
         row.lease_until = now + timedelta(hours=1)
     await _pickup(sqlite_db, monkeypatch, now)
+
+
+async def test_an_ended_snooze_does_not_take_the_card_from_a_live_holder(
+    sqlite_db, monkeypatch
+) -> None:
+    from vera_shared.room.owner_task_actions import snooze_by_owner
+
+    await _open(sqlite_db)
+    await snooze_by_owner(
+        room="main", task_id=KEY[1], reason="позже", span=timedelta(hours=1)
+    )
+    now = utc_naive_now() + timedelta(hours=2)
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, KEY)
+        row.status, row.lease_until = "blocked", now + timedelta(hours=1)
+        row.waiting_until = now - timedelta(seconds=1)
+    assert not await _tick(monkeypatch, now)
+    async with sqlite_db() as db:
+        assert (await db.get(RoomTaskRow, KEY)).lease_holder == "claude"

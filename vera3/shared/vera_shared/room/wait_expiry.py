@@ -14,7 +14,6 @@ from vera_shared.room.attention import DEFAULT_STALE_WINDOW
 from vera_shared.room.owner_block import (
     HOLDER_PAUSE,
     OWNER_PAUSE,
-    SNOOZE_ACTION,
     clear_all_wait,
     last_events,
     owner_wait,
@@ -51,19 +50,18 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
         )
     )
     active = {name: event for name, event in pauses.items() if event[1] == "paused"}
+    # The owner's deferral ends by itself: until then the card waits, afterwards it is no wait at all.
     until = await snooze_until(db, row.room, row.task_id)
+    if until and until > now:
+        return False
     deadlines = [event[2] + DEFAULT_STALE_WINDOW for event in active.values()]
     deadlines.extend(q.asked_at + DEFAULT_STALE_WINDOW for q in pending)
     if row.recovery_hold or owner_wait(row):
         deadlines.append(row.updated_at + DEFAULT_STALE_WINDOW)
-    if until:
-        deadlines.append(until)
-    if not (mark or active or pending or until or row.recovery_hold or owner_wait(row)):
+    if not (mark or active or pending or row.recovery_hold or owner_wait(row)):
         return False
     # An explicit timer is the deadline of the current wait, including its questions and pause.
     deadline = row.waiting_until or max(deadlines, default=None)
-    if until and (deadline is None or until > deadline):
-        deadline = until
     if deadline and deadline > now:
         return False
     if not mark and deadline is None:
@@ -106,18 +104,6 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
             )
     for question in pending:
         question.status = "withdrawn"
-    if until:
-        await record_event(
-            db,
-            room=row.room,
-            task_id=row.task_id,
-            kind="watchdog_action",
-            agent="watchdog",
-            source_kind=SERVICE,
-            fencing_token=row.fencing_token,
-            text="Срок отсрочки истёк",
-            data={"action": SNOOZE_ACTION, "until": None},
-        )
     row.recovery_hold = False
     clear_all_wait(row)
     return_to_queue(row, by=By.PM, now=now)
