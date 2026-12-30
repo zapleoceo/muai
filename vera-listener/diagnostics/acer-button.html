@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+<title>Проверка ИИ-кнопки Acer</title>
+<h1>Проверка ИИ-кнопки Acer</h1>
+<p>Щёлкните мышью «Начать», удерживайте только ИИ-кнопку две секунды и отпустите.
+Других клавиш не касайтесь. Наблюдение закончится через пять секунд
+или при потере фокуса. Микрофон не используется.</p>
+<button id="start" type="button">Начать</button>
+<pre id="result" aria-live="polite"></pre>
+<script>
+const start = document.querySelector('#start');
+const result = document.querySelector('#result');
+start.addEventListener('click', () => {
+  const events = new AbortController();
+  const options = {signal: events.signal};
+  start.disabled = true;
+  result.textContent = '';
+  function finish(reason) {
+    events.abort();
+    clearTimeout(timer);
+    result.textContent += reason;
+    start.disabled = false;
+  }
+  function show(event) {
+    if (!event.isTrusted || event.repeat) return;
+    event.preventDefault();
+    result.textContent += event.type + ' ' + (event.code || '(код недоступен)') + '\n';
+  }
+  const timer = setTimeout(() => finish('Время истекло.'), 5000);
+  window.addEventListener('blur', () => finish('Окно потеряло фокус.'), options);
+  window.addEventListener('keydown', show, options);
+  window.addEventListener('keyup', show, options);
+});
+</script>
+</html>
