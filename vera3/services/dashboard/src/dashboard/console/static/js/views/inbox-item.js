@@ -28,7 +28,7 @@ function decision(row) {
 
 const problemLabels = {
   blocked: "Заблокировано", lease_expired: "Аренда истекла",
-  stale_progress: "Нет обновления", recovery_hold: "Проверка после восстановления",
+  stale_progress: "Нет обновления",
 };
 
 // The executor at the incident and the current assignee can be different people.
@@ -74,9 +74,9 @@ function taskView(task) {
       task.attention_reason || (assigned ? "Ждём подтверждения от "+assigned : "Ждёт назначения PM"), "new");
   if (state==="paused") return describe(statusText(task), task.next || "Пауза вручную", "wait");
   if (state==="needs_owner") return describe(statusText(task), task.next, "wait");
-  if (task.group==="stuck" || ["blocked","stale_progress","lease_expired","recovery_hold"].includes(state)) {
+  if (task.group==="stuck" || ["blocked","stale_progress","lease_expired"].includes(state)) {
     const reason = {lease_expired:"Исполнитель не продлил работу",stale_progress:"Давно нет отчёта",
-      recovery_hold:"Нужно возобновить работу",blocked:"Заблокировано"}[state];
+      blocked:"Заблокировано"}[state];
     return describe(reason || "Нужна помощь",task.wait || task.next || task.progress || "Диспетчер уточняет причину", "stop");
   }
   if (state==="waiting" || task.group==="waiting")

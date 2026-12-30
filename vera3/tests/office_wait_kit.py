@@ -41,7 +41,7 @@ async def _pickup(db: Any, monkeypatch: pytest.MonkeyPatch, now: datetime) -> No
     async with db() as session:
         row = await session.get(RoomTaskRow, KEY)
         assert row.status == "open" and row.lease_holder is None
-        assert row.waiting_until is None and not row.recovery_hold
+        assert row.waiting_until is None
         assert (await pickup_returns(session, *KEY)).refusal(
             "broker-codex", now
         ) is None

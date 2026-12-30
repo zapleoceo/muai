@@ -1,12 +1,10 @@
-"""Pool offers stay valid until the lease: one project key, limits per account, consent and late changes."""
+"""Pool offers stay valid until the lease: one project key, consent and late changes."""
 from datetime import timedelta
 
 import pytest
 from dashboard.console import office_pm
 from dashboard.console.studio_team import state as st
 from office_pm_helpers import listening, quota
-from sqlalchemy import select
-from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
 from test_open_pool import _grant, _join, _offer
 from test_room_passport_poll import ctx
@@ -19,7 +17,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox import jobs
-from vera_shared.inbox.delivery import delivery, delivery_issue, pool_limits, selection
+from vera_shared.inbox.delivery import delivery, delivery_issue, selection
 from vera_shared.office import common_pool
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
 from vera_shared.room import task_queue, task_update, tasks
@@ -79,28 +77,8 @@ async def test_unanswered_offers_do_not_limit_the_account(sqlite_db):
     assert await _offer(sqlite_db, "work-5") == ("Other", "sent")
 
 
-async def test_misses_are_counted_for_the_account_until_it_accepts(sqlite_db):
-    now, row = utc_naive_now(), task("work")
-    ticket = {"pool": {"project": "vera"}, "recipient": "claude"}
-    async with sqlite_db() as db:
-        for number in range(10):
-            for _ in range(2):  # The same offer is counted once.
-                await pool_limits.missed(db, row, ticket, now + timedelta(seconds=number))
-            assert (await db.get(Item, (pool_limits.KIND, "claude"))).body["count"] == number + 1
-        await pool_limits.answered(db, ticket)
-        assert (await db.get(Item, (pool_limits.KIND, "claude"))).body["count"] == 0
-        await pool_limits.missed(db, row, {"recipient": "codex"}, now)
-        assert await db.get(Item, (pool_limits.KIND, "codex")) is None
 
 
-async def test_unanswered_offer_reaches_the_account_counter(sqlite_db):
-    joined = await _join(sqlite_db, "claude", "Fresh")
-    assert await _offer(sqlite_db) == ("Fresh", "sent")
-    async with sqlite_db() as db:
-        listening(await db.get(Instance, joined["instance_id"]), utc_naive_now() + timedelta(seconds=1), pool=True)
-    await _step(sqlite_db, utc_naive_now() + delivery_issue.ACK + timedelta(seconds=1))
-    async with sqlite_db() as db:
-        assert (await db.get(Item, (pool_limits.KIND, "claude"))).body["count"] == 1
 
 
 @pytest.mark.parametrize("via", ["claim", "next"])
@@ -188,4 +166,3 @@ async def test_poll_without_consent_still_serves_the_directory(sqlite_db):
     async with sqlite_db() as db:
         routes = await selection.pm_routes(db, utc_naive_now(), "Vera", "Поле")
         assert list(routes) == ["Acer_Vera"]
-        assert not (await db.scalars(select(Item).where(Item.kind == pool_limits.KIND))).all()

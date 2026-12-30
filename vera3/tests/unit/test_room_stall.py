@@ -31,7 +31,7 @@ NOW = datetime(2026, 11, 11, 12, 0)
 
 def facts(**kw) -> StallFacts:
     base = {"status": "blocked", "live_lease": False, "owner_blocked": False,
-            "recovery_hold": False, "attested": False, "waiting_until": None,
+            "attested": False, "waiting_until": None,
             "last_activity": NOW - STALL_AFTER - timedelta(hours=1), "snooze_until": None}
     return StallFacts(**{**base, **kw})
 
@@ -42,7 +42,7 @@ def test_quiet_task_without_any_holder_is_stalled():
 
 
 @pytest.mark.parametrize("kw", [
-    {"live_lease": True}, {"owner_blocked": True}, {"recovery_hold": True},
+    {"live_lease": True}, {"owner_blocked": True},
     {"attested": True}, {"status": "done"}, {"status": "cancelled"},
     {"status": "in_progress"}, {"last_activity": NOW - STALL_AFTER + timedelta(minutes=1)},
     {"waiting_until": NOW + timedelta(hours=1)}, {"snooze_until": NOW + timedelta(hours=1)},

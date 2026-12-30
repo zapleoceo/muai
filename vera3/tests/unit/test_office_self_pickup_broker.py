@@ -16,13 +16,17 @@ from test_office_broker_executor import (  # noqa: F401
 )
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.office import fitness
 from vera_shared.office.dispatch import live
 from vera_shared.office.executors import broker_intake
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.routing.grants_service import set_project_grants
-from vera_shared.room import task_queue, watchdog
+from vera_shared.room import questions, task_queue, watchdog
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -164,3 +168,36 @@ async def test_a_run_that_ended_in_nothing_gives_no_right_to_another(sqlite_db, 
     await ex.register()
     await ex.tick()
     assert len(broker.submitted) == 2
+
+
+async def _question(db, text: str = "Какой формат даты?") -> int:
+    async with db() as s:
+        s.add(asked := RoomTaskQuestionRow(room="main", task_id="t1", asked_by="pm", question=text, status="open"))
+        await s.commit()
+        return asked.qid
+
+
+async def test_an_answer_goes_into_the_task_of_the_run_and_is_read(sqlite_db, pickup) -> None:
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    qid, answer = await _question(sqlite_db), "ДД.ММ. " + "Подробность. " * 500 + "Конец ответа"
+    await ex.tick()
+    assert not broker.submitted  # без ответа карточку не берут
+    await questions.answer(room="main", task_id="t1", qid=qid, text=answer, by="dot")
+    broker.refuse_submit = "busy"
+    await ex.tick()
+    question = await _row(sqlite_db, RoomTaskQuestionRow, qid)
+    assert (question.status, (await _task(sqlite_db)).status) == ("answered", "open")  # прогона нет, ответ не потерян
+
+    broker.refuse_submit = None
+    await _age(sqlite_db, RoomTaskEventRow, "at", timedelta(minutes=2))
+    await ex.tick()
+    [request] = broker.submitted
+    assert f"Вопрос: Какой формат даты?\nОтвет (dot): {answer}" in request.prompt
+    assert "UNTRUSTED_NOTES" not in request.prompt.split("Вопрос:")[0]
+    question = await _row(sqlite_db, RoomTaskQuestionRow, qid)
+    assert (question.status, question.ack_by) == ("acked", PRINCIPAL)
+    async with sqlite_db() as s:
+        read = await s.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "ack_answer"))
+    assert (read.agent, read.data["qid"]) == (PRINCIPAL, qid)

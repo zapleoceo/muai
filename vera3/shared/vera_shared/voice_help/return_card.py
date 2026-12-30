@@ -75,7 +75,7 @@ async def return_to_agents(room: str, task_id: str, answer: int) -> bool:
         if await s.scalar(select(RoomMessageRow.id).where(
                 RoomMessageRow.room == room, RoomMessageRow.message_id == message_id)):
             return True
-        if (row is None or row.status in FINAL_TASK_STATUSES or row.priority >= PAUSE_PRIORITY or row.recovery_hold
+        if (row is None or row.status in FINAL_TASK_STATUSES or row.priority >= PAUSE_PRIORITY
                 or row.lease_until and row.lease_until > now or row.waiting_until and row.waiting_until > now
                 or _unconfirmed_voice(row.refs) or (await pause_state(s, room, task_id))[BY_OWNER]
                 or await attestation_for(s, room, task_id) or await under_review(s, row) or not await _deps_done(s, row)

@@ -28,7 +28,7 @@ class OfferBody(BaseModel):
 
 def options(row: RoomTaskRow, now: datetime) -> HandoffOptions | None:
     if (row.room != office_room()
-            or row.status != "in_progress" or row.recovery_hold or row.pending_handoff_to
+            or row.status != "in_progress" or row.pending_handoff_to
             or row.waiting_until or row.waiting_reason or row.holder_instance or row.holder_epoch
             or not row.lease_until or row.lease_until <= now or not row.lease_holder
             or _PM.get(row.holder_session or "") != row.lease_holder):

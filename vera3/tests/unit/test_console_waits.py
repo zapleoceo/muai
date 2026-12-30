@@ -107,13 +107,12 @@ async def test_declared_wait_for_the_owner_counts_from_its_event(sqlite_db, name
     assert _wait((await _board(now))["T"]) == {"kind": "owner", "since": since}
 
 
-async def test_recovery_and_owner_pause_wait_for_the_owner_and_snooze_waits_for_time(sqlite_db):
+async def test_owner_pause_waits_for_owner_and_snooze_waits_for_time(sqlite_db):
     now = utc_naive_now()
-    await _seed(sqlite_db, _card("hold", now, recovery_hold=True), _card("pause", now), _card("snooze", now))
+    await _seed(sqlite_db, _card("pause", now), _card("snooze", now))
     await pause_by_owner(room="main", task_id="pause", reason="подождать")
     await snooze_by_owner(room="main", task_id="snooze", reason="позже")
     board = await _board(utc_naive_now())
-    assert board["hold"].waits_for.kind == "owner"
     assert _wait(board["pause"]) == {"kind": "owner"}
     assert _wait(board["snooze"]) == {"kind": "time"}
     assert board["pause"].attention_reason == "подождать"

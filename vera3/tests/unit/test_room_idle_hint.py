@@ -194,7 +194,7 @@ async def test_a_card_becomes_free_when_its_dependency_is_done(sqlite_db, cards)
     async with sqlite_db() as db:
         db.add_all([_card("after", depends_on=["first"]), _card("first", auto_pickup=False),
                     _card("named", auto_pickup=False, responsible="Other"),
-                    _card("held", recovery_hold=True), _card("closed", status="done")])
+                    _card("held", pending_handoff_to="other"), _card("closed", status="done")])
     assert await free_cards("main") == {("named", "Other")}
     await cards()
     assert room_wake.version(SESSION) is None and room_wake.version("Other")

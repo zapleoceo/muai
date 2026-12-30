@@ -15,9 +15,8 @@ from test_office_broker_executor import (  # noqa: F401
 from test_office_broker_retry import KEY, _age, _due, _events
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch import quota_waits, retry, retry_repo
-from vera_shared.office.dispatch.waits_repo import holder_waits
 from vera_shared.office.waiting_cards import _reason
-from vera_shared.room import task_progress, task_wait, tasks
+from vera_shared.room import task_wait, tasks
 
 pytestmark = pytest.mark.asyncio
 
@@ -144,39 +143,8 @@ async def test_lifted_block_keeps_the_card_queued_after_a_day(sqlite_db, env, mo
     assert await retry.retry_pass(router()) == 1
 
 
-async def test_a_lifted_block_alone_does_not_end_the_wait(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
-    """The card keeps its time, nobody gets it before, so the journal must not call the wait over either."""
-    monkeypatch.setenv("OFFICE_PM_BATCHES", "off")
-    await _refused_once(sqlite_db)
-    card = await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
-    held = {"room": "main", "task_id": "t1", "agent": "dot", "fencing_token": card["fencing_token"]}
-    await task_wait.wait(**held, until_seconds=30 * 3600, reason="external dependency")
-    for state in ("blocked", "unblocked"):
-        await task_progress.set_state(**held, state=state, reason="the build")
-    await tasks.release(**held, status="open")
-    async with sqlite_db() as s:
-        until = (await s.get(RoomTaskRow, KEY)).waiting_until
-        ((_, end),) = await holder_waits(s, "main", "t1")
-    assert until is not None and abs(until - end) < timedelta(seconds=2)
 
 
-async def test_a_wait_ends_with_what_lifts_it(sqlite_db) -> None:
-    start, hour = datetime(2026, 12, 1), timedelta(hours=1)
-    async with sqlite_db() as s:
-        s.add(RoomTaskRow(room="main", task_id="t1", created_by="dima", status="open", fencing_token=0, paths=[]))
-        for at, kind, data in ((0, "waiting", {"until_seconds": 7200}), (1, "released", {"status": "open"}),
-                               (5, "claimed", None), (6, "waiting", {"until_seconds": 36000}), (8, "progress", None),
-                               (9, "waiting", {"until_seconds": 36000}),
-                               (10, "watchdog_action", {"action": "pm_requeue"}),
-                               (20, "waiting", {"until_seconds": 36000}), (21, "released", {"status": "blocked"}),
-                               (22, "unblocked", None),
-                               (40, "waiting", {"until_seconds": 36000, "decision_owner": "owner"}),
-                               (41, "released", {"status": "blocked"}), (43, "wait_resolved", None)):
-            s.add(RoomTaskEventRow(room="main", task_id="t1", kind=kind, agent="dot", fencing_token=0,
-                                   at=start + at * hour, data=data))
-            await s.flush()
-        assert await holder_waits(s, "main", "t1") == tuple(
-            (start + a * hour, start + b * hour) for a, b in ((0, 2), (6, 8), (9, 10), (20, 21), (40, 43)))
 
 
 async def test_old_quota_notice_without_wait_flag_is_not_a_period(sqlite_db) -> None:

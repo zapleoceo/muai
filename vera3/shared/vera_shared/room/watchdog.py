@@ -82,7 +82,7 @@ async def _apply(s: AsyncSession, row: RoomTaskRow, a: Action, now: datetime) ->
 async def _return_answer(s: AsyncSession, row: RoomTaskRow, att: Attention, now: datetime) -> list[Action]:
     """Держатель пропал после ответа владельца: ответ уходит следующему исполнителю вместе с карточкой."""
     if (row.lease_until is not None and row.lease_until > now or att.owner_paused
-            or owner_wait(row) or row.recovery_hold or await attestation_for(s, row.room, row.task_id)
+            or owner_wait(row) or await attestation_for(s, row.room, row.task_id)
             or not await requeue_answered(s, row)):
         return []
     return [Action("unblocked", att.label_ru)]
@@ -92,7 +92,7 @@ async def _free_expired(s: AsyncSession, row: RoomTaskRow, att: Attention,
                         now: datetime) -> list[Action]:
     """Самоподбор: срок держателя вышел, и карточка снова свободна. Никого не зовём."""
     if (row.lease_until is not None and row.lease_until > now or att.owner_paused
-            or owner_wait(row) or row.recovery_hold or _unconfirmed_voice(row.refs)
+            or owner_wait(row) or _unconfirmed_voice(row.refs)
             or await under_review(s, row) or await attestation_for(s, row.room, row.task_id)):
         return []
     if att.state != LEASE_EXPIRED:

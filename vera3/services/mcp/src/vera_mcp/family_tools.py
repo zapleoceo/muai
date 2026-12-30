@@ -58,7 +58,7 @@ async def family_save(kind: Kind, data: dict[str, Any], ctx: Context) -> dict[st
 
 
 def _assigned(row: RoomTaskRow, actor: str) -> bool:
-    if row.status != "in_progress" or row.recovery_hold or row.pending_handoff_to:
+    if row.status != "in_progress" or row.pending_handoff_to:
         return False
     if row.created_by == "claude-duet":
         return (actor == row.responsible == "dot"

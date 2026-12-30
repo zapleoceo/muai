@@ -196,7 +196,7 @@ async def test_temporary_trouble_that_passes(sqlite_db, monkeypatch):
 
 @pytest.mark.parametrize("late", [
     {"waiting_decision_owner": "owner"}, {"waiting_decision_owner": "dima"}, {"status": "cancelled"},
-    {"lease_holder": None}, {"personal": True}, {"recovery_hold": True}])
+    {"lease_holder": None}, {"personal": True}])
 async def test_card_changed_right_before_the_write(sqlite_db, monkeypatch, late):
     """The first permit was given; the card changed while Gmail was returning the letter."""
     google, _, _ = await world(monkeypatch, "on")
@@ -215,6 +215,6 @@ async def test_card_changed_right_before_the_write(sqlite_db, monkeypatch, late)
     assert await results() == ["not_admitted"] and not google.writes
     monkeypatch.setattr(hub_http, "_get", read)
     await change_card(waiting_decision_owner=None, status="open", personal=False,
-                      recovery_hold=False, **HELD)
+                      **HELD)
     await settle()
     assert await results() == ["not_admitted", "marked"] and len(google.writes) == 1

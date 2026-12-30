@@ -6,7 +6,7 @@ import { gist, lead } from "./task-words.js";
 import { statedWait, waitFacts } from "./wait-facts.js";
 
 const FINAL = ["done", "cancelled"];
-const EXPLAINED = ["answered", "handoff_pending", "needs_owner", "recovery_hold"];
+const EXPLAINED = ["answered", "handoff_pending", "needs_owner"];
 const DISPATCHERS = new Set(["Server_Dispatcher", "Acer_Dispatcher"]);
 const UNCLEAR = "Причина записана технически, полный текст внутри";
 

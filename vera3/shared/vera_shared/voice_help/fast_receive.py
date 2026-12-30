@@ -56,7 +56,7 @@ async def receive_state(*, room: str, task_id: str, actor: str) -> State:
             raise HandoffError("not an eligible addressed voice fallback")
         if task.status == "done":
             return "already_completed"  # work ended; not evidence of owner delivery
-        if task.status not in {"open", "in_progress"} or task.recovery_hold:
+        if task.status not in {"open", "in_progress"}:
             return "not_runnable"
         if task.lease_holder == actor:
             if not task.lease_until or task.lease_until <= utc_naive_now():

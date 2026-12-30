@@ -110,7 +110,7 @@ async def test_owner_review_is_recorded_once_without_reassigning_or_disclosing(s
         event = (await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.agent == "watchdog"))).one()
         assert "ждёт владельца" in event.text and "private detail" not in event.text
     assert (await questions.questions_of("main", "choice"))[0]["status"] == "open"
-    # Nobody answered within the wait: the question is withdrawn and the card is back in the queue.
+    # Nobody answered within the wait: the question stays open and the card is back in the queue.
     await coordinator_on(sqlite_db, due + timedelta(hours=6))
     await pm.reconcile_office(due + timedelta(hours=6))
     async with get_session() as db:
@@ -118,7 +118,7 @@ async def test_owner_review_is_recorded_once_without_reassigning_or_disclosing(s
         assert (row.status, row.lease_holder) == ("open", None)
         assert not any("private detail" in (e.text or "") for e in await db.scalars(
             select(RoomTaskEventRow).where(RoomTaskEventRow.agent == "watchdog")))
-    assert (await questions.questions_of("main", "choice"))[0]["status"] == "withdrawn"
+    assert (await questions.questions_of("main", "choice"))[0]["status"] == "open"
 
 
 async def test_wait_and_snooze_rechecked_under_lock(sqlite_db):

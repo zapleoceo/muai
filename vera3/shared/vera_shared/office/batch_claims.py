@@ -59,10 +59,10 @@ def _leased(task: Any, now: datetime) -> Any:
     return and_(task.lease_until > now, task.lease_holder.is_not(None), task.status.not_in(FINAL_STATUSES))
 
 
-def _in_hand(row: RoomTaskRow, batch: Any, now: datetime, *columns: Any) -> Any:
+def _in_hand(row: RoomTaskRow, batch: Any, now: datetime) -> Any:
     """Cards of the batch (None: of any batch) that the session of this one still holds, in the order they were given."""
     task, claim = RoomTaskRow, aliased(RoomTaskEventRow)
-    return select(*(columns or (task,)), *((claim.at,) if columns else ())).join(claim, _claim_of(claim, task)).where(
+    return select(task).join(claim, _claim_of(claim, task)).where(
         task.room == row.room, task.holder_instance == row.holder_instance, _leased(task, now),
         *([task.lease_holder == row.lease_holder] if row.lease_holder else []),
         claim.data[BATCH].as_string().is_not(None) if batch is None else claim.data[BATCH].as_string() == batch).order_by(claim.id)

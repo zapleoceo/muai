@@ -72,7 +72,7 @@ async def _record(snapshot: Task, ref: PrRef, status: PrStatus, stage: str, now:
         key = snapshot.room, snapshot.task_id
         row = await db.get(Task, key, with_for_update=True)
         if (row is None or _revision(row) != _revision(snapshot)
-                or row.recovery_hold or owner_wait(row)
+                or owner_wait(row)
                 or row.pending_handoff_to):
             return
         label = (await attention_map(db, [row], now))[key]

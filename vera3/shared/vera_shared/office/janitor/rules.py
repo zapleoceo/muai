@@ -33,7 +33,7 @@ OWNER_LABEL = "owner"
 _WAIT_LABEL = re.compile(r"waiting_decision_owner\s*=\s*([A-Za-z0-9_.-]{1,64})")
 _WAIT_TEXT = re.compile(
     r"жд[её]т (?:решения|подтверждения|ответа) (?:владельца|димы)", re.IGNORECASE)
-SKIP_STATES = frozenset({"done", "cancelled", "needs_owner", "recovery_hold", "paused",
+SKIP_STATES = frozenset({"done", "cancelled", "needs_owner", "paused",
                          "handoff_pending", "answered", "blocked"})
 
 

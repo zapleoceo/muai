@@ -66,6 +66,22 @@ def totals(rows: list[dict], wanted: str) -> Sums:
     return found
 
 
+def activity(rows: list[dict]) -> dict[str, dict[str, Decimal]]:
+    """Разделяет денежный поток по смыслу, сохраняя правила подтверждения и дублей."""
+    buckets = ("income", "expense", "refund", "debt_in", "debt_out")
+    found = {name: defaultdict(Decimal) for name in buckets}
+    for row in rows:
+        side = direction(row)
+        if (row["state"] != FACT or not side
+                or not row.get("amount") or not row.get("currency")):
+            continue
+        kind = row.get("kind")
+        bucket = ("debt_" + side if kind in ledger.DEBTS else "refund" if kind == "refund"
+                  else "income" if side == "in" else "expense")
+        found[bucket][row["currency"]] += Decimal(row["amount"])
+    return found
+
+
 def by_day(rows: list[dict]) -> dict[str, list[dict]]:
     days: dict[str, list[dict]] = defaultdict(list)
     for row in rows:
