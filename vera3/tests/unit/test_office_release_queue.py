@@ -4,7 +4,6 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -32,18 +31,17 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.office import pm_lease_refusal
-from vera_shared.office.executors import broker_ci, broker_release_queue
-from vera_shared.office.executors.broker_release_queue import RemarkWatch
+from vera_shared.office.auto_release import queue as hand_in_queue
+from vera_shared.office.auto_release.queue import RemarkWatch
+from vera_shared.office.executors import broker_ci
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
 from vera_shared.office.revision_snapshot import Snapshot
 from vera_shared.office.routing.grants_service import set_project_grants
-from vera_shared.room import release_queue, tasks
+from vera_shared.room import release_queue
 from vera_shared.room.attention import attention
 from vera_shared.room.messages import post_message
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.owner_task_actions import snooze_by_owner
-from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
@@ -89,9 +87,6 @@ def test_the_queue_reason_names_the_owner_and_the_pr() -> None:
     row = SimpleNamespace(status="blocked", lease_holder=None, waiting_until=utc_naive_now(),
                           waiting_reason=release_queue.reason("claude-duet", "https://github.com/o/r/pull/7"))
     assert release_queue.queued(row) and release_queue.who(row) == "claude-duet"
-    nobody = release_queue.reason(None, "https://github.com/o/r/pull/7", "не на связи. совсем")
-    row.waiting_reason = nobody
-    assert release_queue.who(row).startswith(release_queue.NOBODY) and "pull/7" in nobody
     row.lease_holder = "claude-duet"  # карточку взяли: очереди больше нет
     assert not release_queue.queued(row)
 
@@ -99,28 +94,16 @@ def test_the_queue_reason_names_the_owner_and_the_pr() -> None:
 async def test_a_green_pr_is_queued_with_the_owner_and_a_due_time(sqlite_db, pickup, github) -> None:  # noqa: F811
     await _queued(sqlite_db, github)
     card = await _card(sqlite_db)
-    assert release_queue.queued(card) and release_queue.who(card) == OWNER
+    assert release_queue.queued(card) and release_queue.who(card) == "office-release"
     assert timedelta(hours=1, minutes=55) < card.waiting_until - utc_naive_now() <= release_queue.RELEASE_DUE
     group, label = await _group(sqlite_db, utc_naive_now())
-    assert group == "until" and OWNER in label
+    assert group == "until" and "office-release" in label
 
 
 async def test_an_untaken_release_is_stuck_after_the_due_time(sqlite_db, pickup, github) -> None:  # noqa: F811
     await _queued(sqlite_db, github)
     group, label = await _group(sqlite_db, utc_naive_now() + release_queue.RELEASE_DUE + timedelta(minutes=1))
     assert group == stuck.STUCK and "выпуск не взят" in label
-
-
-async def test_a_release_without_a_live_owner_is_stuck_at_once(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
-    async def nobody(_project) -> tuple[None, str]:
-        return None, "Выпуск никому не передан: claude-duet сейчас не на связи"
-
-    monkeypatch.setattr(broker_ci, "release_target", nobody)
-    await _queued(sqlite_db, github)
-    assert await _messages(sqlite_db) == []
-    card = await _card(sqlite_db)
-    assert release_queue.who(card).startswith(release_queue.NOBODY) and "не на связи" in card.waiting_reason
-    assert (await _group(sqlite_db, utc_naive_now() + timedelta(seconds=1)))[0] == stuck.STUCK
 
 
 async def test_a_taken_card_leaves_the_queue(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -203,37 +186,6 @@ async def _handoff(sqlite_db, kind: str) -> None:
         await s.commit()
 
 
-@pytest.mark.parametrize("receiver", [True, False])
-@pytest.mark.parametrize("late", [False, True])
-@pytest.mark.parametrize("kind", ["pause", "question", "snooze", "recovery", "handoff"])
-async def test_a_held_card_keeps_its_ci_wait_and_asks_nobody(
-        sqlite_db, pickup, github, monkeypatch, kind, late, receiver) -> None:  # noqa: F811
-    await _handed_in(sqlite_db)
-    hold = _handoff if kind in ("recovery", "handoff") else _hold
-
-    async def nobody(_project) -> tuple[None, str]:
-        return None, "Выпуск никому не передан"
-
-    target = broker_ci.release_target if receiver else nobody
-    monkeypatch.setattr(broker_ci, "release_target", target)
-
-    async def held_meanwhile(project):
-        await hold(sqlite_db, kind)
-        return await target(project)
-
-    if late:
-        monkeypatch.setattr(broker_ci, "release_target", held_meanwhile)
-    else:
-        await hold(sqlite_db, kind)
-    before = await _card(sqlite_db)
-    github.ci("success")
-    await _look(github)
-    card = await _card(sqlite_db)
-    assert not release_queue.queued(card) and not await _requests(sqlite_db)
-    assert (card.status, card.waiting_until, card.note) == ("blocked", before.waiting_until, before.note)
-    assert card.waiting_until is not None
-
-
 @pytest.mark.parametrize("kind", ["pause", "question", "snooze", "recovery", "handoff"])
 async def test_a_remark_does_not_move_a_held_card(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
     await _handed_in(sqlite_db)
@@ -249,30 +201,6 @@ async def test_a_remark_does_not_move_a_held_card(sqlite_db, pickup, github, kin
     assert not (await _past(sqlite_db)).rework and not await _requests(sqlite_db)
 
 
-@pytest.mark.parametrize("late", [False, True])
-@pytest.mark.parametrize("kind", ["question", "snooze", "recovery"])
-async def test_a_held_card_outlives_the_ci_deadline(sqlite_db, pickup, github, monkeypatch, kind, late) -> None:  # noqa: F811
-    await _handed_in(sqlite_db)
-    await _time_is_up(sqlite_db)
-    hold = _handoff if kind == "recovery" else _hold
-    target = broker_ci.release_target
-
-    async def held_meanwhile(project):
-        await hold(sqlite_db, kind)
-        return await target(project)
-
-    if late:
-        monkeypatch.setattr(broker_ci, "release_target", held_meanwhile)
-    else:
-        await hold(sqlite_db, kind)
-    before = await _card(sqlite_db)
-    await _look(github)  # завершённого прогона нет, срок ожидания вышел
-    card = await _card(sqlite_db)
-    assert not await _requests(sqlite_db)
-    assert (card.waiting_until, card.waiting_reason) == (before.waiting_until, before.waiting_reason)
-    assert card.waiting_until is not None
-
-
 async def test_an_answered_question_lets_the_green_pr_into_the_queue(sqlite_db, pickup, github) -> None:  # noqa: F811
     await _handed_in(sqlite_db)
     await _hold(sqlite_db, "question")
@@ -283,7 +211,7 @@ async def test_an_answered_question_lets_the_green_pr_into_the_queue(sqlite_db, 
         await s.execute(delete(RoomTaskQuestionRow))
         await s.commit()
     await _look(github)
-    assert release_queue.queued(await _card(sqlite_db)) and len(await _requests(sqlite_db)) == 1
+    assert release_queue.queued(await _card(sqlite_db)) and not await _requests(sqlite_db)
 
 
 @pytest.mark.parametrize("kind", ["pause", "question", "snooze"])
@@ -412,7 +340,7 @@ async def test_github_review_does_not_revert_a_new_hand_in(sqlite_db, pickup, gi
             await s.commit()
         return BLOCKED
 
-    monkeypatch.setattr(broker_release_queue, "block_remarks", newer_hand_in)
+    monkeypatch.setattr(hand_in_queue, "block_remarks", newer_hand_in)
     await _poke(_review())
     assert release_queue.queued(await _card(sqlite_db))
 
@@ -435,22 +363,11 @@ async def test_a_block_over_the_limit_calls_the_coordinator_once(
         sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
     await _queued(sqlite_db, github)
     await _snapshot(sqlite_db, "block")
-    monkeypatch.setattr(broker_release_queue, "REWORK_LIMIT", 0)
+    monkeypatch.setattr(hand_in_queue, "REWORK_LIMIT", 0)
     await _poke(_review())
     await _poke(_review())
     alerts = [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
     assert len(alerts) == 1 and (await _card(sqlite_db)).status == "blocked"
-
-
-async def test_the_release_owner_takes_a_card_briefed_for_the_developer(
-        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
-    await _queued(sqlite_db, github)
-    monkeypatch.setattr(pm_lease_refusal.pm_owner_choice, "policy_for", AsyncMock(return_value={"stage": "issued"}))
-    monkeypatch.setattr(pm_lease_refusal.pm_owner_choice, "selected_target", lambda *_: (PRINCIPAL, "Developer"))
-    with pytest.raises(TaskBusy):
-        await tasks.claim(room="main", task_id="t1", agent="dot", lease_seconds=600)
-    await tasks.claim(room="main", task_id="t1", agent=OWNER, lease_seconds=600)
-    assert (await _card(sqlite_db)).lease_holder == OWNER
 
 
 async def test_the_coordinator_is_called_after_the_card_is_unlocked(
@@ -459,8 +376,8 @@ async def test_the_coordinator_is_called_after_the_card_is_unlocked(
     await _queued(sqlite_db, github)
     await _grant(PRINCIPAL, OWNER)
     await _remark(OWNER)
-    monkeypatch.setattr(broker_release_queue, "REWORK_LIMIT", 0)
-    session, opened, held = broker_release_queue.get_session, [], []
+    monkeypatch.setattr(hand_in_queue, "REWORK_LIMIT", 0)
+    session, opened, held = hand_in_queue.get_session, [], []
 
     @asynccontextmanager
     async def counted():
@@ -475,8 +392,8 @@ async def test_the_coordinator_is_called_after_the_card_is_unlocked(
         held.append(len(opened))
         return True
 
-    monkeypatch.setattr(broker_release_queue, "get_session", counted)
-    monkeypatch.setattr(broker_release_queue, "post_alert", alert)
+    monkeypatch.setattr(hand_in_queue, "get_session", counted)
+    monkeypatch.setattr(hand_in_queue, "post_alert", alert)
     await RemarkWatch().poke()
     assert held == [0]
 
@@ -519,26 +436,6 @@ async def test_a_remark_written_during_ci_returns_the_card(sqlite_db, pickup, gi
     assert not await _requests(sqlite_db)
 
 
-async def test_a_remark_that_beats_the_request_cancels_it(sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
-    await _handed_in(sqlite_db)
-    await _grant(PRINCIPAL, OWNER)
-    await _handed_in_earlier(sqlite_db)
-    target = broker_ci.release_target
-
-    async def late(project):
-        await _remark(OWNER)
-        return await target(project)
-
-    monkeypatch.setattr(broker_ci, "release_target", late)
-    github.ci("success")
-    await _look(github)
-    row = await _card(sqlite_db)
-    assert row.status == "blocked" and not release_queue.queued(row) and not await _requests(sqlite_db)
-    monkeypatch.setattr(broker_ci, "release_target", target)
-    await _look(github)
-    assert (await _card(sqlite_db)).status == "open" and not await _requests(sqlite_db)
-
-
 async def test_a_fixed_remark_does_not_return_the_next_hand_in(sqlite_db, pickup, github) -> None:  # noqa: F811
     ex, broker = await _queued(sqlite_db, github)
     await _grant(PRINCIPAL, OWNER)
@@ -574,3 +471,27 @@ async def test_a_remark_reaches_a_stranded_card_and_an_old_one_does_not(sqlite_d
     await _remark(OWNER, f"Возврат на доработку: {REMARK}", to="PM", number=2)
     await RemarkWatch().poke()
     assert (await _card(sqlite_db)).status == "open"
+
+
+@pytest.mark.parametrize("kind", ["pause", "question", "snooze", "recovery", "handoff"])
+async def test_a_held_card_preserves_ci_wait(sqlite_db, pickup, github, kind) -> None:  # noqa: F811
+    await _handed_in(sqlite_db)
+    hold = _handoff if kind in ("recovery", "handoff") else _hold
+    await hold(sqlite_db, kind)
+    before = await _card(sqlite_db)
+    github.ci("success")
+    await _look(github)
+    card = await _card(sqlite_db)
+    assert (card.status, card.waiting_until, card.waiting_reason, card.note) == (
+        before.status, before.waiting_until, before.waiting_reason, before.note)
+    assert not release_queue.queued(card) and not await _requests(sqlite_db)
+
+
+async def test_server_takes_the_queued_card_without_a_desktop_recipient(sqlite_db, pickup, github) -> None:  # noqa: F811
+    from vera_shared.office.auto_release import hand_in
+
+    await _queued(sqlite_db, github)
+    await hand_in.sweep()
+    row = await _card(sqlite_db)
+    assert row.lease_holder == "office-release" and row.status == "in_progress"
+    assert not release_queue.queued(row)

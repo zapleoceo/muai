@@ -1,4 +1,4 @@
-"""Такт выпуска раз в минуту. Пустой OFFICE_AUTO_RELEASE: ни базы, ни GitHub, ни правок карточек."""
+"""Такт серверного выпуска раз в минуту для всех известных репозиториев."""
 from __future__ import annotations
 
 import asyncio
@@ -9,7 +9,6 @@ from sqlalchemy import text
 
 from vera_shared.db.engine import get_engine
 from vera_shared.office.auto_release import flow, hand_in
-from vera_shared.office.auto_release.config import switched_on
 from vera_shared.office.auto_release.github import GitHub
 from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_headers
 
@@ -19,8 +18,6 @@ LOCK_ID = 0x52454C45
 
 
 async def tick(transport: httpx.AsyncBaseTransport | None = None) -> None:
-    if not switched_on():
-        return
     if (token := _token()) is None:
         log.error("auto release: no GitHub token file")
         return
@@ -45,8 +42,7 @@ async def _alone() -> None:
 async def run_forever() -> None:
     while True:
         try:
-            if switched_on():
-                await _alone()
+            await _alone()
         except Exception as exc:
             log.warning("auto release: %s", type(exc).__name__)
         await asyncio.sleep(EVERY_S)

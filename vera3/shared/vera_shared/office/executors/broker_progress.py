@@ -130,7 +130,7 @@ def publication_line(published: dict[str, Any] | None, pr_url: str | None,
                      looked_up: str | None = None, notice: str | None = None) -> str | None:
     """Что стало с правками прогона; None — брокер о ветке не сообщил.
     looked_up — что показал GitHub о неподтверждённой ветке (broker_branch.BranchState),
-    notice — что человек должен прочитать до слияния (broker_instructions.py)."""
+    notice — строка о служебном патче или непроверенном списке файлов (broker_instructions.py)."""
     if published is None:
         return None
     if published.get("error_class") == UNCONFIRMED:

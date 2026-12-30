@@ -68,7 +68,7 @@ async def test_a_handed_in_pr_brings_no_review_and_no_reminder_about_it(sqlite_d
     await tasks.claim(room="main", task_id="t", agent="claude", lease_seconds=36000)
     answer = await qa_submit.hand_in(room="main", task_id="t", agent="claude", fencing_token=1, repo="muai", pr=5,
                                      sha="a" * 40)
-    assert answer == {"status": "qa_not_required"} and await _stage() is None
+    assert answer["status"] == "qa_not_required" and "автовыпуск" in answer["release"] and await _stage() is None
     for hours in (0.5, 3, 30):
         await pm.reconcile_office(utc_naive_now() + timedelta(hours=hours))
     async with get_session() as db:
