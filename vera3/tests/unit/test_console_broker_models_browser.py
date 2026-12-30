@@ -36,6 +36,13 @@ async def test_owner_manages_models(served, chromium, sqlite_db, width):
 
     async def data(route):
         path = urlsplit(route.request.url).path.split("/api/studio/broker/")[1]
+        if path == "overview":
+            return await route.fulfill(json={
+                "series": [{"ts": "2026-12-23T09:00:00Z"}, {"ts": "2026-12-23T10:00:00Z"}],
+                "activity": {"models": [
+                    {"name": "gemini/fixture-old", "calls": [3, 5], "errors": [0, 1]},
+                    {"name": "other/fixture-listed", "calls": [0, 7], "errors": [0, 0]},
+                ]}})
         if path == "providers":
             keys = [{"id": 3, "label": "Fixture key", "is_active": True}]
             return await route.fulfill(json={
@@ -66,7 +73,7 @@ async def test_owner_manages_models(served, chromium, sqlite_db, width):
     await page.route("**/console/api/studio/broker/**", data)
     await page.reload()
     page.set_default_timeout(15000)
-    first = page.get_by_role("article", name="gemini/fixture-old")
+    first = page.get_by_role("row", name="gemini/fixture-old")
     await first.get_by_text("цена неизвестна").wait_for()
     await first.get_by_text("Инструменты", exact=True).wait_for()
     switch = first.get_by_role("checkbox")
@@ -74,18 +81,23 @@ async def test_owner_manages_models(served, chromium, sqlite_db, width):
     await first.get_by_text("Отказ Брокера").wait_for()
     assert await switch.is_checked()
 
-    await page.get_by_role("article", name="codex-sub/fixture-gone").get_by_text(
+    await page.get_by_role("row", name="codex-sub/fixture-gone").get_by_text(
         "Для новых назначений недоступна").wait_for()
-    await page.get_by_role("article", name="codex-sub/fixture-fresh").get_by_text(
+    await page.get_by_role("row", name="codex-sub/fixture-fresh").get_by_text(
         "её нужно проверить").wait_for()
     assert await page.get_by_text("Аккаунт сейчас не предлагает").count() == 1
 
-    assert await page.get_by_role("heading", name="OpenCode по подписке").count() == 1
-    card = page.get_by_role("article", name="opencode-sub/fixture-listed")
+    assert await page.get_by_role("table", name="Мои модели").locator("tbody tr").count() == len(models)
+    graph = first.get_by_role("img", name="Всего 8 · ошибок 1")
+    await graph.wait_for()
+    assert await graph.locator("g").count() == 2
+    assert "10:00 UTC" in await graph.locator("title").last.text_content()
+    card = page.get_by_role("row", name="opencode-sub/fixture-listed")
+    await card.get_by_text("Нет записей").wait_for()
     await card.get_by_text("Из списка подписки").wait_for()
     assert await card.get_by_role("button", name="Проверить").count() == 0
 
-    second = page.get_by_role("article", name="codex-sub/fixture-sub")
+    second = page.get_by_role("row", name="codex-sub/fixture-sub")
     await second.get_by_role("button", name="Проверить").click()
     await second.get_by_text("Идёт проверка").wait_for()
     await second.get_by_text("Проверка пройдена").wait_for()

@@ -174,7 +174,9 @@ async def test_opencode_quota_loads_in_its_subscription_drawer(served, chromium,
             if broker_unreachable:
                 await route.fulfill(status=503, json={"detail": "Unavailable"})
                 return
-        result = {"subscriptions": {"accounts": [ACCOUNT, GO_ACCOUNT]},
+        fixture = {**ACCOUNT, "quota_windows": [{"window": "5h", "percent_used": 34},
+                                                 {"window": "week", "percent_used": 100}]}
+        result = {"subscriptions": {"accounts": [fixture, GO_ACCOUNT]},
                   "providers": {"opencode_go": quota_data}}.get(path, {})
         await route.fulfill(json=result)
 
@@ -184,9 +186,14 @@ async def test_opencode_quota_loads_in_its_subscription_drawer(served, chromium,
     page.set_default_timeout(8000)
     settings = page.get_by_role("complementary", name="Настройки подписки")
     quota = settings.get_by_role("region", name="Подписка OpenCode Go")
-    await page.get_by_role("button", name="Fixture Codex", exact=False).click()
+    mini = page.get_by_role("button", name="Fixture Codex", exact=False)
+    await mini.get_by_text("66%", exact=True).wait_for()
+    assert await mini.locator(".bs-ring").all_text_contents() == ["66%", "0%"]
+    assert await mini.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+    await mini.click()
+    assert await settings.locator(".bs-ring").all_text_contents() == ["66%", "0%"]
     await settings.get_by_role("button", name="Обновить статус").wait_for()
-    assert await quota.count() == 0 and quota_reads == 0
+    assert await quota.count() == 0 and quota_reads == 1
     close = settings.get_by_role("button", name="Закрыть настройки")
     await close.click()
     await page.get_by_role("button", name="OpenCode Go", exact=False).click()

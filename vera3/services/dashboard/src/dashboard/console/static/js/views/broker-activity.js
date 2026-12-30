@@ -2,7 +2,7 @@ import {box,button,h,number,sub,svg} from "../kit.js";
 import {chainName,chainTitle} from "./broker-labels.js";
 
 const sum=values=>values.reduce((a,b)=>a+b,0);
-const valid=(row,n)=>[row.calls,row.errors].every(a=>Array.isArray(a) && a.length===n &&
+export const validActivity=(row,n)=>[row.calls,row.errors].every(a=>Array.isArray(a) && a.length===n &&
   a.every(v=>Number.isSafeInteger(v) && v>=0)) && row.errors.every((v,i)=>v<=row.calls[i]);
 
 function micro(row,data,group,key) {
@@ -60,7 +60,7 @@ export function activity(data,group,expanded) {
   function list(key,title,hint){
     const rows=data.activity[key];
     const node=box("bm-series",box("row between wrap",h("h3",{},title),sub(hint)));
-    if(!Array.isArray(rows)||rows.some(row=>!valid(row,data.series.length))) {
+    if(!Array.isArray(rows)||rows.some(row=>!validActivity(row,data.series.length))) {
       node.append(sub("Данные недоступны"));
       return node;
     }

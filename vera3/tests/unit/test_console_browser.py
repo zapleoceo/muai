@@ -2410,7 +2410,8 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
                 if url.endswith("/detail"):
                     await route.fulfill(json={**project, "project_key_prefix": "aib_fixture"})
                 else:
-                    await route.fulfill(json=[project, archived])
+                    await route.fulfill(json=[project, archived, {**project, "id": 3, "name": "vera"},
+                                              {**project, "id": 4, "name": "office-executor", "daily_cost_cap_usd": 0}])
             else:
                 calls.append(route.request.post_data_json)
                 if len(calls) == 1:
@@ -2440,6 +2441,8 @@ async def test_broker_admin(served, chromium, width, monkeypatch):
     await admin.get_by_text("Повторить").click()
     card = admin.get_by_role("button", name="Atlas", exact=True)
     await card.get_by_text("3,25 $", exact=True).wait_for()
+    assert await admin.locator(".bp-grid").first.locator("strong").all_text_contents() == ["vera", "office-executor"]
+    assert await admin.get_by_role("heading", name="Вера Студия").is_visible()
     assert await card.get_by_text("8", exact=True).is_visible()
     assert await admin.get_by_role("button", name="Archive", exact=True).get_by_text("Выключен").is_visible()
     assert not await admin.get_by_role("complementary", name="Настройки проекта").is_visible()
