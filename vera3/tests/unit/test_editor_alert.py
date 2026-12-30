@@ -98,12 +98,14 @@ async def test_channel_not_switched_on_is_silent(sqlite_db, monkeypatch, run_sta
     assert await told() == []
 
 
-@pytest.mark.parametrize(("early", "message"), [("queued", editor_alert.DELAYED), ("unconfirmed", editor_alert.UNCLEAR)])
-async def test_final_failure_is_told_after_an_early_message(sqlite_db, monkeypatch, early, message):
+@pytest.mark.parametrize(("early", "message"), [
+    (("queued",), editor_alert.DELAYED), (("unconfirmed",), editor_alert.UNCLEAR),
+    (("queued", "unconfirmed"), editor_alert.DELAYED)])
+async def test_one_early_message_and_one_about_the_failure(sqlite_db, monkeypatch, early, message):
     install(monkeypatch, LATE)
     await run("done")
     await cover()
-    for state in (early, "failed", early):
+    for state in (*early, "failed", *early):
         await post(state, error="Telegram: failed")
         for _ in range(2):
             await editor_alert.check()

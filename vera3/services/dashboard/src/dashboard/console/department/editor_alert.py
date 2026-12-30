@@ -37,7 +37,7 @@ UNCLEAR = ("Не знаю, вышел ли субботний пост BEER AI",
            f"BEER AI Нячанг. Если поста там нет, {ASK}")
 DELAYED = ("Субботний пост BEER AI задерживается",
            f"Пост написан, но ещё не отправлен. Сервер пробует до полуночи. Что сделать: если вечером поста нет, {ASK}")
-EARLY = {UNCLEAR: ":unclear", DELAYED: ":delayed"}
+EARLY = (UNCLEAR, DELAYED)  # one of them per edition
 
 
 def _post_trouble(post: st.Row, cover: st.Row | None, now: datetime) -> tuple[str, str] | None:
@@ -79,7 +79,7 @@ async def check() -> None:
     if await box.posted(final) or not (trouble := await _trouble(edition, now)):
         return
     # A delay or an unknown result does not use up the message about the final failure.
-    key = final + EARLY.get(trouble, "")
+    key = f"{final}:early" if trouble in EARLY else final
     if await box.posted(key):
         return
     title, text = trouble

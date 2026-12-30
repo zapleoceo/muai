@@ -82,8 +82,8 @@ async def test_migration_first_closes_the_backlog_and_keeps_what_comes_later(con
     await conn.execute(_sql(UP))
     assert await states(conn) == {"old": "closed"}
     assert await conn.fetchval("SELECT reason FROM office_notice WHERE task_id='old'")
-    await close("between", "Готово", owner=True, at=utc_naive_now())  # the old bot is still running
-    await office_closures.mark_started(utc_naive_now())
+    await close("between", "Готово", owner=True, at=NOW)  # the old bot is still running
+    await office_closures.mark_started(NOW)
     assert await states(conn) == {"old": "closed", "between": "pending"}
     tomorrow = NOW + timedelta(days=1)
     await pass_once(SINCE, tomorrow)
