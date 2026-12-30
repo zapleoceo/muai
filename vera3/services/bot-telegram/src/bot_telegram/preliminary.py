@@ -9,12 +9,14 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from html import escape
 from typing import Any
 
 import httpx
 from vera_shared.telegram_send import Send, classify_send_error
+from vera_shared.timeutil import owner_local, utc_naive_now
 from vera_shared.voice_help.delivery_claim import claim, settle
 from vera_shared.voice_help.policy import in_work_window
 from vera_shared.voice_help.preliminary import (
@@ -42,6 +44,11 @@ async def compose_preliminary(instruction: str, owner_id: int,
     """→ (вид, текст): ответ по сути или «завела задачу для Dot»; при окне IT STEP нейтрально."""
     if in_work_window(source):
         return HANDOFF, NEUTRAL_ACK
+    phrase = quick_text(instruction).casefold().strip(" .?!")
+    if re.fullmatch(r"(?:который (?:сейчас )?час|сколько (?:сейчас )?времени|какое сейчас время)", phrase):
+        return ANSWER, owner_local(utc_naive_now()).strftime("Сейчас %H:%M (UTC%z).")
+    if re.fullmatch(r"(?:какое (?:сегодня )?число|какая (?:сегодня )?дата|какая дата сегодня)", phrase):
+        return ANSWER, owner_local(utc_naive_now()).strftime("Сегодня %d.%m.%Y (UTC%z).")
     if quick_question(instruction):
         try:
             answer = await ask_brain(quick_text(instruction), owner_id, owner_id, quick=True)

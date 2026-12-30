@@ -21,6 +21,7 @@ from vera_shared.voice_help.preliminary import (
 from vera_shared.voice_help.queue_state import mark_opened
 from vera_shared.voice_help.room_intake import open_help_task
 
+from bot_telegram import dispatch_wake
 from bot_telegram.preliminary import (
     drop_preliminary,
     reserve_preliminary,
@@ -65,6 +66,8 @@ async def open_and_notify(send: Send, row: VoiceCommandRow, now: datetime,
         if notice:
             await drop_preliminary(row.command_id)
         raise
+    if not uncertain and not question:
+        dispatch_wake.ready.set()
     if notice:
         await send_preliminary(send, row.command_id, prelim)
     if row.help_state != "opened":

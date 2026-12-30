@@ -25,6 +25,7 @@ from vera_shared.room.session_labels import _exclusive_labels
 from vera_shared.room.work_request import directed_work
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
+from vera_shared.voice_help.policy import voice_dispatch_id
 
 MESSAGE_STATUSES = ("info", "request", "ack", "question", "in_progress", "done", "blocked")
 DEFAULT_CONSUMER = "default"
@@ -66,10 +67,14 @@ async def held_back(room: str, message_id: int | None = None) -> bool:
         return await commit_order.settled(s, TABLE, last) < (last if message_id is None else message_id)
 
 
-async def _notify(s: AsyncSession, room: str, to_agent: str | None) -> None:
+async def _notify(s: AsyncSession, row: RoomMessageRow) -> None:
     """Postgres доставит NOTIFY только при commit: откат записи сигнала не даёт."""
     if s.bind.dialect.name == "postgresql":
-        signal = json.dumps({"room": room, "to": to_agent})
+        signal = json.dumps({"room": row.room, "to": row.to_agent})
+        if (row.status == "ack" and (row.task_id or "").startswith("help-vc-")
+                and row.in_reply_to in (voice_dispatch_id(row.task_id),
+                                        voice_dispatch_id(row.task_id, fallback=True))):
+            await s.execute(text("SELECT pg_notify('voice_dispatch_ack', :room)"), {"room": row.room})
         await s.execute(text("SELECT pg_notify(:ch, :signal)"), {"ch": NOTIFY_CHANNEL, "signal": signal})
 
 
@@ -86,7 +91,7 @@ async def add_message(s: AsyncSession, *, room: str, message_id: str, from_agent
     s.add(row)
     await s.flush()
     await enqueue_message_event(s, row)
-    await _notify(s, room, to_agent)
+    await _notify(s, row)
     return row
 
 
@@ -150,7 +155,7 @@ async def post_message(*, room: str, message_id: str, from_agent: str, body: str
             if identity and task:
                 await block_review_reply.record_reply(s, task, row, identity)
             await enqueue_message_event(s, row)
-            await _notify(s, room, to_agent)
+            await _notify(s, row)
             return message_dict(row), False
     except IntegrityError:
         prior = await _existing(room, message_id)

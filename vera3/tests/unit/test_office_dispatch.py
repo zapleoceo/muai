@@ -583,3 +583,43 @@ async def test_accept_before_lapse_wins_and_dispatcher_steps_aside(clock):
     assert await dispatch_one() is False  # аренда у dot, vera не вмешивается
     (row,) = await tasks_in(ROOM)
     assert row.lease_holder == "dot" and row.fencing_token == 2
+
+
+@pytest.mark.asyncio
+async def test_voice_signal_during_pass_runs_next_pass_without_poll(monkeypatch):
+    from bot_telegram import dispatch_wake
+
+    ready = asyncio.Event()
+    monkeypatch.setattr(dispatch_wake, "ready", ready)
+    monkeypatch.setattr(dispatch_wake, "listen", asyncio.Event().wait)
+    again = asyncio.Event()
+    passes = 0
+
+    async def dispatch():
+        nonlocal passes
+        passes += 1
+        if passes == 1:
+            ready.set()
+        else:
+            again.set()
+        return False
+
+    monkeypatch.setattr(dispatcher, "dispatch_one", dispatch)
+    worker = asyncio.create_task(dispatcher.run_forever(OWNER))
+    try:
+        await asyncio.wait_for(again.wait(), timeout=1)
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@uses_db
+async def test_ready_receipt_and_new_card_both_progress_in_one_pass():
+    await _open("T1")
+    assert await dispatch_one()
+    await _ack("T1")
+    await _open("T2")
+    assert await dispatch_one()
+    assert [m.task_id for m in _dispatch_msgs(await messages_in(ROOM))] == ["T1", "T2"]
+    first = next(row for row in await tasks_in(ROOM) if row.task_id == "T1")
+    assert first.pending_handoff_to == "dot"

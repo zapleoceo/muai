@@ -261,3 +261,24 @@ async def test_two_dispatchers_ask_duet_once_and_make_one_offer(monkeypatch):
     results = await asyncio.gather(*(handoff.accept(room=ROOM, task_id=task, agent=a)
                                      for a in ("dot", "claude-duet")), return_exceptions=True)
     assert len([r for r in results if isinstance(r, dict)]) == 1
+
+
+async def test_voice_ack_notifies_only_after_commit(pg_db):
+    import asyncpg
+    from vera_shared.db.engine import get_session
+    from vera_shared.room.messages import add_message
+
+    conn = await asyncpg.connect(TEST_DB_URL.replace("+asyncpg", "", 1))
+    seen = asyncio.Queue()
+    await conn.add_listener("voice_dispatch_ack", lambda *args: seen.put_nowait(args[-1]))
+    try:
+        task_id = "help-vc-pg-notify"
+        await _open(task_id)
+        async with get_session() as db:
+            await add_message(db, room=ROOM, task_id=task_id, message_id="test-ack",
+                              from_agent="dot", to_agent="vera", status="ack",
+                              in_reply_to=f"dispatch-{task_id}", body="Получено.")
+            assert seen.empty()
+        assert await asyncio.wait_for(seen.get(), timeout=2) == ROOM
+    finally:
+        await conn.close()
