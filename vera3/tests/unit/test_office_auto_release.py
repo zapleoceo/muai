@@ -330,62 +330,31 @@ def quick(hub, monkeypatch) -> Hub:
     return hub
 
 
-async def test_short_check_is_enough_and_the_card_waits_for_the_full_run(sqlite_db, quick) -> None:
+@pytest.mark.parametrize("full", ["absent", None, "success", "failure", "cancelled"])
+async def test_green_deploy_closes_card_on_next_tick_regardless_of_full_run(sqlite_db, quick, monkeypatch, full) -> None:
     await _handed(sqlite_db)
     quick.run("success", full=False)
     await _ticks(quick, 2)
     assert quick.calls == ["merge"]
-    quick.deploy("success")
-    run = quick.after(None)
-    await _ticks(quick, 2)
-    assert (await _card(sqlite_db)).lease_holder == NAME
-    run.update(status="completed", conclusion="success")
+    deploy = quick.deploy(None)
+    if full != "absent":
+        quick.after(full)
     await quick.tick()
+    assert (await _card(sqlite_db)).lease_holder == NAME
+
+    async def unexpected_check(*_args) -> None:
+        pytest.fail("Закрытие карточки не должно читать полный прогон")
+
+    monkeypatch.setattr(flow.GitHub, "checked", unexpected_check)
+    deploy.update(status="completed", conclusion="success")
+    await quick.tick()
+    card = await _card(sqlite_db)
+    assert card.status == "done" and quick.calls == ["merge"]
+    assert deploy["html_url"] in card.note
+    assert (await _steps(sqlite_db)).count("deployed") == 1
+    await _ticks(quick, 2)
     assert (await _card(sqlite_db)).status == "done" and quick.calls == ["merge"]
-
-
-async def test_red_full_run_after_the_merge_is_retried_once_then_reverted(sqlite_db, quick) -> None:
-    await _handed(sqlite_db)
-    quick.run("success", full=False)
-    await _ticks(quick, 2)
-    quick.after("success", OLD)
-    quick.deploy("success")
-    run = quick.after("failure")
-    await quick.tick()
-    assert quick.calls == ["merge", "retry"]
-    run.update(status="completed", conclusion="failure")
-    await quick.tick()
-    quick.run("success", sha=UNDO)
-    await _ticks(quick, 3)
-    assert quick.calls == ["merge", "retry", "revert", "merge undo"]
-    card = await _card(sqlite_db)
-    assert card.status == "open" and "полный прогон после слияния красный дважды" in card.note
-
-
-async def test_card_is_returned_when_the_full_run_never_started(sqlite_db, quick, monkeypatch) -> None:
-    await _handed(sqlite_db)
-    quick.run("success", full=False)
-    await _ticks(quick, 2)
-    quick.deploy("success")
-    await quick.tick()
-    assert (await _card(sqlite_db)).lease_holder == NAME
-    monkeypatch.setattr(flow, "STARTS", timedelta(0))
-    await quick.tick()
-    card = await _card(sqlite_db)
-    assert card.status == "open" and "полный прогон после слияния не начался" in card.note and quick.calls == ["merge"]
-
-
-async def test_full_run_is_awaited_from_the_end_of_a_slow_deploy(sqlite_db, quick) -> None:
-    await _handed(sqlite_db)
-    quick.run("success", full=False)
-    await _ticks(quick, 2)
-    quick.pr["merged_at"] = _iso(-3600)  # выкладка час ждала машину и только потом запустила прогон
-    quick.deploy("success")
-    await _ticks(quick, 2)
-    assert (await _card(sqlite_db)).lease_holder == NAME
-    quick.after("success")
-    await quick.tick()
-    assert (await _card(sqlite_db)).status == "done"
+    assert (await _steps(sqlite_db)).count("deployed") == 1
 
 
 async def test_pr_that_starts_no_ci_is_merged_and_closed_at_once(sqlite_db, quick) -> None:
@@ -417,39 +386,6 @@ async def test_fresh_red_check_beats_an_older_green_one(sqlite_db, quick) -> Non
     await _ticks(quick, 2)
     card = await _card(sqlite_db)
     assert quick.calls == [] and card.status == "open" and "CI красный" in card.note
-
-
-@pytest.mark.parametrize("case", ["earlier_red", "no_own_run"])
-async def test_merge_is_not_reverted_when_the_culprit_is_unknown(sqlite_db, quick, case) -> None:
-    await _handed(sqlite_db)
-    quick.run("success", full=False)
-    await _ticks(quick, 2)
-    quick.after("success", OLD)
-    if case == "earlier_red":
-        quick.after("failure", UNDO)
-    quick.deploy("success")
-    quick.after("failure", LATER if case == "no_own_run" else MERGE)
-    await _ticks(quick, 3)
-    assert quick.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
-
-
-async def test_red_run_of_several_merges_goes_to_the_agents_first_in_the_queue(sqlite_db, quick) -> None:
-    await _handed(sqlite_db)
-    quick.run("success", full=False)
-    await _ticks(quick, 2)
-    quick.after("success", OLD)
-    quick.before = UNDO  # как в muai 29.12.2026: красный прогон cfb6f6c1f проверял #1305 и #1307, прогон первого снят
-    quick.after("cancelled", UNDO)
-    quick.deploy("success")
-    run = quick.after("failure")
-    await quick.tick()
-    assert quick.calls == ["merge", "retry"]
-    run.update(status="completed", conclusion="failure")
-    await quick.tick()
-    card = await _card(sqlite_db)
-    assert quick.calls == ["merge", "retry"] and card.status == "open" and card.lease_holder is None
-    assert (card.priority, card.auto_pickup) == (0, True)
-    assert "#1305 Офис · Не создавать отдельные инциденты; #1307 feat: связки карточек на доске" in card.note and "test_opens" in card.note
 
 
 async def test_retry_does_not_move_the_blame_to_the_next_merge(sqlite_db, hub) -> None:
@@ -901,21 +837,20 @@ async def _next_pr(hub: Hub, conclusion: str | None = None) -> dict:
     return hub.run(conclusion, sha=UNDO, full=False)
 
 
-async def _waits_for_full_run(db, quick: Hub) -> dict:
+async def _waits_for_deploy(db, quick: Hub) -> dict:
     await _handed(db)
     quick.run("success", full=False)
     await _ticks(quick, 2)
-    quick.deploy("success")
-    run = quick.after(None)
+    run = quick.deploy(None)
     await quick.tick()
     return run
 
 
 async def test_next_pr_is_released_in_the_same_card_which_closes_after_both(sqlite_db, quick) -> None:
     quick.pr["body"] = "- «Не закрывать: …» из описания любого PR карточки действует до конца."
-    full = await _waits_for_full_run(sqlite_db, quick)
+    deploy = await _waits_for_deploy(sqlite_db, quick)
     second = await _next_pr(quick)
-    full.update(status="completed", conclusion="success")
+    deploy.update(status="completed", conclusion="success")
     await _ticks(quick, 3)
     card = await _card(sqlite_db)
     assert (card.lease_holder, card.status) == (NAME, "in_progress") and "Жду PR #8" in card.last_progress_text
@@ -928,7 +863,7 @@ async def test_next_pr_is_released_in_the_same_card_which_closes_after_both(sqli
 
 async def test_next_pr_outside_the_release_rule_does_not_keep_the_card(sqlite_db, quick, monkeypatch) -> None:
     monkeypatch.setenv("OFFICE_AUTO_RELEASE", "muai#7")
-    full = await _waits_for_full_run(sqlite_db, quick)
+    deploy = await _waits_for_deploy(sqlite_db, quick)
     await _next_pr(quick)
     await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=9, sha=UNDO)
     now = cards.utc_naive_now()
@@ -939,7 +874,7 @@ async def test_next_pr_outside_the_release_rule_does_not_keep_the_card(sqlite_db
     told = [m.body for m in await _messages(sqlite_db) if m.status == "request"]
     assert len(told) == 2
     assert all(any(body.startswith(f"{words.RETURN} PR #{pr}") for body in told) for pr in (8, 9))
-    full.update(status="completed", conclusion="success")
+    deploy.update(status="completed", conclusion="success")
     await _ticks(quick, 3)
     card = await _card(sqlite_db)
     assert card.status == "open" and card.lease_holder is None
@@ -951,9 +886,9 @@ async def test_next_pr_outside_the_release_rule_does_not_keep_the_card(sqlite_db
 @pytest.mark.parametrize("second_red", [False, True])
 async def test_rest_named_by_the_first_pr_outlives_the_next_one(sqlite_db, quick, second_red) -> None:
     quick.pr["body"] = "- Не закрывать: замер на Acer"
-    full = await _waits_for_full_run(sqlite_db, quick)
+    deploy = await _waits_for_deploy(sqlite_db, quick)
     second = await _next_pr(quick)
-    full.update(status="completed", conclusion="success")
+    deploy.update(status="completed", conclusion="success")
     await _ticks(quick, 2)
     second.update(status="completed", conclusion="failure" if second_red else "success")
     await _ticks(quick, 3)
@@ -962,9 +897,9 @@ async def test_rest_named_by_the_first_pr_outlives_the_next_one(sqlite_db, quick
 
 
 async def test_pr_that_is_out_is_not_released_again(sqlite_db, quick) -> None:
-    full = await _waits_for_full_run(sqlite_db, quick)
+    deploy = await _waits_for_deploy(sqlite_db, quick)
     second = await _next_pr(quick)
-    full.update(status="completed", conclusion="success")
+    deploy.update(status="completed", conclusion="success")
     await _ticks(quick, 2)
     await _submit()
     await _ticks(quick, 2)
@@ -976,7 +911,7 @@ async def test_pr_that_is_out_is_not_released_again(sqlite_db, quick) -> None:
 
 @pytest.mark.parametrize("fixed", [False, True])
 async def test_red_next_pr_neither_stops_the_first_nor_closes_the_card(sqlite_db, quick, fixed) -> None:
-    full = await _waits_for_full_run(sqlite_db, quick)
+    deploy = await _waits_for_deploy(sqlite_db, quick)
     second = await _next_pr(quick, "failure")
     await _ticks(quick, 2)
     assert (await _card(sqlite_db)).lease_holder == NAME
@@ -986,7 +921,7 @@ async def test_red_next_pr_neither_stops_the_first_nor_closes_the_card(sqlite_db
         second.update(conclusion="success")
         await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=8, sha=UNDO)
         await _ticks(quick, 2)
-    full.update(status="completed", conclusion="success")
+    deploy.update(status="completed", conclusion="success")
     await _ticks(quick, 2)
     card = await _card(sqlite_db)
     assert card.status == ("done" if fixed else "open")
@@ -994,9 +929,9 @@ async def test_red_next_pr_neither_stops_the_first_nor_closes_the_card(sqlite_db
 
 
 async def test_failure_of_the_first_pr_is_not_lost_when_the_next_one_is_out(sqlite_db, quick, monkeypatch) -> None:
-    full = await _waits_for_full_run(sqlite_db, quick)
+    deploy = await _waits_for_deploy(sqlite_db, quick)
     second = await _next_pr(quick)
-    full.update(status="completed", conclusion="cancelled")
+    deploy.update(status="completed", conclusion="cancelled")
     monkeypatch.setattr(flow, "STARTS", timedelta(0))
     await quick.tick()
     assert (await _card(sqlite_db)).lease_holder == NAME
@@ -1005,19 +940,19 @@ async def test_failure_of_the_first_pr_is_not_lost_when_the_next_one_is_out(sqli
     quick.after("success")
     await quick.tick()
     card = await _card(sqlite_db)
-    assert card.status == "open" and "PR #7: слит и выложен" in card.note
+    assert card.status == "open" and "PR #7: слит" in card.note and "выкладка не подтверждена" in card.note
 
 
 @pytest.mark.parametrize("wrong", [{"agent": "codex"}, {"fencing_token": 2}])
 async def test_only_the_former_holder_adds_a_pr(sqlite_db, quick, wrong) -> None:
-    await _waits_for_full_run(sqlite_db, quick)
+    await _waits_for_deploy(sqlite_db, quick)
     with pytest.raises(StaleLease):
         await qa_submit.submit(**{"room": "main", "task_id": "t1", "agent": "claude", "fencing_token": 1, "repo": "muai",
                                   "pr": 8, "sha": UNDO, **wrong})
 
 
 async def _closed(db, quick: Hub) -> None:
-    (await _waits_for_full_run(db, quick)).update(status="completed", conclusion="success")
+    (await _waits_for_deploy(db, quick)).update(status="completed", conclusion="success")
     await quick.tick()
     assert (await _card(db)).status == "done"
 
