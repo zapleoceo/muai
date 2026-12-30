@@ -202,7 +202,7 @@ async def test_every_loop_of_the_console_marks_its_rest(monkeypatch):
     monkeypatch.setenv("FINANCIER", "on")
     specs = background.specs(asyncio.Event())
     names = {spec.name for spec in specs}
-    assert len(names) == len(specs) == 15
+    assert len(names) == len(specs) == 14
     assert [spec.start for spec in specs if spec.name == "threads-refresh"] == [threads_worker.loop]
     assert "office-dependency-ready" in names
     assert "office-dependency-replay" in names
@@ -212,7 +212,7 @@ async def test_every_loop_of_the_console_marks_its_rest(monkeypatch):
                  "console/office_telemetry",
                  "console/inbox/worker", "console/inbox/catchup", "console/inbox/finance_worker",
                  "console/studio_team/scheduler", "console/finance/bybit_worker", "console/finance/mono_sync",
-                 "console/finance/fx_worker", "console/finance/poster_sync", "console/financier/service"):
+                 "console/finance/fx_worker", "console/finance/poster_sync"):
         assert "await pause(" in (folder / f"{file}.py").read_text(encoding="utf-8"), file
 
 

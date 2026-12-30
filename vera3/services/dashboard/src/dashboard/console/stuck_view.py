@@ -49,7 +49,8 @@ def _area_view(pairs: list[tuple[TaskItem, str]], now: datetime, rules) -> Stuck
 
 async def stuck_view() -> StuckView:
     now = utc_naive_now()
-    items = await load_open(now)
+    # A heartbeat can change updated_at without a corresponding task event.
+    items = await load_open(now, fresh=True)
     rules = load_rules()
     pairs = stuck.assign(items, now, await item_stages(items, now))
     return StuckView(after_s=int(stuck.STUCK_AFTER.total_seconds()), areas={

@@ -134,7 +134,7 @@ async def assess(tx: dict[str, Any], ctx: Ctx) -> Assessment:
                                    sorted(e["event_id"] for e in events),
                                    sorted((e["event_id"], str(e.get("occurred_at")), str(e.get("amount")),
                                            str(e.get("currency")), str(e.get("origin"))) for e in linked))
-    if ctx.texts and linked:  # the model reads these words, so a corrected receipt opens the operation again
+    if linked:  # the model reads these words, so a corrected receipt opens the operation again
         full = suggestions.fingerprint(full, sorted((e["event_id"], str(e.get("excerpt"))) for e in linked))
     if out["bank_rule"]:
         full = suggestions.fingerprint(full, out["bank_rule"])

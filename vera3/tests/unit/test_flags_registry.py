@@ -62,9 +62,8 @@ IDLE = {
     "dashboard": {*_BOT_AND_MCP, "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
     "dispatcher": _PULT - _SCALE - {"ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ",
                                      "OFFICE_BROKER_GITHUB_REPOS"},
-    # The department adapters import console routes. The finance process does not call the HTTP attention summary.
-    "finance": {*_PULT, "DISPATCHER_MODE", "FINANCE_BYBIT_LEDGER", "PM_ENGINE",
-                "FINANCE_FEED", "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
+    # The finance process no longer starts the Financier, so the console is not loaded there.
+    "finance": {"FINANCE_BYBIT_LEDGER", "FINANCE_READ", "PULT_MCP_CLIENTS"},
 }
 
 
@@ -90,7 +89,7 @@ def test_an_empty_value_is_the_default_except_for_lists() -> None:
 
 
 @pytest.mark.parametrize(("read", "name", "value"), [
-    (flags.on, "FINANCE_FEED", False), (flags.mode, "OFFICE_FORGET_SESSIONS", "off"),
+    (flags.on, "FINANCE_FEED", True), (flags.mode, "OFFICE_FORGET_SESSIONS", "off"),
     (flags.mode, "OFFICE_DISPATCH", "old"), (flags.number, "TELEGRAM_REACT_MAX_AGE_MINUTES", 60)])
 def test_an_unknown_value_is_an_error_in_the_log_and_the_default(caplog, read, name, value) -> None:
     flags._reported.clear()

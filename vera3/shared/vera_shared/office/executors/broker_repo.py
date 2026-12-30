@@ -45,6 +45,7 @@ class OfferedTask:
     rework: Rework | None = None
     #: вопросы с непрочитанными ответами и точная версия последнего ответа каждого вопроса
     answers: tuple[dict[str, Any], ...] = ()
+    steps: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -122,7 +123,7 @@ async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> Offe
     if row is None:
         return None
     *fields, task = row
-    found = OfferedTask(offer_id, *fields)
+    found = OfferedTask(offer_id, *fields, steps=tuple(task.steps or ()))
     return replace(found, next_action=await whole_step(s, found.room, found.task_id, found.next_action),
                    rework=(await pickup_returns(s, found.room, found.task_id)).rework_brief(),
                    answers=await run_answers(s, task))

@@ -24,23 +24,19 @@ def _context(mock, name):
     return system["content"].replace(template, "edited"), data["content"]
 
 
-@pytest.mark.parametrize("fallback", [True, False])
-async def test_finance_both_protocols(monkeypatch, fallback):
-    if fallback:
-        monkeypatch.setattr(agent.deps, "prompt_runtime", lambda: None)
-    broker = AsyncMock(return_value=('{"decision":"include","reason":"verified"}', {}))
-    monkeypatch.setattr(agent, "chat_async_via_broker", broker)
-    ask = agent.broker_ask("chat:fast", "financier")
-    await ask(agent.build_messages({"task": "check-ledger"}, rules="ledger-policy"))
-    system, data = _context(broker, "finance")
-    assert "ledger-policy" in system and "check-ledger" in data and "suggest.plan_paid" in system
+async def test_finance_role_leaves_the_template_to_the_engine(monkeypatch):
+    """The engine adds the editable instruction itself; the role sends rules, protocol and data."""
+    system, data = agent.build_messages({"task": "check-ledger"}, rules="ledger-policy")
+    assert TEMPLATES["finance"] not in system["content"] and "tx.record" in TEMPLATES["finance"]
+    assert "ledger-policy" in system["content"] and "check-ledger" in data["content"]
+    assert "suggest.plan_paid" in system["content"] and "tx.record" in system["content"]
     monkeypatch.setattr(event_review, "read_answer", AsyncMock(return_value={}))
     event = {"event_id": 1, "source": "telegram", "project": "personal", "tx_id": None,
              "money": [{"event_id": 1, "amount": 10, "currency": "USD"}]}
-    await event_review._decide(event, SimpleNamespace(allowed=True, prompt="event-policy"), None, ask)
-    system, data = _context(broker, "finance")
-    assert "event-policy" in system and "clarify" in system
-    assert json.loads(data)["money"][0]["currency"] == "USD"
+    system, data = await event_review.question(event, SimpleNamespace(allowed=True, prompt="event-policy"), None)
+    assert TEMPLATES["finance"] not in system["content"]
+    assert "event-policy" in system["content"] and "clarify" in system["content"]
+    assert json.loads(data["content"])["money"][0]["currency"] == "USD"
 
 
 async def test_pm_keeps_scope_and_brief_format(sqlite_db, monkeypatch):

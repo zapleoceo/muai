@@ -1,10 +1,11 @@
+import { inboxDecisions } from "./inbox-decisions.js";
 /** Разметка экрана «Входящие»: узлы создаются один раз и кладутся в корень. Поведение (сброс, смена источника,
  * показ новых строк) приходит через `act`, который заполняет inbox.js. docs/console-inbox-view.md */
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
 import { projectFilter } from "./project-filter.js";
 import { reactions } from "./inbox-item.js";
-import { proposalLink, rereadQuestions } from "./inbox-questions.js";
+import { rereadQuestions } from "./inbox-questions.js";
 import { inboxRulesEditor } from "./inbox-rules.js";
 import { UNDECIDED, button, div } from "./inbox-state.js";
 
@@ -47,8 +48,8 @@ export function buildScreen(root, ctx, s, act) {
     n.options.hidden = !n.options.hidden;
     n.optionsToggle.setAttribute("aria-expanded", String(!n.options.hidden));
   }, {"aria-expanded":"false", "aria-controls":n.options.id, title:"Источник, проект, сортировка и правила"});
-  n.proposals = proposalLink();
-  const header = div("header", h("h1", {}, "Входящие"), n.sla, n.proposals.link,
+  n.proposals = inboxDecisions(ctx);
+  const header = div("header", h("h1", {}, "Входящие"), n.sla,
     h("button", {type:"button", class:"primary", title:"Новая задача", onclick:() => ctx.open("new-task")}, icon("plus", 16), h("span", {}, "Новая задача")));
   const columns = div("columns", ...["Номер", "Сообщение", "Статус и исполнитель", "Что дальше", "Дата"]
     .map(label => h("span", {}, label)));
@@ -62,7 +63,7 @@ export function buildScreen(root, ctx, s, act) {
   n.pending = h("details", {class:"inbox-pending", hidden:true}, questionCount, rereadQuestions(), n.questions);
   n.pending.ontoggle = () => { review.textContent = n.pending.open ? "Свернуть" : "Разобрать"; };
   n.questions.hidden = n.preparing.hidden = true;
-  root.replaceChildren(div("screen", header, n.notice, n.alarms, n.pending, n.preparing, n.backlog,
+  root.replaceChildren(div("screen", header, n.proposals.root, n.notice, n.alarms, n.pending, n.preparing, n.backlog,
     div("toolbar", div("mode-row", n.modes, n.mine, toBoard)),
     div("search", div("find", icon("search", 17), n.search), n.optionsToggle, n.resetAll),
     n.options, n.filters, columns, div("newer-slot", n.newer), n.list, n.pager));

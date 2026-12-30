@@ -115,24 +115,6 @@ export function showQuestions(root, questions = []) {
     singles && plural(singles, ["отдельный","отдельных","отдельных"])].filter(Boolean).join(" · ");
 }
 
-export function proposalLink() {
-  const count = h("strong");
-  const link = h("a", {href:"#prompt-proposals", class:"iq-proposals", title:"Предложения правил"},
-    icon("vera", 16), h("span", {}, "Предложения правил"), count);
-  let sequence = 0;
-  async function refresh() {
-    const mine = ++sequence;
-    try {
-      const data = await store.promptProposals?.();
-      if (mine === sequence) count.textContent = String(data?.items.filter(p => p.status === "pending").length || "");
-    } catch {
-      if (mine === sequence) count.textContent = "";
-    }
-  }
-  void refresh();
-  return {link, refresh};
-}
-
 export function preparations(root) {
   let sequence = 0;
   return async () => {

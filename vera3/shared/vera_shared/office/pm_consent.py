@@ -73,8 +73,10 @@ _STEP = re.compile(
 _SENTENCE = re.compile(r"(?<=[.!?;]) ")
 #: The same, but «А. выдать права, Б. нет?» stays whole: a letter with a dot numbers a choice.
 _SENTENCE_OF_CHOICES = re.compile(r"(?<=[.!?;])(?<!\b\w\.) ")
-_OWNER_ONLY = re.compile("|".join((_ACCESS, _FINAL)))
+_OWNER_ONLY = re.compile("|".join((_ACCESS, _FINAL, _CONSENT)))
 _INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff\u0300\u0301]")
+#: The word lists know Russian and English. Another alphabet or a word of mixed letters cannot be checked.
+_UNKNOWN = re.compile(r"[^\W\d_a-zа-яё]|[а-яё][a-z]|[a-z][а-яё]")
 
 
 def _clean(*texts: str | None) -> str:
@@ -95,9 +97,9 @@ def _pair(text: str, pairs: tuple[tuple[str, str], ...]) -> bool:
 
 
 def needs_owner(*texts: str | None) -> bool:
-    """Access or an irreversible step."""
+    """Access, an irreversible step, a request for consent or unknown letters."""
     joined = _plain(*texts)
-    return bool(_OWNER_ONLY.search(joined))
+    return bool(_OWNER_ONLY.search(joined) or _UNKNOWN.search(joined))
 
 
 def question_needs_owner(question: str, title: str | None, next_action: str | None) -> bool:

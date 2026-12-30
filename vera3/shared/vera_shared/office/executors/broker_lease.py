@@ -11,10 +11,11 @@ from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_run_store import erase_ended
 from vera_shared.office.executors.broker_voice import bind_voice_result
 from vera_shared.office.pm_model_fit import is_architecture
-from vera_shared.room import task_lifecycle, task_progress
+from vera_shared.room import qa, task_lifecycle, task_progress
 from vera_shared.room.ci_hand_in import HandIn, wait_reason
 from vera_shared.room.ci_wait import CiCheck
 from vera_shared.room.owner_block import OwnerBlock
+from vera_shared.room.personal import is_personal
 from vera_shared.room.task_errors import StaleLease, TaskBusy, TaskNotFound
 from vera_shared.room.task_lease import held_row
 
@@ -47,7 +48,7 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
     if temporary in retry_repo.TEMPORARY:
         await _mark_temporary(who, run, temporary)
 
-    async def release(as_status: str, answer: str | None = None) -> bool:
+    async def release(as_status: str, answer: str | None = None, *, completed: bool = False) -> bool:
         held = as_status == "blocked"
         async with get_session() as s:
             card = await held_row(s, run.room, run.task_id, who.principal, run.fencing, who.instance,
@@ -60,12 +61,21 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
                     and is_architecture(None, card.note) and not is_architecture(None, note)):
                 checkpoint += " (архитектурная задача)"
             result = await bind_voice_result(s, card, run, answer) if answer else None
+            if (completed and as_status == "blocked" and not answer and run.updates.submit == "done"
+                    and not run.task_id.startswith("help-") and not run.stale and not run.rework
+                    and not run.pr and not run.ci and not run.stop_asked and not run.publishing
+                    and run.outcome and run.outcome.kind == "completed" and not run.outcome.incomplete
+                    and run.published and not run.published.get("branch") and not run.published.get("error_class")
+                    and run.published.get("files") == 0 and not is_personal(card)
+                    and not any(ref.get("kind") == "voice_command" for ref in card.refs or [])
+                    and not await qa.latest(s, card)):
+                result = run.updates.owner_result()
             row = await task_lifecycle.release_held(
                 s, card, status="done" if result else as_status, note=checkpoint, owner_result=result,
                 review=review if held else None, ci=ci if held else None)
         return held and ci is not None and row["waiting_reason"] == wait_reason(ci[0])
     try:
-        waits = await release(status, answer)
+        waits = await release(status, answer, completed=True)
     except OwnerBlock:  # карточка ждёт владельца: open запрещён, и повтор ничего не изменит
         waits = await release("blocked")
     except TaskBusy:  # заверенная карточка: можно только open, автоподбор её не выдаёт

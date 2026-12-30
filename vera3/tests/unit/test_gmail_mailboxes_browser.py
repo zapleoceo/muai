@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 import test_console_browser as browser
-from test_console_browser import open_console, shot, view
+from test_console_browser import open_connector, open_console, shot, view
 
 served = browser.served
 chromium = browser.chromium
@@ -23,7 +23,7 @@ async def test_access_and_reconnect_per_mailbox(served, chromium, sqlite_db, mon
     page, errors = await open_console(chromium, served, width, "#connectors")
     page.set_default_timeout(10000)
     section = view(page, "connectors")
-    panel = section.locator('[data-connector="gmail"]')
+    panel = await open_connector(page, "gmail")
     for ident, text in ((reader, "Только чтение"), (marker, "Может помечать прочитанными"),
                         (work, "Рабочий, только чтение")):
         await panel.locator(f'[data-mailbox="{ident}"]').get_by_text(text, exact=True).wait_for()

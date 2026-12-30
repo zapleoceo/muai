@@ -78,7 +78,8 @@ def test_handoffs_match_the_real_reactions_and_output_contracts():
     assert "same_task_id" in prompts["dispatcher"]
     assert "зелёного CI" in prompts["pm"] and "ОТК" not in prompts["pm"]
     assert "разработчику" in prompts["otk"]
-    assert "owner.ask" in prompts["finance"] and "применяет владелец" in prompts["finance"]
+    assert all(tool in prompts["finance"] for tool in ("owner.ask", "tx.record"))
+    assert "применяет владелец" not in prompts["finance"] and "own_accounts" in prompts["finance"]
     assert registry._fields(prompts["triage-batch"]) == ["n"]
     for key in registry.DYNAMIC:
         fields = registry._fields(prompts[key])

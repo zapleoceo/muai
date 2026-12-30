@@ -9,7 +9,6 @@ import pytest_asyncio
 from dashboard.console.department import roles
 from dashboard.console.finance import own_transfers
 from dashboard.console.financier import (
-    backlog,
     engine_role,
     review_assess,
     review_propose,
@@ -22,6 +21,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстура clock
     _add,
     _asked,
     _model,
+    _run,
     clock,
 )
 from test_financier_owner_rules import rules_db  # noqa: F401 — фикстура
@@ -74,7 +74,7 @@ async def _written(*ids):
 
 async def _pass(clock, ask=None):  # noqa: F811
     clock.now += timedelta(hours=1)
-    return await backlog.backlog_pass(CTX, ask)
+    return await _run(CTX, ask)
 
 
 async def test_the_only_pair_is_written_for_both_halves(code_db, clock):  # noqa: F811

@@ -115,7 +115,7 @@ async def test_gestures(served, chromium, width):
             assert (await win.bounding_box())==dragged
             await go(p,"office","connectors")
             # The window shell opens before the section and its data load.
-            await win.locator("[data-view=connectors] [data-section=sites]").wait_for()
+            await win.locator("[data-view=connectors] .cn-row[data-key=slack]").wait_for()
             content = win.locator(".content")
             assert await content.evaluate("el => el.scrollHeight > el.clientHeight"), "Connectors must scroll"
             await content.hover()

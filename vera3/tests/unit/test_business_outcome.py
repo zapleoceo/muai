@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from dashboard.console.finance import scope
-from dashboard.console.financier import deps, event_outcome, event_queue, event_review
+from dashboard.console.financier import deps, event_outcome, event_queue
 from dashboard.console.inbox import dispatch, finance_reports
 from dashboard.console.studio_team import state as st
 from financier_support import NOW, REFS, TODAY, sql
@@ -17,10 +17,10 @@ from test_business_reports import (
     VAGUE,
     bind,
     hand_over,
+    review_events,
     triage,
 )
 from test_business_reports import photo as staff_photo
-from test_financier_events import CTX
 from test_inbox_recovery import configure
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow
@@ -104,7 +104,7 @@ async def statements(**over):
 
 
 async def review(reply=CLARIFY):
-    return await event_review.review_events(CTX, AsyncMock(return_value=reply), 1)
+    return await review_events(AsyncMock(return_value=reply), 1)
 
 
 async def seed(db, case=PLAIN, **over):
@@ -150,7 +150,7 @@ async def test_no_sum_at_all_asks_nothing(sqlite_db):
     await seed(sqlite_db, BUSINESS)
     await sql(sqlite_db, "DELETE FROM event_money")
     ask = AsyncMock()
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert await review_events(ask, 1) == (1, 0)
     ask.assert_not_awaited()
     assert (await saved())["decision"] == event_queue.NO_OPERATION and await asked() is None
 
@@ -316,7 +316,7 @@ async def test_late_statement_reviews_the_message_again(sqlite_db, case, decisio
     assert await review() == (0, 0)
     await posting(sqlite_db)  # a statement line, nobody linked it to the message
     ask = AsyncMock(return_value=(json.dumps({"decision": decision, "reason": ASKED}), {}))
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert await review_events(ask, 1) == (1, 0)
     assert "possible_transaction" in ask.await_args.args[0][1]["content"]
     assert ((await saved())["decision"], (await saved())["operation"]) == (decision, 1)
     assert await asked() == ("open" if decision == "clarify" else None)

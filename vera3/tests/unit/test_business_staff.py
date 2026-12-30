@@ -11,6 +11,7 @@ from dashboard.console.financier import (
     event_review,
     media_wait,
     owner_evidence,
+    review_memory,
 )
 from dashboard.console.inbox import dispatch, finance_reports
 from dashboard.console.studio_team import state as st
@@ -36,9 +37,9 @@ from test_business_reports import (
     hand_over,
     note,
     photo,
+    review_events,
     triage,
 )
-from test_financier_events import CTX
 from test_inbox_recovery import configure
 from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_room import RoomTaskRow
@@ -46,6 +47,7 @@ from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.policy import SOURCE_KIND, source_identity
 from vera_shared.projects.rules import OWNER_TG_ID
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 TASK = triage("task", action=True)
@@ -117,7 +119,7 @@ async def test_a_staff_report_asks_nobody(sqlite_db, name, extracted):
     if not extracted:
         await sql(sqlite_db, "DELETE FROM event_money")
     ask = AsyncMock()
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert await review_events(ask, 1) == (1, 0)
     ask.assert_not_awaited()
     assert (await saved())["decision"] == event_queue.NO_OPERATION and await asked() is None
     assert await cards(sqlite_db) == [] and await review() == (0, 0)
@@ -184,7 +186,7 @@ async def test_new_evidence_reviews_a_message_without_a_stored_sum(sqlite_db, se
     await posting(sqlite_db)
     await sql(sqlite_db, "UPDATE fin_transactions SET counterparty_raw = 'SYNTHETIC STORE'")
     ask = AsyncMock(return_value=CLARIFY)
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert await review_events(ask, 1) == (1, 0)
     assert "possible_transaction" in ask.await_args.args[0][1]["content"] and await asked() == "open"
 
 
@@ -264,7 +266,7 @@ async def test_a_matching_operation_goes_to_the_financier(sqlite_db, before):
         assert await review() == (1, 0) and await asked() is None
     await posting(sqlite_db)
     ask = AsyncMock(return_value=CLARIFY)
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert await review_events(ask, 1) == (1, 0)
     assert "possible_transaction" in ask.await_args.args[0][1]["content"] and await asked() == "open"
     assert await review() == (0, 0)
 
@@ -273,7 +275,7 @@ async def test_a_linked_operation_goes_to_the_financier(sqlite_db):
     await seed(sqlite_db, photo(SHOP))
     await posting(sqlite_db, link="receipt")
     ask = AsyncMock(return_value=('{"decision":"include","reason":"Чек операции"}', {}))
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert await review_events(ask, 1) == (1, 0)
     ask.assert_awaited_once()
     assert (await saved())["decision"] == "include"
 
@@ -341,7 +343,7 @@ async def test_without_a_ledger_nothing_is_closed_and_nobody_is_asked(sqlite_db,
             assert await asked() == "open" and await saved() == before
         else:
             ask = AsyncMock()
-            assert await event_review.review_events(CTX, ask, 1) == (0, 1)
+            assert await review_events(ask, 1) == (0, 1)
             ask.assert_not_awaited()
             assert "decision" not in await saved() and await asked() is None
             assert (await event_queue.progress())["left"] == 1
@@ -349,6 +351,9 @@ async def test_without_a_ledger_nothing_is_closed_and_nobody_is_asked(sqlite_db,
     if old:
         await finance_reports.close_reports()
     else:
+        assert await review() == (0, 0)  # after a failure the message waits for the pause, then it is taken again
+        later = utc_naive_now() + review_memory.pause(1)
+        monkeypatch.setattr(event_review, "utc_naive_now", lambda: later)
         assert await review() == (1, 0)
     assert await asked() == ("resolved" if old else None)
     assert (await saved())["decision"] == event_queue.NO_OPERATION

@@ -15,8 +15,6 @@ from vera_shared.ingest.envelope import message_body
 from vera_shared.money.amounts import MONEY, parse_money
 from vera_shared.redact_cut import MaskedWindows
 
-#: Потолок на событие: в выписке на сто строк нужны суммы, а не вся таблица.
-MAX_FACTS = 50
 EXCERPT_RADIUS = 80
 
 ATTACHMENT_MARK = "--- attachment:"
@@ -70,6 +68,4 @@ def extract_facts(content_text: str | None) -> list[Fact]:
         windows = windows or MaskedWindows(body)  # маска один раз на событие
         facts.append(Fact(amount.quantize(Decimal("0.01")), currency[:8], origin,
                           windows.around(m.start(), m.end(), EXCERPT_RADIUS)))
-        if len(facts) >= MAX_FACTS:
-            break
     return facts

@@ -36,10 +36,10 @@ async def test_missing_texts_stay_absent(monkeypatch, extra):
     assert not mono.TEXTS.keys() & item.keys()
 
 
-async def test_text_hides_secrets_and_is_bounded():
+async def test_text_hides_secrets_and_is_kept_whole():
     found = mono.texts({"description": "password: synthetic-secret", "counterName": "я" * 900})
     assert "synthetic-secret" not in found["description"]
-    assert len(found["counterparty"]) == mono.TEXT_LIMIT
+    assert len(found["counterparty"]) == 900
 
 
 async def test_reread_adds_texts_to_same_row_and_never_erases(sqlite_db):

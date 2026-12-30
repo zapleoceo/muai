@@ -28,6 +28,7 @@ from vera_shared.room.task_attention import attention_map
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import tasks_repo
+from dashboard.console import live_repo
 from dashboard.console.inbox.problem_details import active_reasons
 from dashboard.console.task_links import Link, links
 from dashboard.office_voice_delivery import (
@@ -36,6 +37,7 @@ from dashboard.office_voice_delivery import (
     VOICE_STATUS_TEXT,
     load_voice_delivery,
 )
+from dashboard.shared_read import SharedRead
 from dashboard.tasks_questions_view import Questions
 
 TABS = ("work", "me", "done")
@@ -128,17 +130,36 @@ async def _board_items(s: AsyncSession, now: datetime, predicate=True) -> list[T
     return await _items(s, await tasks_repo.board_rows(s, now - DELIVERY_CHECK_WINDOW, predicate=predicate), now)
 
 
-async def load_board(now: datetime) -> tuple[dict[str, list[TaskItem]], int]:
+_board = SharedRead[list[TaskItem]](ttl=2.5)
+
+
+async def _shared_board(now: datetime, revision: int | None = None) -> list[TaskItem]:
+    """The board for readers of one journal revision: polls that overlap share one computation."""
+    async def build() -> list[TaskItem]:
+        async with get_session() as s:
+            return await _board_items(s, now)
+    if revision is None:
+        async with get_session() as s:
+            revision = await live_repo.last_event_id(s)
+    return await _board.get((revision, int(now.timestamp() / 2.5)), build)
+
+
+async def load_board(now: datetime, revision: int | None = None) -> tuple[dict[str, list[TaskItem]], int]:
+    """revision: the journal cursor the caller has just read, so that it is not read twice."""
+    items = await _shared_board(now, revision)
     async with get_session() as s:
-        items = await _board_items(s, now)
         return split_tabs(items), await _completed_count(s, items)
 
 
-async def load_open(now: datetime) -> list[TaskItem]:
+async def load_open(now: datetime, *, fresh: bool = False) -> list[TaskItem]:
     """Незакрытые карточки и завершённые, чей результат ещё доставляется. Архив не читается."""
-    async with get_session() as s:
-        tabs = split_tabs(await _board_items(s, now))
-        return [*tabs["me"], *tabs["work"]]
+    if fresh:
+        async with get_session() as s:
+            items = await _board_items(s, now)
+    else:
+        items = await _shared_board(now)
+    tabs = split_tabs(items)
+    return [*tabs["me"], *tabs["work"]]
 
 
 async def load_queue(now: datetime, *, predicate=True) -> tuple[dict[str, list[TaskItem]], int]:

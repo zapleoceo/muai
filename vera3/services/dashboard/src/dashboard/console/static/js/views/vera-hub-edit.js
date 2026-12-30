@@ -1,6 +1,6 @@
 /** Хаб MCP: правка апстримов и агентов. Секрет апстрима не читается, токен агента показывается один раз. */
 import { LONG_MS } from "../api.js";
-import { api, box, button, form, h, hide, input, label, modal, select, span, sub, toast } from "../kit.js";
+import { api, box, button, form, h, hide, input, label, modal, select, sub, toast } from "../kit.js";
 import { invalidate } from "../store.js";
 import { forgetButton, saveAndCheck } from "./hub-save.js";
 
@@ -17,19 +17,19 @@ const GUIDES = {
 
 export const hubNeedsSetup = item => item.enabled && ["off", "no_secret"].includes(item.state);
 
-export function hubConnectionStatus(item) {
-  const labels = {off: "Не настроен", no_secret: "Нужен ключ", pending: "Ещё нет проверки", ok: "Активен", down: "Не активен"};
-  const active = item.enabled && item.state === "ok";
-  const word = item.login && item.state === "no_secret" ? (/заново/.test(item.error) ? "Нужно войти заново" : "Нужно войти")
-    : labels[item.state];
-  const label = item.enabled ? (word || "Не активен") : "Не активен";
-  return box("row wrap", span(item.enabled ? "Включён" : "Выключен", "tag"),
-    span(label, "tag" + (active ? " ok" : "")));
+/** Слово состояния сервера и пояснение к нему. */
+export function hubStatus(item) {
+  if (!item.enabled) return ["off", "Выключен"];
+  if (item.state === "ok") return ["ok", "Подключён"];
+  if (item.state === "pending") return ["checking", "Ещё нет проверки"];
+  if (item.state === "off") return ["login", "Не настроен"];
+  if (item.state !== "no_secret") return ["down", "Не отвечает"];
+  return ["login", !item.login ? "Нужен ключ" : /заново/.test(item.error) ? "Нужно войти заново" : "Нужно войти"];
 }
 
 /** Вкладку открываем до запроса: после ответа браузер счёл бы её всплывающим окном. */
-export function loginButton(item) {
-  const control = button("Войти через браузер", async () => {
+export function loginButton(item, text = "Войти через браузер", cls = "primary") {
+  const control = button(text, async () => {
     const tab = window.open("about:blank", "_blank");
     if (tab) tab.opener = null;
     control.disabled = true;
@@ -38,7 +38,7 @@ export function loginButton(item) {
       (tab || window).location.assign(url);
     } catch (error) { tab?.close(); toast(error.message); }
     finally { control.disabled = false; }
-  }, "primary");
+  }, cls);
   return control;
 }
 
@@ -73,8 +73,7 @@ export function hubSwitch(item, done) {
       await done();
     } catch (error) { toast(error.message); }
     finally { control.disabled = false; }
-  }, "plain");
-  control.setAttribute("aria-label", `${control.textContent} ${item.title || item.slug}`);
+  }, item.enabled ? "plain danger" : "primary");
   return control;
 }
 

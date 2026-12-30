@@ -40,7 +40,9 @@ def _handed(run: ActiveRun) -> dict[str, str | None] | None:
     """Что прогон сдал: по ветке доработка находит прошлый PR. Прогон, законченный без правок, тоже
     сдан. None — прогон сорвался или правки не отправлены."""
     pub = run.publication or {}
-    if pub.get("error_class") or (run.stale and (run.stale != ANSWER_CHANGED or not pub.get("branch"))):
+    if pub.get("error_class") or (
+        run.stale and (run.stale != ANSWER_CHANGED or not pub.get("branch"))
+    ):
         return None
     if not pub.get("branch") and (run.outcome is None or run.outcome.kind != "completed"):
         return None
@@ -68,7 +70,10 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         mark["handed"] = handed
         if run.stale == ANSWER_CHANGED:
             mark["needs_rework"] = ANSWER_REWORK
-        elif run.pr and run.pr.reason == "needs_rework":
+        elif (run.updates.submit == "next" and handed["pr"] and run.outcome
+              and run.outcome.kind == "completed" and not run.outcome.incomplete):
+            mark["submit"] = "next"
+        if run.stale != ANSWER_CHANGED and run.pr and run.pr.reason == "needs_rework":
             mark["needs_rework"] = run.pr.notice
         if run.session:
             mark["session"] = run.session

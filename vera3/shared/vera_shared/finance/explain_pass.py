@@ -42,13 +42,13 @@ def _applies(rule: OwnerRule) -> bool:
 
 
 def _decide(tx: Tx, others: list[Tx], owner_rules: list[OwnerRule], confirmed: frozenset[frozenset[int]],
-            auto: bool, refused: set[int], revoked: list[OwnerRule]) -> Explained | None:
+            auto: bool, refused: set[int], revoked: list[OwnerRule], answers_only: bool = False) -> Explained | None:
     """Что записать об операции. Правило из ответа — только при журнале 139 и без отказа владельца; иначе ничего:
     более слабое правило по подстроке такую операцию тоже не объясняет."""
     found = explain(tx, others, owner_rules, confirmed, revoked, refused)
     learned = {f"owner_rule:{r.id}": r for r in owner_rules if r.source_ref}
     if found is None or found.rule not in learned:
-        return found
+        return None if answers_only else found
     if not auto or not _applies(learned[found.rule]) or tx.id in refused:
         return None
     return Explained(found.explanation, auto_journal.BY_RULE, 1.0, found.rule)
@@ -65,7 +65,7 @@ _TODO = (f"NOT COALESCE(({OWNER_ANSWER}), false)"
 
 
 async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[frozenset[int]] = frozenset(),
-                    run_id: str | None = None) -> int:
+                    run_id: str | None = None, *, answers_only: bool = False) -> int:
     """Правила по ещё не объяснённым проводкам личного контура. Возвращает число новых объяснений.
 
     `run_id` — метка прохода (по умолчанию новая): `rollback(run_id)` убирает только его строки. `refs` — функция, отдающая текущий контур (`dashboard…finance.scope.confirmed_refs`): читается в начале и
@@ -76,6 +76,9 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     `explained_by='owner_rule'`, строка в журнале `auto_journal`, отмена владельцем `auto_journal.undo`, отзыв правила
     снимает всё записанное по нему. Условия — `_applies` и `auto_journal.allowed`. Без 139 ничего не пишется, Финансист
     предлагает. Операции, на которые владелец ответил сам, не читаются.
+
+    `answers_only` — писать только по правилам из ответов владельца (так проход работает при `FINANCE_EXPLAIN=off`):
+    правила по подстроке и подтверждённые переводы остаются под переключателем.
 
     Нет подходящего правила — строки нет: такая операция идёт дальше в `/context/transaction` и очередь.
     """
@@ -101,7 +104,7 @@ async def run_rules(refs: RefsProvider, limit: int = 100, confirmed: frozenset[f
     others = [_tx(r) for r in pool]
     created = 0
     for row in todo:
-        found = _decide(_tx(row), others, owner_rules, confirmed, auto, refused, gone)
+        found = _decide(_tx(row), others, owner_rules, confirmed, auto, refused, gone, answers_only)
         if found and await _save(row.id, found, await refs(), run_id):  # контур перечитывается перед каждой записью
             created += 1
     return created

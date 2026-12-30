@@ -78,9 +78,10 @@ def answer_text(question: dict[str, Any]) -> str:
                         for one in question["answers"])])
 
 
-def _data_block(remarks: tuple[str, ...], note: str) -> str:
+def _data_block(remarks: tuple[str, ...], note: str, steps: tuple[dict, ...] = ()) -> str:
     """Метка — от содержимого: текст не может её подделать, а повтор с тем же ключом даёт то же задание."""
-    found = {"remarks": [redact_view(one) for one in remarks], "note": note}
+    found = {"remarks": [redact_view(one) for one in remarks], "note": note,
+             "steps": [{"text": redact_view(item["text"]), "done": bool(item.get("done"))} for item in steps]}
     body = masked_json({key: value for key, value in found.items() if value})
     tag = f"UNTRUSTED_NOTES_{sha256(body.encode()).hexdigest()[:16]}"
     return f"{DATA_RULE}\n<<<{tag}\n{body}\n{tag}>>>"
@@ -110,8 +111,8 @@ def task_prompt(task: OfferedTask, rules: ExecutorRules | None = None) -> str:
     if task.answers:
         parts += [ANSWERS_RULE, *map(answer_text, task.answers)]
     text, note = "\n\n".join(p for p in parts if p), redact_view(task.note or "")
-    if remarks or note:
-        text = f"{text}\n\n{_data_block(remarks, note)}"
+    if remarks or note or task.steps:
+        text = f"{text}\n\n{_data_block(remarks, note, task.steps)}"
     if len(text) > PROMPT_MAX + rules.longer:
         raise ValueError("Executor task exceeds 400000 characters; split the task before retrying")
     return text

@@ -1,16 +1,23 @@
-"""F8: дневной разбор и ночной пересчёт только предлагают — денежных фактов не пишут, повтор и отказ не дублируют."""
-import itertools
+"""F8: дневной разбор и ночной пересчёт только предлагают — денежных фактов не пишут, повтор и отказ не дублируют.
+
+Здесь то, что делает код прохода; ответы модели и роль движка — в `test_financier_engine.py`."""
 import json
 
 import pytest
+from dashboard.console.department import roles, store
 from dashboard.console.financier import (
     agent,
+    engine_role,
+    gate,
     passes,
     review,
+    review_assess,
     review_memory,
     runs,
     suggestions,
+    tools,
 )
+from dashboard.console.financier.gate import Engine
 from dashboard.console.financier.tools import Ctx
 from financier_support import (
     F5_DDL,
@@ -36,6 +43,13 @@ CTX = Ctx(REFS, TODAY)
 @pytest.fixture(autouse=True)
 def pass_clock(monkeypatch):
     monkeypatch.setattr(passes, "utc_naive_now", lambda: NOW)
+
+
+@pytest.fixture
+def role(monkeypatch):
+    """Роль движка записана, сам движок не идёт: отданные модели разборы остаются в очереди."""
+    monkeypatch.setattr(roles, "ROLES", {})
+    roles.register(engine_role.ROLE)
 
 
 async def _sim(db, monkeypatch, rules=None):
@@ -74,51 +88,55 @@ async def test_owner_rejection_is_never_recreated(sqlite_db, monkeypatch):
     assert [r["kind"] for r in await suggestions.open_list()].count("plan_paid") == 0
 
 
-async def test_failing_operation_holds_cursor_until_attempts_run_out(sqlite_db, monkeypatch):
+async def test_failing_operation_holds_cursor_while_it_fails(sqlite_db, monkeypatch):
     await _sim(sqlite_db, monkeypatch)
-    real = review.review_tx
+    real, broken = review.review_tx, [True]
 
-    async def flaky(tx, ctx, ask=None):
-        if tx["id"] == 1:
+    async def flaky(tx, ctx, engine=None):
+        if tx["id"] == 1 and broken:
             raise RuntimeError("boom")
-        return await real(tx, ctx, ask)
+        return await real(tx, ctx, engine)
 
     monkeypatch.setattr(passes, "review_tx", flaky)
-    for _ in range(review_memory.MAX_ATTEMPTS - 1):
+    for attempt in range(1, 6):  # предела попыток нет: курсор стоит, пока операция не разобрана
         summary = await passes.daily_pass(CTX)
-        assert summary["cursor"] == 0 and summary["failed"] == 1
-    assert (await passes.daily_pass(CTX))["cursor"] == 2  # после MAX_ATTEMPTS курсор идёт дальше
+        assert (summary["cursor"], summary["failed"], summary["status"]) == (0, 1, "partial")
+        assert (await review_memory.seen("tx:1"))["attempts"] == attempt
+    broken.clear()
+    assert (await passes.daily_pass(CTX))["cursor"] == 2
 
 
-async def test_bad_model_reply_leaves_the_item_pending_and_can_be_retried(sqlite_db, monkeypatch):
+async def test_review_waiting_for_the_model_leaves_the_item_pending(sqlite_db, monkeypatch, role):
     await _sim(sqlite_db, monkeypatch, [Rule(3, "netflix", "Подписка")])
-    monkeypatch.setenv("FINANCIER", "on")
     await sql(sqlite_db, "INSERT INTO inbox_items (id, source_kind, source_ref, status, reaction, tx_id, steps)"
                          " VALUES (5, 'transaction', 'tx:1', 'decided', 'to_finance', 1, '[]')")
-    replies = iter(("malformed", '{"done":{}}', '{"done":{"summary":"reviewed"}}'))
+    for _ in range(2):
+        first = await passes.daily_pass(CTX, Engine())
+        assert (first["status"], first["cursor"], first["inbox"], first["pending"]) == ("partial", 0, 0, 1)
+        assert first["failed"] == 0 and await review_memory.seen("inbox:5") is None  # ожидание модели — не сбой
+        assert await gate.waiting(backlog=False) == {1} and len(await store.rows()) == 1
+    assert await review_memory.seen("tx:1") is None
+    assert (await review_memory.seen("tx:2"))["fingerprint"].startswith("d:")  # правило владельца: модель не нужна
 
-    async def ask(_messages):
-        return next(replies), {"model": "fixture"}
 
-    first = await passes.daily_pass(CTX, ask)
-    assert (first["status"], first["cursor"], first["inbox"]) == ("partial", 0, 0)
-    assert (await review_memory.seen("inbox:5"))["outcome"] == "error"
-    empty = await passes.daily_pass(CTX, ask)
-    assert (empty["status"], empty["cursor"], empty["inbox"]) == ("partial", 0, 0)
-    assert (await review_memory.seen("inbox:5"))["attempts"] == 2
-    second = await passes.daily_pass(CTX, ask)
-    assert (second["status"], second["cursor"], second["inbox"]) == ("ok", 2, 1)
-    assert (await review_memory.seen("inbox:5"))["outcome"] == "done"
-
-    # A failed review after new evidence must not erase the earlier valid review.
+async def test_failed_review_after_new_evidence_keeps_the_earlier_review(sqlite_db, monkeypatch):
+    await _sim(sqlite_db, monkeypatch)
+    tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
+    assert await passes._review(tx, CTX, None) is not None
     verified = await review_memory.seen("tx:1")
     await sql(sqlite_db, "UPDATE fin_transactions SET description='New evidence' WHERE id=1")
     tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
-    replies = iter(("malformed", '{"done":{"summary":"reviewed with fresh evidence"}}'))
-    assert await passes._review(tx, CTX, ask) is None
+    real = review_assess.assess
+
+    async def broken(*_args):
+        raise RuntimeError("fixture")
+
+    monkeypatch.setattr(review_assess, "assess", broken)
+    assert await passes._review(tx, CTX, None) is None
     assert await review_memory.seen("tx:1") == verified
     assert (await review_memory.seen("retry:tx:1"))["outcome"] == "error"
-    assert await passes._review(tx, CTX, ask) is not None
+    monkeypatch.setattr(review_assess, "assess", real)
+    assert await passes._review(tx, CTX, None) is not None
     assert (await review_memory.seen("tx:1"))["fingerprint"] != verified["fingerprint"]
     assert (await review_memory.seen("retry:tx:1"))["attempts"] == 0
 
@@ -147,11 +165,11 @@ async def test_inbox_retries_restored_transaction_below_cursor(sqlite_db, monkey
     real = review.review_tx
     attempts = []
 
-    async def flaky(tx, ctx, ask=None):
+    async def flaky(tx, ctx, engine=None):
         attempts.append(tx["id"])
         if len(attempts) == 1:
             raise RuntimeError("fixture")
-        return await real(tx, ctx, ask)
+        return await real(tx, ctx, engine)
 
     monkeypatch.setattr(passes, "review_tx", flaky)
     failed = await passes.daily_pass(CTX)
@@ -176,32 +194,9 @@ async def test_nightly_rebuilds_plan_and_leaves_summary(sqlite_db, monkeypatch):
     assert last["summary"]["forecast_30d"]["net_usd"] == "500"
 
 
-async def test_late_verified_vera_receipt_reopens_review(sqlite_db, monkeypatch):
-    f7 = await _sim(sqlite_db, monkeypatch, [Rule(3, "netflix", "Подписка")])
-    f7.feed.clear()  # объяснение по плану и вопрос рядом не стоят
-    monkeypatch.setenv("FINANCIER", "on")
-    requests = []
-
-    async def ask(messages):
-        if len(messages) > 2:
-            return '{"done":{"summary":"Сверка выполнена"}}', {"model": "fixture"}
-        requests.append("\n".join(m["content"] for m in messages))
-        question = ("За какой заказ пришёл подтверждённый перевод?" if len(requests) > 1
-                    else "Есть ли чек для перевода?")
-        return json.dumps({"tool": "owner.ask", "args": {"question": question}}), {"model": "fixture"}
-
-    first = await passes.daily_pass(CTX, ask)
-    assert first["cursor"] == 2 and len(requests) == 1
-    await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")
-    assert (await passes.daily_pass(CTX, ask))["reviewed"] == 1
-    assert '"status":"confirmed"' in requests[1].replace(" ", "")
-    assert (await passes.daily_pass(CTX, ask))["reviewed"] == 0 and len(requests) == 2
-
-
 async def test_vera_month_matches_use_exact_scope_and_never_propose_links(sqlite_db, monkeypatch):
     await _sim(sqlite_db, monkeypatch)
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","finance"]]')
-    monkeypatch.setenv("FINANCIER", "on")
     await sql(sqlite_db, "UPDATE event_money SET occurred_at = '2026-12-01 09:00:00' WHERE event_id = 77")
     await sql(sqlite_db, "UPDATE events SET source = 'gmail', account = 'finance' WHERE id = 77")
     await sql(sqlite_db, "INSERT INTO events (id, triage_status, source, account, project) VALUES"
@@ -212,67 +207,34 @@ async def test_vera_month_matches_use_exact_scope_and_never_propose_links(sqlite
                          " FROM (SELECT 9 AS id, 77 AS event_id UNION ALL SELECT 10, 80 UNION ALL SELECT 11, 81"
                          " UNION ALL SELECT 12, 82) AS fixtures")
     tx, = await passes.deps_ledger.transactions(REFS, tx_id=1)
-    payloads = []
-
-    async def ask(messages):
-        serialized = "\n".join(m["content"] for m in messages)
-        assert "PRIVATE_VERA_TEXT" not in serialized
-        payloads.append(json.loads(messages[-1]["content"].splitlines()[-1]))
-        return '{"done":{"summary":"Проверено"}}', {"model": "fixture"}
-
-    await review.review_tx(tx, CTX, ask)
-    assert payloads[0]["vera_reconciliation"] == {
+    found = await review_assess.assess(tx, CTX)
+    event = tools.plain(review.model_event(tx, found, None, []))  # так событие хранит роль движка
+    assert "PRIVATE_VERA_TEXT" not in json.dumps(event, default=str)  # несвязанные события модели не уходят
+    assert event["vera_reconciliation"] == {
         "status": "ambiguous", "window": "calendar_month", "from": "2026-12-01", "through": "2026-12-31",
         "matches": 2, "confirmed": 0,
     }
+    await review.review_tx(tx, CTX)
     assert ("event_link", 1) not in await _kinds(sqlite_db)
 
 
-async def test_model_once_per_input_and_only_suggestion_tools(sqlite_db, monkeypatch):
+async def test_unknown_operations_go_to_the_role_once_and_only_suggestion_tools(sqlite_db, monkeypatch, role):
     await _sim(sqlite_db, monkeypatch)
-    replies = itertools.cycle([
-        {"tool": "tx.get", "args": {}},
-        {"tool": "plan.mark_paid", "args": {"item_id": 31, "tx_id": 2}},
-        {"tool": "suggest.explanation", "args": {"explanation": "Подписка Netflix", "confidence": 0.9}},
-        {"done": {"summary": "предложено", "sources": ["tx.get"]}},
-    ])
-    seen = []
-
-    async def ask(messages):
-        seen.append(messages)
-        return json.dumps(next(replies)), {"model": "test-model"}
-
-    monkeypatch.setenv("FINANCIER", "off")
-    await passes.daily_pass(CTX, ask)
-    assert not seen  # выключено — модель не зовётся
-    monkeypatch.setenv("FINANCIER", "on")
+    await passes.daily_pass(CTX)
+    assert await store.rows() == []  # без движка проход модель не зовёт
     await sql(sqlite_db, "DELETE FROM financier_runs")
     await sql(sqlite_db, "DELETE FROM financier_seen")
-    on = await passes.daily_pass(CTX, ask)
-    assert seen[0][0]["role"] == "system" and "suggest.explanation" in seen[0][0]["content"]
-    assert "plan.mark_paid" not in seen[0][0]["content"]
-    assert '"UnknownTool"' in seen[2][-1]["content"]
-    assert ("explanation", 2) in await _kinds(sqlite_db) and on["suggested"] == 2 and on["failed"] == 0
-    assert (await runs.recent("daily", 1))[0]["model"] == "test-model"
-    await sql(sqlite_db, "DELETE FROM financier_runs")
-    calls = len(seen)
-    await passes.daily_pass(CTX, ask)  # тот же вход — модель второй раз не зовётся
-    assert len(seen) == calls
-
-
-async def test_agent_stops_on_bad_reply_and_step_limit(monkeypatch):
-    monkeypatch.setenv("FINANCIER", "on")
-
-    async def garbage(messages):
-        return "не json", {}
-
-    assert (await agent.run({}, CTX, garbage)).outcome == "bad_reply"
-
-    async def loops(messages):
-        return json.dumps({"tool": "tx.get", "args": {}}), {}
-
-    result = await agent.run({}, CTX, loops)
-    assert result.outcome == "steps_exhausted" and len(result.calls) == agent.MAX_STEPS
+    on = await passes.daily_pass(CTX, Engine())
+    assert (on["pending"], on["failed"], on["reviewed"], on["cursor"]) == (2, 0, 0, 0)
+    assert [(r["kind"], r["data"]["payload"]) for r in await store.rows()] == [
+        ("transaction", {"tx_id": n, "backlog": False}) for n in (1, 2)]
+    assert await gate.waiting(backlog=False) == {1, 2} and await gate.waiting(backlog=True) == set()
+    await passes.daily_pass(CTX, Engine())  # тот же вход — второго события нет
+    assert len(await store.rows()) == 2
+    system = agent.build_messages({})[0]["content"]
+    assert "suggest.explanation" in system and "tx.record" in system and "plan.mark_paid" not in system
+    assert "максимум" not in system
+    assert await tools.call("plan.mark_paid", {"item_id": 31, "tx_id": 2}, CTX) == {"error": "UnknownTool"}
 
 
 async def test_daily_ignores_history_loaded_after_cursor(sqlite_db, monkeypatch):

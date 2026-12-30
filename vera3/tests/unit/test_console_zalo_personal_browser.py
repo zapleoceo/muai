@@ -8,7 +8,7 @@ import zlib
 import pytest
 import test_console_browser as browser
 from dashboard.console import zalo_personal
-from test_console_browser import open_console, shot, view
+from test_console_browser import open_connector, open_console, shot, view, window
 
 served = browser.served
 chromium = browser.chromium
@@ -55,50 +55,54 @@ async def test_link_replace_and_disconnect(served, chromium, monkeypatch, width)
     page, errors = await open_console(chromium, served, width, "#connectors")
     page.set_default_timeout(9000)
     section = view(page, "connectors")
-    panel = section.locator('[data-connector="zalo_personal"]')
 
     async def press(where, text):
         await where.get_by_role("button", name=text, exact=True).click()
 
-    await section.get_by_role("combobox").select_option("zalo_personal")
-    await panel.get_by_text("Не подключён", exact=True).wait_for()
+    panel = await open_connector(page, "zalo")
+    await panel.get_by_text("в строке «Личный Zalo»", exact=False).wait_for()
+    if width == 375:
+        await window(page, "office").get_by_role("button", name="Закрыть карточку").click()
+    panel = await open_connector(page, "zalo_personal")
+    status = panel.locator(".cn-status")
+    await status.get_by_text("Выключен", exact=True).wait_for()
     await panel.get_by_text("может ограничить или заблокировать", exact=False).wait_for()
-    await section.locator('[data-connector="zalo"]').get_by_text("в соседней карточке", exact=False).wait_for()
     assert not calls, "opening the card does not contact Zalo"
     await shot(page, f"{width}-zalo-personal")
 
     await press(panel, "Подключить личный Zalo")
     await shot(page, f"{width}-zalo-personal-form")
     assert not calls, "the form asks for no code by itself"
-    await press(section, "Показать QR-код")
-    canvas = section.get_by_role("img", name="QR-код для входа в Zalo")
+    await press(panel, "Показать QR-код")
+    canvas = panel.get_by_role("img", name="QR-код для входа в Zalo")
     await canvas.wait_for()
     assert await canvas.evaluate("el => el.getContext('2d').getImageData(21, 21, 1, 1).data[0]") == 0
     assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth")
     await shot(page, f"{width}-zalo-personal-qr")
-    await press(section, "Отменить")
+    await press(panel, "Отменить")
     await panel.wait_for()
     assert calls[-1] == "cancel"
 
     await press(panel, "Подключить личный Zalo")
     polls += [{"state": "scanned", "pairing": True, "remaining": 80},
               {"state": "connected", "linked": True, "pairing": False}]
-    await press(section, "Показать QR-код")
-    await section.get_by_text("Подтвердите вход на телефоне", exact=False).wait_for()
+    await press(panel, "Показать QR-код")
+    await panel.get_by_text("Подтвердите вход на телефоне", exact=False).wait_for()
     assert not await canvas.count()
-    await section.get_by_text("Личный Zalo подключён", exact=False).wait_for()
-    await press(section, "Назад")
-    await panel.get_by_text("Подключён", exact=True).wait_for()
+    await panel.get_by_text("Личный Zalo подключён", exact=False).wait_for()
+    await press(panel, "Назад")
+    await status.get_by_text("Подключён", exact=True).wait_for()
     await shot(page, f"{width}-zalo-personal-on")
 
     now.update(state="replaced")
-    await press(section, "Обновить статус")
-    await panel.get_by_text("Уступает Zalo в браузере", exact=True).wait_for()
+    await press(panel, "Проверить статус")
+    await status.get_by_text("На паузе", exact=True).wait_for()
     await press(panel, "Подключить сейчас")
-    await panel.get_by_text("Идёт проверка", exact=True).wait_for()
+    await status.get_by_text("Проверяется", exact=True).wait_for()
     now.update(state="connected")
     await press(panel, "Проверить статус")
-    await panel.get_by_text("Подключён", exact=True).wait_for()
+    await status.get_by_text("Подключён", exact=True).wait_for()
     await press(panel, "Отключить")
     await press(panel, "Отмена")
     assert "disconnect" not in calls
@@ -106,7 +110,7 @@ async def test_link_replace_and_disconnect(served, chromium, monkeypatch, width)
     await panel.get_by_role("button", name="Подтвердить отключение").scroll_into_view_if_needed()
     await shot(page, f"{width}-zalo-personal-off")
     await press(panel, "Подтвердить отключение")
-    await panel.get_by_text("Не подключён", exact=True).wait_for()
-    await section.get_by_text("завершите сеанс на телефоне", exact=False).wait_for()
+    await status.get_by_text("Выключен", exact=True).wait_for()
+    await panel.get_by_text("завершите сеанс на телефоне", exact=False).wait_for()
     assert not errors
     await page.context.close()

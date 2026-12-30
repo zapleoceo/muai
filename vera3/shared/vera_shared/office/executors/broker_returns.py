@@ -25,7 +25,8 @@ from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow
-from vera_shared.office.auto_release import HAND_IN
+from vera_shared.office.auto_release import HAND_IN, NAME
+from vera_shared.office.auto_release.words import NEXT_STEP
 from vera_shared.office.dispatch.retry_repo import CI_RED, HUMAN_REOPEN, REVIEW_REMARK
 from vera_shared.office.executors.broker_answers import ANSWER_REWORK
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, CHECKED, mark_state
@@ -70,6 +71,7 @@ async def _journal(s: AsyncSession, room: str, task_id: str) -> Result[Any]:
                  ev.data["action"].as_string().in_((RETURNED, CI_RED, REVIEW_REMARK, CI_MERGED))),
             and_(ev.kind == "unblocked", ev.data["answer_replaced"].as_boolean().is_(True)),
             and_(ev.kind == "progress", mark_state(ev) == "settled"),
+            and_(ev.kind == "metadata_updated", ev.agent == NAME, ev.data["action"].as_string() == NEXT_STEP),
             and_(ev.kind == "metadata_updated", ev.data["action"].as_string() == HAND_IN,
                  ev.data["sha"].as_string().is_not(None))),
     ).order_by(ev.id))
@@ -171,6 +173,11 @@ class _Reading:
             past.codes[fence] = data["code"]
         elif kind == "progress":
             self.progress(fence, data)
+        elif kind == "metadata_updated" and data.get("action") == NEXT_STEP:
+            self.past = PickupReturns(returned_id=self.event_id)
+            self.taken.clear()
+            self.failed.clear()
+            self.streak.clear()
         elif kind == "review":
             self.hand_in(None)
         elif kind in (*_ADVISED, "metadata_updated"):  # второе: PR сдан сразу в автовыпуск, без заявки в ОТК
