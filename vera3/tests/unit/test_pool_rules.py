@@ -70,11 +70,11 @@ async def test_grant_under_another_spelling_ranks_first(sqlite_db, monkeypatch, 
     assert await _offer(sqlite_db, project=card) == ("Zeta", "sent")
 
 
-async def test_one_account_holds_a_limited_number_of_offers(sqlite_db):
+async def test_unanswered_offers_do_not_limit_the_account(sqlite_db):
     for number in range(4):
         await _join(sqlite_db, "claude", f"Fresh-{number}")
     results = [await _offer(sqlite_db, f"work-{number}") for number in range(4)]
-    assert [state for _, state in results] == ["sent"] * pool_limits.OFFERS + ["waiting_executor"] * 2
+    assert [state for _, state in results] == ["sent"] * 4
     await _join(sqlite_db, "codex", "Other")
     assert await _offer(sqlite_db, "work-5") == ("Other", "sent")
 
@@ -83,14 +83,12 @@ async def test_misses_are_counted_for_the_account_until_it_accepts(sqlite_db):
     now, row = utc_naive_now(), task("work")
     ticket = {"pool": {"project": "vera"}, "recipient": "claude"}
     async with sqlite_db() as db:
-        for number in range(pool_limits.MISSES):
-            assert not await pool_limits.closed(db, "main", now)
+        for number in range(10):
             for _ in range(2):  # The same offer is counted once.
                 await pool_limits.missed(db, row, ticket, now + timedelta(seconds=number))
-        assert await pool_limits.closed(db, "main", now) == {"claude"}
-        assert not await pool_limits.closed(db, "main", now + pool_limits.PAUSE + timedelta(minutes=1))
+            assert (await db.get(Item, (pool_limits.KIND, "claude"))).body["count"] == number + 1
         await pool_limits.answered(db, ticket)
-        assert not await pool_limits.closed(db, "main", now)
+        assert (await db.get(Item, (pool_limits.KIND, "claude"))).body["count"] == 0
         await pool_limits.missed(db, row, {"recipient": "codex"}, now)
         assert await db.get(Item, (pool_limits.KIND, "codex")) is None
 

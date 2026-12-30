@@ -1,4 +1,4 @@
-"""Migration 160 on Postgres: old cards get an empty list, steps are written through the real update, the rollback drops the column."""
+"""Migration 161 on Postgres: old cards get an empty list, steps are written through the real update, the rollback drops the column."""
 from __future__ import annotations
 
 import os
@@ -10,7 +10,7 @@ import pytest_asyncio
 TEST_DB_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://vera:test@localhost:5433/vera_test")
 FOLDER = Path(__file__).resolve().parents[2] / "infra" / "migrations"
-NAME = "160_room_task_steps"
+NAME = "161_room_task_steps"
 
 pytestmark = [
     pytest.mark.skipif(not os.environ.get("RUN_INTEGRATION_TESTS"),

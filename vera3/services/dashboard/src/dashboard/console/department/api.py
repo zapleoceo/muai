@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import Field, StringConstraints
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import session, studio_broker
 from dashboard.console.actions import require_same_origin
@@ -26,8 +27,8 @@ router = APIRouter(prefix="/console/api/department", dependencies=[Depends(sessi
 WRITE = [Depends(require_same_origin)]
 Key = Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,128}$")]
 Kind = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
-Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
-Prompt = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TEXT_CHARS)]
+Prompt = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TEXT_CHARS)]
 
 
 class Duty(plans.ScheduleFields):

@@ -101,14 +101,14 @@ async def test_each_step_uses_the_agent_version_current_when_it_is_sent(broker):
     assert [a["version"] for a in await st.rows("attempt") if a["agent"] == first] == [version]
 
 
-async def test_handoff_text_is_capped(broker, monkeypatch):
+async def test_handoff_text_is_complete(broker, monkeypatch):
     async def long_detail(job_id, *, cancel=False):
         return {"agent": "staff-atlas", "status": "done", "text": "x" * 30_000}
 
     monkeypatch.setattr(studio_broker, "job_detail", long_detail)
     agent = await plans.current("staff-iris")
     await engine.send(agent, "Сравни", "batch", str(uuid4()), previous=7)
-    assert "x" * 24_000 in broker.calls[0][1] and "x" * 24_001 not in broker.calls[0][1]
+    assert "x" * 30_000 in broker.calls[0][1]
 
 
 async def test_invalid_grants_and_current_policy(broker):

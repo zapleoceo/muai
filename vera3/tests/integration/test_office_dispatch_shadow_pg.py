@@ -135,7 +135,7 @@ async def test_sla_window_counts_only_executor_capture(pg_db):
         s.add(RoomTaskEventRow(room="main", task_id="fast", kind="handoff_accept",
                                agent="claude", at=base + timedelta(seconds=4)))
         s.add(RoomTaskEventRow(room="main", task_id="slow", kind="claimed", agent="codex",
-                               at=base + timedelta(seconds=40)))
+                               at=base + timedelta(seconds=90)))
         s.add(RoomTaskEventRow(room="main", task_id="none", kind="progress", agent="dot",
                                at=base + timedelta(seconds=2)))
     report = await sla_window(since=base - timedelta(minutes=1), until=utc_naive_now())

@@ -198,7 +198,7 @@ async def test_a_lost_answer_is_checked_with_the_same_key(sqlite_db, env) -> Non
     assert len(broker.submitted) == 1 and ex.runs[CARD].run_id == 101
 
 
-async def test_only_a_long_silence_blocks_the_card(sqlite_db, env) -> None:  # noqa: F811
+async def test_a_long_silence_closes_the_mark_and_requeues_the_card(sqlite_db, env) -> None:  # noqa: F811
     ex, broker = await _running(sqlite_db)
     broker.events_refusal = "unavailable"
     for _ in range(12):
@@ -207,7 +207,7 @@ async def test_only_a_long_silence_blocks_the_card(sqlite_db, env) -> None:  # n
     ex.runs[CARD].unclear_since -= broker_check.CHECK_MAX + timedelta(seconds=1)
     await _due(ex)
     task = await _task(sqlite_db)
-    assert task.status == "blocked" and "did not confirm run 101 for 75 minutes" in task.note
+    assert task.status == "open" and "did not confirm run 101 for 75 minutes" in task.note
 
 
 async def test_pauses_survive_a_restart(sqlite_db, env) -> None:  # noqa: F811

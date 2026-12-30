@@ -136,7 +136,7 @@ async def read_context(subject: str, task: str, *, model: str | None = None,
             text = "\n".join(p["text"] for p in result["content"]
                              if p.get("type") == "text" and isinstance(p.get("text"), str)).strip()
             if text:
-                return Observation(name, redact_view(text)[:6000], cost)
+                return Observation(name, redact_view(text), cost)
             return _failed(subject, name, EMPTY, cost)
     except agent_tools.HubToolError as exc:
         return _failed(subject, name, exc.reason, cost)

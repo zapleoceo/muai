@@ -172,8 +172,6 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
 
     async def ready(s: AsyncSession, task: RoomTaskRow) -> bool:
         past = await pickup_returns(s, task.room, task.task_id)
-        if past.over_limit:  # её уже никто сам не возьмёт, и чужие файлы она держать не должна
-            return False
         return await withheld(s, task, utc_naive_now(), who.principal, past) is None
 
     async for task_id in batches.walk(queue(), ready):

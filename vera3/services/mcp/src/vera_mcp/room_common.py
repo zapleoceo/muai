@@ -13,6 +13,7 @@ from pydantic import (
 )
 from vera_shared.office.decision_kind import GUIDE, Kind
 from vera_shared.room.task_refs import MAX_REFS, InvalidRefs, validate_refs
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from vera_mcp.auth import allowed_rooms
 from vera_mcp.room_oauth import configured_agents
@@ -60,7 +61,7 @@ Refs = Annotated[list[dict[str, Any]] | None, Field(max_length=MAX_REFS), WrapVa
 Steps = Annotated[list[dict[str, Any] | str] | None, Field(
     description="Шаги большой работы, список заменяется целиком: [{text, done?, ref?: ссылка на PR}] или строки")]
 StepDone = Annotated[int | None, Field(ge=1, description="Номер шага, который сделан, счёт с единицы")]
-MAX_BODY_CHARS = 20_000
+MAX_BODY_CHARS = MAX_TEXT_CHARS
 DEFAULT_LEASE_S = 900
 MAX_LEASE_S = 4 * 3600
 

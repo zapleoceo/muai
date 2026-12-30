@@ -202,7 +202,7 @@ def with_publication(run: ActiveRun, kind: str, note: str) -> str:
     line = publication_line(run.publication, run.pr.url if run.pr else None, reason,
                             run.release_request, run.branch_state,
                             run.pr.notice if run.pr else None)
-    return (f"{line} — {note}" if line else note)[:4000]
+    return (f"{line} — {note}" if line else note)
 
 
 def settled(run: ActiveRun, outcome: RunOutcome) -> tuple[str, str]:

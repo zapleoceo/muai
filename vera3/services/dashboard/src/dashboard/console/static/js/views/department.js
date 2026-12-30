@@ -1,4 +1,4 @@
-/** Обязанности и события ИИ-департамента. Состояние поступает из рабочего реестра. */
+/** Обязанности и события AI-департамента. Состояние поступает из рабочего реестра. */
 import {api, box, button, dialogSheet, empty, face, form, h, hide, icon, input, label, select, span, stamp, sub, toast} from "../kit.js";
 import {touched} from "../preserve.js";
 import {scheduleFields,scheduleText,TIMED_KINDS} from "../controls/schedule.js";
@@ -98,14 +98,14 @@ function closeOnRoute(editor) {
 
 function editDuty(ctx, data, fixed, row = {}) {
   const id = row.id || crypto.randomUUID();
-  const title = input("Название обязанности", {value:row.title || "", required:true, maxLength:160, autofocus:true});
+  const title = input("Название обязанности", {value:row.title || "", required:true,  autofocus:true});
   const fields = eventFields(data, row, true);
   const agent = select([["","Выберите агента"], ...data.agents.map(a =>
     [a.agent_def_id, a.name + (a.active ? "" : " · черновик")])], fixed || row.agent);
   agent.required = true;
   const audience = select(audiences, row.audience || "shared");
   const priority = input("", {type:"number", min:0, max:1000, required:true, value:row.priority ?? 100});
-  const prompt = h("textarea", {required:true, rows:5, maxLength:20000, value:row.prompt || "", placeholder:"Что сделать и какой результат вернуть"});
+  const prompt = h("textarea", {required:true, rows:5,  value:row.prompt || "", placeholder:"Что сделать и какой результат вернуть"});
   const enabled = h("input", {type:"checkbox", checked:row.enabled ?? true});
   const match = h("textarea", {rows:3, value:JSON.stringify(row.match || {}, null, 2), spellcheck:false});
   const filters = h("details", {open:Object.keys(row.match || {}).length > 0},

@@ -10,6 +10,7 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import Context
 from pydantic import Field
 from vera_shared.room import tasks
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.voice_help import attest as svc
 
 from vera_mcp.auth import client_of
@@ -40,7 +41,7 @@ async def room_task_attest(
 
 async def room_task_attested_complete(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)],
-    reply_text: Annotated[str, Field(min_length=1, max_length=100)],
+    reply_text: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)],
     receipt_id: Ident, ctx: Context, room: Room = "main",
     instance: Instance = None,
 ) -> dict[str, Any]:

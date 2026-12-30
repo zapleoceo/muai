@@ -19,7 +19,6 @@ from vera_shared.office.acl import (
     OfficePrincipal,
     authorize,
 )
-from vera_shared.office.full_brief import NEXT_ACTION_MAX
 from vera_shared.office.intake_common import (
     TASK_PREFIX,
     IntakeBusy,
@@ -46,7 +45,6 @@ from vera_shared.room.messages import MessageConflict, add_message
 from vera_shared.room.task_open import open_in_session
 from vera_shared.voice_help.attest_state import attestation_for
 
-BODY_ACTION_CHARS = 1500
 #: status ответа приёма, когда вход относится к IT STEP и карточка не заводится
 JIRA_ONLY_STATUS = "jira_only"
 
@@ -114,11 +112,11 @@ async def _open_room_task(s: AsyncSession, principal: OfficePrincipal, room: str
     manual = ("Ожидается приём вложения адресатом" if dashboard_upload
               else route.waiting_reason)
     card, created = await open_in_session(
-        s, room=room, task_id=task_id, agent=principal.name, title=title[:MAX_TITLE],
+        s, room=room, task_id=task_id, agent=principal.name, title=title,
         project=principal.project, priority=priority, auto_pickup=pickup, responsible=receiver,
         waiting_reason=None if pickup else manual, require_assignment=True,
-        next_action=(f"{clean[:BODY_ACTION_CHARS]}\n\n{note}" if note
-                     else clean[:NEXT_ACTION_MAX]),
+        next_action=(f"{clean}\n\n{note}" if note
+                     else clean),
         refs=[{"kind": "source", "ref": f"office:{principal.name}:{client_task_id}"},
               *(refs or [])])
     if created and event_id is not None:

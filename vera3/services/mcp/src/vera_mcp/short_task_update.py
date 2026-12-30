@@ -10,6 +10,7 @@ from vera_shared.room import task_change
 from vera_shared.room.passport_poll import after_write
 from vera_shared.room.session_runs import RunStage, RunState
 from vera_shared.room.task_steps import steps_count
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import (
@@ -29,7 +30,7 @@ from vera_mcp.short_tools import ROOM
 from vera_mcp.short_views import filled, passport_hint
 from vera_mcp.tool_boundary import answer_for
 
-Text = Annotated[str | None, Field(min_length=1, max_length=4000)]
+Text = Annotated[str | None, Field(min_length=1, max_length=MAX_TEXT_CHARS)]
 Hours = Annotated[float | None, Field(gt=0, le=10_000)]
 STEPS = {"run": "начало или конец работы (run)", "fields": "поля карточки", "progress": "ход работы и оценка",
          "estimate_only": "оценка остатка", "state": "состояние (state)", "wait": "ожидание"}
@@ -39,12 +40,12 @@ NO_ESTIMATE = "Впиши первую оценку оставшихся час�
 async def task_update(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context, instance: Instance = None,
     progress: Text = None, estimate_hours: Hours = None, remaining_hours: Hours = None,
-    estimate_reason: Annotated[str | None, Field(max_length=500)] = None,
+    estimate_reason: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
     extend_seconds: Annotated[int | None, Field(ge=60, le=MAX_LEASE_S)] = None,
     wait_seconds: Annotated[int | None, Field(ge=60, le=604_800)] = None, wait_reason: Text = None,
     wait_ci: WaitCi | None = None,
     state: Literal["paused", "review", "resumed", "blocked", "unblocked"] | None = None,
-    note: Text = None, next_action: Annotated[str | None, Field(max_length=2000)] = None,
+    note: Text = None, next_action: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
     priority: Annotated[int | None, Field(ge=0, le=3)] = None, project: Project | None = None,
     depends_on: Annotated[list[Ident] | None, Field(max_length=20)] = None,
     refs: Refs = None,

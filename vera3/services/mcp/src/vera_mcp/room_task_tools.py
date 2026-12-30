@@ -24,6 +24,7 @@ from vera_shared.room import (
 )
 from vera_shared.room.passport_poll import after_write
 from vera_shared.room.task_fields import IncompleteTask
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.voice_help.status_read import voice_status_for_task
 
 from vera_mcp.auth import client_of
@@ -49,16 +50,16 @@ from vera_mcp.room_redact import events_view, task_view, tasks_view
 
 async def room_task_open(
     task_id: Ident, ctx: Context, room: Room = "main",
-    title: Annotated[str | None, Field(max_length=500)] = None, paths: Paths | None = None,
+    title: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None, paths: Paths | None = None,
     project: Project | None = None, priority: Annotated[int | None, Field(ge=0, le=3)] = None,
     auto_pickup: Annotated[bool, Field(strict=True)] | None = None,
     depends_on: Annotated[list[Ident] | None, Field(max_length=20)] = None,
-    next_action: Annotated[str | None, Field(max_length=2000)] = None,
+    next_action: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
     refs: Refs = None,
     responsible: Annotated[str | None, Field(max_length=128)] = None,
-    waiting_reason: Annotated[str | None, Field(max_length=4000)] = None,
+    waiting_reason: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
 ) -> dict[str, Any]:
-    """Завести задачу без захвата. Для новой нужны project, responsible и next_action. Автоподбор включён, если не передана причина ожидания. Для явного назначения укажи auto_pickup=false и waiting_reason. Повтор task_id возвращает карточку без изменений. refs — [{kind: jira|url|event|chunk, ref, excerpt<=300}], других ключей нет."""
+    """Завести задачу без захвата. Для новой нужны project, responsible и next_action. Автоподбор включён, если не передана причина ожидания. Для явного назначения укажи auto_pickup=false и waiting_reason. Повтор task_id возвращает карточку без изменений. refs — [{kind: jira|url|event|chunk, ref, excerpt<=200000}], других ключей нет."""
     try:
         task, created = await tasks.open_task(
             room=_room(room), task_id=task_id, agent=client_of(ctx), title=title, paths=paths,
@@ -73,12 +74,12 @@ async def room_task_open(
 async def room_task_claim(
     task_id: Ident, ctx: Context, room: Room = "main",
     lease_seconds: Annotated[int, Field(ge=60, le=MAX_LEASE_S)] = DEFAULT_LEASE_S,
-    title: Annotated[str | None, Field(max_length=500)] = None, paths: Paths | None = None,
+    title: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None, paths: Paths | None = None,
     session: Annotated[str | None, Field(max_length=128)] = None,
     account: Annotated[str | None, Field(max_length=64)] = None,
     instance: Instance = None, takeover: bool = False,
     estimate_hours: float | str | None = None,
-    estimate_reason: Annotated[str | None, Field(max_length=500)] = None,
+    estimate_reason: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
 ) -> dict[str, Any]:
     """Захватить задачу в аренду; верни fencing_token (и instance, если он есть) во все последующие правки. Повтор тем же экземпляром продлевает аренду; после reconnect повторный claim новым handle переносит аренду (fencing растёт). takeover=true — забрать аренду у своего потерянного экземпляра. estimate_hours — сколько часов твоей работы (не человека) нужно до готовности; можно указать позже. Claim a task lease."""
     # Registration: `require_executor` refuses before this line, it wraps every call of this tool.
@@ -97,9 +98,9 @@ async def room_task_claim(
 async def room_task_update(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context,
     room: Room = "main", status: Literal["in_progress", "blocked"] | None = None,
-    note: Annotated[str | None, Field(max_length=4000)] = None,
+    note: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
     extend_seconds: Annotated[int | None, Field(ge=60, le=MAX_LEASE_S)] = None,
-    next_action: Annotated[str | None, Field(max_length=2000)] = None,
+    next_action: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
     priority: Annotated[int | None, Field(ge=0, le=3)] = None,
     refs: Refs = None,
     project: Project | None = None,
@@ -109,7 +110,7 @@ async def room_task_update(
     instance: Instance = None,
     steps: Steps = None, step_done: StepDone = None,
 ) -> dict[str, Any]:
-    """steps — шаги большой работы внутри карточки [{text, done?, ref?}], список заменяется целиком; step_done — номер сделанного шага (с 1). responsible — метка ответственного (пустая = не менять, очистить нельзя, только заменить). project/depends_on [task_id, не сама на себя]/auto_pickup — поля очереди для room_task_next. Обновить свою задачу (статус/заметка/продление аренды/next_action/priority 0..3, 0 срочнее/refs [{kind: jira|url|event|chunk, ref, excerpt<=300}] — только указатели); устаревший fencing_token отвергается. Update a task you hold."""
+    """steps — шаги большой работы внутри карточки [{text, done?, ref?}], список заменяется целиком; step_done — номер сделанного шага (с 1). responsible — метка ответственного (пустая = не менять, очистить нельзя, только заменить). project/depends_on [task_id, не сама на себя]/auto_pickup — поля очереди для room_task_next. Обновить свою задачу (статус/заметка/продление аренды/next_action/priority 0..3, 0 срочнее/refs [{kind: jira|url|event|chunk, ref, excerpt<=200000}] — только указатели); устаревший fencing_token отвергается. Update a task you hold."""
     task = await tasks.update(room=_room(room), task_id=task_id, agent=client_of(ctx),
                               fencing_token=fencing_token, instance=instance, status=status, note=note,
                               extend_seconds=extend_seconds, next_action=next_action,
@@ -120,10 +121,10 @@ async def room_task_update(
 
 
 async def room_task_metadata_correct(
-    task_id: Ident, expected_updated_at: Ident, reason: Annotated[str, Field(min_length=1, max_length=500)],
+    task_id: Ident, expected_updated_at: Ident, reason: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)],
     ctx: Context, room: Room = "main",
     responsible: Annotated[str | None, Field(max_length=128)] = None,
-    next_action: Annotated[str | None, Field(max_length=2000)] = None,
+    next_action: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
     verification_from_revision: Annotated[int | None, Field(ge=1)] = None,
 ) -> dict[str, Any]:
     """Correct responsible/next_action without claiming or reporting progress; dot only, no active hold. For a new read-only post-release verification, supply exact accepted verification_from_revision, responsible=PM, and next_action; fresh deployed evidence required."""
@@ -138,10 +139,10 @@ async def room_task_metadata_correct(
 
 async def room_task_progress(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context,
-    result: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
+    result: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)], room: Room = "main",
     next_checkpoint_seconds: Annotated[int | None, Field(ge=60, le=86_400)] = None,
     remaining_hours: float | str | None = None,
-    estimate_reason: Annotated[str | None, Field(max_length=500)] = None,
+    estimate_reason: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
     """Содержательный прогресс (что сделано) — единственное, что двигает last_progress_at; продление аренды прогрессом не считается. next_checkpoint_seconds — когда ждать следующий отчёт. remaining_hours — сколько твоей работы осталось (обновляй каждый раз); если оценка выросла, estimate_reason — одной строкой почему. Report real progress, distinct from lease heartbeat."""
@@ -156,7 +157,7 @@ async def room_task_progress(
 async def room_task_state(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context,
     state: Literal["paused", "review", "resumed", "blocked", "unblocked"],
-    reason: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
+    reason: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)], room: Room = "main",
     instance: Instance = None,
 ) -> dict[str, Any]:
     """Сменить состояние: paused/review — только событие журнала, blocked/unblocked/resumed меняют статус (blocked/in_progress). Вопросы владельцу — отдельно. Record a task state change."""
@@ -169,7 +170,7 @@ async def room_task_state(
 async def room_task_wait(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context,
     until_seconds: Annotated[int, Field(ge=60, le=604_800)],
-    reason: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
+    reason: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)], room: Room = "main",
     decision_owner: Annotated[str | None, Field(max_length=64)] = None,
     instance: Instance = None, ci: WaitCi | None = None,
 ) -> dict[str, Any]:
@@ -234,9 +235,9 @@ async def room_task_history(
 async def room_task_release(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=1)], ctx: Context,
     room: Room = "main", status: Literal["open", "done", "blocked"] = "done",
-    note: Annotated[str | None, Field(max_length=4000)] = None,
+    note: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
     instance: Instance = None,
-    owner_result: Annotated[str | None, Field(max_length=500)] = None,
+    owner_result: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
 ) -> dict[str, Any]:
     """Отпустить задачу. Для done напишите owner_result своими словами в 1–3 предложениях.
     Что изменилось, где и зачем? Ссылку на готовый материал оформите как [название](HTTPS-адрес).
@@ -254,7 +255,7 @@ async def room_task_release(
 
 async def room_task_cancel(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=0)], ctx: Context,
-    reason: Annotated[str, Field(min_length=1, max_length=4000)], room: Room = "main",
+    reason: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)], room: Room = "main",
 ) -> dict[str, Any]:
     """Отменить задачу без захвата: статус cancelled, причина в note и журнале, аренда снимается, остальные поля сохраняются. Может держатель живой аренды или создатель задачи без живой аренды; fencing_token — текущий сохранённый (у ни разу не захваченной 0), устаревший отвергается. done/cancelled отменить нельзя. Cancel a task without claiming it."""
     task = await task_cancel.cancel(room=_room(room), task_id=task_id, agent=client_of(ctx),

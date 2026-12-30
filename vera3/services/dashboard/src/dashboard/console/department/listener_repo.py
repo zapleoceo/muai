@@ -16,7 +16,6 @@ from vera_shared.room.owner_block import SNOOZE_ACTION
 from dashboard.console.studio_broker import SOURCE
 
 TABLES = {"office": RoomTaskEventRow, "vera": EventRow, "broker": UsageLogRow}
-PREVIEW = 480
 # Offers go round until somebody accepts, and only the acceptance changes the card.
 _NOISE = ("heartbeat", "watchdog_action", "offer_sent", "offer_declined", "offer_expired", "offer_withdrawn")
 

@@ -9,6 +9,7 @@ from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 from vera_shared.office.dispatch.offer_batches import KEY
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from vera_mcp.auth import client_of
 from vera_mcp.room_common import (
@@ -53,13 +54,13 @@ WITHOUT_CARD = {"accept_offer": "office_accept", "rebind": "task_claim"}
 
 
 async def task_open(
-    task_id: Ident, title: Annotated[str, Field(min_length=1, max_length=500)], project: Project,
+    task_id: Ident, title: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)], project: Project,
     responsible: Annotated[str, Field(min_length=1, max_length=128)],
-    next_action: Annotated[str, Field(min_length=1, max_length=2000)],
+    next_action: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)],
     ctx: Context, instance: Instance = None,
     priority: Annotated[int | None, Field(ge=0, le=3)] = None,
     depends_on: Annotated[list[Ident] | None, Field(max_length=20)] = None, refs: Refs = None,
-    waiting_reason: Annotated[str | None, Field(max_length=4000)] = None,
+    waiting_reason: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
 ) -> dict[str, Any]:
     """Завести карточку в очередь, priority от 0 (срочно) до 3. С waiting_reason карточка ждёт и сама никому не выдаётся."""
     result = await room_task_open(
@@ -91,7 +92,7 @@ async def task_claim(
     task_id: Ident, ctx: Context, instance: Instance = None, lease_seconds: Lease = DEFAULT_LEASE_S,
     takeover: bool = False,
     estimate_hours: float | str | None = None,
-    estimate_reason: Annotated[str | None, Field(max_length=500)] = None,
+    estimate_reason: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
 ) -> dict[str, Any]:
     """Взять карточку или продлить аренду (takeover=true для своего потерянного экземпляра) и передавать fencing_token из ответа во все правки. Подтверди оценку PM через estimate_hours и укажи estimate_reason, если она изменилась."""
     result = await room_task_claim(task_id, ctx, lease_seconds=lease_seconds, instance=instance,
@@ -107,8 +108,8 @@ async def task_claim(
 async def task_finish(
     task_id: Ident, fencing_token: Annotated[int, Field(ge=0)], ctx: Context, instance: Instance = None,
     status: Literal["done", "open", "blocked", "cancelled"] = "done",
-    owner_result: Annotated[str | None, Field(max_length=500)] = None,
-    note: Annotated[str | None, Field(max_length=4000)] = None,
+    owner_result: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
+    note: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
 ) -> dict[str, Any]:
     """Отпустить карточку: done готово, open вернуть в очередь (сданную работу на доработку — с note «Возврат на доработку: …», закрытую сервером раньше времени — с причиной в note), blocked нужна помощь, cancelled отменить с причиной в note. Для done напиши владельцу в owner_result 1–3 простых предложения, доказательства оставь в note."""
     if status == "cancelled":
@@ -127,7 +128,7 @@ async def task_finish(
 
 async def ask_owner(
     task_id: Ident, ctx: Context, instance: Instance = None,
-    question: Annotated[str | None, Field(min_length=1, max_length=4000)] = None,
+    question: Annotated[str | None, Field(min_length=1, max_length=MAX_TEXT_CHARS)] = None,
     fencing_token: Token | None = None, ack_qid: Qid = None, withdraw_qid: Qid = None, refs: Refs = None,
     matter: Matter = None,
 ) -> dict[str, Any]:

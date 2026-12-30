@@ -8,6 +8,7 @@ from mcp.server.mcpserver import Context
 from pydantic import Field, StrictFloat
 from vera_shared.office.access_library import assignment_view
 from vera_shared.room import handoff
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.voice_help.fast_receive import receive_state
 from vera_shared.voice_help.policy import VOICE_FALLBACK_TO, voice_dispatch_id
 
@@ -22,7 +23,7 @@ Token = Annotated[int, Field(ge=1)]
 
 async def room_task_handoff(
     task_id: Ident, fencing_token: Token, to: Agent, ctx: Context, room: Room = "main",
-    note: Annotated[str | None, Field(max_length=4000)] = None,
+    note: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None,
     instance: Instance = None,
     estimate_hours: Annotated[StrictFloat | str | None, Field(
         description="Оценка работы агента, ч. Прогноз для выбранного агента, например 1,5. Пропустите, чтобы сохранить прежнюю.")] = None,
@@ -87,7 +88,7 @@ async def room_task_handoff_accept(
 async def room_task_handoff_decline(
     task_id: Ident, ctx: Context, room: Room = "main",
     fencing_token: Annotated[int | None, Field(ge=1)] = None, cancel: bool = False,
-    reason: Annotated[str | None, Field(max_length=4000)] = None, offer_id: Ident | None = None,
+    reason: Annotated[str | None, Field(max_length=MAX_TEXT_CHARS)] = None, offer_id: Ident | None = None,
     instance: Instance = None,
 ) -> dict[str, Any]:
     """Получатель отказывается от передачи; cancel=true — отправитель отзывает своё предложение (нужен его fencing_token). Задача остаётся у отправителя. Use request message_id as offer_id when declining or cancelling repeated offers."""

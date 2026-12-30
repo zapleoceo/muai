@@ -134,7 +134,7 @@ async def test_requeue_timed_wait_once_without_forcing_automatic_pickup(sqlite_d
     assert [d["action"] for d in actions] == ["pm_requeue", "pm_followup"]
 
 
-async def test_blocked_only_explicit_proven_dependency_is_repaired(sqlite_db):
+async def test_blocked_requeues_unless_a_dependency_is_missing(sqlite_db):
     await claim("dep")
     await tasks.release(room="main", task_id="dep", agent="claude", fencing_token=1, status="done")
     for key, reason in (("ok", "depends_on=dep"), ("unknown", "need access"), ("missing", "depends_on=absent")):
@@ -149,8 +149,8 @@ async def test_blocked_only_explicit_proven_dependency_is_repaired(sqlite_db):
     assert not await pm.reconcile_office(now + MIN)
     assert set(await pm.reconcile_office(now + 11 * MIN)) == {"ok", "unknown", "missing"}
     assert (await get("ok")).status == "open" and (await get("ok")).auto_pickup
-    for key in ("unknown", "missing"):
-        assert (await get(key)).status == "blocked"
+    assert (await get("unknown")).status == "open"
+    assert (await get("missing")).status == "blocked"
     assert not await dispatch_blocked(now + 12 * MIN)
 
 

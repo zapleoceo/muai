@@ -272,9 +272,8 @@ async def test_quota_run_is_cancelled_before_the_next_one(sqlite_db, env) -> Non
     assert first.idempotency_key != second.idempotency_key and list(ex.runs) == [KEY]
 
 
-async def test_declines_are_repeated_with_growing_delay_up_to_the_limit(
+async def test_declines_continue_after_twelve_attempts_and_a_day(
         sqlite_db, env) -> None:  # noqa: F811
-    from vera_shared.room.owner_task_actions import continue_by_owner
 
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
@@ -295,21 +294,18 @@ async def test_declines_are_repeated_with_growing_delay_up_to_the_limit(
         (await s.get(RoomTaskRow, KEY)).note = "прежняя заметка " * 400
         await s.commit()
     for _ in range(2):
-        await _age(sqlite_db, timedelta(hours=2))
-        assert await retry.retry_pass(router()) == 0
+        await ex._hello(frozenset({"office"}))
+        await _age(sqlite_db, timedelta(hours=25))
+        assert await retry.retry_pass(router()) == 1
+        await ex.tick()
     task = await _row(sqlite_db, RoomTaskRow, KEY)
-    assert task.status == "open" and task.note.count("Автоподбор") == 1
-    assert f"повторных предложений: {limit}" in task.note
-    assert task.note.endswith("прежняя заметка " * 400)  # заметка владельца не обрезается
-    assert len(await _events(sqlite_db, "watchdog_action", action=retry_repo.EXHAUSTED)) == 1
+    assert task.status == "open" and task.note == "прежняя заметка " * 400
+    assert not await _events(sqlite_db, "watchdog_action", action=retry_repo.EXHAUSTED)
     assert broker.submitted == []
-    async with sqlite_db() as s:
-        (await s.get(RoomTaskRow, KEY)).status = "blocked"
-        await s.commit()
-    await continue_by_owner(room="main", task_id="t1", reason="Попробовать ещё раз")
     broker.capacity_refusal = None
     await ex._hello(frozenset({"office"}))
-    assert await retry.retry_pass(router()) == 1  # возврат человеком начинает счёт заново
+    await _age(sqlite_db, timedelta(hours=2))
+    assert await retry.retry_pass(router()) == 1
     await ex.tick()
     assert len(broker.submitted) == 1
 
@@ -429,7 +425,7 @@ async def test_expired_or_paused_broker_is_not_free(sqlite_db, env) -> None:  # 
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-async def test_long_wait_for_a_busy_project_ends_with_a_reason(
+async def test_long_wait_for_a_busy_project_stays_in_the_queue(
         sqlite_db, env, monkeypatch, enabled) -> None:  # noqa: F811
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
@@ -438,19 +434,15 @@ async def test_long_wait_for_a_busy_project_ends_with_a_reason(
     assert await live.offer_due(router(), "main", "t1") == 0
     if not enabled:
         monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", "")
-    await _age(sqlite_db, retry.WAIT_LIMIT + timedelta(minutes=1))
+    await _age(sqlite_db, timedelta(hours=24, minutes=1))
     assert await retry.retry_pass(router()) == 0
     task = await _row(sqlite_db, RoomTaskRow, KEY)
-    assert "свободного исполнителя брокера нет уже 24 ч" in task.note
-    assert await _gave_up(sqlite_db) == []  # сводка уходит, когда день кончился
+    assert retry_repo.GAVE_UP not in (task.note or "")
+    assert await _gave_up(sqlite_db) == []
     await _claim(ex, broker, frozenset({"office"}))
     await _age(sqlite_db, timedelta(days=1))
-    for _ in range(2):
-        assert await retry.retry_pass(router()) == 0
-    summary = await _gave_up(sqlite_db)
-    assert len(summary) == int(enabled)
-    assert all((m.to_agent, m.status, m.task_id) == ("dot", "info", None) and "«t1»" in m.body
-               for m in summary)
+    assert await retry.retry_pass(router()) == 1
+    assert not await _gave_up(sqlite_db)
 
 
 async def test_one_summary_names_all_the_cards_still_waiting(sqlite_db, env) -> None:  # noqa: F811
@@ -510,16 +502,6 @@ async def test_named_quota_pause_is_not_counted_as_waiting(sqlite_db, env) -> No
     ex._claim_at = 0.0
     await ex.tick()
     assert await retry.retry_pass(router()) == 1
-
-
-async def test_overlapping_pauses_are_subtracted_once() -> None:
-    from datetime import datetime
-
-    start, hour = datetime(2026, 12, 1), timedelta(hours=1)
-    plan = retry.RetryPlan(1, start, 0, 0, frozenset(), (
-        (start - hour, start + 2 * hour), (start + hour, start + 4 * hour),
-        (start + 2 * hour, start + 3 * hour), (start + 9 * hour, start + 90 * hour)))
-    assert plan.waited(start + 10 * hour) == 5 * hour
 
 
 async def test_a_held_card_waits_without_using_up_attempts(sqlite_db, env) -> None:  # noqa: F811
@@ -615,3 +597,16 @@ async def test_live_does_not_route_until_dependency_is_done(sqlite_db, env, monk
         await s.commit()
     assert await live.offer_due(router(), "main", "t1") == 1
     assert calls == ["t1"]
+
+
+async def test_legacy_exhausted_marker_does_not_stop_retries(sqlite_db, env) -> None:  # noqa: F811
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    broker.capacity_refusal = "disabled"
+    await _offered(sqlite_db, ex)
+    async with sqlite_db() as db:
+        await record_event(db, room="main", task_id="t1", kind="watchdog_action",
+                           data={"action": retry_repo.EXHAUSTED})
+    await _age(sqlite_db, timedelta(hours=25))
+    await ex._hello(frozenset({"office"}))
+    assert await retry.retry_pass(router()) == 1

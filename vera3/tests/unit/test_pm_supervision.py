@@ -62,8 +62,12 @@ async def test_owner_decisions_are_not_agent_timeouts(sqlite_db):
     assert await pm.reconcile_office(now) == ["agent"]
     assert not await pm.reconcile_office(now)
     after = set(await pm.reconcile_office(now + timedelta(hours=2)))
-    # The lease of "agent" ran out meanwhile, that is a new state of the card.
-    assert after == {"agent", "later", "review", "ask"}
+    # The owner's wait, pause and question ran out meanwhile: those cards went back to the queue by themselves.
+    assert after == {"later", "review"}
+    async with get_session() as db:
+        for key in ("agent", "ask", "paused"):
+            row = await db.get(RoomTaskRow, ("main", key))
+            assert row.status == "open" and not row.lease_holder and not row.waiting_decision_owner
 
 
 async def test_unassigned_expired_and_failed_signal_retry(sqlite_db, monkeypatch):
@@ -98,9 +102,7 @@ async def test_owner_review_is_recorded_once_without_reassigning_or_disclosing(s
     assert not await pm.reconcile_office(now + timedelta(minutes=59))
     due = now + timedelta(hours=1, seconds=1)
     assert await pm.reconcile_office(due) == ["choice"]
-    assert not await pm.reconcile_office(due + timedelta(hours=5))
-    await coordinator_on(sqlite_db, due + timedelta(hours=6))
-    assert not await pm.reconcile_office(due + timedelta(hours=6))
+    assert not await pm.reconcile_office(due + timedelta(minutes=30))
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "choice"))
         assert (row.status, row.lease_holder, row.fencing_token) == ("blocked", "claude", 1)
@@ -108,6 +110,15 @@ async def test_owner_review_is_recorded_once_without_reassigning_or_disclosing(s
         event = (await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.agent == "watchdog"))).one()
         assert "ждёт владельца" in event.text and "private detail" not in event.text
     assert (await questions.questions_of("main", "choice"))[0]["status"] == "open"
+    # Nobody answered within the wait: the question is withdrawn and the card is back in the queue.
+    await coordinator_on(sqlite_db, due + timedelta(hours=6))
+    await pm.reconcile_office(due + timedelta(hours=6))
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "choice"))
+        assert (row.status, row.lease_holder) == ("open", None)
+        assert not any("private detail" in (e.text or "") for e in await db.scalars(
+            select(RoomTaskEventRow).where(RoomTaskEventRow.agent == "watchdog")))
+    assert (await questions.questions_of("main", "choice"))[0]["status"] == "withdrawn"
 
 
 async def test_wait_and_snooze_rechecked_under_lock(sqlite_db):
@@ -121,11 +132,13 @@ async def test_wait_and_snooze_rechecked_under_lock(sqlite_db):
     assert not await pm.reconcile_office(now + timedelta(minutes=90))
     await snooze_by_owner(room="main", task_id="wait", reason="later", span=timedelta(hours=4))
     assert not await pm._signal("main", "wait", now + timedelta(hours=3))
-    assert await pm.reconcile_office(now + timedelta(hours=5)) == ["wait"]
-    async with get_session() as db:
+    async with get_session() as db:  # the owner's deferral still holds the wait that ran out an hour ago
         row = await db.get(RoomTaskRow, ("main", "wait"))
-        assert row.waiting_reason == "private reason"
-        assert row.waiting_decision_owner == "owner"
+        assert (row.status, row.waiting_reason, row.waiting_decision_owner) == ("blocked", "private reason", "owner")
+    await pm.reconcile_office(now + timedelta(hours=5))
+    async with get_session() as db:  # both ran out: the card is in the queue, nobody decided for the owner
+        row = await db.get(RoomTaskRow, ("main", "wait"))
+        assert (row.status, row.waiting_reason, row.waiting_decision_owner) == ("open", None, None)
 
 
 async def test_answer_supersedes_scheduled_review(sqlite_db):

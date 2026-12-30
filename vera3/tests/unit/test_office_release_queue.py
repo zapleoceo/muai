@@ -1,7 +1,6 @@
 """Очередь выпуска: получатель и срок видны, просроченная карточка в «застряли», замечание сообщением возвращает её."""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -359,43 +358,22 @@ async def test_a_card_another_agent_blocked_stays_blocked(sqlite_db, pickup, git
     assert (await _card(sqlite_db)).status == "blocked"
 
 
-async def test_a_block_over_the_limit_calls_the_coordinator_once(
-        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+async def test_review_block_returns_to_work_without_a_coordinator(
+        sqlite_db, pickup, github) -> None:  # noqa: F811
     await _queued(sqlite_db, github)
     await _snapshot(sqlite_db, "block")
-    monkeypatch.setattr(hand_in_queue, "REWORK_LIMIT", 0)
     await _poke(_review())
-    await _poke(_review())
-    alerts = [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
-    assert len(alerts) == 1 and (await _card(sqlite_db)).status == "blocked"
+    assert (await _card(sqlite_db)).status == "open"
+    assert not [m for m in await _messages(sqlite_db) if m.message_id.startswith("broker-reworks:")]
 
 
-async def test_the_coordinator_is_called_after_the_card_is_unlocked(
-        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
-    """Сообщение берёт строку карточки: под своим же замком в Postgres оно не записалось бы никогда."""
+async def test_remarks_return_the_card_without_calling_the_coordinator(
+        sqlite_db, pickup, github) -> None:  # noqa: F811
     await _queued(sqlite_db, github)
     await _grant(PRINCIPAL, OWNER)
     await _remark(OWNER)
-    monkeypatch.setattr(hand_in_queue, "REWORK_LIMIT", 0)
-    session, opened, held = hand_in_queue.get_session, [], []
-
-    @asynccontextmanager
-    async def counted():
-        async with session() as s:
-            opened.append(s)
-            try:
-                yield s
-            finally:
-                opened.remove(s)
-
-    async def alert(*_, **__) -> bool:
-        held.append(len(opened))
-        return True
-
-    monkeypatch.setattr(hand_in_queue, "get_session", counted)
-    monkeypatch.setattr(hand_in_queue, "post_alert", alert)
     await RemarkWatch().poke()
-    assert held == [0]
+    assert (await _card(sqlite_db)).status == "open"
 
 
 async def test_a_red_ci_carries_the_remark_written_meanwhile(

@@ -7,6 +7,7 @@ from typing import Any
 from vera_shared.room.task_refs import validate_refs
 from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.room.task_steps import validate_steps
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 ASSIGNED = "Исполнитель назначен, ожидается приём карточки"
 MAX_DEPENDS_ON = 20
@@ -96,13 +97,13 @@ def validate_open_fields(task_id: str, *, project: str | None, priority: int | N
             raise IncompleteTask("task_incomplete: provide " + ", ".join(missing))
         if reason and auto_pickup:
             raise IncompleteTask("waiting_reason requires auto_pickup=false")
-        if len(reason) > 4000:
-            raise IncompleteTask("waiting_reason must be at most 4000 chars")
+        if len(reason) > MAX_TEXT_CHARS:
+            raise IncompleteTask(f"waiting_reason must be at most {MAX_TEXT_CHARS} chars")
         auto_pickup = auto_pickup is True
     if priority is not None and not 0 <= priority <= 3:
         raise ValueError("priority must be 0..3 (0 most urgent, default 2)")
-    if next_action is not None and len(next_action) > 2000:
-        raise ValueError("next_action must be at most 2000 chars")
+    if next_action is not None and len(next_action) > MAX_TEXT_CHARS:
+        raise ValueError(f"next_action must be at most {MAX_TEXT_CHARS} chars")
     checked = {
         "project": validate_project(project) if project is not None else None,
         "priority": priority, "auto_pickup": auto_pickup, "next_action": next_action,

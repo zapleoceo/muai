@@ -12,7 +12,7 @@
 «Возврат на доработку: …» другого агента (REWORK_NOTE) или кнопкой человека. Технический отказ ОТК, квота,
 обычное освобождение, смена следующего шага и записи сторожа работу не возвращают.
 Доработку закрывает только новая сдача. Сорванный прогон ничего не сдал: замечания остаются, а сам
-исполнитель ждёт нового возврата. Доработок у карточки не больше REWORK_LIMIT, дальше решает координатор."""
+исполнитель ждёт нового возврата. Число доработок не ограничивает возврат в очередь."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -52,8 +52,8 @@ AUTHOR_HOLD = timedelta(hours=1)
 
 def _reopened_by_person() -> Any:
     ev = RoomTaskEventRow
-    return and_(ev.source_kind == HUMAN, or_(
-        ev.kind.in_(HUMAN_REOPEN), and_(ev.kind == "progress", mark_state(ev) == CHECKED)))
+    return or_(and_(ev.source_kind == HUMAN, ev.kind.in_(HUMAN_REOPEN)),
+               and_(ev.kind == "progress", mark_state(ev) == CHECKED))
 
 
 async def _journal(s: AsyncSession, room: str, task_id: str) -> Result[Any]:
