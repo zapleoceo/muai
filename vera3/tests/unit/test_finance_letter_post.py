@@ -28,6 +28,7 @@ CASH_OUT = card("250,000 VND", code="CASH1").replace("Retail", "ATM withdrawal")
 
 @pytest.fixture(autouse=True)
 def _allowed(monkeypatch):
+    monkeypatch.setattr(letter_post, "_now", lambda: datetime(2026, 1, 1))
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
     monkeypatch.setattr(ledger, "today", lambda: date(2026, 1, 20))
 
@@ -110,6 +111,7 @@ async def test_withdrawn_and_spent_cash_is_one_expense(sqlite_db):
 
 
 async def test_mono_withdrawal_goes_to_cash(sqlite_db):
+    await letter_post.since()
     account = {"account": "Карта", "currency": "UAH", "cursor": 0}
     await st.put(mono_sync.STORE, "self", {"accounts": {"k": account}, "since": 1})
     at = int(SENT.timestamp())

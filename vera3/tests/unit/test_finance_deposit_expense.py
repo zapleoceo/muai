@@ -89,8 +89,19 @@ async def test_possible_transfer_without_a_pair_stays_in_the_totals():
     assert calendar_facts.state({**row, "status": "hold"}) == calendar_facts.OTHER
 
 
+async def test_pre_activation_cash_sale_is_still_a_reference(sqlite_db, cafe):
+    await st.put(*ledger.AUTOSTART, {"day": "2026-01-08"})
+    cafe.flows = {"70": [], "71": [], "80": []}
+    cafe.answers[poster.CHECKS] = {"response": [kit.check("15", 0, payed_sum="6000", payed_card="0", payed_cash="6000")]}
+    await poster_sync.tick()
+    items = (await overview.read(limit=None))["items"]
+    [sale] = [r for r in items if r["origin"] == "deposit"]
+    assert sale["status"] == "reference" and calendar_facts.state(sale) == calendar_facts.OTHER
+
+
 @pytest.mark.parametrize("written", [False, True])
 async def test_order_paid_in_cash_is_an_expense_once(sqlite_db, cafe, written):
+    await st.put(*ledger.AUTOSTART, {"day": "2026-01-01"})
     cafe.flows = {"70": [], "71": [], "80": []}
     order = {**kit.check("15", 0), "payed_sum": "6000", "payed_card": "0", "payed_cash": "6000"}
     cafe.answers[poster.CHECKS] = {"response": [order]}

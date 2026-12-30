@@ -28,10 +28,11 @@ class Known:
     """Записанные решения о парах и курсы дней: без них суммы не посчитать."""
     docs: list[Row] = field(default_factory=list)
     days: fx_days.Days = field(default_factory=dict)
+    active_day: str = ""
 
 
 async def known() -> Known:
-    return Known(await st.rows(STORE), await fx_days.load())
+    return Known(await st.rows(STORE), await fx_days.load(), await ledger.active_day())
 
 
 def key(one: str, two: str) -> str:
@@ -89,12 +90,14 @@ def same_account(one: Row, two: Row) -> bool:
     return bool(one.get("account")) and one["account"].strip().casefold() == (two.get("account") or "").strip().casefold()
 
 
-def alike(one: Row, two: Row) -> bool:
+def alike(one: Row, two: Row, *, review: bool = False) -> bool:
     """Один платёж по двум источникам: совпали направление, сумма, валюта и счёт. Чек своего счёта обычно не называет.
     Разный код операции или карта — это разные платежи."""
     differ = any(one.get(k) and two.get(k) and one[k].casefold() != two[k].casefold() for k in ("bank_code", "card"))
-    silent_receipt = any(sort(row) == RECEIPT and not row.get("account") for row in (one, two))
-    return sort(one) != sort(two) and not differ and facts(one)[:3] == facts(two)[:3] and (silent_receipt or same_account(one, two))
+    missing = any(sort(row) == RECEIPT and not row.get("account") for row in (one, two))
+    return (sort(one) != sort(two) and not differ and facts(one)[:3] == facts(two)[:3]
+            and (review or not (one.get("conflict") or two.get("conflict")))
+            and (same_account(one, two) or review and missing))
 
 
 def proven_account(one: Row, two: Row) -> bool:
@@ -141,18 +144,18 @@ class Groups:
                 self._join(*doc["pair"], doc["by"], doc["basis"])
         for one, two in self._by_code(given.days):
             self._join(ref(one), ref(two), BANK, "Совпали карта, код операции банка и сумма")
-        self._join_same_day()
+        self._join_same_day(given.active_day)
 
     def _near(self, side: Row, pool: list[Row]) -> list[Row]:
         """Покупки, с которыми можно связать покупку этой строки: по одной строке от каждой."""
         return list({id(self.of[ref(two)]): two for one in self.of[ref(side)] for two in pool
                      if alike(one, two) and self.joinable(ref(one), ref(two))}.values())
 
-    def _join_same_day(self) -> None:
+    def _join_same_day(self, active_day: str) -> None:
         """Письмо, чек и списание одного дня связываются сами, если вариант с обеих сторон один. Несколько — решает владелец."""
         days: dict[tuple, list[Row]] = defaultdict(list)
         for row in self.rows.values():
-            if not row.get("stub"):
+            if not row.get("stub") and moved_on(row) >= active_day:
                 days[tuple(facts(row)[:4])].append(row)
         others = {LETTER, CHARGE, STATEMENT}
         for left, right in ((LETTER, {CHARGE}), (LETTER, {STATEMENT}), (CHARGE, {STATEMENT}), (RECEIPT, others)):

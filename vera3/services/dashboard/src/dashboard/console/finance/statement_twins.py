@@ -127,5 +127,7 @@ def mark(groups: Groups, days: fx_days.Days) -> None:
     found = options(groups, pairs)
     for side, choices in found.items():
         groups.rows[side].update(twin=MAYBE, ref=side, twins=[same_purchase.brief(other) for other in choices.values()])
-    for group in _tangles([pair for pair in pairs if same_purchase.alike(*pair)]):
+    for group in _tangles([pair for pair in pairs if same_purchase.alike(*pair, review=True)]):
+        if any(groups.rows[side].get("asks") for side in group):
+            continue
         groups.rows[max(group, key=lambda side: (len(found[side]), side))]["asks"] = PAIR_QUESTION

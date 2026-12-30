@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -22,6 +22,7 @@ from dashboard.console.finance import (
     letter_decisions,
     letter_query,
     letter_read,
+    letter_words,
     own_accounts,
 )
 from dashboard.console.studio_team import state as st
@@ -33,22 +34,44 @@ MOVED = ("receipt", "refund", "transfer")
 Row = dict[str, Any]
 
 
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+async def since() -> datetime:
+    """Одна граница на все запуски. Перезапуск и догрузка архива не открывают старые периоды."""
+    async with st.atomic():
+        if point := await st.find(*ledger.AUTOSTART):
+            return datetime.fromisoformat(point["at"])
+        started = _now()
+        day = started.replace(tzinfo=UTC).astimezone(st.TZ).date().isoformat()
+        await st.put(*ledger.AUTOSTART, {"at": started.isoformat(), "day": day})
+        return started
+
+
 def _bank(item: Row) -> bool:
     """Банк подтвердил движение: есть номер операции, счёт и читаемая дата."""
     return bool(item["proof"] and item["account_key"]) and item["classification"] in MOVED and item["day"] <= ledger.today().isoformat()
 
 
-async def _letters(month: str, book: list[Row]) -> list[Row]:
+async def _letters(month: str, book: list[Row], started: datetime) -> list[Row]:
     """Операции из писем банка за месяц, о которых в журнале ещё нет решения."""
     start, end = ledger.period(month)
-    stmt = letter_query.month_letters(start, end, book).where(letter_query._bank_receipt())
+    stmt = letter_query.new_bank_letters(start, end, started)
     async with get_session() as db:
         letters = [dict(row) for row in (await db.execute(stmt)).mappings()]
+    if not letters:
+        return []
+    allowed = [r["id"] for r in letters if not any(
+        (r["meta"] or {}).get(k) == "other" for k in ("account_owner", "payer"))
+        and not any(rx.search(r["content"] or "") for rx in (letter_words.FOREIGN, letter_words.OTHER_PAYER, letter_words.HOLD))]
     decided = await letter_read.posted_proofs(book)
     ready = await letter_read.folded(letters, await repo.work_chats(), own_accounts.read(book).own, book, decided)
     found: dict[str, Row] = {}
-    for item in (item for items in ready.values() for item in items):
-        if _bank(item) and item["proof"] not in decided and item["day"].startswith(f"{start:%Y-%m}"):
+    first_day = started.replace(tzinfo=UTC).astimezone(st.TZ).date().isoformat()
+    for item in (item for key in allowed for item in ready[key]):
+        if (_bank(item) and item["proof"] not in decided and item["day"] >= first_day
+                and item["day"].startswith(f"{start:%Y-%m}")):
             found.setdefault(item["proof"], item)
     return list(found.values())
 
@@ -87,48 +110,58 @@ def record(item: Row, accounts: own_accounts.Accounts, rules: list[OwnerRule], s
 def _learned(row: Row, accounts: own_accounts.Accounts) -> Row:
     """Что список счетов добавил к уже проведённому письму: владелец счёта и перевод вместо расхода."""
     fresh = dict(row)
-    if own_accounts.unclear(row) and accounts.owner(row) == own_accounts.SELF:
-        fresh.update(payer=own_accounts.SELF, account_owner=own_accounts.SELF)
+    if not row.get("owner_answer"):
+        owner = accounts.owner(row)
+        fresh.update(payer=owner, account_owner=owner)
     key = row.get("target_key")
-    if row.get("by") == "bank" and row["kind"] == "expense" and key in accounts.own and key != row["account_key"]:
+    if (row["kind"] == "expense" and fresh["account_owner"] == own_accounts.SELF
+            and key in accounts.own and key != row["account_key"]):
         fresh.update(kind="transfer", title="Перевод на свой счёт", category="", target=accounts.title(key, other=row["account"]),
                      target_amount=row["amount"], target_currency=row["currency"])
     return fresh
 
 
-async def _write(items: list[Row]) -> int:
+async def _write(items: list[Row], observed: own_accounts.Accounts, started: datetime) -> int:
     """Журнал перечитывается под замком: решение владельца, записанное тем временем, остаётся в силе."""
     rules = await explain_owner_rules.rules() if items and explain_view.enabled() else []
     written = 0
     async with st.atomic():
         book = await st.rows(ledger.STORE)
         accounts, state = own_accounts.read(book), await st.find("finance_review", "groups") or {}
+        if accounts != observed:
+            return 0  # Владелец изменил список, следующий такт заново проверит допуск писем.
         saved = {row["id"]: row for row in book}
-        decided = {row.get("proof") for row in book if not row.get("reopened")}
+        decided = {row.get("proof") for row in book}
         for item in items:
             old = saved.get(item["id"])
-            if item["proof"] in decided or old and not old.get("reopened"):
+            if item["proof"] in decided or old:
                 continue
             try:
                 body = record(item, accounts, rules, state)
             except ValidationError as exc:
                 log.warning("bank letter %s is left for review: %s", item["id"], exc.errors()[0]["type"])
                 continue
-            await st.edit(ledger.STORE, item["id"], old["rev"] if old else 0, body)
+            await st.edit(ledger.STORE, item["id"], 0, {**body, "auto_since": started.isoformat()})
+            decided.add(item["proof"])
             written += 1
         for row in book:
-            if row.get("kind") and not row["archived"] and not row.get("reopened") and (fresh := _learned(row, accounts)) != row:
+            if (row.get("by") != "bank" or row.get("auto_since") != started.isoformat()
+                    or row["archived"] or row.get("reopened")):
+                continue
+            if (fresh := _learned(row, accounts)) != row:
                 await st.edit(ledger.STORE, row["id"], row["rev"], {k: v for k, v in fresh.items() if k != "id"})
     return written
 
 
 async def tick() -> int:
     """Письма этого и прошлого месяца: банк присылает их и через несколько недель."""
+    started = await since()
     if not letter_query.enabled():
         return 0
     book, first = await st.rows(ledger.STORE), ledger.today().replace(day=1)
     months = (first - timedelta(days=1), first)
-    return await _write([item for day in months for item in await _letters(f"{day:%Y-%m}", book)])
+    items = [item for day in months for item in await _letters(f"{day:%Y-%m}", book, started)]
+    return await _write(items, own_accounts.read(book), started)
 
 
 async def loop() -> None:

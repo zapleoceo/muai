@@ -12,7 +12,7 @@ export function rowActions(s, act) {
     edit:row=>act.edit(row),review:row=>act.edit({...s.drafts?.find(item=>item.id===row.id),...row,
       kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(s.page,act.draw),
     async decide(row,mine) {
-      if(row.asks==="account") {
+      if(row.asks==="account" || row.owner_answer) {
         await finance("/accounts/answer",{id:row.id,rev:row.rev,mine});
         s.queue=null;act.recount(s.month);
         return act.reload();

@@ -32,6 +32,7 @@ def test_daily_balance_is_not_turnover():
         item("expense", "2026-01-02", "500", archived=True),
         item("income", "2026-01-02", "500", payer="other"),
         item("income", "2026-01-02", "500", account_owner="other"),
+        item("income", "2026-01-02", "500", account_owner="unknown"),
         item("income", "2026-01-06", "500"),
         item("budget", "2026-01-01", "500"),
     ]

@@ -14,6 +14,9 @@ from vera_shared.redact_view import redact_view
 from dashboard.console.studio_team import state as st
 
 STORE = "finance"
+AUTOSTART = "finance_bank", "autopost_since"
+
+
 DEBTS = ("payable", "receivable")
 PLANS = (*DEBTS, "bill")
 # Кроме трёхбуквенных кодов принимается только USDT: это счёт, а не любая четырёхбуквенная строка.
@@ -96,9 +99,21 @@ class Record(BaseModel):
         return data
 
 
+async def active_day() -> str:
+    """До первого запуска сохраняем прежние правила подсчёта."""
+    point = await st.find(*AUTOSTART)
+    return point["day"] if point else "9999-12-31"
+
+
+async def provisional(body: dict) -> None:
+    if "unknown" in (body.get("payer"), body.get("account_owner")) and body["day"] >= await active_day():
+        body["provisional"] = True
+
+
 def foreign(row: dict) -> bool:
-    """Чужие деньги: владелец прямо назвал другого плательщика или чужой счёт."""
-    return "other" in (row.get("payer"), row.get("account_owner"))
+    """Предварительно учитываем неизвестного владельца только у новых записей."""
+    people = row.get("payer"), row.get("account_owner")
+    return "other" in people or ("unknown" in people and not (row.get("auto_since") or row.get("provisional")))
 
 
 def today() -> date:

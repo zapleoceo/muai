@@ -17,11 +17,12 @@ SELF, OTHER, UNKNOWN = "self", "other", "unknown"
 ACCOUNT_QUESTION = "account"
 Row = dict[str, Any]
 _WITHDRAWN = re.compile(r"\batm\b|банкомат|(?:сняти|знятт|видач|выдач)\w*\s+(?:наличн|готівк)|rút\s+tiền|\bcash\s+(?:withdrawal|advance)|\bwithdrawal\b", re.I)
+_FEE = re.compile(r"комисс|коміс|\b(?:fees?|commission|phí)\b", re.I)
 
 
-def withdrawn(text: str | None) -> bool:
+def withdrawn(text: str | None, *, atm: bool = False) -> bool:
     """Банк назвал операцию снятием наличных."""
-    return bool(_WITHDRAWN.search(text or ""))
+    return not _FEE.search(text or "") and (atm or bool(_WITHDRAWN.search(text or "")))
 
 
 def _name(row: Row) -> str:
@@ -33,7 +34,12 @@ def _live(row: Row) -> bool:
 
 
 def unclear(row: Row) -> bool:
-    return UNKNOWN in (row.get("payer"), row.get("account_owner"))
+    parties = row.get("payer"), row.get("account_owner")
+    return UNKNOWN in parties and OTHER not in parties
+
+
+def answerable(row: Row) -> bool:
+    return _live(row) and unclear(row)
 
 
 @dataclass(frozen=True)
@@ -65,8 +71,10 @@ def read(book: Iterable[Row]) -> Accounts:
     for row in sorted(filter(_live, book), key=lambda r: r.get("at") or ""):
         owner, payer = row.get("account_owner"), row.get("payer")
         said = OTHER if owner == OTHER else SELF if owner == payer == SELF else ""
+        if (row.get("by") == "bank" or row.get("owner_inferred")) and not row.get("owner_answer"):
+            continue
         sides = [(row.get("account_key"), row.get("account"))]
-        if said == SELF and row["kind"] == "transfer":  # свой перевод называет своими оба счёта
+        if said == SELF and row["kind"] == "transfer" and row.get("by") != "bank":
             sides.append((row.get("target_key"), row.get("target")))
         for key, title in sides:
             if key and title:
@@ -80,7 +88,9 @@ def read(book: Iterable[Row]) -> Accounts:
 
 
 def _group(row: Row) -> str:
-    return row.get("account_key") or _name(row) or f"id:{row['id']}"
+    if key := row.get("account_key"):
+        return f"key:{key}"
+    return f"name:{_name(row)}" if _name(row) else f"id:{row['id']}"
 
 
 def same(row: Row, other: Row) -> bool:
@@ -92,6 +102,6 @@ def mark(operations: list[Row], accounts: Accounts) -> None:
     asked = set()
     for row in sorted((r for r in operations if r.get("origin") == "ledger" and unclear(r)),
                       key=lambda r: (r["movement_day"], r["id"]), reverse=True):
-        if accounts.owner(row) != SELF and _group(row) not in asked:
+        if _group(row) not in asked and (not row.get("account_key") or accounts.owner(row) != SELF):
             asked.add(_group(row))
             row["asks"] = ACCOUNT_QUESTION

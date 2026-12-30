@@ -156,6 +156,27 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         await page.context.close()
 
 
+async def test_account_question_accept_undo_and_decline(served, chromium, household):
+    await journal("unknown-bank", kind="expense", title="Новый счёт", account="Пример", amount="6", day=household,
+                  payer="unknown", account_owner="unknown")
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        history = browser.window(page, "finance").locator(".fin-page").get_by_role("region", name="История транзакций")
+        entry = history.locator('.fin-entry[data-key="unknown-bank"]')
+        await entry.get_by_role("button", name="Мой счёт", exact=True).click()
+        undo = entry.get_by_text("Отменить ответ о счёте", exact=True)
+        await undo.wait_for(state="attached")
+        assert (await st.require(ledger.STORE, "unknown-bank"))["account_owner"] == "self"
+        await entry.locator("summary").first.click()
+        await undo.click()
+        await entry.get_by_role("button", name="Не мой", exact=True).click()
+        await undo.wait_for(state="attached")
+        assert (await st.require(ledger.STORE, "unknown-bank"))["account_owner"] == "other"
+        assert not errors
+    finally:
+        await page.context.close()
+
+
 async def test_history_filters_never_hide_what_waits_for_review(served, chromium, household):
     await journal("unclear", kind="expense", title="Ручная без плательщика", amount="6", day=household, payer="unknown")
     page, errors = await browser.open_console(chromium, served, 1280, "#finance")

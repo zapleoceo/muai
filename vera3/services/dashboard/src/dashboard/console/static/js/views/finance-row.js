@@ -167,7 +167,8 @@ export function historyRow(row, actions, state) {
       onclick:()=>{state.open=open?"":key;redraw();}},unclear(row)?"Разобрать":"Объяснить"),
     open?chooser((text,future)=>classify(row,text,future),row):null) : null;
   const twins=twinPanel(row,state,actions);
-  const answers=row.asks==="account" ? ACCOUNT : row.origin==="deposit" ? CHOICES[row.review] : null;
+  const answers=row.asks==="account" ? ACCOUNT : row.owner_answer ? [["Отменить ответ о счёте",null]] :
+    row.origin==="deposit" ? CHOICES[row.review] : null;
   const choices=answers ? h("div",{class:"fin-feed-choose"},...answers.map(([text,mine])=>verdict(text,mine))) : null;
   const form=row.origin==="ledger" ? h("button",{type:"button",class:"ghost",onclick:()=>edit(row)},"Изменить запись") :
     row.origin==="candidate" ? h("button",{type:"button",class:"ghost",onclick:()=>review(row)},"Подтвердить или исправить") : null;

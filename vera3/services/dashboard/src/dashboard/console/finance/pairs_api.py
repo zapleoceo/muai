@@ -85,7 +85,7 @@ async def decide(change: Decisions) -> dict:
         given = await same_purchase.known()
         docs = {doc["id"]: doc for doc in given.docs}
         for item in change.pairs:
-            groups = same_purchase.Groups(operations, same_purchase.Known(list(docs.values()), given.days))
+            groups = same_purchase.Groups(operations, same_purchase.Known(list(docs.values()), given.days, given.active_day))
             key = same_purchase.key(item.one, item.two)
             old = docs.get(key, {})
             if not _check(item, old, groups, given.days, agent):

@@ -83,6 +83,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     settings = await st.rows(balances.STORE)
     today = ledger.today()
     through = today.isoformat()
+    given = await same_purchase.known()
     operations = ledger.posted(rows, through)
     posted_ids = {row["id"] for row in rows}
     mono_docs = await st.rows(mono_sync.STORE)
@@ -141,7 +142,8 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
                 "status": "hold" if tx.get("hold") else "transfer_hint" if tx.get("transfer") else "bank",
                 "keys": ["mono:" + native], **({"conflict": True} if any(r.get("conflict") for r in records) else {}),
             })
-            if own and not tx.get("hold") and tx["amount"].startswith("-") and own_accounts.withdrawn(tx.get("description")):
+            if (own and not tx.get("hold") and tx["day"] >= given.active_day and tx["amount"].startswith("-")
+                    and own_accounts.withdrawn(tx.get("description"), atm=bool(tx.get("atm")))):
                 operations[-1].update(kind="transfer", title="Снятие наличных", status=own_transfers.STATUS, target=own_accounts.CASH,
                                       target_currency=account["currency"], target_amount=operations[-1]["amount"])
             elif own and tx.get("at") and not tx.get("hold"):
@@ -199,7 +201,6 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     if named:
         await feed_rows.attach(operations, account_id)
     own_accounts.mark(operations, own_accounts.read(rows))
-    given = await same_purchase.known()
     groups = same_purchase.Groups(operations, given)
     same_purchase.show(groups)
     statement_twins.mark(groups, given.days)

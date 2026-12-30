@@ -211,9 +211,14 @@ async def save(key: Key, record: ledger.Record) -> dict:
                 **{who: original.get(who, "unknown") for who in ("payer", "account_owner") if proposal and who not in record.model_fields_set}}
         body.update({k: value for k in ("bank_code", "card", "target_key") if (value := getattr(record, k, "") or original.get(k))})
         if old and not old.get("reopened"):
-            for field in ("purpose", "rule_exception", "applied_rule", "verified_recipient"):
+            if (old.get("by") == "bank" or old.get("owner_inferred")) and not old.get("owner_answer") and all(
+                    old.get(k) == body.get(k) for k in ("payer", "account_owner")):
+                body["owner_inferred"] = True
+            for field in ("purpose", "rule_exception", "applied_rule", "verified_recipient", "provisional", "auto_since"):
                 if field in old:
                     body[field] = old[field]
+        else:
+            await ledger.provisional(body)
         if record.remove_link:
             body.pop("verified_recipient", None)
         elif record.recipient_code and not record.archived:
