@@ -29,7 +29,7 @@ from vera_shared.office.mail_intake import (
 )
 from vera_shared.office.mail_intake import repository as repo
 from vera_shared.office.mail_intake.ci_github import GithubRateLimited, GithubUnavailable
-from vera_shared.office.pm_ci_provenance import ci_provenance
+from vera_shared.office.pm_ci_provenance import ci_provenance, matching_source_hold
 from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION, pm_rows
 from vera_shared.office.pm_intake import KIND
 from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED, PM_WAITING_ASSIGNEE, owner_assigned
@@ -142,6 +142,13 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
     event = await latest(s, row)
     if found.green:
         doc = (await pm_rows(s, [row])).get((row.room, row.task_id), {})
+        if found.merged and doc.get("ci_source_task_id"):
+            proof = await s.get(RoomTaskEventRow, incident.last_event)
+            if (found.green.failed == incident.source and not row.owner and not event
+                    and not await owner_assigned(s, row) and await _held_source(s, row, incident, lock=True)
+                    and await matching_source_hold(s, row, doc["ci_source_task_id"], proof)):
+                return None
+            return "protected"
         if not (found.green.failed == incident.source and doc.get("ci_event_id") == incident.last_event
                 and repo.development_project_matches(row, incident.repo)
                 and row.status == "open" and row.fencing_token == 0 and not row.lease_holder
