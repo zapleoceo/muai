@@ -29,8 +29,6 @@ Row = dict[str, Any]
 MAX_REFUSED = 5
 #: сколько ждать начала выкладки после слияния
 STARTS = timedelta(minutes=20)
-#: слияние в этот срок после своей просьбы считается своим: ответ GitHub теряется, если бота перезапустили
-ANSWER = timedelta(minutes=1)
 
 
 async def step(gh: GitHub, release: Release) -> None:
@@ -39,7 +37,8 @@ async def step(gh: GitHub, release: Release) -> None:
     if release.ours:
         await renew(release.ours)
         if pull.get("merged"):
-            if _unrecorded(release, pull):
+            # бота перезапустили до записи: без шага MERGED сервер принял бы своё слияние за чужое
+            if release.step(MERGING) and not release.step(MERGED) and await gh.signed(rule, pull["merge_commit_sha"]):
                 await note(release.ours, MERGED, f"PR #{release.pr} слит, жду выкладку. Запись восстановлена по GitHub",
                            merge=pull["merge_commit_sha"])
                 return
@@ -59,26 +58,17 @@ async def step(gh: GitHub, release: Release) -> None:
     elif pull.get("mergeable") is False:
         await back(release, f"конфликт с {rule.branch}. Влейте {rule.branch} в ветку и сдайте PR снова.")
     elif await ci_ready(gh, release, pull, CI) and pull.get("mergeable"):
-        await _merge(gh, release, pull["head"]["sha"])
+        await _merge(gh, release, pull)
 
 
-def _unrecorded(release: Release, pull: Row) -> bool:
-    """Слил сервер, а записать не успел: просил слить этот же коммит, отказа не было, слияние вышло сразу после."""
-    asked, refused = release.step(MERGING), release.step(REFUSED)
-    if release.step(MERGED) or asked is None or refused and refused.at >= asked.at:
-        return False
-    waited = at(pull["merged_at"]) - asked.at  # GitHub отдаёт время без долей секунды
-    return asked.data["sha"] == pull["head"]["sha"] and timedelta(seconds=-2) <= waited <= ANSWER
-
-
-async def _merge(gh: GitHub, release: Release, sha: str) -> None:
-    rule = release.rule
+async def _merge(gh: GitHub, release: Release, pull: Row) -> None:
+    rule, sha = release.rule, pull["head"]["sha"]
     try:
         await note(release.ours, MERGING, f"Сливаю PR #{release.pr} на {sha}", sha=sha)
     except TaskBusy as exc:
         log.info("merge of %s#%s waits: %s", rule.repo, release.pr, exc)
         return
-    done = await gh.merge(rule, release.pr, sha)
+    done = await gh.merge(rule, pull)
     if done.state == "done":
         await note(release.ours, MERGED, f"PR #{release.pr} слит, жду выкладку", merge=done.sha)
     elif done.state == "denied":
