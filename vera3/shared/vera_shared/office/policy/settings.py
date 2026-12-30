@@ -8,8 +8,9 @@ from vera_shared.db.engine import get_session
 from vera_shared.office.policy import repository as repo
 from vera_shared.office.policy.action import MODES, GuardMode
 from vera_shared.office.policy.catalog import CATALOG, GUARD_KEYS, guard_spec
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
-MAX_REASON = 2000
+MAX_REASON = MAX_TEXT_CHARS
 MAX_LIST = 200
 
 

@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import broker_api, session
 from dashboard.console.actions import require_same_origin
@@ -48,7 +49,7 @@ class _Save(BaseModel):
     budget_usd_day: float | None = Field(default=None, ge=0)
     data_policy: Literal["personal_ok", "no_personal"] = "personal_ok"
     json_required: bool = False
-    note: str | None = Field(default=None, max_length=2000)
+    note: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
 
 
 async def _call(name: str, method: str, path: str, body: Any = None, params: dict | None = None,

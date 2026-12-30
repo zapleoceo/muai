@@ -117,7 +117,7 @@ async def test_old_card_without_an_offer_is_not_given_up(sqlite_db, env) -> None
     broker = FakeBroker()
     ex = await _missed(sqlite_db, broker)
     await _claim(ex, broker, frozenset())
-    await _age(sqlite_db, retry.WAIT_LIMIT * 3)
+    await _age(sqlite_db, timedelta(days=3))
     assert await retry.retry_pass(router()) == 0
     assert await _events(sqlite_db, "watchdog_action") == []
     await _hold(sqlite_db, ex, until=timedelta(minutes=-1))

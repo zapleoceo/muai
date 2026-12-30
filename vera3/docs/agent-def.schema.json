@@ -37,7 +37,7 @@
         "string",
         "null"
       ],
-      "maxLength": 20000,
+      "maxLength": 200000,
       "description": "minimal: role, task, done criterion, whom to report; no prohibition blocks"
     },
     "active": {
@@ -89,7 +89,7 @@
           "prompt": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 20000
+            "maxLength": 200000
           },
           "output_schema": {
             "type": "object",

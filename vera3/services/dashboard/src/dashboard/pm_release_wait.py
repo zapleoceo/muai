@@ -11,6 +11,7 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.delivered import DEPLOYED
 from vera_shared.office.janitor.github import get_cache, pr_statuses
 from vera_shared.office.janitor.prs import PrRef, PrStatus
+from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.release_wait import CLOSED_UNMERGED, release_reason, release_ref
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_attention import attention_map
@@ -71,7 +72,7 @@ async def _record(snapshot: Task, ref: PrRef, status: PrStatus, stage: str, now:
         key = snapshot.room, snapshot.task_id
         row = await db.get(Task, key, with_for_update=True)
         if (row is None or _revision(row) != _revision(snapshot)
-                or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
+                or row.recovery_hold or owner_wait(row)
                 or row.pending_handoff_to):
             return
         label = (await attention_map(db, [row], now))[key]

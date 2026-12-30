@@ -45,7 +45,7 @@ async def test_open_errors_are_actionable_and_leave_no_task_or_event(sqlite_db) 
     for key in ("responsible", "project", "next_action"):
         assert key in str(caught.value)
     for changes in ({"waiting_reason": "wait"}, {"auto_pickup": False, "waiting_reason": " \t"},
-                    {"auto_pickup": False, "waiting_reason": "x" * 4001}):
+                    {"auto_pickup": False, "waiting_reason": "x" * 200_001}):
         with pytest.raises(ToolError, match="waiting_reason"):
             await room.room_task_open("new", ACTOR, **{**VALID, **changes})
     with pytest.raises(ToolError, match="task_id"):

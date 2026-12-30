@@ -1,7 +1,6 @@
 """Очередь самоподбора серверного исполнителя: какие карточки свободны и почему карточка не подошла.
 
-Причину пишет одна строка журнала на каждую смену, без уведомлений. Предел доработок — ещё и одно
-сообщение координатору."""
+Причину пишет одна строка журнала на каждую смену, без уведомлений."""
 from __future__ import annotations
 
 import logging
@@ -11,13 +10,10 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.dispatch import offers_repo
-from vera_shared.office.executors.broker_alerts import post_alert
 from vera_shared.office.executors.broker_marks import has_live_mark
-from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
-from vera_shared.office.executors.broker_return_state import OVER_LIMIT, PickupReturns
+from vera_shared.office.executors.broker_return_state import PickupReturns
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.routing.project_key import access_key_or_none
 from vera_shared.office.self_pickup import in_self_pickup
@@ -120,22 +116,5 @@ def forget(principal: str, room: str, task_id: str) -> None:
     _SAID.pop((principal, room, task_id), None)
 
 
-async def _hand_to_coordinator(principal: str, room: str, task_id: str) -> bool:
-    """Одно сообщение координатору на карточку и номер доработки.
-    False — сообщения нет, следующий такт попробует снова."""
-    async with get_session() as s:
-        past = await pickup_returns(s, room, task_id)
-    return await post_alert(
-        f"broker-reworks:{room}:{task_id}:{past.reworks}", principal,
-        f"Карточка {task_id} вернулась на доработку уже {past.reworks}-й раз. Больше {REWORK_LIMIT} "
-        "доработок серверные исполнители сами не берут, чтобы не ходить по кругу. Последняя сдача: "
-        f"{past.handed.line if past.handed else 'ветка не записана'}. Последние замечания: "
-        f"{one_line(past.remarks[-1]) if past.remarks else 'не записаны'} Решите, кто её доведёт: "
-        "другой исполнитель, человек, или задачу нужно переписать.",
-        room=room, task_id=task_id)
-
-
 async def explain(principal: str, room: str, task_id: str, why: str) -> None:
-    if (_say(principal, room, task_id, why) and why == OVER_LIMIT
-            and not await _hand_to_coordinator(principal, room, task_id)):
-        forget(principal, room, task_id)
+    _say(principal, room, task_id, why)

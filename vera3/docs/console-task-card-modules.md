@@ -8,9 +8,10 @@
 | Модуль | Что делает | Наружу |
 |---|---|---|
 | `views/task.js` | Собирает экран: заголовок и состояние, вопросы, главное, действия, замечание, передача, «Подробности» | `taskView` |
-| `views/task-summary.js` | Состояние и главное: цель, сделано, дальше, кто и когда, ссылки, связанные карточки | `stateLine`, `taskSummary` и общие `fold`, `label`, `portrait`, `worked` |
+| `views/task-summary.js` | Состояние и главное: цель, сделано, дальше, кто и когда, шаги, ссылки, связанные карточки | `stateLine`, `taskSummary` и общие `fold`, `label`, `portrait`, `worked` |
 | `views/task-brief.js` | Цель и следующий шаг словами из поручения и отчёта | `brief` |
 | `views/task-linked.js` | Связанные карточки ([console-board-cards.md](console-board-cards.md)) | `linkedCards`, `linkedList` |
+| `views/task-steps.js` | Шаги большой работы: счёт для доски и список в главном ([console-board-cards.md](console-board-cards.md)) | `stepsCount`, `stepList` |
 | `views/task-details.js` | Закрытые «Подробности»: путь, блок ожидания, решение PM, время и токены, прежние исполнители, PR с версиями, источник, «личное», «Служебное», ход работы | `taskDetails` |
 | `views/task-actions.js` | Действия владельца по статусу в одно нажатие, подтверждение отмены, «Вернуть как было» | `actions` |
 | `views/task-handoff.js` | Предложение передать задачу с оценкой в часах; запись часов для истории | `handoff`, `effort` |

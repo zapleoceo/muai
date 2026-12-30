@@ -170,7 +170,7 @@ async def test_open_accepts_queue_fields_so_task_is_pickable_at_creation(sqlite_
 
 @pytest.mark.parametrize("bad", [
     {"depends_on": ["Q"]}, {"project": "bad name"}, {"priority": 4},
-    {"next_action": "x" * 2001}, {"refs": [{"kind": "nope", "ref": "x"}]}])
+    {"next_action": "x" * 200_001}, {"refs": [{"kind": "nope", "ref": "x"}]}])
 async def test_open_validates_queue_fields(sqlite_db, bad):
     with pytest.raises(ValueError, match="depend|project|priority|next_action|ref"):
         await tasks.open_task(room="main", task_id="Q", agent="owner", title=None, paths=None,

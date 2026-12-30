@@ -65,8 +65,8 @@ def _payload(source: str, kind: str, row: st.Row) -> st.Row | None:
     key = "content_text" if source == "vera" else "text"
     if body.get(key) is not None:
         value = redact_view(body[key])
-        body[key] = value[:repo.PREVIEW]
-        body["content_truncated"] = len(value) > repo.PREVIEW
+        body[key] = value
+        body["content_truncated"] = False
     return redact_tree(body)
 
 

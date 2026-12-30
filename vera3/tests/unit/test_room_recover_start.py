@@ -325,7 +325,7 @@ async def test_st14_close_open_question_then_start_claim_unblock(sqlite_db):
 
 async def test_st14_close_requires_reason(sqlite_db):
     tok, qid = await recovered(with_question=True)
-    for bad in ("", "  ", "x" * 2001):
+    for bad in ("", "  ", "x" * 200_001):
         with pytest.raises(ValueError):
             await close(qid, tok, bad)
     assert (await qrow(qid)).status == "open"

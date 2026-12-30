@@ -14,6 +14,7 @@ from vera_shared.inbox.project_rules import (
 )
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.task_status import FINAL_STATUSES
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import actions
 from dashboard.console.areas import Area, load_rules
@@ -37,7 +38,7 @@ router = APIRouter(prefix="/office-projects")
 class Change(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     area: Area
-    description: str = Field(max_length=2000)
+    description: str = Field(max_length=MAX_TEXT_CHARS)
     rules: str = Field(max_length=PROJECT_RULES_MAX_CHARS)
     expected_rules: str = Field(max_length=PROJECT_RULES_MAX_CHARS)
     rev: int = Field(ge=0)

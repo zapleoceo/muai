@@ -180,7 +180,7 @@ def test_mcp_has_no_answer_tool():
 
 async def test_ask_validates_question_length(sqlite_db):
     tok = await held()
-    for bad in ("   ", "x" * 4001):
+    for bad in ("   ", "x" * 200_001):
         with pytest.raises(ValueError):
             await questions.ask(room="main", task_id="T1", agent="claude",
                                 fencing_token=tok, question=bad)

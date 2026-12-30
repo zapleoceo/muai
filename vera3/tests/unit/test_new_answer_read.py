@@ -226,7 +226,7 @@ async def test_a_long_step_keeps_all_of_its_text(sqlite_db):
     async with get_session() as s:
         card = await s.get(RoomTaskRow, ("main", key))
         whole = await whole_step(s, "main", key, card.next_action)
-    assert len(card.next_action) <= 2000 and f"inbox-answer-{ident}" in card.next_action and whole.endswith(step)
+    assert f"inbox-answer-{ident}" in card.next_action and card.next_action.endswith(step) and whole.endswith(step)
 
 
 # ---- The author of the answer

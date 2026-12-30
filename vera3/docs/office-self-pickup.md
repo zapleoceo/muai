@@ -52,11 +52,11 @@
 Код возвратов лежит в `office/executors` по обязанностям:
 
 - `broker_return_kinds.py` — виды возврата и разбор записей: `Handed`, `Rework`, `REWORK_NOTE`,
-  `REWORK_LIMIT`; `other_agent` (чья запись может вернуть работу), `rework_remarks` (замечания возврата),
+  `other_agent` (чья запись может вернуть работу), `rework_remarks` (замечания возврата),
   `checked_version`, `same_version` и `handed_of` (какая версия сдана);
 - `broker_returns.py` — чтение журнала для подбора: `pickup_returns` разбирает события по порядку, по
   шагу на вид события;
-- `broker_return_state.py` — `PickupReturns` и строки отказа (`SUBMITTED`, `FAILED`, `OVER_LIMIT`);
+- `broker_return_state.py` — `PickupReturns` и строки отказа (`SUBMITTED`, `FAILED`);
 - `broker_return_record.py` — запись временного возврата (`record_return`);
 - `broker_return_hint.py` — подсказка `return_hint`; `broker_return_offers.py` — `without_brokers`.
 
@@ -115,8 +115,8 @@
 для них `withheld` (`office/executors/broker_queue.py`) снимает только этот запрет. Пауза, ожидание владельца,
 личный контур, чужая аренда, зависимости и лимиты действуют как для любой карточки.
 
-У карточки не больше трёх доработок (`REWORK_LIMIT`), кто бы их ни делал. На следующей
-координатор (`dot`) получает одно сообщение `broker-reworks:…` с последней сдачей и замечаниями.
+Число доработок сохраняется в истории, но не закрывает автоматическую выдачу.
+Четвёртая и последующие доработки остаются в общей очереди без передачи человеку.
 Доработкой считается и красный CI сданного PR, см. «CI до запроса на выпуск» в
 `office-broker-executors.md`.
 

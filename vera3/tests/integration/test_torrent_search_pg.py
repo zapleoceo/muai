@@ -24,6 +24,9 @@ async def test_register_torrent_twice() -> None:
             );
             CREATE TEMP TABLE schema_migrations (version text);
         """)
+        for file in ("159_torrent_sources.sql", "159_torrent_sources.sql"):
+            sql = (migrations / file).read_text()
+            await conn.execute("\n".join(s for s in sql.splitlines() if not s.startswith("\\")))
         for file in ("157_torrent_search.sql", "157_torrent_search.sql",
                      "rollback/157_torrent_search.down.sql"):
             sql = (migrations / file).read_text()

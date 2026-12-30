@@ -220,3 +220,10 @@ async def test_selector_real_payload_has_no_shell(sqlite_db, hub, monkeypatch):
     assert payload["labels"]["agent"] == "choose-tool"
     assert "arguments" in payload["messages"][0]["content"]
     assert json.loads(payload["messages"][-1]["content"])["task"] == TASK
+
+
+async def test_read_passes_the_complete_long_result_to_the_agent(hub):
+    text = "я" * 30_000
+    hub.result.return_value["content"] = [{"type": "text", "text": text}]
+    result = await reads.read_context("role:vera:pm", TASK)
+    assert result.text == text

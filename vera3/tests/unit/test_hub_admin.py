@@ -71,3 +71,26 @@ async def test_agent_auth_caches_and_rejects_bad_headers():
     assert lookups == ["vhub_good", "bad"]
     for header in (None, "", "Basic good", "Bearer ", "Bearer " + "x" * 300):
         assert await auth.resolve(header) is None
+
+
+@pytest.mark.asyncio
+async def test_torrent_source_settings_round_trip(sqlite_db):
+    from dashboard.console.vera.hub_admin import (
+        UpstreamBody,
+        vera_hub_admin,
+        vera_hub_upstream,
+    )
+    from vera_hub.upstreams import Upstream
+    from vera_shared.hub.repo_upstreams import list_upstreams
+
+    body = UpstreamBody(project="vera", slug="torrent", url="http://torrent-search:8000/mcp",
+                        torrent_sources=["uindex.org", "cdimage.debian.org"])
+    await vera_hub_upstream(body)
+    saved, = await list_upstreams()
+    body.id = saved.id
+    assert Upstream.of(saved).torrent_sources == tuple(body.torrent_sources)
+    for order in ([], ["cdimage.debian.org", "uindex.org"]):
+        body.torrent_sources = order
+        await vera_hub_upstream(body)
+        view, = (await vera_hub_admin())["upstreams"]
+        assert view["torrent_sources"] == order

@@ -107,7 +107,7 @@ async def test_update_metadata_and_list_fields(sqlite_db):
     [{"kind": "memory", "ref": "x"}],
     [{"kind": "url", "ref": ""}],
     [{"kind": "url", "ref": "x" * 501}],
-    [{"kind": "url", "ref": "x", "excerpt": "e" * 301}],
+    [{"kind": "url", "ref": "x", "excerpt": "e" * 200_001}],
     [{"kind": "url", "ref": "x", "extra": 1}],
     [{"kind": "url", "ref": "x"}] * 21,
     ["not-an-object"],

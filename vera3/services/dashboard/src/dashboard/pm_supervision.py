@@ -23,6 +23,7 @@ from vera_shared.room import block_review_reply
 from vera_shared.room.attention import Attention
 from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import answered_instead
 from vera_shared.room.queue_checks import _deps_done
@@ -160,7 +161,7 @@ def _time(value: str | None) -> datetime | None:
 
 def _owner_review(row: Task, label: Attention) -> bool:
     return label.state == "needs_owner" or (
-        label.state != "answered" and row.waiting_decision_owner in {"owner", "dima"}
+        label.state != "answered" and owner_wait(row)
         and bool(row.waiting_until or row.waiting_reason))
 
 

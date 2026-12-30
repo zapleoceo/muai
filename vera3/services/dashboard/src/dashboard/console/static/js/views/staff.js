@@ -30,7 +30,7 @@ function settings(ctx,a,apply){
   const other=ctx.team.catalog.filter(x=>key(x)!==key(a)&&
     (ctx.agents.includes(x)||p.peers.includes(key(x))||p.lead===key(x)));
   const lead=select([["","Без руководителя"],...other.map(x=>[key(x),x.name])],p.lead||"");
-  const rules=h("textarea",{rows:3,value:p.rules,maxLength:3000,placeholder:"Например, указывай период и источники в каждом отчёте"});
+  const rules=h("textarea",{rows:3,value:p.rules,placeholder:"Например, указывай период и источники в каждом отчёте"});
   const sources=choices(Object.entries(channels).map(([k,v])=>[k,...v]),p.sources);
   const peers=choices(other.map(x=>[key(x),x.name,x.policy.role]),p.peers);
   policySheet(ctx,{

@@ -5,13 +5,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from vera_shared.office.executors.broker_return_kinds import FROM_BASE, REWORK_LIMIT, Handed, Rework
+from vera_shared.office.executors.broker_return_kinds import FROM_BASE, Handed, Rework
 
 SUBMITTED = ("работа сдана: её вернёт отказ ОТК по версии серверного исполнителя, возврат на доработку "
              "или человек")
 FAILED = "прогон этого исполнителя уже сорвался: ждёт нового возврата или человека"
 AUTHOR_FIRST = "возвращённую работу первым исправляет тот, кто её сдал"
-OVER_LIMIT = f"доработок больше {REWORK_LIMIT}: карточка у координатора"
 
 
 @dataclass
@@ -38,10 +37,6 @@ class PickupReturns:
     author_until: datetime | None = None
     why: str | None = None  # причина возврата автору, если это не красный CI (замечания сообщением)
 
-    @property
-    def over_limit(self) -> bool:
-        return self.rework and self.reworks > REWORK_LIMIT
-
     def times(self, codes: Iterable[str], *, besides: int) -> int:
         wanted = set(codes)
         return sum(code in wanted for fence, code in self.codes.items() if fence != besides)
@@ -50,8 +45,6 @@ class PickupReturns:
         """Почему исполнитель не берёт карточку сейчас, одной строкой; None — берёт."""
         if self.submitted:
             return SUBMITTED
-        if self.over_limit:
-            return OVER_LIMIT
         if principal in self.barred:
             return FAILED
         if self.kept_for(now) not in (None, principal):

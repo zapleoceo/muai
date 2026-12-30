@@ -11,6 +11,7 @@ import { brief } from "./task-brief.js";
 import { plan } from "./task-estimate.js";
 import { linkedList } from "./task-linked.js";
 import { finished, headline } from "./task-state.js";
+import { stepList } from "./task-steps.js";
 import { lastDone, repeats } from "./task-words.js";
 
 const LONG = 120;
@@ -76,6 +77,7 @@ export function taskSummary(card, item) {
     doneStep(card),
     step("step-next", "Дальше", next && !repeats(next, text) ? next : null),
     people(card, item),
+    stepList(item),
     links.length ? h("div", {class: "task-links", "data-key": "links"}, label("Ссылки"), h("ul", {class: "bare"}, ...links)) : null,
     linkedList(card.near));
 }

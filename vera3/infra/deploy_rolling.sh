@@ -79,7 +79,7 @@ roll_service() {
         return 0
     fi
     # При сбое ниже запросы остаются на запасной копии, пока возврат не поднимет основную.
-    docker compose up -d --no-deps --no-build "$service" || return 1
+    compose_replace "$service" || return 1
     if ! front_ready "vera3-$service"; then
         echo "ПЛОХО $service: после замены не отвечает на /healthz"
         return 1
@@ -121,4 +121,25 @@ release_front() {
         front_release "$service" "${pair#*:}"
     done
     front_settle
+}
+
+
+# Повторяем только гонку удаления с внешним restart; прочие ошибки не скрываем.
+compose_replace() {
+    local service="$1" log rc
+    log=$(private_log "replace-$service") || return 1
+    if docker compose up -d --no-deps --no-build "$service" >"$log" 2>&1; then
+        cat "$log"
+        return 0
+    else
+        rc=$?
+    fi
+    cat "$log"
+    if ! grep -Eq 'cannot remove container.*container is running' "$log"; then
+        return "$rc"
+    fi
+    docker stop "vera3-$service" || echo "ВНИМАНИЕ: остановка $service не подтверждена"
+    docker rm -f "vera3-$service" || return $?
+    sleep 3
+    docker compose up -d --no-deps --no-build "$service"
 }

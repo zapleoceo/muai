@@ -26,6 +26,7 @@ from vera_shared.room.task_fields import clean_responsible
 from vera_shared.room.task_lease import _unconfirmed_voice
 from vera_shared.room.task_view import task_dict
 from vera_shared.room.tasks import TaskBusy, TaskNotFound, _locked
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
@@ -116,10 +117,10 @@ async def correct_metadata(*, room: str, task_id: str, agent: str,
                        "код, новый PR и повторный выпуск не выполнять. " + next_action)
     if responsible is None and next_action is None:
         raise ValueError("pass responsible or next_action")
-    if next_action is not None and len(next_action) > 2000:
-        raise ValueError("next_action must be at most 2000 chars")
-    if not reason.strip() or len(reason) > 500:
-        raise ValueError("reason must be 1..500 chars")
+    if next_action is not None and len(next_action) > MAX_TEXT_CHARS:
+        raise ValueError(f"next_action must be at most {MAX_TEXT_CHARS} chars")
+    if not reason.strip() or len(reason) > MAX_TEXT_CHARS:
+        raise ValueError(f"reason must be 1..{MAX_TEXT_CHARS} chars")
     clean_resp = clean_responsible(responsible) if responsible is not None else None
     async with get_session() as s:
         row = await _locked(s, room, task_id)

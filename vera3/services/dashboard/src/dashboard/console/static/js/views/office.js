@@ -22,8 +22,8 @@ async function fillProjects(field){
 }
 
 export function newTask(ctx,draft={}){
-  const titleField=input("Что нужно сделать?",{required:true,maxLength:300,value:draft.title||""});
-  const goal=h("textarea",{placeholder:"Как понять, что задача выполнена?",required:true,maxLength:1800,rows:5,value:(draft.text||"").slice(0,1800)});
+  const titleField=input("Что нужно сделать?",{required:true,value:draft.title||""});
+  const goal=h("textarea",{placeholder:"Как понять, что задача выполнена?",required:true,rows:5,value:(draft.text||"")});
   const codes=draft.project&&!KNOWN.includes(draft.project)?[...KNOWN,draft.project]:KNOWN;
   const project=select(codes.map(code=>[code,code]),draft.project||"Office");
   project.dataset.custom=PROJECT_CODE;

@@ -4,9 +4,10 @@ from __future__ import annotations
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.office.routing.project_key import project_key_or_none
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 PROJECT_RULES_KIND = "inbox_project_rules"
-PROJECT_RULES_MAX_CHARS = 2000
+PROJECT_RULES_MAX_CHARS = MAX_TEXT_CHARS
 _ALIASES = {"muai": "vera", "it step": "itstep", "it-step": "itstep", "веранда": "veranda", "вера": "vera"}
 
 

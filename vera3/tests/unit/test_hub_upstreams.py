@@ -230,3 +230,16 @@ async def test_stdio_missing_binary_is_down():
 async def test_upstream_repr_hides_secret():
     up = Upstream.of(row(1, "aib", "video", "https://v/", auth_kind="bearer", secret_enc="enc1:zzz"))
     assert "enc1" not in repr(up)
+
+
+async def test_torrent_order_sent_to_connector() -> None:
+    fake = FakeUpstream(["available_sources"])
+    stored = row(1, "vera", "torrent", "https://torrent.example/",
+                 torrent_sources=["uindex.org", "cdimage.debian.org"])
+    reg = _registry([stored], {"torrent.example": fake})
+    try:
+        up, = await reg.upstreams()
+        await reg.call(up, "tools/list", {})
+        assert fake.requests[-1].headers["X-Vera-Torrent-Sources"] == "uindex.org,cdimage.debian.org"
+    finally:
+        await reg.close()
