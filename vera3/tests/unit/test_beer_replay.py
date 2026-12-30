@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import runpy
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -36,3 +37,45 @@ async def test_reject_invalid_bounds_before_connecting(monkeypatch) -> None:
     for args in [(123, 1, 1), (-123, 1, 1), (-1000000012345, 0, 1), (-1000000012345, 1, 201)]:
         with pytest.raises(beer_replay.Refused, match="invalid_scope"):
             await beer_replay.replay(*args, apply=True)
+
+
+@pytest.mark.parametrize("stored_chat", [-1000000012345, 12345])
+def test_confirmed_group_accepts_full_and_short_chat_keys(stored_chat: int) -> None:
+    view = beer_replay.EventView(
+        row_id=1, source="telegram", account=beer_replay.ACCOUNT,
+        event_id=f"tg:{stored_chat}:7", status="done", occurred_at=datetime(2026, 12, 30),
+        metadata={"chat_id": stored_chat, "is_supergroup": True, "msg_id": 7},
+    )
+    assert not beer_replay._excluded(view, -1000000012345)
+
+
+@pytest.mark.parametrize("stored_chat", [12346, -12345, 1000000012345, "12345", None, True])
+def test_other_chat_forms_remain_excluded(stored_chat: object) -> None:
+    view = beer_replay.EventView(
+        row_id=1, source="telegram", account=beer_replay.ACCOUNT,
+        event_id=f"tg:{stored_chat}:7", status="done", occurred_at=datetime(2026, 12, 30),
+        metadata={"chat_id": stored_chat, "is_supergroup": True, "msg_id": 7},
+    )
+    assert beer_replay._excluded(view, -1000000012345)
+
+
+@pytest.mark.parametrize("metadata,triage", [
+    ({"is_supergroup": False}, {}),
+    ({"chat_type": "private"}, {}),
+    ({"telegram_slot": "second"}, {}),
+    ({"msg_id": 0}, {}),
+    ({"msg_id": True}, {}),
+    ({"reply_to_msg_id": 1}, {}),
+    ({"external_reply": True}, {}),
+    ({"in_thread": True}, {}),
+    ({"in_reply_to": 1}, {}),
+    ({}, {beer_replay.WORK_MEMORY: True}),
+])
+def test_short_chat_key_keeps_protection_filters(metadata: dict, triage: dict) -> None:
+    view = beer_replay.EventView(
+        row_id=1, source="telegram", account=beer_replay.ACCOUNT,
+        event_id="tg:12345:7", status="done", occurred_at=datetime(2026, 12, 30),
+        metadata={"chat_id": 12345, "is_supergroup": True, "msg_id": 7, **metadata},
+        triage=triage,
+    )
+    assert beer_replay._excluded(view, -1000000012345)

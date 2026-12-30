@@ -36,9 +36,10 @@ JOIN knowledge_events k ON k.event_row_id = e.id AND k.source = e.source AND k.a
 JOIN knowledge_queue q ON q.event_key = k.event_key AND q.seq = k.seq AND q.revision = k.revision
 WHERE e.source = 'telegram' AND e.account = :account AND e.triage_status = 'done'
     AND e.id <= :through AND e.project IN ('other', 'news', 'personal', 'beer-ai')
-    AND e.metadata->>'chat_id' = :chat AND e.metadata->>'chat_kind' = 'group'
+    AND e.metadata->>'chat_id' IN (:chat, :short_chat)
+    AND e.metadata->>'chat_kind' = 'group'
     AND e.metadata->>'is_supergroup' = 'true'
-    AND e.source_event_id = 'tg:' || :chat || ':' || (e.metadata->>'msg_id')
+    AND e.source_event_id = 'tg:' || (e.metadata->>'chat_id') || ':' || (e.metadata->>'msg_id')
 ORDER BY e.id LIMIT :cap"""
 
 
@@ -61,7 +62,9 @@ async def _check(s: AsyncSession, chat_id: int, through: int, *, apply: bool) ->
 
 def _excluded(view: EventView, chat_id: int) -> bool:
     meta = view.metadata
-    return (meta.get("chat_id") != chat_id or meta.get("is_supergroup") is not True
+    return (type(meta.get("chat_id")) is not int
+            or meta["chat_id"] not in (chat_id, chat_key(chat_id))
+            or meta.get("is_supergroup") is not True
             or meta.get("chat_type", "channel") != "channel"
             or meta.get("telegram_slot", "primary") != "primary"
             or type(meta.get("msg_id")) is not int or meta["msg_id"] <= 0
@@ -84,7 +87,8 @@ async def replay(chat_id: int, through: int, expected: int, *, apply: bool = Fal
             await s.execute(text("SET TRANSACTION READ ONLY"))
         await _check(s, chat_id, through, apply=apply)
         rows = (await s.execute(text(_ROWS + (" FOR UPDATE OF k, q, e" if apply else "")), {
-            "account": ACCOUNT, "chat": str(chat_id), "through": through, "cap": expected + 1})).all()
+            "account": ACCOUNT, "chat": str(chat_id), "short_chat": str(chat_key(chat_id)),
+            "through": through, "cap": expected + 1})).all()
         if len(rows) != expected:
             raise Refused("count_changed")
         if any(row.status == "processing" for row in rows):

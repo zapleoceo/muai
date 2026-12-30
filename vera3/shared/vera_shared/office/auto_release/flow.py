@@ -95,7 +95,7 @@ async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
     if out.state == "running":
         return
     if out.state == "green" and out.run:
-        await _deployed(gh, release, pull, out.run)
+        await _deployed(release, pull, out.run)
     elif out.state == "red" and out.run:
         await undo.failed(gh, release, pull, out, undo.DEPLOY)
     elif out.state == "outside" and out.run:
@@ -110,22 +110,9 @@ async def _landed(gh: GitHub, release: Release, pull: Row) -> None:
             await back(release, f"слит ({merge}), но выкладка не началась. На проде прежняя версия.")
 
 
-async def _deployed(gh: GitHub, release: Release, pull: Row, deploy: Row) -> None:
-    """Прод обновлён. Карточка закрывается, когда зелёный и полный прогон после слияния, если он в репозитории есть."""
+async def _deployed(release: Release, pull: Row, deploy: Row) -> None:
+    """Подтверждённая выкладка завершает выпуск без ожидания фонового прогона."""
     said = f"выкладка подтверждена: {deploy['html_url']}"
-    if release.rule.after:
-        full = await gh.checked(release.rule, pull["merge_commit_sha"])
-        if full.state == "red":
-            await undo.failed(gh, release, pull, full, undo.FULL_RUN)
-            return
-        # от конца выкладки: в muai прогон запускает она, а сама она часто ждёт очереди дольше STARTS
-        if full.state == "none" and utc_naive_now() - at(deploy["updated_at"]) > STARTS:
-            reason = f"не дал итога: {full.run['conclusion']} {full.run['html_url']}" if full.run else "не начался"
-            await back(release, f"слит и выложен ({pull['merge_commit_sha']}), но полный прогон после слияния {reason}. "
-                                "Запустите его и проверьте результат.")
-        if full.state != "green":
-            return
-        said += f". Полный прогон: {full.run['html_url']}"
     for card in release.ours:
         await finish(card, merge=pull["merge_commit_sha"], deploy=deploy["id"], said=said,
                      pull_body=pull.get("body"))

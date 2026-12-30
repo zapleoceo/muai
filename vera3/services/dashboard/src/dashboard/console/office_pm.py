@@ -147,6 +147,8 @@ async def _hold_linked_ci(db, card: Task, live: dict) -> bool:
 def holder_can_estimate(live: dict) -> bool:
     """Use the Room CAS or the normal first issuance, never an older non-Room preparation card."""
     room_order = "room_event_id" in live
+    if room_order and live.get("responsible") not in pm_owner_choice.PENDING_ASSIGNEES:
+        return False
     fresh_trusted = (live.get("trusted") and not live.get("estimate_pending") and live.get("event_id") is None
                      and not live["id"].startswith("vera-inbox-"))
     return bool((room_order or fresh_trusted) and live.get("brief_complete") is True
@@ -213,7 +215,8 @@ async def _prepare_estimate(db, live: dict, refs: list[dict], card: Task | None)
         if receipt and receipt.get("task_id") == key:
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=True, reason=MISSING_ESTIMATE))
     await st.put(KIND, key, dict(live, state="retry", stage=PREPARATION, reason=MISSING_ESTIMATE,
-        estimate_pending=True, responsible=PM_WAITING_ASSIGNEE, work_estimate=None, brief=None,
+        estimate_pending=True, responsible=card.responsible if card else PM_WAITING_ASSIGNEE,
+        work_estimate=None, brief=None,
         broker_key=None, broker_job=None, broker_context=None, engine=None,
         until=_after(60 if live.get("estimate_draft") else 600),
         attempts=live.get("attempts", 0) + 1))
@@ -254,7 +257,13 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     # Room already has a delivery lifecycle. Its worker locks the ticket before the task,
     # checks holds, and reserves the slot atomically with the first addressed request.
     room_order = "room_event_id" in live
-    if room_order:
+    pinned = previous.responsible if room_order and previous else None
+    if pinned in pm_owner_choice.PENDING_ASSIGNEES:
+        pinned = None
+    if pinned:
+        found = (pinned, None, None)
+        live = dict(live, manual=pinned)
+    elif room_order:
         found = (SERVER_DISPATCHER, None, None) if is_self_pickup(live["project"]) else None
     else:
         found = None if unprepared else await executor(db, live, lacking)
@@ -280,7 +289,8 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
     step = card_step(live["brief"])
     if previous is not None:
         task = previous
-        task.auto_pickup, task.responsible, task.next_action = True, target, step
+        if not pinned:
+            task.auto_pickup, task.responsible, task.next_action = True, target, step
         if task.waiting_reason == MISSING_ESTIMATE and not task.waiting_decision_owner:
             task.waiting_reason = None
             task.waiting_until = None
@@ -296,7 +306,7 @@ async def issue(db, live: dict, *, unprepared: bool = False) -> None:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
                            source_kind="service", text=estimated["reason"],
                            data={"pm_work_estimate": estimated, "estimate_pending": False})
-    if step != live["brief"]:
+    if pinned or step != live["brief"]:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent=WRITER,
                            source_kind="service", text=live["brief"], data={"action": ACTION})
     if previous is None and live["event_id"] is not None:
