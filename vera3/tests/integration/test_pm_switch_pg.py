@@ -256,7 +256,7 @@ async def test_a_question_moves_once_from_pm_to_the_curators_and_then_to_the_own
     assert await _count(RoomTaskAnswerRow) == 0 and await st.find(pm_engine.DELIVERY, str(asked["qid"]))
 
 
-@pytest.mark.parametrize("text,to_owner", [("Оплатить счёт за хостинг?", True), ("Закрываем карточку?", False)])
+@pytest.mark.parametrize("text,to_owner", [("Удалить старую базу?", True), ("Оплатить счёт за хостинг?", False), ("Закрываем карточку?", False)])
 async def test_with_off_two_bots_route_a_new_question_once(pg, monkeypatch, text, to_owner):
     monkeypatch.setenv("PM_ENGINE", "off")
     claim = await tasks.claim(room="main", task_id="t", agent="claude", title="Отчёт", lease_seconds=600)
@@ -268,6 +268,6 @@ async def test_with_off_two_bots_route_a_new_question_once(pg, monkeypatch, text
         sent = [m.to_agent for m in await db.scalars(select(RoomMessageRow)) if m.from_agent == "pm"]
         (await db.get(RoomTaskRow, ("main", "t"))).refs = [{"kind": "jira", "ref": "X-1"}]
     await questions.ask(room="main", task_id="t", agent="claude", fencing_token=claim["fencing_token"],
-                        question="Оплатить второй счёт?")
+                        question="Удалить второй архив?")
     assert not await bot.send_next(send, 7, 8)  # the card is now in the work contour
     assert send.await_count == to_owner and sorted(sent) == ([] if to_owner else ["claude-duet", "dot"])

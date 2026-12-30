@@ -233,7 +233,7 @@ async def recover_deliveries(after: str = "") -> str:
                     eligible, Task.lease_holder.is_(None),
                     or_(Task.waiting_until.is_(None), Task.waiting_until <= utc_naive_now()),
                     Task.pending_handoff_to.is_(None),
-                    Task.recovery_hold.is_(False), ~review_condition(), created.is_not(None),
+                    ~review_condition(), created.is_not(None),
                     or_(Item.id.is_(None), Item.body["state"].as_string().in_((*RETURNED, FAILED))))
             .order_by(Task.task_id).limit(PAGE)
         )).all()

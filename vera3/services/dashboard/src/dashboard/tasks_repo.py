@@ -20,7 +20,7 @@ from sqlalchemy.orm import aliased, with_expression
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room.task_status import FINAL_STATUSES
 
-CLOSED_LIMIT = 500
+CLOSED_LIMIT = 2000
 EVENTS_LIMIT = 200
 
 

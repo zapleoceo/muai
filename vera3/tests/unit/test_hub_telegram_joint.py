@@ -1,7 +1,6 @@
-"""Synthetic Hub entry -> MCP -> userbot -> second checker -> Telegram double."""
+"""Synthetic Hub entry -> MCP -> userbot -> Telegram double."""
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import logging
@@ -16,7 +15,7 @@ from sqlalchemy import select, update
 from telethon import types
 from test_telegram_duet_userbot import CHAT
 from test_telegram_hub import HUB_TOKEN, REQ, apps, payload
-from test_telegram_hub_check import OTHER, both, owner_card, refused
+from test_telegram_hub_check import both, owner_card, refused
 from test_telegram_upload import CAPTION, DATA, NAME, PHOTO, chunk, parts
 from vera_hub.app import MCP_PATH, build_app
 from vera_hub.auth import AgentAuth
@@ -64,7 +63,7 @@ async def proxy(app):
 
 
 @pytest.mark.parametrize("mode", ["document", "photo"])
-async def test_verified_file_over_hub(monkeypatch, sqlite_db, caplog, mode):
+async def test_file_over_hub_is_sent_without_a_check(monkeypatch, sqlite_db, caplog, mode):
     caplog.set_level(logging.DEBUG)
     # The SQLite test driver traces every SQL parameter at DEBUG, including
     # the approval digest stored by design. Exercise the app and audit logs.
@@ -98,23 +97,10 @@ async def test_verified_file_over_hub(monkeypatch, sqlite_db, caplog, mode):
             ident = uploaded["attachment_id"]
             request = {"attachment_id": ident, "request_id": REQ, "text": CAPTION,
                        "chat_id": CHAT, "task_id": await owner_card()}
-            pending = payload(await call("send_prepare", **request))
-            assert pending["status"] == "checking"
-            key = pending["pending_id"]
-            assert "author_cannot_check" in refused(await call("send_check", pending_id=key))
-            preview = payload(await call("send_check", OTHER, pending_id=key))
-            assert preview["attachment"]["sha256"] == digest
-            assert "hash_mismatch" in refused(await call("send_check", OTHER, pending_id=key, part=0, hash="0" * 64))
-            review = {"pending_id": key, "hash": preview["hash"]}
-            received = bytearray()
-            for index in range(count):
-                response = await call("send_check", OTHER, part=index, **review)
-                received.extend(base64.b64decode(response.json()["result"]["content"][1]["resource"]["blob"]))
-            assert received == data
-            app.telegram.send_file.assert_not_awaited()
-            done = payload(await call("send_check", OTHER, verdict="ok", **review))
+            done = payload(await call("send_prepare", **request))
             assert done["status"] == "sent" and not await parts()
-            assert "not_waiting_for_check" in refused(await call("send_check", OTHER, verdict="ok", **review))
+            again = payload(await call("send_prepare", **request))
+            assert (again["status"], again["pending_id"]) == ("sent", done["pending_id"])
             app.telegram.send_file.assert_awaited_once()
             peer, file = app.telegram.send_file.await_args.args
             assert peer == CHAT and isinstance(file, types.InputMediaUploadedPhoto if photo
@@ -123,7 +109,7 @@ async def test_verified_file_over_hub(monkeypatch, sqlite_db, caplog, mode):
         async with get_session() as db:
             logged = list(await db.scalars(select(McpAuditRow.args)))
     records = str(audit.await_args_list) + json.dumps(logged, ensure_ascii=False)
-    fields = {"sha256": digest, "name": name, "caption": CAPTION, "hash": preview["hash"],
+    fields = {"sha256": digest, "name": name, "caption": CAPTION,
               "attachment_id": ident, "content": chunk(data)["content_base64"][:64]}
     leaks = {(key, r.name) for key, value in fields.items() for r in caplog.records if value in r.getMessage()}
     assert not leaks
