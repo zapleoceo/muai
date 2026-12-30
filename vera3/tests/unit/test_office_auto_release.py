@@ -35,7 +35,8 @@ from vera_shared.office.auto_release.outside import OUTSIDE
 from vera_shared.office.executors import broker_pr, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
-from vera_shared.room import qa_submit
+from vera_shared.room import qa_submit, task_lifecycle
+from vera_shared.room.task_errors import StaleLease
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_refs import validate_refs
 from vera_shared.timeutil import utc_naive_now
@@ -866,6 +867,138 @@ async def test_same_sha_submitted_again_after_a_return_is_a_new_hand_in(sqlite_d
     await _submit()
     await _ticks(hub, 2)
     assert hub.calls == ["merge"]
+
+
+async def _next_pr(hub: Hub, conclusion: str | None = None) -> dict:
+    """Прежний держатель сдаёт PR 8 со своим старым номером захвата. → его прогон CI."""
+    hub.undo = _pull(8, UNDO)  # второй PR, который знает Hub
+    answer = await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=8, sha=UNDO)
+    assert "все её PR" in answer["release"]
+    return hub.run(conclusion, sha=UNDO, full=False)
+
+
+async def _waits_for_full_run(db, quick: Hub) -> dict:
+    await _handed(db)
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.deploy("success")
+    run = quick.after(None)
+    await quick.tick()
+    return run
+
+
+async def test_next_pr_is_released_in_the_same_card_which_closes_after_both(sqlite_db, quick) -> None:
+    full = await _waits_for_full_run(sqlite_db, quick)
+    second = await _next_pr(quick)
+    full.update(status="completed", conclusion="success")
+    await _ticks(quick, 3)
+    card = await _card(sqlite_db)
+    assert (card.lease_holder, card.status) == (NAME, "in_progress") and "Жду PR #8" in card.last_progress_text
+    assert (await _steps(sqlite_db)).count("deployed") == 1
+    second.update(status="completed", conclusion="success")
+    await _ticks(quick, 3)
+    assert (await _card(sqlite_db)).status == "done" and quick.calls == ["merge", "merge undo"]
+    assert [e.data["pr"] for e in await _events(sqlite_db, "metadata_updated") if e.data.get("step") == "deployed"] == [7, 8]
+
+
+@pytest.mark.parametrize("second_red", [False, True])
+async def test_rest_named_by_the_first_pr_outlives_the_next_one(sqlite_db, quick, second_red) -> None:
+    quick.pr["body"] = "Не закрывать: замер на Acer"
+    full = await _waits_for_full_run(sqlite_db, quick)
+    second = await _next_pr(quick)
+    full.update(status="completed", conclusion="success")
+    await _ticks(quick, 2)
+    second.update(status="completed", conclusion="failure" if second_red else "success")
+    await _ticks(quick, 3)
+    card = await _card(sqlite_db)
+    assert card.status == ("open" if second_red else "blocked") and "сталось: замер на Acer" in card.note
+
+
+async def test_pr_that_is_out_is_not_released_again(sqlite_db, quick) -> None:
+    full = await _waits_for_full_run(sqlite_db, quick)
+    second = await _next_pr(quick)
+    full.update(status="completed", conclusion="success")
+    await _ticks(quick, 2)
+    await _submit()
+    await _ticks(quick, 2)
+    assert (await _steps(sqlite_db)).count("deployed") == 1
+    second.update(status="completed", conclusion="success")
+    await _ticks(quick, 3)
+    assert (await _card(sqlite_db)).status == "done" and (await _steps(sqlite_db)).count("deployed") == 2
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+async def test_red_next_pr_neither_stops_the_first_nor_closes_the_card(sqlite_db, quick, fixed) -> None:
+    full = await _waits_for_full_run(sqlite_db, quick)
+    second = await _next_pr(quick, "failure")
+    await _ticks(quick, 2)
+    assert (await _card(sqlite_db)).lease_holder == NAME
+    told = [m for m in await _messages(sqlite_db) if m.status == "request"]
+    assert [m.to_agent for m in told] == ["claude"] and "PR #8: CI красный" in told[0].body
+    if fixed:
+        second.update(conclusion="success")
+        await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=8, sha=UNDO)
+        await _ticks(quick, 2)
+    full.update(status="completed", conclusion="success")
+    await _ticks(quick, 2)
+    card = await _card(sqlite_db)
+    assert card.status == ("done" if fixed else "open")
+    assert fixed or card.note.startswith(words.RETURN) and "PR #8" in card.note and MERGE in card.note
+
+
+async def test_failure_of_the_first_pr_is_not_lost_when_the_next_one_is_out(sqlite_db, quick, monkeypatch) -> None:
+    full = await _waits_for_full_run(sqlite_db, quick)
+    second = await _next_pr(quick)
+    full.update(status="completed", conclusion="cancelled")
+    monkeypatch.setattr(flow, "STARTS", timedelta(0))
+    await quick.tick()
+    assert (await _card(sqlite_db)).lease_holder == NAME
+    second.update(status="completed", conclusion="success")
+    await quick.tick()
+    quick.after("success")
+    await quick.tick()
+    card = await _card(sqlite_db)
+    assert card.status == "open" and "PR #7: слит и выложен" in card.note
+
+
+@pytest.mark.parametrize("wrong", [{"agent": "codex"}, {"fencing_token": 2}])
+async def test_only_the_former_holder_adds_a_pr(sqlite_db, quick, wrong) -> None:
+    await _waits_for_full_run(sqlite_db, quick)
+    with pytest.raises(StaleLease):
+        await qa_submit.submit(**{"room": "main", "task_id": "t1", "agent": "claude", "fencing_token": 1, "repo": "muai",
+                                  "pr": 8, "sha": UNDO, **wrong})
+
+
+async def _closed(db, quick: Hub) -> None:
+    (await _waits_for_full_run(db, quick)).update(status="completed", conclusion="success")
+    await quick.tick()
+    assert (await _card(db)).status == "done"
+
+
+@pytest.mark.parametrize(("agent", "fence"), [("claude", 1), ("claude-duet", 2)])
+async def test_card_closed_by_the_server_is_brought_back_with_a_reason(sqlite_db, quick, agent, fence) -> None:
+    await _closed(sqlite_db, quick)
+    back = await task_lifecycle.release(room="main", task_id="t1", agent=agent, fencing_token=fence, status="open",
+                                        note="Остался замер на Acer")
+    assert back["status"] == "open" and back["lease_holder"] is None
+    assert (await _card(sqlite_db)).note == "Остался замер на Acer"
+    await _ticks(quick, 2)
+    assert (await _card(sqlite_db)).status == "open" and quick.calls == ["merge"]
+    with pytest.raises(StaleLease):
+        await task_lifecycle.release(room="main", task_id="t1", agent=agent, fencing_token=fence, status="open", note="Ещё раз")
+
+
+@pytest.mark.parametrize("case", ["stranger", "old fence", "no reason", "done", "closed by an agent"])
+async def test_what_is_not_brought_back(sqlite_db, quick, case) -> None:
+    await _closed(sqlite_db, quick)
+    if case == "closed by an agent":
+        await _record(sqlite_db, "done", fencing_token=2)
+    asked = {"agent": "claude", "fencing_token": 1, "status": "open", "note": "Остаток"}
+    asked |= {"stranger": {"agent": "codex"}, "old fence": {"agent": "claude-duet", "fencing_token": 1},
+              "no reason": {"note": None}, "done": {"status": "done"}}.get(case, {})
+    with pytest.raises(StaleLease):
+        await task_lifecycle.release(room="main", task_id="t1", **asked)
+    assert (await _card(sqlite_db)).status == "done"
 
 
 async def test_one_pr_closes_all_its_cards_and_the_rest_is_kept(sqlite_db, hub) -> None:

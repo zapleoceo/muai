@@ -54,6 +54,7 @@ EXPECTED = {
     "ci_red": ("blocked", "open"),
     "review_remark": ("blocked", "open"),
     "ci_incident_resolved": (LIVE, "done"),
+    "release_brought_back": ("done", "open"),
 }
 
 
@@ -77,10 +78,9 @@ def test_every_transition_is_allowed_or_refused_as_the_table_says(by, before, af
     assert row.status == before
 
 
-def test_a_final_card_never_changes_and_unknown_status_is_refused():
+def test_only_a_card_closed_by_the_release_leaves_a_final_status_and_unknown_status_is_refused():
     assert set(EXPECTED) == {by.value for by in By}
-    for sources, _ in EXPECTED.values():
-        assert not set(sources.split()) & set(FINAL_STATUSES)
+    assert [by for by, (sources, _) in EXPECTED.items() if set(sources.split()) & set(FINAL_STATUSES)] == ["release_brought_back"]
     with pytest.raises(TaskBusy):  # вызывающие уже отвечают на этот отказ
         move(card(), "development", by=By.HOLDER)
 

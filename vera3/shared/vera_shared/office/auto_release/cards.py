@@ -17,10 +17,11 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.auto_release import ACTION, DEPLOYED, HAND_IN, NAME
 from vera_shared.office.auto_release.config import Pull, Rule, known, rule_for
-from vera_shared.office.auto_release.words import RETURN, owner_text
+from vera_shared.office.auto_release.words import RETURN, owner_text, rest_of
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.room import qa
+from vera_shared.room.after_release import taken_by_server
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
 from vera_shared.room.release_wait import project_repo
@@ -43,6 +44,8 @@ CHECKPOINT = timedelta(minutes=45)
 CI, REFUSED, MERGING, MERGED = "ci", "refused", "merging", "merged"
 RETRY, RETRY_AFTER, REVERT, REVERT_CI, UNDOING = "retry", "retry_after", "revert", "revert_ci", "undoing"
 WAITING = "waiting"
+#: PR снят с выпуска с причиной, а карточка ещё ждёт другой свой PR
+DROPPED = "dropped"
 #: шаг пишется прямо перед действием в GitHub: пауза, вопрос или передача карточки его останавливают
 ACTS = (MERGING, RETRY, RETRY_AFTER, WAITING, REVERT, UNDOING)
 #: сдачу отменяет взятие, возврат, пауза или новая работа; запись о ходе работы её не отменяет
@@ -100,21 +103,46 @@ class Release:
         return max((sum(step.name == name for step in card.steps) for card in self.ours), default=0)
 
 
-async def _taken(s: AsyncSession, room: str) -> list[tuple[Task, Pull, tuple[Step, ...]]]:
-    """Карточки сервера: PR записан при взятии, шаги считаются от него же."""
+@dataclass
+class Taken:
+    """Карточка сервера: её PR в работе с шагами, снятые с причиной и вышедшие с остатком из их описания."""
+    row: Task
+    pulls: dict[Pull, list[Step]] = field(default_factory=dict)
+    dropped: dict[Pull, str] = field(default_factory=dict)
+    out: dict[Pull, str | None] = field(default_factory=dict)
+
+    @property
+    def rests(self) -> list[str]:
+        return list(dict.fromkeys(filter(None, self.out.values())))
+
+    def reasons(self) -> list[str]:
+        return [*self.dropped.values(), *(f"Осталось: {rest}" for rest in self.rests)]
+
+
+async def _taken(s: AsyncSession, room: str, *only: Any) -> dict[str, Taken]:
+    """Первый PR записан при взятии, следующие сдал прежний держатель. Шаги каждого PR считаются от его сдачи."""
     rows = (await s.execute(select(Task, Event).join(Event, and_(
-        Event.room == Task.room, Event.task_id == Task.task_id, Event.fencing_token == Task.fencing_token,
-        Event.agent == NAME, Event.kind.in_(("claimed", "metadata_updated")))).where(
-        Task.room == room, Task.lease_holder == NAME, Task.status.in_(HELD_STATUSES)).order_by(Event.id))).all()
-    pulls: dict[str, tuple[Task, Pull]] = {}
-    steps: dict[str, list[Step]] = {}
+        Event.room == Task.room, Event.task_id == Task.task_id, Event.fencing_token == Task.fencing_token, or_(
+            and_(Event.agent == NAME, Event.kind.in_(("claimed", "metadata_updated"))),
+            and_(Event.kind == "metadata_updated", Event.data["action"].as_string() == HAND_IN)))).where(
+        Task.room == room, Task.lease_holder == NAME, Task.status.in_(HELD_STATUSES), *only).order_by(Event.id))).all()
+    found: dict[str, Taken] = {}
     for row, event in rows:
-        data = event.data or {}
+        data, card = event.data or {}, found.setdefault(row.task_id, Taken(row))
         if event.kind == "claimed" and data.get("via") == ACTION:
-            pulls[row.task_id] = row, (data["repo"], data["pr"])
-        elif data.get("action") == ACTION:
-            steps.setdefault(row.task_id, []).append(Step(data["step"], event.at, data))
-    return [(row, pull, tuple(steps.get(task_id, ()))) for task_id, (row, pull) in pulls.items()]
+            card.pulls[data["repo"], data["pr"]] = []
+        elif data.get("action") == HAND_IN and (pull := _submitted(row, data)) and pull not in card.out:
+            card.pulls.setdefault(pull, [])
+            card.dropped.pop(pull, None)
+        elif data.get("action") == ACTION and (pull := (data["repo"], data["pr"])) in card.pulls:
+            card.pulls[pull].append(Step(data["step"], event.at, data))
+            if data["step"] in (DEPLOYED, DROPPED):
+                del card.pulls[pull]
+            if data["step"] == DROPPED:
+                card.dropped[pull] = event.text or ""
+            elif data["step"] == DEPLOYED:
+                card.out[pull] = data.get("rest")
+    return found
 
 
 async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pull]]:
@@ -146,7 +174,8 @@ async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pu
 async def releases() -> list[Release]:
     """Сданные PR включённых репозиториев, срочные первыми."""
     async with get_session() as s:
-        found = await _taken(s, ACCESS_ROOM)
+        found = [(card.row, pull, tuple(steps)) for card in (await _taken(s, ACCESS_ROOM)).values()
+                 for pull, steps in card.pulls.items()]
         found += [(row, pull, ()) for row, pull in await _handed(s, ACCESS_ROOM)]
         groups: dict[Pull, list[Card]] = {}
         for row, pull, steps in found:
@@ -201,6 +230,8 @@ async def take(card: Card) -> bool:
                                   message_id=f"auto-release-{row.task_id[:80]}-{row.fencing_token}",
                                   from_agent=NAME, to_agent=holder, status="info",
                                   body=f"{text}: слияние, выкладка и закрытие карточки. Сам не сливай. "
+                                       "Следующий PR этой карточки сдай через room_task_qa_submit с прежним "
+                                       "fencing_token. "
                                        "Не получится, карточка вернётся в очередь с причиной.")
             return True
     except TaskBusy as exc:
@@ -237,13 +268,24 @@ async def renew(cards: Iterable[Card]) -> None:
                 row.lease_until = utc_naive_now() + LEASE
 
 
+def _names(pulls: Iterable[Pull]) -> str:
+    return ", ".join(f"PR #{number}" for _, number in pulls)
+
+
 async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, deploy: int | None = None) -> bool:
-    """Правка вышла: записать её и закрыть карточку. False: закрыть пока нельзя, повторит следующий такт."""
+    """Правка вышла: записать её и закрыть карточку, если это последний её PR. False: закрыть пока нельзя, повторит следующий такт."""
     try:
         async with held(card) as (s, row):
             text = f"Слито {merge}, {said}"
-            await _journal(s, row, card, DEPLOYED, text, utc_naive_now(), {"merge": merge, "deploy": deploy})
-            result, rest = await owner_text(s, row, pull_body)
+            await _journal(s, row, card, DEPLOYED, text, utc_naive_now(), {"merge": merge, "deploy": deploy, "rest": rest_of(pull_body)})
+            card_now = (await _taken(s, row.room, Task.task_id == row.task_id))[row.task_id]
+            if card_now.pulls:
+                _report(row, f"{text}. Жду {_names(card_now.pulls)}", utc_naive_now())
+                return True
+            if card_now.dropped:
+                await _return(s, row, "\n".join((*card_now.reasons(), text)))
+                return True
+            result, rest = await owner_text(s, row, pull_body, card_now.rests)
             if rest:
                 await release_held(s, row, status="blocked", note=f"{text}. Карточка не закрыта, осталось: {rest}")
             else:
@@ -255,27 +297,36 @@ async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, de
 
 
 async def give_back(card: Card, reason: str, *, urgent: bool = False) -> bool:
-    """Карточка снова в очереди с причиной. Тот же PR можно сдать ещё раз. urgent: первой и любому исполнителю."""
+    """Карточка снова в очереди с причиной. Тот же PR можно сдать ещё раз. urgent: первой и любому исполнителю.
+    Другой её PR ещё в работе: причину узнаёт прежний держатель, а карточка вернётся после этого PR."""
     try:
         async with held(card) as (s, row):
             if urgent:
                 row.priority, row.auto_pickup = 0, True
-            await _return(s, row, f"{RETURN} {reason}")
+            text, card_now = f"{RETURN} {reason}", (await _taken(s, row.room, Task.task_id == row.task_id))[row.task_id]
+            if others := [pull for pull in card_now.pulls if pull != (card.repo, card.pr)]:
+                now = utc_naive_now()
+                await _journal(s, row, card, DROPPED, text, now, {})
+                _report(row, text, now)
+                await _tell(s, row, f"{text}\nКарточку пока держит сервер: ждёт {_names(others)}. Исправленный PR "
+                                    "сдай через room_task_qa_submit с прежним fencing_token.", f"{now:%d%H%M%S}")
+                return True
+            await _return(s, row, "\n".join((text, *card_now.reasons())))
             return True
     except TaskBusy as exc:
         log.warning("card %s is not returned: %s", card.task_id, exc)
         return False
 
 
-async def _return(s: AsyncSession, row: Task, text: str) -> None:
-    """Возврат в очередь и сообщение тому, кто карточку вёл. Серверный исполнитель берёт её из очереди сам."""
-    room, task_id = row.room, row.task_id
-    taken = await s.scalar(select(Event).where(
-        Event.room == room, Event.task_id == task_id, Event.kind == "claimed", Event.agent == NAME,
-        Event.fencing_token == row.fencing_token).order_by(Event.id.desc()).limit(1))
+async def _tell(s: AsyncSession, row: Task, text: str, mark: str) -> None:
+    """Сообщение тому, кто карточку вёл. Серверный исполнитель берёт её из очереди сам."""
+    taken = await taken_by_server(s, row)
     before = (taken.data or {}).get("from") if taken else None
-    fence = row.fencing_token
-    await release_held(s, row, status="open", note=text[:4000], keep_wait=False)
     if before and not before.startswith(BROKER_PREFIX):
-        await add_message(s, room=room, task_id=task_id, message_id=f"auto-release-back-{task_id[:80]}-{fence}",
+        await add_message(s, room=row.room, task_id=row.task_id, message_id=f"auto-release-back-{row.task_id[:80]}-{mark}",
                           from_agent=NAME, to_agent=before, status="request", body=text)
+
+
+async def _return(s: AsyncSession, row: Task, text: str) -> None:
+    await _tell(s, row, text, str(row.fencing_token))
+    await release_held(s, row, status="open", note=text[:4000], keep_wait=False)

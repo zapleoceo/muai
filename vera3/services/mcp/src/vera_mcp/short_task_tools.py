@@ -110,7 +110,7 @@ async def task_finish(
     owner_result: Annotated[str | None, Field(max_length=500)] = None,
     note: Annotated[str | None, Field(max_length=4000)] = None,
 ) -> dict[str, Any]:
-    """Отпустить карточку: done готово, open вернуть в очередь (сданную работу на доработку — с note «Возврат на доработку: …»), blocked нужна помощь, cancelled отменить с причиной в note. Для done напиши владельцу в owner_result 1–3 простых предложения, доказательства оставь в note."""
+    """Отпустить карточку: done готово, open вернуть в очередь (сданную работу на доработку — с note «Возврат на доработку: …», закрытую сервером раньше времени — с причиной в note), blocked нужна помощь, cancelled отменить с причиной в note. Для done напиши владельцу в owner_result 1–3 простых предложения, доказательства оставь в note."""
     if status == "cancelled":
         if not note:
             raise ToolError("Для отмены напиши причину в note.")
