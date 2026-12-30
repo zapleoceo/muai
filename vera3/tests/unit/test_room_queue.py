@@ -504,9 +504,10 @@ async def test_exact_pipeline_activity_overrides_only_display_deadlines(sqlite_d
         assert "тайм-ауту" in queue["main", "ci_timeout"].label_ru
 
 
-async def test_github_state_change_refreshes_the_card_and_its_waiter(sqlite_db) -> None:
+async def test_github_state_change_is_readable_without_card_events(sqlite_db) -> None:
     from dashboard.console.live_repo import changed_tasks
     from dashboard.console.revision_repo import save
+    from vera_shared.office.revision_snapshot import Snapshot
 
     now = datetime(2026, 12, 27, 6)
     head = "a" * 40
@@ -522,7 +523,7 @@ async def test_github_state_change_refreshes_the_card_and_its_waiter(sqlite_db) 
     await save(("muai", 6), now + timedelta(minutes=1), running, candidates)
     async with get_session() as db:
         first, keys = await changed_tasks(db, 0, 20, now)
-    assert keys == [("main", "release"), ("main", "waiter")]
+    assert keys == []
     await save(("muai", 6), now + timedelta(minutes=2), running, candidates)
     async with get_session() as db:
         _, keys = await changed_tasks(db, first, 20, now)
@@ -531,7 +532,10 @@ async def test_github_state_change_refreshes_the_card_and_its_waiter(sqlite_db) 
     async with get_session() as db:
         _, keys = await changed_tasks(db, first, 20, now)
         row = await db.get(RoomTaskRow, ("main", "release"))
-    assert keys == [("main", "release"), ("main", "waiter")]
+        snapshot = await db.get(Snapshot, ("muai", 6))
+        assert snapshot.facts == {**running, "ci": "failed"}
+        assert snapshot.checked == now + timedelta(minutes=3)
+    assert keys == []
     assert row.updated_at == now and row.lease_holder is None
 
 

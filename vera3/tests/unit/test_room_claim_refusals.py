@@ -1,4 +1,4 @@
-"""A refused claim stays in the journal of its card: once, without the secret of the handle."""
+"""Refused claims return their error without changing the card journal."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -7,9 +7,9 @@ import pytest
 from office_quota_helpers import _held
 from sqlalchemy import select, update
 from test_office_batch_queue import _add
-from test_office_self_pickup import _card, _join
+from test_office_self_pickup import _join
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import claim_refusals, tasks
+from vera_shared.room import tasks
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -32,36 +32,24 @@ async def _busy(db):
     return await _join("One", "codex")
 
 
-async def test_a_refusal_is_an_event_of_the_card(sqlite_db) -> None:
+async def test_refusal_returns_error_without_event(sqlite_db) -> None:
     one = await _busy(sqlite_db)
     reason = await _refused(one)
-    (event,) = await _said(sqlite_db)
-    ident, secret = one.split("~")
-    assert event.data == {"action": "claim_refused", "instance_id": ident, "reason": reason}
-    assert (event.agent, event.source_kind) == ("codex", "service") and reason in event.text
-    assert secret not in f"{event.text}{event.data}{event.session}"
+    assert reason
+    assert not await _said(sqlite_db)
     async with sqlite_db() as s:
         row = await s.get(RoomTaskRow, ("main", "a1"))
     assert (row.lease_holder, row.fencing_token) == ("dot", 1)
 
 
-async def test_the_same_reason_is_said_once_an_hour_even_if_the_lease_was_renewed(sqlite_db) -> None:
+async def test_repeated_refusals_stay_silent_after_renewal(sqlite_db) -> None:
     one = await _busy(sqlite_db)
     await _refused(one)
     async with sqlite_db() as s:
         await s.execute(update(RoomTaskRow).values(lease_until=utc_naive_now() + timedelta(hours=3)))
     await _refused(one)
-    assert len(await _said(sqlite_db)) == 1
+    assert not await _said(sqlite_db)
     await _refused(await _join("Two", "codex"))
-    assert len(await _said(sqlite_db)) == 2
-    async with sqlite_db() as s:
-        await s.execute(update(RoomTaskEventRow).values(at=utc_naive_now() - timedelta(minutes=61)))
+    assert not await _said(sqlite_db)
     await _refused(one)
-    assert len(await _said(sqlite_db)) == 3
-
-
-@pytest.mark.parametrize("key", ["closed", "missing"])
-async def test_a_closed_or_a_missing_card_gets_no_event(sqlite_db, key) -> None:
-    await _add(sqlite_db, _card("closed", status="done"))
-    await claim_refusals.note_refusal(room="main", task_id=key, agent="codex", session=None, instance=None, reason="no")
     assert not await _said(sqlite_db)

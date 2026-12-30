@@ -41,7 +41,7 @@ async def test_batch_cost(sqlite_db, github, count):
     with reads() as cost:
         await revision_sync.sync()
     assert github.await_args_list == [call("muai", 100+i) for i in range(4)]
-    assert await recipients(sqlite_db) == [("main", f"q{i}", "muai", 100+i) for i in range(4)]
+    assert await recipients(sqlite_db) == []
     assert cost["queries"] <= 23 and cost["cards"] <= count + 4
 
 
@@ -63,8 +63,7 @@ async def test_links_during_http(sqlite_db, github):
 
     github.side_effect = read
     await revision_sync.sync()
-    expected = [("main", "keep", "muai", 1), ("second", "keep", "AIbroker", 1), ("second", "keep", "muai", 1)]
-    assert await recipients(sqlite_db) == expected
+    assert await recipients(sqlite_db) == []
     async with sqlite_db() as db:
         linked = links(await db.get(Task, ("main", "new")), None)
         assert (await revision_repo.snapshots(db, linked))["muai", 1].facts == FACTS
@@ -73,7 +72,7 @@ async def test_links_during_http(sqlite_db, github):
     assert ("main", "new") in targets[pair]
     await revision_repo.save(pair, NOW + timedelta(minutes=6), FACTS, targets[pair])
     await revision_repo.save(pair, NOW, {"sha": "c" * 40}, targets[pair])
-    assert await recipients(sqlite_db) == expected
+    assert await recipients(sqlite_db) == []
 
 
 async def test_retry_and_limit(sqlite_db, github, monkeypatch):
@@ -82,7 +81,7 @@ async def test_retry_and_limit(sqlite_db, github, monkeypatch):
     limit = revision_sync.office_qa_github.Later("limit", 600)
     github.side_effect = [TimeoutError(), FACTS, FACTS, FACTS, FACTS, limit]
     await revision_sync.sync()
-    assert await recipients(sqlite_db) == [("main", "many", "muai", i) for i in range(1, 5)]
+    assert await recipients(sqlite_db) == []
     monkeypatch.delenv("GITHUB_TOKEN")
     monkeypatch.setattr(revision_sync, "_next", 0)
     monkeypatch.setattr(revision_sync, "utc_naive_now", lambda: NOW + timedelta(minutes=6))
@@ -93,20 +92,26 @@ async def test_retry_and_limit(sqlite_db, github, monkeypatch):
     monkeypatch.setattr(revision_sync, "_next", 0)
     await revision_sync.sync()
     assert github.await_count == 6 and github.await_args == call("muai", 1)
-    assert await recipients(sqlite_db) == [("main", "many", "muai", i) for i in range(1, 6)]
+    assert await recipients(sqlite_db) == []
 
 
-async def test_signal_on_freshness_transitions(sqlite_db):
+async def test_freshness_transitions_are_silent(sqlite_db):
     async with sqlite_db() as db:
         db.add(_card("watch", "open", timedelta(hours=1), last_progress_text="muai#1"))
     (pair, candidates), = await revision_repo.pending(NOW)
-    for minute, facts, count in (
-        (0, None, 1), (1, None, 1), (2, FACTS, 2),
-        (5, None, 3), (6, None, 3), (7, FACTS, 4), (8, FACTS, 4),
-        (24, FACTS, 5), (40, None, 6), (60, None, 6),
+    for minute, facts in (
+        (0, None), (1, None), (2, FACTS),
+        (5, None), (6, None), (7, FACTS), (8, FACTS),
+        (24, FACTS), (40, None), (60, None),
     ):
         await revision_repo.save(pair, NOW + timedelta(minutes=minute), facts, candidates)
-        assert await recipients(sqlite_db) == [("main", "watch", "muai", 1)] * count
+        assert await recipients(sqlite_db) == []
+        async with sqlite_db() as db:
+            linked = links(await db.get(Task, ("main", "watch")), None)
+            snapshot = (await revision_repo.snapshots(db, linked))[pair]
+            assert snapshot.attempted == NOW + timedelta(minutes=minute)
+            if facts:
+                assert snapshot.facts == facts and snapshot.checked == snapshot.attempted
 
 
 async def test_cancellation_preserves_previous_save(sqlite_db, github):
@@ -116,6 +121,6 @@ async def test_cancellation_preserves_previous_save(sqlite_db, github):
     with pytest.raises(asyncio.CancelledError):
         await revision_sync.sync()
     assert github.await_count == 2
-    assert await recipients(sqlite_db) == [("main", "many", "muai", 1)]
+    assert await recipients(sqlite_db) == []
     assert [pair for pair, _ in await revision_repo.pending(NOW - timedelta(minutes=5))] == [
         ("muai", 2), ("muai", 3)]
