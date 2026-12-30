@@ -17,9 +17,9 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 
 BROKER_PREFIX = "broker-"
-#: столько без единого ответа о событиях — прогон давно кончился по своему сроку (час,
+#: столько без единого ответа о событиях — прогон давно кончился по своему сроку (три часа,
 #: BrokerRunRequest.wall_timeout_s)
-UNREAD_MAX_S = 4500
+UNREAD_MAX_S = 11_700
 #: постановка закрыта после сверки либо по истечении срока
 CHECKED = "checked"
 _CLOSED = ("refused", CHECKED)

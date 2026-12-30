@@ -126,7 +126,7 @@ async def test_submission_without_a_run_number_is_closed_by_its_key(
     broker.refuse_submit = "unavailable"
     await ex.pump()
     task = await _task(sqlite_db)
-    assert task.status == "open" and "submission office:main:t1:1 for 75 minutes" in task.note
+    assert task.status == "open" and "submission office:main:t1:1 for 195 minutes" in task.note
     assert await _open_by_both_rules(sqlite_db) == (False, False)
     assert (await _marks(sqlite_db))[-1]["state"] == "checked"
     closed = await close_run_by_owner(room="main", task_id="t1", reason="сверено", run_ended=True,
