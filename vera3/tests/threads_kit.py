@@ -7,7 +7,6 @@ from urllib.parse import parse_qs
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from vera_shared.threads.api import APP_ID, SCOPES
 
 
 class ThreadsServer:
@@ -18,7 +17,6 @@ class ThreadsServer:
         self.failure = ""
         self.on_refresh: Any = None
         self.on_exchange: Any = None
-        self.scopes = list(SCOPES)
         self.app.add_api_route("/{path:path}", self.handle, methods=["GET", "POST", "DELETE"])
 
     def client(self) -> httpx.AsyncClient:
@@ -31,8 +29,6 @@ class ThreadsServer:
         if self.failure == path:
             return JSONResponse({"error": {"message": "SECRET-TOKEN", "code": 190}}, status_code=400)
         if path == "oauth/access_token":
-            if values.get("grant_type") == "client_credentials":
-                return JSONResponse({"access_token": "app-token"})
             return JSONResponse({"access_token": "short-token", "user_id": "42"})
         if path == "access_token":
             if self.on_exchange:
@@ -42,8 +38,6 @@ class ThreadsServer:
             if self.on_refresh:
                 await self.on_refresh()
             return JSONResponse({"access_token": "renewed-token", "expires_in": 5184000})
-        if path == "debug_token":
-            return JSONResponse({"data": {"is_valid": True, "app_id": APP_ID, "scopes": self.scopes}})
         if path == "v1.0/me":
             return JSONResponse({"id": "42", "username": "test-owner"})
         if path == "v1.0/me/threads" and request.method == "GET":
