@@ -11,7 +11,8 @@ MODULES = ("letter_words", "letter_query", "letter_parts", "letter_extract", "le
 #: Внешние функции и класс прежнего `sources.py` и их параметры.
 SURFACE = {
     "enabled": [], "permitted": [], "with_money": [], "query": [], "received": ["left", "right"],
-    "month_letters": ["start", "end", "book"], "extract": ["row", "chats", "own"],
+    "month_letters": ["start", "end", "book"], "new_bank_letters": ["start", "end", "since"],
+    "extract": ["row", "chats", "own"],
     "place_quotes": ["items"], "foreign": ["item"], "fold": ["items", "decided"],
     "group_key": ["item", "record"], "bind_recipient": ["item", "code"], "rule_for": ["item", "record", "state"],
     "merge_evidence": ["merged", "item"], "signature": ["item"], "moved": ["item"], "saved_ids": ["rows"],

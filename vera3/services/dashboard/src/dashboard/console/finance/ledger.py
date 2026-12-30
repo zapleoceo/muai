@@ -102,7 +102,7 @@ class Record(BaseModel):
 async def active_day() -> str:
     """До первого запуска сохраняем прежние правила подсчёта."""
     point = await st.find(*AUTOSTART)
-    return point["day"] if point else "9999-12-31"
+    return (point or {}).get("day") or "9999-12-31"
 
 
 async def provisional(body: dict) -> None:
