@@ -116,9 +116,14 @@ async def test_completed_read_expires_and_new_revision_bypasses_cache(monkeypatc
     assert await shared.get(8, read) == 3
 
 
-async def test_poll_snapshot_shares_and_invalidates_on_a_journal_event(sqlite_db) -> None:
+@pytest.mark.parametrize(("ttl", "again"), [(2.5, 1), (0, 2)])
+async def test_poll_snapshot_shares_and_invalidates_on_a_journal_event(
+    sqlite_db, monkeypatch, ttl, again,
+) -> None:
+    now = utc_naive_now()
+    monkeypatch.setattr("dashboard.poll_read.utc_naive_now", lambda: now)
     qid = await seed_tasks()
-    snapshot, read = PollRead[int](), Slow()
+    snapshot, read = PollRead[int](ttl=ttl), Slow()
     first = asyncio.create_task(snapshot.get(read))
     await read.running(1)
     second = asyncio.create_task(snapshot.get(read))
@@ -126,6 +131,6 @@ async def test_poll_snapshot_shares_and_invalidates_on_a_journal_event(sqlite_db
         await asyncio.sleep(0)
     read.free.set()
     assert await asyncio.gather(first, second) == [1, 1]
-    assert await snapshot.get(read) == 1
+    assert await snapshot.get(read) == again
     await questions.answer(room="main", task_id="T-held", qid=qid, text="vera.example")
-    assert await snapshot.get(read) == 2
+    assert await snapshot.get(read) == again + 1
