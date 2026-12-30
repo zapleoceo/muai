@@ -40,6 +40,7 @@ from dashboard.console import (
     sniffer_connectors,
     studio,
     studio_tasks,
+    threads_routes,
     whatsapp,
 )
 from dashboard.console.department import api as department
@@ -95,6 +96,6 @@ def mount_console(app: FastAPI) -> None:
                    department.router, documents.router, automation.router, inbox.router, connectors.router, office_journal.router, office_telemetry.router,
                    session_release.router, machine_leads_api.router, personal_keepers_api.router, listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,
                    prefs.router, family_api.router, family_public.router, hub_api.router, sniffer.router, sniffer_connectors.router,
-                   library.router, *vera_routers):
+                   library.router, threads_routes.callbacks, *vera_routers):
         app.include_router(router)
     app.mount("/console/static", BuildStatic(directory=STATIC_DIR), name="console-static")

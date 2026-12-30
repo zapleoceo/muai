@@ -5,7 +5,7 @@ import { h } from "../dom.js";
 export function threadsPanel() {
   const status = h("p", {}, "Проверяем подключение Threads…");
   const secret = h("input", {type:"password", autocomplete:"new-password", "aria-label":"Секретный ключ Threads"});
-  const result = h("div", {class:"stack", role:"status"});
+  const result = h("div", {class:"stack", role:"status", "aria-label":"Результат проверки Threads"});
   const connect = h("button", {type:"button", onclick:async () => {
     connect.disabled = true;
     try { location.assign((await api.threadsConnect()).url); }

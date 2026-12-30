@@ -10,8 +10,8 @@ import time
 import httpx
 import pytest
 import pytest_asyncio
+from console_kit import console_app
 from dashboard.console import session, threads_routes
-from fastapi import FastAPI
 from threads_kit import ThreadsServer
 from vera_shared.threads import repo
 from vera_shared.threads.api import CALLBACK, ThreadsAPI
@@ -31,8 +31,7 @@ def signed(user: str = "42", secret: str = "app-secret-value", algorithm: str = 
 @pytest_asyncio.fixture
 async def routes(sqlite_db, monkeypatch):
     monkeypatch.setenv("HUB_SECRET_KEY", "test-key-" * 8)
-    app = FastAPI()
-    app.include_router(threads_routes.router)
+    app = console_app()
     app.dependency_overrides[session.require_console] = lambda: None
     server = ThreadsServer()
     async with server.client() as provider:
@@ -98,11 +97,15 @@ async def test_signed_callbacks_delete_token_without_console_session(routes, end
         assert (await client.get("/console/threads/delete?confirmation=unknown")).status_code == 404
 
 
+@pytest.mark.parametrize("endpoint", ["deauthorize", "delete"])
+@pytest.mark.parametrize("owner", [False, True])
 @pytest.mark.parametrize("value", ["", "broken", signed(secret="wrong"), signed(algorithm="none")])
-async def test_invalid_meta_signature_does_not_delete_credentials(routes, value):
-    _, client, _ = routes
+async def test_invalid_meta_signature_does_not_delete_credentials(routes, endpoint, owner, value):
+    app, client, _ = routes
+    if not owner:
+        app.dependency_overrides.pop(session.require_console)
     await repo.swap(repo.APP, 0, {"secret": "app-secret-value"})
     await repo.swap(repo.GRANT, 0, {"access_token": "long-token", "user_id": "42"})
-    response = await client.post("/console/threads/delete", data={"signed_request": value})
+    response = await client.post("/console/threads/" + endpoint, data={"signed_request": value})
     assert response.status_code == 403
     assert (await repo.snapshot(repo.GRANT))[1]["access_token"] == "long-token"

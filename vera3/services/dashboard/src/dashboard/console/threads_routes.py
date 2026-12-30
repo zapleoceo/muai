@@ -18,6 +18,8 @@ from dashboard.console import actions, session
 from dashboard.console.department.threads_tools import enable_editor
 
 router = APIRouter(prefix="/console/threads")
+# Meta sends signed requests without a console session. OAuth return stays owner-only.
+callbacks = APIRouter(prefix=router.prefix)
 OWNER = [Depends(session.require_console)]
 WRITE = [*OWNER, Depends(actions.require_same_origin)]
 COOKIE = "vera_threads_oauth"
@@ -96,13 +98,13 @@ async def meta_user(request: Request) -> str:
         raise HTTPException(403, str(exc)) from None
 
 
-@router.post("/deauthorize")
+@callbacks.post("/deauthorize")
 async def deauthorize(request: Request) -> dict[str, bool]:
     await service.revoke(await meta_user(request))
     return {"success": True}
 
 
-@router.post("/delete")
+@callbacks.post("/delete")
 async def delete(request: Request) -> dict[str, str]:
     await service.revoke(await meta_user(request))
     code = secrets.token_urlsafe(24)
@@ -111,7 +113,7 @@ async def delete(request: Request) -> dict[str, str]:
             "confirmation_code": code}
 
 
-@router.get("/delete", response_class=PlainTextResponse)
+@callbacks.get("/delete", response_class=PlainTextResponse)
 async def deletion_status(confirmation: str = "") -> str:
     if len(confirmation) != 32:
         raise HTTPException(404)

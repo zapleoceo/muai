@@ -32,7 +32,7 @@ async def test_tools_typed_write_classification_and_switch(sqlite_db, monkeypatc
     monkeypatch.setattr(service, "call", call)
     assert factories.is_write("threads.publish")
     assert not factories.is_write("threads.profile")
-    with pytest.raises(HTTPException, match="") as caught:
+    with pytest.raises(HTTPException, match="Включите коннектор Threads") as caught:
         await factories.execute("threads.publish", {"text": "Post"}, "operation")
     assert caught.value.status_code == 409
     call.assert_not_awaited()
