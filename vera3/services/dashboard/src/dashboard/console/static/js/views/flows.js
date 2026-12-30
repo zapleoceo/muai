@@ -17,11 +17,19 @@ function route(ctx,p){
   return box("route",...p.steps.flatMap((s,i)=>[i>0&&span(p.steps[i-1].review?"✓ →":"→","edge"),
     button(box("row",face(s.agent),span(name(ctx,s.agent))),()=>ctx.profile(person(ctx,s.agent)),"path-node")]));
 }
-function changePlan(ctx,p,key){
+function closeOnRoute(editor){
+  const dialog=editor.closest("dialog"), close=()=>dialog.close();
+  window.addEventListener("hashchange",close,{once:true});
+  dialog.addEventListener("close",()=>window.removeEventListener("hashchange",close),{once:true});
+}
+function changePlan(ctx,p,key,parent){
   const archive=key==="archive",title=archive?"Архивировать":"Отключить расписание";
-  modal(title+"?",form(title,async close=>{
-    await api("studio/plans/"+p.id+"/"+key,{rev:p.rev});if(!close())return;ctx.reload();toast(archive?"Процесс в архиве":"Автозапуск выключен");
+  const confirm=parent?dialogSheet:modal;
+  const editor=confirm(title+"?",form(title,async close=>{
+    await api("studio/plans/"+p.id+"/"+key,{rev:p.rev});if(!close())return;
+    parent?.close();ctx.reload();toast(archive?"Процесс в архиве":"Автозапуск выключен");
   },box("note",p.title+". Следующие шаги уже запущенных цепочек этой версии будут остановлены. Журнал сохранится.")));
+  if(parent)closeOnRoute(editor);
 }
 function launch(ctx,p){
   const request_id=crypto.randomUUID();
@@ -85,25 +93,20 @@ export function editFlow(ctx,p,first,preset){
     }));
   }
   draw();
-  const owner=p?null:ctx.windows.get(ctx.focus()), section=owner?.section, route=location.hash;
-  const openEditor=p?modal:dialogSheet;
-  const editor=openEditor(p?"Настройка процесса":"Новый процесс",form("Сохранить процесс",async close=>{
+  const owner=ctx.windows.get(ctx.focus()), section=owner?.section, route=location.hash;
+  const editor=dialogSheet(p?"Настройка процесса":"Новый процесс",form("Сохранить процесс",async close=>{
     const timed=trigger.value!=="manual";
     const body={title:title.value.trim(),rev:p?.rev||0,steps,trigger:trigger.value,
       ...timing.values(trigger.value,timed),priority:priority.value,enabled:timed&&enabled.checked};
     await api("studio/plans/"+id,body);
-    const current=p||(ctx.windows.get(ctx.focus())===owner&&owner?.section===section&&location.hash===route);
+    const current=ctx.windows.get(ctx.focus())===owner&&owner?.section===section&&location.hash===route;
     if(!close()||!current)return;
     ctx.reload();ctx.open("flows");toast("Процесс сохранён");
   },label("Название",title),p&&stale(ctx,p)&&box("note","Проверьте состав и права. При сохранении будут использованы текущие версии сотрудников."),
     stepsNode,add,box("cols",label("Периодичность",trigger),label("Приоритет",priority)),scheduleNode,
-    p&&button("В архив",()=>changePlan(ctx,p,"archive"),"text danger")));
-  if(!p){
-    const dialog=editor.closest("dialog"), closeOnRoute=()=>dialog.close();
-    window.addEventListener("hashchange",closeOnRoute,{once:true});
-    dialog.addEventListener("close",()=>window.removeEventListener("hashchange",closeOnRoute),{once:true});
-    title.focus();
-  }
+    p&&button("В архив",()=>changePlan(ctx,p,"archive",editor.closest("dialog")),"text danger")));
+  closeOnRoute(editor);
+  title.focus();
 }
 function runLine(ctx,r){
   return h("button",{class:"record",onclick:()=>showRun(ctx,r)},box("copy",h("b",{},r.title),
