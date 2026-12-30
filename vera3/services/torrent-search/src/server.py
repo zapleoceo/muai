@@ -28,7 +28,7 @@ async def _find(query: str, limit: int) -> tuple[list[Any], list[Any]]:
     enabled = _enabled()
     keys = [INDEX_KEYS[source] for source in enabled if source in INDEX_KEYS]
 
-    async def indexes(text: str, maximum: int) -> tuple[list[Any], list[Any]]:
+    async def indexes(text: str, _limit: int) -> tuple[list[Any], list[Any]]:
         if not keys:
             return [], []
         rows, outcomes = await search_torrents_detailed(text.lower(), keys)
