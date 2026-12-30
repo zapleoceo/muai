@@ -125,9 +125,10 @@ async def test_board_number_updates_without_covering_title(served, chromium):
           const title = card.querySelector(".title").getBoundingClientRect();
           const box = number.getBoundingClientRect();
           return [empty, number.textContent, title.right <= box.left, box.top < title.bottom,
-            box.right <= card.getBoundingClientRect().right];
+            box.right <= card.getBoundingClientRect().right,
+            card.querySelector(".klast").textContent.includes("№222222")];
         }""")
-        assert result == [True, "№123456", True, True, True]
+        assert result == [True, "123456", True, True, True, True]
         assert not errors
     finally:
         await page.close()
