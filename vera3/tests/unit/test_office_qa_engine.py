@@ -960,10 +960,10 @@ async def test_start_lost_by_the_worker_is_taken_over(engine, github, monkeypatc
     assert await state() == "qa_passed"
 
 
-async def test_role_is_registered_and_off_by_default(monkeypatch):
+async def test_the_console_never_starts_the_role(monkeypatch):
     from dashboard.app import app
-    monkeypatch.delenv("OFFICE_QA_ENGINE", raising=False)
-    assert app and roles.ROLES["otk"] is office_qa_role.ROLE and not office_qa_role.ROLE.enabled()
+    monkeypatch.setenv("OFFICE_QA_ENGINE", "1")
+    assert app and "pm" in roles.ROLES and office_qa_role.ID not in roles.ROLES
     assert office_qa.PART == 60_000
 
 

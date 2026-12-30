@@ -136,11 +136,8 @@ async def inbox(
              "exclude_system": True}
     result = (await room_inbox_wait(ctx, timeout_s=wait_seconds, pool=pool, **query) if wait_seconds
               else await room_inbox(ctx, **query))
-    review = {task: state["state"] for task, state in (result.get("development_qa") or {}).items()}
     return {"ok": True, "messages": [short_message(message) for message in result["messages"]],
-            **filled({"more": result["more"] or None, "review": review,
-                      "review_note": new_names(result.get("qa_instruction") or ""),
-                      "next": new_names(result.get("next_step") or "")}),
+            **filled({"more": result["more"] or None, "next": new_names(result.get("next_step") or "")}),
             **passport_hint(result)}
 
 

@@ -171,8 +171,6 @@ async def room_inbox(
                                          task_id=task_id, session=session,
                                          reserved=configured_agents())
     mine = await queue_list.held_by(room=_room(room), agent=me)
-    from vera_shared.room.qa_queue import instructions
-    qa = await instructions(room, mine)
     viewed = messages_view(items, max_body_chars)
     safe_cursor = (since_id is None and after_id is None and to is None and
                    kind is None and task_id is None and not exclude_system and
@@ -183,11 +181,6 @@ async def room_inbox(
     if include_rules or first_read or policy.get("rules_outdated"):
         policy["rules"] = office_rules.snapshot()
     return {"agent": me, "consumer": consumer, "room": room, **policy,
-            **({"development_qa": qa, "qa_instruction": (
-                "Проверки кода в ОТК нет: выпуск и закрытие ждут только зелёный CI. "
-                "Сдача PR через room_task_qa_submit запускает выпуск. "
-                "Если PR уже слит в master, повторно не сливайте и не выкладывайте: проверьте прод и закройте карточку."
-            )} if qa else {}),
             "messages": viewed,
             "cursor": cursor,
             "next_cursor": (items[-1]["id"] if items else cursor) if safe_cursor else None,

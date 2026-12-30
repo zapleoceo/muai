@@ -739,7 +739,7 @@ async def test_hand_in_survives_a_progress_note_and_a_lost_lease(sqlite_db, hub,
 
 
 async def _submit(repo: str = "muai") -> dict:
-    return await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo=repo, pr=7, sha=SHA)
+    return await qa_submit.hand_in(room="main", task_id="t1", agent="claude", fencing_token=1, repo=repo, pr=7, sha=SHA)
 
 
 async def _held(db, *, project: str = "muai", refs: tuple[str, ...] = ()) -> None:
@@ -754,29 +754,37 @@ async def _held(db, *, project: str = "muai", refs: tuple[str, ...] = ()) -> Non
     await _record(db, "claimed", fencing_token=1)
 
 
+async def _qa_events(db) -> list[str]:
+    async with db() as s:
+        return list(await s.scalars(select(RoomTaskEventRow.kind).where(RoomTaskEventRow.kind.like("qa_%"))))
+
+
 @pytest.mark.parametrize("case", ["submit", "submit_then_review", "old_ref", "old_ref_then_review"])
-async def test_pr_submitted_to_qa_is_released_without_a_verdict(sqlite_db, hub, case) -> None:
-    """В карточке мог остаться прежний PR: выходит тот, что назван в сдаче."""
+@pytest.mark.parametrize("engine", ["0", "1"])
+async def test_handed_in_pr_is_released_without_a_review(sqlite_db, hub, monkeypatch, case, engine) -> None:
+    """В карточке мог остаться прежний PR: выходит тот, что назван в сдаче. Проверки кода нет при любом ключе."""
+    monkeypatch.setenv("OFFICE_QA_ENGINE", engine)
     await _held(sqlite_db, refs=("muai/pull/5",) if case.startswith("old_ref") else ())
     assert (await _submit())["status"] == "qa_not_required"
-    assert not await _events(sqlite_db, "qa_submitted")
     if case.endswith("then_review"):
         await _record(sqlite_db, "review")
     hub.run("success")
     await _ticks(hub, 2)
     assert hub.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+    assert not await _qa_events(sqlite_db)
 
 
 @pytest.mark.parametrize("rule", ["muai", "muai#7", "muai#8", ""])
-async def test_only_a_pr_outside_the_release_goes_to_qa(sqlite_db, monkeypatch, rule) -> None:
-    """PR под автовыпуском виден в карточке и без заявки в ОТК, повторная сдача ссылку не удваивает."""
+async def test_a_pr_outside_the_release_is_linked_and_never_reviewed(sqlite_db, monkeypatch, rule) -> None:
+    """Сданный PR виден в карточке и без автовыпуска: по ссылке его находят доска и письма CI. Повтор её не удваивает."""
     monkeypatch.setenv(ENV, rule)
     await _held(sqlite_db)
     answers = [await _submit(), await _submit()]
-    released = rule in ("muai", "muai#7")
-    assert {a["status"] for a in answers} == {"qa_not_required" if released else "qa_submitted"}
-    assert len(await _events(sqlite_db, "qa_submitted")) == (0 if released else 1)
-    assert [r["ref"].rpartition("/")[2] for r in (await _card(sqlite_db)).refs or ()] == (["7"] if released else [])
+    assert {a["status"] for a in answers} == {"qa_not_required"}
+    assert {"release" in a for a in answers} == {rule in ("muai", "muai#7")}
+    assert not await _qa_events(sqlite_db)
+    assert [r["ref"].rpartition("/")[2] for r in (await _card(sqlite_db)).refs or ()] == ["7"]
+    assert [e.data["sha"] for e in await _events(sqlite_db, "metadata_updated")] == [SHA, SHA]
 
 
 async def test_server_executor_continues_the_pr_submitted_to_the_release(sqlite_db, hub) -> None:
@@ -792,7 +800,7 @@ async def test_server_executor_continues_the_pr_submitted_to_the_release(sqlite_
 
 async def test_new_ref_after_a_submission_is_a_later_hand_in(sqlite_db, hub) -> None:
     await _held(sqlite_db)
-    await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=5, sha=SHA)
+    await qa_submit.hand_in(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=5, sha=SHA)
     async with sqlite_db() as s:
         await s.execute(update(RoomTaskRow).values(refs=validate_refs(
             [{"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/7"}])))
@@ -845,7 +853,7 @@ async def test_same_sha_submitted_again_after_a_return_is_a_new_hand_in(sqlite_d
 async def _next_pr(hub: Hub, conclusion: str | None = None) -> dict:
     """Прежний держатель сдаёт PR 8 со своим старым номером захвата. → его прогон CI."""
     hub.undo = _pull(8, UNDO)  # второй PR, который знает Hub
-    answer = await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=8, sha=UNDO)
+    answer = await qa_submit.hand_in(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=8, sha=UNDO)
     assert "все её PR" in answer["release"]
     return hub.run(conclusion, sha=UNDO, full=False)
 
@@ -878,7 +886,7 @@ async def test_next_pr_outside_the_release_rule_does_not_keep_the_card(sqlite_db
     monkeypatch.setenv("OFFICE_AUTO_RELEASE", "muai#7")
     deploy = await _waits_for_deploy(sqlite_db, quick)
     await _next_pr(quick)
-    await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=9, sha=UNDO)
+    await qa_submit.hand_in(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=9, sha=UNDO)
     now = cards.utc_naive_now()
     monkeypatch.setattr(cards, "utc_naive_now", lambda: now)
     await _ticks(quick, 2)
@@ -932,7 +940,7 @@ async def test_red_next_pr_neither_stops_the_first_nor_closes_the_card(sqlite_db
     assert [m.to_agent for m in told] == ["claude"] and "PR #8: CI красный" in told[0].body
     if fixed:
         second.update(conclusion="success")
-        await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=8, sha=UNDO)
+        await qa_submit.hand_in(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=8, sha=UNDO)
         await _ticks(quick, 2)
     deploy.update(status="completed", conclusion="success")
     await _ticks(quick, 2)
@@ -960,7 +968,7 @@ async def test_failure_of_the_first_pr_is_not_lost_when_the_next_one_is_out(sqli
 async def test_only_the_former_holder_adds_a_pr(sqlite_db, quick, wrong) -> None:
     await _waits_for_deploy(sqlite_db, quick)
     with pytest.raises(StaleLease):
-        await qa_submit.submit(**{"room": "main", "task_id": "t1", "agent": "claude", "fencing_token": 1, "repo": "muai",
+        await qa_submit.hand_in(**{"room": "main", "task_id": "t1", "agent": "claude", "fencing_token": 1, "repo": "muai",
                                   "pr": 8, "sha": UNDO, **wrong})
 
 

@@ -30,6 +30,8 @@ _LOCAL = {
     **{"role:vera:" + key: row[0] for key, row in ROLES.items()},
     "tool:sniffer:sniffer": "SnifferBot",
 }
+#: Проверка кода отключена (docs/office-qa.md): роль и её инструмент не показываем, пока у них нет выданного доступа.
+_RETIRED = ("role:vera:otk", "tool:vera:otk")
 _SOURCES = {key: BY_KEY[key].title for key in connectors._MODELS}
 _SOURCES.update({"listener": "Listener", "whatsapp": "WhatsApp", "zalo": "Zalo"})
 
@@ -104,8 +106,9 @@ async def catalogue(response: Response) -> dict:
     entries.extend({"id": "source:" + key, "title": title, "enabled": False, "state": "needs_setup",
                     "reason": "Это источник входящих. Для вызова агентом нужен отдельный инструмент MCP."}
                    for key, title in _SOURCES.items())
-    return {"connectors": entries, "subjects": [_subject(k, label, docs, inventory)
-                                                for k, label in subjects.items()], "unavailable": unavailable}
+    return {"connectors": entries, "unavailable": unavailable,
+            "subjects": [_subject(k, label, docs, inventory) for k, label in subjects.items()
+                         if k not in _RETIRED or docs.get(k, {}).get("allow")]}
 
 
 def _change(subject: str, connector: str, grant: bool, doc: dict, row: Upstream) -> dict:

@@ -30,17 +30,15 @@ async def room_task_qa_submit(task_id: Ident, fencing_token: Positive, repo: Rep
                               pr: Positive, sha: Sha, ctx: Context, room: Room = "main",
                               instance: Instance = None) -> dict[str, Any]:
     """Сдать PR: сервер сольёт его по зелёному CI, выложит и закроет карточку, проверки кода нет. Карточку уже держит
-    office-release: следующий её PR сдай с прежним fencing_token. Где автовыпуск выключен, PR уходит в ОТК за советом."""
+    office-release: следующий её PR сдай с прежним fencing_token."""
     lease: dict[str, Any] = {"room": _room(room), "task_id": task_id, "agent": client_of(ctx),
                             "fencing_token": fencing_token, "repo": repo, "instance": instance}
     head, draft = await last_sha(repo, pr, sha) if await qa_submit.may_read_pr(**lease) else (sha, False)
-    result = await qa_submit.submit(**lease, pr=pr, sha=head)
+    result = await qa_submit.hand_in(**lease, pr=pr, sha=head)
     if head != sha:
         result |= {"sha": head, "note": "Сдан последний SHA этого PR на GitHub."}
     if draft:
         result["draft"] = "PR в черновике: чтобы сервер его слил, сними черновик: gh pr ready."
-    if result.pop("urgent", False):
-        wake_review()
     return result
 
 
@@ -98,6 +96,6 @@ async def qa_delivery(task_id: Ident, revision: Positive, sha: Sha, merge: Sha, 
     return await qa_release.delivery(_room("main"), task_id, revision, sha, merge, tree, ci, deploy, probe)
 
 
-QA_ROOM_TOOLS = (room_task_qa_submit, room_task_qa_available, room_task_qa_take, room_task_qa_verdict,
-                 room_task_qa_no_code)
+# Ручной проверки кода нет: остальные инструменты этого файла серверу не выданы.
+QA_ROOM_TOOLS = (room_task_qa_submit,)
 QA_WORKER_TOOLS = (qa_pending, qa_check, qa_delivery)

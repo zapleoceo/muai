@@ -188,7 +188,7 @@
 | [pm-release-fairness.md](./pm-release-fairness.md) | Очерёдность проверки PR в ожидании выпуска |
 | [tasks/office-pm-completion-agents-tokens-20261228.md](./tasks/office-pm-completion-agents-tokens-20261228.md) | Проверка результата и следующего действия в Офисе |
 | [tasks/muai-pm-full-task-pipeline-audit-fix-20261230.md](./tasks/muai-pm-full-task-pipeline-audit-fix-20261230.md) | Аудит маршрутов PM от приёма до закрытия |
-| [office-qa.md](./office-qa.md) | ОТК разработки |
+| [office-qa.md](./office-qa.md) | ОТК разработки: отключён, сдача PR идёт сразу в выпуск |
 | [ci-incident-routing.md](./ci-incident-routing.md) | Когда сбой GitHub Actions становится задачей Офиса |
 | [evidence/ci-flaky-tests-20261229.md](./evidence/ci-flaky-tests-20261229.md) | Нестабильные тесты CI, 29.12.2026: разбор |
 | [office-auto-release.md](./office-auto-release.md) | Выпуск по зелёному CI без выпускающего: слияние, выкладка, отмена упавшего, закрытие карточки |

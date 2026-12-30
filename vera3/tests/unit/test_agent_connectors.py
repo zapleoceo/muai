@@ -165,9 +165,9 @@ async def test_catalogue_groups_calls_and_hides_inactive_profiles(sqlite_db, mon
     async with client(console_app()) as api:
         rows = await read(api)
         assert "persona:inactive" not in rows
-        assert {k for k in rows if k.startswith("role:")} == {"role:vera:" + k for k in ROLES}
+        assert {k for k in rows if k.startswith("role:")} == {"role:vera:" + k for k in ROLES} - {"role:vera:otk"}
         calls = {k.removeprefix("tool:vera:"): r for k, r in rows.items() if k.startswith("tool:vera:")}
-        assert set(calls) == set(CATALOG)
+        assert set(calls) == set(CATALOG) - {"otk"}  # проверка кода отключена: роль и её инструмент не показаны
         assert {k for k, r in calls.items() if r["connector_reader"]} == {
             "search", "agent-loop", "draft", "translate"}
         for key, row in calls.items():

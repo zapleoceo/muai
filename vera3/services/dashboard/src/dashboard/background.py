@@ -8,7 +8,6 @@ from vera_shared import flags
 
 from dashboard import dependency_ready, watchdog_loop
 from dashboard.console import (
-    office_qa_role,
     office_telemetry,
     pm_server_role,
     prompt_nightly,
@@ -26,7 +25,7 @@ from dashboard.loops import Spec
 
 LONG_S = 7200  # ночные проходы ждут модель подолгу
 
-for role in (office_qa_role.ROLE, financier_role.ROLE, pm_server_role.ROLE):
+for role in (financier_role.ROLE, pm_server_role.ROLE):
     roles.register(role)
 
 

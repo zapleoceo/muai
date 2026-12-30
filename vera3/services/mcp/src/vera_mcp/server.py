@@ -48,7 +48,6 @@ from vera_mcp.office_routes import office_app
 from vera_mcp.presence_route import PRESENCE_PATH, presence
 from vera_mcp.pult_tools import pult_call, pult_catalog
 from vera_mcp.qa_tools import QA_ROOM_TOOLS, QA_WORKER_TOOLS
-from vera_mcp.qa_worker import review_running
 from vera_mcp.read_tools import READ_TOOLS
 from vera_mcp.request_log import RequestLogMiddleware
 from vera_mcp.room_admission import require_executor
@@ -258,7 +257,7 @@ def build_app(*, wiki_media: PrivateMedia | None = None) -> Starlette:
         async with (vera.session_manager.run(), room.session_manager.run(),
                     telegram.session_manager.run(), telegram_hub.session_manager.run(),
                     google.session_manager.run(), wiki.session_manager.run(), qa.session_manager.run(),
-                    delivery_running(), cloud_pickup_running(), review_running()):
+                    delivery_running(), cloud_pickup_running()):
             yield
 
     app = Starlette(routes=[Mount("/office/v1", app=office_app()),
