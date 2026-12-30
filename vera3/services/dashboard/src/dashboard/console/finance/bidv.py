@@ -10,6 +10,8 @@ from typing import Literal
 
 from vera_shared.money.amounts import parse_money
 
+from dashboard.console.finance import own_accounts
+
 TRANSFER = re.compile(r"(?:interbank|win?thin bidv) transfer receipt", re.I)
 CARD = re.compile(r"BIDV - THÔNG BÁO (?P<refund>HOÀN TRẢ |HỦY )?GIAO DỊCH THẺ (?:KHÔNG )?THÀNH CÔNG", re.I)
 REFUSED = re.compile(r"không\s+thành\s+công|\bunsuccess|\bnot\s+successful", re.I)
@@ -26,6 +28,7 @@ APPROVAL = re.compile(r"\bapproval\s+code\s*:\s*([a-z0-9]{4,12})\b", re.I)
 BENEFICIARY = re.compile(r"\bbeneficiary\s+name\s*:\s*(.{2,80}?)\s+số\s+tài\s+khoản", re.I | re.S)
 DEBITED = re.compile(r"\bdebit\s+account\s*:\s*(\w+)", re.I)
 CREDITED = re.compile(r"\bbeneficiary\s+account(?:/\s*card\s+number)?\s*:\s*(\S+)", re.I)
+TYPE = re.compile(r"\btransaction\s+type\s*:\s*(.{2,60}?)\s+số\s+tiền", re.I | re.S)
 SHOP = re.compile(r"\btại/\s*at\s*:\s*(.{2,80}?)\s+(?:mã|trạng\s+thái)\s+giao\s+dịch", re.I | re.S)
 
 #: Время в письмах вьетнамское. Письма приходят и через неделю, поэтому месяц ищем с запасом.
@@ -51,6 +54,7 @@ class Letter:
     target: str = ""
     code: str = ""  # код подтверждения карты или номер перевода: тот же стоит в выписке
     card: str = ""  # последние 4 цифры карты
+    cash: bool = False  # снятие наличных
 
 
 def _text(pattern: re.Pattern, body: str) -> str:
@@ -94,7 +98,7 @@ def _transfer(body: str, matches: list[re.Match]) -> Letter | None:
         return None
     first, second, fee = found
     number = REFERENCE.search(body, 0, matches[first].start())
-    # Имена сторон не доказывают, чьи счета: без подтверждённого номера решает человек.
+    # Имена сторон не доказывают, чьи счета: перевод это или расход, решает `movement` по номерам.
     return Letter("unknown", first, frozenset(i for i in (second, fee) if i is not None), fee=fee,
                   when=_when(body), party=_text(BENEFICIARY, body),
                   account=_text(DEBITED, body), target=_text(CREDITED, body),
@@ -111,7 +115,7 @@ def _card(body: str, title: re.Match, matches: list[re.Match]) -> Letter | None:
     reference = f"bidv-card:{card}:{code}:{when.isoformat()}" if when and card and code else ""
     return Letter("refund" if title["refund"] else "expense", amounts[0], reference=reference,
                   when=when, party=_text(SHOP, body), account=card,
-                  code=code, card=card[-4:] if card[-4:].isdigit() else "")
+                  code=code, card=card[-4:] if card[-4:].isdigit() else "", cash=own_accounts.withdrawn(_text(TYPE, body)))
 
 
 def fingerprint(mailbox: str, number: str) -> str:
@@ -122,14 +126,25 @@ def fingerprint(mailbox: str, number: str) -> str:
 
 def owned(book: list[dict]) -> frozenset[str]:
     """Свои счета видны по журналу: правка, отмена или архив подтверждения действуют сразу, спор снимает доверие."""
-    live = [r for r in book if r.get("account_key") and not r["archived"] and not r.get("reopened")]
-    own = {r["account_key"] for r in live if r.get("account_owner") == r.get("payer") == "self"}
-    return frozenset(own - {r["account_key"] for r in live if r.get("account_owner") == "other"})
+    return own_accounts.read(book).own
 
 
 def between_own(letter: Letter, mailbox: str, own: frozenset[str]) -> bool:
     """Свой перевод доказывают только оба номера. Незнакомый получатель может оказаться другим своим счётом."""
     return letter.kind == "unknown" and {fingerprint(mailbox, n) for n in (letter.account, letter.target)} <= own
+
+
+def movement(letter: Letter, mailbox: str, own: frozenset[str]) -> str:
+    """Вид операции. Письмо приходит тому, с чьего счёта ушли деньги: не свой перевод и не снятие — это расход."""
+    if letter.cash and letter.kind == "expense" or between_own(letter, mailbox, own):
+        return "transfer"
+    return "expense" if letter.kind == "unknown" else letter.kind
+
+
+def route(letter: Letter | None, mailbox: str) -> dict[str, str | bool]:
+    """Куда ушли деньги: наличные или счёт назначения, его отпечаток и последние цифры для названия."""
+    target = letter.target if letter else ""
+    return {"cash": bool(letter and letter.cash), "target_key": fingerprint(mailbox, target), "target_end": target[-4:]}
 
 
 def official(sender: str) -> bool:

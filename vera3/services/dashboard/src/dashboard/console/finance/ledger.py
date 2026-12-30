@@ -96,6 +96,11 @@ class Record(BaseModel):
         return data
 
 
+def foreign(row: dict) -> bool:
+    """Чужие деньги: владелец прямо назвал другого плательщика или чужой счёт."""
+    return "other" in (row.get("payer"), row.get("account_owner"))
+
+
 def today() -> date:
     return datetime.now(st.TZ).date()
 
@@ -177,8 +182,7 @@ def _recurring(rows: list[dict], start: date) -> list[dict]:
     groups = defaultdict(dict)
     scheduled = set()
     for row in rows:
-        if (row["archived"] or row.get("payer", "self") != "self"
-                or row.get("account_owner", "self") != "self" or not row.get("account")):
+        if row["archived"] or foreign(row) or not row.get("account"):
             continue
         key = (row["title"].casefold(), row["account"].casefold(), row["currency"], Decimal(row["amount"]))
         if row.get("repeat") == "monthly":
@@ -238,7 +242,7 @@ def dashboard(rows: list[dict], month: str, uncounted: frozenset[str] = frozense
             shown.append(r)
         if ref(r) in uncounted:
             continue
-        if r.get("payer", "self") != "self" or r.get("account_owner", "self") != "self":
+        if foreign(r):  # неизвестный счёт считается: владельца о нём спросят (`own_accounts`)
             if planned and not actual:
                 pending.append(r)
             continue

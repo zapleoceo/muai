@@ -9,7 +9,7 @@ export const money = (v, code) => digits.format(v) + " " + code;
 export const date = value => value.split("-").reverse().join(".");
 /** Сегодня по UTC+7, как `ledger.today`. */
 export const now = () => new Date(Date.now() + 7*3600000).toISOString().slice(0,10);
-export const personal = r => (!r.payer || r.payer==="self") && (!r.account_owner || r.account_owner==="self");
+export const personal = r => r.payer!=="other" && r.account_owner!=="other";
 export const stopped = r => !r.leftover&&["declined","hold","offer"].includes(r.classification);
 /** «Ноябрь 2026» для выбора месяца ручного журнала. */
 export const monthTitle = month => new Date(month+"-01T12:00:00Z").toLocaleDateString("ru-RU",

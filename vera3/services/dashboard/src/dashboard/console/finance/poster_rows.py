@@ -14,12 +14,17 @@ from vera_shared.finance.deposit_repo import (
     TOPUP,
 )
 
-from dashboard.console.finance import poster_names, poster_owner
+from dashboard.console.finance import own_accounts, poster_names, poster_owner
 
 _METHODS = {"cash": "наличными", "card": "картой", "cash+card": "наличными и картой", "account": "по безналу"}
-SPENT = "spent"  # оплата с депозита: расход владельца, входит в суммы
-CASH = "Наличные"
+SPENT = "spent"  # оплата с депозита или наличными: расход владельца, входит в суммы
+CASH = own_accounts.CASH
 _COUNTED = (None, "bank", "transfer_hint")  # статусы строки банка или журнала, чьи деньги уже двинулись
+
+
+def _cash_order(row: dict) -> bool:
+    """Заказ, оплаченный наличными: других следов у этих денег нет, расход считается здесь. Карту считает её банк."""
+    return row["op"] == ORDER and row["method"] == "cash"
 
 
 def _note(op: str, row: dict, mine: bool | None) -> str:
@@ -33,7 +38,7 @@ def _note(op: str, row: dict, mine: bool | None) -> str:
     if not mine:
         return "Не ваша операция · нигде не учтена"
     return {OP_TYPE: "Оплата с депозита · расход",
-            ORDER: "Заказ без оплаты" if row["method"] == "free" else f"Заказ оплачен: {how} · справочно, в расходы не входит",
+            ORDER: "Заказ без оплаты" if row["method"] == "free" else "Заказ оплачен наличными · расход" if _cash_order(row) else f"Заказ оплачен: {how} · справочно, в расходы не входит",
             TOPUP: f"Депозит: {how} · перевод между своими деньгами, в доходы и расходы не входит",
             DIVIDEND: f"Дивиденды: {how} · справочно, в доходы не входит"}[op]
 
@@ -70,7 +75,7 @@ def item(row: dict, owner: poster_owner.Owner) -> dict:
             direction = "income" if amount > 0 else "expense"
     moved = direction == "transfer"
     return {"id": f"deposit:{row['id']}", "movement_day": str(row["day"]), "day": str(row["day"]),
-            "account": poster_names.ACCOUNT if op in (OP_TYPE, TOPUP) else poster_names.CAFE_ACCOUNT, "currency": row["currency"],
+            "account": CASH if _cash_order(row) else poster_names.ACCOUNT if op in (OP_TYPE, TOPUP) else poster_names.CAFE_ACCOUNT, "currency": row["currency"],
             "amount": format(abs(amount), "f"),
             "sign": "" if direction == "unknown" else "+" if amount > 0 else "−",
             "kind": op, "title": title, "note": note, "poster_direction": direction,
@@ -78,7 +83,7 @@ def item(row: dict, owner: poster_owner.Owner) -> dict:
             "seen": poster_owner.fingerprint(row) if cafe else "",
             "account_source": "Poster", "account_owner": "self" if mine else "unknown", "origin": "deposit",
             "status": "unknown" if unknown else "cancelled" if not (live and mine)
-            else SPENT if op == OP_TYPE and amount else "reference",
+            else SPENT if (op == OP_TYPE or _cash_order(row)) and amount else "reference",
             # Вторая сторона перевода: наличные известны сразу, счёт банка находит `propose`.
             **({"counterpart": CASH if row["method"] == "cash" else "", "unpaired": row["method"] != "cash"} if moved else {})}
 
@@ -108,7 +113,7 @@ def propose(items: list[dict], others: list[dict]) -> list[tuple[dict, dict]]:
         kind = "income" if (row["kind"] == DIVIDEND) == (row["sign"] == "+") and row["kind"] != ORDER else "expense"
         day, days = date.fromisoformat(row["movement_day"]), 3 if row["kind"] == DIVIDEND else 1
         pairs += [(row, other) for other in amounts[row["currency"], Decimal(row["amount"])]
-                  if other["kind"] == kind and abs((date.fromisoformat(other["movement_day"]) - day).days) <= days]
+                  if other["kind"] == kind and (row.get("status") != SPENT or (other.get("account") or CASH) == CASH) and abs((date.fromisoformat(other["movement_day"]) - day).days) <= days]
     uses = Counter(id(one) for pair in pairs for one in pair)
     absorbed = []
     for row, other in pairs:
@@ -119,6 +124,8 @@ def propose(items: list[dict], others: list[dict]) -> list[tuple[dict, dict]]:
             row.update(counterpart=other.get("account") or other["title"], unpaired=False,
                        funded={"title": other["title"], "day": other["movement_day"]}, keys=other.get("keys", []))
             absorbed.append((row, other))
+        elif row.get("status") == SPENT:
+            row.update(status="reference", note=f"Заказ оплачен наличными · уже записан в журнале: {other['title']}, {other['movement_day']}")
         else:
             row["note"] += f" · возможно, та же операция: {other['title']}, {other['movement_day']}"
     return absorbed

@@ -1,0 +1,140 @@
+"""Официальные письма BIDV с номером операции попадают в журнал сами, без подтверждения.
+
+Вид операции — по тем же правилам, что у Финансиста: перевод, если свои оба счёта или это снятие наличных; иначе деньги,
+ушедшие со счёта, — расход. Категорию даёт правило владельца. Счёт ещё не назван своим — запись считается, а владельца
+один раз спросят, его ли это счёт (`own_accounts.mark`). Отклонённое владельцем письмо второй раз не проводится.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from pydantic import ValidationError
+from vera_shared.db.engine import get_session
+from vera_shared.finance import explain_owner_rules, explain_view
+from vera_shared.finance.explain_rules import TO_SELF, OwnerRule, Tx, owner_rule
+from vera_shared.inbox import event_repo as repo
+
+from dashboard.console.finance import (
+    ledger,
+    letter_decisions,
+    letter_query,
+    letter_read,
+    own_accounts,
+)
+from dashboard.console.studio_team import state as st
+from dashboard.loops import pause
+
+log = logging.getLogger(__name__)
+INTERVAL = 300
+MOVED = ("receipt", "refund", "transfer")
+Row = dict[str, Any]
+
+
+def _bank(item: Row) -> bool:
+    """Банк подтвердил движение: есть номер операции, счёт и читаемая дата."""
+    return bool(item["proof"] and item["account_key"]) and item["classification"] in MOVED and item["day"] <= ledger.today().isoformat()
+
+
+async def _letters(month: str, book: list[Row]) -> list[Row]:
+    """Операции из писем банка за месяц, о которых в журнале ещё нет решения."""
+    start, end = ledger.period(month)
+    stmt = letter_query.month_letters(start, end, book).where(letter_query._bank_receipt())
+    async with get_session() as db:
+        letters = [dict(row) for row in (await db.execute(stmt)).mappings()]
+    decided = await letter_read.posted_proofs(book)
+    ready = await letter_read.folded(letters, await repo.work_chats(), own_accounts.read(book).own, book, decided)
+    found: dict[str, Row] = {}
+    for item in (item for items in ready.values() for item in items):
+        if _bank(item) and item["proof"] not in decided and item["day"].startswith(f"{start:%Y-%m}"):
+            found.setdefault(item["proof"], item)
+    return list(found.values())
+
+
+def _said(item: Row, rules: list[OwnerRule]) -> str:
+    """Ответ владельца об этом получателе, запомненный Финансистом."""
+    if item["kind"] != "expense" or not item["merchant"]["name"]:
+        return ""
+    tx = Tx(0, 0, datetime.fromisoformat(item["received_at"]), -Decimal(item["amount"]), item["currency"],
+            item["merchant"]["name"], op_type="card" if item["card"] else "statement")
+    found = owner_rule(tx, rules)
+    return found.explanation if found else ""
+
+
+def record(item: Row, accounts: own_accounts.Accounts, rules: list[OwnerRule], state: Row) -> Row:
+    """Запись журнала из письма банка."""
+    said, kind = _said(item, rules), item["kind"]
+    if said == TO_SELF:
+        kind = "transfer"
+    account = accounts.title(item["account_key"])
+    owner = accounts.owner(item)
+    title, target = item["merchant"]["name"] or item["title"], ""
+    if kind == "transfer":
+        known = item["target_key"] in accounts.own
+        title = "Снятие наличных" if item["cash"] else "Перевод на свой счёт"
+        target = own_accounts.CASH if item["cash"] else accounts.title(item["target_key"], item["target_end"], account) if known else own_accounts.ANOTHER
+    body = ledger.Record(rev=0, kind=kind, day=item["day"], amount=item["amount"], currency=item["currency"], title=title[:160],
+                         account=account, target=target, payer=owner, account_owner=owner,
+                         category=said[:100] if kind == "expense" else "").clean()
+    if kind == item["kind"] and not said and (rule := letter_decisions.rule_for(item, body, state)):
+        body.update(category=rule["category"], purpose=rule["name"], applied_rule=rule["name"])
+    return {**body, "source": item["source"], "proof": item["proof"], "classification": item["classification"], "by": "bank",
+            "can_undo": False, **{k: item[k] for k in ("account_key", "target_key", "bank_code", "card") if item[k]}}
+
+
+def _learned(row: Row, accounts: own_accounts.Accounts) -> Row:
+    """Что список счетов добавил к уже проведённому письму: владелец счёта и перевод вместо расхода."""
+    fresh = dict(row)
+    if own_accounts.unclear(row) and accounts.owner(row) == own_accounts.SELF:
+        fresh.update(payer=own_accounts.SELF, account_owner=own_accounts.SELF)
+    key = row.get("target_key")
+    if row.get("by") == "bank" and row["kind"] == "expense" and key in accounts.own and key != row["account_key"]:
+        fresh.update(kind="transfer", title="Перевод на свой счёт", category="", target=accounts.title(key, other=row["account"]),
+                     target_amount=row["amount"], target_currency=row["currency"])
+    return fresh
+
+
+async def _write(items: list[Row]) -> int:
+    """Журнал перечитывается под замком: решение владельца, записанное тем временем, остаётся в силе."""
+    rules = await explain_owner_rules.rules() if items and explain_view.enabled() else []
+    written = 0
+    async with st.atomic():
+        book = await st.rows(ledger.STORE)
+        accounts, state = own_accounts.read(book), await st.find("finance_review", "groups") or {}
+        saved = {row["id"]: row for row in book}
+        decided = {row.get("proof") for row in book if not row.get("reopened")}
+        for item in items:
+            old = saved.get(item["id"])
+            if item["proof"] in decided or old and not old.get("reopened"):
+                continue
+            try:
+                body = record(item, accounts, rules, state)
+            except ValidationError as exc:
+                log.warning("bank letter %s is left for review: %s", item["id"], exc.errors()[0]["type"])
+                continue
+            await st.edit(ledger.STORE, item["id"], old["rev"] if old else 0, body)
+            written += 1
+        for row in book:
+            if row.get("kind") and not row["archived"] and not row.get("reopened") and (fresh := _learned(row, accounts)) != row:
+                await st.edit(ledger.STORE, row["id"], row["rev"], {k: v for k, v in fresh.items() if k != "id"})
+    return written
+
+
+async def tick() -> int:
+    """Письма этого и прошлого месяца: банк присылает их и через несколько недель."""
+    if not letter_query.enabled():
+        return 0
+    book, first = await st.rows(ledger.STORE), ledger.today().replace(day=1)
+    months = (first - timedelta(days=1), first)
+    return await _write([item for day in months for item in await _letters(f"{day:%Y-%m}", book)])
+
+
+async def loop() -> None:
+    while True:
+        try:
+            await tick()
+        except Exception as exc:  # noqa: BLE001 — цикл не должен падать; текст ошибки может нести суммы
+            log.warning("bank letters: %s", type(exc).__name__)
+        await pause(INTERVAL)

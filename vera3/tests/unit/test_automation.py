@@ -99,7 +99,7 @@ async def test_finance_service_keeps_financier_in_the_registry(sqlite_db, monkey
     monkeypatch.setenv("FINANCIER", "on")
     async with client(console_app()) as c:
         rules = (await c.get(BASE)).json()["rules"]
-    for name in ("financier", "finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster"):
+    for name in ("financier", "finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster", "finance-letters"):
         found, = (row for row in rules if row["id"] == f"loop:{name}")
         assert "vera3-finance" in found["source"]
         assert found["enabled"] is None and not found["can_toggle"]

@@ -13,6 +13,7 @@ from dashboard.console.finance import (
     bybit_worker,
     explain_worker,
     fx_worker,
+    letter_post,
     mono_sync,
     poster_sync,
 )
@@ -42,7 +43,7 @@ async def main() -> None:
         review = [financier.loop()] if not runs_in_console() and financier_flag.enabled() else []
         await asyncio.gather(
             _heartbeat(), bybit_worker.loop(asyncio.Event(), ledger=True), mono_sync.loop(), fx_worker.loop(),
-            explain_worker.loop(), poster_sync.loop(),
+            explain_worker.loop(), poster_sync.loop(), letter_post.loop(),
             *review,
         )
     finally:

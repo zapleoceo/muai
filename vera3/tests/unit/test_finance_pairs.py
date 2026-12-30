@@ -44,6 +44,11 @@ def found(*rows, refused=()):
     return {(a["id"], b["id"]) for a, b in statement_twins.find(groups, DAYS)}
 
 
+def related(*rows):
+    """Строки связаны сами или показаны похожими."""
+    return bool(found(*rows) or same_purchase.Groups(list(rows), same_purchase.Known([], DAYS)).links)
+
+
 @pytest.mark.parametrize(("charge", "expected"), [
     (row("c", "251000", "VND", 5), True),
     (row("c", "251000", "VND", 8), True),
@@ -56,7 +61,7 @@ def found(*rows, refused=()):
     (row("c", "10", "USD", 4), False),
     (row("evt-9-0", "251000", "VND", 5), False)])
 def test_letter_in_dollars_and_charge_in_dong(charge, expected):
-    assert bool(found(row("evt-1-0", "10", "USD", 5), charge)) is expected
+    assert related(row("evt-1-0", "10", "USD", 5), charge) is expected
 
 
 def test_no_rate_for_the_day_means_no_guess():
@@ -100,7 +105,7 @@ def test_two_numbered_payments_are_two_purchases():
     old = {"proof": "номер без имени банка", "account_key": ""}
     assert not found(row("evt-1-0", "10", "USD", 3, **old), row("evt-2-0", "10", "USD", 3))
     seller = {"account_key": ""}  # номер счёта продавца, а не операции банка
-    assert found(row("evt-1-0", "10", "USD", 3, **seller), row("evt-2-0", "10", "USD", 3)) == {("evt-1-0", "evt-2-0")}
+    assert found(row("evt-1-0", "10", "USD", 3, **seller), row("evt-2-0", "10", "USD", 4)) == {("evt-1-0", "evt-2-0")}
 
 
 async def post(key, *, proof="", **fields):
@@ -309,8 +314,8 @@ async def test_monthly_payment_is_linked_for_one_month_everywhere(sqlite_db):
     """Связано одно исполнение плана: письмо за ноябрь остаётся в суммах, план за декабрь тоже не пропадает."""
     await post("plan", kind="bill", title="Хостинг", amount="10", day="2026-10-05", repeat="monthly",
                payments={"2026-11": "2026-11-05", "2026-12": "2026-12-05"})
-    await post("evt-1-0", title="Письмо", amount="10", day="2026-11-05", proof="p1")
-    await post("evt-2-0", title="Письмо", amount="10", day="2026-12-05", proof="p2")
+    await post("evt-1-0", title="Письмо", amount="10", day="2026-11-06", proof="p1")
+    await post("evt-2-0", title="Письмо", amount="10", day="2026-12-06", proof="p2")
 
     async def sums(c, month):
         calendar = (await c.get(URL + "/calendar/month", params={"month": month})).json()["totals"]["fact"]["out"]["by"]["USD"]
@@ -360,7 +365,7 @@ async def test_agent_never_changes_the_owner_answer(sqlite_db, by, answer, wish)
         assert (await say(c, None)).status_code == 200  # владелец снимает любое решение
 
 
-TRIO = {"letter": ("evt-1-0", "10", "USD", 5, {}), "receipt": ("evt-2-0", "10", "USD", 5, {"proof": ""}), "charge": ("c", "251000", "VND", 6, {})}
+TRIO = {"letter": ("evt-1-0", "10", "USD", 5, {}), "receipt": ("evt-2-0", "10", "USD", 6, {"proof": ""}), "charge": ("c", "251000", "VND", 6, {})}
 
 
 @pytest.mark.parametrize("steps", list(permutations([("letter", "charge"), ("receipt", "charge"), ("receipt", "letter")], 2)))
@@ -405,7 +410,7 @@ STATED = {"origin": "statement", "account_key": "", "status": "bank"}
 def test_accounts_are_compared_by_identity_not_by_name(one, two, alike):
     """Два счёта с одной подписью — разные; один счёт под двумя именами — тот же. Чек счёта не знает."""
     rows = [row("evt-1-0", "10", "USD", 5, **one), row("statement:1", "10", "USD", 5, **two)]
-    assert bool(found(*rows)) is alike
+    assert related(*rows) is alike
 
 
 @pytest.mark.parametrize("side", [0, 1])

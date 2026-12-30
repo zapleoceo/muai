@@ -12,6 +12,11 @@ export function rowActions(s, act) {
     edit:row=>act.edit(row),review:row=>act.edit({...s.drafts?.find(item=>item.id===row.id),...row,
       kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(s.page,act.draw),
     async decide(row,mine) {
+      if(row.asks==="account") {
+        await finance("/accounts/answer",{id:row.id,rev:row.rev,mine});
+        s.queue=null;act.recount(s.month);
+        return act.reload();
+      }
       const saved=await finance("/poster/review",{id:row.id,seen:row.seen,mine});
       s.unified={...s.unified,items:s.unified.items.map(r=>r.id===saved.id?{...r,...saved}:r)};
       if(s.primary==="unresolved") await act.loadQueue();else {s.queue=null;act.recount(s.month);preserve(s.page,act.draw);}
@@ -31,6 +36,7 @@ export function rowActions(s, act) {
     async pair(row,two,same) {
       await finance("/pairs",{pairs:[{one:row.ref,two,same}]});
       s.filters.open=s.queueFilters.open="";
+      s.queue=null;act.recount(s.month);
       await act.reload();
     },
     async loadOlder() {

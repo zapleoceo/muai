@@ -33,7 +33,7 @@ def _salary(row):
 def _eligible(row, current):
     return (row.get("kind") == "income" and not row.get("archived") and not row.get("reopened")
             and row.get("classification") not in ("hold", "declined", "refund", "transfer", "bill")
-            and row.get("payer", "self") == row.get("account_owner", "self") == "self"
+            and not ledger.foreign(row)
             and row["day"] <= current)
 
 

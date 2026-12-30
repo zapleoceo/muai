@@ -71,9 +71,10 @@ async def _letter(key, body, subject, at):
     (card(), CARD, "expense", "receipt"),
     (refusal(), DECLINED, "expense", "declined"),
     (card(code=""), REFUND, "refund", "refund"),
-    (transfer(), BETWEEN, "unknown", "unverified"),
-    (transfer(note="(The actual amount customer enters, not include fee and tax)"), WITHIN, "unknown", "unverified"),
-    (transfer(to="OWNER SAMPLE"), BETWEEN, "unknown", "unverified"),
+    (card().replace("Retail", "ATM withdrawal"), CARD, "transfer", "transfer"),
+    (transfer(), BETWEEN, "expense", "receipt"),
+    (transfer(note="(The actual amount customer enters, not include fee and tax)"), WITHIN, "expense", "receipt"),
+    (transfer(to="OWNER SAMPLE"), BETWEEN, "expense", "receipt"),
 ])
 def test_letter_names_operation_but_never_the_owner(body, subject, kind, status):
     row = parse(body, subject)
@@ -156,17 +157,17 @@ async def test_refusal_cannot_be_posted_and_a_retry_is_not_a_repeat(sqlite_db):
     (card(), CARD, "expense", "self"),
     (card(number="1111xx3333"), CARD, "expense", "unknown"),
     (transfer(source="MINE1", target="MINE2"), WITHIN, "transfer", "self"),
-    (transfer(source="MINE1", target="OUTSIDE"), BETWEEN, "unknown", "self"),
-    (transfer(source="MINE1", target="OUTSIDE", to="OWNER SAMPLE"), BETWEEN, "unknown", "self"),
-    (transfer(source="MINE1").replace("Beneficiary account", "Recipient"), BETWEEN, "unknown", "self"),
-    (transfer(source="MINE1", target="").replace("Beneficiary account: ", "Beneficiary account:"), BETWEEN, "unknown", "self"),
-    (transfer(source="OUTSIDE", target="MINE1"), BETWEEN, "unknown", "unknown"),
-    (transfer(source="").replace("Debit account: ", "Debit account - "), BETWEEN, "unknown", "unknown"),
+    (transfer(source="MINE1", target="OUTSIDE"), BETWEEN, "expense", "self"),
+    (transfer(source="MINE1", target="OUTSIDE", to="OWNER SAMPLE"), BETWEEN, "expense", "self"),
+    (transfer(source="MINE1").replace("Beneficiary account", "Recipient"), BETWEEN, "expense", "self"),
+    (transfer(source="MINE1", target="").replace("Beneficiary account: ", "Beneficiary account:"), BETWEEN, "expense", "self"),
+    (transfer(source="OUTSIDE", target="MINE1"), BETWEEN, "expense", "unknown"),
+    (transfer(source="").replace("Debit account: ", "Debit account - "), BETWEEN, "expense", "unknown"),
 ])
 def test_only_confirmed_numbers_prove_ownership(body, subject, kind, party):
     row = parse(body, subject, own=OWN)
     assert (row["kind"], row["payer"], row["account_owner"]) == (kind, party, party)
-    assert (row["classification"] == "unverified") == (kind == "unknown")
+    assert row["classification"] == ("transfer" if kind == "transfer" else "receipt")
 
 
 def test_same_mask_in_another_mailbox_is_another_card():

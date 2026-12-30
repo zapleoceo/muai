@@ -77,4 +77,4 @@ def fold(items: list[dict], decided: Mapping[str, bool]) -> list[dict]:
 
 
 def _public(item: dict) -> dict:
-    return {k: v for k, v in item.items() if k not in ("group", "lead", "inner", "cited", "numbers", "quote", "header", "letter", "paid_on", "issuer", "account_key", "bank_code", "card", "excerpt")}
+    return {k: v for k, v in item.items() if k not in ("group", "lead", "inner", "cited", "numbers", "quote", "header", "letter", "paid_on", "issuer", "account_key", "cash", "target_key", "target_end", "bank_code", "card", "excerpt")}

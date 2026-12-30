@@ -106,6 +106,6 @@ async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
         f"Пополнения: {poster_status.flow_status(TOPUP, flow, rows, owners)}. "
         f"Дивиденды: {poster_status.flow_status(DIVIDEND, flow, rows, owners)}. "
         "Оплата с депозита входит в расходы. Пополнение — перевод между своими деньгами. "
-        "Заказы и дивиденды показаны справочно, в доходы и в расходы не входят."
+        "Заказ, оплаченный наличными, — расход со счёта «Наличные». Остальные заказы и дивиденды показаны справочно."
         + await _reconciled(rows, doc, owners, state, through))}
     return [poster_rows.item(r, owners[r["id"]]) for r in rows], [connection], coverage

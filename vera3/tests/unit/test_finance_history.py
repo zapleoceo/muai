@@ -90,8 +90,8 @@ async def test_payment_gateway_payer_and_scope_boundaries(sqlite_db, monkeypatch
     async with client(console_app()) as c:
         view = (await c.get(VIEW)).json()
         safe = [r for r in view["items"] if not r["reason"]]
-        assert {r["amount"] for r in safe} == {"12", "13"}
-        assert safe[0]["group"] != safe[1]["group"]
+        assert {r["amount"] for r in safe} == {"12", "13", "15"}  # неизвестный счёт считается, чужой нет
+        assert len({r["group"] for r in safe}) == 3
         assert (await c.post(APPLY, json=_choice(view, safe, confirm_payments=True))).status_code == 422
         assert (await c.post(APPLY, json=_choice(view, view["items"], confirm_payments=True))).status_code == 422
         blocked = next(r for r in view["items"] if r["amount"] == "16")

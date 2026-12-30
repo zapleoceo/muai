@@ -54,7 +54,7 @@ export function editor(record, draft, data, save, back, undo) {
     field("Зачислено при обмене",targetAmount));
   const people=div("fields",field("Плательщик",payer),field("Владелец счёта",owner));
   const repeatField=field("Повтор",repeat);
-  const excluded=div("warning","Запись с другим или неизвестным участником не изменит личный баланс.");
+  const excluded=div("warning","Запись с другим участником не изменит личный баланс.");
   const paid = field("Дата погашения · пусто, если ожидается",settled);
   const categoryField = field("Категория",category), accountField=field("Счёт",account);
   const dateField = field("Дата",day);
@@ -64,7 +64,7 @@ export function editor(record, draft, data, save, back, undo) {
     if(record.rule && category.value===record.rule.category &&
         (kind.value!==record.kind||owner.value!=="self"||payer.value!=="self")) category.value="";
     people.hidden=kind.value==="budget";
-    excluded.hidden=people.hidden || (payer.value==="self" && owner.value==="self");
+    excluded.hidden=people.hidden || (payer.value!=="other" && owner.value!=="other");
     repeatField.hidden=kind.value!=="bill";
     if(record.series_start){
       day.readOnly=true;

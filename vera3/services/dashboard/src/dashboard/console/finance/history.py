@@ -1,4 +1,4 @@
-"""Owner-initiated review of a month. Neither preview nor a saved rule can post money."""
+"""Owner-initiated review of a month. A numbered bank letter is posted by `letter_post`; here the owner groups and names records."""
 from __future__ import annotations
 
 import hashlib
@@ -77,7 +77,7 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
     reason = ""
     if kind not in TYPES or candidate["classification"] in ("bill", "hold", "declined", "unverified", "offer"):
         reason = candidate["reason"]
-    elif role[1:] != ("self", "self"):
+    elif "other" in role[1:]:
         reason = "Требуется сверка плательщика и владельца счёта"
     elif not posted and entry["day"] > ledger.today().isoformat():
         reason = "Дата ещё не наступила"
@@ -95,7 +95,7 @@ def _classify(entry: dict, candidate: dict, state: dict, duplicate: bool) -> dic
     return {"id": ident, "kind": kind, "posted": posted, "day": entry["day"], "currency": entry["currency"],
             "amount": format(Decimal(entry["amount"]), "f"), "name": name, "category": category, "source": entry["source"],
             "payer": role[1], "account_owner": role[2], "reason": reason, "rule": rule, "key": key,
-            "confirmation_required": candidate.get("needs_review", True) and not posted or posted and "unknown" in role[1:],
+            "confirmation_required": candidate.get("needs_review", True) and not posted,
             "group": group if not reason else ident, "alias": bool(key and group != key),
             "receipt_category": profile["category"], "confirmed": posted or bool(candidate.get("confirmed")),
             "others": candidate.get("others", []),
@@ -267,7 +267,7 @@ async def apply_history(choice: HistoryChoice) -> dict:
                                        account_owner=row["account_owner"])
                 body = {**record.clean(), "source": row["source"], "proof": item["proof"],
                         "classification": item["classification"], "account_key": item.get("account_key", ""),
-                        **{k: item[k] for k in ("bank_code", "card") if item.get(k)}}
+                        **{k: item[k] for k in ("bank_code", "card", "target_key") if item.get(k)}}
             body.pop("applied_rule", None)
             body.update(title=label["name"], category=label["category"], purpose=label["name"],
                         rule_exception=choice.action == "except", can_undo=False)

@@ -19,8 +19,8 @@ const STILL = {declined:"Отклонено, деньги не списаны", 
 const nonMovement = row => row.origin==="candidate" && Object.keys(STILL).includes(row.classification);
 /** Отказ или предложение: денег не двигали, решения не требуют. Так же решает сервер (`review_queue.settled`). */
 export const settled = row => row.origin==="candidate" && row.needs_review===false && !row.confirmed && row.explained_by!=="owner_rule";
-// Confirmed by the owner is not the same as complete: a missing field is a note, not one more question.
-const confirmed = row => row.origin==="ledger" ? !unknown(row.payer||"self") && !unknown(row.account_owner||"self") : Boolean(row.confirmed);
+// A record of the journal is counted even when incomplete: a missing field is a note, not one more question.
+const confirmed = row => row.origin==="ledger" || Boolean(row.confirmed);
 
 /** Что это за движение: income, expense, transfer или unknown. По нему работает отбор и ставится знак. */
 export const direction = row => nonMovement(row) || row.status==="hold" ? "unknown" : row.origin==="deposit" ? row.poster_direction || "unknown" :
@@ -43,8 +43,8 @@ function missingFields(row, type) {
   if (!row.amount) missing.push("сумма");
   if (!row.currency) missing.push("валюта");
   if (!row.account) missing.push("счёт");
-  if ((row.origin==="candidate" && unknown(row.payer)) || row.origin==="ledger" && row.payer==="unknown") missing.push("плательщик");
-  if ((row.origin==="candidate" && unknown(row.account_owner)) || row.origin==="ledger" && row.account_owner==="unknown") missing.push("владелец счёта");
+  if (row.origin==="candidate" && unknown(row.payer)) missing.push("плательщик");
+  if (row.origin==="candidate" && unknown(row.account_owner)) missing.push("владелец счёта");
   return missing;
 }
 
@@ -61,6 +61,7 @@ function standing(row, type) {
 /** Что владелец должен сделать. Пусто — строка в порядке. */
 function attention(row, type, missing, paired) {
   const found=[];
+  if (row.asks==="account") found.push("Это ваш счёт?");
   if (row.origin==="deposit") {
     if (row.review==="pending") found.push("Нужно подтвердить");
     else if (type==="transfer" && !paired) found.push("Вторая сторона перевода не найдена");
@@ -130,6 +131,7 @@ export function nested(row, open) {
 }
 
 // What the owner can answer about a café operation: a question, a correction of the rule, or taking that correction back.
+const ACCOUNT = [["Мой счёт",true],["Не мой",false]];
 const CHOICES = {pending:[["Моя операция",true],["Не моя",false]], auto:[["Не моя",false]], rejected:[["Всё-таки моя",null]],
   decided:[["Вернуть на проверку",null]]};
 
@@ -165,12 +167,12 @@ export function historyRow(row, actions, state) {
       onclick:()=>{state.open=open?"":key;redraw();}},unclear(row)?"Разобрать":"Объяснить"),
     open?chooser((text,future)=>classify(row,text,future),row):null) : null;
   const twins=twinPanel(row,state,actions);
-  const choices=row.origin==="deposit" && CHOICES[row.review] ?
-    h("div",{class:"fin-feed-choose"},...CHOICES[row.review].map(([text,mine])=>verdict(text,mine))) : null;
+  const answers=row.asks==="account" ? ACCOUNT : row.origin==="deposit" ? CHOICES[row.review] : null;
+  const choices=answers ? h("div",{class:"fin-feed-choose"},...answers.map(([text,mine])=>verdict(text,mine))) : null;
   const form=row.origin==="ledger" ? h("button",{type:"button",class:"ghost",onclick:()=>edit(row)},"Изменить запись") :
     row.origin==="candidate" ? h("button",{type:"button",class:"ghost",onclick:()=>review(row)},"Подтвердить или исправить") : null;
   // На виду остаётся только то, что ждёт ответа; остальное лежит в подробностях.
-  const waits=[[form, Boolean(ask) && row.origin!=="deposit"], [choices, row.review==="pending"], [explain, unclear(row)],
+  const waits=[[form, Boolean(ask) && row.origin!=="deposit" && !row.asks], [choices, row.review==="pending" || row.asks==="account"], [explain, unclear(row)],
     [twins, Boolean(row.twins?.length) || state.open==="pair:"+row.ref]];
   const facts=[...journal(row,[standing(row,type),ask]), row.explanation && "Объяснение: "+row.explanation,
     row.evidence?.length>1 && "Подтверждений · "+row.evidence.length].filter(Boolean).map(text=>h("small",{},text));
