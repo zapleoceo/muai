@@ -2048,9 +2048,57 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     await check("dispatch")
     await body.get_by_role("button", name="Остановить").click()
     await body.locator(".dept-event .tag").filter(has_text="Остановлено").first.wait_for()
+    existing_documents = ["doc-b", "doc-absent", "doc-a"]
+    department_path = re.compile(r"/api/department$")
+
+    async def department_with_grants(route):
+        response = await route.fetch()
+        data = await response.json()
+        data["documents"] = [{"id": slug, "title": title, "rev": 1} for slug, title in (
+            ("doc-a", "Первый в каталоге"), ("doc-b", "Второй в каталоге"), ("doc-new", "Добавляемый документ"),
+        )]
+        grant = next(grant for grant in data["grants"] if grant["id"] == "staff-iris")
+        grant.update(rev=7, documents=existing_documents)
+        await route.fulfill(response=response, json=data)
+
+    await page.route(department_path, department_with_grants)
     await page.goto(f"{served}/console/#tools")
     await check("tools")
-    await page.goto(f"{served}/console/#knowledge")
+    await page.unroute(department_path, department_with_grants)
+    assignments = body.locator(".dept-agent").filter(has_text="Ирис")
+    await assignments.click()
+    grants = page.get_by_role("dialog", name="Назначения · Ирис", exact=True)
+    await playwright.expect(grants.get_by_role("checkbox").first).to_be_focused()
+    await grants.get_by_role("button", name="Отмена", exact=True).click()
+    await playwright.expect(assignments).to_be_focused()
+    await assignments.click()
+    await playwright.expect(grants.get_by_role("checkbox", name=re.compile("doc-absent"))).to_be_checked()
+    await grants.get_by_role("checkbox", name=re.compile("Добавляемый документ")).check()
+    grants_path = "**/api/department/grants/staff-iris"
+    saving, finish = asyncio.Event(), asyncio.Event()
+
+    async def save_grants(route):
+        saving.set()
+        await finish.wait()
+        await route.fulfill(json={"rev": 8})
+
+    await page.route(grants_path, save_grants, times=1)
+    async with page.expect_response(grants_path) as saved_grants:
+        await grants.get_by_role("button", name="Сохранить назначения", exact=True).click()
+        try:
+            await asyncio.wait_for(saving.wait(), timeout=5)
+            await page.evaluate("location.hash = 'knowledge'")
+            await playwright.expect(grants).to_be_hidden()
+        finally:
+            finish.set()
+    request = (await saved_grants.value).request
+    assert request.method == "POST"
+    assert request.post_data_json == {
+        "rev": 7, "tools": ["office.queue"], "documents": [*existing_documents, "doc-new"],
+    }
+    await check("knowledge")
+    await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    await playwright.expect(page.locator("#toast")).not_to_contain_text("Назначения сохранены")
     await body.get_by_role("button", name="Новый документ").click()
     document = page.get_by_role("dialog", name="Новый документ", exact=True)
     title = document.get_by_placeholder("Название документа")

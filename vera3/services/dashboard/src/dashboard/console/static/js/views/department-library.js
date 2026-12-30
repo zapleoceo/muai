@@ -50,7 +50,7 @@ export async function libraryView(ctx, section) {
       const g = grantFor(data, a);
       return button(box("row", face(a.agent_def_id),
         box("copy", h("b", {}, a.name), sub("Инструменты · " + g.tools.length + "   Документы · " + g.documents.length)),
-        icon("next", 15)), () => modal("Назначения · " + a.name, grants(ctx, data, a)), "record dept-agent");
+        icon("next", 15)), () => editGrants(ctx, data, a), "record dept-agent");
     })));
 }
 
@@ -82,16 +82,30 @@ function editDocument(ctx, doc = {}, historyPane) {
       toast("Сохранена версия " + result.rev);
       await ctx.reload();
     }, doc.id && sub("Текущая версия · " + doc.rev), label("Название", title), label("Текст", text)));
-  const dialog = editor.closest("dialog"), closeOnRoute = () => dialog.close();
-  window.addEventListener("hashchange", closeOnRoute, {once:true});
-  dialog.addEventListener("close", () => window.removeEventListener("hashchange", closeOnRoute), {once:true});
+  closeOnRoute(editor);
+}
+
+function closeOnRoute(editor) {
+  const dialog = editor.closest("dialog"), close = () => dialog.close();
+  window.addEventListener("hashchange", close, {once:true});
+  dialog.addEventListener("close", () => window.removeEventListener("hashchange", close), {once:true});
+}
+
+function editGrants(ctx, data, agent) {
+  const owner = ctx.windows.get(ctx.focus()), section = owner?.section, route = location.hash;
+  const inspector = owner?.panel.querySelector(".body");
+  const current = () => ctx.windows.get(ctx.focus()) === owner && owner?.section === section
+    && location.hash === route && owner?.panel.querySelector(".body") === inspector;
+  const fields = grants(ctx, data, agent, current);
+  closeOnRoute(dialogSheet("Назначения · " + agent.name, fields));
+  fields.querySelector('input[type="checkbox"], button[type="submit"]')?.focus();
 }
 
 export async function toolPanel(ctx, agent) {
   return grants(ctx, await api("department"), agent);
 }
 
-function grants(ctx, data, agent) {
+function grants(ctx, data, agent, isCurrent = () => true) {
   const current = grantFor(data, agent);
   // Порядок выбранных документов определяет порядок контекста. Не теряем неизвестные ссылки.
   const tools = new Set(current.tools), documents = new Set(current.documents);
@@ -107,7 +121,7 @@ function grants(ctx, data, agent) {
   return form("Сохранить назначения", async close => {
     await api("department/grants/" + encodeURIComponent(agent.agent_def_id),
       {rev:current.rev, tools:[...tools], documents:[...documents]});
-    if (close()) { toast("Назначения сохранены"); await ctx.reload(); }
+    if (close() && isCurrent()) { toast("Назначения сохранены"); await ctx.reload(); }
   }, ...data.factories.flatMap(f => [
     h("h3", {}, f.title),
     f.tools.length ? box("dual department", ...f.tools.map(t => choice(tools, t.id, t.title, mode(t) + " · " + t.id)))
