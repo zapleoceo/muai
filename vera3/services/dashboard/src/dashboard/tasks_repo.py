@@ -16,7 +16,7 @@ from sqlalchemy import (
     tuple_,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, with_expression
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room.task_status import FINAL_STATUSES
 
@@ -34,8 +34,16 @@ def _task_window(query: Select, archive_filter) -> Select:
     return query.where(or_(~closed, tuple_(t.room, t.task_id).in_(archive))).order_by(*order)
 
 
+def _numbered_tasks() -> Select:
+    """Read the first event via the (room, task_id, id) index in the task query itself."""
+    task, event = RoomTaskRow, RoomTaskEventRow
+    number = (select(func.min(event.id)).where(event.room == task.room, event.task_id == task.task_id)
+              .correlate(task).scalar_subquery())
+    return select(task).options(with_expression(task.public_number, number))
+
+
 async def all_tasks(s: AsyncSession, *, archive_filter=True) -> list[RoomTaskRow]:
-    q = _task_window(select(RoomTaskRow), archive_filter)
+    q = _task_window(_numbered_tasks(), archive_filter)
     return list((await s.execute(q)).scalars().all())
 
 
@@ -52,7 +60,7 @@ async def inbox_rows(s: AsyncSession, *, archive_filter) -> Sequence[Row]:
 async def recent_done_rows(s: AsyncSession, since: datetime, *, predicate=True) -> list[RoomTaskRow]:
     # Terminal attention uses updated_at for its state_since.
     t = RoomTaskRow
-    q = select(t).where(t.status == "done", t.updated_at >= since, predicate)
+    q = _numbered_tasks().where(t.status == "done", t.updated_at >= since, predicate)
     return list((await s.execute(q)).scalars().all())
 
 
@@ -80,7 +88,7 @@ def _in_archive() -> ColumnElement[bool]:
 
 async def board_rows(s: AsyncSession, since: datetime, *, predicate=True) -> list[RoomTaskRow]:
     t = RoomTaskRow
-    q = select(t).where(_on_board(since), predicate).order_by(t.updated_at.desc(), t.room, t.task_id)
+    q = _numbered_tasks().where(_on_board(since), predicate).order_by(t.updated_at.desc(), t.room, t.task_id)
     return list(await s.scalars(q))
 
 
@@ -95,7 +103,7 @@ async def archive_rows(s: AsyncSession, now: datetime, since: datetime, limit: i
     """Начало архива в порядке очереди, без завершённых за окно `since`..`now`: они показаны выше."""
     t = RoomTaskRow
     fresh = and_(t.status == "done", t.updated_at.between(since, now))
-    q = (select(t).where(_in_archive(), ~fresh, predicate)
+    q = (_numbered_tasks().where(_in_archive(), ~fresh, predicate)
          .order_by(t.priority, func.coalesce(t.last_progress_at, t.updated_at).desc(),
                    t.updated_at.desc(), t.room, t.task_id).limit(limit))
     return list(await s.scalars(q))
@@ -121,7 +129,7 @@ async def count_completed(s: AsyncSession, *, predicate=True) -> int:
 async def completed_rows(s: AsyncSession, before: tuple[datetime, str, str] | None,
                          limit: int, *, predicate=True) -> list[RoomTaskRow]:
     t = RoomTaskRow
-    q = select(t).where(t.status == "done", predicate)
+    q = _numbered_tasks().where(t.status == "done", predicate)
     if before is not None:
         at, room, task_id = before
         q = q.where(or_(t.updated_at < at,
@@ -133,7 +141,7 @@ async def tasks_by_keys(s: AsyncSession, keys: list[tuple[str, str]]) -> list[Ro
     if not keys:
         return []
     t = RoomTaskRow
-    return list((await s.execute(select(t).where(tuple_(t.room, t.task_id).in_(keys)))).scalars().all())
+    return list((await s.execute(_numbered_tasks().where(tuple_(t.room, t.task_id).in_(keys)))).scalars().all())
 
 
 async def one_task(s: AsyncSession, room: str, task_id: str) -> RoomTaskRow | None:
