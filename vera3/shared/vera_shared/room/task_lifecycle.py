@@ -11,13 +11,13 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batch_claims import keep_waiting, not_its_turn
 from vera_shared.office.executors.broker_marks import unresolved
-from vera_shared.room import ci_hand_in
+from vera_shared.room import after_release, ci_hand_in
 from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.ci_wait import CiCheck
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.office_report import owner_result_text
 from vera_shared.room.owner_block import OwnerBlock, owner_block
-from vera_shared.room.task_errors import TaskBusy
+from vera_shared.room.task_errors import StaleLease, TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait, held_row
 from vera_shared.room.task_status import OPEN, RELEASE_STATUSES
@@ -43,10 +43,17 @@ async def release(*, room: str, task_id: str, agent: str, fencing_token: int,
                   ci: tuple[CiCheck, HandIn] | None = None) -> dict[str, Any]:
     """keep_wait=False: ожидание было частью работы самого отпускающего и кончилось вместе с ней.
     review: что сдано на проверку. Карточка ждёт проверяющего, а не помощи.
-    ci: полный CI сданного, его ожидание начинается вместе с освобождением."""
+    ci: полный CI сданного, его ожидание начинается вместе с освобождением.
+    Закрытую сервером карточку status=open с причиной в note возвращает в очередь без аренды."""
     async with get_session() as s:
-        row = await held_row(s, room, task_id, agent, fencing_token, instance, files=False,
-                             text="\n".join(filter(None, (note, owner_result))))
+        try:
+            row = await held_row(s, room, task_id, agent, fencing_token, instance, files=False,
+                                 text="\n".join(filter(None, (note, owner_result))))
+        except StaleLease:
+            if status == OPEN and note and (
+                    back := await after_release.bring_back(s, room, task_id, agent, fencing_token, instance, note)):
+                return task_dict(back)
+            raise
         return await release_held(s, row, status=status, note=note, owner_result=owner_result, keep_wait=keep_wait,
                                   executor_quota_seconds=executor_quota_seconds, pause_self=pause_self,
                                   review=review, ci=ci)

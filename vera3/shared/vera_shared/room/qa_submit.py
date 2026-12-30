@@ -4,12 +4,13 @@ from __future__ import annotations
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.auto_release import HAND_IN
+from vera_shared.room.after_release import released_row
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import REPOS, SHA, _guard, _write, latest, system_repo
 from vera_shared.room.qa_independence import LEASE, reserve_over, reserved_until
 from vera_shared.room.qa_release import _back_for_rework, _own_verdict
 from vera_shared.room.qa_switch import engine_owns
-from vera_shared.room.task_errors import TaskBusy
+from vera_shared.room.task_errors import StaleLease, TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import held_row
 from vera_shared.timeutil import utc_naive_now
@@ -34,11 +35,22 @@ def _expected_repo(row: RoomTaskRow, repo: str) -> str | None:
     return expected
 
 
+async def _submitter_row(db, room: str, task_id: str, agent: str, fencing_token: int,
+                         instance: str | None) -> tuple[RoomTaskRow, bool]:
+    """Карточка сдающего. True: её уже ведёт автовыпуск, и это следующий PR прежнего держателя."""
+    try:
+        return await held_row(db, room, task_id, agent, fencing_token, instance), False
+    except StaleLease:
+        if row := await released_row(db, room, task_id, agent, fencing_token, instance):
+            return row, True
+        raise
+
+
 async def may_read_pr(*, room: str, task_id: str, agent: str, fencing_token: int, repo: str,
                       instance: str | None = None) -> bool:
     """Authorize GitHub diagnostics for this submission without keeping a lease renewal or lock."""
     async with get_session() as db:
-        row = await held_row(db, room, task_id, agent, fencing_token, instance)
+        row, _ = await _submitter_row(db, room, task_id, agent, fencing_token, instance)
         expected = _expected_repo(row, repo)
         allowed = row.room == "main" and expected == repo and not is_personal(row)
         if allowed:
@@ -52,11 +64,14 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
     if repo not in REPOS or not SHA.fullmatch(sha) or type(pr) is not int or pr < 1:
         raise ValueError("Нужны репозиторий, номер PR и полный SHA")
     async with get_session() as db:
-        row = await held_row(db, room, task_id, agent, fencing_token, instance)
+        row, releasing = await _submitter_row(db, room, task_id, agent, fencing_token, instance)
         expected = _expected_repo(row, repo)
         # The release needs every call: a repeated SHA or a project without QA leaves no other record.
         await record_event(db, room=room, task_id=task_id, kind="metadata_updated", agent=agent,
                            fencing_token=row.fencing_token, data={"action": HAND_IN, "repo": repo, "pr": pr, "refs": list(row.refs or ())})
+        if releasing:
+            return {"status": "qa_not_required",
+                    "release": "Сервер ведёт и этот PR. Карточка закроется, когда готовы все её PR."}
         previous = await latest(db, row)
         if (not previous or (previous.data or {}).get("qa_required") is False) and room == "main" and expected and not is_personal(row):
             # An explicit code submission by the lease holder also covers cards created outside PM.
