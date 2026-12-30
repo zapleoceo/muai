@@ -39,6 +39,9 @@ async def test_board_tells_open_dependencies_and_keeps_the_answer_small(sqlite_d
     await _add(sqlite_db, {"task_id": "base", "status": "done"}, {"task_id": "mid", "depends_on": ["base"]},
                {"task_id": "top", "depends_on": ["mid"]})
     items = {item.task_id: item.model_dump(mode="json") for item in (await board_view()).items}
+    detail = await task_card("main", "top")
+    assert detail and items["top"]["task_number"] == detail.task_number
+    assert items["top"]["task_number"] != items["mid"]["task_number"]
     assert items["top"]["depends_on"] == ["mid"]
     for name in ("depends_on", "batch_id", "progress_at"):  # пустого поля в ответе нет
         assert name not in items["mid"], name

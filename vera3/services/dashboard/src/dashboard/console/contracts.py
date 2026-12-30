@@ -96,6 +96,7 @@ class PublicRouteCard(BaseModel):
 
 
 class QueueItem(BaseModel):
+    task_number: int | None = None
     public_route: PublicRouteCard | None = None
     revisions: list[dict[str, Any]] | None = None
     room: str
@@ -159,7 +160,7 @@ class QueueItem(BaseModel):
     @model_serializer(mode="wrap")
     def _without_empty(self, dump: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = dump(self)
-        for key in ("batch", "review", "wait_basis", "wait_obstacle", "revisions", "board_stage", "board_action", "forecast_at",
+        for key in ("task_number", "batch", "review", "wait_basis", "wait_obstacle", "revisions", "board_stage", "board_action", "forecast_at",
                     "assignment_reason", "pm_work_estimate", "progress_at", "batch_id", "depends_on"):
             if data.get(key) is None:
                 data.pop(key, None)

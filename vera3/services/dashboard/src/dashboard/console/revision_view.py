@@ -5,6 +5,7 @@ from datetime import datetime
 
 from vera_shared.db.engine import get_session
 from vera_shared.room.task_attention import _fresh
+from vera_shared.room.task_number import task_numbers
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.contracts import QueueItem
@@ -26,9 +27,14 @@ def evidence(link: Link, row: Snapshot | None, *, now: datetime | None = None) -
 async def enrich(items: list[QueueItem], raws: list[TaskItem]) -> None:
     groups = {(raw.row.room, raw.row.task_id): raw.revision_links for raw in raws if raw.revision_links}
     unread = [raw.row for raw in raws if raw.revision_links is None]
-    if not groups and not unread:
+    if not items:
         return
     async with get_session() as db:
+        numbers = await task_numbers(db, [(item.room, item.task_id) for item in items])
+        for item in items:
+            item.task_number = numbers.get((item.room, item.task_id))
+        if not groups and not unread:
+            return
         # The area is an owner filter. Access is governed by is_personal inside bindings.
         groups.update(await bindings(db, unread))
         known = await snapshots(db, [link for group in groups.values() for link in group])

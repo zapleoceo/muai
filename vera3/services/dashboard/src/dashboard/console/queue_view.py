@@ -29,7 +29,6 @@ from vera_shared.room.attention import (
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.owner_block import BY_OWNER, pause_state
 from vera_shared.room.personal import is_personal
-from vera_shared.room.task_number import task_number
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard import tasks_repo
@@ -319,7 +318,6 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
     row = item.row
     async with get_session() as s:
         owner_paused = (await pause_state(s, room, task_id))[BY_OWNER]
-        number = await task_number(s, room, task_id)
         whole = await whole_step(s, room, task_id, row.next_action)
         journal = list(await task_effort.load_events(s, room, task_id, now))
         effort = await task_effort.task_effort(s, room, task_id, now, journal)
@@ -335,7 +333,7 @@ async def task_card(room: str, task_id: str, now: datetime | None = None) -> Tas
         shown[0].forecast_at = estimate.ready_at
     can_close = not live and row.status not in (DONE, CANCELLED)
     return TaskCard(
-        task_number=number, linked=linked, **effort,
+        task_number=shown[0].task_number, linked=linked, **effort,
         estimate_hours=row.estimate_hours, estimate=estimate,
         handoff=None if item.attention.owner_paused or any(q.status in ("open", "answered") for q, _ in questions)
         else pm_handoff.options(row, now),
