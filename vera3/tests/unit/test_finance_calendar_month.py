@@ -498,6 +498,8 @@ async def test_linked_record_of_someone_else_does_not_hide_own_payment(sqlite_db
 async def test_two_records_with_one_link_count_the_money_once(sqlite_db, monkeypatch, fields):
     fact, rows = await linked_records(sqlite_db, monkeypatch, fields, fields)
     assert fact == {"VND": 9000}
+    category = "debt_in" if fields["kind"] == "receivable" else fields["kind"]
+    assert {k: sums for k, sums in calendar_facts.activity(rows).items() if sums} == {category: fact}
     assert {r["id"]: (r["state"], r.get("copy")) for r in rows} == {"note-0": ("fact", None), "note-1": ("other", True)}
     assert not any("twin" in r for r in rows)
 

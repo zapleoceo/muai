@@ -128,7 +128,7 @@ export function financeCalendar(ctx) {
         some(d.fact.in) ? h("span", {class:"fin-plus"}, "+ " + exact(d.fact.in)) : null) : null,
       part("Доходы и расходы", "fact", "", r => !["payable", "receivable", "refund"].includes(r.kind)),
       part("Возвраты покупок", "fact", "В денежном потоке показаны отдельно от доходов.", r => r.kind === "refund"),
-      part("Расчёты по долгам", "fact", "Возврат тела долга не является доходом или потребительским расходом.", r => ["payable", "receivable"].includes(r.kind)),
+      part("Расчёты по долгам", "fact", "Здесь показано погашение долга. Срок возврата не подтверждает дату выдачи займа.", r => ["payable", "receivable"].includes(r.kind)),
       part("На разбор", "review", "Ещё не подтверждены и в суммы дня не входят."),
       part("Переводы и справочные", "other", "Свои переводы, пополнения депозита, удержания, чужие счета и вторые строки уже посчитанных покупок. В потраченное и полученное не входят."),
       ahead("Ожидается", sure), ahead(DOUBT, entries.filter(e => e.unconfirmed)),
@@ -194,7 +194,7 @@ export function financeCalendar(ctx) {
           h("span", {}, h("i", {class:"fin-cell-sum"}, "±"), "движение денег"),
           h("span", {}, h("i", {class:"fin-cell-review"}, "?"), "на разборе"),
           h("span", {}, h("i", {class:"fin-cell-plan"}, "±"), "ожидается")),
-        note("В клетках денежный поток примерно в USD: включая возвраты и расчёты по долгам. Точные суммы видны в самом дне. Значки легенды условные; числа в днях приходят из учёта.")),
+        note("В днях показано движение денег примерно в USD, включая возвраты и расчёты по долгам. Откройте день, чтобы увидеть точные суммы в каждой валюте.")),
       state.day ? dayPanel() : aheadPanel())].filter(Boolean));
   }
 

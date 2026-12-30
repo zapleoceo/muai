@@ -156,6 +156,34 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         await page.context.close()
 
 
+async def test_calendar_keeps_refunds_and_settlements_out_of_income(served, chromium, household):
+    await journal("back", kind="refund", title="Возврат покупки", amount="5", day=TODAY)
+    await journal("lent", kind="receivable", title="Возврат займа", amount="70",
+                  day=date(2027, 1, 3), settled=TODAY)
+    await journal("borrowed", kind="payable", title="Погашение займа", amount="25",
+                  day=date(2026, 11, 30), settled=TODAY)
+    page, errors = await browser.open_console(chromium, served, 375, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        totals = view.locator(".fin-month-totals")
+        for label, value in (("Доходы", "140 USD"), ("Возвраты покупок", "5 USD"),
+                             ("Поступило по долгам", "70 USD"), ("Выплачено по долгам", "25 USD")):
+            tile = totals.get_by_text(label, exact=True).locator("..")
+            assert value in (await tile.inner_text()).replace("\xa0", " ")
+        legend = await view.locator(".fin-month-keys").inner_text()
+        assert not any(c.isdigit() for c in legend)
+        await view.locator('[data-key="day:2026-12-18"]').click()
+        panel = view.get_by_role("region", name="Выбранный день")
+        await panel.get_by_role("heading", name="Возвраты покупок · 1").wait_for()
+        await panel.get_by_role("heading", name="Расчёты по долгам · 2").wait_for()
+        assert "+ 75 USD" in await panel.locator(".fin-day-sums").inner_text()
+        await fits(view)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
 async def test_history_filters_never_hide_what_waits_for_review(served, chromium, household):
     await journal("unclear", kind="expense", title="Ручная без плательщика", amount="6", day=household, payer="unknown")
     page, errors = await browser.open_console(chromium, served, 1280, "#finance")

@@ -30,6 +30,23 @@ alone does not establish complete loan cash flow or complete imported income.
 Own-transfer classification and import completeness remain with their existing
 finance workflows. This presentation change does not reclassify bank data.
 
+### Synthetic reconciliation
+
+The calendar regression uses these synthetic monthly totals. The cash columns
+are the original daily flows summed over the month. The breakdown explains
+the same money without creating additional entries.
+
+| Currency | Cash in | Cash out | Income | Gross expenses | Refunds | Debt in | Debt out |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| USD | 105 | 20 | 100 | 20 | 5 | 0 | 0 |
+| VND | 2,000,000 | 0 | 0 | 0 | 0 | 2,000,000 | 0 |
+| UAH | 0 | 70 | 0 | 0 | 0 | 0 | 70 |
+
+The journal shows USD 15 in net spending. The matched UAH 390 transfer contributes
+zero. The two debt payments appear on the 15th and 16th, with no invented
+movement on the due date. A separate browser fixture checks that the VND 140
+deposit purchase still counts as spending.
+
 ## Own transfers and unmatched movements
 
 A movement with no matched second leg remains an expense or income in the calendar
