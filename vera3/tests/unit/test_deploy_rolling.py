@@ -101,3 +101,28 @@ def test_only_selected_front_service_gets_a_spare(tmp_path):
     assert code == 0, out
     assert not any("vera3-mcp" in call or "8007" in call for call in calls)
     assert "compose up -d --no-deps --no-build dashboard" in calls
+
+
+def test_running_container_removal_is_retried(tmp_path: Path) -> None:
+    script = r"""
+n=0
+docker() {
+    call "$*"
+    if [[ "$1 $2" == "compose up" ]]; then
+        n=$((n + 1))
+        if ((n == 1)); then
+            echo 'cannot remove container abc: container is running: stop the container before removing'
+            return 1
+        fi
+    fi
+}
+compose_replace pult-worker
+"""
+    code, calls, out = _run(tmp_path, script)
+    assert code == 0, out
+    assert calls == [
+        "compose up -d --no-deps --no-build pult-worker",
+        "stop vera3-pult-worker",
+        "rm -f vera3-pult-worker",
+        "compose up -d --no-deps --no-build pult-worker",
+    ]

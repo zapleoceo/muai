@@ -97,7 +97,7 @@ build_images() {
     cd "$TARGET_DIR/infra" || return $?
     echo "--- compose build ---"
     if [[ "$plan" == '*' ]]; then
-        docker compose build --quiet || return $?
+        COMPOSE_BAKE=false docker compose build --quiet || return $?
     elif [[ -n "$plan" ]]; then
         enabled=$(docker compose config --services) || return $?
         while IFS= read -r service; do
@@ -106,7 +106,7 @@ build_images() {
             fi
         done <<< "$plan"
         if (("${#images[@]}")); then
-            docker compose build --quiet "${images[@]}" || return $?
+            COMPOSE_BAKE=false docker compose build --quiet "${images[@]}" || return $?
         fi
     fi
 }
@@ -131,7 +131,9 @@ start_stack() {
     fi
     echo "--- изменённые службы: ${targets[*]} ---"
     roll_front "$plan" || return $?
-    docker compose up -d --no-deps --no-build "${targets[@]}" || return $?
+    for service in "${targets[@]}"; do
+        compose_replace "$service" || return $?
+    done
     front_settle
     sleep "$SETTLE_S"
 }
