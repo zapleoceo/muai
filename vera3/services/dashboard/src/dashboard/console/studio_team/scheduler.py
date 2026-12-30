@@ -16,7 +16,7 @@ from vera_shared import flags
 from vera_shared.llm.usage_receipts import save_receipt
 
 from dashboard.console import studio_broker
-from dashboard.console.department import editor_media, plan_runs, worker
+from dashboard.console.department import editor_alert, editor_media, plan_runs, worker
 from dashboard.console.finance.calendar_api import nightly_tick
 from dashboard.console.studio_team import engine, schedule
 from dashboard.console.studio_team import state as st
@@ -114,6 +114,7 @@ async def tick(*, schedule: bool | None = None) -> None:
     await advance_runs()
     await worker.tick(schedule=enabled)
     await editor_media.advance()
+    await editor_alert.check()
 
 
 async def loop() -> None:

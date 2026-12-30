@@ -72,6 +72,11 @@ async def count_plan_runs(s: AsyncSession, plan: str) -> int:
     return (await s.execute(query)).scalar_one()
 
 
+async def last_plan_run(s: AsyncSession, plan: str) -> dict[str, Any] | None:
+    query = select(Item.body).where(Item.kind == "run", field("plan") == plan).order_by(field("at").desc()).limit(1)
+    return await s.scalar(query)
+
+
 async def count_attempts(s: AsyncSession, agent_id: str, since: str) -> int:
     query = select(func.count()).select_from(Item).where(
         Item.kind == "attempt", field("at") >= since, field("agent") == agent_id)
