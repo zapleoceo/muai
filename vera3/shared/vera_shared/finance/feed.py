@@ -220,7 +220,8 @@ async def classify(refs: set[str], tx_id: int, explanation: str, *, future: bool
         raise NotFound(tx_id)
     args = {"text": explanation, "now": (now := utc_naive_now()), "id": tx_id, "refs": sorted(refs)}
     async with get_session() as s:
-        f5 = await _f5_available(s)
+        # При FINANCE_EXPLAIN=off ответ владельца принимается и поверх записи правила: его слово сильнее.
+        f5 = explain_view.enabled() and await _f5_available(s)
         effective_status = explain_view.explanation_field("status", f5)
         scoped = f"SELECT t.id{_POSTINGS}{explain_view.explanation_join(f5)} WHERE t.id = :id AND {_CONTOUR}"
         # Outer condition is rechecked under the transaction row lock when two requests race.
