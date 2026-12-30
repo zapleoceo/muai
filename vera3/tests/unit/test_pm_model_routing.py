@@ -525,7 +525,8 @@ async def test_dot_takes_a_personal_card_with_or_without_a_declared_model(sqlite
 def test_the_reason_names_the_model_and_not_the_session():
     route = selection._Route("dot", OPUS, utc_naive_now() - timedelta(minutes=1), "Acer_Vera", True, 42.4, S)
     why = selection.route_reason(route)
-    assert OPUS in why and "42%" in why and "резерв" in why and "общий пул" in why
+    assert OPUS in why and "резерв" in why and "общий пул" in why
+    assert "%" not in why and "подписк" not in why  # Vera no longer predicts the rest of the subscription
     assert "acer" not in why.casefold()
 
 
