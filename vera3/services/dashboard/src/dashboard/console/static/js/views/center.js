@@ -1,19 +1,40 @@
 /** Условия запуска и журнал отдельного профиля. */
-import { api, box, button, form, h, input, label, stamp, sub, toast } from "../kit.js";
+import { api, box, button, dialogSheet, form, h, input, label, stamp, sub, toast } from "../kit.js";
 
-export function budget(ctx, a) {
+export function policySheet(ctx, {title, submit, save, apply, success}, ...fields) {
+  const owner = ctx.windows.get(ctx.focus()), section = owner?.section, route = location.hash;
+  const inspector = owner?.panel.querySelector(".body");
+  const current = () => ctx.windows.get(ctx.focus()) === owner && owner?.section === section
+    && location.hash === route && owner?.panel.querySelector(".body") === inspector;
+  const editor = dialogSheet(title, form(submit, async close => {
+    const policy = await save();
+    if (!close() || !current()) return;
+    apply?.(policy);
+    const reload = ctx.reload(), version = owner?.version;
+    await reload;
+    if (current() && owner?.version === version) toast(success);
+  }, ...fields));
+  const dialog = editor.closest("dialog"), closeOnRoute = () => dialog.close();
+  window.addEventListener("hashchange", closeOnRoute, {once:true});
+  dialog.addEventListener("close", () => window.removeEventListener("hashchange", closeOnRoute), {once:true});
+  return dialog;
+}
+
+export function budget(ctx, a, apply) {
   const p = a.policy;
-  const limit = input("Без лимита", {type:"number", min:1, max:100, value:p.limit ?? ""});
-  return form("Сохранить бюджет", async close => {
-    const {id, at, ...policy} = p;
-    await api("studio/policy/" + a.agent_def_id, {...policy, limit:limit.value ? Number(limit.value) : null});
-    if (close()) { await ctx.reload(); toast("Бюджет сохранён"); }
+  const limit = input("Без лимита", {type:"number", min:1, max:100, value:p.limit ?? "", autofocus:true});
+  const dialog = policySheet(ctx, {
+    title:"Бюджет · " + a.name, submit:"Сохранить бюджет", apply, success:"Бюджет сохранён",
+    save() {
+      const {id, at, ...policy} = p;
+      return api("studio/policy/" + a.agent_def_id, {...policy, limit:limit.value ? Number(limit.value) : null});
+    }
   }, h("h3", {}, "Запросы к Брокеру"),
   box("tile stack", sub(a.model), h("h2", {}, String(a.used) + (p.limit ? " из " + p.limit : " за сегодня")),
     p.limit && h("progress", {value:a.used, max:p.limit})),
   label("Дневной бюджет запросов", limit, "Оставьте поле пустым для работы без лимита. Новый день начинается в полночь по UTC+7."),
   sub("Учитывается каждый вызов модели, включая повторный запрос после выполнения инструмента."),
-  button("Расходы проекта", () => ctx.open("usage"), "text", "broker"));
+  button("Расходы проекта", () => { dialog.close(); ctx.open("usage"); }, "text", "broker"));
 }
 
 export async function control(ctx, a) {

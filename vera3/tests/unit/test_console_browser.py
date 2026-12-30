@@ -1269,11 +1269,15 @@ async def test_agent_form_offers_only_models_the_account_lists_and_keeps_the_sav
 
 
 async def agent_reload_does_not_replace_studio_view(page, destination):
+    data = {**STUDIO["team"], "agents": [ATLAS, {**ATLAS, "agent_def_id": "iris", "name": "Ирис"}],
+            "templates": {"agents": ["atlas"], "plans": []}}
+    await page.route("**/api/studio/team", lambda route: route.fulfill(json=data))
     await open_legacy_team(page, "policy")
     team = window(page, "team")
-    await team.get_by_role("button", name="Настройки профиля").click()
+    old_view = team.locator('[data-studio-section="policy"]')
+    await old_view.get_by_text("Стартовые шаблоны Studio", exact=True).click()
+    await old_view.get_by_role("button", name="Атлас", exact=True).click()
     profile = team.locator(".inspector[open]")
-    await profile.get_by_role("button", name="Профиль", exact=True).click()
     await profile.locator(".body").evaluate("body => body.dataset.beforeAgentReload = ''")
     edit = profile.get_by_role("button", name="Изменить агента")
     await edit.click()
@@ -1285,11 +1289,10 @@ async def agent_reload_does_not_replace_studio_view(page, destination):
     async def hold_reload(route):
         reading.set()
         await resume.wait()
-        await studio_api(route)
+        await route.fulfill(json=data)
 
     await page.route("**/api/studio/team", hold_reload)
     await page.route("**/api/studio/agents/atlas", lambda route: route.fulfill(json={**ATLAS, "version": 2}))
-    old_view = team.locator('[data-studio-section="policy"]')
     await old_view.evaluate("view => view.dataset.beforeReload = ''")
     try:
         await editor.get_by_role("button", name="Сохранить версию").click()
@@ -1991,9 +1994,35 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
                          ("Обязанности", "Новая обязанность"), ("Инструменты", "Сохранить назначения"),
                          ("Контроль", "Последние решения")]:
         await panel.get_by_role("button", name=tab, exact=True).click()
+        if tab == "Бюджет":
+            budget = page.get_by_role("dialog", name="Бюджет · Ирис", exact=True)
+            await budget.get_by_role("button", name=content, exact=True).wait_for()
+            await page.keyboard.press("Escape")
+            await playwright.expect(budget).to_be_hidden()
+            continue
         await panel.get_by_text(content, exact=True).wait_for()
         assert await panel.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), tab
-    await page.keyboard.press("Escape")
+    await panel.get_by_role("button", name="Обязанности", exact=True).click()
+    add_duty = panel.get_by_role("button", name="Новая обязанность")
+    await add_duty.click()
+    fixed = page.get_by_role("dialog", name="Новая обязанность", exact=True)
+    await playwright.expect(fixed.get_by_placeholder("Название обязанности")).to_be_focused()
+    await playwright.expect(fixed.get_by_text("Ирис", exact=True)).to_be_visible()
+    await fixed.locator("form > .row.end").get_by_role("button", name="Отмена", exact=True).click()
+    await playwright.expect(fixed).to_be_hidden()
+    await playwright.expect(add_duty).to_be_focused()
+    await add_duty.click()
+    await fixed.get_by_placeholder("Название обязанности").fill("Обязанность Ирис")
+    await fixed.get_by_placeholder("Название события").fill("custom")
+    await fixed.get_by_placeholder("Что сделать и какой результат вернуть").fill("Подготовь вывод")
+    fixed_path = re.compile(r"/department/duties/[0-9a-f-]+$")
+    await page.route(fixed_path, lambda route: route.fulfill(json={"rev": 1}), times=1)
+    async with page.expect_response(fixed_path) as saved_duty:
+        await fixed.get_by_role("button", name="Сохранить обязанность").click()
+    request = (await saved_duty.value).request
+    assert request.method == "POST"
+    assert request.post_data_json["agent"] == "staff-iris" and request.post_data_json["rev"] == 0
+    await playwright.expect(fixed).to_be_hidden()
     await open_legacy_team(page, "duties")
     await check("duties")
     await body.get_by_role("button", name="Новая обязанность").click()
@@ -2022,22 +2051,103 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     await check("dispatch")
     await body.get_by_role("button", name="Остановить").click()
     await body.locator(".dept-event .tag").filter(has_text="Остановлено").first.wait_for()
+    existing_documents = ["doc-b", "doc-absent", "doc-a"]
+    department_path = re.compile(r"/api/department$")
+
+    async def department_with_grants(route):
+        response = await route.fetch()
+        data = await response.json()
+        data["documents"] = [{"id": slug, "title": title, "rev": 1} for slug, title in (
+            ("doc-a", "Первый в каталоге"), ("doc-b", "Второй в каталоге"), ("doc-new", "Добавляемый документ"),
+        )]
+        grant = next(grant for grant in data["grants"] if grant["id"] == "staff-iris")
+        grant.update(rev=7, documents=existing_documents)
+        await route.fulfill(response=response, json=data)
+
+    await page.route(department_path, department_with_grants)
     await page.goto(f"{served}/console/#tools")
     await check("tools")
-    await page.goto(f"{served}/console/#knowledge")
+    await page.unroute(department_path, department_with_grants)
+    assignments = body.locator(".dept-agent").filter(has_text="Ирис")
+    await assignments.click()
+    grants = page.get_by_role("dialog", name="Назначения · Ирис", exact=True)
+    await playwright.expect(grants.get_by_role("checkbox").first).to_be_focused()
+    await grants.get_by_role("button", name="Отмена", exact=True).click()
+    await playwright.expect(assignments).to_be_focused()
+    await assignments.click()
+    await playwright.expect(grants.get_by_role("checkbox", name=re.compile("doc-absent"))).to_be_checked()
+    await grants.get_by_role("checkbox", name=re.compile("Добавляемый документ")).check()
+    grants_path = "**/api/department/grants/staff-iris"
+    saving, finish = asyncio.Event(), asyncio.Event()
+
+    async def save_grants(route):
+        saving.set()
+        await finish.wait()
+        await route.fulfill(json={"rev": 8})
+
+    await page.route(grants_path, save_grants, times=1)
+    async with page.expect_response(grants_path) as saved_grants:
+        await grants.get_by_role("button", name="Сохранить назначения", exact=True).click()
+        try:
+            await asyncio.wait_for(saving.wait(), timeout=5)
+            await page.evaluate("location.hash = 'knowledge'")
+            await playwright.expect(grants).to_be_hidden()
+        finally:
+            finish.set()
+    request = (await saved_grants.value).request
+    assert request.method == "POST"
+    assert request.post_data_json == {
+        "rev": 7, "tools": ["office.queue"], "documents": [*existing_documents, "doc-new"],
+    }
+    await check("knowledge")
+    await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    await playwright.expect(page.locator("#toast")).not_to_contain_text("Назначения сохранены")
     await body.get_by_role("button", name="Новый документ").click()
-    await panel.get_by_placeholder("Название документа").fill("Инструкция")
-    await panel.locator("textarea").fill("Первая версия")
-    await panel.get_by_role("button", name="Создать документ").click()
+    document = page.get_by_role("dialog", name="Новый документ", exact=True)
+    title = document.get_by_placeholder("Название документа")
+    await playwright.expect(title).to_be_focused()
+    await title.fill("Инструкция")
+    await document.get_by_label("Текст", exact=True).fill("Первая версия")
+    await document.get_by_role("button", name="Создать документ").click()
     await body.get_by_role("button", name="Изменить").click()
-    await panel.locator("textarea").fill("Вторая версия")
-    await panel.get_by_role("button", name="Сохранить версию").click()
+    document = page.get_by_role("dialog", name="Изменить документ", exact=True)
+    await document.get_by_label("Текст", exact=True).fill("Вторая версия")
+    await document.get_by_role("button", name="Сохранить версию").click()
     await body.get_by_text("Версия 2", exact=True).wait_for()
     await check("knowledge")
     await body.get_by_role("button", name="История").click()
     await panel.locator("summary").filter(has_text="Версия 1").click()
     await panel.get_by_text("Первая версия", exact=True).wait_for()
-    await page.keyboard.press("Escape")
+    restore = panel.get_by_role("button", name="Взять за основу")
+    await restore.click()
+    await playwright.expect(document.get_by_label("Текст", exact=True)).to_have_value("Первая версия")
+    await playwright.expect(document.get_by_text("Текущая версия · 2", exact=True)).to_be_visible()
+    await document.get_by_role("button", name="Отмена", exact=True).click()
+    await playwright.expect(document).to_be_hidden()
+    await playwright.expect(restore).to_be_focused()
+    await restore.click()
+    doc_path = re.compile(r"/department/documents/[0-9a-f-]+$")
+    saving, resume = asyncio.Event(), asyncio.Event()
+
+    async def late_restore(route):
+        saving.set()
+        await resume.wait()
+        await route.fulfill(json={"rev": 99})
+
+    await page.route(doc_path, late_restore, times=1)
+    async with page.expect_response(doc_path) as restored:
+        await document.get_by_role("button", name="Сохранить версию").click()
+        try:
+            await asyncio.wait_for(saving.wait(), timeout=5)
+            await page.evaluate("location.hash = 'dispatch'")
+            await playwright.expect(document).to_be_hidden()
+        finally:
+            resume.set()
+    assert (await restored.value).request.post_data_json == {
+        "rev": 2, "title": "Инструкция", "text": "Первая версия",
+    }
+    await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    await playwright.expect(page.locator("#toast")).not_to_contain_text("Сохранена версия 99")
     await context.route(re.compile(r"/console/api/studio/(usage|runtime)"), studio_api)
     for app in ["office", "broker", "vera"]:
         await page.locator(f"#dock [data-id='{app}']").click()
