@@ -8,7 +8,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.inbox.project_prompts import default_project_prompt
-from vera_shared.inbox.project_rules import PROJECT_RULES_KIND
+from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, PROJECT_RULES_MAX_CHARS
 from vera_shared.ingest.envelope import message_body
 from vera_shared.knowledge.accounts import WORK_CONTOUR
 from vera_shared.knowledge.event_context import load_contexts
@@ -76,7 +76,7 @@ async def guidance(rows: Sequence[EventRow]) -> tuple[str, set[int]]:
         document = await s.get(ConsoleStudioItemRow, (PROJECT_RULES_KIND, WORK_CONTOUR))
         saved = (document.body or {}).get("text") if document else None
     policy = (saved.strip() if isinstance(saved, str) else "") or default_project_prompt(WORK_CONTOUR)
-    return mask_then_cut(policy, lambda value: value[:600]), event_ids
+    return mask_then_cut(policy, PROJECT_RULES_MAX_CHARS), event_ids
 
 
 def instruction(policy: str, event_ids: set[int]) -> str:
