@@ -31,3 +31,11 @@
   .bs-has-details .bs-grid { display:none; }
   .bs-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr)); }
 }
+
+.bs-meters { display:grid; gap:8px; width:100%; font-variant-numeric:tabular-nums; }
+.bs-meter { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px; border-top:1px solid var(--line); padding-top:8px; }
+.bs-track,.bs-balance { display:grid; min-width:0; gap:4px; font-size:var(--fs-m); }
+.bs-track progress { width:100%; height:7px; accent-color:var(--accent); }
+.bs-balance { justify-items:center; }
+.bs-ring { display:grid; place-items:center; position:relative; width:44px; height:44px; font-size:11px; font-weight:600; }
+.bs-ring::before { content:""; position:absolute; inset:0; border-radius:50%; background:conic-gradient(var(--accent) var(--left),var(--line) 0); mask:radial-gradient(closest-side,transparent 82%,black 85%); }

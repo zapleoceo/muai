@@ -1,3 +1,4 @@
+import { meters } from "./subscription-limits.js";
 import { api, box, button, empty, errorPanel, h, input, label, select, stamp, sub, tool } from "../kit.js";
 import { exchange, sessionError } from "../api.js";
 import { accountModels } from "./broker-account-models.js";
@@ -206,7 +207,33 @@ function accountDetails(slot, accounts, refresh) {
 
 export function brokerSubscriptions(root) {
   let revision = 0, selected, detailsController, statistics, groups = [];
+  let go, pending, measured = 0, detailLimits;
   const list = box("bs-grid");
+  function readQuota() {
+    if (pending) return pending;
+    if (Date.now() - measured < 30000) return Promise.resolve(go);
+    pending = api(base + "providers").then(data => {
+      measured = Date.now();
+      go = data.opencode_go;
+      return go;
+    }).catch(err => {
+      go = undefined;
+      throw err;
+    }).finally(() => {
+      pending = null;
+      if (list.isConnected) updateMeters();
+    });
+    return pending;
+  }
+
+  function updateMeters() {
+    groups.forEach(({key, accounts}, index) => {
+      const account = accounts[0];
+      const windows = account.provider === "opencode-sub" ? go?.windows : account.quota_windows;
+      list.children[index]?.querySelector(".bs-mini")?.replaceChildren(meters(windows));
+      if (key === selected && detailLimits) detailLimits.replaceChildren(meters(windows, true));
+    });
+  }
   const drawer = h("aside", { class: "bs-details", "aria-label": "Настройки подписки", hidden: true });
   const layout = box("bs-layout", list, drawer);
   root.replaceChildren(box("br pad stack", box("row between wrap", h("h1", {}, "Подписки"),
@@ -215,7 +242,7 @@ export function brokerSubscriptions(root) {
   function stopDetails() {
     detailsController?.stop();
     statistics?.stop();
-    detailsController = statistics = null;
+    detailsController = statistics = detailLimits = null;
   }
 
   function close() {
@@ -244,7 +271,11 @@ export function brokerSubscriptions(root) {
     if (group.accounts[0].provider === "opencode-sub") {
       const quota = h("section", { class: "bs-quota stack", "aria-label": "Подписка OpenCode Go" });
       drawer.append(quota);
-      statistics = openCodeStats(quota);
+      statistics = openCodeStats(quota, readQuota);
+    } else {
+      detailLimits = box("bs-lines");
+      drawer.insertBefore(box("bs-quota stack", h("h3", {}, "Лимиты подписки"), detailLimits), slot);
+      updateMeters();
     }
   }
 
@@ -257,17 +288,19 @@ export function brokerSubscriptions(root) {
         onclick: () => open(group) },
         box("row between wrap", h("strong", {}, accountLabel(account)), sub(status)),
         sub([account.app, account.plan, account.email].filter(Boolean).join(" · ")),
-        modelEvidence(group.accounts.find(item => item.model_evidence) ?? account));
+        box("bs-mini"), modelEvidence(group.accounts.find(item => item.model_evidence) ?? account));
     }) : [empty("Подписок пока нет.")]));
+    updateMeters();
   }
 
-  async function load() {
+  async function load(readGo = true) {
     const current = ++revision;
     if (!groups.length) list.replaceChildren(sub("Загрузка…"));
     try {
       const { accounts } = await api(base + "subscriptions");
       if (current !== revision) return;
       groups = groupAccounts(accounts);
+      if (readGo && accounts.some(a => a.provider === "opencode-sub")) void readQuota().catch(() => {});
       const chosen = groups.find(group => group.key === selected);
       if (selected && !chosen) close();
       else render();
@@ -279,7 +312,8 @@ export function brokerSubscriptions(root) {
   load();
 
   function reload() {
-    return Promise.all([load(), statistics?.refresh()]);
+    measured = 0;
+    return Promise.all([load(!statistics), statistics?.refresh()]);
   }
 
   return {

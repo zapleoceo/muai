@@ -1,9 +1,13 @@
-/* Брокер → «Мои модели»: карточки моделей по провайдерам; на узком экране в один столбец. */
-.bmm { min-width:0; container-type:inline-size }
-.bmm-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr)); gap:10px }
-.bmm-model { display:grid; align-content:start; gap:8px; min-width:0; padding:12px;
-  border:1px solid var(--line); border-radius:var(--radius-card); overflow-wrap:anywhere }
+.bmm, .bmm > .stack { min-width:0 }
+.bmm-scroll { overflow:auto; max-height:75vh; border:1px solid var(--line); border-radius:var(--radius-card) }
+.bmm-scroll table { width:100%; border-collapse:collapse; font-size:var(--fs-s) }
+.bmm-scroll :is(th,td) { padding:10px; text-align:left; border-bottom:1px solid var(--line);
+  white-space:normal; overflow-wrap:anywhere; min-width:145px }
+.bmm-scroll thead th { position:sticky; top:0; background:var(--surface); z-index:1 }
+.bmm-model th { font-weight:normal; width:24% }
+.bmm-model b { display:block }
 .bmm-model .tag { white-space:normal }
+.bmm-activity svg { display:block; width:100%; height:32px; border-bottom:1px solid var(--line) }
 .bmm-check[data-state=ok] { color:var(--green) }
 .bmm-check[data-state=failed] { color:var(--red) }
 .bmm-warning { background:var(--warn-soft); white-space:normal }

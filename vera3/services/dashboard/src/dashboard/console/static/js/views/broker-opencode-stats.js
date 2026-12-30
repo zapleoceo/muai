@@ -1,4 +1,4 @@
-import { api, box, empty, errorPanel, h, label, number, select, stamp, sub, usd } from "../kit.js";
+import { box, empty, errorPanel, h, label, number, select, stamp, sub, usd } from "../kit.js";
 import { poolRow, poolTable } from "./broker-pool-table.js";
 
 const windows = { "5h": "5 часов", week: "Неделя", month: "Месяц" };
@@ -47,7 +47,7 @@ function openCodePanel(data, selectedPeriod, choosePeriod) {
     sub("Журнал Брокера показывает только сохранённые запуски. Если часть показаний отсутствует, общий итог не выводится.")];
 }
 
-export function openCodeStats(slot) {
+export function openCodeStats(slot, readQuota) {
   let current, snapshot, period, reading = false, stopped = false;
   const body = box("stack", sub("Загрузка…"));
   slot.append(h("h3", {}, "Квота и использование"), body);
@@ -67,7 +67,7 @@ export function openCodeStats(slot) {
     if (reading || stopped) return;
     reading = true;
     try {
-      const { opencode_go } = await api("studio/broker/providers");
+      const opencode_go = await readQuota();
       if (!stopped && slot.isConnected) show(opencode_go ?? null);
     } catch (err) {
       if (stopped || !slot.isConnected) return;

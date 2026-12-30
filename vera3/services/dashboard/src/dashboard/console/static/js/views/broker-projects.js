@@ -99,7 +99,8 @@ function confirmAction(title, description, run) {
 export function brokerProjects(root) {
   let revision = 0, detailRevision = 0, selected, limits;
   let projects = [], report = null;
-  const list = box("bp-grid");
+  const list = box("stack");
+  const roles = new Map([["vera", "Вера · память и API"], ["office-executor", "Офис · исполнители по подписке"]]);
   const period = sub("Этот месяц · UTC");
   const details = h("aside", { class: "bp-details", "aria-label": "Настройки проекта", hidden: true });
   const reload = tool("Обновить", "refresh", refresh);
@@ -122,17 +123,27 @@ export function brokerProjects(root) {
 
   function cards() {
     const totals = new Map((report?.by_project ?? []).map(item => [item.project, item]));
-    list.replaceChildren(...(projects.length ? projects.map(row => {
+    const card = row => {
       const total = totals.get(row.name) ?? {};
       const metric = (name, format) => report ? format(measured(report, total, name)) : "—";
-      return h("button", { type: "button", class: "bp-card", "aria-label": row.name,
+      return h("button", { type: "button", class: "bp-card", "data-project-id": row.id, "aria-label": row.name,
         "aria-pressed": String(row.id === selected), onclick: () => select(row) },
       box("bp-card-heading", h("strong", {}, row.name),
         h("span", { class: "bp-state", "data-active": String(row.is_active) }, row.is_active ? "Активен" : "Выключен")),
+      roles.has(row.name) && sub(roles.get(row.name)),
+      sub(row.daily_cost_cap_usd == null ? "Без дневного лимита" : "API в сутки · " + usd(row.daily_cost_cap_usd)),
       box("bp-card-metrics",
         box("bp-metric", sub("Запросы"), h("b", {}, metric("requests", number))),
         box("bp-metric", sub("Расходы API"), h("b", {}, metric("cost_usd", usd)))));
-    }) : [empty("Проектов нет.")]));
+    };
+    const studio = projects.filter(row => roles.has(row.name));
+    const others = projects.filter(row => !roles.has(row.name));
+    const grid = rows => box("bp-grid", ...rows.map(card));
+    list.replaceChildren();
+    if (studio.length) list.append(h("h3", {}, "Вера Студия"), grid(studio));
+    if (others.length && studio.length) list.append(h("h3", {}, "Другие проекты"));
+    if (others.length) list.append(grid(others));
+    if (!projects.length) list.append(empty("Проектов нет."));
   }
 
   function hide(focus = false) {
@@ -144,7 +155,7 @@ export function brokerProjects(root) {
     reload.hidden = false;
     layout.classList.remove("bp-has-details");
     cards();
-    if (focus) list.children[projects.findIndex(row => row.id === last)]?.focus({ preventScroll: true });
+    if (focus) list.querySelector("[data-project-id=\""+last+"\"]")?.focus({ preventScroll: true });
   }
 
   function select(row) {
