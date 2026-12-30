@@ -84,7 +84,6 @@ function lazy(load, key, css) {
 const connectorsView = lazy(() => import("./views/connections.js"), "connectionsView", ["connectors", "vera"]);
 const agentAccessView = lazy(() => import("./views/agent-access.js"), "agentAccessView", ["vera", "agent-access"]);
 const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
-const proposalsView = lazy(() => import("./views/prompt-proposals.js"), "proposalsView", "prompt-proposals");
 const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
 const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings", "agent-access"]);
 const automationView = lazy(() => import("./views/automation.js"), "automationView", "automation");
@@ -93,6 +92,7 @@ const projectsView = lazy(() => import("./views/office-projects.js"), "projectsV
 const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
 const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "journal");
 const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
+const studioRuns = lazy(() => import("./views/studio-runs.js"), "studioRuns", "agents");
 const teamView = drawn(() => import("./views/staff.js"), "teamView", "agents");
 const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
 const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
@@ -120,7 +120,6 @@ export const APPS = {
       ["inbox", "Входящие", "jobs", inboxView],
       ["tasks", "Задачи", "tasks", tasksView],
       ["projects", "Проекты", "zones", projectsView],
-      ["prompt-proposals", "Предложения правил", "edit", proposalsView],
       ["connectors", "Коннекторы", "links", connectorsView], ["agent-access", "Доступ агентов", "lock", agentAccessView],
       ["sla", "SLA", "gauge", slaView],
       ["office-journal", "Журнал работы", "clock", officeJournalView],
@@ -134,8 +133,7 @@ export const APPS = {
       ["agents-live", "Агенты и доступы", "team", agentsScreenView],
       ["agent-usage", "Расходы агентов", "jobs", agentUsageView],
       ["schedule", "Расписание", "clock"], ["automation", "Автоматизация", "settings", automationView],
-      ["approvals", "Согласования", "check"],
-      ["policy", "Правила", "settings"], ["log", "История запусков", "jobs"],
+      ["log", "История запусков", "jobs", studioRuns],
     ],
   },
   broker: {
@@ -214,6 +212,13 @@ export function parseRoute(key) {
   if (["home", "summary", "desktop"].includes(key)) return { desktop: true };
   if (key === "family-tree") return { app: "vera", section: "vera-wiki", params: { ownerPage: true, routeKey: key } };
   if (BLOCKS.has(key)) return { app: "office", section: "connectors", params: { key: BLOCKS.get(key) } };
+  if (key === "policy") return {app:"team", section:"agents-live",params:{studioPolicy:true,routeKey:"agents-live"}};
+  if (key === "prompt-proposals" || key.startsWith("prompt-proposals:"))
+    return {app:"office", section:"inbox", params:{proposal:key.slice(17) || true,
+      routeKey:key === "prompt-proposals" ? "inbox" : key}};
+  if (key === "approvals") return {app:"office", section:"inbox", params:{transfers:true, routeKey:"inbox"}};
+  if (key.startsWith("studio-run:"))
+    return {app:"team", section:"log", params:{run:key.slice(11), routeKey:key}};
   key = MOVED.get(key) ?? key;
   if (key === "settings" || key === "events") key = "office";  // убранный раздел
   if (["broker-holds", "broker-audit", "broker-settings", "jobs"].includes(key)) key = "broker-requests";

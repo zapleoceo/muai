@@ -79,11 +79,14 @@ async def _current(rows: list[dict]) -> dict[str, str]:
 
 
 @router.get("/accepted")
-async def accepted(response: Response) -> dict:
+async def accepted(response: Response, key: str | None = None) -> dict:
     """Recent accepted changes with equal windows before and after. Read only, nothing is rolled back."""
     response.headers["Cache-Control"] = "no-store"
-    rows = sorted(await state.rows(KIND, states=("accepted",)),
-                  key=lambda row: row.get("decided_at") or "", reverse=True)[:RECENT]
+    rows = sorted((row for row in await state.rows(KIND, states=("accepted",))
+                   if key is None or row["key"] == key),
+                  key=lambda row: row.get("decided_at") or "", reverse=True)
+    if key is None:
+        rows = rows[:RECENT]
     found = await effects([(datetime.fromisoformat(row["decided_at"]),
                             row["key"].removeprefix("project:") if row["key"].startswith("project:") else None)
                            for row in rows])

@@ -43,39 +43,23 @@ export function effectText(item) {
     ". Сравнение за "+daysText(days);
 }
 
-export function proposalsView(root) {
+export function proposalsView(root, ctx = {}) {
   const title = "Предложения правил";
   const count = h("span",{class:"pp-count"});
   const notice = h("p",{role:"status",class:"pp-notice"},"Загрузка…");
   const reload = tool("Обновить","refresh",()=>refresh({force:true}));
   const body = h("div",{class:"pp-body"});
-  const done = h("section",{class:"pp-accepted","aria-label":"Принятые правки",hidden:true});
   root.replaceChildren(h("div",{class:"page pp-page"},
-    h("div",{class:"pp-header"},h("h1",{},title), count, reload),notice,body,done));
-  let sequence=0, sending=false, selected, items=[], timer, acceptedSeq=0, readAt=0, stale=false;
+    h("div",{class:"pp-header"},h("h1",{},title), count, reload),notice,body));
+  let sequence=0, sending=false, selected=typeof ctx.params?.proposal==="string" ? ctx.params.proposal : undefined, items=[], timer, readAt=0, stale=false;
 
-  // Optional: without the answer or the field the screen stays as it was, with no error.
-  async function loadAccepted(force) {
-    const seq=++acceptedSeq;
-    let data;
-    try { data=await store.promptAccepted(force); } catch { return; }
-    if (seq!==acceptedSeq) return;
-    const rows=(Array.isArray(data?.items) ? data.items : [])
-      .map(item=>({item,text:effectText(item)})).filter(row=>row.text);
-    done.hidden=!rows.length;
-    done.replaceChildren(...(rows.length ? [h("h2",{},"Принятые правки"),
-      h("ul",{},...rows.map(({item,text})=>h("li",{},
-        h("b",{},String(item.label ?? item.key ?? "")),
-        item.decided_at ? h("small",{},when(item.decided_at)) : "",
-        h("p",{class:"pp-effect","data-early":text===EARLY ? "true" : null},text))))] : []));
-  }
+  let requested=selected;
   const drafts = new Map(), conflicts = new Set();
   const idOf = p=>String(p.id);
   const current = ()=>items.find(p=>idOf(p)===selected);
 
   async function refresh({force=false}={}) {
     if (sending) return;
-    loadAccepted(force);
     const seq=++sequence;
     try {
       const data=await store.promptProposals(force);
@@ -106,6 +90,11 @@ export function proposalsView(root) {
     count.textContent=String(items.length);
     const choices=[...items];
     for (const [id,draft] of drafts) if (!items.some(p=>idOf(p)===id)) choices.push(draft.item);
+    if(requested && !choices.some(p=>idOf(p)===requested)){
+      body.replaceChildren(h("p",{},"Это предложение уже решено или недоступно. Принятые правки доступны в редакторе инструкции."),
+        button("Показать ожидающие предложения",()=>{requested=null;selected=null;render();},"plain"));
+      return;
+    }
     if (!choices.length) {
       selected=null;
       body.replaceChildren(h("p",{class:"pp-empty"},"Нет предложений на проверку"));
@@ -126,6 +115,7 @@ export function proposalsView(root) {
       outdated && h("p",{class:"pp-stale",role:"status"},
         "Устарело: инструкция изменилась после создания предложения. Принять его нельзя, можно только отклонить."),
       h("p",{},item.reason || "Причина не указана"),
+      h("a",{href:"#prompt-proposals:"+encodeURIComponent(id)},"Ссылка на предложение"),
       evidence.length ? h("details",{}, h("summary",{},"Источники · "+evidence.length),
         h("ul",{},...evidence.map(source=>h("li",{},sourceLink(source))))) : h("small",{},"Источники не указаны"));
     const input=h("textarea",{rows:6,value:draft?.text ?? item.after,readOnly:conflict,
@@ -167,11 +157,11 @@ export function proposalsView(root) {
         if (!(action==="accept" ? ["accepted","applied"] : ["rejected"]).includes(result.status))
           throw Error("Сервер не подтвердил решение. Обновите список.");
         items=items.filter(p=>idOf(p)!==id);
+        requested=null;
         drafts.delete(id); conflicts.delete(id);
         notice.dataset.result="ok";
         notice.textContent=item.label+(action==="accept" ? " · Изменения применены" : " · Предложение отклонено");
         redraw=true;
-        if (action==="accept") loadAccepted(true);
       } catch(err) {
         if (err.status===409) {
           conflicts.add(id);
@@ -201,5 +191,10 @@ export function proposalsView(root) {
       draft ? h("label",{class:"pp-input"},"Новый текст",input) : "", preview,actions);
   }
   refresh();
-  return {refresh};
+  return {refresh, aim: params => {
+    if (params?.proposal === true || typeof params?.proposal === "string") {
+      requested=selected=typeof params.proposal === "string" ? params.proposal : null;
+      if(readAt)render();
+    }
+  }};
 }

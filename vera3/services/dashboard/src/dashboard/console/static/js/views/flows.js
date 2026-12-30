@@ -1,3 +1,4 @@
+import { acceptedHistory } from "./prompt-history.js";
 /** Агенты: процессы из этапов, расписание, согласования передач и журнал запусков. */
 import {h,box,sub,span,button,tool,icon,dialogSheet,modal,form,api,label,input,select,stamp,empty,toast,face,errorPanel} from "../kit.js";
 import {nextScheduleTime,scheduleFields,scheduleText,scheduleTime,TIMED_KINDS} from "../controls/schedule.js";
@@ -115,7 +116,7 @@ export function editFlow(ctx,p,first,preset){
       if(archive)archive.disabled=false;
     }
   },label("Название",title),p&&stale(ctx,p)&&box("note","Проверьте состав и права. При сохранении процесс запомнит текущие редакции прав сотрудников."),
-    stepsNode,add,box("cols",label("Периодичность",trigger),label("Приоритет",priority)),scheduleNode,archive));
+    stepsNode,add,p&&acceptedHistory(p.steps.map((_,i)=>"plan:"+p.id+":"+i)),box("cols",label("Периодичность",trigger),label("Приоритет",priority)),scheduleNode,archive));
   closeOnRoute(editor);
   title.focus();
 }
@@ -123,7 +124,7 @@ function runLine(ctx,r){
   return h("button",{class:"record",onclick:()=>showRun(ctx,r)},box("copy",h("b",{},r.title),
     sub(stamp(r.at)+" · "+(r.trigger==="schedule"?"По расписанию":"Вручную")+" · "+(r.index+1)+"/"+r.steps.length+" · "+name(ctx,r.steps[r.index].agent))),state(r),icon("next",15));
 }
-function showRun(ctx,row){
+export function showRun(ctx,row){
   const slot=modal(row.title);
   slot.addEventListener("resume",()=>refresh());
   const attached=()=>slot.isConnected&&slot.closest("dialog[open]");
@@ -210,10 +211,6 @@ export function flowView(ctx,k,data){
           button("Настроить",()=>editFlow(ctx,p),"plain","edit"));
         })),
       !daily.length&&!rules.length&&!plans.length&&empty(NO_SCHEDULE));
-  }
-  if(k==="approvals"){
-    const rows=data.runs.filter(r=>r.state==="review");
-    return box("pad",h("h1",{},"Согласования"),...rows.map(r=>runLine(ctx,r)),!rows.length&&empty("Здесь появятся передачи между этапами процессов Vera Studio, которые ждут вашего подтверждения. Сейчас таких нет."));
   }
   if(!data.runs.length&&!data.attempts.length)return box("pad",h("h1",{},"Журнал работы"),empty("Здесь появятся процессы и разовые задания профилей Vera Studio с номерами запусков Брокера. Запусков ещё не было."));
   const filter=select([["","Все сотрудники"],...ctx.agents.map(a=>[a.agent_def_id,a.name])],ctx.logFilter||"");

@@ -9,7 +9,7 @@ import {structure} from "./roster.js";
 import {editAgent,run} from "./agents.js";
 import {channels,inputSummary,splitAgent,fullPersona} from "./agent-fields.js";
 import {flowView,editFlow,attemptList,flowLine} from "./flows.js";
-import {studioPolicies} from "./studio-policies.js";
+import {policyDetails} from "./studio-policies.js";
 
 const key=a=>a.agent_def_id;
 const find=(ctx,k)=>ctx.team.catalog.find(a=>key(a)===k);
@@ -30,17 +30,16 @@ function settings(ctx,a,apply){
   const other=ctx.team.catalog.filter(x=>key(x)!==key(a)&&
     (ctx.agents.includes(x)||p.peers.includes(key(x))||p.lead===key(x)));
   const lead=select([["","Без руководителя"],...other.map(x=>[key(x),x.name])],p.lead||"");
-  const rules=h("textarea",{rows:3,value:p.rules,placeholder:"Например, указывай период и источники в каждом отчёте"});
   const sources=choices(Object.entries(channels).map(([k,v])=>[k,...v]),p.sources);
   const peers=choices(other.map(x=>[key(x),x.name,x.policy.role]),p.peers);
   policySheet(ctx,{
     title:"Права и связи · "+a.name,submit:"Сохранить правила",apply,success:"Правила сохранены. Проверьте процессы агента.",
     save(){
-      const body={rev:p.rev,role:role.value.trim(),department:dept.value.trim(),lead:lead.value||null,sources:sources.values(),peers:peers.values(),rules:rules.value};
+      const body={rev:p.rev,role:role.value.trim(),department:dept.value.trim(),lead:lead.value||null,sources:sources.values(),peers:peers.values(),rules:p.rules};
       return api("studio/policy/"+key(a),body);
     }
   },box("cols",label("Должность",role),label("Отдел",dept),label("Руководитель",lead)),
-    label("Правила работы для модели",rules),h("h3",{},"Коннекторы · только чтение"),sources.el,
+    h("h3",{},"Коннекторы · только чтение"),sources.el,
     h("h3",{},"Кому можно передавать результат"),sub("Передача возможна только по шагам процесса. Должность и подчинение сами по себе прав не дают."),
     other.length?peers.el:sub("Сначала создайте других сотрудников."),
     box("note","Изменения действуют сразу. Процессы с этим сотрудником нужно будет проверить и пересохранить."));
@@ -60,7 +59,7 @@ function identity(ctx,a,editSettings){
     box("row wrap",a.active&&button("Дать задание",()=>run(ctx,a),"primary","play"),
     button("Изменить агента",()=>editAgent(ctx,a),"plain","edit"),button("Права и связи",editSettings,"plain","settings")),
     box("dual",box("tile stack",h("h3",{},"Промпт агента"),box("prose",fullPersona(a)||"Нет инструкции")),
-      box("tile stack",h("h3",{},"Правила работы"),span(p.rules||"Нет дополнительных инструкций"),sub("Сегодня · "+a.used+" запросов"))),
+      box("tile stack",policyDetails(ctx,a))),
     box("tile stack",box("row wrap between",h("h3",{},"Входные данные"),p.sources.length>0&&button("Посмотреть данные",()=>preview(a),"text","overview")),
       span(inputSummary(a)),h("h3",{},"Принимает от"),incoming.length?chips(ctx,incoming):sub("Только от владельца"),
       h("h3",{},"Может передать"),p.peers.length?chips(ctx,p.peers):sub("Только владельцу")),
@@ -127,5 +126,5 @@ export async function teamView(ctx,section){
   if(section==="duties")return roles(ctx);
   if(["dispatch","tools","knowledge"].includes(section))return departmentView(ctx,section);
   const data=await ctx.teamData();
-  return ({access,policy:(context,team)=>studioPolicies(context,team,profile)})[section]?.(ctx,data)??flowView(ctx,section,data);
+  return ({access})[section]?.(ctx,data)??flowView(ctx,section,data);
 }

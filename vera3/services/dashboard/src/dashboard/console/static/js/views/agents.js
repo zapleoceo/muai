@@ -1,3 +1,4 @@
+import { acceptedHistory } from "./prompt-history.js";
 import { fullPersona } from "./agent-fields.js";
 /** Агенты: шаблоны, форма сотрудника (версии в штатной базе Веры) и разовое задание Брокеру. */
 import {h,sub,box,span,button,dialogSheet,hide,form,label,input,select,toast,api} from "../kit.js";
@@ -69,7 +70,7 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
   };
   const editor=dialogSheet(editing?"Настройки агента":"Новый агент",form(editing?"Сохранить версию":"Создать агента",save,
     !editing&&label("Шаблон",template),box("cols",label("Имя",name),label("ID агента",id,"От 2 символов, латиница")),
-    label("Промпт агента",persona),
+    label("Промпт агента",persona),editing&&acceptedHistory(["persona:"+a.agent_def_id]),
     label("Модель Брокера",model),free,h("label",{class:"row check"},active,"Активировать агента"),hint,
     editing&&sub("Процессы этого агента со следующего этапа возьмут новую версию.")));
   closeOnRoute(editor);

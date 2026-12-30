@@ -1,3 +1,4 @@
+import { acceptedHistory } from "./prompt-history.js";
 /** Обязанности и события AI-департамента. Состояние поступает из рабочего реестра. */
 import {api, box, button, dialogSheet, empty, face, form, h, hide, icon, input, label, select, span, stamp, sub, toast} from "../kit.js";
 import {touched} from "../preserve.js";
@@ -137,7 +138,7 @@ function editDuty(ctx, data, fixed, row = {}) {
   }, label("Название", title), fields.node, label("Набор расписаний и правил", audience),
   box("cols", fixed ? label("Агент", span(person(data, fixed)?.name || fixed)) : label("Агент", agent),
     label("Приоритет", priority, "От 0 до 1000. Сначала проверяются меньшие числа.")),
-  label("Инструкция", prompt), filters, h("label", {class:"check"}, enabled, "Включить обязанность")));
+  label("Инструкция", prompt), row.id && acceptedHistory(["duty:"+row.id]), filters, h("label", {class:"check"}, enabled, "Включить обязанность")));
   closeOnRoute(editor);
 }
 

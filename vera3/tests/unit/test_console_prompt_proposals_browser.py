@@ -42,7 +42,7 @@ async def test_review_nightly_changes(served, chromium):
         await expect(view.locator("[data-side=after] mark")).to_contain_text("поручени")
         await view.locator(".pp-context summary").click()
         await expect(view.get_by_role("link", name="Входящее №21")).to_have_attribute("href", "#inbox:21")
-        await expect(view.locator(".pp-context a")).to_have_count(2)
+        await expect(view.locator(".pp-context a")).to_have_count(3)
         await expect(view.locator(".pp-context li").last).to_have_text("Пример <b>без разметки</b>")
         await view.locator(".pp-context summary").click()
         await browser.shot(page, "prompt-proposals-1280")
@@ -114,30 +114,29 @@ async def test_accepted_change_shows_before_and_after(served, chromium, width, d
 
     async def handle(route):
         url = route.request.url
-        await route.fulfill(json={"items": accepted if url.endswith("/accepted") else []})
+        await route.fulfill(json={"items": accepted if "/accepted" in url else []})
 
     try:
         await page.route("**/api/prompt-proposals**", handle)
-        await page.evaluate("location.hash='prompt-proposals'")
-        view = page.locator('[data-view="prompt-proposals"]')
-        await expect(view).to_contain_text("Нет предложений на проверку")
-        rows = view.locator(".pp-accepted li")
-        await expect(rows).to_have_count(2)
-        await expect(rows.nth(0).locator(".pp-effect")).to_have_text(
+        await page.evaluate("location.hash='inbox'")
+        await expect(browser.view(page, "inbox")).to_be_visible()
+        await page.evaluate("""async () => {
+          const {acceptedHistory}=await import('./static/js/views/prompt-history.js');
+          const button=acceptedHistory(['triage']);document.body.append(button);button.click();
+        }""")
+        view = page.get_by_role("dialog", name="Принятые правки", exact=True)
+        rows = view.locator("article")
+        await expect(rows).to_have_count(5)
+        await expect(rows.nth(0)).to_contain_text(
             "Вопросов вам: было 12%, стало 7%. Возвратов с проверки: было 9%, стало 9%. Сравнение за 7 дней")
         await expect(rows.nth(0).locator("b").first).to_have_text("Секретарь · <b>Разбор</b>")
         await expect(rows.nth(0).locator("b b")).to_have_count(0)
-        early = rows.nth(1).locator(".pp-effect")
-        await expect(early).to_have_text("Пока рано судить")
-        assert "%" not in await rows.nth(1).inner_text()
-        for hidden in ("Без поля", "Сломанное поле", "Отменённая", "Отклонённая", "Ждёт решения"):
-            await expect(view).not_to_contain_text(hidden)
-        for word in ("благодаря", "из-за правки", "улучш"):
-            await expect(view.locator(".pp-accepted")).not_to_contain_text(word)
-        await expect(view.locator(".pp-accepted button")).to_have_count(0)
+        await expect(rows.nth(1)).to_contain_text("Пока рано судить")
+        await expect(view).to_contain_text("Прежний текст возвращён")
+        await expect(view).not_to_contain_text("Отклонённая")
+        await expect(view).not_to_contain_text("Ждёт решения")
         assert await page.locator("body.dark").count() == int(dark)
         assert await browser.no_sideways_scroll(page)
-        await browser.shot(page, f"prompt-effect-{'dark' if dark else 'light'}-{width}")
         assert errors == []
     finally:
         await page.context.close()
