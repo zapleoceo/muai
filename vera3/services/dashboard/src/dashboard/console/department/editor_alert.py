@@ -8,7 +8,13 @@ import os
 from datetime import datetime, timedelta
 from html import escape
 
-from vera_shared.beer_ai import CHANNEL, edition_end, edition_of, in_posting_window, post_key
+from vera_shared.beer_ai import (
+    CHANNEL,
+    edition_end,
+    edition_of,
+    in_posting_window,
+    post_key,
+)
 from vera_shared.db.engine import get_session
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic
