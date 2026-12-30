@@ -56,6 +56,10 @@ def _explain_refs(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
 #: Вид решения: кто отвечает на вопрос
 Matter = Annotated[Kind | None, Field(description=f"Вид решения: {GUIDE}. На work отвечают агенты, на остальные владелец")]
 Refs = Annotated[list[dict[str, Any]] | None, Field(max_length=MAX_REFS), WrapValidator(_explain_refs)]
+#: Шаги большой работы внутри карточки: список целиком и номер шага для отметки (счёт с единицы)
+Steps = Annotated[list[dict[str, Any] | str] | None, Field(
+    description="Шаги большой работы, список заменяется целиком: [{text, done?, ref?: ссылка на PR}] или строки")]
+StepDone = Annotated[int | None, Field(ge=1, description="Номер шага, который сделан, счёт с единицы")]
 MAX_BODY_CHARS = 20_000
 DEFAULT_LEASE_S = 900
 MAX_LEASE_S = 4 * 3600

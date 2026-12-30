@@ -6,6 +6,7 @@ from typing import Any
 
 from vera_shared.room.task_refs import validate_refs
 from vera_shared.room.task_status import HELD_STATUSES
+from vera_shared.room.task_steps import validate_steps
 
 ASSIGNED = "Исполнитель назначен, ожидается приём карточки"
 MAX_DEPENDS_ON = 20
@@ -55,14 +56,16 @@ def validate_depends_on(task_id: str, depends_on: list[str]) -> list[str]:
 
 def check_changes(task_id: str, *, status: str | None = None, priority: int | None = None,
                   refs: list[dict[str, Any]] | None = None, project: str | None = None,
-                  depends_on: list[str] | None = None, responsible: str | None = None, **_other: Any) -> dict[str, Any]:
+                  depends_on: list[str] | None = None, responsible: str | None = None,
+                  steps: list[Any] | None = None, **_other: Any) -> dict[str, Any]:
     """Очищенные поля правки. Отказ виден без карточки, поэтому зовут и до обращения к базе."""
     if priority is not None and not 0 <= priority <= 3:
         raise ValueError("priority must be 0..3 (0 most urgent, default 2)")
     clean = {"refs": validate_refs(refs) if refs is not None else None,
              "depends_on": validate_depends_on(task_id, depends_on) if depends_on is not None else None,
              "project": validate_project(project) if project is not None else None,
-             "responsible": clean_responsible(responsible)}
+             "responsible": clean_responsible(responsible),
+             "steps": validate_steps(steps) if steps is not None else None}
     if status is not None and status not in HELD_STATUSES:
         raise ValueError(f"status while holding must be one of {', '.join(HELD_STATUSES)}")
     return clean

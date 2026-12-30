@@ -127,6 +127,8 @@ class RoomTaskRow(Base):
     holder_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # видят только владелец, Дуэт и DOT (миграция 124); NULL — строка старого кода, решает проект
     personal: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    # шаги большой работы внутри карточки (миграция 160): [{text, done, ref?}], ведёт исполнитель
+    steps: Mapped[list[Any]] = mapped_column(JsonType, nullable=False, default=list, server_default=text("'[]'"))
 
     @validates("project")
     def _private_project_marks(self, _key: str, project: str | None) -> str | None:

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from vera_shared.room.task_steps import steps_count
+
 from vera_mcp.tool_names import new_names
 
 TITLE_CHARS, NEXT_CHARS, MESSAGE_CHARS = 80, 100, 180
@@ -19,10 +21,12 @@ def filled(fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def card_line(task: dict[str, Any]) -> str:
-    """id | название | статус | держатель | следующий шаг"""
+    """id | название | статус | держатель | следующий шаг, у карточки с шагами в конце «шаги сделано/всего»"""
     holder = (task.get("holder_session") or task["lease_holder"]) if task.get("lease_holder") else "свободна"
+    count = steps_count(task.get("steps"))
     return " | ".join((task["task_id"], cut(task.get("title"), TITLE_CHARS) or "без названия",
-                       task["status"], holder, cut(task.get("next_action"), NEXT_CHARS) or "шаг не указан"))
+                       task["status"], holder, cut(task.get("next_action"), NEXT_CHARS) or "шаг не указан",
+                       *([f"шаги {count}"] if count else [])))
 
 
 def short_question(question: dict[str, Any]) -> dict[str, Any]:
@@ -35,7 +39,7 @@ def taken_card(task: dict[str, Any]) -> dict[str, Any]:
     return filled({
         "task_id": task["task_id"], "title": task["title"], "project": task["project"],
         "status": task["status"], "fencing_token": task["fencing_token"], "lease_until": task["lease_until"],
-        "next_step": task["next_action"], "estimate_hours": task.get("estimate_hours"),
+        "next_step": task["next_action"], "steps": task.get("steps"), "estimate_hours": task.get("estimate_hours"),
         "pm_work_estimate": task.get("pm_work_estimate"),
         "answers": [short_question(q) for q in task.get("answered_questions") or []],
         "access": (task.get("access_guide") or {}).get("url")})
