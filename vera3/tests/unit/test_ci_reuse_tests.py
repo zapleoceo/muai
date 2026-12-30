@@ -180,6 +180,13 @@ def test_another_pull_request_or_a_new_attempt_is_not_a_proof():
     assert passed_ci(REPO, SHA, api(run={"run_attempt": 2}), pr=PR)
 
 
+def test_rerun_of_failed_jobs_keeps_the_receipt_of_the_first_attempt():
+    """GitHub lists the untouched docs job under attempt 2, its receipt still says attempt 1."""
+    jobs = [{**job, "run_attempt": 2} for job in GATE]
+    assert passed_ci(REPO, SHA, api(run={"run_attempt": 2}, jobs=jobs), pr=PR)
+    assert not passed_ci(REPO, SHA, api(run={"run_attempt": 2}, jobs=jobs, receipt_pr=PR + 1), pr=PR)
+
+
 def test_a_rerun_started_mid_check_uses_the_remaining_wait(monkeypatch):
     clock = [0]
     globals_ = passed_ci.__globals__

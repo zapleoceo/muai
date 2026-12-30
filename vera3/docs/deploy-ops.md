@@ -300,6 +300,10 @@ The docs job records the source pull request number, head and attempt in the
 `qa-source-pr` artifact for checks targeting `master`. This evidence remains
 available when GitHub clears the run's pull request association after merge.
 
+After a rerun of failed jobs GitHub lists the untouched `docs` job under the new attempt while its
+receipt keeps the number of the attempt that ran it. `ci_reuse_tests.py` accepts the receipt of any attempt
+of the same run, pull request and SHA, so a rerun of a flaky image build does not stop the deploy.
+
 The push waits up to six minutes for the source association, for a queued or running newest
 matching run, and for an incomplete answer: right after a merge GitHub may not list the run,
 its jobs or its receipt yet. A red run stops the push at once, a run still missing after six
