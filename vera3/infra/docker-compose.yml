@@ -140,6 +140,9 @@ services:
       INTERNAL_SECRET: ${INTERNAL_SECRET:?INTERNAL_SECRET must be set}
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:?OWNER_TELEGRAM_ID must be set}
+      NAS_QUEUE_PRODUCER_TOKEN: ${NAS_QUEUE_PRODUCER_TOKEN:-}
+      NAS_QUEUE_OFFICIAL_BTIH: ${NAS_QUEUE_OFFICIAL_BTIH:-}
+      NAS_QUEUE_WORKER_TOKEN: ${NAS_QUEUE_WORKER_TOKEN:-}
       # PUT клипа голосовой просьбы — только с этим токеном слушателя (Bearer);
       # пусто = приём клипов выключен, 503 (docs/voice-commands.md)
       VOICE_LISTENER_TOKEN: ${VOICE_LISTENER_TOKEN:-}
@@ -708,6 +711,7 @@ services:
       postgres:
         condition: service_healthy
     environment: &dashboard-env
+      NAS_QUEUE_PRODUCER_TOKEN: ${NAS_QUEUE_PRODUCER_TOKEN:-}
       <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
       # Студия показывает и правит настройки этих разработчиков (docs/server-developers.md), запускает их бот.
       OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
@@ -826,6 +830,7 @@ services:
         condition: service_healthy
     environment:
       <<: *dashboard-env
+      NAS_QUEUE_PRODUCER_TOKEN: ""
       DB_POOL_SIZE: "3"
       DB_MAX_OVERFLOW: "5"
     healthcheck:

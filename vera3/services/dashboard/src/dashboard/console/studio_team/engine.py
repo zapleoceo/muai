@@ -103,7 +103,6 @@ async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: s
             if (not model["id"].startswith("opencode-sub/") or model.get("owned_by") != "opencode-sub"
                     or policy["sources"] or policy["peers"] or previous or included_sources):
                 raise HTTPException(409, "Нужны подписка OpenCode и профиль без дополнительных источников")
-            prompt += "\n\nМетаданные поиска (JSON)\n" + await torrent.context(prompt)
             agent = {**agent, "no_shell": True}
         elif editor:
             agent = {**agent, "no_shell": True}
@@ -124,6 +123,8 @@ async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: s
             raise HTTPException(409, "Правила изменились, повторите запуск")
         if before_submit:
             await before_submit()
+        if key == torrent.PROFILE:
+            prompt += "\n\nМетаданные поиска (JSON)\n" + await torrent.context(prompt)
         result = await studio_broker.submit({**agent, "persona": instruction}, model, prompt,
                                             priority, ticket, **({"before_post": before_post} if before_post else {}))
     except Exception as error:
