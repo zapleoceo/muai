@@ -12,7 +12,7 @@ from vera_shared.db.models_room import (
     RoomTaskQuestionRow,
     RoomTaskRow,
 )
-from vera_shared.office.executors.broker_marks import unresolved
+from vera_shared.office.executors.broker_marks import UNREAD_MAX_S, unresolved
 from vera_shared.office.executors.broker_return_state import PickupReturns
 from vera_shared.office.sla import sla_report
 from vera_shared.room import owner_actions, questions, task_progress, tasks
@@ -117,7 +117,7 @@ async def test_abandoned_broker_mark_closes_and_reaches_pickup(
             fencing_token=fence,
             data={"broker_run": {"state": state, "key": "deadline-run", "run_id": 9}},
         )
-    await _pickup(sqlite_db, monkeypatch, utc_naive_now() + timedelta(minutes=76))
+    await _pickup(sqlite_db, monkeypatch, utc_naive_now() + timedelta(seconds=UNREAD_MAX_S + 60))
     async with sqlite_db() as session:
         assert not await unresolved(session, *KEY)
         marks = list(

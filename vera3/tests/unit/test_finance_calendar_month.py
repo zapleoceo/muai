@@ -131,9 +131,32 @@ async def test_plan_of_another_person_does_not_hide_the_own_forecast(sqlite_db, 
     assert data["totals"]["expected"][side]["by"] == {"USD": "1000"}
 
 
-async def test_transfer_to_self_without_its_other_side_is_not_a_regular_payment(sqlite_db):
+async def test_transfer_to_self_without_its_other_side_keeps_the_expense(sqlite_db):
     await paid(kind="expense", category="Перевод между своими счетами")
-    assert (await month("2027-01"))["expected"] == []  # и пустой строки «Зарплата» без прошлых поступлений нет
+    december = await month("2026-12")
+    assert december["totals"]["fact"]["out"]["by"] == {"USD": "1000"}
+    january = await month("2027-01")
+    assert january["totals"]["expected"]["out"]["by"] == {"USD": "1000"}
+
+
+@pytest.mark.parametrize("kind,side", [("expense", "out"), ("income", "in")])
+@pytest.mark.parametrize("words", ["Перевод между своими счетами", "Перевод себе", "Переказ собі"])
+async def test_unpaired_owner_answer_keeps_the_movement(kind, side, words):
+    row = {"id": "single", "origin": "statement", "kind": kind, "status": "transfer_hint",
+           "movement_day": "2026-12-10", "amount": "25", "currency": "USD", "title": "Операция",
+           "account_owner": "self", "txs": [{"id": 1, "counterparty": "", "description": "",
+                                              "explanation": words}]}
+    assert calendar_facts.state(row) == calendar_facts.FACT
+    [movement] = calendar_facts.moves([row], {})
+    assert movement.amount == Decimal("25") and movement.direction == side
+
+
+async def test_paired_transfer_stays_out_of_facts_and_forecast():
+    row = {"id": "pair", "origin": "statement", "kind": "transfer", "status": "own_transfer",
+           "movement_day": "2026-12-10", "amount": "25", "currency": "USD", "title": "Перевод",
+           "target": "Другой свой счёт", "target_amount": "25"}
+    assert calendar_facts.state(row) == calendar_facts.OTHER
+    assert calendar_facts.moves([row], {}) == []
 
 
 OBLIGATIONS = (

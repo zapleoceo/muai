@@ -21,8 +21,8 @@ KIND = "server_developer"
 #: столько вмещает реестр исполнителей: CHECK (max_parallel BETWEEN 1 AND 16)
 PARALLEL_MAX = 16
 #: что принимает Брокер в /v1/agent/runs, в секундах
-WALL_RANGE = (10, 7200)
-IDLE_RANGE = (5, 1800)
+WALL_RANGE = (10, 10_800)
+IDLE_RANGE = (5, 10_800)
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _PROJECT_RE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 
@@ -39,8 +39,8 @@ class DeveloperSettings:
     max_parallel: int
     #: ключи доступа проектов; None — все проекты исполнителей
     projects: tuple[str, ...] | None = None
-    wall_timeout_s: int = 3600
-    idle_timeout_s: int = 600
+    wall_timeout_s: int = 10_800
+    idle_timeout_s: int = 10_800
     #: глубина размышления; None — как решит сама модель
     effort: str | None = None
 

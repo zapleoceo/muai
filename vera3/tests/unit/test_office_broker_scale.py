@@ -123,7 +123,7 @@ def test_settings_default_to_off_and_reject_nonsense(monkeypatch) -> None:
     monkeypatch.setenv(st.MODE_ENV, "auto")
     assert st.configured_settings().mode == "off"
     assert st.parse_max("10") == 10
-    for bad in (lambda: st.parse_max("11"),
+    for bad in (lambda: st.parse_max("17"),
                 lambda: st.parse_max("2.5"), lambda: st.parse_max("0")):
         with pytest.raises(ValueError):
             bad()
