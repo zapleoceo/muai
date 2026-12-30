@@ -177,6 +177,21 @@ def _own_assignments():
         module._tasks.clear()
 
 
+#: Reads of the Pult that keep their answer for a few seconds.
+_KEPT_READS = (("dashboard.tasks_service", "_board"), ("dashboard.console.overview", "_snapshot"),
+               ("dashboard.console.attention_summary", "_summary"), ("dashboard.console.queue_changes", "_changes"))
+
+
+@pytest.fixture(autouse=True)
+def _reads_are_not_kept(monkeypatch):
+    """A test writes and reads at once: a kept answer would be the one before the write. What is kept and for how
+    long is checked by `test_shared_read` and `test_console_poll_reads`."""
+    import importlib
+    for module, name in _KEPT_READS:
+        read = getattr(importlib.import_module(module), name)
+        monkeypatch.setattr(getattr(read, "_read", read), "_ttl", 0)
+
+
 @pytest.fixture(autouse=True)
 def _fresh_pm_pauses():
     """Паузы проверок PM живут на процесс, а время события в SQLite хранится до секунды: быстрый тест получал чужую."""

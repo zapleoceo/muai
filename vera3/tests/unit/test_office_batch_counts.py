@@ -59,13 +59,6 @@ HOUR = timedelta(hours=1)
 PLAIN = {"overview": 19, "agents": 16, "stuck": 9, "office/telemetry": 18, "desktop/gantt": 5}
 
 
-@pytest.fixture
-def cold_poll_reads(monkeypatch):
-    # Query-growth checks must measure computation, rather than a warm snapshot.
-    monkeypatch.setattr("dashboard.tasks_service._board._ttl", 0)
-    monkeypatch.setattr("dashboard.console.overview._snapshot._read._ttl", 0)
-
-
 async def _run(db, key, state="start", **fields):
     """The event a session writes about its own run (room.session_runs), by hand to be able to spoil it."""
     row = await _row(db, key)
@@ -377,7 +370,7 @@ async def test_a_report_of_the_session_and_the_time_of_work_follow_the_same_rule
     assert not any(row["work_ms"] for row in rows)
 
 
-async def test_a_single_card_and_the_queries_are_as_before(sqlite_db, monkeypatch, cold_poll_reads) -> None:
+async def test_a_single_card_and_the_queries_are_as_before(sqlite_db, monkeypatch) -> None:
     async def _never(*_args, **_kwargs):
         raise AssertionError("must not run")
 
@@ -420,7 +413,7 @@ async def test_the_price_of_recorded_work_is_as_before(sqlite_db, monkeypatch) -
     assert marked == {**before, "tasks/main/a1": 21}  # the journal is read once, 22 would mean twice
 
 
-async def test_the_price_of_batches_is_constant(sqlite_db, on, cold_poll_reads) -> None:  # noqa: F811
+async def test_the_price_of_batches_is_constant(sqlite_db, on) -> None:  # noqa: F811
     async def count() -> dict:
         found = {}
         for path in PLAIN:

@@ -67,6 +67,7 @@ async def test_a_reader_that_left_does_not_stop_the_read_and_an_error_is_not_kep
 async def test_summary_and_questions_of_one_event_build_the_board_once(sqlite_db, monkeypatch) -> None:
     clock = [0.0]
     monkeypatch.setattr(shared_read, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(tasks_service._board, "_ttl", 2.5)  # other tests keep nothing
     qid = await seed_tasks()
     build, free, started = tasks_service._board_items, asyncio.Event(), []
 
