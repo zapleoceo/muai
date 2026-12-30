@@ -16,7 +16,7 @@ from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.ci_wait import CiCheck
 from vera_shared.room.executor_capacity import quota_only
 from vera_shared.room.office_report import owner_result_text
-from vera_shared.room.owner_block import OwnerBlock, owner_block
+from vera_shared.room.owner_block import OwnerBlock, owner_awaited
 from vera_shared.room.task_errors import StaleLease, TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait, held_row
@@ -79,7 +79,7 @@ async def release_held(s: AsyncSession, row: RoomTaskRow, *, status: str, note: 
         raise ValueError(f"release status must be one of {', '.join(RELEASE_STATUSES)}")
     if await attestation_for(s, room, task_id) and (status != "open" or executor_quota_seconds is not None):
         raise TaskBusy("attested task needs receipt completion or open release")
-    state = await owner_block(s, row)
+    state = await owner_awaited(s, row)
     if state.active and status != "blocked":
         raise OwnerBlock(f"release({status}): task {task_id!r} awaits the owner "
                          f"({', '.join(state.reasons())}); release only to blocked")

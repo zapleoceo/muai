@@ -178,9 +178,11 @@ async def test_new_question_closes_the_queue_again(sqlite_db):
     tok = (await task_queue.next_task(**PICK))["fencing_token"]
     again = (await questions.ask(room=R, task_id=T, agent="codex", fencing_token=tok,
                                  question="ещё?"))["qid"]
-    await answer(again)  # аренда жива: событие возврата не пишется
     await mutate(status="open", lease_holder=None, lease_until=None)
     assert await task_queue.next_task(**PICK) is None
+    await answer(again)
+    picked = await task_queue.next_task(**PICK)
+    assert [q["qid"] for q in picked["answered_questions"]] == [qid, again]
 
 
 async def test_card_under_review_is_not_reopened(sqlite_db):

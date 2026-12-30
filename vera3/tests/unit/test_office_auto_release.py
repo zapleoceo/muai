@@ -18,7 +18,12 @@ from test_office_broker_ci import (  # noqa: F401
     pickup,
 )
 from test_office_broker_ci import _look as _ci_pass
-from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomMessageRow,
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.office.auto_release import (
     NAME,
     cards,
@@ -34,8 +39,8 @@ from vera_shared.office.auto_release.outside import OUTSIDE
 from vera_shared.office.executors import broker_pr, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
-from vera_shared.room import qa_submit, task_lifecycle
-from vera_shared.room.task_errors import StaleLease
+from vera_shared.room import qa_submit, questions, task_lifecycle
+from vera_shared.room.task_errors import StaleLease, TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_refs import validate_refs
 from vera_shared.timeutil import utc_naive_now
@@ -777,6 +782,22 @@ async def test_a_pr_outside_the_release_is_linked_and_never_reviewed(sqlite_db) 
     assert not await _qa_events(sqlite_db)
     assert [r["ref"].rpartition("/")[2] for r in (await _card(sqlite_db)).refs or ()] == ["7"]
     assert [e.data["sha"] for e in await _events(sqlite_db, "metadata_updated")] == [SHA, SHA]
+
+
+async def test_only_an_unanswered_question_stops_the_hand_in(sqlite_db, quick) -> None:
+    await _held(sqlite_db)
+    async with sqlite_db() as s:
+        s.add(asked := RoomTaskQuestionRow(room="main", task_id="t1", asked_by="pm", question="Где?", status="open"))
+        await s.commit()
+    with pytest.raises(TaskBusy, match="вопрос владельцу"):
+        await _submit()
+    await questions.answer(room="main", task_id="t1", qid=asked.qid, text="Слева", by="dot")
+    await _submit()
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.deploy("success")
+    await _ticks(quick, 2)
+    assert quick.calls == ["merge"] and (await _card(sqlite_db)).status == "done"
 
 
 async def test_server_executor_continues_the_pr_submitted_to_the_release(sqlite_db, hub) -> None:

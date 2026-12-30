@@ -238,20 +238,26 @@ async def _close(s: AsyncSession, task: RoomTaskRow, q: RoomTaskQuestionRow, age
                            fencing_token=token, data={"qid": q.qid})
 
 
+async def mark_read(s: AsyncSession, task: RoomTaskRow, qid: int, agent: str) -> RoomTaskQuestionRow:
+    """Ответ прочитан держателем карточки. Строку карточки под его арендой заблокировал вызывающий."""
+    q = await _question(s, task.room, task.task_id, qid)
+    if q.status != "answered":
+        raise QuestionState(f"question {qid} is {q.status}; only an answered one is acked")
+    q.status, q.acked_at, q.ack_by = "acked", utc_naive_now(), agent
+    # §2.8: ответ подтверждает текущий держатель, не обязательно задавший (после recover)
+    data = {"qid": qid, **({"inherited": True, "asked_by": q.asked_by}
+                           if q.asked_by != agent else {})}
+    await _close(s, task, q, agent, task.fencing_token, data)
+    return q
+
+
 async def ack(*, room: str, task_id: str, qid: int, agent: str, fencing_token: int,
               instance: str | None = None) -> dict[str, Any]:
     async with get_session() as s:
         task = await held_row(s, room, task_id, agent, fencing_token, instance)
         if await attestation_for(s, room, task_id):
             raise QuestionState("attested task permits only receipt completion")
-        q = await _question(s, room, task_id, qid)
-        if q.status != "answered":
-            raise QuestionState(f"question {qid} is {q.status}; only an answered one is acked")
-        q.status, q.acked_at, q.ack_by = "acked", utc_naive_now(), agent
-        # §2.8: ответ подтверждает текущий держатель, не обязательно задавший (после recover)
-        data = {"qid": qid, **({"inherited": True, "asked_by": q.asked_by}
-                               if q.asked_by != agent else {})}
-        await _close(s, task, q, agent, fencing_token, data)
+        q = await mark_read(s, task, qid, agent)
         return question_dict(q, await _answers_of(s, q))
 
 

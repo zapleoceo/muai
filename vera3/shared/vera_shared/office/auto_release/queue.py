@@ -32,7 +32,7 @@ from vera_shared.office.revision_snapshot import read_snapshots
 from vera_shared.office.routing import policy_repo
 from vera_shared.redact_view import redact_view
 from vera_shared.room import messages, release_queue
-from vera_shared.room.owner_block import owner_block, snooze_until
+from vera_shared.room.owner_block import owner_awaited, snooze_until
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import clear_holder_wait
@@ -121,7 +121,7 @@ async def releasable(s: AsyncSession, row: RoomTaskRow) -> bool:
     if row.lease_holder is not None or row.pending_handoff_to:
         return False
     until = await snooze_until(s, row.room, row.task_id)
-    return (until is None or until <= utc_naive_now()) and not (await owner_block(s, row)).active
+    return (until is None or until <= utc_naive_now()) and not (await owner_awaited(s, row)).active
 
 
 async def _returnable(s: AsyncSession, row: RoomTaskRow) -> bool:
@@ -218,7 +218,7 @@ async def needs_rework(s: AsyncSession, row: RoomTaskRow) -> bool:
 async def return_remarked(s: AsyncSession, row: RoomTaskRow) -> bool:
     """Замечания, пришедшие за время CI, возвращают карточку вместо запроса на выпуск. Пауза её оставляет."""
     until = await snooze_until(s, row.room, row.task_id)
-    if (until and until > utc_naive_now()) or (await owner_block(s, row)).active or not await needs_rework(s, row):
+    if (until and until > utc_naive_now()) or (await owner_awaited(s, row)).active or not await needs_rework(s, row):
         return False
     hand_in = await last_hand_in(s, row.room, row.task_id)
     found = await _remarks(s, row, hand_in) if hand_in else []

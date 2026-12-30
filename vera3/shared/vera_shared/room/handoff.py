@@ -19,7 +19,7 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import file_barrier, pm_lease_refusal
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.room import estimate
-from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
+from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
 from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import plain_agent
@@ -130,7 +130,7 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         sender = row.lease_holder
         proposal = await _attempt(s, room, task_id, agent, offer_id)
         current = proposal.get("offer_id")
-        # ворота §3: final, пауза любого вида, вопрос open/answered, ожидание владельца
+        # ворота §3: final, пауза любого вида, вопрос без ответа, ожидание владельца
         if (refusal := await check_new_lease(s, row, now, agent=agent, via="accept")) is not None:
             raise HandoffError(refusal.message)
         if reason := await pm_lease_refusal.refusal(s, row, now, agent, session, identity,
@@ -165,7 +165,9 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
                               body=f"Задачу {task_id} принял {agent}{detail}. Аренда №{row.fencing_token}."
                                    + estimate.label(row.estimate_hours))
         await s.refresh(row)
-        return {**task_dict(row), "offer_id": current}
+        answered = await answered_questions(s, row)
+        return {**task_dict(row), "offer_id": current,
+                **({"answered_questions": answered} if answered else {})}
 
 
 async def _clear(room: str, task_id: str, agent: str, action: str,

@@ -21,7 +21,7 @@ from vera_shared.office.name_book import shown_name
 from vera_shared.office.self_pickup import in_self_pickup, is_self_pickup
 from vera_shared.office.wait_alert_routing import expired_external_wait
 from vera_shared.owner_mail.plain import told
-from vera_shared.room.claim_gate import answered_questions, broker_run_refusal, check_new_lease
+from vera_shared.room.claim_gate import answered_questions, check_new_lease
 from vera_shared.room.owner_block import snooze_until
 from vera_shared.room.personal import is_personal
 from vera_shared.room.question_view import answered_instead
@@ -74,10 +74,7 @@ async def _free(db: AsyncSession, task: Task, now: datetime) -> bool:
     if (_unconfirmed_voice(task.refs) or await attestation_for(db, task.room, task.task_id)
             or await under_review(db, task) or not await _deps_done(db, task)):
         return False
-    refusal = await check_new_lease(db, task, now, agent="vera", via="next")
-    if refusal and refusal.code == "answer_unacked":  # the owner has answered, only an executor is missing
-        refusal = await broker_run_refusal(db, task)
-    return refusal is None
+    return await check_new_lease(db, task, now, agent="vera", via="next") is None
 
 
 def shown_title(task: Task) -> str:
@@ -141,7 +138,7 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
     answered, told = _question("answered"), told or {}
     rows = await db.execute(select(Task.task_id, Task.fencing_token, answered).where(
         Task.room == room, Task.task_id > after, _no_live_lease(now),
-        # An answered question keeps its card blocked until an executor confirms the answer.
+        # A card may stay blocked after the answer until an executor takes it.
         or_(Task.status == "open", and_(Task.status == "blocked", answered)), not_(_question("open")),
         or_(Task.auto_pickup.is_(True), Task.waiting_reason == ASSIGNED, answered,
             and_(in_self_pickup(Task.project), Task.responsible.is_not(None), Task.waiting_reason.is_(None))),

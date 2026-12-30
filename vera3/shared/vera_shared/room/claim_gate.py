@@ -10,21 +10,20 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.executors.broker_marks import open_mark, run_name
 from vera_shared.room.owner_block import (
     BY_HOLDER,
     BY_OWNER,
-    answer_was_requeued,
     owner_wait,
     pause_state,
     snooze_until,
 )
 from vera_shared.room.question_view import load_questions, question_dict
-from vera_shared.room.question_wait import question_requeued
+from vera_shared.room.question_wait import question_waiting
 from vera_shared.room.release_wait import release_ref
 from vera_shared.room.task_status import FINAL_STATUSES
 
@@ -43,15 +42,6 @@ class GateRefusal:
 
 def _live(row: RoomTaskRow, now: datetime) -> bool:
     return bool(row.lease_holder and row.lease_until and row.lease_until > now)
-
-
-async def _question_states(s: AsyncSession, row: RoomTaskRow) -> set[str]:
-    rows = (await s.execute(select(RoomTaskQuestionRow.status).where(
-        RoomTaskQuestionRow.room == row.room, RoomTaskQuestionRow.task_id == row.task_id,
-        RoomTaskQuestionRow.status.in_(("open", "answered")),
-        or_(RoomTaskQuestionRow.status == "answered",
-            ~question_requeued(RoomTaskQuestionRow))).distinct())).scalars().all()
-    return set(rows)
 
 
 def _lease_refusal(row: RoomTaskRow, now: datetime, *, agent: str, via: Via) -> GateRefusal | None:
@@ -94,14 +84,8 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
         return GateRefusal("paused", f"task {tid!r} is deferred by the owner until {until.isoformat()}Z")
     if pauses[BY_HOLDER] and via != "claim":
         return GateRefusal("paused", f"task {tid!r} is paused; resume it before a new lease")
-    states = await _question_states(s, row)
-    if "open" in states:
+    if await s.scalar(select(question_waiting(row.room, row.task_id))):
         return GateRefusal("owner_question", f"task {tid!r} has a question awaiting the owner")
-    # next отдаёт ответ вместе с карточкой; офер и передача текста ответа не несут
-    if "answered" in states and via != "claim" and (
-            via == "accept" or broker_offer or not await answer_was_requeued(s, row)):
-        return GateRefusal("answer_unacked", f"task {tid!r} has an answer not yet acked by "
-                           "the executor; only an explicit claim continues it")
     if owner_wait(row):
         return GateRefusal("owner_wait", f"task {tid!r} waits for the owner's decision; "
                            "only the owner's wait/resolve lifts it")
@@ -111,7 +95,7 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
 
 
 async def answered_questions(s: AsyncSession, row: RoomTaskRow) -> list[dict[str, Any]]:
-    """Вопросы в `answered` с ответами — отдаются в выдаче `claim` и `next` (§2.8)."""
+    """Вопросы в `answered` с ответами — отдаются вместе с карточкой: сессии и в задании прогона (§2.8)."""
     return [{"qid": q.qid, "question": q.question,
              "answers": question_dict(q, answers)["answers"]}
             for q, answers in await load_questions(s, row.room, row.task_id)

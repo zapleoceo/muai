@@ -132,17 +132,16 @@ async def test_final_task_is_refused(sqlite_db):
         assert await gate(via=via) == "final"
 
 
-# ---- ответ без ack: claim проходит, next/accept нет --------------------------------------
+# ---- ответ без ack новой аренде не мешает --------------------------------------
 
-async def test_answered_unacked_claim_passes_with_answers_next_accept_refuse(sqlite_db):
+async def test_an_answer_goes_with_the_card_and_holds_no_lease(sqlite_db):
     tok = (await claim())["fencing_token"]
     qid = await ask(tok)
     await questions.answer(room=R, task_id=T, qid=qid, text="делай так")
     await expire()
     assert await gate(via="claim") is None
-    assert await gate(via="next") == "answer_unacked"
-    assert await gate(via="accept", pending_handoff_to="codex") \
-        == "answer_unacked"
+    assert await gate(via="next") is None
+    assert await gate(via="accept", pending_handoff_to="codex") is None
     got = await claim("codex")
     [aq] = got["answered_questions"]
     assert (aq["qid"], aq["question"]) == (qid, "?")
@@ -182,16 +181,17 @@ async def test_g2_accept_matrix(sqlite_db):
     assert await gate("other", "accept") == "held"  # не ему предложено
 
 
-async def test_st18_accept_refused_until_sender_acks_and_unblocks(sqlite_db):
+async def test_st18_the_answer_is_handed_over_with_the_card(sqlite_db):
     tok = (await claim())["fencing_token"]
     qid = await ask(tok)
     await questions.answer(room=R, task_id=T, qid=qid, text="да")
     await offer(tok)
-    with pytest.raises(handoff.HandoffError, match="answer_unacked"):
-        await handoff.accept(room=R, task_id=T, agent="codex")
-    await questions.ack(room=R, task_id=T, qid=qid, agent="claude", fencing_token=tok)
     got = await handoff.accept(room=R, task_id=T, agent="codex")
-    assert got["lease_holder"] == "codex" and got["status"] == "in_progress"
+    assert got["lease_holder"] == "codex" and got["status"] == "blocked"
+    assert got["answered_questions"][0]["answers"][0]["text"] == "да"
+    await questions.ack(room=R, task_id=T, qid=qid, agent="codex", fencing_token=got["fencing_token"])
+    async with get_session() as s:
+        assert (await s.get(RoomTaskRow, (R, T))).status == "in_progress"
 
 
 async def test_st19_open_question_refuses_claim_next_accept(sqlite_db):
@@ -216,19 +216,18 @@ PICK = {"room": R, "agent": "codex", "project": None, "lease_seconds": 60, "sess
         "account": None}
 
 
-async def test_st21_next_skips_answered_question_even_with_status_open(sqlite_db):
+async def test_st21_next_skips_only_an_open_question(sqlite_db):
     tok = (await claim())["fencing_token"]
     qid = await ask(tok)
-    await questions.answer(room=R, task_id=T, qid=qid, text="да")
-    # «обход»: легаси-правка вернула open + auto_pickup, вопрос остался answered
+    # «обход»: легаси-правка вернула open + auto_pickup, вопрос остался без ответа
     await mutate(status="open", auto_pickup=True, lease_holder=None, lease_until=None)
     assert await task_queue.next_task(**PICK) is None
     # перепроверка под блокировкой: SQL-фильтр отключён, _still_eligible всё равно отказывает
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (R, T))
         assert await queue_checks._still_eligible(s, row, utc_naive_now(), "codex") is False
-    await questions.ack(room=R, task_id=T, qid=qid, agent="claude", fencing_token=tok) \
-        if False else None
+    await questions.answer(room=R, task_id=T, qid=qid, text="да")
+    assert [q["qid"] for q in (await task_queue.next_task(**PICK))["answered_questions"]] == [qid]
 
 
 async def test_next_skips_owner_wait(sqlite_db):
