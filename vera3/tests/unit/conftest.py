@@ -15,6 +15,8 @@ between import statements (which ruff I001 flags as broken ordering).
 """
 import os
 import sys
+from functools import cache
+from importlib import import_module
 from pathlib import Path
 
 _VERA3 = Path(__file__).resolve().parents[2]
@@ -182,13 +184,20 @@ _KEPT_READS = (("dashboard.tasks_service", "_board"), ("dashboard.console.overvi
                ("dashboard.console.attention_summary", "_summary"), ("dashboard.console.queue_changes", "_changes"))
 
 
+@cache
+def _kept_reads() -> list:
+    """Empty where the Pult is not installed: no test there reads it."""
+    try:
+        return [getattr(import_module(module), name) for module, name in _KEPT_READS]
+    except ImportError:
+        return []
+
+
 @pytest.fixture(autouse=True)
 def _reads_are_not_kept(monkeypatch):
     """A test writes and reads at once: a kept answer would be the one before the write. What is kept and for how
     long is checked by `test_shared_read` and `test_console_poll_reads`."""
-    import importlib
-    for module, name in _KEPT_READS:
-        read = getattr(importlib.import_module(module), name)
+    for read in _kept_reads():
         monkeypatch.setattr(getattr(read, "_read", read), "_ttl", 0)
 
 
