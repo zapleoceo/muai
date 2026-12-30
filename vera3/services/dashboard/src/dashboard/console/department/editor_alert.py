@@ -65,9 +65,9 @@ async def _trouble(edition: str, now: datetime) -> tuple[str, str] | None:
     cover = await st.find(editor_cover.KIND, edition)
     if post := await st.find(editor_media.KIND, post_key(edition, CHANNEL)):
         return _post_trouble(post, cover, now)
-    # A run by hand is not the edition: it neither replaces the planned one nor speaks for it.
-    run, slot = await st.last_scheduled_run(PLAN), edition_end(now)
-    if run is None or datetime.fromisoformat(run["scheduled_at"]) != slot:
+    slot = edition_end(now)
+    run = await st.scheduled_run(PLAN, slot)
+    if run is None:
         return NOT_STARTED if now - slot > START else None
     # A cover is ordered only for an edition worth publishing: without it a finished run is a skip.
     return NOT_WRITTEN if run["state"] == "failed" or (run["state"] == "done" and cover) else None

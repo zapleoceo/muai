@@ -55,9 +55,10 @@ async def plan_busy(plan: str) -> bool:
         return await repo.plan_busy(session, plan, states)
 
 
-async def last_scheduled_run(plan: str) -> Row | None:
+async def scheduled_run(plan: str, slot: datetime) -> Row | None:
+    slots = (slot.astimezone(UTC).isoformat(timespec="seconds"), slot.isoformat(timespec="seconds"))
     async with _use() as session:
-        return await repo.last_scheduled_run(session, plan)
+        return await repo.scheduled_run(session, plan, slots)
 
 
 async def count_plan_runs(plan: str) -> int:

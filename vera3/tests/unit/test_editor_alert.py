@@ -140,6 +140,23 @@ async def test_run_by_hand_does_not_speak_for_the_planned_one(sqlite_db, monkeyp
     assert len(await told()) == count
 
 
+@pytest.mark.parametrize("has_slot", [False, True])
+async def test_old_run_without_slot_and_later_slot_do_not_hide_the_edition(sqlite_db, monkeypatch, has_slot):
+    install(monkeypatch, LATE)
+    if has_slot:
+        await run("done")
+    await st.put("run", "legacy", {"plan": editor_alert.PLAN, "trigger": "schedule", "state": "done", "at": LATE})
+    await st.put("run", "other", {"plan": editor_alert.PLAN, "trigger": "schedule", "state": "done", "at": LATE,
+                                  "scheduled_at": LATE})
+    await editor_alert.check()
+    messages = await told()
+    if has_slot:
+        assert messages == []
+    else:
+        [message] = messages
+        assert message.startswith("\n".join(editor_alert.NOT_STARTED))
+
+
 async def test_failure_of_an_earlier_week_is_not_told_today(sqlite_db, monkeypatch):
     install(monkeypatch, "2027-01-02T04:30:00+00:00")
     await run("failed")
