@@ -6,6 +6,8 @@
 /* Theme-independent scales. */
 :root {
   --font: 14px/1.43 -apple-system, BlinkMacSystemFont, "Inter Variable", system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, Consolas, monospace;
+  --fs-input: 16px;
   --fs-xs: 11px;
   --fs-s: 12px;
   --fs-m: 13px;

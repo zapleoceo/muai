@@ -80,7 +80,7 @@
   .ov .inbox-header button { font-size:var(--fs-s); padding-inline:8px }
   .inbox-header button svg { display:none; }
   .inbox-header h1 { font-size:var(--fs-xl) }
-  .ov .inbox-search input[type=search] { font-size:16px; }
+  .ov .inbox-search input[type=search] { font-size:var(--fs-input); }
   .ov .inbox-modes button { padding-inline:7px; }
 }
 
@@ -210,7 +210,7 @@
   .inbox-questions [data-group] details { margin-inline-start:8px; }
   .iq-body { padding-inline:8px; gap:8px; }
   .iq-links { gap:4px 12px; }
-  .iq-body textarea { font-size:16px; }
+  .iq-body textarea { font-size:var(--fs-input); }
   .iq-overview { flex-direction:column; }
 }
 .inbox-recovery p { padding-block:8px; }

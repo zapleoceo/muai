@@ -1,7 +1,6 @@
 .app-symbol{--tile-color:#53627a;color:var(--ink);background:var(--control,var(--pane));display:grid;place-items:center;flex:none;
  width:34px;height:34px;border-radius:var(--radius-control)}
 /* Keep application identity visible in both the dock and the window sidebar. */
-.section-strip>aside .app-symbol.office { margin:0; }
 .app-symbol.office { --tile-color:#2560bc; }
 .app-symbol.team { --tile-color:#9d3f78; }
 .app-symbol.broker { --tile-color:#9e5211; }
@@ -28,29 +27,7 @@
 }
 .app-symbol svg{width:56%;height:56%}
 .frame{display:flex;flex:1;min-height:0;position:relative}
-.section-strip{display:contents}
-.section-strip>aside{display:flex;flex-shrink:0}
-.app-heading{display:flex;align-items:center;gap:10px;margin:2px 8px 14px}
-.app-heading h2{font-size:var(--fs-l);line-height:1.2;overflow-wrap:anywhere}
-.section-strip>aside .item{flex-shrink:0}
-@container app-window (min-width:741px){
-  .section-strip>aside { gap:2px; }
-  .section-strip>aside .item {
-    white-space:normal; line-height:1.25; padding:6px 9px; gap:9px; min-height:44px;
-  }
-  .section-strip>aside .item svg:not(.attn svg) { width:18px; height:18px; }
-  @media (pointer:fine) { .section-strip>aside .item { min-height:32px; } }
-}
 .counter{background:var(--accent-fill);color:var(--on-accent);margin-left:auto;border-radius:var(--radius-pill);padding:0 6px}
-/* Счётчик зависшего: цифра общая, кольцо вокруг неё — синяя дуга вопросов и красная дуга блокировок. */
-.attn{position:relative;display:inline-grid;place-items:center;flex:none;width:24px;height:24px;margin-left:auto;
-  border-radius:50%;background:var(--pane);color:var(--ink);font-size:var(--fs-xs);font-weight:var(--fw-medium);line-height:1}
-.attn svg{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
-.attn circle{stroke-width:3}
-.attn .attn-track{stroke:var(--line)}
-.attn .attn-arc.questions{stroke:var(--accent-fill)}
-.attn .attn-arc.blocked{stroke:var(--critical)}
-.attn-number{position:relative;font-variant-numeric:tabular-nums}
 .frame .content,.inspector[open]{position:relative;flex:1;min-width:0;container-type:inline-size;overflow:auto;overscroll-behavior:contain}
 .frame:has(.inspector[open]) .content{display:none}
 .inspector[open]{display:block;inset:auto;max-width:none;max-height:none;width:auto;height:auto;margin:0;padding:0;border:0;border-radius:0;box-shadow:none}
@@ -108,9 +85,6 @@ button.chip{min-height:var(--target)}
 }
 @container(max-width:740px){
  .frame{flex-direction:column}
- .section-strip>aside{flex-direction:row;align-items:center;border:0;border-bottom:1px solid var(--line);width:100%;padding:6px 10px;gap:5px;scrollbar-width:thin}
- .section-strip>aside .app-heading,.section-strip>aside .space{display:none}
- .section-strip>aside .item{width:auto;font-size:var(--fs-s);padding:9px;gap:6px}
 }
 @container(max-width:620px){
  .staff-row{grid-template-columns:minmax(0,1fr) 91px 12px;padding:12px 2px}
@@ -146,28 +120,8 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 .tool,.inspector .return{min-height:max(28px,var(--target));min-width:max(28px,var(--target))}
 .inspector[open]{scroll-padding:78px 0 84px}
 @container(max-width:740px){
-  .section-strip{display:flex;flex:none;align-items:center;gap:5px;padding:3px 6px;
-    border-bottom:1px solid var(--line)}
-  .section-strip>aside{flex:1;min-width:0;padding:0;border:0;gap:0;overscroll-behavior-inline:contain;
-    scroll-snap-type:x mandatory;scrollbar-width:none}
-  .section-strip>aside .item{flex:0 0 calc(100% / 3);min-width:0;padding:5px 4px;min-height:40px;
-    justify-content:center;scroll-snap-align:start;white-space:normal;line-height:1.12}
-  .section-strip>aside .counter{margin-left:0}
-  .frame .sections-menu{position:relative;display:flex;flex:none;align-items:center;
-    justify-content:center;width:40px;height:40px;border:1px solid var(--line);
-    border-radius:var(--radius-control);color:var(--accent)}
-  .sections-menu select{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
-  .sections-menu:focus-within{outline:2px solid var(--accent);outline-offset:-2px}
   .inspector form>.end{position:static}
 }
-@container(max-width:540px){
-  .section-strip>aside .item{flex-basis:50%}
-}
-@container(max-width:410px){
-  .section-strip>aside .item :is(svg,img){display:none}
-  .win[data-win="office"] .section-strip>aside .item :is(svg,img){display:block}
-}
-.sections-menu{display:none}
 /* An outward ring gets cropped by the horizontal section scroller and the dock. */
 #bar :focus-visible,
 :is(.section-strip,.desk-timeline,.desk-actions,.desk-accounts,.subsections) :focus-visible {
@@ -176,8 +130,6 @@ progress{width:100%;height:10px;accent-color:var(--accent)}
 #bar :focus-visible, #dock :focus-visible { outline-color:var(--shell-ink); }
 @media (pointer:coarse) {
   #bar button, .titlebar .window-controls button, .titlebar .tool { min-width:44px; min-height:44px; }
-  .section-strip>aside .item, .frame .sections-menu { min-height:44px; }
-  .frame .sections-menu { width:44px; }
 }
 @media(max-height:620px){
   .inspector form>.end{position:static}

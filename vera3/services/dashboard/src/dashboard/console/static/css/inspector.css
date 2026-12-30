@@ -46,5 +46,5 @@
   .inspector .task-head h1 { font-size:var(--fs-xl); }
   .inspector .task-head .meta { font-size:var(--fs-m); }
   .inspector .task-head .status { white-space:normal; }
-  .inspector .page:has(> .task-head) :is(input,textarea,select) { font-size:16px; }
+  .inspector .page:has(> .task-head) :is(input,textarea,select) { font-size:var(--fs-input); }
 }
