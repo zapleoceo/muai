@@ -961,7 +961,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # По началу этого названия автовыпуск понимает, что правку отменять не надо (OUTSIDE в office/auto_release/config.py).
+      # По началу этого названия автовыпуск понимает, что правку отменять не надо (OUTSIDE в office/auto_release/outside.py).
       - name: "Правка ни при чём: ${{ steps.failed.outputs.outside }}"
         if: failure() && steps.failed.outputs.outside != ''
         run: echo "Устраните причину и повторите упавшее задание."

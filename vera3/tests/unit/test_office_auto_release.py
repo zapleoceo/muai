@@ -30,7 +30,8 @@ from vera_shared.office.auto_release import (
     undo,
     words,
 )
-from vera_shared.office.auto_release.config import ENV, OUTSIDE, RULES, rule_for
+from vera_shared.office.auto_release.config import ENV, RULES, rule_for
+from vera_shared.office.auto_release.outside import OUTSIDE
 from vera_shared.office.executors import broker_pr, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
