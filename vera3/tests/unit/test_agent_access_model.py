@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from base64 import b64encode
 from pathlib import Path
 
 import pytest
@@ -36,5 +37,7 @@ assert.equal(accessOf(model, draft, connector).change, true);
 assert.equal(accessOf(model, draft, connector).how, 'По должности');
 assert.equal(model.subjects.find(s=>s.id==='role:vera:secretary').role, true);
 """
-    subprocess.run([node, "--experimental-default-type=module", "--input-type=module",
-                    "-e", script, module.as_uri()], check=True, capture_output=True, text=True)
+    module_url = "data:text/javascript;base64," + b64encode(module.read_bytes()).decode("ascii")
+    result = subprocess.run([node, "--input-type=module", "-e", script, module_url],
+                            check=False, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
