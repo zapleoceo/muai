@@ -117,8 +117,11 @@ services:
     # shared_buffers 512 МБ: HNSW-индекс эмбеддингов 222 МБ должен жить в кэше,
     # иначе смысловой поиск под фильтр читает с диска и упирается в таймаут
     # (06.12.2026, docs/brain.md). Потолок поднят под буферы + work_mem бэкендов.
-    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1GB"]
-    mem_limit: 1280m
+    # Потолок 4 ГБ: на Contabo диск даёт 57 МБ/с и 16 мс на случайное чтение, а база весит 5 ГБ. С потолком
+    # 1,25 ГБ она за 6 часов прочитала с диска 44 ГБ. Сверх буферов это файловый кэш, его ядро отдаёт по нужде.
+    command: ["postgres", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=3GB"]
+    mem_limit: 4096m
+    memswap_limit: 5120m
     restart: unless-stopped
     logging: *default-logging
 
