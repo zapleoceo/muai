@@ -31,10 +31,10 @@ from vera_listener.hold import BYTES_PER_S, Hold
 from vera_listener.lifecycle import Lifecycle
 from vera_listener.menu_lines import MenuLines
 from vera_listener.outbox import Outbox
-from vera_listener.preroll import PreRoll
+from vera_listener.preroll import PREROLL_S, PreRoll
 from vera_listener.pump import CAPTURE_REPORT_S, FramePump
 from vera_listener.recognition import Recognition
-from vera_listener.recorder import TrackRecorder
+from vera_listener.recorder import LEAD_FRAMES, TrackRecorder
 from vera_listener.recording import SessionRecording
 from vera_listener.segmenter import Segmenter
 from vera_listener.sender import Sender
@@ -48,7 +48,7 @@ from vera_listener.speakers import (
 )
 from vera_listener.status import Status
 from vera_listener.transcriber import Transcriber
-from vera_listener.vad import SpeechDetector
+from vera_listener.vad import FRAME_S, SpeechDetector
 
 #: Сколько системного звука держим, пока не ясно — созвон это или ролик.
 #: Десять минут PCM16 16 кГц ≈ 19 МБ; дальше забываем самое старое.
@@ -84,7 +84,8 @@ class Listener(Lifecycle, FramePump, SessionRecording, CommandFlow, Recognition,
         self._watches: dict[Path, CommandWatch] = {}
         # Хвост наблюдений system до сессии — см. preroll.py: без него
         # фраза, открывшая сессию, проверялась бы вслепую.
-        self._preroll = PreRoll()
+        wake_context = config.voice_commands and config.stt_backend == "tinyasr"
+        self._preroll = PreRoll(PREROLL_S + (LEAD_FRAMES * FRAME_S if wake_context else 0))
         # Опознание говорящих. Хранилище отпечатков — одно на всё время
         # жизни слушателя, сессия опознания — своя на каждый разговор.
         self.voiceprints = VoiceprintRegistry(config.voiceprints_file)
@@ -98,7 +99,8 @@ class Listener(Lifecycle, FramePump, SessionRecording, CommandFlow, Recognition,
         self.detectors = {MIC: SpeechDetector(), SYSTEM: SpeechDetector()}
         self.recorders = {
             track: TrackRecorder(track, config.chunk_speech_s,
-                                 max_wall_s=config.chunk_max_wall_s)
+                                 max_wall_s=config.chunk_max_wall_s,
+                                 wake_context=wake_context and track == MIC)
             for track in (MIC, SYSTEM)
         }
         self.session: Path | None = None

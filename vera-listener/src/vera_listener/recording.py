@@ -29,8 +29,8 @@ class SessionRecording:
         session = self.segmenter.current
         if self.session is not None or session is None:
             return
-        self._session_zero = session.started_at
-        self._session_wall = self._wall(session.started_at)
+        self._session_zero = self.recorders[MIC].session_start(session.started_at)
+        self._session_wall = self._wall(self._session_zero)
         session_id = self._session_wall.strftime("s-%Y%m%dT%H%M%S")
         meeting_id, part = self._continues or (session_id, 1)
         self._continues = None
@@ -68,12 +68,12 @@ class SessionRecording:
         if activity is not None:
             activity.observe(frame.track, frame.at, speech)
         recorder = self.recorders[frame.track]
-        recorder.add(frame.pcm, speech, frame.at - self._session_zero)
+        recorder.add(frame.pcm, speech, frame.at)
         watch = self._watches.get(self.session) if self.session else None
         if watch is not None:
             watch.hear(frame.track, frame.at - self._session_zero, FRAME_S, speech)
         if recorder.ready():
-            self._queue_chunk(frame.track, via_ready=True)
+            self._queue_chunk(frame.track, via_ready=True, carry=True)
         elif (frame.track == SYSTEM and watch is not None
               and watch.wants_system_text() and recorder.silence_s >= PAUSE_FLUSH_S):
             # Поручение ждёт распознанного системного звука, чтобы исключить
@@ -87,11 +87,11 @@ class SessionRecording:
             # закрытия сессии (60 с тишины). Пока поручения включены, кусок
             # микрофона уходит на каждой паузе ≥2 с: фраза распознаётся через
             # секунды, а `chunk_done` закрывает поручение.
-            self._queue_chunk(MIC)
+            self._queue_chunk(MIC, carry=True)
         if self._held and self._system_confirmed():
             self._flush_held()
 
-    def _queue_chunk(self, track: str, *, via_ready: bool = False) -> None:
+    def _queue_chunk(self, track: str, *, via_ready: bool = False, carry: bool = False) -> None:
         """`via_ready` — вызов идёт следом за `ready()==True` (обычный ход).
 
         Без него зовёт `_finish()`: там флашится ХВОСТ на закрытии сессии
@@ -114,14 +114,15 @@ class SessionRecording:
         normal_flush = (recorder.speech_s >= recorder.chunk_speech_s
                         and recorder.silence_s >= PAUSE_FLUSH_S)
         forced = via_ready and not normal_flush
-        taken = recorder.take()
+        taken = recorder.take(carry=carry)
         if not taken or self.session is None:
             return
         if forced:
             log.info("дорожка %s: кусок закрыт по предохранителю (%.0fс без "
                     "паузы ≥2с), не дожидаясь естественной остановки",
                     track, self.config.chunk_max_wall_s)
-        offset, pcm = taken
+        started_at, pcm = taken
+        offset = started_at - self._session_zero
         # Системный звук идёт в распознавание только когда ворота уже пропускают
         # эту сессию. Иначе — в копилку: ролик так не стоит ни такта, а созвон
         # ничего не теряет, потому что копилка уйдёт распознаваться, как только

@@ -29,6 +29,7 @@ class FramePump:
         app: str | None = None
         title: str | None = None
         polled = 0.0
+        mic = self.recorders[MIC]
         while not self._stop.is_set():
             try:
                 frame = self.frames.get(timeout=1.0)
@@ -52,7 +53,11 @@ class FramePump:
             self._capture_activity.observe(frame.track, now, speech, frame.pcm)
             self._report_capture(now)
             if self.ptt and self.ptt.consume(frame, speech, now):
+                if frame.track == MIC and mic.wake_context:
+                    self._queue_chunk(MIC)
                 continue
+            if frame.track == MIC and mic.interrupted(frame.at):
+                self._queue_chunk(MIC)
             if frame.track == MIC and self.mic_ring is not None:
                 self.mic_ring.push(frame.at, frame.pcm)
             # Спрашиваем «кто сейчас звучит», только когда ответ кому-то нужен.
@@ -73,6 +78,8 @@ class FramePump:
             if self.segmenter.current is not None:
                 self._ensure_open()
                 self._record(frame, speech)
+            elif frame.track == MIC and mic.wake_context:
+                mic.add(frame.pcm, False, frame.at)
             if frame.track == SYSTEM:
                 self._preroll.observe(frame.at, FRAME_S, speech)
 
@@ -80,6 +87,7 @@ class FramePump:
         """Пауза владельца: кадр отброшен до детектора речи, а открытый разговор
         закрыт тем, что успело записаться до паузы."""
         if self.segmenter.current is None:
+            self.recorders[MIC].reset()
             return
         closed = self.segmenter.flush(time.monotonic())
         if closed:
@@ -88,6 +96,8 @@ class FramePump:
     def _tick_idle(self) -> None:
         """Кадров нет (устройство переоткрывается) — но тишина всё равно течёт."""
         self._silent_ticks += 1
+        if self.recorders[MIC].wake_context:
+            self._queue_chunk(MIC)
         self._report_capture(time.monotonic())
         # Три пустых секунды подряд — это уже не «переоткрываю поток», а
         # глухота: чужая сессия Windows либо выдернули устройство. В трее это
