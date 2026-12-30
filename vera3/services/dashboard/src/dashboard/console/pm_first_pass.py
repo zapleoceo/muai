@@ -49,9 +49,9 @@ def _draft(card: Task, proof: int, at: str, attempts: int) -> dict:
 
 async def current(db: AsyncSession, card: Task | None, live: dict, *, refresh_locked: bool = False) -> bool:
     if (not card or live.get("manual") or not await pm_owner_choice.room_provenance(db, card, live)
-            or not await available(db, card, utc_naive_now(), pending=True)):
+            or not await available(db, card, utc_naive_now(), pending=True, proof=live["room_event_id"])):
         return False
-    if (card.title == live["title"] and (card.next_action or card.title) == live["goal"]
+    if (card.responsible == live.get("responsible") and card.title == live["title"] and (card.next_action or card.title) == live["goal"]
             and bool(live.get("needs_architecture")) == architecture_order(card)):
         return True
     if refresh_locked:
