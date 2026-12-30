@@ -34,6 +34,7 @@ from vera_shared.office.auto_release.config import ENV, OUTSIDE, RULES, rule_for
 from vera_shared.office.executors import broker_pr, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
+from vera_shared.room import qa_submit
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_refs import validate_refs
 from vera_shared.timeutil import utc_naive_now
@@ -759,6 +760,58 @@ async def test_hand_in_survives_a_progress_note_and_a_lost_lease(sqlite_db, hub,
     hub.run("success")
     await _ticks(hub, 2)
     assert hub.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+
+
+async def _submit(fence: int = 1, agent: str = "claude") -> dict:
+    return await qa_submit.submit(room="main", task_id="t1", agent=agent, fencing_token=fence, repo="muai", pr=7, sha=SHA)
+
+
+async def _held(db, *, project: str = "muai") -> None:
+    """Исполнитель держит карточку, state=review не ставил, ссылки на PR в ней нет."""
+    now = utc_naive_now()
+    async with db() as s:
+        s.add(RoomTaskRow(room="main", task_id="t1", title="Правка меню", created_by="dima", status="in_progress",
+                          fencing_token=1, paths=[], project=project, auto_pickup=False, lease_holder="claude",
+                          lease_until=now + timedelta(hours=1), created_at=now, refs=[]))
+        await s.commit()
+    await _record(db, "claimed", fencing_token=1)
+
+
+@pytest.mark.parametrize("case", ["submit", "submit_then_review", "no_qa_project"])
+async def test_pr_submitted_to_qa_is_released_without_a_verdict(sqlite_db, hub, case) -> None:
+    await _held(sqlite_db, project="veranda" if case == "no_qa_project" else "muai")
+    assert (await _submit())["status"] == ("qa_not_required" if case == "no_qa_project" else "qa_submitted")
+    if case == "submit_then_review":
+        await _record(sqlite_db, "review")
+    hub.run("success")
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+
+
+@pytest.mark.parametrize("case", ["draft", "paused", "resumed", "personal"])
+async def test_submission_to_qa_is_stopped_like_any_hand_in(sqlite_db, hub, case) -> None:
+    await _held(sqlite_db, project="personal" if case == "personal" else "muai")
+    await _submit()
+    hub.run("success")
+    if case == "draft":
+        hub.pr["draft"] = True
+    elif case != "personal":
+        await _record(sqlite_db, case)
+    await _ticks(hub, 2)
+    assert (await _card(sqlite_db)).lease_holder == "claude" and hub.calls == []
+
+
+async def test_same_sha_submitted_again_after_a_return_is_a_new_hand_in(sqlite_db, hub) -> None:
+    await _held(sqlite_db)
+    await _submit()
+    await _record(sqlite_db, "released", data={"status": "open"})
+    await _record(sqlite_db, "claimed", fencing_token=1)
+    hub.run("success")
+    await hub.tick()
+    assert (await _card(sqlite_db)).lease_holder == "claude"
+    await _submit()
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge"]
 
 
 async def test_one_pr_closes_all_its_cards_and_the_rest_is_kept(sqlite_db, hub) -> None:
