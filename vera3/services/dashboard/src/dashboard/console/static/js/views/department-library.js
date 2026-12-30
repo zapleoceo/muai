@@ -1,5 +1,5 @@
 /** Инструменты фабрик и документы, которые агент получает при запуске. */
-import {api, box, button, empty, face, form, h, icon, input, label, modal, span, stamp, sub, toast} from "../kit.js";
+import {api, box, button, dialogSheet, empty, face, form, h, hide, icon, input, label, modal, span, stamp, sub, toast} from "../kit.js";
 
 import {eventName} from "./event-names.js";
 
@@ -61,21 +61,30 @@ async function history(ctx, doc) {
     pane.replaceChildren(...versions.map(v => h("details", {class:"tile"},
       h("summary", {}, "Версия " + v.rev + " · " + stamp(v.at)), h("h3", {}, v.title),
       box("note", v.text), v.rev !== versions[0].rev && button("Взять за основу",
-        () => editDocument(ctx, {...v, rev:versions[0].rev}), "plain", "edit"))));
+        () => editDocument(ctx, {...v, rev:versions[0].rev}, pane), "plain", "edit"))));
   } catch (err) { pane.replaceChildren(box("error", err.message)); }
 }
 
-function editDocument(ctx, doc = {}) {
+function editDocument(ctx, doc = {}, historyPane) {
   const id = doc.id || crypto.randomUUID();
-  const title = input("Название документа", {required:true, value:doc.title || ""});
+  const title = input("Название документа", {required:true, value:doc.title || "", autofocus:true});
   const text = h("textarea", {rows:12, value:doc.text || "", placeholder:"Правила, инструкции или сведения для работы агента"});
-  modal(doc.id ? "Изменить документ" : "Новый документ",
+  const owner = ctx.windows.get(ctx.focus()), section = owner?.section, route = location.hash;
+  const editor = dialogSheet(doc.id ? "Изменить документ" : "Новый документ",
     form(doc.id ? "Сохранить версию" : "Создать документ", async close => {
       if (!title.value.trim()) throw Error("Укажите название документа.");
       const result = await api("department/documents/" + encodeURIComponent(id),
         {rev:doc.rev ?? 0, title:title.value.trim(), text:text.value});
-      if (close()) { toast("Сохранена версия " + result.rev); await ctx.reload(); }
+      const current = ctx.windows.get(ctx.focus()) === owner && owner?.section === section && location.hash === route
+        && (!historyPane || owner?.panel.querySelector(".body") === historyPane);
+      if (!close() || !current) return;
+      if (historyPane) hide();
+      toast("Сохранена версия " + result.rev);
+      await ctx.reload();
     }, doc.id && sub("Текущая версия · " + doc.rev), label("Название", title), label("Текст", text)));
+  const dialog = editor.closest("dialog"), closeOnRoute = () => dialog.close();
+  window.addEventListener("hashchange", closeOnRoute, {once:true});
+  dialog.addEventListener("close", () => window.removeEventListener("hashchange", closeOnRoute), {once:true});
 }
 
 export async function toolPanel(ctx, agent) {

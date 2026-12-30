@@ -1,5 +1,5 @@
 /** Обязанности и события ИИ-департамента. Состояние поступает из рабочего реестра. */
-import {api, box, button, dialogSheet, empty, face, form, h, icon, input, label, modal, select, span, stamp, sub, toast} from "../kit.js";
+import {api, box, button, dialogSheet, empty, face, form, h, hide, icon, input, label, select, span, stamp, sub, toast} from "../kit.js";
 import {touched} from "../preserve.js";
 import {scheduleFields,scheduleText,TIMED_KINDS} from "../controls/schedule.js";
 import {dispatch} from "./department-journal.js";
@@ -98,7 +98,7 @@ function closeOnRoute(editor) {
 
 function editDuty(ctx, data, fixed, row = {}) {
   const id = row.id || crypto.randomUUID();
-  const title = input("Название обязанности", {value:row.title || "", required:true, maxLength:160, autofocus:!fixed});
+  const title = input("Название обязанности", {value:row.title || "", required:true, maxLength:160, autofocus:true});
   const fields = eventFields(data, row, true);
   const agent = select([["","Выберите агента"], ...data.agents.map(a =>
     [a.agent_def_id, a.name + (a.active ? "" : " · черновик")])], fixed || row.agent);
@@ -115,8 +115,9 @@ function editDuty(ctx, data, fixed, row = {}) {
   const showFilters = () => { filters.hidden = source.value === "schedule"; };
   source.addEventListener("change", showFilters);
   showFilters();
-  const openEditor = fixed ? modal : dialogSheet;
-  const editor = openEditor(row.id ? "Изменить обязанность" : "Новая обязанность", form("Сохранить обязанность", async close => {
+  const owner = ctx.windows.get(ctx.focus()), section = owner?.section, route = location.hash;
+  const inspector = fixed && owner?.panel.querySelector(".body");
+  const editor = dialogSheet(row.id ? "Изменить обязанность" : "Новая обязанность", form("Сохранить обязанность", async close => {
     if (!title.value.trim() || !prompt.value.trim()) throw Error("Укажите название и инструкцию.");
     let conditions;
     try { conditions = filters.hidden ? {} : JSON.parse(match.value || "{}"); }
@@ -127,12 +128,17 @@ function editDuty(ctx, data, fixed, row = {}) {
       rev:row.rev ?? 0, title:title.value.trim(), agent:fixed || agent.value, audience:audience.value,
       priority:Number(priority.value), prompt:prompt.value, enabled:enabled.checked, ...fields.values()
     });
-    if (close()) { toast("Обязанность сохранена"); await ctx.reload(); }
+    const current = ctx.windows.get(ctx.focus()) === owner && owner?.section === section && location.hash === route
+      && (!inspector || owner.panel.querySelector(".body") === inspector);
+    if (!close() || !current) return;
+    if (inspector) hide();
+    toast("Обязанность сохранена");
+    await ctx.reload();
   }, label("Название", title), fields.node, label("Набор расписаний и правил", audience),
   box("cols", fixed ? label("Агент", span(person(data, fixed)?.name || fixed)) : label("Агент", agent),
     label("Приоритет", priority, "От 0 до 1000. Сначала проверяются меньшие числа.")),
   label("Инструкция", prompt), filters, h("label", {class:"check"}, enabled, "Включить обязанность")));
-  if (!fixed) closeOnRoute(editor);
+  closeOnRoute(editor);
 }
 
 function sendEvent(ctx, data) {

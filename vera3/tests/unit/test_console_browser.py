@@ -1993,7 +1993,27 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
         await panel.get_by_role("button", name=tab, exact=True).click()
         await panel.get_by_text(content, exact=True).wait_for()
         assert await panel.evaluate("e => e.scrollWidth <= e.clientWidth + 2"), tab
-    await page.keyboard.press("Escape")
+    await panel.get_by_role("button", name="Обязанности", exact=True).click()
+    add_duty = panel.get_by_role("button", name="Новая обязанность")
+    await add_duty.click()
+    fixed = page.get_by_role("dialog", name="Новая обязанность", exact=True)
+    await playwright.expect(fixed.get_by_placeholder("Название обязанности")).to_be_focused()
+    await playwright.expect(fixed.get_by_text("Ирис", exact=True)).to_be_visible()
+    await fixed.locator("form > .row.end").get_by_role("button", name="Отмена", exact=True).click()
+    await playwright.expect(fixed).to_be_hidden()
+    await playwright.expect(add_duty).to_be_focused()
+    await add_duty.click()
+    await fixed.get_by_placeholder("Название обязанности").fill("Обязанность Ирис")
+    await fixed.get_by_placeholder("Название события").fill("custom")
+    await fixed.get_by_placeholder("Что сделать и какой результат вернуть").fill("Подготовь вывод")
+    fixed_path = re.compile(r"/department/duties/[0-9a-f-]+$")
+    await page.route(fixed_path, lambda route: route.fulfill(json={"rev": 1}), times=1)
+    async with page.expect_response(fixed_path) as saved_duty:
+        await fixed.get_by_role("button", name="Сохранить обязанность").click()
+    request = (await saved_duty.value).request
+    assert request.method == "POST"
+    assert request.post_data_json["agent"] == "staff-iris" and request.post_data_json["rev"] == 0
+    await playwright.expect(fixed).to_be_hidden()
     await open_legacy_team(page, "duties")
     await check("duties")
     await body.get_by_role("button", name="Новая обязанность").click()
@@ -2026,18 +2046,51 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     await check("tools")
     await page.goto(f"{served}/console/#knowledge")
     await body.get_by_role("button", name="Новый документ").click()
-    await panel.get_by_placeholder("Название документа").fill("Инструкция")
-    await panel.locator("textarea").fill("Первая версия")
-    await panel.get_by_role("button", name="Создать документ").click()
+    document = page.get_by_role("dialog", name="Новый документ", exact=True)
+    title = document.get_by_placeholder("Название документа")
+    await playwright.expect(title).to_be_focused()
+    await title.fill("Инструкция")
+    await document.get_by_label("Текст", exact=True).fill("Первая версия")
+    await document.get_by_role("button", name="Создать документ").click()
     await body.get_by_role("button", name="Изменить").click()
-    await panel.locator("textarea").fill("Вторая версия")
-    await panel.get_by_role("button", name="Сохранить версию").click()
+    document = page.get_by_role("dialog", name="Изменить документ", exact=True)
+    await document.get_by_label("Текст", exact=True).fill("Вторая версия")
+    await document.get_by_role("button", name="Сохранить версию").click()
     await body.get_by_text("Версия 2", exact=True).wait_for()
     await check("knowledge")
     await body.get_by_role("button", name="История").click()
     await panel.locator("summary").filter(has_text="Версия 1").click()
     await panel.get_by_text("Первая версия", exact=True).wait_for()
-    await page.keyboard.press("Escape")
+    restore = panel.get_by_role("button", name="Взять за основу")
+    await restore.click()
+    await playwright.expect(document.get_by_label("Текст", exact=True)).to_have_value("Первая версия")
+    await playwright.expect(document.get_by_text("Текущая версия · 2", exact=True)).to_be_visible()
+    await document.get_by_role("button", name="Отмена", exact=True).click()
+    await playwright.expect(document).to_be_hidden()
+    await playwright.expect(restore).to_be_focused()
+    await restore.click()
+    doc_path = re.compile(r"/department/documents/[0-9a-f-]+$")
+    saving, resume = asyncio.Event(), asyncio.Event()
+
+    async def late_restore(route):
+        saving.set()
+        await resume.wait()
+        await route.fulfill(json={"rev": 99})
+
+    await page.route(doc_path, late_restore, times=1)
+    async with page.expect_response(doc_path) as restored:
+        await document.get_by_role("button", name="Сохранить версию").click()
+        try:
+            await asyncio.wait_for(saving.wait(), timeout=5)
+            await page.evaluate("location.hash = 'dispatch'")
+            await playwright.expect(document).to_be_hidden()
+        finally:
+            resume.set()
+    assert (await restored.value).request.post_data_json == {
+        "rev": 2, "title": "Инструкция", "text": "Первая версия",
+    }
+    await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    await playwright.expect(page.locator("#toast")).not_to_contain_text("Сохранена версия 99")
     await context.route(re.compile(r"/console/api/studio/(usage|runtime)"), studio_api)
     for app in ["office", "broker", "vera"]:
         await page.locator(f"#dock [data-id='{app}']").click()
