@@ -888,6 +888,7 @@ async def _waits_for_full_run(db, quick: Hub) -> dict:
 
 
 async def test_next_pr_is_released_in_the_same_card_which_closes_after_both(sqlite_db, quick) -> None:
+    quick.pr["body"] = "- «Не закрывать: …» из описания любого PR карточки действует до конца."
     full = await _waits_for_full_run(sqlite_db, quick)
     second = await _next_pr(quick)
     full.update(status="completed", conclusion="success")
@@ -925,7 +926,7 @@ async def test_next_pr_outside_the_release_rule_does_not_keep_the_card(sqlite_db
 
 @pytest.mark.parametrize("second_red", [False, True])
 async def test_rest_named_by_the_first_pr_outlives_the_next_one(sqlite_db, quick, second_red) -> None:
-    quick.pr["body"] = "Не закрывать: замер на Acer"
+    quick.pr["body"] = "- Не закрывать: замер на Acer"
     full = await _waits_for_full_run(sqlite_db, quick)
     second = await _next_pr(quick)
     full.update(status="completed", conclusion="success")
