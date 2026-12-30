@@ -114,6 +114,7 @@
 | [room-task-lifecycle.md](./room-task-lifecycle.md) | Жизненный цикл карточки Комнаты по модулям: взятие, правка, освобождение |
 | [agent-runtime.md](./agent-runtime.md) | Логика серверных агентов (`vera_shared/agent_runtime`) |
 | [agent-connectors.md](./agent-connectors.md) | Доступы агентов к коннекторам |
+| [Должности в доступах к коннекторам](./connector-agent-roles.md) | Группировка вызовов, активные профили и приёмка выпуска |
 | [agent-connector-tools.md](./agent-connector-tools.md) | Исполнение инструментов агентов через Хаб |
 | [agent-usage.md](./agent-usage.md) | Расходы агентов |
 | [agent-billing-evidence.md](./agent-billing-evidence.md) | Квитанции расходов агентов |

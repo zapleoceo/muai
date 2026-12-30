@@ -9,6 +9,7 @@ from vera_shared.hub import access_log
 from vera_shared.hub.agent_access import allowed_connectors, connector_allowed
 from vera_shared.office.agents import builder
 from vera_shared.office.agents.draft import agent_draft_from
+from vera_shared.office.ports.model_gateway import ModelInfo
 
 pytestmark = pytest.mark.asyncio
 PATH = "/console/api/agents/connectors"
@@ -120,8 +121,9 @@ async def test_every_switch_is_written_to_the_history(sqlite_db, monkeypatch):
 async def test_profiles_and_sniffer_are_independent(sqlite_db, monkeypatch):
     await setup(sqlite_db, monkeypatch)
     draft = agent_draft_from("dispatcher", {"app": "vera", "model": "codex-sub/test", "name": "Tester",
-                                            "persona": "Initial", "active": False})
-    await builder.save_agent_def(draft, expected_version=0, changed_by="tester", catalog=None)
+                                            "persona": "Initial", "active": True})
+    await builder.save_agent_def(draft, expected_version=0, changed_by="tester",
+                                 catalog=(ModelInfo("codex-sub/test", True, ("interactive",)),))
     async with client(console_app()) as api:
         rows = await read(api)
         for key in ("persona:dispatcher", "tool:sniffer:sniffer", "tool:sniffer:scanner"):
@@ -150,3 +152,25 @@ async def test_no_delegation_to_personal_gateways_and_offline_revoke(sqlite_db, 
         assert (await api.post(PATH, json=change(snapshot[key], False))).status_code == 200
         remote.assert_not_awaited()
         assert not await allowed_connectors(key)
+
+
+async def test_catalogue_groups_calls_and_hides_inactive_profiles(sqlite_db, monkeypatch):
+    from vera_shared.llm.agent_registry import CATALOG
+    from vera_shared.llm.employee_roles import ROLES, role_for_tool
+
+    await setup(sqlite_db, monkeypatch)
+    draft = agent_draft_from("inactive", {"app": "vera", "model": "codex-sub/test",
+                                          "name": "Inactive", "persona": "Initial", "active": False})
+    await builder.save_agent_def(draft, expected_version=0, changed_by="tester", catalog=None)
+    async with client(console_app()) as api:
+        rows = await read(api)
+        assert "persona:inactive" not in rows
+        assert {k for k in rows if k.startswith("role:")} == {"role:vera:" + k for k in ROLES}
+        calls = {k.removeprefix("tool:vera:"): r for k, r in rows.items() if k.startswith("tool:vera:")}
+        assert set(calls) == set(CATALOG)
+        assert {k for k, r in calls.items() if r["connector_reader"]} == {
+            "search", "agent-loop", "draft", "translate"}
+        for key, row in calls.items():
+            assert row["parent"] == "role:vera:" + role_for_tool(key)
+        assert (await api.post(PATH, json={"subject_id": "persona:inactive", "connector_id": TARGET,
+                                          "grant": True, "expected_rev": 0})).status_code == 404
