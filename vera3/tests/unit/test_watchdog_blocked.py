@@ -1,4 +1,4 @@
-"""A blocked card asks its holder once. Without a holder it keeps a visible reason, remarks of QA go back to work."""
+"""A blocked card asks its holder once. Without a holder it goes back to the queue, with the remarks of QA if any."""
 from datetime import timedelta
 
 import pytest
@@ -7,6 +7,7 @@ from legacy_cards import legacy_jira_cards
 from sqlalchemy import func, select, update
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
+from vera_shared.office import pm_recovery
 from vera_shared.room import task_progress, tasks
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -94,18 +95,19 @@ async def test_direct_release_and_rollback(sqlite_db, monkeypatch, caplog):
         raise RuntimeError("rollback")
 
     with monkeypatch.context() as patch:
-        patch.setattr(wd, "record_event", fail)
+        patch.setattr(pm_recovery, "record_event", fail)
         assert await wd.dispatch_blocked(late) == []
     assert "main/r" in caplog.text and "rollback" in caplog.text
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "r"))
-        assert row.responsible is None and row.next_checkpoint_at is None
+        assert row.status == "blocked" and row.responsible is None and row.next_checkpoint_at is None
     assert await wd.dispatch_blocked(late) == ["r"]
     assert not await wd.dispatch_blocked(late + timedelta(minutes=30))
     async with get_session() as db:
         assert not list(await db.scalars(select(RoomMessageRow)))  # nobody holds it, so nobody is asked
         event = await db.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "watchdog_action"))
-        assert event.data["parked"] == "pm" and "Нужно решение" in event.text
+        assert event.data["action"] == "pm_requeue" and "Нужно решение" not in event.text
+        assert (await db.get(RoomTaskRow, ("main", "r"))).status == "open"  # nobody is waited for
 
 
 async def _refused(key, now, *, verdict="qa_rejected", review="fix it", **fields):
@@ -137,15 +139,18 @@ async def test_remarks_return_after_the_signal_once_the_holder_is_gone(sqlite_db
         row = await db.get(RoomTaskRow, ("main", "q"))
         row.status, row.lease_until = "blocked", late
     await wd.dispatch_blocked(late + timedelta(hours=1))
-    async with get_session() as db:
-        assert (await db.get(RoomTaskRow, ("main", "q"))).status == "blocked"
+    async with get_session() as db:  # the abandoned block still goes back to the queue, without the old remarks
+        assert (await db.get(RoomTaskRow, ("main", "q"))).status == "open"
+        returns = [e.data for e in await db.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.kind == "watchdog_action")) if e.data.get("action") == "pm_requeue"]
+        assert [r.get("block") for r in returns] == ["remarks", None]
 
 
 @pytest.mark.parametrize("why", [
-    {"review": None}, {"verdict": "qa_passed"}, {"verdict": "qa_running"}, {"project": "personal"}, {"recovery_hold": True},
-    {"waiting_decision_owner": "owner"}, {"pending_handoff_to": "dot"}, {"auto_pickup": False},
-    {"priority": 3}, {"depends_on": ["absent"]}])
-async def test_remarks_never_open_a_protected_card(sqlite_db, why):
+    {"recovery_hold": True}, {"waiting_decision_owner": "owner"}, {"pending_handoff_to": "dot"},
+    {"depends_on": ["absent"]}])
+async def test_the_watchdog_does_not_open_a_card_with_its_own_wait(sqlite_db, why):
+    """The owner's wait and hold end by their own deadline (wait_expiry), a hand-over and a dependency by their event."""
     now = utc_naive_now()
     await _refused("q", now, **why)
     await wd.dispatch_blocked(now + timedelta(hours=2))

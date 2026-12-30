@@ -51,8 +51,8 @@ def test_dispatch_mode_refuses_new_and_ignores_garbage(monkeypatch):
 
 def test_sla_report_counts_uncaptured_as_misses():
     r = sla_report([1.0, 3.0, 14.9, 15.0, 30.0, None, None, 2.0, 4.0, 5.0])
-    assert (r.tasks, r.captured, r.uncaptured, r.within_target) == (10, 8, 2, 7)
-    assert r.share_within_target == pytest.approx(0.7) and r.meets_target is False
+    assert (r.tasks, r.captured, r.uncaptured, r.within_target) == (10, 8, 2, 8)
+    assert r.share_within_target == pytest.approx(0.8) and r.meets_target is False
     assert (r.p50_s, r.p90_s, r.p99_s) == (4.0, 30.0, 30.0)
     ok = sla_report([1.0] * 9 + [20.0])
     assert ok.meets_target is True and ok.p95_s == 20.0

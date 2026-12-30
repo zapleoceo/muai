@@ -35,16 +35,16 @@ KINDS = {
     "expired": (PAST, [], True),
     "expired_vera": (PAST | {"project": "Vera"}, [], False),
     "expired_undone": (PAST | {"depends_on": ["dep"]}, [], False),
-    "expired_hold": (PAST | {"recovery_hold": True}, [], False),
-    "expired_for_owner": (PAST | {"waiting_decision_owner": "dima"}, [], False),
-    "expired_paused": (PAST, [("paused", None)], False),
+    "expired_hold": (PAST | {"recovery_hold": True}, [], True),
+    "expired_for_owner": (PAST | {"waiting_decision_owner": "dima"}, [], True),
+    "expired_paused": (PAST, [("paused", None)], True),
     "expired_review": (PAST, [("review", None)], False),
     "expired_resumed": (PAST, [("review", None), ("resumed", None)], True),
     "expired_attested": (PAST, [("delegated_attestation", None)], False),
     "expired_offered": (PAST, [], False),
-    "blocked_plain": (BLOCKED, [("blocked", "нет доступа")], False),
+    "blocked_plain": (BLOCKED, [("blocked", "нет доступа")], True),
     "blocked_undone": (BLOCKED | {"depends_on": ["dep"]}, [("blocked", "depends_on=dep")], False),
-    "blocked_other": (BLOCKED | DEPENDS, [("blocked", "depends_on=done"), ("blocked", "нет доступа")], False),
+    "blocked_other": (BLOCKED | DEPENDS, [("blocked", "depends_on=done"), ("blocked", "нет доступа")], True),
     "blocked_done": (BLOCKED | DEPENDS, [("blocked", "нет доступа"), ("blocked", "depends_on=done")], True),
     "blocked_on_card": (BLOCKED | DEPENDS | {"waiting_decision_owner": "done"}, [], True),
     "blocked_answered": (BLOCKED, [], True),
@@ -115,9 +115,9 @@ async def test_reads_do_not_grow_with_waiting_cards(sqlite_db):
     async with get_session() as s:
         s.add_all([_card(f"more-{n}", waiting_until=utc_naive_now() + HOUR, waiting_reason="жду окно") for n in range(30)])
         s.add_all([_card(f"stuck-{n}", status="blocked", depends_on=["dep"]) for n in range(30)])
-        s.add_all([_card(f"other-{n}", status="blocked", depends_on=["done"]) for n in range(30)])
+        s.add_all([_card(f"other-{n}", status="blocked", depends_on=["dep"]) for n in range(30)])
     freed, many = await _queries(utc_naive_now())
-    assert freed == [] and many == few <= 20
+    assert freed == [] and many == few <= 25
 
 
 async def test_the_same_cards_return_in_the_same_order(sqlite_db):

@@ -236,16 +236,16 @@ async def _refusal(sqlite_db, key, session, agent="dot", offered=None, explicit=
 
 
 @pytest.mark.asyncio
-async def test_a_self_pickup_follows_the_same_order(sqlite_db):
+async def test_pickup_is_immediate_while_recommendations_remain_ranked(sqlite_db):
     await add(sqlite_db, _grant(1, "dot"), *_card("brief"))
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
     await _session(sqlite_db, "Low", ASTRA, quota("Low", used=86))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
     # A low subscription remainder does not change model ranking or refuse a claim.
     assert await _refusal(sqlite_db, "brief", "Low", offered=("Low", "Strong")) == (None, ("Low", "Strong"))
-    # A weaker session leaves a fresh card to the better free one, it is offered after it.
+    # Recommendations stay ranked; a free weaker session can take the card immediately.
     refused, offered = await _refusal(sqlite_db, "brief", "Weak", offered=("Weak", "Strong"))
-    assert refused.startswith("pm_requirements") and "лучше подходит" in refused
+    assert refused is None
     assert offered == ("Strong", "Weak")
     # A session that names the card itself takes it at once.
     assert (await _refusal(sqlite_db, "brief", "Weak", explicit=True))[0] is None
@@ -260,7 +260,7 @@ async def test_a_card_without_a_better_free_session_goes_to_anybody_with_access(
     assert await _refusal(sqlite_db, "alone", "Unknown") == (None, ("Unknown",))
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
-    # After FALLBACK_AFTER the weaker one takes the card even while the better one is free.
+    # An older card is equally available without an extra fallback timer.
     assert (await _refusal(sqlite_db, "old", "Weak"))[0] is None
     # A better session that is busy does not hold the card.
     now = utc_naive_now()
@@ -279,7 +279,7 @@ async def test_the_model_goes_before_a_fresh_measurement(sqlite_db):
     routes = await _routes(sqlite_db)
     assert list(routes) == ["Opus", "Haiku"] and routes["Opus"].quota is None
     refused, offered = await _refusal(sqlite_db, "hard", "Haiku", offered=("Haiku", "Opus"))
-    assert refused.startswith("pm_requirements") and "лучше подходит" in refused
+    assert refused is None
     assert offered == ("Opus", "Haiku")
     assert (await _refusal(sqlite_db, "hard", "Opus"))[0] is None
 
@@ -392,7 +392,7 @@ async def test_nobody_waits_for_a_session_that_the_choice_would_not_send_the_car
         routes = await selection.pm_routes(db, utc_naive_now(), project, "Добавить поле", models=COMPLEX,
                                            skip_task="c", common_pool=True)
     assert (name in routes) == (takes is None) and "Weak" in routes
-    assert await _taken(sqlite_db, weak) == takes
+    assert await _taken(sqlite_db, weak) == "c"
 
 
 async def _entries(sqlite_db, name, *models):
@@ -426,32 +426,32 @@ async def test_an_entry_without_a_model_does_not_hide_the_session_of_its_name(sq
 
 
 @pytest.mark.asyncio
-async def test_a_better_session_of_the_common_pool_is_waited_for(sqlite_db):
+async def test_a_better_pool_session_does_not_make_pickup_wait(sqlite_db):
     weak = await _live(sqlite_db, "Weak", TERRA)
     await _join(sqlite_db, "claude", "Pooled")  # Sonnet, asks for shared work
     await add(sqlite_db, *_card("c", models=STANDARD))
-    assert await _taken(sqlite_db, weak) is None
+    assert await _taken(sqlite_db, weak) == "c"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["off", "on"])
-async def test_a_better_session_with_an_old_measurement_is_waited_for_in_any_mode(sqlite_db, monkeypatch, mode):
+async def test_a_better_session_does_not_delay_pickup_in_any_mode(sqlite_db, monkeypatch, mode):
     """The queue gives a card to a session whose measurement is old, so the weaker one leaves it."""
     monkeypatch.setenv("OFFICE_PM_BATCHES", mode)
     weak = await _live(sqlite_db, "Weak", SOL)
     strong = await _live(sqlite_db, "Strong", ASTRA, age=45, provider="openai")
     await add(sqlite_db, _grant(1, "dot"), *_card("c"))
-    assert await _taken(sqlite_db, weak) is None and await _taken(sqlite_db, strong) == "c"
+    assert await _taken(sqlite_db, weak) == "c" and await _taken(sqlite_db, strong) is None
 
 
 @pytest.mark.asyncio
-async def test_of_two_weaker_models_the_nearer_one_is_first(sqlite_db):
+async def test_two_weaker_models_stay_ranked_but_the_first_claim_wins(sqlite_db):
     """Without Opus a complex card goes to Sonnet, whose measurement is old, before a fresh Haiku."""
     haiku = await _live(sqlite_db, "Haiku", HAIKU)
     sonnet = await _live(sqlite_db, "Sonnet", SONNET, age=45, provider="openai")
     await add(sqlite_db, _grant(1, "dot"), *_card("c"))
     assert list(await _routes(sqlite_db)) == ["Sonnet", "Haiku"]
-    assert await _taken(sqlite_db, haiku) is None and await _taken(sqlite_db, sonnet) == "c"
+    assert await _taken(sqlite_db, haiku) == "c" and await _taken(sqlite_db, sonnet) is None
     assert [pm_model_fit.shortfall(model, COMPLEX) for model in (OPUS, FABLE, None, SONNET, HAIKU)] == [0, 0, 0, 1, 2]
 
 
@@ -502,8 +502,12 @@ async def test_return_after_pin_cleanup_uses_the_normal_pickup_gates(sqlite_db, 
             row = await db.get(Task, ("main", "c"))
             assert row.responsible == "Sonnet" and ticket.body["state"] == "sent"
     assert await _taken(sqlite_db, server, "broker-claude") is None
-    assert await _taken(sqlite_db, haiku) is None
-    assert await _taken(sqlite_db, sonnet) == "c"
+    if ticket_state:
+        assert await _taken(sqlite_db, haiku) is None
+        assert await _taken(sqlite_db, sonnet) == "c"
+    else:
+        assert await _taken(sqlite_db, haiku) == "c"
+        assert await _taken(sqlite_db, sonnet) is None
 
 
 @pytest.mark.asyncio

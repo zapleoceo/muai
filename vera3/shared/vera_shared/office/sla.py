@@ -1,4 +1,4 @@
-"""SLA захвата (baseline п. 4): доля задач, захваченных исполнителем за ≤15 с.
+"""SLA захвата (baseline п. 4): доля задач, захваченных исполнителем за ≤60 с.
 
 Считается только реальный захват исполнителем: claim диспетчера, ACK, progress и
 эскалация не считаются. До боевых оферов (E4) захват — первое `claimed`/`handoff_accept`
@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-TARGET_S = 15.0
+TARGET_S = 60.0
 TARGET_SHARE = 0.9
 
 

@@ -4,14 +4,13 @@ import pytest
 from dashboard import pm_supervision as pm
 from office_pm_helpers import listening
 from sqlalchemy import select
-from test_inbox_delivery_recovery import event, task
+from test_inbox_delivery_recovery import task
 from test_inbox_dispatch import add
 from test_inbox_routing import here
 from vera_shared.db.models_office_routing import OfficeProjectGrantRow as Grant
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.room.lease_instances import register_instance
-from vera_shared.room.messages import post_message
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -40,74 +39,35 @@ async def requests(sqlite_db):
         ).order_by(RoomMessageRow.id)))
 
 
-@pytest.mark.parametrize(
-    "sender", ["selected", "resumed", "no_session", "other_session", "other_instance", "legacy", "no_reply"],
-)
-async def test_blocked_reply_only_suppresses_its_own_wait(sqlite_db, monkeypatch, sender):
+async def test_expired_block_returns_to_queue_without_a_reviewer(sqlite_db, monkeypatch):
+    """Nobody is asked to confirm an expired block: the card goes back to the queue once."""
     monkeypatch.setattr(pm, "_rounds", {})
-    registrations, handles = {}, {}
+    registrations = {}
     for name in SESSIONS:
         registration = await register_instance(
             principal="dot", label=f"Display {name}", session=name,
             client_info={"executor_model": "gpt-6.2-sol"})
         registrations[name] = registration["instance_id"]
-        handles[name] = registration["instance"]
 
     now = utc_naive_now()
-    old_wait = now - timedelta(hours=1)
-    row = task(KEY, status="blocked", waiting_until=old_wait, waiting_reason="synthetic blocker",
+    row = task(KEY, status="blocked", waiting_until=now - timedelta(hours=1), waiting_reason="synthetic blocker",
                next_checkpoint_at=now - timedelta(minutes=1))
     row.project, row.auto_pickup = "Vera", False
     await add(sqlite_db, row, Grant(room=ROOM, project="muai", principals=["dot"],
                                   version=1, changed_by="owner", reason="synthetic fixture"))
     await routeable_reviewers(sqlite_db, now, registrations)
     assert await pm.reconcile_office(now) == [KEY]
-    first, = await requests(sqlite_db)
+    for minutes in (16, 35, 300):
+        at = now + timedelta(minutes=minutes)
+        await routeable_reviewers(sqlite_db, at, registrations)
+        monkeypatch.setattr(pm, "_rounds", {})
+        await pm.reconcile_office(at)
+    assert not await requests(sqlite_db)
     async with sqlite_db() as db:
-        checkpoint = await db.scalar(select(RoomTaskEventRow).where(
+        returns = list(await db.scalars(select(RoomTaskEventRow).where(
             RoomTaskEventRow.room == ROOM, RoomTaskEventRow.task_id == KEY,
-            RoomTaskEventRow.kind == "watchdog_action").order_by(RoomTaskEventRow.id.desc()).limit(1))
-        selected = checkpoint.data["reviewer"]
-        assert checkpoint.data["checked_wait"] == old_wait.isoformat()
-    assert first.to_agent == "dot"
-    assert selected in SESSIONS
-    other = next(name for name in SESSIONS if name != selected)
-    claimed_session = {"no_session": None, "other_session": other}.get(sender, selected)
-    valid = sender in {"selected", "resumed", "no_session"}
-    handle = None if sender == "legacy" else handles[selected if valid else other]
-    if sender == "resumed":
-        resumed = await register_instance(principal="dot", session=selected, resume=handle)
-        handle = resumed["instance"]
-    if sender != "no_reply":
-        await post_message(room=ROOM, task_id=KEY, message_id="synthetic-review-reply",
-                           from_agent=first.to_agent, from_session=claimed_session, instance=handle,
-                           in_reply_to=first.message_id, body="Synthetic technical blocker remains", status="blocked")
-
-    same_wait_tick = now + timedelta(minutes=16)
-    await routeable_reviewers(sqlite_db, same_wait_tick, registrations)
-    monkeypatch.setattr(pm, "_rounds", {})
-    await pm.reconcile_office(same_wait_tick)
-    after_reply = await requests(sqlite_db)
-    expected_same_wait_count = 1 if valid else 2
-    assert len(after_reply) == expected_same_wait_count
-    assert after_reply[0].message_id == first.message_id
-    assert len({m.message_id for m in after_reply}) == len(after_reply)
-
-    new_wait = now + timedelta(minutes=35)
-    async with sqlite_db() as db:
-        existing = await db.get(RoomTaskRow, (ROOM, KEY))
-        existing.waiting_until = new_wait
-        existing.next_checkpoint_at = new_wait
-        db.add(event(KEY, "waiting", at=now + timedelta(minutes=20)))
-    await pm.reconcile_office(new_wait - timedelta(seconds=1))
-    assert len(await requests(sqlite_db)) == expected_same_wait_count
-
-    await routeable_reviewers(sqlite_db, new_wait + timedelta(seconds=1), registrations)
-    await pm.reconcile_office(new_wait + timedelta(seconds=1))
-    all_requests = await requests(sqlite_db)
-    assert len(all_requests) == expected_same_wait_count + 1
-    assert len({m.message_id for m in all_requests}) == len(all_requests)
-    async with sqlite_db() as db:
+            RoomTaskEventRow.kind == "watchdog_action")))
+        assert sum(e.data.get("action") == "pm_requeue" for e in returns) == 1
+        assert not any(e.data.get("block_review") for e in returns)
         final = await db.get(RoomTaskRow, (ROOM, KEY))
-        assert final.status == "blocked" and not final.lease_holder and not final.auto_pickup
-        assert final.responsible == "Acer_Inbox" and final.waiting_until == new_wait
+        assert final.status == "open" and not final.lease_holder and final.waiting_until is None

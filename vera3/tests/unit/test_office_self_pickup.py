@@ -174,7 +174,7 @@ async def test_old_supervision_is_silent_and_a_finished_dependency_frees(sqlite_
     assert not await pm_supervision.reconcile_office(late)
     assert not await pm_supervision._signal("main", "stuck", late)
     assert (await _get(sqlite_db, "dep")).status == "open"
-    assert (await _get(sqlite_db, "stuck")).status == "blocked"
+    assert (await _get(sqlite_db, "stuck")).status == "open"
     await _held(sqlite_db, "silent", holder_session="Acer_Panel")
     assert not await pm_presence.check_presence(late) and not await _messages(sqlite_db)
 

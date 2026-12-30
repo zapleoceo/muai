@@ -198,7 +198,7 @@ async def test_sla_endpoint_counts_first_claims(sqlite_db):
 def test_summary_counts_misses_and_skips_fresh_unclaimed_tasks():
     ago = lambda seconds: NOW - timedelta(seconds=seconds)  # noqa: E731
     pairs = [(ago(100), ago(90)), (ago(100), ago(85)), (ago(2000), ago(1262)),
-             (ago(60), None), (ago(5), None)]
+             (ago(90), None), (ago(5), None)]
     view = summarize(pairs, NOW, 7)
     assert (view.total, view.claimed, view.within) == (4, 3, 2)
     assert (view.share_pct, view.median_s, view.p95_s) == (50.0, 15.0, 738.0)
