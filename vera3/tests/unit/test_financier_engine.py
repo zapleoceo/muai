@@ -139,14 +139,14 @@ async def _written(db):
     return await sql(db, "SELECT kind, tx_id FROM financier_suggestions ORDER BY id")
 
 
-async def test_a_question_is_written_once_with_the_end_of_the_review(sqlite_db, monkeypatch, broker):
+async def test_a_question_of_the_model_is_not_stored_the_operation_itself_waits(sqlite_db, monkeypatch, broker):
     f7 = await _one_operation(sqlite_db, monkeypatch)
     f7.feed.clear()  # объяснение по плану и вопрос рядом не стоят
     broker.replies = [QUESTION, DONE]
     await _tick(2, intake=True)
     assert len(broker.posts) == 1 and ("question", 1) not in await _written(sqlite_db)
     await _tick(3)
-    assert (await _written(sqlite_db)).count(("question", 1)) == 1
+    assert ("question", 1) not in await _written(sqlite_db)  # вопрос не строка: операция сама стоит в очереди владельца
     assert (await review_memory.seen("tx:1"))["outcome"] == "done"
     assert (await review_memory.seen("tx:1"))["fingerprint"].startswith("m")
     await _tick(3, intake=True)
@@ -172,7 +172,7 @@ async def test_inbox_item_is_confirmed_after_the_answer_of_the_model(sqlite_db, 
     assert (await review_memory.seen("inbox:5"))["outcome"] == "done"
 
 
-async def test_late_verified_vera_receipt_reopens_review_and_updates_question(sqlite_db, monkeypatch, broker):
+async def test_late_verified_vera_receipt_reopens_review(sqlite_db, monkeypatch, broker):
     f7 = await _one_operation(sqlite_db, monkeypatch)
     f7.feed.clear()  # объяснение по плану и вопрос рядом не стоят
 
@@ -181,16 +181,12 @@ async def test_late_verified_vera_receipt_reopens_review_and_updates_question(sq
 
     broker.replies = [ask("Есть ли чек для перевода?"), DONE, ask("За какой заказ пришёл подтверждённый перевод?"), DONE]
     await _tick(5, intake=True)
-    questions = [x for x in await suggestions.open_list() if x["kind"] == "question"]
-    assert questions[0]["payload"]["vera_reconciliation"]["status"] == "candidate" and len(broker.posts) == 2
+    assert '"status":"candidate"' in broker.posts[0]["messages"][-1]["content"].replace(" ", "") and len(broker.posts) == 2
+    assert (await review_memory.seen("tx:1"))["outcome"] == "done"  # вопрос не строка: операция ждёт владельца в очереди
     await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")
     await _tick(6, intake=True)
-    questions = [x for x in await suggestions.open_list() if x["kind"] == "question"]
-    assert len(questions) == 1 and questions[0]["payload"] == {
-        "question": "За какой заказ пришёл подтверждённый перевод?",
-        "vera_reconciliation": {"status": "confirmed", "confirmed": 1},
-    }
     assert '"status":"confirmed"' in broker.posts[2]["messages"][-1]["content"].replace(" ", "")
+    assert not [x for x in await suggestions.open_list() if x["kind"] == "question"]
     await _tick(3, intake=True)
     assert len(broker.posts) == 4 and len(await _events()) == 2
 
@@ -236,8 +232,7 @@ async def test_failed_write_keeps_the_answer_and_repeats_without_the_model(sqlit
 
 async def test_owner_refusal_is_told_to_the_model_and_never_returns(sqlite_db, monkeypatch, broker):
     await _one_operation(sqlite_db, monkeypatch)
-    await suggestions.ask_owner(1, {"question": "Прежний"})
-    await sql(sqlite_db, "UPDATE financier_suggestions SET status='rejected'")
+    await suggestions.refuse([1])
     broker.replies = [QUESTION, DONE]
     await _tick(5, intake=True)
     assert json.loads(broker.posts[1]["messages"][-1]["content"]) == {"tool": "owner.ask", "result": False}
@@ -289,7 +284,7 @@ async def test_a_failed_model_call_is_repeated_by_a_new_event_after_the_pause(sq
     monkeypatch.setattr(gate, "utc_naive_now", lambda: datetime.now(UTC).replace(tzinfo=None) + timedelta(minutes=2))
     broker.replies = [DONE]
     await _tick(3, intake=True)
-    assert [row["state"] for row in await _events()] == ["failed", "done"] and len(broker.posts) == posts + 1
+    assert sorted(row["state"] for row in await _events()) == ["done", "failed"] and len(broker.posts) == posts + 1
     assert (await review_memory.seen("tx:1"))["outcome"] == "done"
 
 

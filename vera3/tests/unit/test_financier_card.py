@@ -27,14 +27,13 @@ async def test_card_without_runs_says_no_data(sqlite_db, monkeypatch):
     monkeypatch.setenv("FINANCIER", "off")
     assert (await card.financier_card(NOW)).enabled is False
     assert (await financier_api.get_financier()).alive is None
-    assert await financier_api.get_suggestions() == {"items": []}
     assert any(str(getattr(r, "path", "")).endswith("/financier") or getattr(r, "original_router", None) is financier_api.router
                for r in finance_api.router.routes)
 
 
 async def test_card_without_the_journal_of_runs_shows_the_rest(sqlite_db, caplog):
     await create_tables()
-    await suggestions.suggest("question", "1", {"question": "что это?"})
+    await suggestions.suggest("explanation", "1", {"explanation": "Кофе"})
     await sql(sqlite_db, "DROP TABLE financier_runs")
     got = await financier_api.get_financier()
     assert (got.available, got.alive, got.last_daily_at, got.open_suggestions) == (False, None, None, 1)
@@ -129,10 +128,10 @@ async def test_service_records_failed_pass(sqlite_db, monkeypatch, checked):
 
 async def test_suggestions_api_lists_and_rejects(sqlite_db):
     await create_tables()
-    await suggestions.suggest("question", "1", {"question": "что это?"})
-    items = (await financier_api.get_suggestions())["items"]
-    assert [i["kind"] for i in items] == ["question"]
-    assert await financier_api.reject_suggestion(financier_api.Refusal(seen=items[0]["seen"]), items[0]["id"]) == {"ok": True}
+    await suggestions.suggest("explanation", "1", {"explanation": "Кофе"})
+    row, = await suggestions.open_list()
+    refusal = financier_api.Refusal(seen=suggestions.content_mark(row))
+    assert await financier_api.reject_suggestion(refusal, row["id"]) == {"ok": True}
     with pytest.raises(HTTPException):
-        await financier_api.reject_suggestion(financier_api.Refusal(seen=items[0]["seen"]), items[0]["id"])
+        await financier_api.reject_suggestion(refusal, row["id"])
     assert (await card.financier_card(NOW)).open_suggestions == 0

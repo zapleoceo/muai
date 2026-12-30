@@ -7,13 +7,14 @@ from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
-from dashboard.console.financier import backlog, backlog_groups, suggestions
+from dashboard.console.financier import backlog, backlog_groups
 from financier_support import NOW
 from sqlalchemy import event
 from test_financier_auto_rules import auto_db  # noqa: F401 — фикстура
 from test_financier_backlog import (  # noqa: F401 — фикстура clock
     DONE,
     _add,
+    _asked,
     _model,
     clock,
 )
@@ -88,9 +89,7 @@ async def test_each_decision_sees_the_ledger_as_it_is(code_db, clock, monkeypatc
     ask, calls = _model(DONE)
     body = await _pass(clock, ask)
     assert len(checked) > 15 and "failed" not in body["result"] and len(calls) == 2
-    asked = [i for r in await suggestions.open_list() if r["kind"] == "question"
-             for i in (r["payload"].get("similar") or {"tx_ids": [r["tx_id"]]})["tx_ids"]]
-    assert asked and len(asked) == len(set(asked))
+    assert await _asked({"mono:k1", "mono:k2", "bybit:S"})  # необъяснённые операции стоят в очереди владельца
 
 
 async def test_a_pass_reads_the_ledger_a_fixed_number_of_times(code_db, clock):  # noqa: F811

@@ -23,14 +23,12 @@ from dashboard.console.financier import (
     deps_ledger,
     event_review,
     flag,
-    pair_questions,
     review,
     review_assess,
     review_memory,
     review_propose,
     service,
     suggestions,
-    text_questions,
     tools,
 )
 from dashboard.console.financier.gate import BACKLOG, EVENT, ID, by_group, rules_version
@@ -74,21 +72,17 @@ def _reviewed(tx: Row, found: review_assess.Assessment, mark: str, at: datetime,
     async def effect() -> None:
         await review_propose.propose(tx, found)
         for write in memo["writes"] if memo else ():
-            if write["kind"] != tools.RECORD:
-                await suggestions.apply(write)
-            elif await tools.record(write, set(found.refs)):  # записано: вопрос об этой операции больше не нужен
-                await pair_questions.close_single([tx["id"]], at)
+            # Записанная операция сама уходит из очереди вопросов владельцу (`owner_queue`).
+            await (tools.record(write, set(found.refs)) if write["kind"] == tools.RECORD else suggestions.apply(write))
         await review.settle(tx, found, mark, at)
         if memo and memo["group"]:
             await review_memory.remember(memo["group"], rules_version(found.policy), "done")
     return effect
 
 
-def _joined(tx: Row, found: review_assess.Assessment, at: datetime, similar: Row | None) -> Effect:
+def _joined(tx: Row, found: review_assess.Assessment, at: datetime) -> Effect:
     async def effect() -> None:
         await review_propose.propose(tx, found)
-        if similar:
-            await review.join_group(tx, set(found.refs), similar)
         await review.settle(tx, found, f"m{rules_version(found.policy)}", at)
     return effect
 
@@ -104,11 +98,11 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     if found.out["bank_rule"] or found.undone or found.code:
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
-    if not found.evidence and await text_questions.settles(tx):
+    if not found.evidence and review.unnamed(tx):
         return roles.Done(KNOWN, _reviewed(tx, found, "d", at))
     decision, similar = await by_group(tx, ctx.refs, found)
     if decision == GROUP:
-        return roles.Done(KNOWN, _joined(tx, found, at, similar))
+        return roles.Done(KNOWN, _joined(tx, found, at))
     group = account_group(tx) if similar else None
     return tools.plain({"print": found.print, "at": at.isoformat(), "event": review.model_event(tx, found, similar, await deps_ledger.own_accounts(ctx.refs)),
                         "vera": found.vera, "similar": similar, "group": group, "turns": [], "writes": []})

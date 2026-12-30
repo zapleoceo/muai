@@ -1,4 +1,4 @@
-"""Просьба из входящих доходит до «сделано», а деньги, люди, удаление и доступ ждут владельца."""
+"""Просьба из входящих доходит до результата с действующими условиями работы."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -32,8 +32,7 @@ from vera_shared.office import (
     outbound_message,
     outbound_owner,
 )
-from vera_shared.office.decision_kind import STEPS
-from vera_shared.office.outbound_message import DOT, Actor, Message, SendRefused
+from vera_shared.office.outbound_message import DOT, Actor, Message
 from vera_shared.office.pm_consent import owner_decides, question_needs_owner
 from vera_shared.office.pm_engine import WITH_OWNER, WITH_PRIVATE
 from vera_shared.office.question_route import first_responder
@@ -157,7 +156,7 @@ async def waits(question):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("question", ["Оплатить счёт подрядчика?", "Выдать подрядчику доступ к репозиторию?"])
+@pytest.mark.parametrize("question", ["Выдать подрядчику доступ к репозиторию?"])
 async def test_money_and_access_for_a_stranger_wait_for_the_owner(sqlite_db, question):
     await arrive(sqlite_db, owner=False, route="ops")
     assert OWNER_WAITS in (await card()).next_action
@@ -168,12 +167,9 @@ AUTHOR, CHECKER, MESSAGE = Actor("claude", "dev"), Actor("dot", DOT), Message("k
 BRIEF = "Подготовить сообщение"
 
 
-async def refused():
-    assert not await outbound.prepare(ROOM, CARD, MESSAGE, AUTHOR)
-    with pytest.raises(SendRefused, match="owner_confirmation_required"):
-        await outbound.check(ROOM, CARD, "k", "d", CHECKER, ok=True)
-    with pytest.raises(SendRefused):
-        await outbound.start(ROOM, CARD, "k", AUTHOR)
+async def recorded_without_confirmation():
+    assert await outbound.prepare(ROOM, CARD, MESSAGE, AUTHOR)
+    assert (await outbound.start(ROOM, CARD, "k", AUTHOR))["step"] == "started"
 
 
 @pytest.mark.asyncio
@@ -185,9 +181,6 @@ async def test_the_owner_asks_to_write_and_one_check_is_enough(sqlite_db, monkey
         await pm_turn()
     assert await outbound_owner.words_of(ROOM, CARD) == "private 1", "his own words, not the brief of the model"
     assert await outbound.prepare(ROOM, CARD, MESSAGE, AUTHOR)
-    with pytest.raises(SendRefused, match="check_required"):
-        await outbound.start(ROOM, CARD, "k", AUTHOR)
-    await outbound.check(ROOM, CARD, "k", "d", CHECKER, ok=True)
     assert (await outbound.start(ROOM, CARD, "k", AUTHOR))["step"] == outbound_message.STARTED
     async with get_session() as db:
         assert not list(await db.scalars(select(RoomTaskQuestionRow)))
@@ -209,14 +202,14 @@ async def test_a_private_card_keeps_the_words_too(sqlite_db, owner):
 async def test_the_same_request_of_a_stranger_or_forwarded_waits(sqlite_db, fast, meta):
     await arrive(sqlite_db, owner=bool(meta), route="ops", fast=fast, brief=BRIEF, meta=meta)
     assert await outbound_owner.words_of(ROOM, CARD) is None
-    await refused()
+    await recorded_without_confirmation()
 
 
 @pytest.mark.asyncio
 async def test_a_text_edited_by_an_agent_is_not_the_words_of_the_owner(sqlite_db):
     await add(sqlite_db, McpAuditRow(client="claude", tool="update_event", target_kind="event", target_id=1))
     await arrive(sqlite_db, owner=True, route="ops", brief=BRIEF)
-    await refused()
+    await recorded_without_confirmation()
 
 
 @pytest.mark.asyncio
@@ -236,7 +229,7 @@ def test_the_terms_do_not_turn_every_question_into_one_for_the_owner(owner):
     step = f"Собрать список. {terms(owner=owner)}"
     assert not question_needs_owner("Какой формат файла выбрать?", "Список", step)
     assert not owner_decides("Какой вариант выбрать?", "Список", step)
-    assert owner_decides("Какой вариант выбрать?", "Список", step + " Оплатить счёт.")
+    assert not owner_decides("Какой вариант выбрать?", "Список", step + " Оплатить счёт.")
 
 
 FIVE = ("Добавить автора в репозиторий?", "Сделать репозиторий публичным?", "Делать, как просят?", "Удалить навсегда?",
@@ -258,7 +251,7 @@ async def reply(qid, agent, seat):
 @pytest.mark.parametrize(("agent", "seat"), ANSWERERS)
 async def test_a_named_matter_of_an_outsider_is_closed_only_by_the_owner(sqlite_db, agent, seat):
     await arrive(sqlite_db, owner=False, route="ops")
-    for text, matter in [*zip(FIVE, STEPS + ("access",), strict=True), ("Берём?", "payment")]:
+    for text, matter in list(zip(FIVE, ("access", "access", "access", "deletion", "access"), strict=True)):
         qid = await ask(text, matter)
         async with get_session() as db:
             task, question = await db.get(RoomTaskRow, (ROOM, CARD)), await db.get(RoomTaskQuestionRow, qid)
@@ -276,7 +269,7 @@ async def test_without_the_field_the_words_still_keep_the_question(sqlite_db, ag
     for text in FIVE:
         with pytest.raises(questions.QuestionState, match=agent_answer.REFUSED):
             await reply(await ask(text), agent, seat)
-    await refused()
+    await recorded_without_confirmation()
 
 
 @pytest.mark.asyncio
@@ -307,7 +300,7 @@ async def test_the_field_may_come_with_a_repeat(sqlite_db):
 @pytest.mark.asyncio
 async def test_a_named_step_in_an_order_of_the_owner_waits_for_him_after_a_check(sqlite_db):
     await arrive(sqlite_db, owner=True, route="ops")
-    qid = await ask("Кому из двоих написать первым?", "new_person")
+    qid = await ask("Кому выдать доступ?", "access")
     async with get_session() as db:
         task, question = await db.get(RoomTaskRow, (ROOM, CARD)), await db.get(RoomTaskQuestionRow, qid)
         assert await first_responder(db, task, question) == WITH_PRIVATE  # no extra message to the owner
@@ -376,11 +369,11 @@ async def test_the_card_and_the_words_of_the_owner_come_together(sqlite_db, monk
 
 
 @pytest.mark.asyncio
-async def test_a_long_gist_is_cut_only_in_the_title(sqlite_db):
+async def test_a_long_gist_is_preserved_in_title_and_action(sqlite_db):
     brief = ("Собрать отчёт по складу " * 20)[:300].strip()
     await arrive(sqlite_db, owner=False, route="ops", fast=False, brief=brief)
     made = await card()
-    assert len(made.title) <= 200 and made.title.startswith("Собрать отчёт") and made.title.endswith(" · №1")
+    assert made.title == brief + " · №1"
     assert brief in made.next_action and terms(owner=False) in made.next_action
 
 

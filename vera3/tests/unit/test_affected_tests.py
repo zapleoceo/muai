@@ -97,7 +97,7 @@ def test_verdict(tmp_path: Path, body: str, limit: int, code: int, said: str) ->
     ("services/mcp/src/vera_mcp/room_enrollment.py", "test_office_canary_a_e2e.py"),
     ("services/mcp/src/vera_mcp/room_enrollment.py", "test_office_executor_client_contract.py"),
     ("shared/vera_shared/db/models_room.py", "test_room_source_kind.py"),
-    ("services/dashboard/src/dashboard/console/financier/suggestions.py", "test_financier_pair_questions.py"),
+    ("services/dashboard/src/dashboard/console/financier/suggestions.py", "test_financier_owner_queue.py"),
     ("infra/migrations/999_new.sql", "test_migration_chain_pg.py"),
 ])
 def test_deep_choice_finds_what_past_batches_broke(changed: str, broken: str) -> None:

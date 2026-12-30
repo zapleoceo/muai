@@ -78,7 +78,7 @@ async def test_parallel_starts_send_once(zalo: SimpleNamespace, monkeypatch: pyt
     assert sum(isinstance(r, dict) and r["step"] == "sent" and not r.get("duplicate") for r in results) == 1
     assert all(
         (isinstance(r, dict) and r["step"] == "sent")
-        or (isinstance(r, SendRefused) and str(r) == "check_required")
+        or (isinstance(r, SendRefused) and ("unknown" in str(r) or str(r) == "send_not_prepared"))
         for r in results
     )
     assert [e.data["send"]["step"] for e in await journal(task_id)] == [
@@ -92,18 +92,18 @@ async def test_prepare_crossing_start_cannot_open_a_second_send(zalo: SimpleName
         step("prepare", task_id, request_id=RID), return_exceptions=True)
     steps = [e.data["send"]["step"] for e in await journal(task_id)]
     assert len(zalo.sent) <= 1 and steps.count("started") == len(zalo.sent)
-    with pytest.raises(SendRefused):
-        await step("start", task_id, request_id=RID2)
-    assert len(zalo.sent) <= 1
+    await step("start", task_id, request_id=RID2)
+    assert len(zalo.sent) <= 2
+    started = [e.data["send"]["request_id"] for e in await journal(task_id)
+               if e.data["send"]["step"] == "started"]
+    assert len(started) == len(set(started)), "one delivery per request_id"
     assert not any(isinstance(r, Exception) and not isinstance(r, SendRefused) for r in results)
 
 
-async def test_parallel_prepares_return_their_own_codes(zalo: SimpleNamespace) -> None:
+async def test_parallel_prepares_do_not_request_confirmation(zalo: SimpleNamespace) -> None:
     task_id = await card()
     rids = (RID, RID2, "req-0003-cccc")
     results = await asyncio.gather(*(step("prepare", task_id, request_id=rid) for rid in rids))
-    sent = [e.data["send"] for e in await journal(task_id) if e.data["send"]["step"] == "prepared"]
-    code_of = {s["request_id"]: s["code"] for s in sent}
-    assert len(sent) == len(rids) == len(code_of) and len(set(code_of.values())) == len(rids)
-    for rid, result in zip(rids, results, strict=True):
-        assert result["confirm_code"] == code_of[rid]
+    prepared = [e.data["send"] for e in await journal(task_id) if e.data["send"]["step"] == "prepared"]
+    assert {s["request_id"] for s in prepared} == set(rids)
+    assert all(result["check_enough"] and result["confirm_code"] is None for result in results)

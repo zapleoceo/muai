@@ -15,7 +15,8 @@ from dashboard.console.financier import (
     backlog_reads,
     deps,
     deps_plan,
-    hidden_offers,
+    journal,
+    owner_queue,
     review_memory,
     suggestion_groups,
     suggestions,
@@ -31,7 +32,7 @@ from test_financier_runs_migration_pg import (  # noqa: F401 — фикстур�
     _url,
     db,
 )
-from vera_shared.finance import explain_answers, explain_owner_rules
+from vera_shared.finance import explain_answers, explain_owner_rules, feed
 
 NOW = datetime(2026, 12, 22, 12, 0)
 REFS = {"mono:mine"}
@@ -106,7 +107,6 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         found =await deps_plan.rule_explanation({"id": 2, "account_id": 1, "at": datetime(2026, 1, 6, tzinfo=UTC),
                                                   "amount": -9, "currency": "UAH", "counterparty_raw": " shop  one", "op_type": "statement"})
         assert (found["rule_id"], found["version"], found["source_ref"]) == (rule.id, 1, rule.source_ref)
-        assert await suggestions.rule_offer(2, found) and not await suggestions.rule_offer(2, found)
         await conn.execute("UPDATE financier_seen SET updated_at = now() AT TIME ZONE 'UTC' + interval '1 minute'")
         assert await reasons() == {}  # каждая операция возвращается один раз
 
@@ -117,7 +117,6 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
         assert await conn.fetchval("SELECT superseded_by FROM fin_explain_rules WHERE id = $1", rule.id) == live.id
         with pytest.raises(asyncpg.UniqueViolationError):  # второго действующего правила база не примет
             await conn.execute("UPDATE fin_explain_rules SET archived = false WHERE id = $1", rule.id)
-        assert await suggestions.rule_offer(2, None) is False
         assert await conn.fetchval("SELECT count(*) FROM financier_suggestions WHERE status = 'open'") == 0
 
         # отзыв: правило не действует, подходившие операции один раз возвращаются, ответ не распространяется
@@ -174,33 +173,40 @@ async def test_owner_answer_rule_on_postgres(db, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_confirm_applied_checks_postgres_snapshot_and_keeps_the_owner_answer(db, monkeypatch):  # noqa: F811
+async def test_owner_queue_on_postgres(db, monkeypatch):  # noqa: F811
+    """Очередь владельца на настоящей базе: одинаковые операции в одном вопросе, ответ закрывает их, отказ помнится."""
     conn, schema = db
     await _apply(conn, schema)
     await conn.execute(TABLES)
     for migration in ("106_fin_explanations.sql", "128_fin_explain_rule_source.sql", "133_fin_explain_rule_kind.sql"):
         await _migrate(conn, schema, migration)
+    await conn.execute("ALTER TABLE fin_accounts ADD COLUMN source text DEFAULT 'mono', ADD COLUMN name text DEFAULT 'Моя'")
+    await conn.execute("ALTER TABLE fin_transactions ADD COLUMN category text, ADD COLUMN confidence real")
     engine = create_async_engine(_url().replace("postgresql:", "postgresql+asyncpg:", 1),
                                  connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    for module in (explain_owner_rules, hidden_offers, st, suggestions):
+    for module in (backlog_reads, deps, *SESSIONS, feed, st, suggestion_groups, suggestions):
         monkeypatch.setattr(module, "get_session", factory.begin)
+
+    async def refs():
+        return REFS
+
+    monkeypatch.setattr(owner_queue.scope, "confirmed_refs", refs)
     try:
-        rule_id = await conn.fetchval("INSERT INTO fin_explain_rules (pattern, explanation, exact, account_id, version,"
-                                      " source_ref) VALUES ('shop one', 'Продукты', true, 1, 1, 'tx:1@owner') RETURNING id")
-        await conn.execute(ANSWER, 2, "Продукты", NOW)
-        await suggestions.suggest("explanation", f"owner_rule:{rule_id}:2",
-                                  {"source": "owner_rule", "rule_id": rule_id, "version": 1,
-                                   "answer": "tx:1@owner", "explanation": "Продукты"}, tx_id=2)
-        offer, = await suggestions.open_list()
-        seen = suggestions.content_mark(offer)
-        operation = (await hidden_offers.applied_marks([offer], REFS))[offer["id"]]
-        await conn.execute("UPDATE fin_transactions SET amount = amount - 1 WHERE id = 2")
-        with pytest.raises(suggestions.Changed):
-            await hidden_offers.confirm_applied(offer["id"], REFS, seen=seen, operation=operation, now=NOW)
-        fresh = (await hidden_offers.applied_marks([offer], REFS))[offer["id"]]
-        assert await hidden_offers.confirm_applied(offer["id"], REFS, seen=seen, operation=fresh, now=NOW)
-        assert await conn.fetchval("SELECT decided_by FROM financier_suggestions") == hidden_offers.APPLIED_BY
-        assert await conn.fetchval("SELECT explanation FROM fin_transactions WHERE id = 2") == "Продукты"
+        first = await owner_queue.current()
+        assert first["left"] == 1 and [tx["id"] for tx in first["question"]["operations"]] == [3]  # свежая первой
+        assert await suggestion_groups.group_open({"tx_ids": [1, 2]}) is True  # разобраны, ответа нет: группа ждёт владельца
+        assert await feed.classify(REFS, 1, "Продукты") is True  # ответ об одной из двух одинаковых запомнен правилом
+        assert (await owner_queue.current())["left"] == 0 and await suggestion_groups.group_open({"tx_ids": [1]}) is False
+        with pytest.raises(owner_queue.NotOwn):
+            await owner_queue.skip([3, 4])  # операция 4 на чужом счёте
+        for _ in range(2):  # повторный отказ ничего не добавляет
+            await owner_queue.skip([3])
+        assert await journal.refused_in([1, 2, 3]) == {3} == await journal.refused()
+        assert await owner_queue.current() == {"available": True, "question": None, "left": 0}
+        assert await conn.fetchval("SELECT count(*) FROM financier_suggestions WHERE kind = 'question'") == 1
+        rule, = await explain_owner_rules.rules()
+        assert await explain_owner_rules.revoke_rule(rule.id)  # отзыв правила: вторая операция снова в очереди
+        assert [tx["id"] for tx in (await owner_queue.current())["question"]["operations"]] == [2]
     finally:
         await engine.dispose()

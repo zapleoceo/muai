@@ -12,6 +12,7 @@ from dashboard.console.department import roles, store, worker
 from dashboard.console.financier import (
     backlog,
     backlog_queue,
+    backlog_reads,
     backlog_state,
     card,
     engine_role,
@@ -21,7 +22,6 @@ from dashboard.console.financier import (
     passes,
     review,
     review_memory,
-    review_propose,
     service,
     suggestion_groups,
     suggestions,
@@ -104,8 +104,8 @@ _MODEL, _JOBS, _ANSWERS = Model(), itertools.count(1), {}
 @pytest.fixture
 def clock(monkeypatch):
     clock = Clock()
-    for module in (backlog, engine_role, event_review, gate, review, review_memory, review_propose, suggestion_groups,
-                   suggestions, passes):
+    for module in (backlog, engine_role, event_review, gate, review, review_memory, suggestion_groups, suggestions,
+                   passes):
         monkeypatch.setattr(module, "utc_naive_now", clock)
     monkeypatch.setenv("FINANCIER", "on")
     monkeypatch.setenv("FINANCIER_BACKLOG", "on")
@@ -150,6 +150,12 @@ async def _add(db, ident, name="Shop", amount="-7", at="2026-01-05 09:00:00", ki
               {"i": ident, "k": kind, "at": at, "day": at[:10], "m": amount, "n": name})
 
 
+async def _asked(refs=CTX.refs):
+    """Операции в очереди владельца: разбор закончен, объяснения нет."""
+    found = [tx for named in (True, False) for tx in await backlog_reads.operations(refs, named=named)]
+    return sorted(tx["id"] for tx in found if not tx["known"] and tx["outcome"] == "done")
+
+
 def _model(*replies):
     """Модель теста и запросы, которые до неё дошли."""
     model = Model(*replies)
@@ -185,13 +191,13 @@ async def _daily(ctx, model=None):
     if model is None:
         return await passes.daily_pass(ctx)
     _answers(model, ctx)
-    first = await passes.daily_pass(ctx, gate.Engine())
+    first = await passes.daily_pass(ctx, await gate.engine(ctx.refs))
     summary = first
     for _ in range(10):
         if not summary["pending"]:
             return first
         await model.work()
-        summary = await passes.daily_pass(ctx, gate.Engine())
+        summary = await passes.daily_pass(ctx, await gate.engine(ctx.refs))
     raise AssertionError("дневной проход не дошёл до конца")
 
 
@@ -232,12 +238,10 @@ async def test_group_takes_one_model_call_and_one_question(queue):
     assert state["left"] == 0 and state["result"] == {"known_group": 3, "pending": 2, "wait": 3} and len(calls) == 3
     event = json.loads(calls[0][-1]["content"].splitlines()[-1])
     assert event["similar_transactions"]["count"] == 4 and "tx_ids" not in event["similar_transactions"]
-    asked, = await suggestions.open_list()
-    assert asked["payload"]["similar"]["tx_ids"] == [1, 2, 3, 4]
+    assert await suggestions.open_list() == [] and await _asked() == [1, 2, 3, 4, 5]  # вопрос не строка, а сами операции
     await _add(queue, 6)  # новая операция того же контрагента: ответ уже спрошен
     assert (await _run(CTX, ask))["result"] == {"known_group": 1} and len(calls) == 3
-    asked, = await suggestions.open_list()
-    assert asked["payload"]["similar"]["tx_ids"] == [1, 2, 3, 4, 6]  # и вошла в открытый вопрос
+    assert await _asked() == [1, 2, 3, 4, 5, 6]  # и встала в ту же очередь владельца
 
 
 async def test_group_ignores_case_and_spaces_of_any_alphabet(queue):
@@ -246,8 +250,7 @@ async def test_group_ignores_case_and_spaces_of_any_alphabet(queue):
     ask, calls = _model(json.dumps({"tool": "owner.ask", "args": {"question": "Что это?"}}), DONE, DONE)
     state = await _run(CTX, ask)
     assert state["result"] == {"known_group": 2, "pending": 2, "wait": 2} and len(calls) == 3
-    asked, = await suggestions.open_list()
-    assert asked["payload"]["similar"]["tx_ids"] == [1, 2, 3]
+    assert await _asked() == [1, 2, 3, 4]
 
 
 async def test_operations_waiting_elsewhere_do_not_block_the_page(queue, monkeypatch):
@@ -383,7 +386,7 @@ async def test_owner_answer_reaches_the_rest_of_the_group(queue, clock):
     async def shared():
         return [r["payload"] for r in await suggestions.open_list()]
 
-    assert [p["question"] for p in await shared()] == ["Что за магазин?"]
+    assert await shared() == [] and await _asked() == [1, 2, 3, 9]
     clock.now = NOW + timedelta(hours=1)
     await _answer(queue, 1, "Продукты", clock.now)
     clock.now = NOW + timedelta(hours=2)
@@ -430,10 +433,8 @@ async def test_rejected_spread_returns_the_group_to_one_review(queue, clock):
     assert len(await sql(queue, "SELECT 1 FROM financier_seen WHERE subject LIKE 'tx:%'")) == 3  # отчёт ничего не сбросил
     state = await _run(CTX, ask)
     assert state["result"] == {"known_group": 2, "pending": 1, "wait": 2} and len(calls) == 3
-    asked, = await suggestions.open_list()
-    assert asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [1, 2, 3, 4]
+    assert await suggestions.open_list() == [] and await _asked() == [2, 3, 4]
     assert (await _run(CTX, ask))["result"] == {}  # один пересмотр, не по кругу
-    assert await suggestions.open_list() == [asked]
 
 
 async def test_answer_withdraws_only_open_proposals_of_its_group(queue, clock):
@@ -444,17 +445,15 @@ async def test_answer_withdraws_only_open_proposals_of_its_group(queue, clock):
     similar = {"similar": {"tx_ids": [1, 2, 3]}}
     for ident in (1, 2):
         await suggestions.suggest("explanation", str(ident), {"explanation": "Прежнее", **similar}, tx_id=ident)
-    await suggestions.ask_owner(3, {"question": "Что это?", **similar})
-    await suggestions.ask_owner(1, {"question": "Только об одной операции?"})
-    await suggestions.ask_owner(4, {"question": "Что это?", "similar": {"tx_ids": [4]}})
+    await suggestions.suggest("explanation", "4", {"explanation": "Другая группа", "similar": {"tx_ids": [4]}}, tx_id=4)
     await sql(queue, "UPDATE financier_suggestions SET status='rejected' WHERE kind='explanation' AND tx_id=1")
     await suggestions.suggest("explanation", "3", {"explanation": "Принятое", **similar}, tx_id=3)
     await sql(queue, "UPDATE financier_suggestions SET status='accepted' WHERE kind='explanation' AND tx_id=3")
     await _answer(queue, 1, "Продукты", NOW)
     await backlog.backlog_pass(CTX)
     left = await sql(queue, "SELECT kind, tx_id, status FROM financier_suggestions ORDER BY status, kind, tx_id")
-    assert left == [("explanation", 3, "accepted"), ("explanation", None, "open"), ("question", 1, "open"),
-                    ("question", 4, "open"), ("explanation", 1, "rejected")]
+    assert left == [("explanation", 3, "accepted"), ("explanation", None, "open"), ("explanation", 4, "open"),
+                    ("explanation", 1, "rejected")]
 
 
 async def test_rule_direction_currency_and_old_marks_match_the_rule_code(queue, clock):

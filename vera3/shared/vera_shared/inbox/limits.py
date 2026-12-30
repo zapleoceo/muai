@@ -1,4 +1,4 @@
-"""How often and how long the inbox repeats itself before it stops and tells DOT and Duet once."""
+"""Inbox retries with capped pauses and no attempt or outage deadline."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,25 +17,13 @@ DELIVERY = "inbox_delivery"
 class Limit:
     base_s: float
     cap_s: float
-    tries: int
-    span: timedelta
 
     def pause(self, tries: int) -> timedelta:
         return timedelta(seconds=exp_backoff(tries, self.base_s, cap=self.cap_s))
 
-    def spent(self, tries: int, since: datetime, now: datetime) -> bool:
-        """A pause of the whole service must not finish an input that was hardly tried."""
-        return tries > self.tries or tries > MIN_TRIES and now - since > self.span
 
-
-MIN_TRIES = 5
-# 1, 2, 4, 8, then 15 minutes: about 12 hours, so a night without models loses nothing.
-RECHECKS = Limit(60, 900, 50, timedelta(hours=24))
-# 2 s doubling to 15 minutes, about two and a half hours.
-DELIVERIES = Limit(2, 900, 18, timedelta(hours=24))
-# A crash of our own code does not pass with time as an outage does.
-FAULTS = 15
-# Without a text for a day the recognition will not end by itself.
+RECHECKS = Limit(60, 900)
+DELIVERIES = Limit(2, 900)
 MEDIA_SPAN = timedelta(hours=24)
 
 _CAUSES = {
@@ -88,13 +76,10 @@ def crash(item: Item, error: str | None) -> Row:
 
 
 def recheck(item: Item, state: str, now: datetime, **facts: object) -> None:
-    """The next attempt of an undecided input, later each time, or the last state."""
+    """The next attempt of an undecided input, with a pause capped at fifteen minutes."""
     body = {**item.body, **facts}
     tries = body.get("rechecks", 0) + 1
     since = _since(body, "retry_since", now)
-    if body.get("failures", 0) >= FAULTS or RECHECKS.spent(tries, since, now):
-        fail(item, now, body.get("error") or state, **facts)
-        return
     # From the third repeat the input is slow: it gives way to the others and is seen in the rest of the triage.
     slow = {"manual_review": True} if tries > 2 else {}
     finish(item, state, due=now + RECHECKS.pause(tries),
@@ -111,11 +96,8 @@ def wait_media(item: Item, now: datetime, wait: timedelta, **facts: object) -> N
 
 
 def fault(item: Item, now: datetime, error: str, **facts: object) -> None:
-    """A failed delivery: a pause that doubles, then the last state."""
+    """A failed delivery stays scheduled with a capped exponential pause."""
     failures = item.body.get("failures", 0) + 1
     since = _since(item.body, "retry_since", now)
     counted = {**facts, "failures": failures, "error": error, "retry_since": stamp(since)}
-    if DELIVERIES.spent(failures, since, now):
-        fail(item, now, error, **counted)
-    else:
-        finish(item, item.body["state"], due=now + DELIVERIES.pause(failures), **counted)
+    finish(item, item.body["state"], due=now + DELIVERIES.pause(failures), **counted)

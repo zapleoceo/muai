@@ -25,13 +25,13 @@ from vera_shared.office.ports.executor_directory import ProjectAccess
 from vera_shared.office.registry.directory import NoVerifiedAccess
 
 ENV = "OFFICE_BROKER_EXECUTORS"
-MAX_PARALLEL_CAP = 4
-CODEX_MAX_PARALLEL_CAP = 5
+MAX_PARALLEL_CAP = 16
+CODEX_MAX_PARALLEL_CAP = 16
 #: точное имя модели без `claude-sub/`, как в политике проекта брокера
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _ENTRY_RE = re.compile(r"^(broker-[a-z0-9_-]{1,57})=(claude|codex)"
                        r":([A-Za-z0-9][A-Za-z0-9_.-]{0,127})@"
-                       r"([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})(?:/([1-9]))?$")
+                       r"([A-Za-z0-9][A-Za-z0-9_.:-]{0,63})(?:/([1-9][0-9]?))?$")
 
 BrokerCapability = Literal["agent:claude", "agent:codex"]
 #: чем платит исполнитель: так же Брокер называет провайдера подписочных заданий
@@ -56,8 +56,8 @@ class BrokerWorker:
     models: tuple[str, ...] | None = None
     #: ключи доступа проектов, из которых берёт карточки; None — все проекты исполнителей
     projects: frozenset[str] | None = None
-    wall_timeout_s: int = 3600
-    idle_timeout_s: int = 600
+    wall_timeout_s: int = 10_800
+    idle_timeout_s: int = 10_800
     effort: str | None = None
 
     def may_run(self, model: str) -> bool:

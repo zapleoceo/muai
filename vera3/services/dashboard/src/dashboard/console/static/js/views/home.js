@@ -56,8 +56,7 @@ function askRows(asks, reload) {
 
 export function homeView(root) {
   return liveView(root, async () => {
-    // Каждое событие потока зовёт это чтение: пока идёт одно, второе не начинается.
-    await store.reread("ownerQuestions");
+    await store.refresh("ownerQuestions");
     const state = store.get("ownerQuestions");
     if (state.denied) return { asks: [], closed: [], denied: true };
     if (state.error) throw state.error;

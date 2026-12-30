@@ -12,14 +12,14 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from gateway.voice import Utterance, VoiceSession, transcript_record
 from vera_shared.llm import fold as fold_mod
 
-_T0 = datetime(2026, 8, 27, 9, 0, tzinfo=timezone.utc)
+_T0 = datetime(2026, 8, 27, 9, 0, tzinfo=UTC)
 
 _SUMMARY = {"summary": "Договорились о цене выхода.", "counterparts": ["Ли"],
             "topics": ["Veranda"], "outline": ["сошлись на 50к"],
@@ -162,14 +162,11 @@ class TestSearchableTranscript:
         ])
         assert "ага" in flat
 
-    def test_runaway_transcript_is_clipped(self):
-        """Предохранитель от сбойной расшифровки на мегабайты."""
+    def test_long_transcript_is_preserved(self):
         from gateway.voice import transcript_text
-        from vera_shared.text_chunks import MAX_TRANSCRIPT_CHARS
 
-        flat = transcript_text(
-            [Utterance(at=0.0, stream="mic", text="а" * (MAX_TRANSCRIPT_CHARS + 500))])
-        assert len(flat) == MAX_TRANSCRIPT_CHARS
+        text = "а" * 300_000
+        assert transcript_text([Utterance(at=0.0, stream="mic", text=text)]) == text
 
     @pytest.mark.asyncio
     async def test_transcript_survives_a_failed_distillation(self):

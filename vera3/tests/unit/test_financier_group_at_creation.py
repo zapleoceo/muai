@@ -1,4 +1,4 @@
-"""FIN-08 и FIN-15: о похожих операциях один вопрос с самого начала, одно указание в запросе. Данные выдуманные."""
+"""FIN-08 и FIN-15: похожие операции разбираются один раз и ждут владельца вместе, одно указание в запросе. Данные выдуманные."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -9,12 +9,12 @@ from dashboard.console.financier import (
     agent,
     engine_role,
     event_review,
-    suggestions,
 )
 from financier_support import NOW, sql
 from test_financier_backlog import (  # noqa: F401 — фикстуры
     DONE,
     _add,
+    _asked,
     _daily,
     _model,
     _run,
@@ -34,20 +34,14 @@ async def _shop(db, *ids):
         await _add(db, ident, name="Shop One", at=FRESH)
 
 
-async def _questions():
-    return [(row["tx_id"], row["payload"]["similar"]["tx_ids"]) for row in await suggestions.open_list()
-            if row["kind"] == "question"]
-
-
 async def test_daily_pass_asks_once_about_similar_operations(queue):  # noqa: F811
     await _shop(queue, 1, 2, 3)
     ask, calls = _model(QUESTION, DONE)
     await _daily(CTX, ask)
-    assert await _questions() == [(1, [1, 2, 3])]
-    spent = len(calls)
+    assert await _asked() == [1, 2, 3] and len(calls) == 2
     await _shop(queue, 4)
     await _daily(CTX, ask)
-    assert await _questions() == [(1, [1, 2, 3, 4])] and len(calls) == spent  # новая вошла в тот же вопрос без модели
+    assert await _asked() == [1, 2, 3, 4] and len(calls) == 2  # новая встала в тот же вопрос без модели
 
 
 async def test_engine_asks_once_about_similar_new_operations(queue):  # noqa: F811
@@ -61,36 +55,35 @@ async def test_engine_asks_once_about_similar_new_operations(queue):  # noqa: F8
     second = await engine_role._begin({"tx_id": 2, "backlog": False}, CTX)
     assert isinstance(second, roles.Done)
     await second.effect()
-    assert await _questions() == [(1, [1, 2])]
+    assert await _asked() == [1, 2]
 
 
 @pytest.mark.parametrize("explain", ["on", "off"])
-@pytest.mark.parametrize("answered", [True, False])
-async def test_known_recipient_without_an_open_question_is_reviewed(queue, monkeypatch, explain, answered):  # noqa: F811
-    """Ответ без «и для следующих» либо первый разбор без вопроса: войти новой операции некуда, она разбирается."""
+async def test_recipient_answered_without_a_rule_is_reviewed_again(queue, monkeypatch, explain):  # noqa: F811
+    """Владелец ответил только об этих операциях: группа его не ждёт, новая операция разбирается."""
     monkeypatch.setenv("FINANCE_EXPLAIN", explain)
     await _shop(queue, 1, 2)
-    ask, calls = _model(*([QUESTION] if answered else []), DONE)
+    ask, calls = _model(QUESTION, DONE)
     await _daily(CTX, ask)
-    if answered:
-        await sql(queue, "UPDATE fin_transactions SET status='explained', explained_by='owner', explanation='Кофе'")
-        await sql(queue, "DELETE FROM financier_suggestions")
+    await sql(queue, "UPDATE fin_transactions SET status='explained', explained_by='owner', explanation='Кофе'")
     spent = len(calls)
     await _shop(queue, 3)
     again, more = _model(QUESTION, DONE)
     await _daily(CTX, again)
-    assert len(calls) == spent and len(more) == 2
-    (tx_id, about), = await _questions()
-    assert tx_id == 3 and 3 in about
+    assert len(calls) == spent and len(more) == 2 and await _asked() == [3]
 
 
-async def test_engine_reviews_a_known_recipient_without_an_open_question(queue):  # noqa: F811
+async def test_recipient_that_waits_for_the_owner_takes_new_operations_without_the_model(queue):  # noqa: F811
     await _shop(queue, 1, 2)
-    ask, _ = _model(DONE)
+    ask, calls = _model(DONE)
     await _daily(CTX, ask)
     await _shop(queue, 3)
     memo = await engine_role._begin({"tx_id": 3, "backlog": False}, CTX)
-    assert not isinstance(memo, roles.Done) and 3 in memo["similar"]["tx_ids"]
+    assert isinstance(memo, roles.Done)
+    await memo.effect()
+    await _shop(queue, 4)
+    await _daily(CTX, ask)
+    assert await _asked() == [1, 2, 3, 4] and len(calls) == 1
 
 
 async def test_backlog_asks_when_the_first_review_did_not(queue, clock):  # noqa: F811
@@ -99,7 +92,7 @@ async def test_backlog_asks_when_the_first_review_did_not(queue, clock):  # noqa
     ask, calls = _model(DONE)
     await _run(CTX, ask)
     assert len(calls) == 1
-    assert [about for _, about in await _questions()] == [[1, 2, 3]]
+    assert await _asked() == [1, 2, 3]
 
 
 async def test_each_path_says_once_when_to_ask():

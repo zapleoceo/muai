@@ -10,6 +10,7 @@ from dashboard.console.financier import (
     engine_role,
     flag,
     gate,
+    owner_queue,
     review_memory,
     service,
     suggestions,
@@ -59,7 +60,8 @@ async def test_model_reads_the_whole_bank_text_and_records_the_kind_which_the_ow
     asked = len(calls)
     await _run(CTX, model)  # после отмены Финансист сам в эту операцию не пишет: о ней спрашивает код
     assert await explain_view.explanation_of(1) is None and len(calls) == asked
-    assert [row["kind"] for row in await suggestions.open_list()] == ["question"]
+    assert await suggestions.open_list() == []  # вопрос не строка: операция сама стоит в очереди владельца
+    assert [item["id"] for item in await owner_queue._items(CTX.refs)] == ["tx:1"]
 
 
 async def test_a_transfer_between_own_accounts_and_an_income_are_kinds_too(code_db, clock):  # noqa: F811

@@ -52,7 +52,7 @@ async def test_incomplete_handoff_stays_blocked_without_pr_or_repeat(sqlite_db, 
     assert task.status == "blocked" and not task.lease_holder and not task.waiting_reason
     assert (task.title, task.next_action) == (original.title, original.next_action)
     assert "нужна доработка" in task.note
-    assert (REPORT in task.note) == (not prefix)
+    assert prefix + REPORT in task.note
     assert BRANCH in task.note and SHA in task.note
     assert not ex.runs and len(broker.submitted) == 1 and not await _requests(sqlite_db)
     async with sqlite_db() as db:

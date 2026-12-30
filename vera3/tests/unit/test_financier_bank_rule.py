@@ -13,6 +13,7 @@ from dashboard.console.financier import (
     bank_texts,
     engine_role,
     gate,
+    journal,
     review_memory,
     suggestions,
 )
@@ -23,6 +24,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстуры
     DONE,
     _add,
     _answer,
+    _asked,
     _daily,
     _model,
     _run,
@@ -83,13 +85,11 @@ async def test_reviewed_operations_return_once_and_the_rest_does_not(queue):  # 
     await _said(queue, 1)
     await _said(queue, 2, "Кава")
     await _reviewed_before(queue, 1, 2, mark=f"m{await _version()}")
-    await suggestions.ask_owner(1, {"question": "Что это?"})
     await suggestions.suggest("explanation", "1", {"explanation": "Догадка"}, tx_id=1)
-    await suggestions.ask_owner(2, {"question": "Что это?"})
     assert (await backlog_queue.progress(CTX.refs, await _version(), NOW))["reasons"] == {"bank_rule": 1}
     ask, calls = _model(DONE)
     assert (await _run(CTX, ask))["result"] == {"bank_rule": 1} and not calls
-    assert [(r["kind"], r["tx_id"]) for r in await _open()] == [("question", 2), ("explanation", None)]
+    assert [(r["kind"], r["tx_id"]) for r in await _open()] == [("explanation", None)] and await _asked() == [1, 2]
     assert (await _run(CTX, ask))["result"] == {} and not calls
 
 
@@ -109,16 +109,16 @@ async def test_old_interest_and_breach_return_once_as_two_proposals(queue):  # n
     assert (await _run(CTX, ask))["result"] == {} and await _open() == found and not calls
 
 
-async def test_a_shared_question_keeps_only_operations_the_bank_did_not_name(queue):  # noqa: F811
+async def test_a_shared_guess_keeps_only_operations_the_bank_did_not_name(queue):  # noqa: F811
     await _said(queue, 1, name=BANK)
     await _said(queue, 2, "Інше", name=BANK)
     await _said(queue, 3, "Інше", name=BANK)
     await _reviewed_before(queue, 1, 2, 3, mark=f"m{await _version()}")
-    await suggestions.ask_owner(1, {"question": "Что это?", "similar": {"count": 3, "tx_ids": [1, 2, 3]}})
+    await suggestions.suggest("explanation", "1", {"explanation": "Догадка", "similar": {"count": 3, "tx_ids": [1, 2, 3]}}, tx_id=1)
     ask, calls = _model(DONE)
     await _run(CTX, ask)
     asked, offer = await _open()
-    assert (asked["kind"], asked["key"], asked["tx_id"]) == ("question", "2", 2)
+    assert (asked["kind"], asked["key"], asked["tx_id"]) == ("explanation", "2", 2)
     assert asked["payload"]["similar"]["tx_ids"] == [2, 3] and offer["payload"]["similar"]["tx_ids"] == [1]
     await _run(CTX, ask)
     assert await _open() == [asked, offer] and not calls
@@ -174,9 +174,8 @@ async def test_a_rejected_proposal_never_returns(queue, clock):  # noqa: F811
     assert await suggestions.reject((await _open())[0]["id"])
     clock.now = NOW + timedelta(hours=1)
     assert (await _run(CTX, ask))["result"] == {"known_group": 1, "pending": 1, "wait": 1} and len(calls) == 2
-    asked, = await _open()
-    assert asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [1, 2]
-    assert (await _run(CTX, ask))["result"] == {} and await _open() == [asked]
+    assert await _open() == [] and await _asked() == [1, 2]  # предложения нет, об операциях спросят владельца
+    assert (await _run(CTX, ask))["result"] == {} and await _open() == []
 
 
 async def _accept(db, ident):
@@ -228,34 +227,30 @@ async def test_after_a_rejection_new_operations_are_asked_about(queue):  # noqa:
     offer, = await _open()
     assert offer["payload"]["similar"]["tx_ids"] == [2] and await suggestions.reject(offer["id"])
     assert (await _run(CTX, ask))["result"] == {"pending": 1} and len(calls) == 2
-    asked, = await _open()  # принятая операция 1 не возвращается ни в очередь, ни в вопрос
-    assert asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [2]
+    assert await _open() == [] and 2 in await _asked()
     await _said(queue, 3, None, name=TAX)
     assert (await _run(CTX, ask))["result"] == {"known_group": 1} and len(calls) == 2
-    asked, = await _open()
-    assert asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [2, 3]
+    assert await _open() == [] and {2, 3} <= set(await _asked())
 
 
-async def test_new_operations_after_two_refusals_get_their_own_question(queue):  # noqa: F811
+async def test_new_operations_after_two_refusals_are_still_asked_about(queue):  # noqa: F811
     for ident in (1, 2):
         await _said(queue, ident, None, name=TAX)
     ask, calls = _model(ASK, DONE)
     await _run(CTX, ask)
-    for kind in ("explanation", "question"):  # отказ от предложения банка, затем от вопроса
-        row, = await _open()
-        assert row["kind"] == kind and row["payload"]["similar"]["tx_ids"] == [1, 2] and await suggestions.reject(row["id"])
-        await _run(CTX, ask)
+    row, = await _open()  # отказ от предложения банка, затем отказ отвечать об этих операциях
+    assert row["payload"]["similar"]["tx_ids"] == [1, 2] and await suggestions.reject(row["id"])
+    await _run(CTX, ask)
+    await suggestions.refuse([1, 2])
+    await _run(CTX, ask)
     kept = await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id")
     spent = len(calls)
-    assert not await _open() and len(kept) == 2
-    for ident, named in ((3, [3]), (4, [3, 4])):
+    assert not await _open() and len(kept) == 3 and await journal.refused_in([1, 2, 3]) == {1, 2}
+    for ident in (3, 4):
         await _said(queue, ident, None, name=TAX)
         assert (await _run(CTX, ask))["result"] == {"known_group": 1}
-        for _ in range(2):
-            asked, = await _open()
-            assert (asked["kind"], asked["key"], asked["payload"]["similar"]["tx_ids"]) == ("question", "3", named)
-            assert (await _run(CTX, ask))["result"] == {}
-    assert len(calls) == spent and (await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id"))[:2] == kept
+        assert ident in await _asked() and (await _run(CTX, ask))["result"] == {}
+    assert len(calls) == spent and (await sql(queue, "SELECT * FROM financier_suggestions ORDER BY id")) == kept
     assert await sql(queue, "SELECT count(*) FROM fin_transactions WHERE status IS NOT NULL") == [(0,)]
 
 
@@ -384,11 +379,10 @@ async def test_an_operation_the_new_phrases_miss_is_asked_about_once(queue, monk
         broken.setattr(bank_offers, "refresh", _break)
         with pytest.raises(RuntimeError):
             await backlog.backlog_pass(CTX, model=True)
-    kept, asked = await _open()  # сбой между разбором и снятием: операции видны и там, и там
-    assert kept == offer and asked["kind"] == "question" and asked["payload"]["similar"]["tx_ids"] == [1, 2]
+    assert await _open() == [offer]  # сбой между разбором и снятием: предложение ещё видно
     for _ in range(2):
         assert (await _run(CTX, ask))["result"] == {}
-        assert await _open() == [asked] and len(calls) == 2
+        assert await _open() == [] and await _asked() == [1, 2] and len(calls) == 2
 
 
 async def test_an_interrupted_mark_is_finished_by_the_next_pass(queue, monkeypatch):  # noqa: F811
@@ -401,12 +395,11 @@ async def test_an_interrupted_mark_is_finished_by_the_next_pass(queue, monkeypat
         broken.setattr(bank_rule, "remember", _break)
         assert (await _run(CTX, ask))["result"] == {"pending": 1}
     row, = await store.rows()
-    # итог движок пишет целиком или никак: вопроса без отметки разбора нет, ответ модели сохранён
+    # итог движок пишет целиком или никак: отметки разбора нет, ответ модели сохранён
     assert row["failures"] == 1 and await _open() == [offer] and len(calls) == 2
     await ask.work(retry=True)
     assert (await _run(CTX, ask))["result"] == {}
-    asked, = await _open()
-    assert asked["kind"] == "question" and len(calls) == 2  # модель второй раз не спрашивали
+    assert await _open() == [] and await _asked() == [1] and len(calls) == 2  # модель второй раз не спрашивали
 
 
 async def test_an_offer_keeps_only_operations_still_waiting_for_review(queue, monkeypatch):  # noqa: F811
@@ -437,5 +430,4 @@ async def test_new_phrases_leave_an_accepted_offer_alone(queue, monkeypatch):  #
     assert state["result"] == {"no_data": 1} and (state["unknown"], state["left"]) == (2, 0)
     assert (await _run(CTX, ask))["result"] == {} and not calls
     assert kept in await sql(queue, "SELECT * FROM financier_suggestions")
-    asked, = await _open()  # банк операцию больше не называет: о ней один вопрос по тексту
-    assert (asked["kind"], asked["payload"]["tx_ids"]) == ("question", [2])
+    assert await _open() == [] and 2 in await _asked()  # банк операцию больше не называет: о ней спросят владельца

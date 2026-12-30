@@ -19,16 +19,15 @@ FUNCTIONS = {
         "apply": ["write"],
         "content_mark": ["row"],
         "reject": ["suggestion_id", "by", "seen", "check"],
-        "ask_owner": ["tx_id", "payload"],
+        "ask_owner": ["tx_id", "_said"],
+        "refuse": ["tx_ids"],
         "withdraw": ["kind", "key"],
-        "rule_offer": ["tx_id", "rule"],
         "open_list": ["limit"],
         "open_with": ["kind", "prefix", "after", "limit"],
         "count": ["kind"],
     },
     "suggestion_groups": {
-        "group_open": ["similar", "kinds"],
-        "widen_group": ["similar", "kinds"],
+        "group_open": ["similar"],
         "answer_key": ["group", "explanation"],
         "rejections": ["keys"],
         "share_answer": ["group", "answer"],
@@ -60,7 +59,7 @@ FUNCTIONS = {
     "review": {
         "model_event": ["tx", "found", "similar", "accounts"],
         "settle": ["tx", "found", "mark", "at"],
-        "join_group": ["tx", "refs", "similar"],
+        "unnamed": ["tx"],
         "review_tx": ["tx", "ctx", "engine"],
     },
 }
@@ -75,8 +74,7 @@ OWNED = {
     "PLAN_HORIZON": "review_assess", "_plan_candidate": "review_assess", "_vera_check": "review_assess",
     "_claimed": "review_assess",
     "PLAN_CONFIDENCE": "review_propose", "RECEIPT_CONFIDENCE": "review_propose", "_suggest": "review_propose",
-    "_ask_undone": "review_propose",
-    "_hand_over": "review", "_ask_rest": "review",
+    "_hand_over": "review",
 }
 FORMER = {"suggestions": ("suggestions", "suggestion_groups", "review_memory"),
           "review": ("review", "review_assess", "review_propose")}
@@ -98,7 +96,8 @@ def test_every_external_function_kept_its_parameters_and_lives_in_one_module():
         assert set(_own(_module(name), inspect.isclass)) == CLASSES.get(name, set()), name
     for old, parts in FORMER.items():
         names = [function for part in parts for function in FUNCTIONS[part]]
-        assert len(names) == len(set(names)) == {"suggestions": 32, "review": 8}[old]  # прежние 27 и 8, плюс пять функций паузы после сбоя
+        # прежние 27 и 8; вопросы владельцу теперь собирает `owner_queue`, плюс пять функций паузы после сбоя
+        assert len(names) == len(set(names)) == {"suggestions": 31, "review": 8}[old]
 
 
 def test_no_module_passes_on_names_of_another():

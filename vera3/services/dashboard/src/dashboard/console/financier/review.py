@@ -3,27 +3,24 @@
 Порядок: проверки кодом (`review_assess`: объяснение по коду F5, правило владельца первым → пара перевода между
 своими счетами без модели → кандидат платежа плана → кандидат чека) → предложения кодом (`review_propose`) →
 модель, если операция осталась неизвестной: разбор уходит событием роли движка (`engine_role`), которая видит
-операцию с текстом банка, свои счета и статус сверки → отметка разбора. Платёж, который назвал сам банк
-(`bank_rule`), до модели не доходит.
+операцию с текстом банка, свои счета и статус сверки → отметка разбора.
+Операция, которую после разбора никто не объяснил, сама встаёт в очередь вопросов владельцу (`owner_queue`).
+Платёж, который назвал сам банк (`bank_rule`), до модели не доходит.
 """
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
 
-from vera_shared.finance.explain_rules import identifies
-from vera_shared.finance.recipient_name import seller_name
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     bank_rule,
+    flag,
     own_transfer,
-    pair_questions,
     review_assess,
     review_memory,
     review_propose,
-    suggestions,
-    text_questions,
 )
 from dashboard.console.financier.gate import (
     BY_CODE,
@@ -41,7 +38,7 @@ from dashboard.console.financier.gate import (
 )
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.minimal import plan_fields, tx_fields
-from dashboard.console.financier.tools import Ctx, plain
+from dashboard.console.financier.tools import Ctx
 
 
 def model_event(tx: dict[str, Any], found: review_assess.Assessment, similar: dict[str, Any] | None,
@@ -74,25 +71,10 @@ async def settle(tx: dict[str, Any], found: review_assess.Assessment, mark: str,
     await bank_rule.remember(tx, found.out["bank_rule"])
 
 
-async def _ask_rest(tx: dict[str, Any], similar: dict[str, Any]) -> None:
-    """Прежний отказ касался других операций: о новых задаётся свой вопрос, без модели."""
-    if tx["id"] in similar["tx_ids"]:
-        name = tx["counterparty_raw"]
-        question = (f"Новые операции получателя «{seller_name(name)}», о них ещё не спрашивали. Что это за платежи?" if identifies(name)
-                    else f"Операции, где вместо имени получателя указано «{name}». Что это за платежи? Ответ нужен на каждую.")
-        await suggestions.ask_owner(tx["id"], {
-            "question": question, "source": "group_rest", "similar": plain(similar)})
-
-
-async def join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any]) -> None:
-    """Группу уже разбирали: операция входит в открытый вопрос о ней, а если его нет, о ней спрашивают. Получатель не
-    назван: объяснение одной операции к другим не относится, подходит только вопрос."""
-    asked, rest = await pair_questions.join(
-        refs, similar, ("question", "explanation") if identifies(tx["counterparty_raw"]) else ("question",))
-    if rest and not asked and not await pair_questions.returning(tx["id"]):
-        await _ask_rest(tx, rest)
-    # Получателя источник назвал позже: прежний вопрос об одной операции не остаётся рядом с общим о группе.
-    await pair_questions.close_covered(tx["id"], utc_naive_now())
+def unnamed(tx: dict[str, Any]) -> bool:
+    """Получателя банк не назвал: модели судить не о чем, об операции спросят владельца. В очереди старых операций то
+    же решает `gate.by_code`. При `FINANCIER_BACKLOG=off` не действует."""
+    return flag.backlog_enabled() and account_group(tx) is None
 
 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, engine: Engine | None = None) -> dict[str, Any]:
@@ -112,8 +94,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, engine: Engine | None = None) 
         return out
     if out["bank_rule"]:
         out["reason"], engine = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
-    elif engine and not backlog and not (out["explained"] or found.evidence or found.code) and await text_questions.settles(tx):
-        out["reason"], engine = NO_DATA, None  # в очереди старых операций то же самое решает `gate.by_code`
+    elif engine and not backlog and not (out["explained"] or found.evidence or found.code) and unnamed(tx):
+        out["reason"], engine = NO_DATA, None
     out["suggested"] = await review_propose.propose(tx, found)
     mark = "d"
     if found.transfer:
@@ -135,8 +117,6 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, engine: Engine | None = None) 
         if decision == MODEL:
             await _hand_over(tx, engine, found, group)
         if decision == KNOWN:
-            if similar:
-                await join_group(tx, ctx.refs, similar)
             mark = f"m{rules_version(found.policy)}"
     await settle(tx, found, mark, started)
     return out

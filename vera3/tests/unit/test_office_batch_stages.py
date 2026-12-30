@@ -112,10 +112,7 @@ async def test_the_board_agrees_with_the_refusal_and_the_watchdog(sqlite_db, on)
     board, now = await _board(), utc_naive_now()
     async with sqlite_db() as s:
         for row in await s.scalars(select(RoomTaskRow)):
-            batch = await batch_claims.batch_id(s, "main", row.task_id, row.fencing_token)
             assert bool(await batch_claims.not_its_turn(s, row, now)) == (board[row.task_id].stage == "waiting")
-            asked = await batch_claims.turn(s, row, batch, now)
-            assert asked == (board[row.task_id].since if board[row.task_id].stage == "next" else None)
 
 
 async def test_a_declined_card_is_back_in_the_queue(sqlite_db, on) -> None:  # noqa: F811

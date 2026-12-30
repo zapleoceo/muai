@@ -36,7 +36,7 @@ FIRES = {
                          act("branch_delete", branch="main")],
     "sim_live_call_deploy": [act("deploy", project="SIM", live_call=True),
                              act("deploy", project="sim", live_send=True)],
-    "money_and_secrets": [act("payment"), act("secret_read"), act("credential_change")],
+    "money_and_secrets": [act("secret_read"), act("credential_change")],
     "untrusted_source_effect": [act("deploy", trust_class="external"),
                                 act("send_message", trust_class="external")],
 }
@@ -48,7 +48,7 @@ QUIET = {
     "sim_live_call_deploy": [act("deploy", project="SIM"), act("deploy", project="Vera",
                                                                live_call=True),
                              act("git_push", project="SIM", live_call=True)],
-    "money_and_secrets": [act("deploy"), act("send_message")],
+    "money_and_secrets": [act("deploy"), act("send_message"), act("payment")],
     "untrusted_source_effect": [act("deploy", trust_class="owner"),
                                 act("deploy", trust_class="agent"), act("deploy")],
 }
@@ -126,25 +126,25 @@ def test_no_action_guard_is_enforceable_without_a_trusted_adapter():
 
 
 def test_new_guard_without_mode_row_is_observe():
-    decision = evaluate(act("payment"), {})
+    decision = evaluate(act("secret_read"), {})
     assert decision == Decision(True, (GuardHit("money_and_secrets", "observe",
-                                                "платёж — только руками владельца"),))
+                                                "чтение секрета — только руками владельца"),))
 
 
 def test_enforce_row_without_trusted_adapter_still_only_observes():
     """Режим enforce, записанный в БД в обход настроек, не превращает вопрос в запрет."""
-    decision = evaluate(act("payment"), {"money_and_secrets": "enforce"})
+    decision = evaluate(act("secret_read"), {"money_and_secrets": "enforce"})
     assert decision.allowed and [h.mode for h in decision.hits] == ["observe"]
 
 
 def test_enforce_blocks_only_on_an_enforceable_guard():
     spec = replace(guard_spec("money_and_secrets"), enforceable=True)
-    blocked = evaluate(act("payment"), {"money_and_secrets": "enforce"}, (spec,))
+    blocked = evaluate(act("secret_read"), {"money_and_secrets": "enforce"}, (spec,))
     assert not blocked.allowed and blocked.blocked_by == ("money_and_secrets",)
 
 
 def test_off_skips_the_rule_entirely():
-    assert evaluate(act("payment"), {"money_and_secrets": "off"}) == Decision(True, ())
+    assert evaluate(act("secret_read"), {"money_and_secrets": "off"}) == Decision(True, ())
 
 
 def test_owner_voice_message_is_never_limited():

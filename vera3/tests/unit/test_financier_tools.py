@@ -61,7 +61,7 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
     ob = {"origin_ref": "sim:project", "direction": "owed_to_me", "kind": "project", "title": "SIM"}
     assert await tools.call("suggest.obligation", ob, CUR) is True
     assert await tools.call("owner.ask", {"question": "что это?"}, netflix) is True
-    assert await suggestions.count() == 4
+    assert await suggestions.count() == 3  # вопрос модели не хранится
     await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")  # связь владельца
     receipts = await tools.call("vera.receipts", {}, CUR)
     assert [(e["event_id"], e["linked"], e["excerpt"]) for e in receipts] == [(77, True, "скрин перевода")]

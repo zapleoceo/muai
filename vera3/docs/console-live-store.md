@@ -41,27 +41,14 @@ const off = store.subscribe(key, (state, diff) => { ... });
 store.get(key); store.params(key);
 await store.current(key);           // состояние после идущей загрузки — для чтения вне подписки
 store.refresh(key);                 // перечитать целиком (явное действие пользователя)
-store.reread(key);                  // то же в фоне: пока идёт чтение ресурса, второе не начинается
 store.setParams(key, params);       // новый фильтр/страница — перечитать целиком
 store.topic(topic, cursor);         // зовёт live.js; "*" — все ресурсы целиком
 ```
 
 - Ресурс загружается при первой подписке; без подписчиков сигнал только помечает его
   устаревшим.
-- Пока идёт чтение изменений, следующие сигналы сливаются в одно. Полное чтение по действию
-  человека (`store.refresh`, `store.setParams`) не ждёт предыдущего; опоздавший ответ (или ответ
-  на прежние параметры) отбрасывается.
-- **Фоновые чтения одного вида не идут одновременно.** Фоновое полное чтение (`store.reread`,
-  сигнал темы до первой загрузки, таймер сводки «зависло») не начинается, пока идёт
-  полное чтение того же ресурса: сигналы за это время дают одно чтение сразу после него.
-  `resync` и кадр без темы (`*`) по-прежнему читают сразу: это догон после обрыва, зависший
-  ответ не должен его держать (`test_background_patch_keeps_board_card_and_cursor`). Так же
-  устроен короткий кэш чтений вне хранилища (`overviewData`, `daySla`, `ganttData`, `hubData`,
-  `activityFeed`): сброс кэша не бросает запрос в пути, а помечает его устаревшим, и все читатели
-  ждут одно новое чтение после него. Карточка задачи (`taskData`) читается сразу, как раньше: её
-  ждёт человек. До 30.12.2026 каждое событие потока начинало новые `desktop/questions` и `activity`,
-  не дожидаясь прежних: при ответе сервера в несколько секунд их шло по 4–12 сразу
-  (`test_console_no_overlap_browser.py`).
+- Пока идёт чтение изменений, следующие сигналы сливаются в одно. Полное чтение не ждёт
+  предыдущего; опоздавший ответ (или ответ на прежние параметры) отбрасывается.
 - Ресурс без `changes` (страница целиком) перечитывается с курсором-etag: сервер без изменений
   отвечает `{unchanged: true}` без тела, подписчик не вызывается.
 - Подписчик вызывается только при настоящей правке: одинаковый ответ — ноль мутаций DOM.
@@ -301,15 +288,6 @@ data: {"topic":"inbox","cursor":"90212"}
 ### Questions on the desktop
 
 The owner desktop reads `GET /console/api/desktop/questions` once per refresh.
-Refreshes that arrive while one read is in flight wait for it and are served by a
-single read after it (`store.reread`). On the server `load_open` and `load_board`
-share one running computation of the board between requests that started from the
-same journal revision (`dashboard/shared_read.py`, `SharedRead`; the revision is
-`live_repo.last_event_id`). The summary `desktop/attention` and the questions are
-asked on the same live event, so the board is built once for both. Nothing is kept
-after the computation ends, and a request that has seen a newer journal event
-starts its own, so an answer is never older than the request
-(`test_shared_read.py`).
 `get_owner_questions` serves the `OwnerQuestions` response containing individual
 `OwnerQuestion` entries, built by `owner_questions` from the same owner-visible
 board projection. This read-only contract is separate from the full task detail.

@@ -37,7 +37,7 @@ RAW_SQL_TABLES = {
     "fin_obligations", "fin_parties", "fin_plan_items", "fin_records", "fin_sync_state", "fin_transactions",
     "fin_tx_links", "financier_runs", "financier_seen", "financier_suggestions",
     "knowledge_changes", "knowledge_cursors", "knowledge_events", "knowledge_fact_runs", "knowledge_facts",
-    "knowledge_queue",
+    "knowledge_queue", "nas_delivery",
     "wiki_attachments", "wiki_journal", "wiki_note_versions", "wiki_notes", "wiki_sections",
     "hub_agents_pre103",  # копия hub_agents, которую 103 оставляет для отката
     "dispatcher_shadow",  # тень диспетчера удалена (DEC-17), данные остались

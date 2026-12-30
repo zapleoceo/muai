@@ -1,4 +1,5 @@
 /** Коннекторы Офиса. Только переход в существующую форму начинает вход. */
+import { instagramSection } from "./connectorInstagram.js";
 import { h } from "../dom.js";
 import { duetWakeSection } from "./duetWake.js";
 import { sitesSection } from "./sites.js";
@@ -13,7 +14,7 @@ export function connectorsView(host, ctx) {
   const root = h("div", {});
   // Отдельно от списка: его фоновая перерисовка не должна сбивать ввод ключа и токена.
   const sites = sitesSection();
-  const wake = h("div", {class:"connector-page"}, duetWakeSection(), duetWakeSection(true));
+  const wake = h("div", {class:"connector-page"}, instagramSection(), duetWakeSection(), duetWakeSection(true));
   host.replaceChildren(root);
   const view = {
     key:ctx.params?.key, pending:null, confirming:null, busy:false, editing:null,

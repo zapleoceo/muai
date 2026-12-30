@@ -81,8 +81,8 @@ class BrokerRunRequest:
     task_id: str
     prompt: str
     idempotency_key: str
-    wall_timeout_s: int = 3600
-    idle_timeout_s: int = 600
+    wall_timeout_s: int = 10_800
+    idle_timeout_s: int = 10_800
     model: str | None = None
     publish_message: str | None = None
     #: продолжить ветку прежнего прогона ровно с этого коммита; старый брокер поля не читает
@@ -135,4 +135,4 @@ class BrokerJobs(Protocol):
     async def cancel(self, run_id: int) -> None: ...
 
     async def workspace_check(self, capability: str, project_key: str,
-                              nonce: str) -> WorkspaceCheck: ...
+                              nonce: str) -> WorkspaceCheck: ...  # noqa: F841 — параметр протокола, проверяется реализацией

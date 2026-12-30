@@ -1,16 +1,11 @@
-"""Отправка человеку от имени владельца: проверка DOT или Claude Duet и журнал в карточке.
+"""Журнал отправки человеку по карточке.
 
-Порядок шагов одного сообщения: prepared → checked | refused → started → sent | failed | unknown.
-Каждый шаг — событие карточки вида `metadata_updated` с `data.send` (новый вид потребовал бы
-миграции). Проверка привязана к хэшу получателя и текста и расходуется одним `started`.
-Текста сообщения и адреса в событиях нет. После `unknown` повтора нет, пока не выяснен исход.
-
-Здесь только шаги отправки. Данные сообщения — `outbound_message.py`, чтение журнала —
-`outbound_journal.py`, допуск и слова владельца — `outbound_owner.py`.
+Подготовка и проверка необязательны. Серверные каналы пишут started перед доставкой
+и sent, failed или unknown после неё. События metadata_updated содержат data.send.
+Текст и адрес не сохраняются; неизвестный исход требует сверки переписки до повтора.
 """
 from __future__ import annotations
 
-import secrets
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -42,9 +37,6 @@ from vera_shared.office.outbound_message import (
 )
 from vera_shared.office.outbound_owner import (
     _agent_may,
-    _one_at_a_time,
-    _open_words,
-    _owner_said_yes,
 )
 from vera_shared.room.source_kind import AGENT
 from vera_shared.room.task_errors import TaskNotFound
@@ -64,11 +56,11 @@ def _text(send: dict[str, Any]) -> str:
     note = f". {send['note']}" if send.get("note") else ""
     by = send.get("checker")
     return {
-        PREPARED: f"Готово к отправке: {whom}. " + (send.get("note") or "Нужна проверка DOT или Дуэта"),
+        PREPARED: f"Готово к отправке: {whom}. " + (send.get("note") or "Записано в журнал"),
         CHECKED: f"Отправка проверена: {whom}. Проверил {by}{note}",
         REFUSED: f"Отправка возвращена автору: {whom}. Проверил {by}{note}",
         STARTED: f"Отправка начата: {whom}{note}",
-        SENT: f"Отправлено: {whom}" + (f". {send['link']}" if send.get("link") else ""),
+        SENT: f"Отправлено: {whom}",
         FAILED: f"Не отправлено: {whom}{note}",
         UNKNOWN: f"Исход отправки неизвестен: {whom}. Не повторять, проверить переписку",
     }[send["step"]]
@@ -124,8 +116,6 @@ async def _confirmed(db: AsyncSession, row: RoomTaskRow, request_id: str | None,
     _exact(found, fingerprint)
     if found["step"] != SENT:
         return None
-    if await _open_words(db, row) is None:
-        raise SendRefused("owner_confirmation_required")
     return {**found, "duplicate": True}
 
 
@@ -137,13 +127,7 @@ def _sent_without_id(last: dict[str, Any] | None, request_id: str | None) -> Non
 
 async def prepare_request(room: str, task_id: str, message: Message,
                           author: Actor) -> tuple[bool, dict[str, Any] | None, str | None]:
-    """`prepare` для Zalo: (хватит ли проверки, итог отправленной заявки, код подтверждения).
-
-    Итог есть, если заявка с тем же request_id уже отправлена: ничего не записано, подготовки
-    нет. Код берётся здесь же под блокировкой из подготовки именно этого запроса, а не читается
-    потом по общему хэшу. Новый request_id с тем же текстом начинает новый цикл со свежей
-    проверкой, неясный исход прежней попытки его не пропускает.
-    """
+    """Записать подготовку или вернуть итог уже отправленной заявки. Согласие не требуется."""
     async with get_session() as db:
         row = await _row(db, room, task_id)
         done = await _confirmed(db, row, message.request_id, message.key, message.fingerprint, author)
@@ -153,23 +137,20 @@ async def prepare_request(room: str, task_id: str, message: Message,
         if last and last["step"] in (STARTED, UNKNOWN):
             raise SendRefused("send_outcome_unknown_check_history")
         _sent_without_id(last, message.request_id)
-        try:
-            await _agent_may(db, row, _new(message, author))
-            checkable = True
-        except SendRefused:
-            checkable = False
+        await _agent_may(db, row, _new(message, author))
+        checkable = True
         waiting = (last and last["step"] in (PREPARED, CHECKED) and _fresh(last)
                    and last.get("request_id") == message.request_id)
         if not waiting or last["author"] != author.name:
-            written = await _write(db, row, author, {
-                **_new(message, author), "step": PREPARED, "code": secrets.token_hex(4),
-                "note": None if checkable else "Нужно подтверждение владельца"})
-            return checkable, None, written["code"]
-        return checkable, None, last.get("code")
+            await _write(db, row, author, {
+                **_new(message, author), "step": PREPARED,
+                "note": None})
+            return checkable, None, None
+        return checkable, None, None
 
 
 async def prepare(room: str, task_id: str, message: Message, author: Actor) -> bool:
-    """Записать сообщение в карточку. True — хватит проверки, False — нужно «да» владельца."""
+    """Записать сообщение в карточку без запроса согласия."""
     return (await prepare_request(room, task_id, message, author))[0]
 
 
@@ -196,16 +177,12 @@ async def check(room: str, task_id: str, key: str, digest: str, checker: Actor, 
 
 
 async def start(room: str, task_id: str, key: str, author: Actor, *,
-                owner_approved: bool = False, by_answer: bool = False,
                 request_id: str | None = None, fingerprint: str | None = None,
                 ready: Callable[[], Awaitable[None]] | None = None) -> dict[str, Any]:
-    """Израсходовать проверку прямо перед отправкой.
+    """Начать подготовленную доставку без параметров согласия.
 
-    `owner_approved` — владелец нажал кнопку в боте, это знает сервер. `by_answer` — его «да»
-    ищется среди ответов в карточке, словам автора веры нет. `request_id` (Zalo и WhatsApp) —
-    повтор отправленной заявки вернёт её итог с `duplicate`, не начиная отправку и не требуя
-    связи. `ready` — проверка готовности канала: вызывается только для новой отправки, под
-    блокировкой, после всех проверок и до записи `started`; отказ ничего не расходует.
+    Повтор отправленного request_id возвращает квитанцию. Готовность канала проверяется
+    под блокировкой перед записью started. Неясная попытка не повторяется автоматически.
     """
     async with get_session() as db:
         row = await _row(db, room, task_id)
@@ -214,25 +191,17 @@ async def start(room: str, task_id: str, key: str, author: Actor, *,
             return done
         last = await _last(db, room, task_id, key)
         _sent_without_id(last, request_id)
-        if last is None or last["step"] != (PREPARED if owner_approved or by_answer else CHECKED) \
+        if last is None or last["step"] not in (PREPARED, CHECKED, REFUSED) \
                 or last.get("request_id") != request_id:
-            raise SendRefused("check_required")
+            raise SendRefused("send_not_prepared")
         _exact(last, fingerprint)
         if last["author"] != author.name:
             raise SendRefused("only_author_sends")
-        if by_answer and not await _owner_said_yes(db, row, last):
-            raise SendRefused("owner_answer_not_found")
-        approved = owner_approved or by_answer
-        if not approved:
-            if not _fresh(last):
-                raise SendRefused("check_expired_prepare_again")
-            await _agent_may(db, row, last)
-        else:
-            await _one_at_a_time(db, last["digest"])
+        await _agent_may(db, row, last)
         if ready is not None:
             await ready()
         return await _write(db, row, author, {
-            **last, "step": STARTED, "note": "Подтвердил владелец" if approved else None})
+            **last, "step": STARTED, "note": None})
 
 
 def _unclear(last: dict[str, Any], outcome: str) -> dict[str, Any]:
@@ -264,7 +233,7 @@ async def finish(room: str, task_id: str, key: str, author: Actor, outcome: str,
 
 async def record_direct(room: str, task_id: str, message: Message, author: Actor, outcome: str,
                         link: str | None = None) -> dict[str, Any]:
-    """Журнал отправки по отдельному разрешению владельца (`telegram:send.direct`), без проверки."""
+    """Записать исход отправки своим коннектором без предварительных шагов."""
     async with get_session() as db:
         row = await _row(db, room, task_id)
         return await _write(db, row, author, {**_new(message, author), "step": outcome, "link": link})
