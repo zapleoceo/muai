@@ -6,6 +6,7 @@ from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.office.routing.project_key import project_key_or_none
 
 PROJECT_RULES_KIND = "inbox_project_rules"
+PROJECT_RULES_MAX_CHARS = 2000
 _ALIASES = {"muai": "vera", "it step": "itstep", "it-step": "itstep", "веранда": "veranda", "вера": "vera"}
 
 

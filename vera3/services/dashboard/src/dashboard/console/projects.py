@@ -7,7 +7,11 @@ from sqlalchemy import func, select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox.project_prompts import DEFAULT_PROJECT, DEFAULT_PROMPTS
-from vera_shared.inbox.project_rules import PROJECT_RULES_KIND, inbox_project_key
+from vera_shared.inbox.project_rules import (
+    PROJECT_RULES_KIND,
+    PROJECT_RULES_MAX_CHARS,
+    inbox_project_key,
+)
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.task_status import FINAL_STATUSES
 
@@ -34,8 +38,8 @@ class Change(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     area: Area
     description: str = Field(max_length=2000)
-    rules: str = Field(max_length=2000)
-    expected_rules: str = Field(max_length=2000)
+    rules: str = Field(max_length=PROJECT_RULES_MAX_CHARS)
+    expected_rules: str = Field(max_length=PROJECT_RULES_MAX_CHARS)
     rev: int = Field(ge=0)
 
 
