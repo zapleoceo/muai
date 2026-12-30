@@ -75,7 +75,8 @@ async def test_studio_matrix_changes_only_one_source_with_revision(served, chrom
         assert not posts
         await target.click()
         await expect(target).to_have_attribute("aria-checked", "true")
-        assert posts == [{**policy, "sources": ["queue", "activity"]}]
+        sent = {key: value for key, value in policy.items() if key != "limit"}  # the daily limit is gone from the form
+        assert posts == [{**sent, "sources": ["queue", "activity"]}]
         assert not errors
     finally:
         await page.context.close()

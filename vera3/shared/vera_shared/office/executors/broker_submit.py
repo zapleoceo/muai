@@ -14,7 +14,6 @@ from contextlib import suppress
 from dataclasses import asdict, replace
 
 from vera_shared.inbox.policy import load_policy
-from vera_shared.office.batch_quota import room_for_new_run
 from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_check import submit_keyed, unclear
 from vera_shared.office.executors.broker_config import PROVIDERS, BrokerWorker
@@ -220,8 +219,6 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             if (result := await _settle_earlier(who, broker, run, prior)) is not None:
                 return result
             prior = None
-            if may_start and not await room_for_new_run(who.instance_id, (task.room, task.task_id)):
-                return await _no_room(who, run, None, "quota")
         if prior is not None:
             run.key, run.adopted, run.retaken = prior.key, True, prior.retaken
             run.submitter, run.request = prior.principal, prior.request

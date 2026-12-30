@@ -1,4 +1,4 @@
-"""The legacy policy route displays real Studio data and edits only its two policy fields."""
+"""The legacy policy route displays real Studio data and edits instructions without a local daily cap."""
 from copy import deepcopy
 
 import pytest
@@ -14,7 +14,8 @@ pytestmark = pytest.mark.asyncio
 async def test_studio_policy_edit_keeps_grants_and_revision(served, chromium, width):
     team = deepcopy(browser.STUDIO["team"])
     policy = team["agents"][0]["policy"]
-    policy.update(rules="Проверяй источники", limit=8)
+    policy.pop("limit", None)
+    policy.update(rules="Проверяй источники")
     team["templates"] = {"agents": [], "plans": []}
     writes = []
     page, errors = await browser.open_console(chromium, served, width, "#policy")
@@ -35,7 +36,7 @@ async def test_studio_policy_edit_keeps_grants_and_revision(served, chromium, wi
         content = browser.window(page, "team").locator(".content")
         card = content.locator('[data-studio-policy="atlas"]')
         await expect(content.get_by_role("heading", name="Правила работы Studio")).to_be_visible()
-        await expect(card.get_by_text("Запросов сегодня: 2 из 8")).to_be_visible()
+        await expect(card.get_by_text("Запросов сегодня: 2")).to_be_visible()
         await expect(card.get_by_text("Проверяй источники")).to_be_visible()
         assert not writes
 
@@ -45,7 +46,7 @@ async def test_studio_policy_edit_keeps_grants_and_revision(served, chromium, wi
         rules = dialog.get_by_label("Инструкции для модели")
         await expect(rules).to_be_focused()
         await expect(rules).to_have_value("Проверяй источники")
-        await expect(dialog.get_by_label("Лимит запросов в день")).to_have_value("8")
+        await expect(dialog.get_by_label("Лимит запросов в день")).to_have_count(0)
         # No change must not invalidate existing pinned workflows.
         await dialog.get_by_role("button", name="Сохранить", exact=True).click()
         await expect(dialog).to_be_hidden()
@@ -55,11 +56,10 @@ async def test_studio_policy_edit_keeps_grants_and_revision(served, chromium, wi
         previous = dict(policy)
         await edit.click()
         await rules.fill("Называй источник")
-        await dialog.get_by_label("Лимит запросов в день").fill("")
         await dialog.get_by_role("button", name="Сохранить", exact=True).click()
         await expect(card.get_by_text("Называй источник")).to_be_visible()
-        await expect(card.get_by_text("Запросов сегодня: 2 · без лимита")).to_be_visible()
-        assert writes == [{**previous, "rules": "Называй источник", "limit": None}]
+        await expect(card.get_by_text("Запросов сегодня: 2")).to_be_visible()
+        assert writes == [{**previous, "rules": "Называй источник"}]
         assert await content.evaluate("e => e.scrollWidth <= e.clientWidth + 2")
         assert not errors
     finally:
@@ -86,13 +86,10 @@ async def test_studio_policy_conflict_keeps_draft(served, chromium):
         await edit.click()
         dialog = page.get_by_role("dialog", name="Правила · Атлас", exact=True)
         rules = dialog.get_by_label("Инструкции для модели")
-        limit = dialog.get_by_label("Лимит запросов в день")
         await rules.fill("Черновик")
-        await limit.fill("9")
         await dialog.get_by_role("button", name="Сохранить", exact=True).click()
         await expect(dialog.get_by_text("Правила изменились. Обновите страницу")).to_be_visible()
         await expect(rules).to_have_value("Черновик")
-        await expect(limit).to_have_value("9")
         await rules.press("Escape")
         await expect(dialog).to_be_hidden()
         await expect(edit).to_be_focused()
@@ -105,14 +102,14 @@ async def test_studio_policy_conflict_keeps_draft(served, chromium):
 @pytest.mark.parametrize(("action", "field", "updated", "value", "submit", "toast"), [
     ("Права и связи", "Должность", "role", "Старший аналитик", "Сохранить правила",
      "Правила сохранены. Проверьте процессы агента."),
-    ("Бюджет", "Дневной бюджет запросов", "limit", 12, "Сохранить бюджет", "Бюджет сохранён"),
-], ids=["settings", "budget"])
+], ids=["settings"])
 async def test_studio_passport_policy_writes_keep_revision_and_other_fields(
     served, chromium, action, field, updated, value, submit, toast,
 ):
     team = deepcopy(browser.STUDIO["team"])
     policy = team["agents"][0]["policy"]
-    policy.update(rev=7, limit=8, rules="Проверяй источники")
+    policy.pop("limit", None)
+    policy.update(rev=7, rules="Проверяй источники")
     team["templates"] = {"agents": [], "plans": []}
     expected = {**policy, updated: value}
     policy.update(id="atlas", at="2026-12-01T00:00:00")

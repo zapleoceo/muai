@@ -434,10 +434,8 @@ async def test_new_incident_gets_one_prepared_pm_handoff(sqlite_db, github, monk
         task = await db.get(RoomTaskRow, ("main", key))
         assert (task.created_by, task.responsible, task.auto_pickup, task.waiting_reason) == (
             "intake", "PM", False, MISSING_ESTIMATE)
-        # Removing the editable source reference must not bypass the server's estimate gate.
-        task.refs = [r for r in task.refs if r["kind"] != "source"]
-        gate = await check_new_lease(db, task, utc_naive_now(), agent="claude", via="claim")
-        assert gate.code == "pm_estimate_pending"
+        # A missing estimate keeps the card out of the queue but no longer refuses an explicit claim.
+        assert await check_new_lease(db, task, utc_naive_now(), agent="claude", via="claim") is None
     assert not await pm_supervision._signal("main", key, utc_naive_now() + timedelta(minutes=10))
     assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.status == "request") == []
     await pm_turn()

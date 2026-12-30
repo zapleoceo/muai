@@ -109,9 +109,6 @@ async def submit(row: st.Row, call: st.Row) -> st.Row:
     if models := (row.get("plan") or {}).get("models"):
         agent = {**agent, "model": models[0], "no_shell": True}
     extra: st.Row = {"tools": tools}
-    if row.get("economy"):
-        spent = row.get("rounds", 0) >= economy.ROUNDS
-        extra = {"tools": [] if spent else tools, "economy": economy.note(spent)}
     # Stable parts go first: the next turn of the run repeats them and the provider reads them from its cache.
     context = {"event": row["data"], "documents": await documents.context(grants["documents"])}
     if thread := memory_key(row):

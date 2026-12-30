@@ -1039,7 +1039,7 @@ async def _next(who):
 
 @pytest.mark.parametrize("by_id", [False, True])
 @pytest.mark.parametrize("project", ["muai", "Vera", "aibroker", "sniffer", "personal"])
-async def test_a_trusted_brief_without_estimate_cannot_be_taken(broker, project, by_id):
+async def test_a_trusted_brief_without_estimate_is_taken_only_by_name(broker, project, by_id):
     broker.replies = [SPENT]
     await order(project=project)
     for _ in range(4):
@@ -1055,9 +1055,9 @@ async def test_a_trusted_brief_without_estimate_cannot_be_taken(broker, project,
         with pytest.raises(tasks.TaskBusy):
             await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
         who = await _worker("DOT")
-    if by_id:
-        with pytest.raises(tasks.TaskBusy, match="pm_estimate_pending"):
-            await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+    if by_id:  # the queue keeps the waiting card, a named claim is not refused for the missing estimate
+        held = await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+        assert held["task_id"] == "c" and held["status"] == "in_progress"
     else:
         assert await _next(who) is None
 
@@ -1151,7 +1151,7 @@ async def test_bounded_estimate_repair_preserves_brief_and_gate(broker, missing,
 
 
 @pytest.mark.parametrize("legacy", ["absent", None, {"hours": None, "reason": "нет данных"}])
-async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker, legacy):
+async def test_old_saved_brief_without_an_estimate_is_not_issued_to_the_queue(broker, legacy):
     await order()
     queued = await brief_doc()
     saved = pm_brief.brief(queued, BRIEF)
@@ -1175,8 +1175,8 @@ async def test_old_saved_brief_without_an_estimate_cannot_be_issued(broker, lega
     assert prepared["broker_key"] is None  # the next attempt can request the estimate through v3
     who = await _worker("DOT")
     assert await _next(who) is None
-    with pytest.raises(tasks.TaskBusy, match="pm_estimate_pending"):
-        await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+    held = await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
+    assert held["task_id"] == "c" and held["status"] == "in_progress"
 
 
 @pytest.mark.parametrize("complete", [True, False])
@@ -1192,10 +1192,6 @@ async def test_a_complete_trusted_project_brief_lets_the_holder_estimate(broker,
     assert prepared["brief_complete"] is complete
     assert prepared["estimate_pending"] is not complete
     who = await _worker("DOT")
-    if not complete:
-        with pytest.raises(tasks.TaskBusy, match="pm_estimate_pending"):
-            await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)
-        return
     assert not office_pm.holder_can_estimate({**prepared, "event_id": 42})
     assert not office_pm.holder_can_estimate({**prepared, "id": "vera-inbox-42"})
     held = await tasks.claim(room="main", task_id="c", lease_seconds=600, **who)

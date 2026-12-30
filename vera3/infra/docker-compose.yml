@@ -59,12 +59,11 @@ x-office-env: &office-env
   OFFICE_ROOM: ${OFFICE_ROOM:-main}
   OFFICE_AUTO_PICKUP: ${OFFICE_AUTO_PICKUP:-1}
   # projects whose executors take cards themselves; an empty value returns the old hand-out
-  OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai}
+  OFFICE_SELF_PICKUP: ${OFFICE_SELF_PICKUP-muai,academy}
   OFFICE_EXECUTOR_TIERS: ${OFFICE_EXECUTOR_TIERS:-}
   OFFICE_DISPATCH_CANARY: ${OFFICE_DISPATCH_CANARY:-}
   # related ready cards are offered together (docs/office-batches.md): off | shadow | on
   OFFICE_PM_BATCHES: ${OFFICE_PM_BATCHES:-off}
-  OFFICE_BROKER_RUN_QUOTA: ${OFFICE_BROKER_RUN_QUOTA:-}
   # repositories whose PRs a card can wait for; empty is the list in the code
   OFFICE_JANITOR_REPOS: ${OFFICE_JANITOR_REPOS:-}
   DISPATCHER_NAME: ${DISPATCHER_NAME:-Acer_Dispatcher}
@@ -219,7 +218,7 @@ services:
       # ОТК: 0 — цикл в mcp, 1 — роль движка в dashboard. Один ключ на обе службы.
       OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
       # то же значение, что у bot-telegram: PR отсюда сдаётся в автовыпуск без заявки в ОТК
-      OFFICE_AUTO_RELEASE: ${OFFICE_AUTO_RELEASE:-}
+      OFFICE_AUTO_RELEASE: ${OFFICE_AUTO_RELEASE-academy}
       PM_ENGINE: "${PM_ENGINE:-off}"
       OWNER_TELEGRAM_ID: ${OWNER_TELEGRAM_ID:-0}
       OFFICE_OWNER_DISPATCH_CHATS: ${OFFICE_OWNER_DISPATCH_CHATS:--1002884053196}
@@ -481,7 +480,7 @@ services:
       # Room principal that gets the release request for that PR
       OFFICE_BROKER_RELEASE_OWNER: ${OFFICE_BROKER_RELEASE_OWNER:-}
       # repositories (muai,AIbroker) or single PRs (muai#1290) the server merges itself on a green CI; empty = off. The same value as in mcp
-      OFFICE_AUTO_RELEASE: ${OFFICE_AUTO_RELEASE:-}
+      OFFICE_AUTO_RELEASE: ${OFFICE_AUTO_RELEASE-academy}
       # the same value as in mcp and dashboard: the bot hands server PRs in for review
       OFFICE_QA_ENGINE: ${OFFICE_QA_ENGINE:-0}
     # aiogram, лонг-поллинг

@@ -4,9 +4,9 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from office_quota_helpers import _held
 from sqlalchemy import select, update
 from test_office_batch_queue import _add
-from test_office_batch_quota import _held
 from test_office_self_pickup import _card, _join
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.room import claim_refusals, tasks

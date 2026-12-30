@@ -16,10 +16,7 @@ from fastapi import HTTPException
 from dashboard.console.department import factories
 
 Row = dict[str, Any]
-LIMIT = 12  # reads per scheduled run
-ROUNDS = 1  # extra model-requested rounds after the prefetched data
 UNCHANGED = "Без изменений: данные совпадают с прошлым запуском. Модель не вызывалась"
-EXHAUSTED = "Экономный режим: дополнительный круг операций уже использован"
 PREVIOUS = "В conversation твой прошлый отчёт этого процесса. Сообщи, что изменилось, и не повторяй прежнее"
 # Time and age do not make the data new: `pulse_at`, `age_s`, `minutes_ago`, `updated` …
 _VOLATILE = re.compile(r"(^|_)(at|ts|time|timestamp|date|now|updated|created|seen|checked|generated|"
@@ -85,9 +82,3 @@ def memo_key(row: Row) -> str:
     return str(uuid5(NAMESPACE_URL, json.dumps(["department-prefetch", row["agent"], row["prompt"]],
                                                ensure_ascii=False)))
 
-
-def note(spent: bool) -> str:
-    if spent:
-        return "Дополнительный круг операций использован. Верни итог {\"answer\":\"...\"}."
-    return ("Сервер заранее выполнил операции чтения, их результаты в history с prefetch=true. "
-            "Если данных хватает, сразу верни answer. Разрешён один дополнительный круг операций.")

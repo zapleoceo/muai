@@ -24,14 +24,6 @@ pytestmark = pytest.mark.asyncio
 def mode(monkeypatch, request):
     monkeypatch.setenv("OFFICE_PM_BATCHES", request.param)
     monkeypatch.setenv("OFFICE_SELF_PICKUP", "muai")
-    if request.param == "on":  # the quota and the passport are not the subject here
-        monkeypatch.setattr("vera_shared.office.batch_quota.cards_left", _plenty)
-
-
-async def _plenty(*_args, **_kw):
-    from vera_shared.office.batch_quota import Left
-
-    return Left(9, "reserve")
 
 
 async def _returned(db, status="open", *, expired=False, decision_owner=None):
@@ -114,7 +106,6 @@ async def test_the_owner_does_not_end_the_wait_of_a_live_lease(sqlite_db) -> Non
         await continue_by_owner(room="main", task_id="a1", reason="take it")
     async with sqlite_db() as s:
         assert (await s.get(RoomTaskRow, ("main", "a1"))).waiting_until
-
 
 
 async def test_released_wait_keeps_real_board_state_reason_and_deadline(sqlite_db):

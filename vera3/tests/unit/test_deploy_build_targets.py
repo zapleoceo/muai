@@ -56,3 +56,28 @@ def test_old_entrypoint_requests_full_build_without_a_base():
     )
     assert result.returncode == 0
     assert result.stdout.strip() == "*"
+
+
+@pytest.mark.parametrize("plan", ["", "dashboard\ndispatcher\npult-worker"])
+def test_start_targets_do_not_touch_dependencies_or_unrelated_services(tmp_path, plan):
+    (tmp_path / "infra").mkdir()
+    script = f'source "{DEPLOY.as_posix()}"\n' + """
+        docker() { printf '%s\n' "$*"; }
+        roll_front() { printf 'front:%s\n' "$1"; }
+        front_settle() { :; }
+        sleep() { :; }
+        start_stack "$TEST_PLAN"
+        """
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, timeout=30,
+        env={**os.environ, "TARGET_DIR": str(tmp_path), "TEST_PLAN": plan},
+    )
+    assert result.returncode == 0, result.stderr
+    calls = result.stdout.splitlines()
+    ups = [call for call in calls if call.startswith("compose up")]
+    if plan:
+        assert ups == ["compose up -d --no-deps --no-build dashboard dispatcher pult-worker"]
+        assert "front:dashboard" in calls
+    else:
+        assert not ups
+        assert not any(call.startswith("front:") for call in calls)

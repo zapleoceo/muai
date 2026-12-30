@@ -98,7 +98,7 @@ _KINDS = (*(kind for kind, _ in REFUSALS), AttestationRejected)
 def refusal_text(exc: Exception) -> str:
     if isinstance(exc, AttestationRejected):
         return ACCESS_REFUSALS.get(str(exc.reason), "access_rejected:unknown")
-    if isinstance(exc, NoQuota):  # one of the fixed texts of batch_quota.REASONS
+    if isinstance(exc, NoQuota):  # the provider reported subscription exhaustion
         return f"offer_refused: {exc}. The card stays in the queue"
     if isinstance(exc, AccessToolsDisabled):
         return ACCESS_DISABLED

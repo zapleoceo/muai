@@ -10,7 +10,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -43,6 +43,7 @@ from vera_shared.office.executors.broker_repo import (  # noqa: E402
 )
 from vera_shared.office.full_brief import ACTION, HEAD, WRITER, card_step  # noqa: E402
 from vera_shared.room.task_events import record_event  # noqa: E402
+from vera_shared.timeutil import utc_naive_now  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 KEY = ("main", "t1")
@@ -201,6 +202,10 @@ async def test_the_next_run_after_a_return_gets_the_whole_brief(sqlite_db, env, 
                            source_kind="service", text=brief, data={"action": ACTION})
         await s.commit()
     assert await live.offer_due(router(), "main", "t1") == 1
+    # Full-brief recovery is independent of the short offer window on a loaded test host.
+    async with sqlite_db() as session:
+        await session.execute(update(OfficeOfferRow).values(
+            expires_at=utc_naive_now() + timedelta(minutes=5)))
     await ex.tick()
     assert "broker refused" in (await _row(sqlite_db, RoomTaskRow, KEY)).note  # the return has replaced the note
     assert await live.offer_due(router(), "main", "t1") == 0

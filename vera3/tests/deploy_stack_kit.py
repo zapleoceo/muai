@@ -14,7 +14,7 @@ from pathlib import Path
 
 VERA3 = Path(__file__).resolve().parents[1]
 SCRIPTS = ("infra/deploy.sh", "infra/deploy_verify.sh", "infra/deploy_cleanup.sh", "infra/deploy_rollback.sh",
-           "infra/deploy_rolling.sh",
+           "infra/deploy_rolling.sh", "scripts/ci_deploy_services.py",
            "infra/prune/retention.sh",
            "infra/deploy_detached.sh", "infra/deploy_lock.sh", "scripts/private_log.sh", "scripts/migration_scan.py",
            "scripts/migration_lib.sh", "scripts/apply_migration.sh", "scripts/apply_pending_migrations.sh",
@@ -28,6 +28,12 @@ echo "$*" >> "$S/calls"
 image_id() { cat "$S/tags/${1/:/@}" 2>/dev/null || cat "$S/tags/$1@latest" 2>/dev/null; }
 fail() { [ -f "$S/fail_$1" ]; }
 case "$*" in
+  "compose config --format json") echo '{"name":"vera3","services":{"gateway":{},"worker":{}}}' ;;
+  "compose config --hash "*) printf 'gateway cfg\nworker cfg\n' ;;
+  "compose ps --all --quiet "*) echo "${@: -1}" ;;
+  "inspect gateway"|"inspect worker")
+    s="$2"
+    printf '{"Id":"%s","Name":"%s","Image":"%s","Config":{"Labels":{"com.docker.compose.config-hash":"cfg"}},"State":{"Status":"running","StartedAt":"2026-12-29T00:00:00Z"}}' "$s" "$s" "$(cat "$S/containers/$s")" | sed 's/^/[/;s/$/]/' ;;
   "compose config --services") printf 'gateway\nworker\n' ;;
   "compose build"*)
     fail build && exit 1
@@ -37,8 +43,8 @@ case "$*" in
   "compose up"*)
     fail hang_up && kill -HUP $PPID
     if fail slow; then touch "$S/swapping"; while [ ! -f "$S/client_gone" ]; do sleep 0.1; done; fi
-    if fail up && [[ "$*" != *--no-build* ]]; then exit 1; fi
-    if fail restore && [[ "$*" == *--no-build* ]]; then exit 1; fi
+    if fail up && cmp -s "$S/tags/vera3-gateway@latest" "$S/next"; then exit 1; fi
+    if fail restore && ! cmp -s "$S/tags/vera3-gateway@latest" "$S/next"; then exit 1; fi
     for s in gateway worker; do cat "$S/tags/vera3-$s@latest" > "$S/containers/$s"; done ;;
   "compose ps -aq "*) echo "${@: -1}" ;;
   "compose ps -a "*) for s in gateway worker; do printf '%s\t%s\trunning\timg\n' $s $s; done ;;

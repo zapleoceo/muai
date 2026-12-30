@@ -21,7 +21,7 @@ ADAPTER_BEFORE = {"account_key", "account_limits", "limits_source", "account_pro
 #: части BrokerExecutor: новых функций в них нет, только перенесённые методы
 PARTS = {"ExecutorState", "AccountReports", "HelloCycle", "TaskIntake"}
 #: функции и классы уровня файла, что были в broker_scale.py до разделения
-SCALE_BEFORE = {"_positive", "parse_max", "parse_run_quota", "ScaleSettings", "configured_settings",
+SCALE_BEFORE = {"_positive", "parse_max", "ScaleSettings", "configured_settings",
                 "HostSample", "_meminfo", "_psi_some", "parse_host", "read_host", "HostView",
                 "HostHistory", "host_room", "ScalePlan", "Scaled", "plan_for", "ScaleBoard"}
 EXECUTOR_METHODS = {
@@ -46,12 +46,10 @@ CONSTANTS = {
     ("broker_hello", "HELLO_PARALLEL_MAX"): 16,
     ("broker_scale_settings", "MODE_ENV"): "OFFICE_BROKER_AUTOSCALE",
     ("broker_scale_settings", "MAX_ENV"): "OFFICE_BROKER_SCALE_MAX",
-    ("broker_scale_settings", "RUN_QUOTA_ENV"): "OFFICE_BROKER_RUN_QUOTA",
     ("broker_scale_settings", "RUN_PEAK_ENV"): "OFFICE_BROKER_RUN_PEAK_MB",
     ("broker_scale_settings", "RESERVE_ENV"): "OFFICE_BROKER_HOST_RESERVE_MB",
     ("broker_scale_settings", "DEFAULT_MAX"): 4,
     ("broker_scale_settings", "HARD_MAX"): 10,
-    ("broker_scale_settings", "DEFAULT_RUN_QUOTA"): {"5h": 10.0, "week": 2.0},
     ("broker_scale_settings", "DEFAULT_RUN_PEAK_MB"): 512,
     ("broker_scale_settings", "DEFAULT_RESERVE_MB"): 1024,
     ("broker_scale_host", "CPU_RESERVE"): 1,

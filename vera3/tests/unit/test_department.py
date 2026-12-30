@@ -156,7 +156,7 @@ async def test_stop_and_manual(broker):
         await api.stop_event(first["id"])
 
 
-async def test_conversation_memory_and_budget(broker):
+async def test_conversation_memory_and_ignored_legacy_limit(broker):
     fake, _ = broker
     await api.save_duty("d", api.Duty(**DUTY))
     for i in range(3):
@@ -170,8 +170,9 @@ async def test_conversation_memory_and_budget(broker):
     await st.put("policy", p["id"], {**p, "limit": 3})
     last = await api.receive(api.Incoming(**{**EVENT, "external_id": "last"}))
     await worker.tick(schedule=False)
-    assert "лимит" in (await api.event_detail(last["id"]))["error"]
-    assert len(fake.calls) == 3
+    await worker.tick(schedule=False)
+    assert not (await api.event_detail(last["id"])).get("error")
+    assert len(fake.calls) == 4  # a saved daily limit of the profile no longer stops the call
 
 
 async def test_matching_nested_conditions_before_priority(broker):

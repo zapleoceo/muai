@@ -120,10 +120,18 @@ apply_migrations() {
 
 start_stack() {
     cd "$TARGET_DIR/infra" || return $?
-    echo "--- Офис, хаб и Пульт по одному ---"
-    roll_front || return $?
-    echo "--- compose up ---"
-    docker compose up -d --remove-orphans || return $?
+    local plan="$1" service
+    local -a targets=()
+    while IFS= read -r service; do
+        [ -z "$service" ] || targets+=("$service")
+    done <<< "$plan"
+    if ((${#targets[@]} == 0)); then
+        echo "Образы и настройки не изменились: контейнеры не трогаем"
+        return 0
+    fi
+    echo "--- изменённые службы: ${targets[*]} ---"
+    roll_front "$plan" || return $?
+    docker compose up -d --no-deps --no-build "${targets[@]}" || return $?
     front_settle
     sleep "$SETTLE_S"
 }
@@ -155,7 +163,9 @@ deploy_release() {
         stop_before_swap "миграции не накатаны" "$healthy"
     }
 
-    if start_stack && verify_stack; then
+    plan=$(cd "$TARGET_DIR/infra" && python3 "$SCRIPTS_DIR/ci_deploy_services.py") || \
+        stop_before_swap "список изменённых служб не получен" "$healthy"
+    if start_stack "$plan" && verify_stack; then
         remember_previous_release "$healthy"
         return 0
     fi

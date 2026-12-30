@@ -1,4 +1,4 @@
-"""Owner-enabled jobs only. A ticket reserves one daily job, including its optional source lookup."""
+"""Owner-enabled jobs with an idempotent ticket, including optional source lookup."""
 
 from __future__ import annotations
 
@@ -22,13 +22,6 @@ log = logging.getLogger(__name__)
 HANDOFF_CHARS = 24_000
 
 
-class LimitReached(HTTPException):
-    """The daily limit is used up. It resets by itself, unlike other refusals."""
-
-    def __init__(self) -> None:
-        super().__init__(409, "Дневной лимит агента исчерпан. Новые запросы доступны после полуночи (UTC+7)")
-
-
 async def check_agent(agent: st.Row, version: int, rev: int) -> st.Row:
     policy = await st.policy(agent["agent_def_id"])
     if not agent["active"] or agent["version"] != version or policy["rev"] != rev:
@@ -36,8 +29,7 @@ async def check_agent(agent: st.Row, version: int, rev: int) -> st.Row:
     return policy
 
 
-async def _reserve(key: str, ticket: str, fingerprint: str, policy: st.Row,
-                   values: st.Row) -> st.Row:
+async def _reserve(ticket: str, fingerprint: str, values: st.Row) -> st.Row:
     """A fresh attempt row, or the stored one when this exact ticket already has a Broker job."""
     async with st.atomic():
         old = await st.find("attempt", ticket)
@@ -45,9 +37,6 @@ async def _reserve(key: str, ticket: str, fingerprint: str, policy: st.Row,
             if old["digest"] == fingerprint and old.get("job_id"):
                 return old
             raise HTTPException(409, "Повторная отправка запрещена. Проверьте журнал запусков")
-        cap = policy.get("limit")
-        if cap is not None and await st.used_today(key) >= cap:
-            raise LimitReached
         return await st.put("attempt", ticket, {**values, "digest": fingerprint, "status": "sending"})
 
 
@@ -100,7 +89,7 @@ async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: s
     fingerprint = hashlib.sha256(json.dumps(
         [key, agent["version"], rev, prompt, priority, previous, run, index, scope.receipt],
         ensure_ascii=False).encode()).hexdigest()
-    record = await _reserve(key, ticket, fingerprint, policy, {
+    record = await _reserve(ticket, fingerprint, {
         "at": st.clock(), "agent": key, "version": agent["version"],
         "sources": policy["sources"], "model": agent["model"], "priority": priority,
         "run": run, "index": index, "previous": previous, "rules": scope.receipt})
@@ -243,7 +232,7 @@ async def dispatch(key: str) -> None:
         if row["revision"] != plan["rev"] or plan.get("archived"):
             await change(row, "failed", "Процесс изменён. Нужен новый запуск")
             return
-        row = await change(row, "sending", "Проверка прав и лимита", submission=None)
+        row = await change(row, "sending", "Проверка прав", submission=None)
     idx = row["index"]
     step = row["steps"][idx]
     agents = await plans.roster()

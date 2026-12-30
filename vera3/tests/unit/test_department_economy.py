@@ -107,7 +107,7 @@ async def test_reads_run_before_the_first_and_only_model_call(broker):
     assert len(fake.calls) == 1
     prompt = fake.calls[0][1]
     assert '"prefetch": true' in prompt and '"tool": "knowledge.list"' in prompt
-    assert "один дополнительный круг" in prompt
+    assert "один дополнительный круг" not in prompt
     assert await st.used_today(AGENT) == 1
 
 
@@ -167,22 +167,22 @@ async def test_one_extra_round_then_answer(broker):
     await grant([READ])
     answers[1] = {"actions": [LIST]}
     event = await fire()
-    assert event["state"] == "done" and event["rounds"] == 1 and len(fake.calls) == 2
+    assert event["state"] == "done" and len(fake.calls) == 2
     assert [a.get("prefetch", False) for a in event["actions"]] == [True, False]
-    assert '"tools": []' in fake.calls[1][1] and "использован" in fake.calls[1][1]
+    assert '"tools": []' not in fake.calls[1][1]
     # Everything up to the end of the first history is repeated byte for byte, so the provider can cache it.
     first, second = fake.calls[0][1], fake.calls[1][1]
     shared = first[:first.index('], "tools": ')]
     assert "Очередь пуста" in shared and second.startswith(shared)
 
 
-async def test_second_extra_round_is_refused(broker):
+async def test_multiple_extra_rounds_are_allowed(broker):
     fake, answers = broker
     await grant([READ])
     answers.update({1: {"actions": [LIST]}, 2: {"actions": [LIST]}})
     event = await fire()
-    assert event["state"] == "failed" and event["error"] == economy.EXHAUSTED
-    assert len(fake.calls) == 2 and len(event["actions"]) == 2
+    assert event["state"] == "done"
+    assert len(fake.calls) == 3 and len(event["actions"]) == 3
 
 
 async def test_writes_are_refused_by_flag_not_by_name(broker, monkeypatch):
@@ -234,3 +234,9 @@ async def test_form_without_list_keeps_it_and_tool_removal_drops_it(broker):
     off = await grant([], rev=narrowed["rev"])
     assert "prefetch" not in off
     assert "economy" not in (await fire())
+
+
+async def test_prefetch_has_no_twelve_read_cap(broker):
+    await grant([READ] * 13)
+    event = await fire()
+    assert event["state"] == "done" and len(event["actions"]) == 13

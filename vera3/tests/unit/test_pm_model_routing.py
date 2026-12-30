@@ -1,9 +1,4 @@
-"""A PM card always finds a live session with access. The brief orders the candidates, it does not leave them out.
-
-One rule (`pm_model_fit.judge`) for the first choice, an offer, a return and a self-pickup. Only no access, no
-connection and a quota that is surely below 5% after the card leave a session out. An unknown quota, an old
-measurement, a weaker or an unknown model only put it lower. The quota is the one of `batch_quota.share_left`:
-fresh, of the whole account, with the cards it holds, from the Broker for a server."""
+"""PM ranks models and availability without predicting subscription consumption."""
 from collections import Counter
 from datetime import timedelta
 
@@ -11,22 +6,20 @@ import pytest
 from dashboard.absent_responsible import replace_absent
 from dashboard.console.inbox.delivery_recovery import recheck_delivery
 from office_pm_helpers import listening, quota
+from office_quota_helpers import _servers
 from test_inbox_dispatch import add
 from test_inbox_routing import here
-from test_office_batch_quota import _servers
 from test_open_pool import _join
 from test_pm_access_delivery import _grant
 from test_pm_complexity import ASTRA, SOL, SONNET, TERRA, _profile
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
-from vera_shared.db.models_office_registry import OfficeExecutorReportRow as Report
 from vera_shared.db.models_office_registry import OfficeExecutorRow as Reg
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.delivery import selection
 from vera_shared.inbox.limits import DELIVERY, stamp
 from vera_shared.office import (
-    batch_quota,
     pm_access,
     pm_executor_selection,
     pm_lease_refusal,
@@ -108,26 +101,26 @@ async def _as_in_life(sqlite_db):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("models", "first"), [(SIMPLE, "Odd"), (STANDARD, "NoMeasure"), (COMPLEX, "Odd")])
+@pytest.mark.parametrize(("models", "first"), [(SIMPLE, "Low"), (STANDARD, "NoMeasure"), (COMPLEX, "Low")])
 async def test_a_card_of_every_complexity_gets_an_executor(sqlite_db, models, first):
     await _as_in_life(sqlite_db)
     lacking = Counter()
     routes = await _routes(sqlite_db, models=models, lacking=lacking)
     # The model first, then a known quota: the unusual name is read, the recommended family without a
     # measurement goes before a stronger reserve with one. Nobody with access and a connection is left out.
-    assert list(routes)[0] == first and routes["Odd"].quota == 70.0
+    assert list(routes)[0] == first and routes["Odd"].quota is None
     assert set(routes) == {"Odd", "NoMeasure", "Stale", "Plain", "Low"}
     assert list(routes)[-1] == "Plain" and routes["Plain"].model is None
     assert not lacking
 
 
 @pytest.mark.asyncio
-async def test_a_complex_card_prefers_its_family_and_a_known_quota(sqlite_db):
+async def test_a_complex_card_prefers_its_family_without_a_quota_requirement(sqlite_db):
     await _as_in_life(sqlite_db)
     routes = await _routes(sqlite_db)
-    assert list(routes) == ["Odd", "Stale", "Low", "NoMeasure", "Plain"]
+    assert list(routes) == ["Low", "Odd", "Stale", "NoMeasure", "Plain"]
     why = selection.route_reason(routes["NoMeasure"])
-    assert "ниже рекомендованной" in why and "ОТК" not in why and "не подтверждён" in why
+    assert "ниже рекомендованной" in why and "ОТК" not in why and "подписки" not in why
     assert "acer" not in why.casefold()
     assert "не распознано" in selection.route_reason(routes["Plain"])
 
@@ -188,76 +181,11 @@ async def test_pm_gives_related_cards_to_one_session(sqlite_db, monkeypatch, giv
     assert list(await _routes(sqlite_db, skip_task="new"))[-1] == "Weak"
 
 
-@pytest.mark.asyncio
-async def test_one_account_of_several_sessions_is_counted_with_its_cards(sqlite_db):
-    """76% used leaves 14% after a card. A card that one session of the account holds takes 10% more from both.
-
-    Another address of the same provider would count it too (batch_quota: nobody has checked it), so the
-    session of another account here is of another provider."""
-    await add(sqlite_db, _grant(1, "dot"))
-    await _session(sqlite_db, "First", OPUS, quota("First", used=76, address=SHARED, max_parallel=2))
-    await _session(sqlite_db, "Second", OPUS, quota("Second", used=76, address=SHARED))
-    await _session(sqlite_db, "Other", OPUS, quota("Other", used=76, provider="openai"))
-    assert set(await _routes(sqlite_db)) == {"First", "Second", "Other"}
-    now = utc_naive_now()
-    await add(sqlite_db, Task(room="main", task_id="held", project="Vera", created_by="owner",
-                              status="in_progress", lease_holder="dot",
-                              holder_session="First", holder_instance="First", holder_epoch=1,
-                              lease_until=now + timedelta(hours=1)))
-    lacking = Counter()
-    routes = await _routes(sqlite_db, lacking=lacking)
-    assert list(routes)[0] == "Other" and routes["Other"].quota == 14.0
-    assert {routes[name].quota for name in ("First", "Second")} == {4.0} and not lacking[pm_model_fit.QUOTA_LOW]
-
-
-@pytest.mark.asyncio
-async def test_a_report_without_limits_does_not_erase_the_measurement(sqlite_db):
-    """The session sent its passport without get_usage. The measurement of 10 minutes ago still holds."""
-    await add(sqlite_db, _grant(1, "dot"))
-    await _session(sqlite_db, "Keeps", OPUS, quota("Keeps", used=30, age=10))
-    async with sqlite_db() as db:
-        reg = await db.get(Reg, "Keeps")
-        account = {"provider": reg.account_provider, "label": reg.account_label}
-        measured, at = reg.limits, utc_naive_now()
-        db.add(Report(executor_id="Keeps", at=at - timedelta(minutes=10), body={
-            "account": account, "broker_account": None, "limits": measured, "limits_source": "get_usage"}))
-        db.add(Report(executor_id="Keeps", at=at, body={
-            "account": account, "broker_account": None, "limits": None, "limits_source": "unknown"}))
-        reg.limits = reg.limits_source = reg.limits_measured_at = None
-        await db.commit()
-    async with sqlite_db() as db:
-        assert await batch_quota.share_left(db, "Keeps", ("main", "card")) == 60.0
-        # Limits of another account in the journal are never taken back.
-        (await db.get(Reg, "Keeps")).account_label = "new@example.test"
-        await db.flush()
-        assert await batch_quota.share_left(db, "Keeps", ("main", "card")) is None
-
-
-@pytest.mark.asyncio
-async def test_a_server_executor_without_limits_in_its_passport_has_the_quota_of_the_broker(sqlite_db):
-    one, _ = await _servers(sqlite_db)
-    ident = one.split("~")[0]
-    async with sqlite_db() as db:
-        # 40% used of the 5-hour window by the answer of the Broker, 10% for this card.
-        assert await batch_quota.share_left(db, ident, ("main", "card")) == 50.0
-        # Without a declared model it is ranked last, and still a candidate.
-        verdict = await pm_model_fit.judge(db, ident, None, COMPLEX, ("main", "card"))
-    assert verdict.ok and verdict.quota == 50.0 and verdict.rank == (U, 0, False)
-
-
-@pytest.mark.asyncio
-async def test_without_an_answer_of_the_broker_the_server_quota_is_unknown_and_still_ok(sqlite_db):
-    one, _ = await _servers(sqlite_db, answered=120)
-    async with sqlite_db() as db:
-        verdict = await pm_model_fit.judge(db, one.split("~")[0], OPUS, COMPLEX, ("main", "card"))
-    assert verdict.ok and verdict.lack == (pm_model_fit.QUOTA_UNKNOWN,) and verdict.rank == (F, 0, True)
-
-
 def test_the_reason_of_a_wait_without_sessions_and_with_busy_ones():
     nobody = selection.waiting_for(COMPLEX)
     assert nobody.startswith("Ожидает исполнителя") and "нет живой сессии с доступом к проекту" in nobody
-    busy = selection.waiting_for(COMPLEX, Counter({selection.BUSY: 1, pm_model_fit.QUOTA_LOW: 2}))
-    assert "меньше 5% подписки — 2" in busy and "подходящие заняты — 1" in busy
+    busy = selection.waiting_for(COMPLEX, Counter({selection.BUSY: 1}))
+    assert "подходящие заняты — 1" in busy and "5%" not in busy
     assert "Astra / Opus" in busy and "acer" not in busy.casefold()
 
 
@@ -280,7 +208,7 @@ def test_sim_wait_mentions_auto_retry_once_and_keeps_the_actual_shortage():
     reason = waiting_reason(row, Counter({selection.BUSY: 1}))
     assert reason.count("Подбор повторится автоматически.") == 1
     assert "подходящие заняты — 1" in reason and "Sol / Sonnet" in reason
-    assert "5% подписки" in reason and "доступом к проекту" in reason
+    assert "5% подписки" not in reason and "доступом к проекту" in reason
     assert pm_lease_refusal.waiting() in reason
 
 
@@ -313,8 +241,8 @@ async def test_a_self_pickup_follows_the_same_order(sqlite_db):
     await _session(sqlite_db, "Weak", SOL, quota("Weak", used=0))
     await _session(sqlite_db, "Low", ASTRA, quota("Low", used=86))
     await _session(sqlite_db, "Strong", OPUS, quota("Strong", used=0))
-    # The low rest of a session puts it lower in the offers and does not stop its own claim.
-    assert await _refusal(sqlite_db, "brief", "Low", offered=("Low", "Strong")) == (None, ("Strong", "Low"))
+    # A low subscription remainder does not change model ranking or refuse a claim.
+    assert await _refusal(sqlite_db, "brief", "Low", offered=("Low", "Strong")) == (None, ("Low", "Strong"))
     # A weaker session leaves a fresh card to the better free one, it is offered after it.
     refused, offered = await _refusal(sqlite_db, "brief", "Weak", offered=("Weak", "Strong"))
     assert refused.startswith("pm_requirements") and "лучше подходит" in refused
@@ -597,7 +525,8 @@ async def test_dot_takes_a_personal_card_with_or_without_a_declared_model(sqlite
 def test_the_reason_names_the_model_and_not_the_session():
     route = selection._Route("dot", OPUS, utc_naive_now() - timedelta(minutes=1), "Acer_Vera", True, 42.4, S)
     why = selection.route_reason(route)
-    assert OPUS in why and "42%" in why and "резерв" in why and "общий пул" in why
+    assert OPUS in why and "резерв" in why and "общий пул" in why
+    assert "%" not in why and "подписк" not in why  # Vera no longer predicts the rest of the subscription
     assert "acer" not in why.casefold()
 
 

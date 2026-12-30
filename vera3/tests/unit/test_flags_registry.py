@@ -57,10 +57,10 @@ _PULT = {*_BOT_AND_MCP, "FINANCE_INBOX", "FINANCE_READ", "OFFICE_QA_ENGINE",
          "PULT_MCP_CLIENTS", "ROOM_OAUTH_ENABLED"}
 #: Модуль с чтением загружается, но служба эту функцию не зовёт. Вызов появился — имя переезжает в services.
 IDLE = {
-    "mcp": _BOT,
+    "mcp": _BOT - _SCALE,
     "bot-telegram": {"PULT_MCP_CLIENTS", "TELEGRAM_DUET_SETUP"},
     "dashboard": {*_BOT_AND_MCP, "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
-    "dispatcher": _PULT - {
+    "dispatcher": _PULT - _SCALE - {
         "OFFICE_QA_ENGINE", "ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ",
     },
     # The department adapters import console routes. The finance process does not call the HTTP attention summary.
@@ -84,8 +84,10 @@ def test_off_is_recognised_the_same_way_everywhere(raw) -> None:
 def test_an_empty_value_is_the_default_except_for_lists() -> None:
     assert flags.on("OFFICE_AUTO_PICKUP", {"OFFICE_AUTO_PICKUP": ""}) and flags.on("OFFICE_AUTO_PICKUP", {})
     assert flags.number("FINANCIER_NIGHT_HOUR", {"FINANCIER_NIGHT_HOUR": " "}) == 3
-    assert flags.text("OFFICE_SELF_PICKUP", {}) == "muai"
+    assert flags.text("OFFICE_SELF_PICKUP", {}) == "muai,academy"
     assert flags.text("OFFICE_SELF_PICKUP", {"OFFICE_SELF_PICKUP": ""}) == ""
+    assert flags.text("OFFICE_AUTO_RELEASE", {}) == "academy"
+    assert flags.text("OFFICE_AUTO_RELEASE", {"OFFICE_AUTO_RELEASE": ""}) == ""
     assert flags.optional_text("GMAIL_MARK_READ_EXACT", {}) is None
     assert flags.optional_text("GMAIL_MARK_READ_EXACT", {"GMAIL_MARK_READ_EXACT": ""}) == ""
 

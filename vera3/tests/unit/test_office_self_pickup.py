@@ -72,11 +72,11 @@ async def _held(db, key, **fields):
 async def test_switch_leaves_one_path_per_project(monkeypatch):
     monkeypatch.delenv(self_pickup.ENV, raising=False)
     monkeypatch.setenv(canary.ENV, "muai,Office")
-    assert self_pickup.self_pickup_projects() == {"muai"}
+    assert self_pickup.self_pickup_projects() == {"muai", "academy"}
     assert self_pickup.is_self_pickup(" MUAI ") and not self_pickup.is_self_pickup(None)
     assert canary.canary_projects() == {"office"} and not canary.is_canary("muai")
     assert canary.accepts_offers("muai") and not canary.accepts_offers("vera")
-    assert canary.executor_projects() == {"muai", "office"}
+    assert canary.executor_projects() == {"muai", "academy", "office"}
     monkeypatch.setenv(self_pickup.ENV, "")
     assert not self_pickup.self_pickup_projects() and canary.is_canary("muai")
 
