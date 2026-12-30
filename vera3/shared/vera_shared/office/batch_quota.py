@@ -222,8 +222,10 @@ async def _server(s: AsyncSession, instance_id: str, first: CardKey, now: dateti
     if me is None:
         return None
     view = quota_view(me, accounts.values(), now)
-    if view.measured_at is None:
+    if not view.usable:
         return None
+    if view.measured_at is None:  # no window has a valid measurement, so there is nothing to add runs to
+        return _Known(view)
     runs = await broker_runs(s, first, view.measured_at)
     return _Known(view, sum(shares_quota(me, accounts.get(run.principal, me), now) for run in runs))
 
@@ -258,7 +260,7 @@ async def _own_report(s: AsyncSession, instance_id: str, now: datetime) -> _Know
     first_at = first_received(sorted((pair for seen in reports.values() for pair in seen if pair[0]), key=itemgetter(0)))
     sessions = [quota_user(one, key, now, first_at, measured.get(one)) for one in reports]
     view = quota_view(sessions[0], sessions, now)
-    if view.measured_at is None:
+    if view.state != "ok" or view.measured_at is None:
         return None
     cards = [(provider_of(card.provider), subscription_of(card.provider, card.address))
              for card in await session_cards(s, view.measured_at)]

@@ -143,7 +143,8 @@ def test_no_copy_without_migrations(stack):
 def test_without_a_good_copy_no_migration_runs(stack, fault, said):
     stack.set(f"fail_{fault}", "")
     done = stack.deploy(stack.commit("v2", ADD), **({"PRE_MIGRATION_TIMEOUT_S": "6"} if fault == "slow_dump" else {}))
-    assert done.returncode == 22, done.stdout + done.stderr
+    assert done.returncode == 24, done.stdout + done.stderr
+    assert "база не готова к миграциям" in done.stdout
     assert said in done.stdout
     assert "ни одна миграция не запущена" in done.stdout
     assert "row-of-a-table" not in done.stdout + done.stderr
@@ -174,9 +175,10 @@ elif [ -d "{rest.as_posix()}" ]; then echo 1073741824
 else {after}; fi
 """.encode())
     done = stack.deploy(stack.commit("v2", ADD))
-    assert done.returncode == (0 if enough_after_cleanup else 22), done.stdout + done.stderr
+    assert done.returncode == (0 if enough_after_cleanup else 24), done.stdout + done.stderr
     assert not rest.exists()
     assert {name: (copies / name).read_bytes() for name in ready} == ready
     if not enough_after_cleanup:
         assert "мало места: свободно 3.00 ГБ" in done.stdout
+        assert "база не готова к миграциям" in done.stdout
         assert stack.get("sql") == []
