@@ -37,7 +37,7 @@ GUARDS = tuple(f"vera3/tests/{name}.py" for name in (
     "unit/test_docs_index", "unit/test_graph_boundary", "unit/test_room_transitions", "unit/test_memory_entry",
     "unit/test_crypto", "unit/test_timeutil", "unit/test_prompt_json_builders",
     "unit/test_console_no_dangling_references", "unit/test_flags_registry", "unit/test_room_source_kind",
-    "unit/test_console_static_layout", "unit/test_mask_then_cut", "unit/test_office_offer_quota",
+    "unit/test_console_static_layout", "unit/test_mask_then_cut", "unit/test_office_offer_batches",
     "unit/test_knowledge_candidates", "unit/test_console_library", "unit/test_office_file_barrier",
     "unit/test_supervision_history", "integration/test_migration_chain_pg"))
 _FROM = re.compile(r"^[ \t]*from ([\w.]+) import (\([^)]*\)|[^\n#]*)", re.M)
