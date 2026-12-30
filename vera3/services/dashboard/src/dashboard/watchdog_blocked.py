@@ -16,6 +16,7 @@ from vera_shared.office.pm_owner_choice import PM_WAITING_ASSIGNEE
 from vera_shared.office.pm_recovery import recover
 from vera_shared.office.self_pickup import is_self_pickup
 from vera_shared.room.messages import add_message
+from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.personal import is_personal
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
@@ -67,7 +68,7 @@ async def _episodes(db: AsyncSession, rows: list[Task]) -> dict[str, tuple[int, 
 def _eligible(row: Task, now: datetime) -> bool:
     return (row.status == "blocked" and not row.pending_handoff_to
             and not any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
-            and not row.recovery_hold and row.waiting_decision_owner not in {"owner", "dima"}
+            and not row.recovery_hold and not owner_wait(row)
             and not (row.waiting_decision_owner and not row.waiting_until)
             and (row.waiting_until is None or row.waiting_until <= now))
 

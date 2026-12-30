@@ -10,7 +10,7 @@ from dashboard.console import development_sla, repo
 from dashboard.console.contracts import SlaView
 from dashboard.console.inbox.marks import DECISION_SLA_MS, decision_samples
 
-TARGET_S = 15
+TARGET_S = 60
 TARGET_PCT = 90
 
 
