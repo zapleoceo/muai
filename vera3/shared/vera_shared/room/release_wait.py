@@ -36,7 +36,7 @@ def _reference(value: str, repo: str) -> PrRef | None:
 def project_repo(project: str | None) -> str:
     """Короткое имя репозитория проекта строчными буквами."""
     name = (project or "").strip().casefold()
-    return {"office": "muai", "vera": "muai", "vera3": "muai", "veranda": "veranda_my"}.get(name, name)
+    return {"office": "muai", "vera": "muai", "vera3": "muai", "вера": "muai", "veranda": "veranda_my"}.get(name, name)
 
 
 def _repo(row: RoomTaskRow) -> str | None:

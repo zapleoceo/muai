@@ -5,7 +5,6 @@ import logging
 
 from vera_shared.db.engine import get_session
 from vera_shared.office.dispatch import retry_repo
-from vera_shared.office.executors.broker_direct_review import queue_direct
 from vera_shared.office.executors.broker_return_record import record_return
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
 from vera_shared.office.executors.broker_run_store import erase_ended
@@ -61,8 +60,6 @@ async def release_run(who: LeaseHolder, run: ActiveRun, status: str, note: str,
             row = await task_lifecycle.release_held(
                 s, card, status="done" if result else as_status, note=checkpoint, owner_result=result,
                 review=review if held else None, ci=ci if held else None)
-            if held and review and not ci and not run.release_to and not result:
-                await queue_direct(s, card)
         return held and ci is not None and row["waiting_reason"] == wait_reason(ci[0])
     try:
         waits = await release(status, answer)

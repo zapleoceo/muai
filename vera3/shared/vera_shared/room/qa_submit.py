@@ -4,7 +4,7 @@ from __future__ import annotations
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.auto_release import HAND_IN
-from vera_shared.office.auto_release.config import GITHUB_OWNER, rule_for
+from vera_shared.office.auto_release.config import GITHUB_OWNER
 from vera_shared.office.auto_release.pulls import pulls_of, submitted_pull
 from vera_shared.room.after_release import released_row
 from vera_shared.room.personal import is_personal
@@ -73,7 +73,5 @@ async def hand_in(*, room, task_id, agent, fencing_token, repo, pr, sha, instanc
             return {"status": "qa_not_required"}
         await _guard(db, row)
         _link(row, repo, pr, sha)
-        if not rule_for(repo, pr):
-            return {"status": "qa_not_required"}
         return {"status": "qa_not_required",
                 "release": "PR сдан в автовыпуск: сервер сольёт его по зелёному CI, выложит и закроет карточку."}
