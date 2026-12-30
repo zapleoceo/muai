@@ -11,15 +11,13 @@ os.environ.setdefault("GMAIL_CLIENT_ID", "test-cid")
 os.environ.setdefault("GMAIL_CLIENT_SECRET", "test-secret")
 
 from ingestor_gmail.attachments import (
-    MAX_PER_MESSAGE,
-    MAX_TOTAL_CHARS,
     apply_blocks,
+    attachment_blocks,
     attachment_parts,
 )
 from sqlalchemy import func, select
 from vera_shared.attachment_text import (
     ATTACHMENT_OPEN,
-    MAX_ATTACHMENT_CHARS,
     attachment_block,
     attachment_text,
     is_readable,
@@ -29,7 +27,6 @@ from vera_shared.db.models_money import EventMoneyRow
 from vera_shared.ingest import event_values
 from vera_shared.money.fact_store import save_facts
 from vera_shared.money.facts import extract_facts
-from vera_shared.text_chunks import MAX_CONTENT_CHARS
 
 AT = datetime(2026, 12, 1, 10, 0)
 
@@ -89,13 +86,18 @@ def _attachment_amounts(text: str) -> set[tuple[Decimal, str]]:
     return {(f.amount, f.currency) for f in extract_facts(text) if f.origin == "attachment"}
 
 
-def test_writer_clips_a_long_body_but_keeps_the_attachment():
-    """Общий потолок 32 000 режет тело письма, а вложение после него — нет: сумма на месте."""
-    spec = _gmail_spec("я" * (MAX_CONTENT_CHARS + 500))
+def test_writer_keeps_long_gmail_body_and_attachment():
+    from base64 import urlsafe_b64encode
+
+    from ingestor_gmail.message_parse import _format_event
+
+    body = "я" * 200_000
+    payload = {"mimeType": "text/plain", "body": {"data": urlsafe_b64encode(body.encode()).decode()}}
+    spec = _format_event("test@example.invalid", {"id": "synthetic", "payload": payload})
     apply_blocks(spec, attachment_block("invoice.pdf", "Итого 5 EUR"), ["invoice.pdf"])
     text = event_values(spec)["content_text"]
     assert text.endswith("--- attachment: invoice.pdf ---\nИтого 5 EUR")
-    assert len(text.split(ATTACHMENT_OPEN)[0]) == MAX_CONTENT_CHARS
+    assert text.split(ATTACHMENT_OPEN)[0].endswith("---\n" + body)
     assert _attachment_amounts(text) == {(Decimal("5.00"), "EUR")}
 
 
@@ -103,7 +105,7 @@ def test_writer_keeps_an_attachment_longer_than_the_body_ceiling():
     """Короткое тело и вложение длиннее 32 000: итог счёта в конце вложения не теряется."""
     spec = _gmail_spec("Счёт во вложении")
     long_pdf = "строка счёта\n" * 2_600 + "Total 2 300 грн"
-    assert len(long_pdf) > MAX_CONTENT_CHARS
+    assert len(long_pdf) > 32_000
     apply_blocks(spec, attachment_block("invoice.pdf", long_pdf), ["invoice.pdf"])
     text = event_values(spec)["content_text"]
     assert text == spec["content_text"]
@@ -112,7 +114,7 @@ def test_writer_keeps_an_attachment_longer_than_the_body_ceiling():
 
 def test_writer_keeps_the_attachment_when_the_body_has_a_marker_line():
     """Строка-маркер в теле письма: остаток тела не вытесняет настоящее вложение."""
-    spec = _gmail_spec(("fwd\n--- attachment: x ---\n" + "я" * MAX_CONTENT_CHARS)[:MAX_CONTENT_CHARS])
+    spec = _gmail_spec(("fwd\n--- attachment: x ---\n" + "я" * 32_000)[:32_000])
     apply_blocks(spec, attachment_block("invoice.pdf", "y" * 39_000 + " Total 2 300 грн"),
                  ["invoice.pdf"])
     text = event_values(spec)["content_text"]
@@ -120,17 +122,42 @@ def test_writer_keeps_the_attachment_when_the_body_has_a_marker_line():
     assert _attachment_amounts(text) == {(Decimal("2300.00"), "UAH")}
 
 
-def test_writer_attachment_tail_has_its_own_ceiling():
-    """Тело и блоки вместе — не больше суммы двух потолков."""
-    spec = _gmail_spec("тело")
-    apply_blocks(spec, attachment_block("a.txt", "x" * (MAX_ATTACHMENT_CHARS * 2)), ["a.txt"])
-    assert len(event_values(spec)["content_text"]) == MAX_CONTENT_CHARS + MAX_ATTACHMENT_CHARS
+@pytest.mark.asyncio
+async def test_all_gmail_attachments_survive(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    data = b"x" * 80_000
+    monkeypatch.setattr("ingestor_gmail.attachments.fetch_attachment", AsyncMock(return_value=data))
+    parts = [{"filename": f"{i}.txt", "body": {"attachmentId": str(i)}} for i in range(7)]
+    blocks, names = await attachment_blocks(None, "test", {"id": "test", "payload": {"parts": parts}})
+    assert names == [f"{i}.txt" for i in range(7)]
+    spec = _gmail_spec("body")
+    apply_blocks(spec, blocks, names)
+    assert event_values(spec)["content_text"].endswith(
+        "".join(attachment_block(name, data.decode()) for name in names))
 
 
-def test_gmail_attachment_budget_fits_the_writer_ceiling():
-    """Все вложения письма вместе с заголовками блоков помещаются в потолок писателя."""
-    header = len(attachment_block("n" * 120, ""))
-    assert MAX_TOTAL_CHARS + MAX_PER_MESSAGE * header <= MAX_ATTACHMENT_CHARS
+def test_all_pdf_pages_are_read():
+    from io import BytesIO
+
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                             NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    fonts = DictionaryObject({NameObject("/F1"): font})
+    lines = [f"page-{i:03d}" for i in range(1, 101)]
+    for line in lines:
+        page = writer.add_blank_page(width=300, height=300)
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 10 100 Td ({line}) Tj ET".encode())
+        page[NameObject("/Contents")] = stream
+    buf = BytesIO()
+    writer.write(buf)
+    assert attachment_text("test.pdf", "application/pdf", buf.getvalue()) == "\n".join(lines)
 
 
 @pytest.mark.asyncio

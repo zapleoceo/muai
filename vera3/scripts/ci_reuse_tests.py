@@ -58,13 +58,13 @@ def _source_proof(path: str, run: dict[str, Any], pr: int, topic: str, fetch: Fe
     if not _complete(jobs, GATE_JOBS):
         return False
     docs = next(job for job in jobs["jobs"] if job["name"] == "docs")
-    # A failed-jobs rerun may reuse the earlier successful docs job and its receipt.
+    # A failed-jobs rerun lists the untouched docs job under the new attempt, its receipt keeps the old number.
     docs_attempt = docs["run_attempt"]
     if not 0 < docs_attempt <= run["run_attempt"] or docs.get("head_sha") != topic:
         return False
     if run.get("pull_requests"):
         return True
-    return f"qa-source-pr-{docs_attempt}-{pr}-{topic}" in receipts
+    return any(f"qa-source-pr-{attempt}-{pr}-{topic}" in receipts for attempt in range(1, docs_attempt + 1))
 
 
 def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch,

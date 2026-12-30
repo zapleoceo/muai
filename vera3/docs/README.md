@@ -1,5 +1,7 @@
 # Vera 3.0 — documentation index
 
+[Полный текст и восстановление приёма](memory-intake-recovery.md).
+
 Документы здесь описывают **текущее** устройство. Разборы прошлых сбоев и
 замеры на дату — в [хронике](#хроника-history) (`history/`, дата в имени файла).
 Каждый файл `vera3/docs` назван в этом оглавлении: это проверяет
@@ -34,6 +36,7 @@
 | [flags.md](./flags.md) | Переключатели поведения: значения, умолчания, сроки, какие службы читают |
 | [conventions.md](./conventions.md) | File layout, async, types, comments, tests, risk levels |
 | [security.md](./security.md) | OAuth permanence, owner gate, encryption at rest |
+| [Threads — личный профиль](./threads.md) | Официальный коннектор Threads: вход, инструменты, продление и отзыв |
 | [deploy-ops.md](./deploy-ops.md) | Выкладка, откат, миграции, монитор, бэкапы, runbook |
 | [deploy-ops-memory.md](./deploy-ops-memory.md) | Потолки памяти контейнеров — замеры |
 | [pinned-versions.md](./pinned-versions.md) | Закреплённые версии библиотек для образов и CI |
@@ -293,3 +296,6 @@
 дописывайте историю в текущий текст: разбор сбоя кладите в
 `history/ГГГГ-ММ-ДД-<тема>.md` и добавьте строку в «Хронику». Новый файл
 добавьте в оглавление, иначе упадёт `test_docs_index.py`.
+
+- [Доставка официальных torrent в Download Station](nas-delivery.md)
+- [Instagram: вход владельца, инструменты и приёмка](instagram.md)

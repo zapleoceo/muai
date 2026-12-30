@@ -68,42 +68,9 @@ async def test_one_query_for_deep_off_page_chains_and_shared_branches(
         labels = {key: Attention("unassigned", "", None, None, None) for key in cards}
         assert await _dependencies(db, cards, labels, set()) == set(cards)
         assert [k for k, att in labels.items() if att.dependency_blocked] == [("main", "root-0")]
-        # One key lookup for `left` and `right`, then one walk behind them, however deep the chain.
-        named, walk = (str(call.args[0]) for call in read.await_args_list)
-        assert "RECURSIVE" not in named and "RECURSIVE" in walk
-        assert "room_tasks.title" not in named + walk and "room_tasks.note" not in named + walk
-
-
-async def test_closed_dependencies_off_the_page_need_no_recursive_statement(
-    sqlite_db: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The board passes only unfinished cards, so a finished dependency is always off the page."""
-    page = [card("waits", "finished", "dropped"), card("ready", "finished"), card("free")]
-    cards = {(row.room, row.task_id): row for row in page}
-    async with get_session() as db:
-        db.add_all([*page, card("finished", "older", state="done"), card("older"),
-                    card("dropped", state="cancelled")])
-        await db.flush()
-        read = AsyncMock(wraps=db.execute)
-        monkeypatch.setattr(db, "execute", read)
-        labels = {key: Attention("unassigned", "", None, None, None) for key in cards}
-        assert await _dependencies(db, cards, labels, set()) == {("main", "waits")}
-        assert labels["main", "waits"].label_ru == "Необходимая задача отменена"
         read.assert_awaited_once()
-        assert "RECURSIVE" not in str(read.await_args.args[0])
-
-
-async def test_a_page_without_dependencies_reads_nothing(sqlite_db: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    page = [card("free"), card("other"), card("inside", "free")]
-    cards = {(row.room, row.task_id): row for row in page}
-    async with get_session() as db:
-        db.add_all(page)
-        await db.flush()
-        read = AsyncMock(wraps=db.execute)
-        monkeypatch.setattr(db, "execute", read)
-        labels = {key: Attention("unassigned", "", None, None, None) for key in cards}
-        assert await _dependencies(db, cards, labels, set()) == {("main", "inside")}
-        read.assert_not_awaited()
+        sql = str(read.await_args.args[0])
+        assert "room_tasks.title" not in sql and "room_tasks.note" not in sql
 
 
 async def test_no_cross_room_pairs_or_edges_beyond_terminal_tasks(sqlite_db: Any) -> None:

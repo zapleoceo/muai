@@ -59,13 +59,14 @@ def split_tool_name(name: str) -> tuple[str, str, str] | None:
 
 Level = Literal["none", "read", "write"]
 ALL = "*"
-EXACT_GRANT_UPSTREAMS = frozenset({"sniffer/owner"})
+EXACT_GRANT_UPSTREAMS = frozenset({"sniffer/owner", "vera/instagram"})
 # Коннекторы, где чтение и запись выдаются отдельно, и их инструменты чтения. Любой другой их
 # инструмент, и будущий тоже, требует записи `проект/апстрим:write` у самого агента.
 WRITE = ":write"
 VERANDA = "personal/veranda"
 _VERANDA_WRITERS = frozenset({"dot", "claude-duet"})
 WRITE_GRANT_UPSTREAMS: dict[str, frozenset[str]] = {
+    "vera/instagram": frozenset({"status", "posts", "comments", "dialogs", "messages"}),
     "aib/broker": frozenset({"catalog", "read"}),
     # Veranda PHP tool registry at 8410cad2. New tools require explicit classification.
     VERANDA: frozenset({
@@ -115,7 +116,7 @@ def allowed(allow: Iterable[str], project: str, upstream: str) -> bool:
     grants = set(allow)
     scope = f"{project}/{upstream}"
     if scope in EXACT_GRANT_UPSTREAMS:
-        return scope in grants
+        return scope in grants or (scope in WRITE_GRANT_UPSTREAMS and scope + WRITE in grants)
     return bool(grants & {ALL, project, scope} or scope != VERANDA and scope + WRITE in grants)
 
 
