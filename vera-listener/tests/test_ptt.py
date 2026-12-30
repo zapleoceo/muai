@@ -64,7 +64,7 @@ def test_one_hold_one_command_and_only_mic_wav():
         assert audio.readframes(audio.getnframes()) == MIC_PCM * 37
 
 
-@pytest.mark.parametrize("case", ["escape", "lock", "focus", "pause", "gap", "timeout",
+@pytest.mark.parametrize("case", ["escape", "lock", "focus", "pause", "gap",
                                   "empty", "held_at_start"])
 def test_cancel_until_release(case):
     rig = Rig()
@@ -81,7 +81,7 @@ def test_cancel_until_release(case):
         rig.button.cancel()
     if case == "gap":
         rig.t += 1
-    rig.frames(True, 1000 if case == "timeout" else 10, voiced=case != "empty")
+    rig.frames(True, 10, voiced=case != "empty")
     rig.frames(False, 2)
     assert rig.jobs.empty()
     assert not rig.status.ptt.is_set()

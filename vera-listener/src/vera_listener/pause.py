@@ -35,14 +35,27 @@ class Pause:
         self._path = path
         self._clock = clock
         self._lock = threading.Lock()
+        self._generation = 0
         #: None — паузы нет; float('inf') — до снятия; иначе epoch конца.
         self._until: float | None = self._load()
 
     def set(self, seconds: float | None) -> None:
         with self._lock:
+            self._generation += 1
             self._until = float("inf") if seconds is None else self._clock() + seconds
             self._save()
         log.info("пауза включена: %s", self.label())
+
+    def checkpoint(self) -> int | None:
+        """A pause invalidates earlier recordings even after a quick resume."""
+        with self._lock:
+            return self._generation if self._until is None else None
+
+    def commit_if_live(self, checkpoint: int, commit: Callable[[], object]) -> None:
+        """Serialize the last PTT outbox write with the tray pause action."""
+        with self._lock:
+            if self._until is None and checkpoint == self._generation:
+                commit()
 
     def clear(self) -> None:
         with self._lock:
