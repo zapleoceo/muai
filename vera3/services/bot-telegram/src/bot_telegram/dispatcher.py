@@ -28,6 +28,7 @@ import asyncio
 import hashlib
 import logging
 import time
+from contextlib import suppress
 from typing import Any
 
 from sqlalchemy import text
@@ -183,7 +184,5 @@ async def run_forever(owner_id: int) -> None:
                 raise
             except Exception:
                 log.exception("dispatcher: pass failed")
-            try:
+            with suppress(TimeoutError):
                 await asyncio.wait_for(dispatch_wake.ready.wait(), timeout=2)
-            except TimeoutError:
-                pass
