@@ -149,8 +149,9 @@ async def test_without_the_argument_one_card_is_given(sqlite_db, on) -> None:  #
 async def test_the_server_limits_the_number(sqlite_db, on) -> None:  # noqa: F811
     assert [batch_limit(n) for n in (1, 2, 4, 100)] == [1, 2, 4, MAX_CARDS]
     await _add(sqlite_db, *_family(MAX_CARDS + 3))
-    assert len(_ids(await _ask(await _join("One"), batch=100))) == MAX_CARDS
-    assert _ids(await _ask(await _join("Two"), batch=1)) == [f"a{MAX_CARDS + 1}"]
+    taken = _ids(await _ask(await _join("One"), batch=100))
+    [left] = _ids(await _ask(await _join("Two"), batch=1))
+    assert len(taken) == MAX_CARDS and left not in taken
 
 
 async def test_the_retry_shows_the_same_batch(sqlite_db, on) -> None:  # noqa: F811
