@@ -16,7 +16,7 @@ function valid(data) {
 
 export function searchSettings() {
   const enabled = h("input", { type: "checkbox" });
-  const prompt = h("textarea", { rows: 5, maxLength: 3000, required: true });
+  const prompt = h("textarea", { rows: 5, required: true });
   const controls = limits.map(([, , min, max]) => h("input", { type: "number", min, max, step: 1, required: true }));
   const hint = h("p", { class: "sn-note" });
   const info = h("p", { class: "sn-note" });
