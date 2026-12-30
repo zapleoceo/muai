@@ -15,7 +15,7 @@ from vera_shared.timeutil import utc_naive_now
 log = logging.getLogger(__name__)
 
 #: прогонов, которые сервер запускает сам: снятый прогон требует нового
-MAX_RUNS = 4
+MAX_RUNS = 20
 #: сколько ждать, пока GitHub покажет запрошенный прогон
 APPEARS = timedelta(minutes=10)
 

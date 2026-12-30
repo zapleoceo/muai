@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 Row = dict[str, Any]
 
 #: отказов GitHub слить PR подряд, после которых решает разработчик
-MAX_REFUSED = 5
+MAX_REFUSED = 20
 #: сколько ждать начала выкладки после слияния
 STARTS = timedelta(minutes=20)
 

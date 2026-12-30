@@ -81,8 +81,8 @@ class BrokerRunRequest:
     task_id: str
     prompt: str
     idempotency_key: str
-    wall_timeout_s: int = 3600
-    idle_timeout_s: int = 600
+    wall_timeout_s: int = 10_800
+    idle_timeout_s: int = 10_800
     model: str | None = None
     publish_message: str | None = None
     #: продолжить ветку прежнего прогона ровно с этого коммита; старый брокер поля не читает
