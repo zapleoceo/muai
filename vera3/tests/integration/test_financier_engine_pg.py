@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 import vera_shared.db.engine as engine_mod
 from dashboard.console.department import store
-from dashboard.console.financier import resume, service
+from dashboard.console.financier import gate, service
 from dashboard.console.financier.tools import Ctx
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from test_department_runs_migration_pg import _sql as migration
@@ -84,15 +84,14 @@ def broker(monkeypatch) -> list[dict]:
                 "model_served": SONNET, "tokens_in": 10, "tokens_out": 1, "labels": posts[number - 1]["labels"]}
 
     async def context(_now):
-        return Ctx(REFS, date.today(), texts=True)
+        return Ctx(REFS, date.today())
 
     monkeypatch.setattr(studio_broker, "request", request)
     monkeypatch.setattr(service, "context", context)
     monkeypatch.setattr(roles, "ROLES", {})
     roles.register(engine_role.ROLE)
     monkeypatch.setattr(engine_role, "_next_pass", float("inf"))
-    for name in ("FINANCIER", "FINANCIER_ENGINE"):
-        monkeypatch.setenv(name, "on")
+    monkeypatch.setenv("FINANCIER", "on")
     monkeypatch.setenv("FINANCIER_BACKLOG", "off")
     monkeypatch.setenv("FINANCIER_NIGHT_HOUR", str((datetime.now(service.ZONE).hour + 12) % 24))
     return posts
@@ -107,7 +106,7 @@ async def test_one_review_one_question_no_texts(ledger, broker):
     from dashboard.console.department import worker
 
     assert await service.cycle(datetime.now(UTC)) == ["daily"]
-    assert await resume.pending_transactions() == [1]
+    assert await gate.waiting(backlog=False) == {1}
     for _ in range(3):
         await worker.tick(schedule=False)
     assert "Secret Shop" in await _stored(ledger)

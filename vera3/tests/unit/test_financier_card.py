@@ -1,4 +1,4 @@
-"""F8: карточка Финансиста в «Агентах» и цикл службы — выключен по умолчанию, ночь раз в сутки."""
+"""F8: карточка Финансиста в «Агентах» и проходы службы — включены по умолчанию, ночь раз в сутки."""
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,6 +12,7 @@ from dashboard.console.financier import (
     service,
     suggestions,
 )
+from dashboard.console.financier.gate import Engine
 from fastapi import HTTPException
 from financier_support import NOW, create_tables, sql
 
@@ -22,7 +23,9 @@ async def test_card_without_runs_says_no_data(sqlite_db, monkeypatch):
     monkeypatch.delenv("FINANCIER", raising=False)
     await create_tables()
     got = await card.financier_card(NOW)
-    assert (got.enabled, got.available, got.alive, got.queue) == (False, True, None, 0)
+    assert (got.enabled, got.available, got.alive, got.queue) == (True, True, None, 0)
+    monkeypatch.setenv("FINANCIER", "off")
+    assert (await card.financier_card(NOW)).enabled is False
     assert (await financier_api.get_financier()).alive is None
     assert await financier_api.get_suggestions() == {"items": []}
     assert any(str(getattr(r, "path", "")).endswith("/financier") or getattr(r, "original_router", None) is financier_api.router
@@ -61,10 +64,11 @@ def checked(monkeypatch):
     monkeypatch.setattr(schema, "_checked", True)
 
 
-async def test_service_tick_off_by_default_and_nightly_once(sqlite_db, monkeypatch, checked):
-    monkeypatch.delenv("FINANCIER", raising=False)
-    assert await service.tick(datetime(2026, 12, 19, 20, 0, tzinfo=UTC)) == []
-    monkeypatch.setenv("FINANCIER", "on")
+async def test_service_cycle_does_nothing_when_off_and_nightly_once(sqlite_db, monkeypatch, checked):
+    monkeypatch.setenv("FINANCIER", "off")
+    assert await service.cycle(datetime(2026, 12, 19, 20, 0, tzinfo=UTC)) == []
+    monkeypatch.delenv("FINANCIER", raising=False)  # включён по умолчанию
+    monkeypatch.setenv("FINANCIER_BACKLOG", "off")
     monkeypatch.setenv("FINANCIER_NIGHT_HOUR", "3")
     await create_tables()
     seen = []
@@ -74,7 +78,8 @@ async def test_service_tick_off_by_default_and_nightly_once(sqlite_db, monkeypat
         return {"mono:k1"}
 
     async def fake(kind):
-        async def run(ctx, ask):
+        async def run(ctx, engine):
+            assert isinstance(engine, Engine) and not engine.backlog
             seen.append((kind, ctx.today.isoformat()))
             await runs.record(kind, NOW, night.replace(tzinfo=None), "ok", {})
             return {}
@@ -83,10 +88,10 @@ async def test_service_tick_off_by_default_and_nightly_once(sqlite_db, monkeypat
     monkeypatch.setattr(service.scope, "confirmed_refs", refs)
     monkeypatch.setattr(passes, "daily_pass", await fake("daily"))
     monkeypatch.setattr(passes, "nightly_pass", await fake("nightly"))
-    assert await service.tick(night) == ["daily", "nightly"]
-    assert await service.tick(night) == ["daily"]  # ночной за эти сутки уже есть в журнале
+    assert await service.cycle(night) == ["daily", "nightly"]
+    assert await service.cycle(night) == ["daily"]  # ночной за эти сутки уже есть в журнале
     assert ("nightly", "2026-12-20") in seen
-    assert await service.tick(night.replace(hour=5)) == ["daily"]
+    assert await service.cycle(night.replace(hour=5)) == ["daily"]
 
 
 async def test_card_keeps_last_forecast_after_daytime_runs(sqlite_db):
@@ -104,18 +109,19 @@ async def test_card_keeps_last_forecast_after_daytime_runs(sqlite_db):
 
 async def test_service_records_failed_pass(sqlite_db, monkeypatch, checked):
     monkeypatch.setenv("FINANCIER", "on")
+    monkeypatch.setenv("FINANCIER_BACKLOG", "off")
     await create_tables()
 
     async def refs():
         return set()
 
-    async def boom(ctx, ask):
+    async def boom(ctx, engine):
         raise TimeoutError
 
     monkeypatch.setattr(service.scope, "confirmed_refs", refs)
     monkeypatch.setattr(passes, "daily_pass", boom)
     with pytest.raises(TimeoutError):
-        await service.tick(datetime(2026, 12, 19, 5, 0, tzinfo=UTC))
+        await service.cycle(datetime(2026, 12, 19, 5, 0, tzinfo=UTC))
     assert (await runs.recent("daily", 1))[0]["error_kind"] == "TimeoutError"
     monkeypatch.setenv("FINANCIER_NIGHT_HOUR", "x")
     assert service.night_hour() == 3

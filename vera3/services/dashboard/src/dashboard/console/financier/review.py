@@ -1,14 +1,13 @@
-"""Разбор одной операции (T1 §17.3, «днём»). Финансист только предлагает, денежных фактов не пишет.
+"""Разбор одной операции (T1 §17.3, «днём»).
 
 Порядок: проверки кодом (`review_assess`: объяснение по коду F5, правило владельца первым → пара перевода между
 своими счетами без модели → кандидат платежа плана → кандидат чека) → предложения кодом (`review_propose`) →
-модель, если операция осталась неизвестной (видит минимальные поля операции, связанных чеков и статус
-сверки без текста и идентификаторов кандидатов) → отметка разбора. Результаты сохраняются в `financier_suggestions`.
-Платёж, который назвал сам банк (`bank_rule`), до модели не доходит.
+модель, если операция осталась неизвестной: разбор уходит событием роли движка (`engine_role`), которая видит
+операцию с текстом банка, свои счета и статус сверки → отметка разбора. Платёж, который назвал сам банк
+(`bank_rule`), до модели не доходит.
 """
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -17,11 +16,9 @@ from vera_shared.finance.recipient_name import seller_name
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
-    agent,
     bank_rule,
     own_transfer,
     pair_questions,
-    resume,
     review_assess,
     review_memory,
     review_propose,
@@ -34,47 +31,35 @@ from dashboard.console.financier.gate import (
     MODEL,
     NO_DATA,
     OWN_TRANSFER,
+    TRANSACTION,
     UNDONE,
     WAIT,
-    Gate,
+    Deferred,
+    Engine,
     by_group,
-    exhausted,
     rules_version,
 )
-from dashboard.console.financier.handoff import TRANSACTION, Handoff
 from dashboard.console.financier.matching import account_group
 from dashboard.console.financier.minimal import plan_fields, tx_fields
 from dashboard.console.financier.tools import Ctx, plain
 
 
-def model_event(tx: dict[str, Any], found: review_assess.Assessment, similar: dict[str, Any] | None, *,
-                texts: bool = False) -> dict[str, Any]:
-    event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(found.linked), texts=texts),
-             "candidate_plan_item": plan_fields(found.item), "vera_reconciliation": found.vera}
+def model_event(tx: dict[str, Any], found: review_assess.Assessment, similar: dict[str, Any] | None,
+                accounts: list[dict[str, Any]]) -> dict[str, Any]:
+    event = {"task": "explain_transaction", "transaction": tx_fields(tx, receipt=bool(found.linked)),
+             "own_accounts": accounts, "candidate_plan_item": plan_fields(found.item), "vera_reconciliation": found.vera}
     if similar:
         event["similar_transactions"] = {k: v for k, v in similar.items() if k != "tx_ids"}
     return event
 
 
-async def _hand_over(tx: dict[str, Any], engine: Handoff, found: review_assess.Assessment) -> None:
-    if exhausted(await review_memory.seen(await review_memory.failure_subject(tx["id"]))):
-        raise RuntimeError("financier review attempts are used up")
-    await engine.put(TRANSACTION, f"tx:{tx['id']}:{found.print}", {"tx_id": tx["id"]})
-    raise resume.Deferred
-
-
-async def _judge(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff, found: review_assess.Assessment,
-                 similar: dict[str, Any] | None) -> None:
-    if isinstance(ask, Handoff):
-        await _hand_over(tx, ask, found)
-    if isinstance(ask, resume.Broker):
-        ask.context = suggestions.fingerprint(ask.context, found.print, found.linked)
-    scoped = replace(ctx, tx_id=tx["id"], reconciliation=plain(found.vera), similar=plain(similar))
-    result = await agent.run(plain(model_event(tx, found, similar)), scoped, ask, rules=found.policy.prompt)
-    if result.outcome != "done" or not result.summary.strip():
-        raise RuntimeError("financier model review did not produce a result")
-    found.out["agent"], found.out["model"] = result.outcome, result.model
-    found.out["suggested"] += sum(1 for c in result.calls if c.startswith("suggest.") or c == "owner.ask")
+async def _hand_over(tx: dict[str, Any], engine: Engine, found: review_assess.Assessment, group: str | None) -> None:
+    """Модель зовёт роль движка. После сбоя разбор ждёт паузы и повторяется, предела попыток нет."""
+    if not review_memory.failing(await review_memory.seen(await review_memory.failure_subject(tx["id"])), utc_naive_now()):
+        await engine.put(TRANSACTION, f"tx:{tx['id']}:{found.print}", {"tx_id": tx["id"]})
+        if group:
+            engine.busy.add(group)
+    raise Deferred
 
 
 async def settle(tx: dict[str, Any], found: review_assess.Assessment, mark: str, at: datetime) -> None:
@@ -110,24 +95,25 @@ async def join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any]
     await pair_questions.close_covered(tx["id"], utc_naive_now())
 
 
-async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
-                    gate: Gate | None = None) -> dict[str, Any]:
+async def review_tx(tx: dict[str, Any], ctx: Ctx, engine: Engine | None = None) -> dict[str, Any]:
+    """`engine` — куда отдать разбор модели; None: только код."""
     started = utc_naive_now()
     found = await review_assess.assess(tx, ctx)
     out, receipt_ids = found.out, {e["event_id"] for e in found.linked}
     subject = f"tx:{tx['id']}"
     previous = await review_memory.seen(subject)
+    backlog = bool(engine and engine.backlog)
     if review_memory.settled(previous, found.print):
         out["skipped"] = True
-        if gate is not None and previous["outcome"] == "done":
+        if backlog:
             await review_memory.remember(subject, previous["fingerprint"], "done", at=started)
         await review_memory.remember_receipts(tx["id"], receipt_ids, found.print)
         await bank_rule.remember(tx, out["bank_rule"])
         return out
     if out["bank_rule"]:
-        out["reason"], ask = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
-    elif ask is not None and gate is None and not (out["explained"] or found.evidence or found.code) and await text_questions.settles(tx):
-        out["reason"], ask = NO_DATA, None  # в очереди старых операций то же самое решает `gate.by_code`
+        out["reason"], engine = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
+    elif engine and not backlog and not (out["explained"] or found.evidence or found.code) and await text_questions.settles(tx):
+        out["reason"], engine = NO_DATA, None  # в очереди старых операций то же самое решает `gate.by_code`
     out["suggested"] = await review_propose.propose(tx, found)
     mark = "d"
     if found.transfer:
@@ -136,24 +122,21 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         out["reason"] = UNDONE
     elif found.code:
         out["reason"] = out["reason"] or BY_CODE
-    elif not out["explained"] and ask is not None:
-        resumed = isinstance(ask, resume.Broker) and bool(ask.steps)
-        decision, similar = (await gate.decide(tx, ctx.refs, found, resumed=resumed) if gate
-                             else await by_group(tx, ctx.refs, found))
+    elif not out["explained"] and engine is not None:
+        decision, similar = await (engine.decide if backlog else by_group)(tx, ctx.refs, found)
+        group = None if found.evidence else account_group(tx)
+        if decision == MODEL and group in engine.busy:  # разбор группы уже у модели: один на всех похожих
+            if not backlog:
+                raise Deferred
+            decision = WAIT
         out["reason"] = None if decision == MODEL else decision
         if decision == WAIT:
             return out
         if decision == MODEL:
-            if gate:
-                async with gate.model(found):
-                    await _judge(tx, ctx, ask, found, similar)
-            else:
-                await _judge(tx, ctx, ask, found, similar)
-                if similar:  # следующие операции группы войдут в этот же вопрос
-                    await review_memory.remember(account_group(tx), rules_version(found.policy), "done")
-        if decision == KNOWN and similar:
-            await join_group(tx, ctx.refs, similar)
-        if decision in (MODEL, KNOWN):
+            await _hand_over(tx, engine, found, group)
+        if decision == KNOWN:
+            if similar:
+                await join_group(tx, ctx.refs, similar)
             mark = f"m{rules_version(found.policy)}"
     await settle(tx, found, mark, started)
     return out

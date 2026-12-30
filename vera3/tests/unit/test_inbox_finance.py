@@ -20,6 +20,13 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
+
+@pytest.fixture(autouse=True)
+def without_the_financier(monkeypatch):
+    """Финансист включён по умолчанию и читает свои таблицы; здесь проверяется лента без него."""
+    monkeypatch.setenv("FINANCIER", "off")
+
+
 DDL = (
     "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, source TEXT, name TEXT, provider_ref TEXT)",
     "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, op_type TEXT, at TIMESTAMP,"
@@ -169,8 +176,8 @@ async def test_feed_row_has_transaction_action_and_flag(sqlite_db, monkeypatch):
     rows = await finance_rows.rows("", "", "")
     assert len(rows) == 3 and all(r["mark"]["tx_id"] and r["id"].startswith("tx:") for r in rows)
     assert await finance_rows.rows("telegram", "", "") == []
-    monkeypatch.setenv("FINANCE_INBOX", "both")  # неверное значение — как off на показе, ленту не ломаем
-    assert await finance_rows.rows("", "", "") == []
+    monkeypatch.setenv("FINANCE_INBOX", "both")  # неверное значение действует как значение по умолчанию: on
+    assert await finance_rows.rows("", "", "") == rows
 
 
 async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatch):
@@ -216,10 +223,12 @@ async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatc
 
 
 async def test_flag_validation_and_off_tick(sqlite_db, monkeypatch):
-    monkeypatch.delenv("FINANCE_INBOX", raising=False)
+    monkeypatch.setenv("FINANCE_INBOX", "off")
     assert enabled() is False and await finance_worker.tick() == 0
+    monkeypatch.delenv("FINANCE_INBOX")
+    assert enabled() is True  # по умолчанию операции попадают во Входящие
     monkeypatch.setenv("FINANCE_INBOX", "both")
-    assert enabled() is False
+    assert enabled() is True  # неверное значение действует как значение по умолчанию
 
 
 def test_summary_sign():
@@ -291,8 +300,10 @@ async def test_feed_end_to_end_tiles_counts_and_filters(sqlite_db, monkeypatch):
     assert not [m for m in (await feed.inbox("", "open", "", ""))["items"] if m["source"] == "finance"]  # фильтр задач
     assert not [m for m in (await feed.inbox("", "", "", "", owner="claude"))["items"] if m["source"] == "finance"]
     monkeypatch.setenv("FINANCE_INBOX", "both")
-    broken = await feed.inbox("", "", "", "")  # неверный флаг не ломает ленту
-    assert broken["items"] and not any(t["id"] == "finance" for t in broken["sources"])
+    broken = await feed.inbox("", "", "", "")  # неверный флаг не ломает ленту и действует как on
+    assert broken["items"] and any(t["id"] == "finance" for t in broken["sources"])
+    monkeypatch.setenv("FINANCE_INBOX", "off")
+    assert not any(t["id"] == "finance" for t in (await feed.inbox("", "", "", ""))["sources"])
 
 
 async def test_feed_finance_rows_match_reaction_and_waiting_filters(sqlite_db, monkeypatch):

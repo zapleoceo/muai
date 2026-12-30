@@ -12,7 +12,7 @@ from pathlib import Path
 import asyncpg
 import pytest
 import pytest_asyncio
-from dashboard.console.financier import deps, deps_io, review_memory
+from dashboard.console.financier import deps, deps_io
 from dashboard.console.studio_team import state as st
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -121,9 +121,10 @@ async def test_financier_recovers_low_inbox_id_after_migration(db, monkeypatch):
     try:
         await _apply(conn, schema)
         assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [1, 3]
-        await conn.execute(
-            "INSERT INTO financier_seen VALUES ('inbox:1', 'fixture', $1, 'error', now())",
-            review_memory.MAX_ATTEMPTS)
+        await conn.execute("INSERT INTO financier_seen VALUES ('inbox:1', 'fixture', 9, 'error', now())")
+        assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [1, 3]  # сбой разбор не заканчивает
+        assert await deps_io.inbox_count() == 2
+        await conn.execute("UPDATE financier_seen SET outcome = 'done', attempts = 0 WHERE subject = 'inbox:1'")
         assert [item["id"] for item in await deps_io.finance_inbox(after_id=2)] == [3]
         assert await deps_io.inbox_count() == 1
     finally:
@@ -153,9 +154,9 @@ async def test_108_suggestion_guards(db):
 @pytest.mark.asyncio
 async def test_postgres_event_before_posting(db, monkeypatch):
     from datetime import date, datetime
-    from unittest.mock import AsyncMock
 
     from dashboard.console.financier import event_queue, event_review
+    from dashboard.console.financier.gate import Engine
     from dashboard.console.financier.tools import Ctx
     from vera_shared.db.models import EventRow
     from vera_shared.db.models_console import ConsoleStudioItemRow
@@ -184,10 +185,12 @@ async def test_postgres_event_before_posting(db, monkeypatch):
             session.add(InboxItemRow(source_kind="event", source_ref="81", reaction="to_finance", status="decided"))
             session.add(EventMoneyRow(event_id=81, amount=25, currency="USD", occurred_at=now))
         ctx = Ctx(set(), date(2026, 12, 20))
-        ask = AsyncMock(return_value=('{"decision":"include","reason":"verified"}', {}))
-        assert await event_review.review_events(ctx, ask, 2) == (1, 0)
-        assert await event_review.review_events(ctx, ask, 2) == (0, 0)
+        handed = await event_review.handover(81)
+        assert isinstance(await event_review.question(handed.row, handed.policy, ctx), list)  # решает модель
+        # Ответ модели записывает роль движка (`engine_role._decided`); её ходы — в test_financier_engine_pg.
+        assert await event_review.save(handed.row, handed.policy, handed.previous, ("include", "verified"))
+        assert (await event_review.handover(81)).decided
+        assert await event_review.review_events(ctx, Engine(), 2, set()) == (0, 0)  # решено: к модели не идёт
         assert "verified" in (await event_queue.event_results([81]))[81]
-        ask.assert_awaited_once()
     finally:
         await engine.dispose()

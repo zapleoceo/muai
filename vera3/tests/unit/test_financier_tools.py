@@ -1,4 +1,4 @@
-"""F8: модели — только чтение и предложения; события — только текущей операции; поля — минимальные."""
+"""F8: модель читает, предлагает и записывает вид операции; события — только текущей операции; тексты банка целиком."""
 from datetime import timedelta
 from decimal import Decimal
 
@@ -25,10 +25,10 @@ CTX = tools.Ctx(REFS, TODAY)
 CUR = tools.Ctx(REFS, TODAY, tx_id=1)
 
 
-async def test_catalog_has_no_money_writes_and_no_raw_context():
+async def test_catalog_has_one_record_tool_and_no_raw_context():
     names = {t["name"] for t in tools.catalog()}
     assert {"tx.get", "tx.search", "balances.get", "fx.rate", "vera.receipts", "vera.event", "obligation.find",
-            "plan.open", "forecast.compute", "owner.ask", "suggest.plan_paid", "suggest.explanation",
+            "plan.open", "forecast.compute", "owner.ask", "tx.record", "suggest.plan_paid", "suggest.explanation",
             "suggest.obligation"} == names
     assert not names & {"plan.mark_paid", "tx.link_event", "tx.explain", "vera.context_event", "vera.search"}
 
@@ -41,7 +41,7 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
                                       {**PLAN_ITEM, "id": 33, "amount": None}]),
             fake_f5([Rule(3, "netflix", "Подписка")]))
     found = await tools.call("tx.search", {"counterparty": "sim", "days": 3}, CTX)
-    assert [t["id"] for t in found] == [1] and "description" not in found[0]
+    assert [t["id"] for t in found] == [1] and (found[0]["op_type"], found[0]["description"]) == ("statement", None)
     assert (await tools.call("tx.get", {}, CUR))["counterparty"] == "SIM client"
     assert await tools.call("tx.get", {"tx_id": 3}, CTX) == {"error": "OutOfScope"}  # чужой счёт
     assert len(await tools.call("balances.get", {}, CTX)) == 1
@@ -50,7 +50,7 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
     for other in (77, 78, 79, 12345):  # кандидат, скрытое, чужой суммы, неизвестное — без данных
         assert await tools.call("vera.event", {"event_id": other}, CUR) == {"error": "not_linked"}
     assert [o["id"] for o in await tools.call("obligation.find", {"query": "sim"}, CTX)] == [9]
-    assert "terms" not in (await tools.call("obligation.find", {}, CTX))[0]
+    assert (await tools.call("obligation.find", {}, CTX))[0]["terms"] == "500 в месяц"
     assert len(await tools.call("plan.open", {}, CTX)) == 3
     assert await tools.call("suggest.plan_paid", {"item_id": 31, "why": "SIM"}, CUR) is True
     assert await tools.call("suggest.plan_paid", {"item_id": 31}, CTX) == {"error": "not_linked"}
@@ -64,7 +64,7 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
     assert await suggestions.count() == 4
     await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1, 77, 'receipt', 1, 'owner')")  # связь владельца
     receipts = await tools.call("vera.receipts", {}, CUR)
-    assert [(e["event_id"], e["linked"]) for e in receipts] == [(77, True)] and "excerpt" not in receipts[0]
+    assert [(e["event_id"], e["linked"], e["excerpt"]) for e in receipts] == [(77, True, "скрин перевода")]
     assert (await tools.call("vera.event", {"event_id": 77}, CUR))["origin"] == "media"
     outlook = await tools.call("forecast.compute", {"days": 30}, CTX)
     assert outlook["by_currency"]["USD"]["net"] == "480"
@@ -72,6 +72,27 @@ async def test_read_and_suggestion_tools(sqlite_db, monkeypatch):
     assert (await tools.call("fx.rate", {"base": "EUR", "quote": "USD"}, CTX))["rate"] is None
     assert await tools.call("vera.event", {}, CUR) == {"error": "KeyError"}
     assert await tools.call("no.such", {}, CTX) == {"error": "UnknownTool"}
+
+
+async def test_record_without_the_explanations_switch_is_a_suggestion(sqlite_db, monkeypatch):
+    """FINANCE_EXPLAIN=off: вид операции не записывается, владельцу остаётся предложение."""
+    monkeypatch.delenv("FINANCE_EXPLAIN", raising=False)
+    await seed_ledger(sqlite_db)
+    await ddl(sqlite_db, PLAN_DDL + F5_DDL)
+    await create_tables()
+    install(monkeypatch)
+    assert await tools.call("tx.record", {"kind": "income"}, CTX) == {"error": "not_linked"}
+    assert await tools.call("tx.record", {"kind": "expense", "category": "Еда"}, CUR) == {"error": "ValueError"}  # приход
+    assert await tools.call("tx.record", {"kind": "gift"}, CUR) == {"error": "ValueError"}
+    writes = []
+    queued = tools.Ctx(REFS, TODAY, tx_id=1, writes=writes)
+    assert await tools.call("tx.record", {"kind": "income", "category": " Оплата  проекта "}, queued) is True
+    assert [(w["kind"], w["payload"]) for w in writes] == [
+        ("explanation", {"explanation": "Оплата проекта", "source": "agent"})]
+    assert await suggestions.count() == 0  # движок пишет предложение вместе с итогом разбора
+    assert await tools.call("tx.record", {"kind": "income", "category": "Оплата проекта"}, CUR) is True
+    (row,) = await suggestions.open_list()
+    assert (row["kind"], row["tx_id"], row["payload"]["source"]) == ("explanation", 1, "agent")
 
 
 async def test_forecast_without_rate_has_no_usd_total(sqlite_db, monkeypatch):

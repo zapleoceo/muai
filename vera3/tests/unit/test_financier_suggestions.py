@@ -1,4 +1,6 @@
 """F8: предложения владельцу — повтор и отказ не создают их снова; операция, платёж и чек заняты не дважды."""
+from datetime import timedelta
+
 import pytest
 from dashboard.console import actions
 from dashboard.console.financier import api, review_memory, suggestions
@@ -45,15 +47,22 @@ async def test_guards_and_owner_rejection(sqlite_db):
     assert await suggestions.count("plan_paid") == 1 and await suggestions.count() == 2
 
 
-async def test_seen_memory_and_attempts(sqlite_db):
+async def test_seen_memory_and_pause_after_failures(sqlite_db):
     await create_tables()
     assert not review_memory.settled(None, "p")
     await review_memory.remember("tx:1", "p", "error")
     await review_memory.remember("tx:1", "p", "error")
     assert (await review_memory.seen("tx:1"))["attempts"] == 2
     assert not review_memory.settled(await review_memory.seen("tx:1"), "p")
-    await review_memory.remember("tx:1", "p", "error")
-    assert review_memory.settled(await review_memory.seen("tx:1"), "p")  # сдались после MAX_ATTEMPTS
+    for _ in range(8):
+        await review_memory.remember("tx:1", "p", "error")
+    failed = await review_memory.seen("tx:1")
+    assert failed["attempts"] == 10 and not review_memory.settled(failed, "p")  # сбой разбор не заканчивает
+    since = failed["updated_at"]
+    assert review_memory.failing(failed, since + timedelta(minutes=29))
+    assert not review_memory.failing(failed, since + timedelta(minutes=30))  # пауза растёт до получаса
+    assert [review_memory.pause(n) for n in (1, 2, 3)] == [timedelta(minutes=m) for m in (1, 2, 4)]
+    assert not review_memory.resting(0, since, since)
     await review_memory.remember("tx:1", "q", "done")
     memory = await review_memory.seen("tx:1")
     assert memory["attempts"] == 0 and review_memory.settled(memory, "q") and not review_memory.settled(memory, "new")

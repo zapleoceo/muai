@@ -5,12 +5,10 @@ from datetime import timedelta
 import pytest
 from dashboard.console.department import roles
 from dashboard.console.financier import (
-    backlog,
     backlog_reads,
     bank_rule,
     engine_role,
     journal,
-    passes,
     suggestion_groups,
     suggestions,
     text_questions,
@@ -26,7 +24,9 @@ from test_financier_backlog import (  # noqa: F401 — фикстуры
     DONE,
     _add,
     _answer,
+    _daily,
     _model,
+    _run,
     clock,
     queue,
 )
@@ -53,7 +53,7 @@ def _ids(row):
 
 
 async def _pass(ask=None):
-    return await backlog.backlog_pass(CTX, ask)
+    return await _run(CTX, ask)
 
 
 async def test_the_bank_names_charges_and_a_jar(queue):  # noqa: F811
@@ -410,12 +410,12 @@ async def test_a_fresh_purchase_without_a_merchant_does_not_reach_the_model(queu
     ask, calls = _model(DONE)
     done = await engine_role._prepare_operation({"data": {"payload": {"tx_id": 2, "backlog": False}}}, CTX)
     assert isinstance(done, roles.Done)
-    assert (await passes.daily_pass(CTX, ask))["failed"] == 0 and not calls
+    assert (await _daily(CTX, ask))["failed"] == 0 and not calls
     await _pass(ask)
     assert [_ids(row) for row in await _open()] == [[1, 3], [2]] and not calls
     monkeypatch.setenv("FINANCIER_BACKLOG", "off")
     await _text(queue, 4, at=FRESH)
-    await passes.daily_pass(CTX, ask)
+    await _daily(CTX, ask)
     assert calls  # без очереди вопрос задать некому: прежний путь
 
 

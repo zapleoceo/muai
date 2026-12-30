@@ -6,7 +6,8 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
-from dashboard.console.financier import agent, deps_ledger, event_review
+from dashboard.console.department import role_worker
+from dashboard.console.financier import agent, deps_ledger, engine_role, event_review
 from dashboard.console.financier.minimal import plan_fields, tx_fields
 from vera_shared.llm.redact_boundary import masked_json
 from vera_shared.redact_view import MASK, redact_view
@@ -29,10 +30,7 @@ def _data(name: str, title: str) -> dict:
     return {"tx": tx_fields({**TX, "counterparty_raw": name}), "plan": plan_fields({**PLAN, "title": title})}
 
 
-@pytest.mark.parametrize("runtime", [True, False])
-def test_secret_in_a_name_is_hidden_and_the_rest_stays(runtime, monkeypatch):
-    if not runtime:
-        monkeypatch.setattr(agent.deps, "prompt_runtime", lambda: None)
+def test_secret_in_a_name_is_hidden_and_the_rest_stays():
     data = json.loads(json.dumps(_data(DIRTY, DIRTY), default=str))
     for messages in (agent.build_messages(data), agent.exchange("{}", "tx.get", data)):
         assert C not in json.dumps(messages, ensure_ascii=False)
@@ -50,18 +48,14 @@ def test_ordinary_names_sums_and_numbers_are_the_same(name):
 
 
 @pytest.mark.asyncio
-async def test_broker_gets_messages_through_the_boundary():
-    sent = []
-
-    async def send(**kwargs):
-        sent.append(kwargs["messages"])
-        return "{}", {}
-
-    turns = [*agent.build_messages({"id": 1}), {"role": "assistant", "content": DIRTY},
-             *agent.exchange("{}", "tx.get", _data(DIRTY, "Аренда"))]
-    await agent.resume.Broker(send, "chat:fast", "financier")(turns)
-    assert C not in json.dumps(sent, ensure_ascii=False)
-    assert sent[0][-1] == turns[-1], "готовый JSON второй раз не маскируется"
+async def test_broker_gets_messages_through_the_boundary(sqlite_db):
+    """Запрос роли движка: событие и ответы инструментов закрыты до движка, он их не меняет."""
+    data = json.loads(json.dumps(_data(DIRTY, DIRTY), default=str))
+    turns = [*agent.build_messages(data), *agent.exchange("{}", "tx.get", data)]
+    request = engine_role._request({"data": {"payload": {"backlog": False}}}, turns, {})
+    post = await role_worker.payload(engine_role.ROLE, {"priority": "batch"}, request, "t")
+    assert C not in json.dumps(post, ensure_ascii=False)
+    assert post["messages"][1:] == turns[1:], "готовый JSON второй раз не маскируется"
 
 
 @pytest.mark.asyncio

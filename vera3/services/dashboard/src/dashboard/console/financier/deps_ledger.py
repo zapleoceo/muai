@@ -10,10 +10,11 @@ from vera_shared.db.engine import get_session
 from vera_shared.events.visibility import not_hidden_sql
 from vera_shared.inbox.finance_source import POSTINGS
 from vera_shared.projects.source_identity import veranda_mail_pattern
+from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.finance import fx_repo
 from dashboard.console.financier.deps import personal_event_sql, rows
-from dashboard.console.financier.review_memory import MAX_ATTEMPTS
+from dashboard.console.financier.review_memory import rest_params, rest_sql
 
 # --- F1: операции, остатки, связи (094 на master) ---------------------------------------------
 
@@ -116,6 +117,17 @@ async def account_names(refs: set[str]) -> list[str]:
         return [str(name) for name in await s.scalars(stmt, {"refs": sorted(refs)})]
 
 
+async def own_accounts(refs: set[str]) -> list[dict[str, Any]]:
+    """Счета владельца для модели. Единственное место, где Финансист спрашивает «свой ли счёт»: сейчас это личный
+    контур (`finance.scope`), реестр счетов заменит его здесь."""
+    if not refs:
+        return []
+    stmt = text("SELECT id AS account_id, name, currency FROM fin_accounts WHERE provider_ref IN :refs ORDER BY id"
+                ).bindparams(bindparam("refs", expanding=True))
+    async with get_session() as s:
+        return rows(await s.execute(stmt, {"refs": sorted(refs)}))
+
+
 async def transactions_with_new_receipts(refs: set[str], since: date, limit: int) -> list[int]:
     """Find reviewed postings with confirmed Vera receipts that have yet to be reviewed."""
     if not refs:
@@ -132,12 +144,12 @@ async def transactions_with_new_receipts(refs: set[str], since: date, limit: int
             " AND NOT EXISTS (SELECT 1 FROM financier_seen known WHERE"
             " known.subject = 'receipt:' || CAST(t.id AS TEXT) || ':' || CAST(l.event_id AS TEXT))"
             " AND NOT EXISTS (SELECT 1 FROM financier_seen retry WHERE"
-            " retry.subject = 'retry:tx:' || CAST(t.id AS TEXT) AND retry.attempts >= :attempts)"
+            f" retry.subject = 'retry:tx:' || CAST(t.id AS TEXT) AND {rest_sql('retry')})"
             " ORDER BY t.id LIMIT :limit"
         ).bindparams(bindparam("refs", expanding=True), bindparam("kinds", expanding=True))
         return list((await s.execute(stmt, {
             "refs": sorted(refs), "kinds": list(POSTINGS), "since": since, "limit": limit,
-            "attempts": MAX_ATTEMPTS, "veranda_mail_pattern": veranda_mail_pattern(),
+            **rest_params(utc_naive_now()), "veranda_mail_pattern": veranda_mail_pattern(),
         })).scalars())
 
 

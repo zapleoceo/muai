@@ -124,15 +124,17 @@ async def test_classify_refuses_outside_contour_and_empty(sqlite_db):
     assert await feed.review_count(REFS) == 4
 
 
-async def test_flag_off_by_default(monkeypatch, sqlite_db):
+async def test_flag_on_by_default_and_off_by_the_switch(monkeypatch, sqlite_db):
     monkeypatch.delenv("FINANCE_FEED", raising=False)
+    assert feed.enabled() is True
+    monkeypatch.setenv("FINANCE_FEED", "bogus")
+    assert feed.enabled() is True  # неверное значение — умолчание
+    monkeypatch.setenv("FINANCE_FEED", "off")
     assert feed.enabled() is False
     assert await feed_api.state() == {"enabled": False}
     with pytest.raises(HTTPException) as err:
         feed_api._on()
     assert err.value.status_code == 404
-    monkeypatch.setenv("FINANCE_FEED", "bogus")
-    assert feed.enabled() is False
 
 
 async def test_api_on(monkeypatch, sqlite_db):

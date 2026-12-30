@@ -21,6 +21,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстура clock
     DONE,
     _add,
     _model,
+    _run,
     clock,
 )
 from test_financier_owner_rules import (  # noqa: F401 — фикстура rules_db
@@ -61,7 +62,7 @@ async def _applied(db, clock, ask=None):  # noqa: F811
     await _answer(db, 1, "Продукты", NOW)
     await _add(db, 2, name="Shop One", at="2026-12-19 10:30:00")
     clock.now = NOW + 60 * HOUR
-    return await backlog.backlog_pass(CTX, ask)
+    return await _run(CTX, ask)
 
 
 async def test_new_operation_is_written_without_offer_or_question(auto_db, clock):  # noqa: F811
@@ -86,14 +87,14 @@ async def test_undone_operation_returns_to_the_owner_as_a_question(auto_db, cloc
     progress = await backlog_queue.progress(CTX.refs, state["rules_version"], clock.now)
     assert progress["reasons"] == {"undone": 1}
     clock.now += HOUR
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"undone": 1}
+    assert (await _run(CTX, ask))["result"] == {"undone": 1}
     row, = await suggestions.open_list()
     assert (row["kind"], row["tx_id"], row["payload"]["source"]) == ("question", 2, "undone")
     assert "Shop One" in row["payload"]["question"] and not calls
     progress = await backlog_queue.progress(CTX.refs, state["rules_version"], clock.now)
     assert (progress["done"], progress["asked"], progress["left"]) == (1, 1, 0)
     clock.now += HOUR
-    await backlog.backlog_pass(CTX, ask)  # повтор: вопрос тот же, правило не вернулось
+    await _run(CTX, ask)  # повтор: вопрос тот же, правило не вернулось
     assert [r["id"] for r in await suggestions.open_list()] == [row["id"]]
     assert await explain_view.explanation_of(2) is None
 

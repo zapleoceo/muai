@@ -99,18 +99,17 @@
 | `MCP_EVENTS_DELIVERY` | toggle | `on` | on, off | постоянный | mcp | Доставка событий подписчикам MCP. |
 | `TELEGRAM_DUET_SETUP` | toggle | `off` | on, off | постоянный | mcp | Регистрация клиента Telegram для Дуэта. |
 | `FINANCE_SYNC` | mode | `inproc` | inproc, service | постоянный | dashboard, finance | Где идёт синхронизация Mono и Bybit: Пульт или vera3-finance. |
-| `FINANCE_READ` | mode | `kv` | kv, shadow, pg_fallback | 2027-03-31 | dashboard | Откуда читать ручные записи. |
-| `FINANCE_FEED` | toggle | `off` | on, off | постоянный | dashboard | Лента операций в Пульте. |
-| `FINANCE_INBOX` | toggle | `off` | on, off | постоянный | dashboard | Операции попадают во Входящие. |
+| `FINANCE_READ` | mode | `pg_fallback` | kv, shadow, pg_fallback | 2027-03-31 | dashboard | Откуда читать ручные записи. |
+| `FINANCE_FEED` | toggle | `on` | on, off | постоянный | dashboard | Лента операций в Пульте. |
+| `FINANCE_INBOX` | toggle | `on` | on, off | постоянный | dashboard | Операции попадают во Входящие. |
 | `FINANCE_EXPLAIN` | toggle | `off` | on, off | постоянный | dashboard, finance | Объяснения операций. |
 | `FINANCE_BYBIT_LEDGER` | toggle | `off` | on, off | постоянный | dashboard | История биржи Bybit в цикле Пульта. |
 | `FINANCE_BYBIT_BACKFILL_DAYS` | number | `365` | число | постоянный | dashboard, finance | Глубина истории Bybit, дней. |
 | `FINANCE_OBLIGATIONS_IMPORT` | mode | `dry-run` | dry-run, apply | 2027-03-31 | dashboard | Разовый перенос обязательств. |
 | `VERA_FINANCE_CALENDAR_NIGHTLY` | toggle | `off` (compose: `1`) | on, off | постоянный | dashboard | Ночной пересчёт финансового календаря. |
-| `FINANCIER` | toggle | `off` | on, off | постоянный | dashboard, finance | Агент Финансист. |
-| `FINANCIER_ENGINE` | toggle | `off` | on, off | 2027-03-31 | dashboard, finance | Вопросы Финансиста ведёт движок департамента. |
-| `FINANCIER_BACKLOG` | toggle | `off` | on, off | постоянный | dashboard, finance | Финансист разбирает старые операции. |
-| `FINANCIER_NIGHT_HOUR` | number | `3` | число | постоянный | dashboard, finance | Час ночного прохода Финансиста. |
+| `FINANCIER` | toggle | `on` | on, off | постоянный | dashboard | Агент Финансист. |
+| `FINANCIER_BACKLOG` | toggle | `on` | on, off | постоянный | dashboard | Финансист разбирает старые операции. |
+| `FINANCIER_NIGHT_HOUR` | number | `3` | число | постоянный | dashboard | Час ночного прохода Финансиста. |
 | `D3_RECEIPTS` | toggle | `off` | on, off | постоянный |  | Разрешает записать связи чеков. **Не передан скриптам:** задаётся в команде `scripts/finance_receipt_match.py`. |
 | `AGENT_QUEUES` | text | `off` | текст | постоянный | gateway, mcp, brain-triage, brain-search | Очереди агентов Брокера: `on` — все, иначе имена через запятую. **Не передан dashboard:** вызовы идут по capability, названные на проде очереди она не зовёт. **Не передан dispatcher:** вызовы идут по capability, названные на проде очереди она не зовёт. **Не передан bot-telegram:** вызовы идут по capability, названные на проде очереди она не зовёт. **Не передан finance:** вызовы идут по capability, названные на проде очереди она не зовёт. **Не передан media-worker:** вызовы идут по capability, названные на проде очереди она не зовёт. |
 | `MEMORY_MODELS` | toggle | `off` | on, off | постоянный | gateway, mcp, brain-search | Модели памяти. |

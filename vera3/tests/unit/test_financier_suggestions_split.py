@@ -34,6 +34,11 @@ FUNCTIONS = {
         "share_answer": ["group", "answer"],
     },
     "review_memory": {
+        "pause": ["attempts"],
+        "resting": ["attempts", "since", "now"],
+        "failing": ["memory", "now"],
+        "rest_sql": ["alias"],
+        "rest_params": ["now"],
         "remember_receipts": ["tx_id", "event_ids", "print_"],
         "reviewed_by_code": ["subjects"],
         "seen": ["subject"],
@@ -53,10 +58,10 @@ FUNCTIONS = {
         "propose": ["tx", "found"],
     },
     "review": {
-        "model_event": ["tx", "found", "similar", "texts"],
+        "model_event": ["tx", "found", "similar", "accounts"],
         "settle": ["tx", "found", "mark", "at"],
         "join_group": ["tx", "refs", "similar"],
-        "review_tx": ["tx", "ctx", "ask", "gate"],
+        "review_tx": ["tx", "ctx", "engine"],
     },
 }
 # Прежняя внутренняя функция, которую теперь зовёт соседний модуль: тело то же, имя без «_».
@@ -66,12 +71,12 @@ CLASSES = {"suggestions": {"Changed"}, "suggestion_groups": {"GroupAnswer"}, "re
 OWNED = {
     "KINDS": "suggestions", "RULE_PREFIX": "suggestions", "_insert": "suggestions",
     "_about": "suggestion_groups",
-    "MAX_ATTEMPTS": "review_memory", "RETRY_AFTER": "review_memory", "_core": "review_memory",
+    "_STEPS": "review_memory", "_core": "review_memory",
     "PLAN_HORIZON": "review_assess", "_plan_candidate": "review_assess", "_vera_check": "review_assess",
     "_claimed": "review_assess",
     "PLAN_CONFIDENCE": "review_propose", "RECEIPT_CONFIDENCE": "review_propose", "_suggest": "review_propose",
     "_ask_undone": "review_propose",
-    "_hand_over": "review", "_judge": "review", "_ask_rest": "review",
+    "_hand_over": "review", "_ask_rest": "review",
 }
 FORMER = {"suggestions": ("suggestions", "suggestion_groups", "review_memory"),
           "review": ("review", "review_assess", "review_propose")}
@@ -93,7 +98,7 @@ def test_every_external_function_kept_its_parameters_and_lives_in_one_module():
         assert set(_own(_module(name), inspect.isclass)) == CLASSES.get(name, set()), name
     for old, parts in FORMER.items():
         names = [function for part in parts for function in FUNCTIONS[part]]
-        assert len(names) == len(set(names)) == {"suggestions": 27, "review": 8}[old]  # столько было у прежнего файла
+        assert len(names) == len(set(names)) == {"suggestions": 32, "review": 8}[old]  # прежние 27 и 8, плюс пять функций паузы после сбоя
 
 
 def test_no_module_passes_on_names_of_another():

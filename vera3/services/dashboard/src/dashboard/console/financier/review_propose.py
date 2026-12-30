@@ -42,7 +42,7 @@ async def _suggest(tx: dict[str, Any], item: Any, events: list[dict[str, Any]], 
         event = events[0]
         made.append(await suggestions.suggest(
             "event_link", f"{tx['id']}:{event['event_id']}", {"origin": event.get("origin"),
-                                                              "excerpt": (event.get("excerpt") or "")[:300]},
+                                                              "excerpt": event.get("excerpt") or ""},
             tx_id=tx["id"], target_id=event["event_id"], confidence=RECEIPT_CONFIDENCE))
     return sum(1 for m in made if m is True)
 

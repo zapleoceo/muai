@@ -1,8 +1,9 @@
 """Финансист as an engine role: the model turns of the passes, one event per operation or inbox handoff.
 
-`prepare` and `apply` may repeat and write nothing. A proposal passes the same checks as before and is stored in
-`Done.effect` together with the review mark. The role is private: the engine erases the texts at the end, and the
-outcome and the reasons written here name no person and no sum.
+`prepare` and `apply` may repeat and write nothing. A proposal, a question and the record of the kind of the
+operation (`tx.record`) are stored in `Done.effect` together with the review mark. An unusable answer asks the model
+again after the pause of the engine, without a limit of repeats. The role is private: the engine erases the texts at
+the end, and the outcome and the reasons written here name no person and no sum.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from vera_shared.llm.agent_registry import CATALOG
+from vera_shared.llm.redact_boundary import redact_messages
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.department import roles
@@ -21,7 +23,7 @@ from dashboard.console.financier import (
     deps_ledger,
     event_review,
     flag,
-    resume,
+    pair_questions,
     review,
     review_assess,
     review_memory,
@@ -31,9 +33,8 @@ from dashboard.console.financier import (
     text_questions,
     tools,
 )
+from dashboard.console.financier.gate import BACKLOG, EVENT, ID, by_group, rules_version
 from dashboard.console.financier.gate import KNOWN as GROUP
-from dashboard.console.financier.gate import by_group, rules_version
-from dashboard.console.financier.handoff import ATTEMPT, EVENT, ID
 from dashboard.console.financier.matching import account_group
 
 Row = dict[str, Any]
@@ -59,18 +60,24 @@ async def _operation(ctx: tools.Ctx, tx_id: int) -> Row | None:
     return found[0] if found else None
 
 
-def _request(data: Row, messages: list[Row], memo: Row) -> roles.Request:
-    options: Row = {"response_format": {"type": "json_object"}, "max_tokens": 800, "temperature": 0}
+def _request(row: Row, messages: list[Row], memo: Row) -> roles.Request:
+    data = row["data"]["payload"]
+    if row.get("correction"):  # the last answer was not usable, the model is told why
+        messages = [*messages, {"role": "user", "content": f"Прошлый ответ не принят: {row['correction']}. Ответь по протоколу."}]
+    options: Row = {"response_format": {"type": "json_object"}, "temperature": 0}
     if data["backlog"]:
-        options["workflow"] = resume.BACKLOG
-    return roles.Request(messages, options, memo)
+        options["workflow"] = BACKLOG
+    return roles.Request(redact_messages(messages), options, memo)
 
 
 def _reviewed(tx: Row, found: review_assess.Assessment, mark: str, at: datetime, memo: Row | None = None) -> Effect:
     async def effect() -> None:
         await review_propose.propose(tx, found)
         for write in memo["writes"] if memo else ():
-            await suggestions.apply(write)
+            if write["kind"] != tools.RECORD:
+                await suggestions.apply(write)
+            elif await tools.record(write, set(found.refs)):  # записано: вопрос об этой операции больше не нужен
+                await pair_questions.close_single([tx["id"]], at)
         await review.settle(tx, found, mark, at)
         if memo and memo["group"]:
             await review_memory.remember(memo["group"], rules_version(found.policy), "done")
@@ -103,7 +110,7 @@ async def _begin(data: Row, ctx: tools.Ctx) -> Row | roles.Done:
     if decision == GROUP:
         return roles.Done(KNOWN, _joined(tx, found, at, similar))
     group = account_group(tx) if similar else None
-    return tools.plain({"print": found.print, "at": at.isoformat(), "event": review.model_event(tx, found, similar, texts=ctx.texts),
+    return tools.plain({"print": found.print, "at": at.isoformat(), "event": review.model_event(tx, found, similar, await deps_ledger.own_accounts(ctx.refs)),
                         "vera": found.vera, "similar": similar, "group": group, "turns": [], "writes": []})
 
 
@@ -113,57 +120,42 @@ async def _prepare_operation(row: Row, ctx: tools.Ctx) -> roles.Request | roles.
     if isinstance(memo, roles.Done):
         return memo
     policy = await review_assess.finance_policy()
-    messages = agent.build_messages(memo["event"], policy.prompt, goal=agent.GOAL_ABOVE)
-    return _request(data, [*messages, *memo["turns"]], memo)
+    messages = agent.build_messages(memo["event"], policy.prompt)
+    return _request(row, [*messages, *memo["turns"]], memo)
 
 
-async def _unusable(tx: Row, memo: Row, reason: str = UNUSABLE) -> roles.Fail:
-    """The attempt is counted where the passes look. They ask again or stop by the same rule as before."""
-    group = memo.get("group")
-    version = rules_version(await review_assess.finance_policy()) if group else ""
-
-    async def effect() -> None:
-        await review_memory.remember(await review_memory.failure_subject(tx["id"]), review_assess.tx_print(tx), "error")
-        if group:
-            await review_memory.remember(group, version, "error")
-    return roles.Fail(ATTEMPT + reason, effect)
-
-
-async def _apply_operation(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | roles.Fail | roles.Again:
+async def _apply_operation(row: Row, text: str, ctx: tools.Ctx) -> roles.Done | roles.Again:
     memo = row["memo"]
     if (tx := await _operation(ctx, row["data"]["payload"]["tx_id"])) is None:
         return roles.Done(GONE)
     if (reply := agent.parse(text)) is None:
-        return await _unusable(tx, memo)
+        return roles.Again(UNUSABLE)
     if "done" not in reply:
         name, args = agent.choice(reply)
         writes = list(memo["writes"])
         scoped = replace(ctx, tx_id=tx["id"], reconciliation=memo["vera"], similar=memo["similar"], writes=writes)
         turns = [*memo["turns"], *agent.exchange(text, name, await tools.call(name, args, scoped))]
-        if len(turns) >= 2 * agent.MAX_STEPS:
-            return await _unusable(tx, memo)
         return roles.Again(f"Инструмент {name if name in tools.BY_NAME else 'неизвестен'}",
                            memo={**memo, "turns": turns, "writes": writes})
     if not agent.summary(reply).strip():
-        return await _unusable(tx, memo)
+        return roles.Again(UNUSABLE)
     found = await review_assess.assess(tx, ctx)
     if found.print != memo["print"]:
         return roles.Again("Данные операции изменились во время разбора", memo={})
     if review_memory.settled(await review_memory.seen(f"tx:{tx['id']}"), found.print):
         return roles.Done(KNOWN)
     at = datetime.fromisoformat(memo["at"])
-    return roles.Done(f"Разобрано. Предложений и вопросов: {len(memo['writes'])}",
+    return roles.Done(f"Разобрано. Записей, предложений и вопросов: {len(memo['writes'])}",
                       _reviewed(tx, found, f"m{rules_version(found.policy)}", at, memo))
 
 
-def _decided(now: event_review.Handover, result: tuple[str, str] | None,
-             reason: str = UNUSABLE) -> roles.Done | roles.Fail:
+def _decided(now: event_review.Handover, result: tuple[str, str]) -> roles.Done:
     async def effect() -> None:
         await event_review.save(now.row, now.policy, now.previous, result)
-    return roles.Done(event_review.LABELS[result[0]], effect) if result else roles.Fail(ATTEMPT + reason, effect)
+    return roles.Done(event_review.LABELS[result[0]], effect)
 
 
-async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done | roles.Fail:
+async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done:
     data = row["data"]["payload"]
     now = await event_review.handover(data["event_id"])
     if now is None or now.decided:
@@ -173,45 +165,31 @@ async def _prepare_event(row: Row, ctx: tools.Ctx) -> roles.Request | roles.Done
         return roles.Done(GONE)
     if isinstance(asked, tuple):
         return _decided(now, asked)
-    return _request(data, asked, {"input": now.input})
+    return _request(row, asked, {"input": now.input})
 
 
-async def _apply_event(row: Row, text: str) -> roles.Done | roles.Fail:
+async def _apply_event(row: Row, text: str) -> roles.Done | roles.Again:
     now = await event_review.handover(row["data"]["payload"]["event_id"])
     if now is None or now.decided or now.input != row["memo"]["input"]:
         return roles.Done("Событие изменилось, проход поставит его заново")
     try:
         return _decided(now, event_review.verdict(text))
     except (TypeError, ValueError):
-        return _decided(now, None)
-
-
-async def _stop(row: Row, ctx: tools.Ctx) -> roles.Done | roles.Fail:
-    """The engine has no limit of repeats. The step ends here with its reason, the passes count the attempt."""
-    data, reason = row["data"]["payload"], row.get("error") or "Причина не записана"
-    if row["kind"] == EVENT:
-        now = await event_review.handover(data["event_id"])
-        return roles.Done(KNOWN) if now is None or now.decided else _decided(now, None, reason)
-    tx = await _operation(ctx, data["tx_id"])
-    return roles.Done(GONE) if tx is None else await _unusable(tx, row.get("memo") or {}, reason)
+        return roles.Again(UNUSABLE)
 
 
 async def prepare(row: Row) -> Any:
     ctx = await service.context(datetime.now(UTC))
-    if row.get("failures"):  # a failed model call is one attempt, as in the passes
-        return await _stop(row, ctx)
     return await (_prepare_event if row["kind"] == EVENT else _prepare_operation)(row, ctx)
 
 
 async def apply(row: Row, answer: roles.Answer) -> Any:
     ctx = await service.context(datetime.now(UTC))
-    if row.get("failures", 0) >= review_memory.MAX_ATTEMPTS:  # the answer is kept between these repeats
-        return await _stop(row, ctx)
     if row["kind"] == EVENT:
         return await _apply_event(row, answer.text)
     return await _apply_operation(row, answer.text, ctx)
 
 
 ROLE = roles.Role(id=ID, title=CATALOG[ID][0], queue=CATALOG[ID][2], prepare=prepare, apply=apply,
-                  enabled=flag.engine_on, intake=intake, private=True,
+                  enabled=flag.enabled, intake=intake, private=True,
                   billing="subscription_only", models=MODELS)  # it reads the texts of the operations, see `service.context`

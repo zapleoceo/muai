@@ -6,7 +6,6 @@ from decimal import Decimal
 
 import pytest
 from dashboard.console.financier import (
-    backlog,
     journal,
     one_question,
     open_questions,
@@ -22,6 +21,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстуры
     _add,
     _answer,
     _model,
+    _run,
     clock,
 )
 from test_financier_owner_rules import rules_db  # noqa: F401 — фикстура
@@ -42,7 +42,7 @@ async def _ride(db, *idents):
 
 async def _pass(clock, ask):  # noqa: F811
     clock.now += HOUR
-    return (await backlog.backlog_pass(CTX, ask))["result"]
+    return (await _run(CTX, ask))["result"]
 
 
 async def _open():
@@ -82,7 +82,7 @@ def test_sellers_of_one_intermediary_are_different_groups():
 async def test_one_seller_takes_one_model_call_and_one_question(rules_db, clock):  # noqa: F811
     await _ride(rules_db, 1, 2, 3)
     ask, calls = _model(ASK, DONE)
-    assert await _pass(clock, ask) == {"known_group": 2, "reviewed": 1} and len(calls) == 2
+    assert await _pass(clock, ask) == {"known_group": 2, "pending": 1, "wait": 2} and len(calls) == 2
     assert await _open() == [("question", (1, 2, 3))]
     await _ride(rules_db, 4)
     await _pass(clock, ask)
@@ -303,12 +303,12 @@ async def test_a_new_operation_never_pushes_out_a_hidden_one(rules_db, clock, na
         await _add(rules_db, ident, name=name.format(ident))
     await sql(rules_db, "UPDATE fin_transactions SET account_id=2 WHERE id=3")
     clock.now += HOUR
-    await backlog.backlog_pass(WIDE, ask)
+    await _run(WIDE, ask)
     await suggestions.suggest(kind, "1", {kind: "?", "source": "rule", "similar": {"tx_ids": [1, 3]}}, tx_id=1)
     await _add(rules_db, 2, name=name.format(2))
     for ctx in (CTX, CTX, WIDE, WIDE):  # счёт выпал, пришла новая операция, счёт вернулся
         clock.now += HOUR
-        await backlog.backlog_pass(ctx, ask)
+        await _run(ctx, ask)
         assert await _open() == sorted([(kind, (1, 3)), ("question", (2,))])
 
 

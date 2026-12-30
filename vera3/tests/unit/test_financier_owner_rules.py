@@ -27,6 +27,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстура clock
     DONE,
     _add,
     _model,
+    _run,
     clock,
 )
 from test_financier_passes import CTX, _sim
@@ -111,7 +112,7 @@ async def _seed_shop(db, clock):  # noqa: F811
 async def test_answer_becomes_rule_and_old_operation_is_explained_without_model(rules_db, clock):  # noqa: F811
     await _seed_shop(rules_db, clock)
     ask, calls = _model(DONE)
-    state = await backlog.backlog_pass(CTX, ask)
+    state = await _run(CTX, ask)
     assert not calls  # модель не зовётся
     assert state["result"] == {"explained": 2}  # сам ответ и старая операция того же получателя
     (rule, pattern, words, archived, version, ref, _, revoked), = await _rules(rules_db)
@@ -122,7 +123,7 @@ async def test_answer_becomes_rule_and_old_operation_is_explained_without_model(
     assert (progress["done"], progress["unknown"]) == (2, 1)  # «Shop One Plus» не затронут
     # повтор ничего не добавляет
     clock.now = NOW + 3 * HOUR
-    again = await backlog.backlog_pass(CTX, ask)
+    again = await _run(CTX, ask)
     assert again["result"] == {} and len(await _rules(rules_db)) == 1
     assert len(await suggestions.open_list()) == 1 and not calls
     # денежные факты не меняются: статус только у ответа владельца, связей и объяснений F5 нет
@@ -135,13 +136,13 @@ async def test_one_answer_covers_facebook_charges_whose_code_changes(rules_db, c
     for ident, name in enumerate(("FACEBK *AB1CD2EF42", "FACEBK *XYZKLMNP42", "FACEBK *7Q8W9ERT42", "FACEBK SHOP"), 1):
         await _add(rules_db, ident, name=name, amount=f"-{ident}", at=f"2026-01-0{ident} 09:00:00")
     ask, _ = _model('{"tool": "owner.ask", "args": {"question": "Что это?"}}', DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     asked = [r["payload"]["similar"]["tx_ids"] for r in await suggestions.open_list() if r["payload"].get("similar")]
     assert [1, 2, 3] in asked  # один вопрос на все списания
     clock.now = NOW + HOUR
     await _answer(rules_db, 1, "Реклама", clock.now)
     clock.now = NOW + 2 * HOUR
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     (rule, pattern, *_), = await _rules(rules_db)
     assert pattern == "facebk"
     assert sorted(await _offers()) == [(f"owner_rule:{rule}:{i}", i, "Реклама", 1) for i in (2, 3)]
@@ -161,19 +162,20 @@ async def test_shop_named_later_replaces_the_questions_and_an_answer_becomes_a_r
     await suggestions.ask_owner(3, {"question": "Что это?"})  # прежний вопрос об одной операции
     question = '{"tool": "owner.ask", "args": {"question": "Что за магазин?"}}'
     ask, calls = _model(question, DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     assert len(await suggestions.open_list()) == 2 and not calls  # общий без магазина и отдельный
     clock.now = NOW + 2 * HOUR
     await _shop_named_later(rules_db, 1, 2, 3)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     asked, = await suggestions.open_list()  # один вопрос на магазин, прежние закрыты кодом и остались в истории
     assert asked["payload"]["similar"]["tx_ids"] == [1, 2, 3] and len(calls) == 2
     closed = await sql(rules_db, "SELECT decided_by FROM financier_suggestions WHERE status='rejected'")
-    assert closed == [("financier:revision",)] * 2
+    # ответ модели приходит между проходами: её вопрос и прежний об одной операции сводит в общий `one_question`
+    assert closed == [("financier:revision",)] * 3 and asked["payload"]["source"] == "group"
     clock.now = NOW + 3 * HOUR
     await _answer(rules_db, 1, "Продукты", clock.now)
     clock.now = NOW + 4 * HOUR
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     assert len(calls) == 2
     (rule, pattern, words, *_), = await _rules(rules_db)
     assert (pattern, words) == ("shop one", "Продукты")
@@ -194,22 +196,22 @@ async def test_single_question_closes_only_while_the_group_covers_it(rules_db, g
 
 async def test_revoked_rule_returns_its_operations_once_and_explains_nothing_new(rules_db, clock):  # noqa: F811
     await _seed_shop(rules_db, clock)
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    await _run(CTX, _model(DONE)[0])
     (rule, *_), = await _rules(rules_db)
     clock.now = NOW + 3 * HOUR
     assert await explain_owner_rules.revoke_rule(rule) and not await explain_owner_rules.revoke_rule(rule)
     await _add(rules_db, 5, name="Shop One", amount="-4", at="2026-01-08 09:00:00")  # новая операция после отзыва
     clock.now = NOW + 4 * HOUR
     ask, calls = _model(DONE)
-    state = await backlog.backlog_pass(CTX, ask)
+    state = await _run(CTX, ask)
     # ответ владельца остался объяснением своей операции (её вход не изменился); операция 2 вернулась один раз
     # и вместе с новой ушла к модели одним разбором группы
-    assert state["result"] == {"known_group": 1, "reviewed": 1, "unchanged": 1} and len(calls) == 1
+    assert state["result"] == {"known_group": 1, "pending": 1, "unchanged": 1, "wait": 1} and len(calls) == 1
     assert await _offers() == [] and await explain_owner_rules.rules() == []
     (_, _, _, archived, version, _, _, revoked), = await _rules(rules_db)
     assert (archived, version, revoked) == (1, 1, 1)  # строка осталась в истории
     clock.now = NOW + 5 * HOUR
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {} and len(calls) == 1  # не по кругу
+    assert (await _run(CTX, ask))["result"] == {} and len(calls) == 1  # не по кругу
     history, = await explain_owner_rules.rule_history()
     assert (history["state"], history["version"]) == ("revoked", 1)
 
@@ -221,19 +223,19 @@ async def test_revocation_covers_every_same_answer_given_before_it(rules_db, clo
     ask, _ = _model(DONE)
     await _answer(rules_db, 1, "Продукты", NOW + HOUR)
     clock.now = NOW + 2 * HOUR
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     rule, = await explain_owner_rules.rules()
     await _answer(rules_db, 2, "Продукты", NOW + second_after * HOUR)
     clock.now = NOW + 3 * HOUR
     if second_after < 3:
-        await backlog.backlog_pass(CTX, ask)
+        await _run(CTX, ask)
     assert [r.id for r in await explain_owner_rules.rules()] == [rule.id]  # второго правила нет
     clock.now = NOW + 5 * HOUR
     assert await explain_owner_rules.revoke_rule(rule.id)
     await _add(rules_db, 3, name="Shop One")
     for hour in (6, 7):
         clock.now = NOW + hour * HOUR
-        await backlog.backlog_pass(CTX, ask)
+        await _run(CTX, ask)
         assert await explain_owner_rules.rules() == [] and await suggestions.open_list() == []
         found, = (await backlog_answers.answers(CTX.refs)).values()
         assert (found.tx_id, found.rejected_at, found.rest["tx_ids"]) == (2, NOW + 5 * HOUR, [3])
@@ -243,7 +245,7 @@ async def test_revocation_covers_every_same_answer_given_before_it(rules_db, clo
     found, = (await backlog_answers.answers(CTX.refs)).values()
     assert (found.tx_id, found.rejected_at, found.rest) == (3, None, None)  # операцию 4 уже объясняет правило
     clock.now = NOW + 9 * HOUR
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     rule, = await explain_owner_rules.rules()
     assert await _offers() == [(f"owner_rule:{rule.id}:4", 4, "Продукты", rule.version)]
 
@@ -291,12 +293,12 @@ async def test_offers_made_before_groups_were_split_by_account_are_honoured(rule
 async def test_later_contradicting_answer_wins_and_earlier_stays_in_history(rules_db, clock):  # noqa: F811
     await _seed_shop(rules_db, clock)
     await _add(rules_db, 4, name="Shop One", amount="-5", at="2026-01-09 09:00:00")
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    await _run(CTX, _model(DONE)[0])
     first, = await _rules(rules_db)
     clock.now = NOW + 3 * HOUR
     await _answer(rules_db, 2, "Подарки", clock.now)
     clock.now = NOW + 4 * HOUR
-    state = await backlog.backlog_pass(CTX, _model(DONE)[0])
+    state = await _run(CTX, _model(DONE)[0])
     assert state["result"]
     old, new = await _rules(rules_db)
     assert (old[3], old[6], new[2], new[3], new[4]) == (1, new[0], "Подарки", 0, 2)
@@ -313,12 +315,12 @@ async def test_failure_between_rule_and_queue_loses_nothing(rules_db, clock, mon
         raise TimeoutError
 
     monkeypatch.setattr(backlog_queue, "due", broken)
-    await backlog.guarded(CTX, _model(DONE)[0])
+    await backlog.guarded(CTX)
     assert (await backlog_state.state())["error_kind"] == "TimeoutError"
     assert len(await _rules(rules_db)) == 1 and await _offers() == []  # правило записано, возврата ещё не было
     monkeypatch.setattr(backlog_queue, "due", real)
     clock.now = NOW + 3 * HOUR
-    state = await backlog.backlog_pass(CTX, _model(DONE)[0])
+    state = await _run(CTX, _model(DONE)[0])
     assert state["result"] == {"explained": 2}
     assert [o[1] for o in await _offers()] == [2]
 
@@ -327,18 +329,18 @@ async def test_an_answer_about_transfers_keeps_to_them_unless_the_owner_says_mor
     for ident in (1, 2, 3):
         await _add(rules_db, ident, name="Іван Зразок", amount="7", kind="statement")
     ask, _ = _model('{"tool": "owner.ask", "args": {"question": "Что это?"}}', DONE)
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     clock.now = NOW + HOUR
     assert await _answer(rules_db, 1, "Вернул долг", clock.now, future=False) is False
     clock.now = NOW + 2 * HOUR
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     assert await _rules(rules_db) == []
     asked, = await suggestions.open_list()  # об остальных по-прежнему вопрос, чужое объяснение им не предложено
     assert (asked["kind"], asked["payload"]["similar"]["tx_ids"]) == ("question", [2, 3])
     clock.now = NOW + 3 * HOUR
     assert await _answer(rules_db, 2, "Аренда", clock.now)  # «и для следующих таких же»
     clock.now = NOW + 4 * HOUR
-    await backlog.backlog_pass(CTX, ask)
+    await _run(CTX, ask)
     (rule, pattern, words, *_), = await _rules(rules_db)
     assert (pattern, words) == ("іван зразок", "Аренда")
     assert await _offers() == [(f"owner_rule:{rule}:3", 3, "Аренда", 1)]
@@ -348,7 +350,7 @@ async def test_a_shop_answer_without_the_mark_is_only_offered_to_its_group(rules
     for ident in (1, 2):
         await _add(rules_db, ident, name="Shop One")
     await _answer(rules_db, 1, "Продукты", NOW, future=False)
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    await _run(CTX, _model(DONE)[0])
     offer, = await suggestions.open_list()
     assert offer["payload"]["similar"]["tx_ids"] == [2] and await _rules(rules_db) == []
 
@@ -456,7 +458,7 @@ async def _rule_offers(db):
 
 async def _offered(rules_db, clock):  # noqa: F811
     await _seed_shop(rules_db, clock)
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    await _run(CTX, _model(DONE)[0])
     assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
 
 
@@ -483,7 +485,7 @@ async def test_exact_confirmation_accepts_the_applied_offer_without_undo(rules_d
     await _offered(rules_db, clock)
     assert (await _marks())[2] is None  # пока операцию не объяснили, подтверждать нечего
     await _answer(rules_db, 2, words, clock.now, future=False)
-    assert await backlog.backlog_pass(CTX, _model(DONE)[0])  # проход очереди сам предложение не закрывает
+    assert await _run(CTX, _model(DONE)[0])  # проход очереди сам предложение не закрывает
     assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
     shown = [r for r in await open_questions.scoped_suggestions() if r["kind"] == "explanation"]
     assert shown[0]["applied"] and shown[0]["seen"]
@@ -500,7 +502,7 @@ async def test_exact_confirmation_accepts_the_applied_offer_without_undo(rules_d
     assert await sql(rules_db, "SELECT explanation FROM fin_transactions WHERE id = 2") == [(words,)]
     assert not await suggestions.reject(offer_id)  # закрытое отказом не станет
     clock.now = NOW + 5 * HOUR
-    await backlog.backlog_pass(CTX, _model(DONE)[0])  # повторный прогон: вопроса и дубля нет
+    await _run(CTX, _model(DONE)[0])  # повторный прогон: вопроса и дубля нет
     assert await _rule_offers(rules_db) == [(2, "accepted", hidden_offers.APPLIED_BY)]
     assert not await suggestions.open_list() and len(await _rules(rules_db)) == 1
 
@@ -619,14 +621,14 @@ async def test_next_exact_match_is_explained_by_the_live_rule_once(rules_db, clo
     await _confirm(clock)
     await _add(rules_db, 6, name="Shop One", amount="-3", at="2026-01-10 09:00:00")
     clock.now = NOW + 6 * HOUR
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    await _run(CTX, _model(DONE)[0])
     rows = await sql(rules_db, "SELECT tx_id, count(*) FROM fin_explanations GROUP BY tx_id")
     assert all(count == 1 for _, count in rows) and 2 not in {tx for tx, _ in rows}  # по уже объяснённой записи нет
     (rule, *_), = await _rules(rules_db)
     assert await explain_owner_rules.revoke_rule(rule)
     await _add(rules_db, 7, name="Shop One", amount="-2", at="2026-01-11 09:00:00")
     clock.now = NOW + 7 * HOUR
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
+    await _run(CTX, _model(DONE)[0])
     assert await sql(rules_db, "SELECT count(*) FROM fin_explanations WHERE tx_id = 7") == [(0,)]  # отозванное не действует
 
 

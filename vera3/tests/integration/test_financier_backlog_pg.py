@@ -77,7 +77,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
         await conn.execute(
             "INSERT INTO financier_seen SELECT 'tx:' || n, CASE n WHEN 1 THEN 'maaaaaaaa:x' WHEN 2 THEN 'mbbbbbbbb:x'"
             " ELSE 'd:x' END, 0, 'done', '2026-12-20' FROM generate_series(1, 7) n;"
-            "INSERT INTO financier_seen VALUES ('tx:8', 'x', 3, 'error', '2026-12-22 11:00');"
+            "INSERT INTO financier_seen VALUES ('tx:8', 'x', 3, 'error', '2026-12-22 11:58');"
             "INSERT INTO event_money VALUES (1, 7, 3, 'uah', '2026-12-21');"
             "INSERT INTO fin_tx_links VALUES (4, 7, 'receipt');"
             "INSERT INTO fin_explanations VALUES (5, '2026-12-21');"
@@ -90,7 +90,7 @@ async def test_queue_selection_on_postgres(db, monkeypatch):  # noqa: F811
             "reasons": {"changed": 1, "document": 1, "explained": 1, "receipt": 1, "retry_later": 1, "rules": 1}}
         await conn.execute("UPDATE fin_explain_rules SET created_at = '2026-12-21'")
         assert (await backlog_queue.progress(REFS, "aaaaaaaa", NOW))["reasons"]["owner_rule"] == 2
-        assert 8 in await backlog_queue.due(REFS, "aaaaaaaa", NOW + timedelta(days=2), fresh=fresh)
+        assert 8 in await backlog_queue.due(REFS, "aaaaaaaa", NOW + timedelta(minutes=5), fresh=fresh)  # пауза после сбоя прошла
         found = await backlog_answers.similar(REFS, {"account_id": 1, "amount": "-1", "currency": "UAH", "op_type": "card",
                                                     "counterparty_raw": "магазин "})
         assert found["count"] == 2 and found["tx_ids"] == [1, 2] and found["amount_max"] == 2

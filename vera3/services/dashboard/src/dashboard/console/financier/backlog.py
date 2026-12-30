@@ -1,4 +1,4 @@
-"""Проход по очереди старых операций: ограниченная пачка, сначала код, затем модель, без записи денег."""
+"""Проход по очереди старых операций: пачка за пачкой по кругу, сначала код, остальное уходит модели через движок."""
 from __future__ import annotations
 
 import logging
@@ -10,7 +10,6 @@ from vera_shared.inbox.policy import load_policy
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
-    agent,
     backlog_answers,
     backlog_groups,
     backlog_queue,
@@ -19,23 +18,21 @@ from dashboard.console.financier import (
     bank_rule,
     deps_ledger,
     event_queue,
-    event_review,
     flag,
+    gate,
     hidden_offers,
     one_question,
     own_transfer,
     pair_questions,
-    resume,
     review_memory,
     suggestion_groups,
-    suggestions,
     text_questions,
     transfer_scan,
 )
 from dashboard.console.financier.gate import (
     OWN_TRANSFER,
-    WAIT,
-    Gate,
+    Deferred,
+    Engine,
     by_code,
     rules_version,
 )
@@ -46,8 +43,7 @@ from dashboard.console.financier.tools import Ctx
 
 log = logging.getLogger(__name__)
 
-BATCH = 50
-MODEL_REVIEWS = 5
+BATCH = 500  # операций за проход, по одной: вся очередь проходит за часы и не занимает базу запросами разом
 RECHECK = 20  # открытых предложений о переводах сверяется за проход
 FRESH = timedelta(days=2)
 
@@ -57,16 +53,11 @@ async def _one(ctx: Ctx, tx_id: int) -> dict[str, Any] | None:
     return found[0] if found else None
 
 
-async def _step(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> str:
-    out = None
+async def _step(tx: dict[str, Any], ctx: Ctx, engine: Engine | None) -> str:
     try:
-        context = suggestions.fingerprint(sorted(ctx.refs), tx_print(tx))
-        async with resume.checkpoint(ask, f"tx:{tx['id']}", context) as bound:
-            out = await review_tx(tx, ctx, bound, gate)
-            if out["reason"] == WAIT:
-                raise resume.Deferred  # разбор отложен, номер уже отправленного задания Брокера сохраняется
-    except resume.Deferred:
-        return out["reason"] if out else "pending"
+        out = await review_tx(tx, ctx, engine)
+    except Deferred:
+        return "pending"
     except Exception as exc:  # noqa: BLE001 — одна операция не роняет проход; тип ошибки — в журнал
         log.warning("financier backlog: tx %s: %s", tx["id"], type(exc).__name__)
         await review_memory.remember(await review_memory.failure_subject(tx["id"]), tx_print(tx), "error")
@@ -120,21 +111,13 @@ async def _recheck_transfers(ctx: Ctx, after: int) -> int:
     return batch[-1][0] if len(batch) == RECHECK else 0
 
 
-async def _retry_events(ctx: Ctx, ask: agent.Ask | None, gate: Gate) -> dict[str, int]:
-    """События, у которых кончились попытки дневного прохода, — на бесплатных ключах и в остатке предела разборов."""
-    if ask is None or gate.failed or gate.left <= 0:
-        return {"retried": 0, "failed": 0}
-    handled, failed = await event_review.review_events(ctx, ask, gate.left, retry=True)
-    return {"retried": handled, "failed": failed}
-
-
-async def backlog_pass(ctx: Ctx, ask: agent.Ask | None = None) -> dict[str, Any]:
+async def backlog_pass(ctx: Ctx, model: bool = False) -> dict[str, Any]:
     """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
     with backlog_groups.one_reading():
-        return await _batch(ctx, ask)
+        return await _batch(ctx, model)
 
 
-async def _batch(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
+async def _batch(ctx: Ctx, model: bool) -> dict[str, Any]:
     before = await backlog_state.state()
     saved = before.get("transfers") or {}
     recheck = await _recheck_transfers(ctx, int(saved.get("recheck") or 0))
@@ -144,42 +127,41 @@ async def _batch(ctx: Ctx, ask: agent.Ask | None) -> dict[str, Any]:
     version = rules_version(await load_policy("personal", "finance"))
     await hidden_offers.narrow(ctx.refs, now)
     await hidden_offers.recheck_rules(ctx.refs)
-    cursor, gate = int(before.get("cursor") or 0), Gate(MODEL_REVIEWS, await _share_answers(ctx.refs))
+    answered = await _share_answers(ctx.refs)
+    cursor = int(before.get("cursor") or 0)
+    engine = await gate.engine(ctx.refs, backlog=True, answered=answered) if model else None
     await one_question.refresh(ctx.refs, version, now)
-    waiting = await resume.pending_transactions(resume.BACKLOG)
-    elsewhere = set(await resume.pending_transactions())
+    busy = await gate.waiting(backlog=True) | await gate.waiting(backlog=False)
     queue = await backlog_queue.due(ctx.refs, version, now, fresh=(now - FRESH).replace(tzinfo=UTC), after=cursor,
-                                    limit=BATCH, skip=elsewhere.union(waiting), paired=scan.waiting, banked=bank.waiting)
+                                    limit=BATCH, skip=busy, paired=scan.waiting, banked=bank.waiting)
     result: Counter[str] = Counter()
-    for tx_id in [*waiting, *queue]:
-        if tx_id in queue:
-            cursor = tx_id
+    for tx_id in queue:
+        cursor = tx_id
         tx = await _one(ctx, tx_id)
         if tx is not None:
-            result[await _step(tx, ctx, ask, gate)] += 1
+            result[await _step(tx, ctx, engine)] += 1
     await bank_offers.refresh(ctx.refs)
-    handled = {*waiting, *queue}
+    handled = set(queue)
     scan = scan.without(handled)
     await pair_questions.refresh(ctx.refs, version, utc_naive_now(), scan.waiting)
     asked = await text_questions.refresh(ctx.refs, version, utc_naive_now(), before.get("texts") or {},
                                          touched=handled, paired=scan.waiting)
-    events = await _retry_events(ctx, ask, gate)
     body = {"at": now.isoformat(), "cursor": cursor, "rules_version": version, "result": dict(sorted(result.items())),
             **await backlog_queue.progress(ctx.refs, version, utc_naive_now(), scan.waiting,
                                            await bank_rule.unreviewed(ctx.refs, bank.waiting)),
             "bank": {"cursor": bank.cursor, "waiting": bank.without(handled).waiting}, "texts": asked.place,
             "transfers": {"recheck": recheck, "cursor": scan.cursor, "waiting": scan.waiting},
-            "events": {**await event_queue.progress(), **events}}
+            "events": await event_queue.progress()}
     await backlog_state.save_state(body)
     return body
 
 
-async def guarded(ctx: Ctx, ask: agent.Ask) -> None:
+async def guarded(ctx: Ctx) -> None:
     """Сбой очереди виден в её состоянии и не мешает ночному проходу. Без FINANCIER_BACKLOG=on не делает ничего."""
     if not flag.backlog_enabled():
         return
     try:
-        await backlog_pass(ctx, ask)
+        await backlog_pass(ctx, model=True)
     except Exception as exc:  # noqa: BLE001
         log.warning("financier backlog: %s", type(exc).__name__)
         await backlog_state.save_state({**await backlog_state.state(), "failed_at": utc_naive_now().isoformat(),

@@ -1,10 +1,9 @@
 """Инструменты Финансиста (T1 §17.3): обычные функции службы, модель вызывает их по описанию.
 
-Модели отданы чтение и предложения; записывающих денежные факты инструментов нет. Ответы уходят в
-запрос Брокеру, поэтому: события — только чеки, уже связанные с текущей операцией (`Ctx.tx_id`, связь
-D3 или владельца), иначе `not_linked` без данных; кандидаты по сумме модели не отдаются; поля —
-минимальные (`minimal`), без текста переписки.
-Контур проверяется в момент записи предложения.
+Модель читает, предлагает, спрашивает и записывает вид операции сама (`tx.record`). Ответы уходят в запрос
+Брокеру, поэтому события — только чеки, уже связанные с текущей операцией (`Ctx.tx_id`, связь D3 или владельца),
+иначе `not_linked` без данных; кандидаты по сумме модели не отдаются.
+Контур проверяется в момент записи.
 """
 from __future__ import annotations
 
@@ -15,6 +14,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from vera_shared.finance import explain_view, explain_write
 from vera_shared.finance.explain_rules import identifies
 
 from dashboard.console.financier import deps, deps_ledger, deps_plan, suggestions
@@ -25,6 +25,7 @@ from dashboard.console.financier.minimal import (
     plan_fields,
     tx_fields,
 )
+from dashboard.console.studio_team import state as st
 
 PLAN_HORIZON = timedelta(days=45)
 
@@ -36,7 +37,6 @@ class Ctx:
     tx_id: int | None = None  # текущая операция разбора: события читаются только для неё
     reconciliation: dict[str, Any] | None = None
     similar: dict[str, Any] | None = None  # похожие операции, к которым относится тот же ответ
-    texts: bool = False  # очередь только из подписок: модель видит описания, выдержки и условия
     writes: list[dict[str, Any]] | None = None  # движок: предложения копятся здесь и пишутся вместе с итогом
 
 
@@ -80,7 +80,7 @@ async def receipts(c: Ctx) -> list[dict[str, Any]]:
     """Чеки, уже связанные с текущей операцией (D3 или владелец). Кандидаты по сумме сюда не входят:
     совпадение суммы и времени не доказывает, что событие относится к этой операции."""
     tx = await _current(c)
-    return [event_fields(e, True, texts=c.texts) for e in await deps.linked_receipts(tx["id"])]
+    return [event_fields(e, True) for e in await deps.linked_receipts(tx["id"])]
 
 
 async def _event(c: Ctx, a: dict[str, Any]) -> Any:
@@ -95,17 +95,17 @@ async def _tx_search(c: Ctx, a: dict[str, Any]) -> Any:
     found = await deps_ledger.transactions(
         c.refs, since=datetime.combine(since, datetime.min.time()), amount=_dec(a.get("amount")),
         currency=a.get("currency"), counterparty=a.get("counterparty"), limit=int(a.get("limit") or 20))
-    return [tx_fields(t, texts=c.texts) for t in found]
+    return [tx_fields(t) for t in found]
 
 
 async def _tx_get(c: Ctx, a: dict[str, Any]) -> Any:
-    return tx_fields(await _own_tx(c, a.get("tx_id", c.tx_id)), texts=c.texts)
+    return tx_fields(await _own_tx(c, a.get("tx_id", c.tx_id)))
 
 
 async def _ob_find(c: Ctx, a: dict[str, Any]) -> Any:
     found = await deps_plan.obligations(c.refs)
     needle = str(a.get("query") or "").lower()
-    return [obligation_fields(o, texts=c.texts) for o in found if not needle or needle in str(o.get("title") or "").lower()]
+    return [obligation_fields(o) for o in found if not needle or needle in str(o.get("title") or "").lower()]
 
 
 async def _plan_feed(c: Ctx) -> list[dict[str, Any]]:
@@ -137,7 +137,7 @@ async def _suggest_plan(c: Ctx, a: dict[str, Any]) -> Any:
     if item is None:
         raise OutOfScope
     return await _propose(c, "plan_paid", f"{tx['id']}:{item['id']}",
-                          {"title": item.get("title"), "why": str(a.get("why") or "")[:500]},
+                          {"title": item.get("title"), "why": str(a.get("why") or "")},
                           tx_id=tx["id"], target_id=item["id"], confidence=float(a.get("confidence") or 0.5))
 
 
@@ -145,7 +145,7 @@ async def _suggest_explanation(c: Ctx, a: dict[str, Any]) -> Any:
     tx = await _current(c)
     if await deps_plan.rule_explanation(tx):
         return {"skipped": "уже объяснена правилом владельца или F5"}
-    payload: dict[str, Any] = {"explanation": str(a["explanation"])[:2000]}
+    payload: dict[str, Any] = {"explanation": str(a["explanation"])}
     if c.similar and identifies(tx["counterparty_raw"]):  # иначе одно «нет» закрыло бы операции с разными людьми
         payload["similar"] = c.similar
     return await _propose(c, "explanation", str(tx["id"]), payload,
@@ -160,7 +160,7 @@ async def _suggest_obligation(c: Ctx, a: dict[str, Any]) -> Any:
 
 async def _owner_ask(c: Ctx, a: dict[str, Any]) -> Any:
     tx = await _current(c)
-    question = str(a["question"]).strip()[:1000]
+    question = str(a["question"]).strip()
     if not question:
         raise ValueError("empty question")
     payload: dict[str, Any] = {"question": question}
@@ -171,6 +171,33 @@ async def _owner_ask(c: Ctx, a: dict[str, Any]) -> Any:
     return await _propose(c, "question", str(tx["id"]), payload, tx_id=tx["id"])
 
 
+async def _record(c: Ctx, a: dict[str, Any]) -> Any:
+    """Вид и категория записываются вместе с итогом разбора. При FINANCE_EXPLAIN=off записей нет: остаётся предложение."""
+    tx = await _current(c)
+    kind = str(a["kind"])
+    words = explain_write.agent_text(kind, str(a.get("category") or ""), Decimal(str(tx["amount"])))
+    if not explain_view.enabled():
+        return await _propose(c, "explanation", str(tx["id"]), {"explanation": words, "source": "agent"},
+                              tx_id=tx["id"], confidence=1.0)
+    write = {"kind": RECORD, "tx_id": tx["id"], "payload": {"kind": kind, "explanation": words,
+                                                             "remember": a.get("remember") is True}}
+    if c.writes is None:
+        return await record(write, c.refs)
+    c.writes[:] = [w for w in c.writes if w["kind"] != RECORD] + [write]
+    return True
+
+
+async def record(write: dict[str, Any], refs: set[str]) -> bool:
+    found = await deps_ledger.transactions(refs, tx_id=write["tx_id"], limit=1)
+    said = write["payload"]
+    if not found:
+        return False
+    async with st._use() as s:
+        return await explain_write.write_agent(
+            s, deps_plan.as_tx(found[0]), said["kind"], said["explanation"], refs, remember=said["remember"])
+
+
+RECORD = "record"
 _WHY = {"why": "почему", "confidence": "0..1"}
 TOOLS: tuple[Tool, ...] = (
     Tool("tx.get", "операция по id (по умолчанию текущая): сумма, валюта, дата, счёт, контрагент",
@@ -190,6 +217,9 @@ TOOLS: tuple[Tool, ...] = (
     Tool("forecast.compute", "будущие платежи плана на 30/90 дней, просрочка отдельно, пробелы в суммах и курсах",
          {"days": "30|90"},
          lambda c, a: forecast_compute(c.refs, c.today, int(a.get("days") or 30))),
+    Tool("tx.record", "записать вид и категорию текущей операции, когда они следуют из данных; владелец может отменить",
+         {"kind": "expense|income|transfer (перевод между своими счетами)", "category": "короткая категория",
+          "remember": "true — так же записывать следующие операции этого получателя"}, _record),
     Tool("suggest.plan_paid", "предложить владельцу: текущая операция закрывает платёж плана",
          {"item_id": "число", **_WHY}, _suggest_plan),
     Tool("suggest.explanation", "предложить объяснение текущей операции", {"explanation": "короткая фраза без номеров операций",

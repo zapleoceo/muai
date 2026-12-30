@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import bindparam, text
 
 from vera_shared.db.engine import get_session
-from vera_shared.finance import auto_journal
-from vera_shared.finance.explain_rules import Explained
+from vera_shared.finance import auto_journal, explain_answers
+from vera_shared.finance.explain_rules import TO_SELF, Explained
 from vera_shared.finance.explain_view import storage_available
 from vera_shared.finance.scope import (
     MONO_STORE,
     OWNER_DOC,
     OWNER_FIELD,
 )
+from vera_shared.timeutil import utc_naive_now
 
 
 def _own_mono(alias: str, dialect: str) -> str:
@@ -121,6 +123,39 @@ async def write_code(tx_ids: list[int], explanation: str, rule: str, refs: set[s
     return True
 
 
+KINDS = {"expense": "Расход", "income": "Доход", "transfer": TO_SELF}  # вид операции и текст без категории
+
+
+def agent_text(kind: str, category: str, amount: Any) -> str:
+    """Что увидит владелец. ValueError: вида нет или он спорит со знаком суммы."""
+    if kind not in KINDS or (kind == "expense" and amount > 0) or (kind == "income" and amount < 0):
+        raise ValueError(kind)
+    words = " ".join(category.split())
+    return KINDS[kind] if kind == "transfer" or not words else words
+
+
+async def write_agent(s, tx: Any, kind: str, explanation: str, refs: set[str], *, remember: bool = False) -> bool:
+    """Финансист записывает вид и категорию сам: `explained_by='agent'`, правило `agent:<вид>`, журнал и отмена
+    те же, что у записей кода. `remember` добавляет правило для следующих операций этого получателя.
+
+    Пишет в транзакции вызывающего: запись и итог разбора коммитятся вместе. False — операция уже объяснена,
+    владелец отменял запись о ней или счёт вышел из контура; тогда не записано ничего."""
+    if not refs or not (await storage_available(s) and await auto_journal.ready(s)):
+        return False
+    rule, run_id = f"{auto_journal.BY_AGENT}:{kind}", uuid4().hex
+    await auto_journal.lock_all(s, [tx.id])
+    answered = await s.scalar(text(
+        "SELECT 1 FROM fin_transactions t WHERE t.id = :t AND t.status = 'explained' AND t.explained_by = 'owner'"),
+        {"t": tx.id})
+    if answered or await auto_journal.refused(s, [tx.id]) or not await _insert(
+            s, tx.id, Explained(explanation, auto_journal.BY_AGENT, 1.0, rule), refs, run_id):
+        return False
+    await auto_journal.record(s, tx.id, rule, auto_journal.APPLIED, explanation, run_id)
+    if remember:
+        await explain_answers.add_answer(s, tx, explanation, utc_naive_now())
+    return True
+
+
 async def undone(tx_ids: list[int] | None = None) -> set[tuple[int, str]]:
     """Операции и правила, запись которых владелец отменил. Без списка — все. Без 139 пусто."""
     async with get_session() as s:
@@ -139,7 +174,7 @@ async def rollback(run_id: str) -> int:
         gone = (await s.execute(text("DELETE FROM fin_explanations WHERE run_id = :r AND NOT edited_by_owner"
                                      " RETURNING tx_id, rule, explanation, explained_by"), {"r": run_id})).all()
         for row in gone:
-            if row.explained_by in (auto_journal.BY_RULE, auto_journal.BY_CODE):
+            if row.explained_by in (auto_journal.BY_RULE, auto_journal.BY_CODE, auto_journal.BY_AGENT):
                 await auto_journal.record(s, row.tx_id, row.rule, auto_journal.UNDONE, row.explanation, run_id)
         await s.commit()
     return len(gone)

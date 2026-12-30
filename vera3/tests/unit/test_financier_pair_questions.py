@@ -3,7 +3,7 @@ import json
 from datetime import timedelta
 
 import pytest
-from dashboard.console.financier import backlog, journal, suggestions
+from dashboard.console.financier import journal, suggestions
 from financier_support import sql
 from test_financier_own_transfer import (  # noqa: F401 — фикстуры
     CTX,
@@ -11,6 +11,7 @@ from test_financier_own_transfer import (  # noqa: F401 — фикстуры
     _leg,
     _model,
     _open,
+    _run,
     clock,
     queue,
 )
@@ -22,7 +23,7 @@ ASK = json.dumps({"tool": "owner.ask", "args": {"question": "Что за маг�
 
 async def _pass(clock, ask):  # noqa: F811
     clock.now += HOUR
-    return (await backlog.backlog_pass(CTX, ask))["result"]
+    return (await _run(CTX, ask))["result"]
 
 
 async def _asked():
@@ -61,7 +62,7 @@ async def test_a_pair_leaves_the_group_question_and_a_refused_one_returns(queue,
     await _stable(queue, clock, ask)
     clock.now += HOUR
     assert await suggestions.reject(await _pair("transfer:2:12"))
-    assert await _pass(clock, ask) == {"known_group": 1, "reviewed": 1}
+    assert await _pass(clock, ask) == {"known_group": 1, "pending": 1}
     assert await _asked() == [("3", [2, 3, 4])]
     await _stable(queue, clock, ask)
     assert await sql(queue, "SELECT count(*) FROM fin_transactions WHERE status IS NOT NULL") == [(0,)]
@@ -83,7 +84,7 @@ async def test_a_question_left_from_before_the_pairs_is_closed_by_the_next_pass(
     await _stable(queue, clock, ask)
     clock.now += HOUR
     assert await suggestions.reject(await _pair("transfer:2:12"))
-    assert await _pass(clock, ask) == {"reviewed": 2}
+    assert await _pass(clock, ask) == {"pending": 2}
     asked, = await _open("question")
     assert (asked["key"], asked["payload"]["question"], asked["payload"]["similar"]["tx_ids"]) == ("2", "Что это?", [2])
     await _stable(queue, clock, ask)

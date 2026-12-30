@@ -18,6 +18,7 @@ from vera_shared.finance import auto_journal, explain_answers, explain_questions
 from vera_shared.finance.explain_rules import PRESETS as PRESETS
 from vera_shared.finance.explain_rules import TO_SELF as TO_SELF
 from vera_shared.finance.scope import POSTING_KINDS
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.timeutil import utc_naive_now
 
 KINDS = ", ".join(f"'{k}'" for k in POSTING_KINDS)
@@ -26,7 +27,7 @@ STATUSES = ("explained", "unknown", "pending")  # unknown — вся очере�
 ANSWERABLE = ("unknown", "needs_owner", "pending")
 SIGNS = {"in": "t.amount > 0", "out": "t.amount < 0"}
 MAX_LIMIT = 200
-MAX_EXPLANATION = 300
+MAX_EXPLANATION = MAX_TEXT_CHARS  # техническая граница поля, не доза
 SOURCE_LABELS = {"mono": "Mono", "bybit": "Bybit"}
 
 

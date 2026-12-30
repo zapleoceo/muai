@@ -54,7 +54,7 @@ async def test_a_contested_pair_leaves_a_question_until_the_pair_is_clear(rules_
     await _leg(rules_db, 2, "7", account=2, name="Salon")
     await _leg(rules_db, 3, "9", account=2, at="2026-01-08 09:00:00", name="Salon")
     ask, _ = _model(DONE)
-    assert (await _pass(ask))["result"] == {"own_transfer": 2, "reviewed": 1}
+    assert (await _pass(ask))["result"] == {"own_transfer": 2, "pending": 1}
     assert [row["key"] for row in await _open()] == ["transfer:1:2"]
 
     await _answer(rules_db, 3, "Повернення", NOW + HOUR)
@@ -77,6 +77,6 @@ async def test_a_contested_pair_leaves_a_question_until_the_pair_is_clear(rules_
     clock.now = NOW + 5 * HOUR
     assert await suggestions.reject(pair["id"])  # отказ владельца: пары нет, вопрос задаётся заново
     clock.now = NOW + 6 * HOUR
-    assert (await _pass(ask))["result"] == {"no_data": 1, "reviewed": 1}
+    assert (await _pass(ask))["result"] == {"no_data": 1, "pending": 1}
     again, = await _open()
     assert (again["key"], _ids(again)) == (f"{question['key']}#2", [1])
