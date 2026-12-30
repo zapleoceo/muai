@@ -4,18 +4,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
-from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
 
 from dashboard.console import studio_broker
 from dashboard.console.department import (
     decision,
-    documents,
     economy,
-    factories,
+    execution,
     listener,
-    mcp,
     role_worker,
     routing,
     sending,
@@ -25,10 +22,11 @@ from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
 REPAIRS = sending.REPAIRS  # a rejected reply has executed nothing, so asking again is safe
-BROKER_ERRORS = {"quota_exhausted": "Лимит подписки этой модели исчерпан. Выберите агенту другую модель или дождитесь сброса"}
 # The model process died or never started. There was no answer, so no action was chosen.
 CRASHED = ("cli_error", "sandbox_unavailable")
 ACTIVE = ("queued", "sending", "running", "executing")
+planned = execution.planned
+_call = execution.call
 
 
 async def _send(row: st.Row) -> None:
@@ -36,8 +34,10 @@ async def _send(row: st.Row) -> None:
     try:
         await sending.deliver(call, lambda: decision.submit(row, call))
     except studio_broker.BrokerError as exc:
-        if exc.status != 429 or not await _next_model(row):
+        if exc.status != 429:
             raise
+        if not await _next_model(row):
+            await _quota(row, {})
 
 
 async def _next_model(row: st.Row) -> bool:
@@ -52,75 +52,12 @@ async def _next_model(row: st.Row) -> bool:
     return True
 
 
-def planned(row: st.Row) -> datetime:
-    """The moment the event stands for. A late start or a repeat of the step does not move it."""
-    at = row["data"]["payload"].get("scheduled_at") if row["source"] == "schedule" else None
-    return datetime.fromisoformat(at or row["created"])
-
-
-async def _call(row: st.Row, action: st.Row, ticket: str, grants: st.Row) -> tuple[st.Row, str]:
-    """A failed read becomes a result for the agent. A failed write or refused access stops the event."""
-    try:
-        result = await mcp.call(action["tool"], action["args"], ticket,
-                                document_ids=grants["documents"], allowed=grants["tools"],
-                                scheduled_at=planned(row))
-    except HTTPException as exc:
-        if factories.is_write(action["tool"]) or exc.status_code in (403, 409):
-            raise
-        return {"error": str(exc.detail), "status": "failed"}, "не выполнено"
-    return {"result": result, "status": "done"}, "выполнено"
-
-
-async def _prefetch(row: st.Row) -> None:
-    """Economy mode: the server runs the granted reads before the first model turn."""
+async def _quota(row: st.Row, job: st.Row) -> None:
+    message, seconds = role_worker.quota_wait(job)
     async with st.atomic():
-        if not await store.current(row):
-            return
-        grants = await decision.permissions(row)
-        actions = economy.reads(grants.get("prefetch") or [], grants)
-        row = await routing.record(row, "executing", "tool",
-                                   f"Сервер собирает данные без модели · {len(actions)}", prefetched=True)
-    await _execute(row, actions, prefetch=True)
-
-
-async def _compare(row: st.Row) -> None:
-    """Unchanged data finishes the run without a model call or a limit slot."""
-    grants = await decision.permissions(row)
-    digest = economy.fingerprint(row, await documents.context(grants["documents"]))
-    last = await store.prefetched(economy.memo_key(row))
-    if last and last[0] == digest:
-        await routing.record(row, "done", "result", "Без изменений · модель не вызывалась",
-                             answer=economy.UNCHANGED, unchanged=True, same_as=last[1],
-                             fingerprint=digest)
-        return
-    await routing.record(row, "queued", "agent", "Данные собраны сервером, передаём данные модели",
-                         fingerprint=digest)
-
-
-async def _execute(row: st.Row, actions: list[st.Row], *, prefetch: bool = False) -> None:
-    for action in actions:
-        async with st.atomic():
-            if not await store.current(row):
-                return
-            grants = await decision.permissions(row)
-            receipt = {**action, "status": "executing", **({"prefetch": True} if prefetch else {})}
-            ticket = str(uuid5(NAMESPACE_URL, f"tool:{row['id']}:{len(row['actions'])}"))
-            row = await routing.record(row, "executing", "tool", action["tool"],
-                                       actions=[*row["actions"], receipt])
-        outcome, note = await _call(row, action, ticket, grants)
-        async with st.atomic():
-            if not await store.current(row):
-                return
-            receipt = {**receipt, **outcome}
-            row = await routing.record(row, "executing", "tool", f"{action['tool']} · {note}",
-                                       actions=[*row["actions"][:-1], receipt])
-    async with st.atomic():
-        if not (current := await store.current(row)):
-            return
-        if prefetch:
-            await _compare(current)
-        else:
-            await routing.record(current, "queued", "agent", "Результаты инструментов подготовлены для агента")
+        if current := await store.current(row):
+            await routing.record(current, "queued", "agent", message,
+                                 due=sending.after(seconds), error=None, waits=message)
 
 
 async def _again(row: st.Row, code: str) -> bool:
@@ -140,12 +77,14 @@ async def _poll(row: st.Row) -> None:
     result = await studio_broker.job_detail(row["jobs"][-1])
     if result.get("status") in ("cancelled", "error", "failed"):
         closed = await sending.close(row, "error", result)
-        if closed and result.get("error_code") == "quota_exhausted" and await _next_model(closed):
+        if closed and result["status"] != "cancelled" and result.get("error_code") == "quota_exhausted":
+            if not await _next_model(closed):
+                await _quota(closed, result)
             return
         code = result.get("error_code")
         if result["status"] != "cancelled" and code in CRASHED and await _again(row, code):
             return
-        raise HTTPException(409, BROKER_ERRORS.get(code) or "Брокер не завершил запрос" + (f" ({code})" if code else ""))
+        raise HTTPException(409, "Брокер не завершил запрос" + (f" ({code})" if code else ""))
     if result.get("status") != "done" or not (row := await sending.close(row, "done", result)):
         return
     async with st.atomic():
@@ -174,8 +113,8 @@ async def _poll(row: st.Row) -> None:
             await routing.record(row, "done", "result", "Обработка завершена", answer=reply.answer)
             return
         row = await routing.record(row, "executing", "agent",
-                                   "Выбрано действий · " + str(len(actions)))
-    await _execute(row, actions)
+                                   "Выбрано действий · " + str(len(actions)), pending_actions=actions)
+    await execution.execute(row, actions)
 
 
 async def _fail(key: str, message: str) -> None:
@@ -193,12 +132,13 @@ async def _step(row: st.Row) -> None:
     if row.get("role"):
         await role_worker.step(row)
     elif row["state"] == "queued":
-        await (_prefetch(row) if row.get("economy") and not row.get("prefetched") else _send(row))
+        await (execution.prefetch(row) if row.get("economy") and not row.get("prefetched") else _send(row))
     elif row["state"] == "running":
         await _poll(row)
     elif row["state"] == "sending":
         await sending.recover(row, decision.permissions)
-    elif datetime.now(UTC) - datetime.fromisoformat(row["at"]) > timedelta(minutes=3):
+    elif (datetime.now(UTC) - datetime.fromisoformat(row["at"]) > timedelta(minutes=3)
+          and not await execution.resume(row)):
         await _fail(row["id"], "После прерывания нет подтверждения операции. Проверьте журнал и источник")
 
 
@@ -219,6 +159,7 @@ async def tick(*, schedule: bool) -> None:
                 await listener.poll(pairs, routing.accept)
     except Exception as exc:
         log.warning("Department listener: %s", type(exc).__name__)
+    await routing.rematch()
     await role_worker.intake()
     rows = sorted(await store.rows(states=ACTIVE), key=_order)
     # Finish one exchange before the next event of the same conversation reads its memory.
@@ -230,7 +171,12 @@ async def tick(*, schedule: bool) -> None:
         if (row.get("due") or "") > st.clock():
             continue
         agents.setdefault(row["agent"], []).append(row)
-    await asyncio.gather(*(_advance(batch) for batch in agents.values()))
+    results = await asyncio.gather(*(_advance(batch) for batch in agents.values()), return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException) and not isinstance(result, Exception):
+            raise result
+        if isinstance(result, Exception):
+            log.error("Department batch failed: %s", type(result).__name__)
 
 
 async def _advance(batch: list[st.Row]) -> None:
@@ -242,7 +188,10 @@ async def _advance(batch: list[st.Row]) -> None:
         except Exception as exc:
             # A transient poll failure cannot have caused a side effect. The next tick can poll again.
             current = await store.require(row["id"])
-            if current["state"] == "running" and isinstance(exc, HTTPException) and exc.status_code >= 500:
+            transient = (not isinstance(exc, HTTPException) or exc.status_code >= 500
+                         or exc.status_code in (408, 429))
+            if current["state"] in ("queued", "sending", "running") and transient:
+                await role_worker.failed(current, "Временный сбой. Шаг повторится")
                 continue
             await _fail(row["id"], str(exc.detail) if isinstance(exc, HTTPException)
                         else "Ошибка обработки. Проверьте журнал и состояние операции")

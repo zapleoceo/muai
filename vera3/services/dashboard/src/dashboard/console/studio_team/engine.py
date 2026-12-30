@@ -232,17 +232,23 @@ async def dispatch(key: str) -> None:
         if row["revision"] != plan["rev"] or plan.get("archived"):
             await change(row, "failed", "Процесс изменён. Нужен новый запуск")
             return
-        row = await change(row, "sending", "Проверка прав", submission=None)
+        previous = (row.get("step_previous") if row.get("step_index") == row["index"]
+                    else row["jobs"][-1] if row["index"] else None)
+        row = await change(row, "sending", "Проверка прав", submission=None, due=None,
+                           step_previous=previous, step_index=row["index"])
     idx = row["index"]
     step = row["steps"][idx]
     agents = await plans.roster()
     await plans.validate(row, agents)
-    ticket = str(uuid5(NAMESPACE_URL, f"vera-studio:{key}:{idx}"))
+    base = f"vera-studio:{key}:{idx}"
+    if row.get("retries"):
+        base += f":retry:{row['retries']}"
+    ticket = str(uuid5(NAMESPACE_URL, base))
     agent = agents[step["agent"]]
     models = model_order(step, row.get("sequence", 0)) or [agent["model"]]
     retry = row.get("model_retry") or {}
     start = retry.get("position", 0) if retry.get("step") == idx else 0
-    previous = retry["previous"] if start else (row["jobs"][-1] if idx else None)
+    previous = retry["previous"] if start else row["step_previous"]
     from dashboard.console.studio_team import sending
 
     for position in range(start, len(models)):

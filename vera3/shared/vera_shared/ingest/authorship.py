@@ -19,6 +19,8 @@ from collections.abc import Callable
 from email.utils import parseaddr
 from typing import Any
 
+from vera_shared.graph.identity_kind import entity_kind_for_email
+
 
 class _Owner:
     """Единственное значение — sentinel OWNER. Отдельный тип, чтобы `is` читался."""
@@ -65,12 +67,17 @@ def _slack(meta: dict[str, Any]) -> Author:
     return _peer_id(meta, "slack")
 
 
-def _gmail(meta: dict[str, Any]) -> Author:
-    if _sent_by_owner(meta):
-        return OWNER
+def gmail_sender_alias(meta: dict[str, Any]) -> tuple[str, str] | None:
+    """A shared incoming mailbox identifies the transport, not the author."""
     _, addr = parseaddr(str(meta.get("from") or ""))
     addr = addr.strip().lower()
-    return ("gmail", addr) if addr else None
+    if not addr or (not _sent_by_owner(meta) and entity_kind_for_email(addr) == "organization"):
+        return None
+    return ("gmail", addr)
+
+
+def _gmail(meta: dict[str, Any]) -> Author:
+    return OWNER if _sent_by_owner(meta) else gmail_sender_alias(meta)
 
 
 def _trello(meta: dict[str, Any]) -> Author:

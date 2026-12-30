@@ -104,8 +104,13 @@ async def collect(keys: list[str]) -> dict[str, Any]:
             data[key] = await READERS[key]()
         except Exception as error:
             raise HTTPException(
-                502, f"Не удалось прочитать источник {key}. Запуск остановлен"
+                502, f"Не удалось прочитать источник {key}. Чтение повторится"
             ) from error
-    if len(json.dumps(data, ensure_ascii=False, default=str)) > 30000:
-        raise HTTPException(422, "Слишком много данных. Сократите число источников")
+    encoded = json.dumps(data, ensure_ascii=False, default=str)
+    if len(encoded) > 30000:
+        # A JSON string remains valid even when the source ends inside an object or an escape.
+        text = encoded[:30000]
+        while len(json.dumps({"truncated": True, "text": text}, ensure_ascii=False)) > 30000:
+            text = text[:-max(1, len(text) // 10)]
+        return {"truncated": True, "text": text}
     return data
