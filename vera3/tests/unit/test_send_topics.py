@@ -8,7 +8,7 @@ from vera_shared.office.decision_kind import for_owner
 
 @pytest.mark.parametrize("text", [
     "Оплатить счёт?", "Перевести Ивану 500 долларов?", "Отправить письмо заказчику?",
-    "Написать ему?", "Отправляем?", "Send it?", "Please pay the invoice", "Gửi báo cáo cho khách?",
+    "Написать ему?", "Отправляем?", "Send it?", "Please pay the invoice",
 ])
 def test_money_and_messages_do_not_require_owner_consent(text):
     assert not pm_consent.needs_owner(text)

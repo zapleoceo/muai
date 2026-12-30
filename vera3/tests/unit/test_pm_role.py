@@ -256,11 +256,20 @@ def test_a_decision_with_words_after_the_block_is_still_refused():
 @pytest.mark.parametrize("question", [
     "Оплатить счёт хостинга сейчас?", "Перевести 200 $ на карту?", "Купить домен?",
     "Отправить письмо заказчику?", "Написать ему в Telegram?", "Опубликовать пост?",
-    "Уведомить клиентов?", "Can I reply to the client?", "Gửi báo cáo cho khách?",
+    "Уведомить клиентов?",
 ])
 def test_money_and_outgoing_messages_are_work_questions(question):
     assert first(CARD, question, "claude", work=False, private=False, owner_wait=False) == "pm"
     assert not pm_consent.owner_decides(question, TITLE, STEP)
+
+
+@pytest.mark.parametrize("question", [
+    "Вы согласны на такой вариант?", "Can I reply to the client?", "Нужно согласие владельца?",
+    "Gửi báo cáo cho khách?", "Xóa cơ sở dữ liệu khách hàng?", "Ві\u0434правити звіт?"])
+def test_consent_and_unknown_letters_are_read_by_duet_and_dot(question):
+    """An ordinary agent cannot answer for the owner, nor a question the word lists cannot read."""
+    assert pm_consent.needs_owner(question)
+    assert first(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
 @pytest.mark.parametrize("question", [
