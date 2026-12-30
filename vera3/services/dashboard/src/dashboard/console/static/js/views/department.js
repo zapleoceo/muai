@@ -80,12 +80,20 @@ function eventFields(data, row = {}, schedule = false) {
   update();
   return {
     node: box("stack", label("Источник", source), event, scheduledFields),
+    kind,
     values() {
       if (!source.value || (!kind.disabled && !kind.value.trim())) throw Error("Укажите источник и тип события.");
       return {source:source.value, kind:kind.disabled ? every.value : kind.value.trim(),
         ...timing.values(every.value, kind.disabled)};
     }
   };
+}
+
+function closeOnRoute(editor) {
+  const dialog = editor.closest("dialog");
+  const close = () => dialog.close();
+  window.addEventListener("hashchange", close, {once:true});
+  dialog.addEventListener("close", () => window.removeEventListener("hashchange", close), {once:true});
 }
 
 function editDuty(ctx, data, fixed, row = {}) {
@@ -124,19 +132,16 @@ function editDuty(ctx, data, fixed, row = {}) {
   box("cols", fixed ? label("Агент", span(person(data, fixed)?.name || fixed)) : label("Агент", agent),
     label("Приоритет", priority, "От 0 до 1000. Сначала проверяются меньшие числа.")),
   label("Инструкция", prompt), filters, h("label", {class:"check"}, enabled, "Включить обязанность")));
-  if (!fixed) {
-    const dialog = editor.closest("dialog");
-    const closeOnRoute = () => dialog.close();
-    window.addEventListener("hashchange", closeOnRoute, {once:true});
-    dialog.addEventListener("close", () => window.removeEventListener("hashchange", closeOnRoute), {once:true});
-  }
+  if (!fixed) closeOnRoute(editor);
 }
 
 function sendEvent(ctx, data) {
   const fields = eventFields(data);
+  fields.kind.autofocus = true;
   const payload = h("textarea", {rows:6, value:"{}", required:true, spellcheck:false});
+  const owner = ctx.windows.get(ctx.focus()), section = owner?.section, route = location.hash;
   let previous, external_id;
-  modal("Отправить событие", form("Отправить", async close => {
+  const editor = dialogSheet("Отправить событие", form("Отправить", async close => {
     const {source, kind} = fields.values();
     let value;
     try { value = JSON.parse(payload.value); } catch { throw Error("Проверьте синтаксис JSON."); }
@@ -145,7 +150,8 @@ function sendEvent(ctx, data) {
     const key = JSON.stringify(body);
     if (key !== previous) { previous = key; external_id = crypto.randomUUID(); }
     const event = await api("department/events", {...body, external_id});
-    if (close()) {
+    const current = ctx.windows.get(ctx.focus()) === owner && owner?.section === section && location.hash === route;
+    if (close() && current) {
       ctx.dispatchFilter = ""; ctx.dispatchSource = "";
       ctx.dispatchOpen = event.id;
       toast("Событие отправлено");
@@ -153,4 +159,5 @@ function sendEvent(ctx, data) {
     }
   }, fields.node, label("Данные события · JSON", payload), box("note",
     "Событие поступит в рабочую очередь. Назначенный агент сможет выполнить действия своими инструментами.")));
+  closeOnRoute(editor);
 }
