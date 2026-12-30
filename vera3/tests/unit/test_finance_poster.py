@@ -259,9 +259,9 @@ async def test_charges_are_never_a_second_expense(sqlite_db, server):
     report = await overview.read()
     assert not {deposit_repo.ORDER, deposit_repo.TOPUP, deposit_repo.DIVIDEND} & set(POSTING_KINDS)
     [charge] = [r for r in report["items"] if r["kind"] == deposit_repo.OP_TYPE]
-    assert (charge["kind"], charge["status"], charge["amount"]) == ("deposit_charge", "funding_unknown", "150000")
+    assert (charge["kind"], charge["status"], charge["amount"]) == ("deposit_charge", poster_rows.SPENT, "150000")
     assert [r["kind"] for r in report["items"] if r["origin"] != "deposit"] == ["expense"]
-    assert "в расходы не входят" in str(report["coverage"]) and "secret" not in str(report)
+    assert "Оплата с депозита входит в расходы" in str(report["coverage"]) and "secret" not in str(report)
     deposit = next(a for a in report["balances"]["currencies"]["VND"]["accounts"] if a["account"] == poster_names.ACCOUNT)
     assert deposit["values"][-1] == "1234000" and not deposit["excluded"]
 
@@ -872,7 +872,7 @@ async def test_withdrawal_and_shared_payment_preserve_six_answers(sqlite_db, caf
     assert cafe.rows == before
     for n in range(20, 25):
         row = (await rows_of(TOPUP))[str(n)]
-        assert (row["poster_direction"], row["sign"], row["amount"]) == ("deposit", "−", "100")
+        assert (row["poster_direction"], row["sign"], row["amount"]) == ("transfer", "−", "100")
         assert "Снятие" in row["title"]
     shared = (await rows_of(DIVIDEND))["6"]
     assert (shared["account_owner"], shared["poster_direction"], shared["sign"]) == ("self", "unknown", "")

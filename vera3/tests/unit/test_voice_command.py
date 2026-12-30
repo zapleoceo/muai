@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -33,7 +33,7 @@ def _cmd(command_id: str = "vc-1", instruction: str = TEST_INSTRUCTION,
     # поручения (MAX_AGE), и тест с фиксированной датой начал бы падать сам
     # собой через полчаса после неё.
     return VoiceCommand(command_id=command_id, instruction=instruction,
-                        spoken_at=spoken_at or datetime.now(timezone.utc),
+                        spoken_at=spoken_at or datetime.now(UTC),
                         app="zoom.exe", window_title="Созвон")
 
 
@@ -82,7 +82,7 @@ class TestOwnerAttribution:
 
     async def _author(self, sqlite_db, **fields) -> tuple[str, str]:
         body = VoiceCommand(command_id="vc-a", instruction=TEST_INSTRUCTION,
-                            spoken_at=datetime.now(timezone.utc), **fields)
+                            spoken_at=datetime.now(UTC), **fields)
         await accept_voice_command(body, x_internal_secret=SECRET)
         [event] = await _rows(sqlite_db, EventRow)
         return event.metadata_["author_role"], event.metadata_["author_label"]
@@ -122,7 +122,7 @@ class TestOwnerAttribution:
     def test_unknown_guard_is_rejected(self):
         with pytest.raises(ValidationError):
             VoiceCommand(command_id="vc-x", instruction=TEST_INSTRUCTION,
-                         spoken_at=datetime.now(timezone.utc), guard="owner")
+                         spoken_at=datetime.now(UTC), guard="owner")
 
 
 async def _set_row(get_session, **values) -> None:
@@ -171,7 +171,7 @@ class TestWorker:
 
     @pytest.mark.asyncio
     async def test_late_command_is_reported_not_executed(self, sqlite_db):
-        spoken = datetime.now(timezone.utc) - timedelta(hours=2)
+        spoken = datetime.now(UTC) - timedelta(hours=2)
         await accept_voice_command(_cmd(spoken_at=spoken), x_internal_secret=SECRET)
         send = _Send()
         ask = AsyncMock(return_value=_answer())
@@ -186,7 +186,7 @@ class TestWorker:
 
     @pytest.mark.asyncio
     async def test_fresh_command_within_limit_is_executed(self, sqlite_db):
-        spoken = datetime.now(timezone.utc) - timedelta(minutes=10)
+        spoken = datetime.now(UTC) - timedelta(minutes=10)
         await accept_voice_command(_cmd(spoken_at=spoken), x_internal_secret=SECRET)
         send = _Send()
         ask = AsyncMock(return_value=_answer())
@@ -339,3 +339,33 @@ class TestOnlyOwner:
              pytest.raises(RuntimeError):
             await bot_mod.send_to_owner("x", "x")
         sent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_confirmed_throttle_keeps_command_until_recovery(sqlite_db, monkeypatch):
+    await accept_voice_command(_cmd(), x_internal_secret=SECRET)
+    now = voice_commands.utc_naive_now()
+    monkeypatch.setattr(voice_commands, "utc_naive_now", lambda: now)
+    for attempt in range(1, 21):
+        row = await voice_commands.claim_command()
+        assert row.attempts == attempt
+        assert await voice_commands.fail_command("vc-1", "BrainError HTTP 429", attempt) == "pending"
+        assert await voice_commands.claim_command() is None
+        pause = voice_commands.retry_delay(attempt)
+        assert pause <= timedelta(minutes=15)
+        now += pause
+    assert (await voice_commands.claim_command()).attempts == 21
+    await voice_commands.finish_command("vc-1")
+    assert await voice_commands.claim_command() is None
+
+
+@pytest.mark.asyncio
+async def test_throttle_cannot_renew_expired_voice_command(sqlite_db):
+    await accept_voice_command(_cmd(), x_internal_secret=SECRET)
+    now = voice_commands.utc_naive_now()
+    await _set_row(sqlite_db, attempts=5, error="BrainError HTTP 429", acked_at=now,
+                   spoken_at=now - timedelta(minutes=31))
+    with patch.object(voice_step, "ask_brain", AsyncMock()) as brain:
+        await voice_step.process_one(_Send(), OWNER)
+        brain.assert_not_awaited()
+    assert (await voice_commands.claim_command()) is None

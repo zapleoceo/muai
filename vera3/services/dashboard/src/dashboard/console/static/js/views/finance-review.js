@@ -5,7 +5,7 @@ import { sourceCoverage } from "./finance-history.js";
 import { service } from "./finance-overview.js";
 import { finance } from "./finance-request.js";
 import { bold, btn, card, div, note, pair, title, visible } from "./finance-ui.js";
-import { nested } from "./finance-unified.js";
+import { nested } from "./finance-row.js";
 
 /** Читает страницы `/suggestions`, пока экран на виду и не открыта правка; `seq` — поколение чтения экрана. */
 export async function loadSources(s, act, seq){

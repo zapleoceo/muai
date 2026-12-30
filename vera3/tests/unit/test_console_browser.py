@@ -661,7 +661,7 @@ async def test_connectors_navigation_and_reauth(served, chromium, sqlite_db, mon
     await (await popup.value).close()
     assert forms == ["https://dashboard.invalid/sources/gmail/connect"]
     await gmail.get_by_text("Продолжить проверку").click()
-    await section.get_by_role("status").wait_for()
+    await section.get_by_role("status").filter(has_text="Gmail").wait_for()
     await gmail.get_by_text("Не подключён", exact=True).wait_for()
     async with sqlite_db() as db:
         db.add(GmailAccountRow(email="fixture", refresh_token_enc="fixture", needs_reauth=True))

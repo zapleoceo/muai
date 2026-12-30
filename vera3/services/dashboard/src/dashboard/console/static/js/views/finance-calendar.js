@@ -5,7 +5,7 @@
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
 import { preserve } from "../preserve.js";
-import { historyRow } from "./finance-unified.js";
+import { historyRow } from "./finance-row.js";
 
 const digits = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:8});
 const whole = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:0});
@@ -128,7 +128,7 @@ export function financeCalendar(ctx) {
         some(d.fact.in) ? h("span", {class:"fin-plus"}, "+ " + exact(d.fact.in)) : null) : null,
       part("Проведено", "fact"),
       part("На разбор", "review", "Ещё не подтверждены и в суммы дня не входят."),
-      part("Переводы и справочные", "other", "Свои переводы, удержания, депозит, чужие счета и вторые строки уже посчитанных покупок. В потраченное и полученное не входят."),
+      part("Переводы и справочные", "other", "Свои переводы, пополнения депозита, удержания, чужие счета и вторые строки уже посчитанных покупок. В потраченное и полученное не входят."),
       ahead("Ожидается", sure), ahead(DOUBT, entries.filter(e => e.unconfirmed)),
       rows.length || entries.length ? null : note("В этот день операций и ожидаемых платежей нет."));
   }

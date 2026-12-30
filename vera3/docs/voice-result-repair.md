@@ -75,7 +75,7 @@ A late real receipt may resolve unknown. A sent receipt cannot be downgraded.
 - `result_unknown` выбирается только со сроком `result_repeat_at`, у прежних строк его нет;
 - `result_error` с исчерпанными попытками без `result_retry_at` закрывается с причиной
   `delivery_expired`;
-- итог, готовый раньше чем `MAX_RESULT_AGE` = 24 часа назад (`task_ending` возвращает `Ending`, время события),
+- итог, готовый раньше чем `MAX_RESULT_AGE` = 7 суток назад (`task_ending` возвращает `Ending`, время события),
   закрывается с той же причиной. Сутки покрывают ночной простой бота, а более старый
   ответ владельцу уже не ответ. Та же граница у уведомлений и вопросов.
 

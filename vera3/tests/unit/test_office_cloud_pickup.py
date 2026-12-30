@@ -148,7 +148,7 @@ async def test_timeout_once_after_restart_and_no_false_timeout_after_claim(sqlit
     await ready(sqlite_db, "taken")
     await cloud_pickup.pickup_pass()
     await claim("taken")
-    monkeypatch.setattr(repo, "utc_naive_now", lambda: utc_naive_now() + timedelta(minutes=11))
+    monkeypatch.setattr(repo, "utc_naive_now", lambda: utc_naive_now() + timedelta(days=7, minutes=1))
     await cloud_pickup.pickup_pass()
     await cloud_pickup.pickup_pass()
     missed = [e for e in await events(sqlite_db) if (e.data or {}).get("state") == "not_claimed"]
