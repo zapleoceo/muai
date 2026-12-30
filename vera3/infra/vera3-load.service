@@ -1,0 +1,30 @@
+[Unit]
+Description=Vera console load snapshot from Glances
+After=local-fs.target
+
+[Service]
+User=glances
+Group=glances
+StateDirectory=vera3-load
+Environment=HOME=/var/lib/vera3-load
+ExecStart=/bin/bash -o pipefail -c '/usr/bin/glances -t 10 --disable-plugin all --enable-plugin percpu,mem,fs,diskio,network --stdout-json percpu,mem,fs,diskio,network | /usr/bin/python3 -I /usr/local/lib/vera3-glances-snapshot.py'
+ExecStopPost=/usr/bin/rm -f /var/lib/vera3-load/snapshot.json
+Restart=always
+RestartSec=15
+Nice=15
+CPUQuota=15%
+TimeoutStopSec=12
+MemoryMax=96M
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+PrivateTmp=yes
+CapabilityBoundingSet=
+# psutil uses an INET socket for local interface ioctls. No IP packets or listeners.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallFilter=~listen accept accept4
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

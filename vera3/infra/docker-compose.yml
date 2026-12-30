@@ -706,6 +706,7 @@ services:
       # Icons and portraits of the console, not in git (docs/console-library.md). Outside vera3/: deploy.sh
       # runs rsync --delete over that tree.
       - ${CONSOLE_LIBRARY_HOST_DIR:-/var/www/vera3-library}:/run/library:ro
+      - /var/lib/vera3-load:/run/server-load:ro
     depends_on:
       ingestor-whatsapp:
         condition: service_started
