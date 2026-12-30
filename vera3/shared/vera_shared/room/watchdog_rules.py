@@ -1,15 +1,4 @@
-"""Решения сторожа задач: чистая функция без доступа к БД, время приходит аргументом.
-
-Правила (шаг 6):
-- аренда истекла — одно событие `lease_expired` на пару (задача, fencing_token);
-- аренда истекла и прогресса нет дольше `RECOVERY_FACTOR` длин аренды — задача
-  возвращается в `open` (держатель снят, fencing_token прежний: записи старого
-  держателя по-прежнему отвергаются); иначе задача остаётся как есть и видна в
-  «В работе» с подписью `lease_expired` через attention;
-- контрольная точка просрочена на `REMIND_AFTER` или столько же нет прогресса после срока — один запрос исполнителю
-  и, если прогресс не появился, одна просьба о помощи в той же карточке.
-Пауза, вопрос владельцу, готово и отмена сторожем не трогаются.
-"""
+"""Lease recovery decisions; live holders receive no reminders."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -17,16 +6,12 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from vera_shared.room.attention import (
-    IN_PROGRESS,
     LEASE_EXPIRED,
-    STALE_PROGRESS,
     Attention,
     humanize,
 )
 
 RECOVERY_FACTOR = 2
-REVIEW_AFTER = timedelta(minutes=15)
-REMIND_AFTER = timedelta(minutes=10)  # запас после срока обновления: успеть записать прогресс самому
 MIN_LEASE = timedelta(seconds=900)  # нижняя граница «длины аренды»: короткая аренда не делает сторож злее
 
 
@@ -46,17 +31,12 @@ def lease_length(lease_until: datetime, claimed_at: datetime | None) -> timedelt
 
 
 def decide(task: Any, att: Attention, *, now: datetime, claimed_at: datetime | None,
-           expired_seen: bool,
-           notices: dict[str, datetime | None],
-           escalate: bool = True) -> list[Action]:
-    """Для каждой точки текущей аренды хранится время запроса или None после эскалации.
-    escalate=False — на одну точку только запрос держателю."""
+           expired_seen: bool) -> list[Action]:
+    """Only a recovery that returns the card to the queue is recorded."""
     if task.waiting_decision_owner:
         return []
     if att.state == LEASE_EXPIRED and task.lease_until is not None:
         return _expired(task, att, now, claimed_at, expired_seen)
-    if att.state in (IN_PROGRESS, STALE_PROGRESS):
-        return _checkpoint(task, now, claimed_at, notices, escalate)
     return []
 
 
@@ -68,10 +48,9 @@ def _expired(task: Any, att: Attention, now: datetime, claimed_at: datetime | No
     limit = RECOVERY_FACTOR * lease_length(task.lease_until, claimed_at)
     reopen = idle >= limit
     out: list[Action] = []
-    if not expired_seen:
+    if reopen and not expired_seen:
         out.append(Action("lease_expired", att.label_ru,
-                          {"holder": task.lease_holder, "escalated": not reopen},
-                          broadcast=not reopen))
+                          {"holder": task.lease_holder, "escalated": False}))
     if reopen:
         out.append(Action(
             "watchdog_action",
@@ -80,28 +59,3 @@ def _expired(task: Any, att: Attention, now: datetime, claimed_at: datetime | No
             {"action": "reopen", "holder": task.lease_holder}, reopen=True, broadcast=True))
     return out
 
-
-def _checkpoint(task: Any, now: datetime, claimed_at: datetime | None,
-                notices: dict[str, datetime | None], escalate: bool) -> list[Action]:
-    base = max((t for t in (claimed_at, task.last_progress_at) if t), default=None)
-    cp = task.next_checkpoint_at
-    if cp is None or (base and cp <= base):
-        cp = base + REVIEW_AFTER if base else None
-    if task.waiting_until and (not base or task.waiting_until > base):
-        cp = task.waiting_until
-    if cp is None or cp + REMIND_AFTER > now:
-        return []
-    mark = cp.isoformat()
-    if mark in notices:
-        sent = notices[mark]
-        if not escalate or sent is None or now < sent + REVIEW_AFTER:
-            return []
-        return [Action("watchdog_action", "После запроса нет нового результата. "
-                       "PM и свободные исполнители, помогите держателю или согласуйте передачу. "
-                       "Не перехватывайте живую аренду.",
-                       {"action": "escalate", "checkpoint": mark}, broadcast=True)]
-    who = task.holder_session or task.lease_holder
-    return [Action("watchdog_action", f"{who}, срок обновления прошёл {humanize(now - cp)} назад. "
-                   "Запишите прогресс или укажите, какая нужна помощь.",
-                   {"action": "checkpoint", "checkpoint": mark, "sent_at": now.isoformat()},
-                   notify=task.lease_holder)]

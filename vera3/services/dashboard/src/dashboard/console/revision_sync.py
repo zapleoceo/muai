@@ -24,7 +24,7 @@ async def sync() -> None:
     if not pairs:
         return
     _next = clock() + (45 if authenticated else 1200)
-    for pair, candidates in pairs[:4 if authenticated else 1]:
+    for pair in pairs[:4 if authenticated else 1]:
         now = utc_naive_now()
         try:
             async with asyncio.timeout(8):
@@ -32,9 +32,9 @@ async def sync() -> None:
         except (TimeoutError, office_qa_github.Later, office_qa_github.Missing,
                 KeyError, TypeError, ValueError, AttributeError) as exc:
             log.warning("GitHub board %s unavailable (%s)", pair, type(exc).__name__)
-            await revision_repo.save(pair, now, None, candidates)
+            await revision_repo.save(pair, now, None)
             if isinstance(exc, office_qa_github.Later):
                 _next = max(_next, clock() + exc.seconds)
                 break
         else:
-            await revision_repo.save(pair, now, facts, candidates)
+            await revision_repo.save(pair, now, facts)

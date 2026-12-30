@@ -9,7 +9,6 @@ from test_console_queue_cost import reads
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.revision_snapshot import Snapshot
-from vera_shared.room.claim_refusals import note_refusal
 from vera_shared.room.task_attention import attention_map
 
 pytestmark = pytest.mark.asyncio
@@ -101,7 +100,9 @@ async def test_a_refused_claim_does_not_hide_a_pending_release_check(sqlite_db):
     async with sqlite_db() as db:
         db.add_all(case("waiting"))
     before = await board(sqlite_db)
-    await note_refusal(room="main", task_id="waiting", agent="dot", session=None, instance=None, reason="files_busy")
+    async with sqlite_db() as db:
+        db.add(Event(room="main", task_id="waiting", kind="watchdog_action",
+                     data={"action": "claim_refused"}))
     async with sqlite_db() as db:
         kinds = list(await db.scalars(select(Event.data).where(Event.task_id == "waiting").order_by(Event.id)))
     assert kinds[-1]["action"] == "claim_refused"

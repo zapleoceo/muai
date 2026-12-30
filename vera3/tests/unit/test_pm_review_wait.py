@@ -6,7 +6,7 @@ from dashboard import pm_supervision as pm
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
-from vera_shared.room import qa_submit, tasks
+from vera_shared.room import qa_submit, tasks, watchdog
 from vera_shared.room.attention import Attention
 from vera_shared.room.task_attention import attention_map
 from vera_shared.room.task_events import record_event
@@ -69,10 +69,15 @@ async def test_a_handed_in_pr_brings_no_review_and_no_reminder_about_it(sqlite_d
     answer = await qa_submit.hand_in(room="main", task_id="t", agent="claude", fencing_token=1, repo="muai", pr=5,
                                      sha="a" * 40)
     assert answer["status"] == "qa_not_required" and "автовыпуск" in answer["release"] and await _stage() is None
-    for hours in (0.5, 3, 30):
-        await pm.reconcile_office(utc_naive_now() + timedelta(hours=hours))
+    start = utc_naive_now()
+    for hours in (0.5, 3, 9):
+        now = start + timedelta(hours=hours)
+        assert not await pm.reconcile_office(now)
+        assert not (await watchdog.run_once(now))["actions"]
     async with get_session() as db:
         events = list(await db.scalars(select(RoomTaskEventRow)))
-        said = [e.text or "" for e in events] + list(await db.scalars(select(RoomMessageRow.body)))
-    assert any(e.kind == "watchdog_action" for e in events)  # сторож карточку видел
+        messages = list(await db.scalars(select(RoomMessageRow.body)))
+        said = [e.text or "" for e in events] + messages
+    assert not [e.kind for e in events if e.kind in ("watchdog_action", "lease_expired")]
+    assert not messages
     assert not [e.kind for e in events if e.kind.startswith("qa_")] and not [t for t in said if "ОТК" in t]

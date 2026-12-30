@@ -115,3 +115,17 @@ async def test_protected_handoffs_stay_silent():
     row = card("held", project="muai", pending_handoff_to="codex", next_checkpoint_at=ago(-10))
     assert not pm.pm_completion.supervise(row, label, {"stage_at": ago(10)})
     assert pm._due(row, label, {}, NOW) is None
+
+
+async def test_quiet_live_card_does_not_consume_the_blocked_card_budget(sqlite_db, monkeypatch):
+    monkeypatch.setattr(pm, "_CHECK_LIMIT", 1)
+    await store([
+        card("quiet", next_checkpoint_at=ago(60), last_progress_at=ago(90)),
+        event("quiet", "progress", 90),
+        card("blocked", status="blocked", next_checkpoint_at=ago(5)), event("blocked", "blocked", 5),
+    ])
+    assert await pm.reconcile_office(NOW) == ["blocked"]
+    async with sqlite_db() as db:
+        quiet = await db.get(pm.Task, ("main", "quiet"))
+        assert quiet.status == "in_progress" and quiet.lease_holder == "claude"
+        assert quiet.lease_until == NOW + timedelta(hours=9)

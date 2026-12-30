@@ -89,25 +89,21 @@ async def test_passive_release_preserves_owner_goal(sqlite_db, monkeypatch, proj
         assert row.next_checkpoint_at and row.responsible
 
 
-@pytest.mark.parametrize("project,personal", [("muai", False), ("family", True)])
-async def test_no_live_checkpoint_gets_a_review_but_no_new_lease(sqlite_db, project, personal):
+@pytest.mark.parametrize("project,personal", [("muai", False), ("vera", False), ("family", True)])
+async def test_live_card_without_checkpoint_stays_quiet(sqlite_db, project, personal):
     await tasks.claim(room="main", task_id=KEY[1], agent="claude", lease_seconds=3600)
     async with sqlite_db() as db:
         row = await db.get(Task, KEY)
         row.project, row.personal, row.next_checkpoint_at = project, personal, None
         lease = row.lease_until
     now = utc_naive_now()
-    assert not await pm.reconcile_office(now + MIN)
-    if personal:
-        assert not await pm.reconcile_office(now + 16*MIN)
-        return
-    assert await pm.reconcile_office(now + 16*MIN) == [KEY[1]]
+    for minutes in (1, 16, 30):
+        assert not await pm.reconcile_office(now + minutes * MIN)
     async with sqlite_db() as db:
         row = await db.get(Task, KEY)
         assert row.lease_until == lease and row.fencing_token == 1 and row.lease_holder == "claude"
         assert row.next_checkpoint_at is None
-        event = await db.scalar(select(Event).where(Event.kind == "watchdog_action"))
-        assert event.data["due"] and event.data["dispatcher"]
+        assert not await db.scalar(select(Event).where(Event.kind == "watchdog_action"))
 
 
 @pytest.mark.parametrize("kind", ["qa_rejected", "qa_deployed"])
