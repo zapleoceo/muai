@@ -83,7 +83,8 @@ async def test_card_says_four_things(served, chromium, width):
         ):
             card = board.locator(f"[data-task={key}]")
             classes = await card.evaluate("node => [...node.children].map(child => child.className)")
-            assert classes == ["title", "kwho", "ktime", "klast"], key
+            assert classes == ["kheading", "kwho", "ktime", "klast"], key
+            await expect(card.locator(".kheading > .title")).to_be_visible()
             await expect(card.locator(".kwho .kname")).to_have_text(who)
             await expect(card.locator(".ktime")).to_contain_text(time)
             await expect(card.locator(".klast > p").first).to_have_text(last)

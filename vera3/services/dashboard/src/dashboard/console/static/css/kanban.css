@@ -105,3 +105,7 @@
   .kcol-head { padding-inline:4px; }
   .karchive { padding-block:6px; }
 }
+
+.kcard .kheading { display:flex; align-items:baseline; gap:6px; min-width:0; }
+.kcard .kheading .title { flex:1; min-width:0; }
+.kcard .knumber { flex:none; color:var(--muted); font-size:var(--fs-xs); font-variant-numeric:tabular-nums; white-space:nowrap; }
