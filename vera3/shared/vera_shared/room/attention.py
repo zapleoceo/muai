@@ -77,12 +77,10 @@ def humanize(delta: timedelta) -> str:
     return f"{mins} мин" if mins else "менее минуты"
 
 
-def _stale_deadline(task: Any, claimed_at: datetime | None) -> datetime | None:
-    last, checkpoint = task.last_progress_at, task.next_checkpoint_at
-    # контрольная точка, назначенная до последнего прогресса, уже отработана
-    if checkpoint is not None and (last is None or checkpoint > last):
+def _stale_deadline(checkpoint: datetime | None, base: datetime | None) -> datetime | None:
+    # A checkpoint at or before the latest acceptance or progress is already superseded.
+    if checkpoint is not None and (base is None or checkpoint > base):
         return checkpoint
-    base = last or claimed_at
     return base + DEFAULT_STALE_WINDOW if base is not None else None
 
 
@@ -171,12 +169,14 @@ def attention(task: Any, now: datetime, *, open_question_at: datetime | None = N
         return make(STALE_PROGRESS,
                     f"срок ожидания вышел {humanize(now - waiting_until)} назад",
                     waiting_until)
-    deadline = _stale_deadline(task, claimed_at)
+    # Preserve the old result, but measure silence from the current acceptance.
+    base = max((t for t in (task.last_progress_at, claimed_at) if t is not None), default=None)
+    deadline = _stale_deadline(task.next_checkpoint_at, base)
     if deadline is not None and deadline <= now:
-        last_update = task.last_progress_at or claimed_at or deadline
+        last_update = base or deadline
         return make(STALE_PROGRESS, f"нет обновления {humanize(now - last_update)}",
                     deadline)
-    return make(IN_PROGRESS, "в работе", task.last_progress_at or claimed_at)
+    return make(IN_PROGRESS, "в работе", base)
 
 
 def attention_dict(a: Attention) -> dict[str, Any]:
