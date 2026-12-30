@@ -144,9 +144,21 @@ TITLE, STEP = "Починить вход по паролю", "Добавить �
     "Add an admin page?", "Should the client send a header?", "Should we write the client in Python?",
     "Какой вариант: А. новый модуль, Б. старый?", "Добавить роль admin в тест?", "Add the admin role to the fixture?",
     "Should we write a test for the MCP client?", "Should we send a ping to the MCP client?",
-    "Order a list by id on the server?", "Order the servers by name?", "Оформить функцию с возвратом кортежа?"])
+    "Order a list by id on the server?", "Order the servers by name?", "Оформить функцию с возвратом кортежа?",
+    # Question 66: handing out a card again by an available route is not giving an access.
+    "Где получить ответ №64 и по какому доступному маршруту подтвердить deployed SHA и историю next/accept с проверкой повторной "
+    "выдачи после выпуска: эти проверки ещё не подтверждены?",
+    "Можно ли подтвердить выдачу по доступному журналу?", "Подтвердить выдачу карточки, если исполнитель доступен?"])
 def test_a_technical_question_is_left_to_the_curators(question):
     assert not pm_consent.owner_decides(question, TITLE, STEP)
+    assert not pm_consent.asks_approval(question)
+
+
+@pytest.mark.parametrize("question", [
+    "Подтвердить выдачу доступа Ивану?", "Можно ли открыть доступ к журналам?", "Сделать отчёт доступным всем?",
+    "Можно открыть базу и сделать её доступной подрядчику?", "Выдать права по доступному маршруту?"])
+def test_giving_an_access_stays_with_the_owner(question):
+    assert pm_consent.owner_decides(question, TITLE, STEP)
 
 
 @pytest.mark.parametrize("question", [

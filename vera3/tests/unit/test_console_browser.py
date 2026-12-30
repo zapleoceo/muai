@@ -1344,10 +1344,13 @@ async def test_late_agent_save_does_not_close_the_new_task_draft(served, chromiu
     assert problems == []
 
 
-async def test_architect_preset_uses_common_schedule_editor(served, chromium):
-    page, problems = await open_console(chromium, served, 1280, "#flows")
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_architect_preset_uses_common_schedule_editor(served, chromium, width):
+    page, problems = await open_console(chromium, served, width, "#flows")
     await page.get_by_role("button", name="Настроить архитектурный обзор").click()
-    form = page.locator("dialog[open]")
+    form = page.get_by_role("dialog", name="Новый процесс", exact=True)
+    await playwright.expect(form.get_by_label("Название", exact=True)).to_be_focused()
+    await playwright.expect(form.get_by_role("button", name="Развернуть карточку")).to_have_count(0)
     assert await form.get_by_label("Интервал в минутах").input_value() == "360"
     await form.get_by_role("combobox").filter(has=page.locator('option[value="atlas"]')).select_option("atlas")
     await form.get_by_placeholder("ID моделей через запятую").fill("codex-sub/test, claude-sub/test")
@@ -1359,6 +1362,46 @@ async def test_architect_preset_uses_common_schedule_editor(served, chromium):
     assert body["steps"][0]["models"] == ["codex-sub/test", "claude-sub/test"]
     assert body["steps"][0]["read_only"]
     assert "IT STEP" in body["steps"][0]["prompt"]
+    await form.wait_for(state="hidden")
+    assert not problems
+
+
+async def test_late_new_process_save_stays_in_the_selected_section(served, chromium):
+    page, problems = await open_console(chromium, served, 1280, "#flows")
+    await page.get_by_role("button", name="Новый процесс", exact=True).click()
+    form = page.get_by_role("dialog", name="Новый процесс", exact=True)
+    title = form.get_by_label("Название", exact=True)
+    await playwright.expect(title).to_be_focused()
+    await title.fill("Разовый обзор")
+    await form.get_by_role("combobox").filter(has=page.locator('option[value="atlas"]')).select_option("atlas")
+    await form.get_by_placeholder("Что сотрудник должен сделать и вернуть?").fill("Собери выжимку")
+
+    saving, resume = asyncio.Event(), asyncio.Event()
+    path = re.compile(r"/studio/plans/[0-9a-f-]+$")
+
+    async def delayed_save(route):
+        saving.set()
+        await resume.wait()
+        await studio_api(route)
+
+    await page.route(path, delayed_save)
+    async with page.expect_response(path) as pending:
+        await form.get_by_role("button", name="Сохранить процесс").click()
+        try:
+            await asyncio.wait_for(saving.wait(), timeout=5)
+            await page.evaluate("location.hash = 'approvals'")
+            await form.wait_for(state="hidden")
+            await window(page, "team").locator('[data-studio-section="approvals"]').wait_for()
+        finally:
+            resume.set()
+    response = await pending.value
+    assert response.ok
+    body = response.request.post_data_json
+    assert body["title"] == "Разовый обзор" and body["rev"] == 0
+    assert body["trigger"] == "manual" and not body["enabled"]
+    await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    await playwright.expect(page).to_have_url(re.compile("#approvals$"))
+    await playwright.expect(page.locator("#toast")).to_be_hidden()
     assert not problems
 
 
@@ -1926,8 +1969,12 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
     await page.goto(f"{served}/console/#dispatch")
     await playwright.expect(duty).to_be_hidden()
     await body.get_by_role("button", name="Отправить событие").click()
-    await panel.get_by_placeholder("Название события").fill("custom")
-    await panel.get_by_role("button", name="Отправить", exact=True).click()
+    event_form = page.get_by_role("dialog", name="Отправить событие", exact=True)
+    kind = event_form.get_by_placeholder("Название события")
+    await playwright.expect(kind).to_be_focused()
+    await kind.fill("custom")
+    await event_form.get_by_role("button", name="Отправить", exact=True).click()
+    await playwright.expect(event_form).to_be_hidden()
     await body.get_by_text("Выбор исполнителя", exact=True).wait_for()
     await check("dispatch")
     await body.get_by_role("button", name="Остановить").click()
