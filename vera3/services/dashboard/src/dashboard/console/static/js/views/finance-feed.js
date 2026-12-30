@@ -17,15 +17,17 @@ export const hasStatus = (row, status) => !status || Boolean(row.txs?.some(tx =>
 /** Слова об операции для поиска: получатель, описание, объяснение. */
 export const spoken = row => (row.txs || []).flatMap(tx => [tx.counterparty, tx.description, tx.explanation]).filter(Boolean);
 
-/** Что известно об операции из ленты: время, разбор, связанные события Веры. */
-export function txNotes(row) {
+/** Что известно об операции из ленты: время, разбор, связанные события Веры. `said` — объяснение, которое строка уже показала. */
+export function txNotes(row, said = "") {
+  const shown = new Set([said]);
   return (row.txs || []).flatMap(tx => {
     const kind = kindOf(tx);
     const label = kind === "unknown" ? "неизвестна" : kind === "pending" ? "не разбиралась" :
       "объяснена · " + (BY[tx.explained_by] || tx.explained_by || "");
+    const text = tx.explanation && !shown.has(tx.explanation) ? " " + tx.explanation : "";
+    shown.add(tx.explanation);
     return [h("small", {class:"fin-tx"}, when(tx.at), " ",
-      h("span", {class:"fin-badge"+(kind === "unknown" ? " fin-unknown" : kind === "explained" ? " fin-ok" : "")}, label),
-      tx.explanation ? " " + tx.explanation : ""),
+      h("span", {class:"fin-badge"+(kind === "unknown" ? " fin-unknown" : kind === "explained" ? " fin-ok" : "")}, label), text),
     tx.links.length ? h("small", {}, "События Веры: " + tx.links.map(l => "#" + l.event_id).join(", ")) : null].filter(Boolean);
   });
 }

@@ -37,7 +37,11 @@ async def test_history_filters_search_and_two_tap_review(served, chromium, sqlit
         history = view.get_by_role("region", name="История транзакций")
         await rows(page, 6)
         assert not await view.get_by_role("button", name="Транзакции").count()
-        assert "События Веры: #77" in await history.locator(".fin-entry", has_text="Кафе Луна").inner_text()
+        cafe = history.locator(".fin-entry", has_text="Кафе Луна")
+        assert "События Веры" not in await cafe.inner_text()  # служебное скрыто, пока строку не раскрыли
+        await cafe.locator("summary").first.click()
+        assert "События Веры: #77" in await cafe.inner_text()
+        await cafe.locator("summary").first.click()
         await history.get_by_label("Направление", exact=True).select_option("income")
         await rows(page, 1)
         await history.get_by_label("Направление", exact=True).select_option("")
@@ -111,8 +115,8 @@ async def test_owner_undoes_and_narrows_what_his_rule_wrote(served, chromium, sq
         await entry.get_by_role("button", name="Правило только для счёта ответа").click()
         assert await left(1) == [4]  # запись была на другом счёте
         entry = history.locator('.fin-entry[data-key="feed:4"]')
-        assert "решил код" in await entry.inner_text()
         await entry.locator("summary").first.click()
+        assert "решил код" in await entry.inner_text()
         assert await entry.get_by_role("button", name="Отозвать правило").count() == 0
         await entry.get_by_role("button", name="Отменить", exact=True).click()
         assert await left(0) == []

@@ -35,8 +35,15 @@ async def test_confirmed_operations_leave_the_review(served, chromium, monkeypat
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         history = view.get_by_role("region", name="История транзакций")
-        await history.get_by_text("Подтверждено вами · Обед", exact=True).wait_for()
+        lunch = history.locator(".fin-entry").filter(has_text="Покупка 11")
+        await lunch.wait_for()
+        assert "Обед" not in await lunch.inner_text() and await lunch.get_attribute("data-attention") is None
+        await lunch.locator("summary").first.click()
+        assert (await lunch.inner_text()).count("Обед") == 1  # объяснение напечатано один раз
+        assert "Подтверждено вами" in await lunch.inner_text()
         plain = history.locator(".fin-entry").filter(has_text="Запись без счёта")
+        assert "Назначение неполное" not in await plain.inner_text()
+        await plain.locator("summary").first.click()
         assert "Назначение неполное: счёт" in await plain.inner_text()
         await browser.shot(page, f"synthetic-finance-confirmed-{width}")
         await view.get_by_role("button", name="На разбор", exact=True).click()

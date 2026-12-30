@@ -175,7 +175,13 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
 
     if poster.requested():
         charges, connected, reading = await poster_overview.overview(through)
-        poster_rows.propose(charges, operations)
+        # Списание, которым пополнен депозит, — половина перевода: расходом остаётся оплата с депозита.
+        funded = poster_rows.propose(charges, operations)
+        account_options([bank for _, bank in funded])
+        for topup, bank in funded:
+            topup["counterpart_id"] = bank.get("account_id", "")
+        absorbed = {id(bank) for _, bank in funded}
+        operations = [row for row in operations if id(row) not in absorbed]
         operations.extend({**row, "account_id": account_id("poster", poster.account_scope() + (
             "" if row["account"] == poster_names.ACCOUNT else deposit_repo.CAFE))} for row in charges)
         connections.extend(connected)

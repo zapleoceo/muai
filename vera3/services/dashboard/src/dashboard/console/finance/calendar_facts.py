@@ -6,7 +6,13 @@ from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 
-from dashboard.console.finance import ledger, own_transfers, review_queue, same_purchase
+from dashboard.console.finance import (
+    ledger,
+    own_transfers,
+    poster_rows,
+    review_queue,
+    same_purchase,
+)
 from dashboard.console.finance.recurring import Link, Move
 
 IN, OUT = ("income", "refund", "receivable"), ("expense", "bill", "payable")
@@ -18,6 +24,8 @@ _TO_SELF = re.compile(r"(?:между|між)\s+сво|(?:перевод|пер�
 
 
 def direction(row: dict) -> str | None:
+    if row.get("origin") == "deposit":  # из строк кафе деньгами владельца считается только оплата с депозита
+        return "out" if row.get("status") == poster_rows.SPENT else None
     return "in" if row.get("kind") in IN else "out" if row.get("kind") in OUT else None
 
 
@@ -26,8 +34,8 @@ def _owned(row: dict) -> bool:
 
 
 def state(row: dict) -> str:
-    """Проведено — деньги владельца точно двинулись. Переводы, удержания, депозит и чужие счета только показаны,
-    как и вторая строка той же покупки."""
+    """Проведено — деньги владельца точно двинулись, в том числе оплата с депозита кафе. Переводы, пополнения депозита,
+    удержания и чужие счета только показаны, как и вторая строка той же покупки."""
     if same_purchase.silent(row):
         return OTHER
     if review_queue.waiting(row):
@@ -37,8 +45,9 @@ def state(row: dict) -> str:
     if row["origin"] == "candidate":
         return FACT if row.get("confirmed") else OTHER
     if row["origin"] == "statement":
-        return FACT if row["status"] == "bank" and _owned(row) else OTHER
-    return FACT if row["origin"] == "ledger" and _owned(row) else OTHER
+        # Перевод, у которого вторая сторона не нашлась, считается расходом или доходом, пока пары нет.
+        return FACT if row["status"] in ("bank", "transfer_hint") and _owned(row) else OTHER
+    return FACT if row["origin"] in ("ledger", "deposit") and _owned(row) else OTHER
 
 
 def month_rows(book: list[dict], queue: list[dict], month: str) -> list[dict]:

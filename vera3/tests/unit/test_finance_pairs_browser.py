@@ -60,7 +60,9 @@ async def test_owner_answers_about_similar_rows(served, chromium, monkeypatch, w
         await panel.get_by_role("button", name="Это одна покупка: 251 000 VND, 4 декабря").click()
         await panel.get_by_text("Переводы и справочные", exact=False).wait_for()
         assert "уже посчитана в другой строке" in await panel.inner_text()
-        await panel.get_by_role("button", name="Связанная строка").click()
+        for summary in await panel.locator(".fin-more > summary").all():  # записанная связь лежит в подробностях строки
+            await summary.click()
+        await panel.get_by_role("button", name="Связанная строка").first.click()
         assert "Подтвердили вы" in await panel.inner_text()
         await panel.scroll_into_view_if_needed()
         await browser.shot(page, f"finance-pairs-linked-{width}")
@@ -94,7 +96,7 @@ async def test_receipt_letter_and_charge_are_joined_one_by_one(served, chromium,
         await charge.scroll_into_view_if_needed()
         await browser.shot(page, f"finance-pairs-third-{width}")
         await charge.get_by_role("button", name="Это одна покупка: 10 USD, 3 декабря").click()
-        await charge.get_by_role("button", name="Связанные строки: 2").wait_for()
+        await history.locator('[data-key="pair:charge"]', has_text="Связанные строки: 2").wait_for(state="attached")  # вопроса больше нет: связь ушла в подробности
         assert not errors
     finally:
         await page.context.close()
