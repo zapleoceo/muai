@@ -58,6 +58,7 @@
 | [listener.md](./listener.md) | vera-listener — слушатель разговоров на ноутбуке |
 | [listener-tinyasr-acer.md](./listener-tinyasr-acer.md) | TinyASR на Acer: установка, проверка и возврат Listener |
 | [listener-devices.md](./listener-devices.md) | Устройства Listener в пульте |
+| [listener-tinyasr-acer.md](./listener-tinyasr-acer.md) | TinyASR на Acer: установка, проверка и возврат |
 | [voice-commands.md](./voice-commands.md) | Голосовые поручения «Вера, мне нужна помощь» |
 | [voice-preliminary.md](./voice-preliminary.md) | Предварительный ответ Веры и проверка исполнителем |
 | [voice-result-repair.md](./voice-result-repair.md) | Кто владеет результатом голосового поручения и доставкой |
