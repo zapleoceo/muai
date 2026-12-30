@@ -84,6 +84,6 @@ async def seed_tasks(now: datetime | None = None) -> int:
 
 
 async def seed_guard_hit() -> None:
-    """Платёж по задаче T-held: «Деньги и секреты» в observe пишет «сработал бы»."""
-    await check_action(GuardAction(kind="payment", actor="codex", room="main", task_id="T-held",
+    """Чтение секрета по задаче T-held: «Секреты» в observe пишет «сработал бы»."""
+    await check_action(GuardAction(kind="secret_read", actor="codex", room="main", task_id="T-held",
                                    facts=GuardFacts(project="Vera")))

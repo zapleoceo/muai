@@ -23,7 +23,7 @@ TIMEOUT_S = 10.0
 # GitHub не смог создать задания: сломан файл workflow, не найден общий workflow, отказ по оплате.
 STARTUP_FAILURE = "startup_failure"
 FAILED = ("failure", "timed_out", STARTUP_FAILURE)
-MAX_JOBS = 5
+MAX_JOBS = 50
 SHA = re.compile("[0-9a-f]{40}")
 REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 

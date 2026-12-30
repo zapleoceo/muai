@@ -19,9 +19,9 @@ export function sectionTabs(page, items, selected, select) {
   return nav;
 }
 
-/** Вопросы и предложения есть в меню, пока они есть, неизвестны или открыты. */
+/** Вопросы есть в меню, пока они есть, неизвестны или открыты. */
 const sections=s=>[["history","Баланс"],["calendar","Календарь"],["unresolved","На разбор"],
-  ...(s.feedOn?.enabled?[["questions","Вопросы"],["proposals","Предложения"]].filter(([key])=>s.primary===key||s.menu?.[key]!==0):[]),["sources","Источники"]];
+  ...(s.feedOn?.enabled&&(s.primary==="questions"||s.menu?.questions!==0)?[["questions","Вопросы"]]:[]),["sources","Источники"]];
 
 export function menuBar(s, act){
   const nav=sectionTabs(s.page,sections(s),s.primary,key=>{s.primary=key;s.filters.visible=s.queueFilters.visible=50;act.draw();});
@@ -30,9 +30,9 @@ export function menuBar(s, act){
 }
 
 function paintMenu(s, nav){
-  for(const [key,count,more] of [["unresolved",s.menu?.review],...ASKED.map(k=>[k,s.menu?.[k],s.menu?.more])]) {
+  for(const [key,count] of [["unresolved",s.menu?.review],...ASKED.map(k=>[k,s.menu?.[k]])]) {
     const item=nav.querySelector(`[data-tab="${key}"]`);
-    if(item) paintCount(item,count,more);
+    if(item) paintCount(item,count);
   }
 }
 

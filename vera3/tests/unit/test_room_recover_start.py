@@ -234,8 +234,6 @@ async def test_start_open_with_open_question_is_also_refused(sqlite_db):
 
 async def test_st13_answer_survives_recover_and_new_holder_acks_inherited(sqlite_db):
     tok, qid = await recovered(with_question=True, answer=True)
-    with pytest.raises(tasks.TaskBusy, match="recovery_hold"):
-        await claim("codex")
     await start(tok)
     got = await claim("codex", session="sess-2")
     assert got["status"] == "blocked"

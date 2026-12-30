@@ -43,8 +43,8 @@ from vera_shared.timeutil import utc_naive_now
 log = logging.getLogger(__name__)
 CONSUMER = "office-mail-ci"
 BATCH = 20
-MAX_CARDS = 5
-MAX_ATTEMPTS = 3
+MAX_CARDS = 50
+MAX_ATTEMPTS = 50
 JIRA_ONLY_REASON = "jira_only"
 RESOLVED = "already_resolved"
 _attempts: dict[int, int] = {}  # письмо → неудачные сверки; сбрасывается рестартом, не копится

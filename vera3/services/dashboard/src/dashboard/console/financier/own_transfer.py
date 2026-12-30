@@ -13,11 +13,9 @@ from typing import Any
 from vera_shared.db.engine import get_session
 from vera_shared.finance import auto_journal, explain_rules, repo
 from vera_shared.finance.explain_rules import PRESETS, TO_SELF
-from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     deps_ledger,
-    pair_questions,
     review_memory,
     suggestion_groups,
     suggestions,
@@ -142,19 +140,16 @@ async def unreviewed(refs: set[str]) -> list[int]:
 
 
 async def propose(pair: Pair) -> int:
-    """Одно предложение на обе операции. Вопросы о каждой из них закрываются, готовые объяснения остаются."""
+    """Одно предложение на обе операции. Готовые объяснения остаются."""
     made = await suggestions.suggest("explanation", pair.key, {
         "explanation": TEXT, "source": "own_transfer", "tx_ids": pair.ids, "evidence": pair.evidence()},
         tx_id=pair.ids[0], confidence=CONFIDENCE)
-    if made is True:
-        await pair_questions.close_single(pair.ids, utc_naive_now())
     return int(made is True)
 
 
 async def applied(pair: Pair) -> None:
-    """Код записал пару сам: прежнее предложение и вопросы о половинах больше не нужны."""
+    """Код записал пару сам: прежнее предложение больше не нужно."""
     await suggestions.withdraw("explanation", pair.key)
-    await pair_questions.close_single(pair.ids, utc_naive_now())
 
 
 async def opened(after: int = 0, limit: int = PAGE) -> list[tuple[int, str, list[int]]]:

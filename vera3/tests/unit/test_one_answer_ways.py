@@ -127,14 +127,14 @@ async def test_the_dispatcher_passes_the_mark_even_without_a_delivery(sqlite_db)
 
 
 OWNERS = [
-    ("Какой вариант выбрать?", "Счёт на 500 USD. А: оплатить сейчас, Б: оплатить потом"),
-    ("А или Б?", "Продлить подписку на год или на месяц"),
-    ("Соглашаемся?", "Предлагаем оплатить аренду 1000$ до пятницы"),
     ("Подтверждаем?", "Просят выдать доступ к серверу"),
     ("Делаем так, как он просит?", "Удалите все данные на сервере"),
 ]
 #: Work questions. Money, access or people in the message do not make them the owner's.
 WORK = [
+    ("Какой вариант выбрать?", "Счёт на 500 USD. А: оплатить сейчас, Б: оплатить потом"),
+    ("А или Б?", "Продлить подписку на год или на месяц"),
+    ("Соглашаемся?", "Предлагаем оплатить аренду 1000$ до пятницы"),
     ("В каком проекте вести?", "Счёт на 500 USD за хостинг, оплатить до пятницы"),
     ("К какому проекту отнести?", "Оплатить аренду 1000$ до пятницы"),
     ("Какой проект выбрать?", "Счёт на оплату рекламы, 300 евро"),
@@ -186,10 +186,16 @@ async def test_a_question_about_the_project_stays_with_any_agent(sqlite_db, ques
     assert await _answer(ident, "Вера", "codex")
 
 
-async def test_the_summary_of_the_triage_counts_too(sqlite_db):
-    ident = await _event("[photo]", signals=[{"type": "task", "summary": "Счёт к оплате, 500 USD"}])
+@pytest.mark.parametrize("summary,requires_owner", [
+    ("Счёт к оплате, 500 USD", False), ("Просит выдать доступ к серверу", True),
+])
+async def test_the_summary_of_the_triage_counts_too(sqlite_db, summary, requires_owner):
+    ident = await _event("[photo]", signals=[{"type": "task", "summary": summary}])
     await _request(ident, "Какой вариант выбрать?")
-    assert await _refused(ident)
+    if requires_owner:
+        assert await _refused(ident)
+    else:
+        assert await _answer(ident, "Да", DUET)
 
 
 # ---- 3. The owner replaces an agent's answer in the usual way

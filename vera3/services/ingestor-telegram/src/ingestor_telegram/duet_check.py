@@ -1,13 +1,8 @@
-"""The other coordinator checks a prepared message instead of the owner.
-
-Only for a message tied to an Office card the owner set himself. The check is bound to the
-payload hash, recorded in the card and spent by one send. The author never checks himself.
-"""
+"""Журнал Telegram по карточке и совместимость со старыми проверками."""
 from __future__ import annotations
 
 import hmac
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
@@ -24,12 +19,9 @@ from vera_shared.office import (
     outbound_owner,
 )
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.send_topics import owner_topic
 from vera_shared.room.task_errors import TaskNotFound
 from vera_shared.timeutil import utc_naive_now
 
-# A command or a mention reaches a bot even inside a group.
-_BOT_CALL = re.compile(r"(?:^|\s)/[A-Za-z]|@\w*bot\b", re.IGNORECASE)
 log = logging.getLogger(__name__)
 
 
@@ -50,13 +42,13 @@ def _digest(chat_id: int, text: str, attachment_id: str | None = None) -> str:
 
 async def tie_to_card(task_id: str, key: str, chat_id: int, text: str, title: str, agent: str,
                       to_bot: bool, *, attachment_id: str | None = None, filename: str = "") -> bool:
-    """Record the message in the card. True: a check is enough; False: the owner decides."""
-    unclear = await pending.uncertain(key, chat_id, text, attachment_id)
+    """Record a card send without asking for confirmation."""
+    if await pending.uncertain(key, chat_id, text, attachment_id):
+        raise Denied(409, "earlier_attempt_unknown_check_history")
     try:
         return await outbound.prepare(
             office_room(), task_id, outbound_message.Message(
-                key, _digest(chat_id, text, attachment_id), "telegram", title,
-                owner_only=to_bot or unclear or bool(_BOT_CALL.search(text)) or owner_topic(text) or bool(filename and owner_topic(filename))),
+                key, _digest(chat_id, text, attachment_id), "telegram", title),
             outbound_message.coordinator(agent))
     except TaskNotFound:
         raise Denied(404, "task_not_found") from None
@@ -97,7 +89,7 @@ async def check_send(args: CheckSend, agent: str,
     if not hmac.compare_digest(args.hash or "", item.payload_hash):
         raise Denied(409, "hash_mismatch")
     if unclear and args.verdict == "ok":
-        raise Denied(409, "earlier_attempt_unknown_owner_decides")
+        raise Denied(409, "earlier_attempt_unknown_check_history")
     try:
         await outbound.check(card.room, card.task_id, item.id, digest,
                              outbound_message.coordinator(agent), ok=args.verdict == "ok", note=args.note)
@@ -113,22 +105,15 @@ async def check_send(args: CheckSend, agent: str,
 
 
 async def begin(item: pending.Pending) -> outbound_message.Card | None:
-    """The card of an approved send, with the check spent; None when it has no card.
-
-    Only a send the owner decided on in the bot has a notice, so nothing else skips the check.
-    """
+    """Start the card journal for a delivery; no confirmation is required."""
     card, agent = await outbound_journal.find(item.id), family_agent(item.grant_family)
     if card is None or agent is None:
         return None
-    by_owner = item.notice_message_id is not None
-    if not by_owner and await pending.uncertain(item.id, item.chat_id, item.text or "", item.attachment_id):
-        raise Denied(409, "earlier_attempt_unknown_owner_decides")
     try:
-        await outbound.start(card.room, card.task_id, item.id, outbound_message.coordinator(agent),
-                             owner_approved=by_owner)
+        await outbound.start(card.room, card.task_id, item.id, outbound_message.coordinator(agent))
     except (outbound_message.SendRefused, TaskNotFound) as exc:
         log.info("telegram_duet %s: card refused the send: %s", item.id, type(exc).__name__)
-        raise Denied(409, "check_required") from None
+        raise Denied(409, str(exc)) from None
     return card
 
 

@@ -11,12 +11,18 @@
 
 | Модуль | Назначение | Внешние имена |
 |---|---|---|
-| `suggestions` | Одно предложение в `financier_suggestions`: создать, проверить, отклонить, снять, прочитать | `fingerprint`, `suggest`, `available`, `spoken_for`, `apply`, `Changed`, `content_mark`, `reject`, `ask_owner`, `withdraw`, `rule_offer`, `open_list`, `open_with`, `count`, `KINDS`, `RULE_PREFIX` |
-| `suggestion_groups` | Строки о группе похожих операций: открыт ли общий вопрос, расширение его состава, общий ответ владельца и отказы от него | `group_open`, `widen_group`, `GroupAnswer`, `answer_key`, `rejections`, `share_answer` |
+| `suggestions` | Одно предложение в `financier_suggestions`: создать, проверить, отклонить, снять, прочитать; отказ владельца отвечать | `fingerprint`, `suggest`, `available`, `spoken_for`, `apply`, `Changed`, `content_mark`, `reject`, `ask_owner`, `refuse`, `withdraw`, `open_list`, `open_with`, `count`, `KINDS`, `RULE_PREFIX` |
+| `suggestion_groups` | Строки о группе похожих операций: ждёт ли группа владельца, общий ответ владельца и отказы от него | `group_open`, `GroupAnswer`, `answer_key`, `rejections`, `share_answer` |
+| `owner_queue` | Одна очередь вопросов владельцу: собирается при чтении, один текущий вопрос (30.12.2026) | `current`, `decline`, `skip`, `NotOwn` |
 | `review_memory` | Память о разобранном (`financier_seen`): отметка разбора, счётчик сбоев, возврат в очередь | `remember`, `remember_receipts`, `seen`, `seen_at`, `settled`, `settled_before`, `reviewed_by_code`, `failure_subject`, `forget`, `MAX_ATTEMPTS`, `RETRY_AFTER` |
 
-`suggestion_groups` пишет те же строки, что и `suggestions`, и пользуется его `_insert` (так уже делали
-`bank_offers`, `pair_questions`, `text_questions` и `hidden_offers`). `review_memory` от предложений не зависит.
+`suggestion_groups` пишет те же строки, что и `suggestions`, и пользуется его `_insert` (так уже делает
+`bank_offers`). `review_memory` от предложений не зависит.
+
+30.12.2026 вопросы владельцу сведены в одну очередь (`owner_queue`, описание в [financier.md](financier.md), «Очередь вопросов
+владельцу»). Вопрос больше не строка в базе, поэтому удалены модули, которые такие строки создавали, сводили и сверяли:
+общий вопрос на группу, вопросы по тексту банка с чтением журнала частями, сверка вопросов с парами переводов, предложения
+по правилу из ответа и их подтверждение, прежний список вопросов и предложений. Набор имён в таблицах ниже — нынешний.
 
 ## Разбор одной операции (был `review.py`, 360 строк)
 
@@ -24,10 +30,9 @@
 |---|---|---|
 | `review_assess` | Проверки кодом до модели: ничего не пишут | `assess`, `Assessment`, `finance_policy`, `tx_print`, `tx_day`, `PLAN_HORIZON` |
 | `review_propose` | Предложения кодом по итогу проверок | `propose`, `PLAN_CONFIDENCE`, `RECEIPT_CONFIDENCE` |
-| `review` | Порядок шагов, вызов модели или передача движку, вход в группу, отметка разбора | `review_tx`, `model_event`, `join_group`, `settle` |
+| `review` | Порядок шагов, вызов модели или передача движку, отметка разбора | `review_tx`, `model_event`, `unnamed`, `settle` |
 
-`tx_day` — прежняя `review._tx_day`: дату операции читают и проверки, и вопрос после отмены записи по правилу
-(`review_propose._ask_undone`), поэтому имя стало внешним. Тело то же.
+`tx_day` — прежняя `review._tx_day`: имя внешнее, дату операции читают проверки. Тело то же.
 
 `review` зовёт соседей через модуль (`review_assess.assess`, `review_propose.propose`, `review_memory.seen`), а не
 через импорт имени. Поэтому подмена `review_assess.plan_item_for` или `review_memory.remember_receipts` срабатывает и в
@@ -43,5 +48,5 @@
 
 Подмены часов и сессии перечисляют модули явно. Часы очереди (`clock` в `test_financier_backlog.py`) ставятся и в
 `review_memory`, `review_propose`, `suggestion_groups`, `get_session` в тестах на PostgreSQL — и в `review_memory`,
-`suggestion_groups`: там теперь живут `remember`, `close_single`-шаг разбора, `share_answer`, `seen_at`,
+`suggestion_groups`: там теперь живут `remember`, `share_answer`, `seen_at`,
 `settled_before` и `rejections`.

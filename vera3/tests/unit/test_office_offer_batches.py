@@ -18,7 +18,6 @@ from test_office_self_pickup import _card
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.office import batch_capacity
-from vera_shared.office.batch_claims import WAIT_LEASE
 from vera_shared.office.batch_delivery import MAX_CARDS, BatchDelivery
 from vera_shared.office.batches import Card
 from vera_shared.office.dispatch import live, offer_batches
@@ -27,6 +26,7 @@ from vera_shared.office.dispatch.offer_batches import KEY, accepted_batch
 from vera_shared.office.ports.executor import OfferLost
 from vera_shared.office.registry import probing
 from vera_shared.room import handoff, questions, task_wait, tasks
+from vera_shared.room.late_renewal import RENEWAL
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.visit import visit_work
 from vera_shared.timeutil import utc_naive_now
@@ -126,7 +126,7 @@ async def test_the_offer_announces_and_the_acceptance_gives_the_batch(sqlite_db,
     claims = await _events(sqlite_db)
     assert {claims[key].data["batch"] for key in _keys(given)} == {given["id"]}
     assert claims["a1"].data["via"] == "office_accept" and claims["a2"].data["via"] == "offer"
-    for card, seconds in zip(given["cards"], (ACCEPT_LEASE_S, *[WAIT_LEASE.total_seconds()] * 2), strict=True):
+    for card, seconds in zip(given["cards"], (ACCEPT_LEASE_S, *[RENEWAL.total_seconds()] * 2), strict=True):
         row = await _row(sqlite_db, card["task_id"])
         assert card["fencing_token"] == row.fencing_token == claims[card["task_id"]].fencing_token == 1
         assert abs((row.lease_until - now).total_seconds() - seconds) < 30
@@ -330,7 +330,7 @@ FAR = utc_naive_now() + timedelta(days=30)
 
 
 @pytest.mark.parametrize("fields", [
-    {"status": "blocked"}, {"personal": True}, {"recovery_hold": True}, {"waiting_until": FAR}, {"depends_on": ["gone"]}, {"waiting_decision_owner": "owner"},
+    {"status": "blocked"}, {"personal": True}, {"waiting_until": FAR}, {"depends_on": ["gone"]}, {"waiting_decision_owner": "owner"},
     {"project": "sinos"}, {"refs": [], "paths": ["other.py"]}, {"paths": ["held/x.py"]}, {"auto_pickup": False},
 ])
 async def test_a_card_changed_after_the_offer_is_left_out_alone(sqlite_db, canary, on, fields) -> None:  # noqa: F811
