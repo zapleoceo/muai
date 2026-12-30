@@ -195,6 +195,43 @@ def test_a_rerun_started_mid_check_uses_the_remaining_wait(monkeypatch):
     assert clock[0] == 15
 
 
+CANCELLED = {"id": 6, "conclusion": "cancelled"}
+
+
+@pytest.mark.parametrize("early", ["cut short", "no run", "only the cancelled run", "no receipt", "no jobs"])
+def test_an_incomplete_answer_right_after_the_merge_is_read_again(monkeypatch, early):
+    clock = [0]
+    globals_ = passed_ci.__globals__
+    monkeypatch.setitem(globals_, "monotonic", lambda: clock[0])
+    monkeypatch.setitem(globals_, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    def fetch(path):
+        answer = api()(path.replace("/runs/6/", "/runs/7/"))
+        if clock[0]:
+            return answer
+        if "head_sha=" in path:
+            runs = answer["workflow_runs"]
+            return {"cut short": {"total_count": 2, "workflow_runs": runs},
+                    "no run": {"total_count": 0, "workflow_runs": []},
+                    "only the cancelled run": {"total_count": 1, "workflow_runs": [runs[0] | CANCELLED]},
+                    }.get(early, answer)
+        if "/artifacts" in path and early == "no receipt":
+            return {"total_count": 0, "artifacts": []}
+        if "/jobs" in path and early == "no jobs":
+            return {"total_count": 0, "jobs": []}
+        return answer
+
+    assert passed_ci(REPO, SHA, fetch, pr=PR, wait_seconds=360)
+    assert clock[0] == 15
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure", "action_required"])
+def test_a_red_run_stops_at_once_and_says_why(monkeypatch, capsys, conclusion):
+    monkeypatch.setitem(passed_ci.__globals__, "sleep", lambda _: pytest.fail("A red run is final"))
+    assert not passed_ci(REPO, SHA, api({"conclusion": conclusion}), pr=PR, wait_seconds=360)
+    assert f"run 7 is {conclusion}" in capsys.readouterr().err
+
+
 def test_a_newer_run_with_a_different_source_receipt_does_not_mask_the_pr():
     def fetch(path):
         if path.endswith("/runs/8/artifacts?per_page=100"):

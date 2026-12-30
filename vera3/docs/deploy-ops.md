@@ -297,9 +297,10 @@ The docs job records the source pull request number, head and attempt in the
 `qa-source-pr` artifact for checks targeting `master`. This evidence remains
 available when GitHub clears the run's pull request association after merge.
 
-The push waits up to six minutes for the source association and if its newest matching
-run is queued or running. A failed or missing matching run stops the push before
-deployment. An earlier green run does not supersede the newest matching run.
+The push waits up to six minutes for the source association, for a queued or running newest
+matching run, and for an incomplete answer: right after a merge GitHub may not list the run,
+its jobs or its receipt yet. A red run stops the push at once, a run still missing after six
+minutes stops it too, both before deployment. The step log names the last answer it saw. An earlier green run does not supersede the newest matching run.
 For recovery, run `gh workflow run deploy.yml --ref master`
 to verify and deploy the current `master` revision under the production lock.
 Browser scope is compared with the last successfully deployed `master` SHA.

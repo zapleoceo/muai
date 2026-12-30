@@ -21,7 +21,6 @@ WORKFLOW = ".github/workflows/deploy.yml"
 GATE_JOBS = ("docs",)  # the static gates run inside this job
 PR_WAIT_SECONDS = 360
 PR_POLL_SECONDS = 15
-PENDING = frozenset({"requested", "waiting", "pending", "queued", "in_progress"})
 API = "https://api.github.com"
 Fetch = Callable[[str], dict[str, Any]]
 _SHA = re.compile(r"[0-9a-f]{40}")
@@ -69,12 +68,10 @@ def _source_proof(path: str, run: dict[str, Any], pr: int, topic: str, fetch: Fe
 
 
 def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch,
-                 receipts: set[str]) -> bool | None:
+                 receipts: set[str]) -> bool:
     path = f"/repos/{repo}/actions/runs/{run['id']}"
     proven = _source_proof(path, run, pr, topic, fetch, receipts)
     current = fetch(path)
-    if _matches(current, repo, topic) and current["status"] in PENDING:
-        return None
     return (proven and current["run_attempt"] == run["run_attempt"] and current["status"] == "completed"
             and current["conclusion"] == "success" and _matches(current, repo, topic))
 
@@ -98,24 +95,28 @@ def _candidate(runs: list[dict[str, Any]], repo: str, pr: int, topic: str,
 
 
 def passed_ci(repo: str, topic: str, fetch: Fetch, *, pr: int, wait_seconds: float = 0) -> bool:
+    """Only a red run stops at once: right after a merge GitHub may list the runs or their proof incompletely."""
     path = f"/repos/{repo}/actions/runs?head_sha={topic}&event=pull_request&per_page=100"
     deadline = monotonic() + wait_seconds
     while True:
         listing = fetch(path)
-        if listing["total_count"] != len(listing["workflow_runs"]):
-            return False
-        candidate = _candidate(listing["workflow_runs"], repo, pr, topic, fetch)
+        runs = listing["workflow_runs"]
+        candidate = _candidate(runs, repo, pr, topic, fetch) if listing["total_count"] == len(runs) else None
         if candidate is None:
-            return False
-        latest, receipts = candidate
-        if latest["conclusion"] == "success":
-            checked = _checked_run(repo, latest, pr, topic, fetch, receipts)
-            if checked is not None:
-                return checked
-        elif latest["conclusion"] is not None or latest.get("status") not in PENDING:
-            return False
+            seen = f"no run of this pull request among {len(runs)} of {listing['total_count']}"
+        else:
+            latest, receipts = candidate
+            seen = f"run {latest['id']} is {latest['conclusion'] or latest['status']}"
+            if latest["conclusion"] == "success":
+                if _checked_run(repo, latest, pr, topic, fetch, receipts):
+                    return True
+                seen += ", its proof is incomplete"
+            elif latest["conclusion"] not in (None, "cancelled"):  # the run that replaced a cancelled one may be late
+                print(f"pull request checks: {seen}", file=sys.stderr)
+                return False
         remaining = deadline - monotonic()
         if remaining <= 0:
+            print(f"pull request checks: {seen}", file=sys.stderr)
             return False
         sleep(min(PR_POLL_SECONDS, remaining))
 

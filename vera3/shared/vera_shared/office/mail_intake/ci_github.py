@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from vera_shared.office.auto_release import SIGNED
 from vera_shared.office.auto_release.outside import outside_reason
 
 API = "https://api.github.com"
@@ -53,6 +54,7 @@ class RunFacts:
     head_repo: str | None = None
     run_number: int | None = None
     identity_proven: bool = False
+    server_merged: bool = False
 
     @property
     def never_started(self) -> bool:
@@ -120,7 +122,8 @@ def _facts(repo: str, body: dict[str, Any]) -> RunFacts:
                     pr_numbers=prs, name=str(body.get("name") or "")[:120],
                     path=str(body.get("path") or "")[:200],
                     provider_repo=provider_repo, head_repo=head_repo,
-                    run_number=number if type(number) is int else None, identity_proven=identity)
+                    run_number=number if type(number) is int else None, identity_proven=identity,
+                    server_merged=SIGNED in str((body.get("head_commit") or {}).get("message")).splitlines())
 
 
 async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int) -> RunFacts:
