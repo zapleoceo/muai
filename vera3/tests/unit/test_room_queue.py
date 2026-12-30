@@ -350,23 +350,21 @@ async def test_post_deploy_wait_needs_proof_for_the_reviewed_head(sqlite_db) -> 
             assert row.status == "open" and row.lease_holder is None and row.auto_pickup is False
 
     refreshed = now + timedelta(seconds=30)
-    targets = dict(await revision_repo.pending(refreshed))
     await revision_repo.save(("muai", 1), refreshed, {"sha": reviewed, "state": "merged", "release": "running",
-                                                   "tip": "d" * 40, "deploy_run": 778}, targets["muai", 1])
+                                                   "tip": "d" * 40, "deploy_run": 778})
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "published"))
         card, = await tasks_with_attention(db, [row], refreshed)
         assert card["attention"]["board_stage"] == "waiting"
 
     unknown = {"sha": reviewed, "state": "merged", "release": "unverified"}
-    await revision_repo.save(("AIbroker", 2), refreshed, unknown, targets["AIbroker", 2])
+    await revision_repo.save(("AIbroker", 2), refreshed, unknown)
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "receipt_only"))
         card, = await tasks_with_attention(db, [row], refreshed)
         assert card["attention"]["board_stage"] == "waiting"
     reverted = refreshed + timedelta(seconds=30)
-    await revision_repo.save(("AIbroker", 2), reverted, {**unknown, "revert_sha": "e" * 40},
-                             targets["AIbroker", 2])
+    await revision_repo.save(("AIbroker", 2), reverted, {**unknown, "revert_sha": "e" * 40})
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "receipt_only"))
         for observed_at in (reverted, reverted + timedelta(minutes=20)):
@@ -519,16 +517,15 @@ async def test_github_state_change_is_readable_without_card_events(sqlite_db) ->
                         depends_on=["release"], created_at=now, updated_at=now),
         ])
     running = {"sha": head, "state": "open", "ci_run": 42, "ci": "running"}
-    candidates = frozenset({("main", "release")})
-    await save(("muai", 6), now + timedelta(minutes=1), running, candidates)
+    await save(("muai", 6), now + timedelta(minutes=1), running)
     async with get_session() as db:
         first, keys = await changed_tasks(db, 0, 20, now)
     assert keys == []
-    await save(("muai", 6), now + timedelta(minutes=2), running, candidates)
+    await save(("muai", 6), now + timedelta(minutes=2), running)
     async with get_session() as db:
         _, keys = await changed_tasks(db, first, 20, now)
     assert keys == []
-    await save(("muai", 6), now + timedelta(minutes=3), {**running, "ci": "failed"}, candidates)
+    await save(("muai", 6), now + timedelta(minutes=3), {**running, "ci": "failed"})
     async with get_session() as db:
         _, keys = await changed_tasks(db, first, 20, now)
         row = await db.get(RoomTaskRow, ("main", "release"))

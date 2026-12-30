@@ -9,30 +9,26 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.revision_snapshot import Pair, Snapshot, read_snapshots
 
-from dashboard.console.task_links import Key, Link, bindings
+from dashboard.console.task_links import Link, bindings
 
 
 async def snapshots(db: AsyncSession, links: list[Link]) -> dict[Pair, Snapshot]:
     return await read_snapshots(db, {(link.repo, link.number) for link in links})
 
 
-async def pending(before: datetime) -> list[tuple[Pair, frozenset[Key]]]:
+async def pending(before: datetime) -> list[Pair]:
     async with get_session() as db:
         rows = list(await db.scalars(select(Task).where(Task.status.not_in(("done", "cancelled")))))
-        targets: dict[Pair, set[Key]] = {}
-        for key, group in (await bindings(db, rows)).items():
-            for link in group:
-                targets.setdefault((link.repo, link.number), set()).add(key)
-        known = await read_snapshots(db, targets.keys())
+        targets = {(link.repo, link.number) for group in (await bindings(db, rows)).values() for link in group}
+        known = await read_snapshots(db, targets)
 
     def attempted(pair: Pair) -> datetime:
         return known[pair].attempted if pair in known else datetime.min
 
-    due = sorted((p for p in targets if attempted(p) <= before), key=lambda p: (attempted(p), p))
-    return [(p, frozenset(targets[p])) for p in due]
+    return sorted((p for p in targets if attempted(p) <= before), key=lambda p: (attempted(p), p))
 
 
-async def save(pair: Pair, now: datetime, facts: dict | None, candidates: frozenset[Key]) -> None:
+async def save(pair: Pair, now: datetime, facts: dict | None) -> None:
     async with get_session() as db:
         row = await db.get(Snapshot, pair, with_for_update=True)
         if not row:
