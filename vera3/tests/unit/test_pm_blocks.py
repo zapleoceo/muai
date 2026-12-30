@@ -19,7 +19,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.inbox.project_rules import PROJECT_RULES_KIND
 from vera_shared.office import block_rules, delivered
-from vera_shared.room import qa, questions, task_progress, tasks
+from vera_shared.room import questions, task_progress, tasks
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -27,6 +27,13 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 REASON = "сборка падает: нет свободного места на диске"
 LINE = "нет места на диске → очистить кэш сборки и повторить"
+
+
+async def _qa(db, row, kind, data, text):
+    """A record of the removed code review, as its service wrote them."""
+    row.updated_at = utc_naive_now()
+    await record_event(db, room=row.room, task_id=row.task_id, kind=kind, agent="office-qa",
+                       fencing_token=row.fencing_token, data=data, text=text, source_kind=SERVICE)
 
 
 @pytest.fixture
@@ -141,8 +148,8 @@ async def _released(key="t", receipt="qa"):
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", key))
         if receipt == "qa":
-            await qa._write(db, row, "qa_deployed", {"repo": "muai", "pr": 11, "project": "muai", "sha": "a" * 40,
-                                                     "merge": "c" * 40}, "выкладка подтверждена")
+            await _qa(db, row, "qa_deployed", {"repo": "muai", "pr": 11, "project": "muai", "sha": "a" * 40,
+                                               "merge": "c" * 40}, "выкладка подтверждена")
         else:
             await _read(db, row, receipt)
 
@@ -185,7 +192,7 @@ async def test_a_new_hand_in_outdates_the_release(sqlite_db):
     async with get_session() as db:
         row = await db.get(RoomTaskRow, ("main", "t"))
         assert await delivered.delivery(db, row)
-        await qa._write(db, row, "qa_submitted", {"repo": "muai", "pr": 12, "project": "muai", "sha": "d" * 40}, "сдано")
+        await _qa(db, row, "qa_submitted", {"repo": "muai", "pr": 12, "project": "muai", "sha": "d" * 40}, "сдано")
         assert not await delivered.delivery(db, row)
 
 

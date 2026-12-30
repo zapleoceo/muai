@@ -8,7 +8,7 @@ from sqlalchemy import select, update
 from test_inbox_dispatch import add, event
 from test_open_pool import _join
 from test_room_inbox_event import ctx
-from vera_mcp import qa_tools, room_event_tools, room_question_tools
+from vera_mcp import room_event_tools, room_question_tools
 from vera_mcp import room_tools as r
 from vera_mcp.room_admission import require_executor
 from vera_mcp.short_task_read import READ_TASK_TOOLS
@@ -30,7 +30,6 @@ NAMED = [(r.room_task_history, {}), (r.room_task_claim, {}), (r.room_history, {}
          (r.room_task_open, {}), (r.room_post, {"body": "note"}),
          (r.room_task_cancel, {"fencing_token": 0, "reason": "x"}),
          (room_question_tools.room_task_questions, {}),
-         (qa_tools.room_task_qa_no_code, {"reason": "x"}),
          (room_event_tools.room_task_personal, {"personal": False})]
 MARK = room_event_tools.room_task_personal
 EVENT = room_event_tools.room_inbox_event

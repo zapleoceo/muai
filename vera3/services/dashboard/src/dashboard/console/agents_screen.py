@@ -31,7 +31,6 @@ from vera_shared.office.agent_names import UNKNOWN_MODEL_TITLE, shown_model
 from vera_shared.office.batch_stages import batch_now, reserved
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.registry.passport import RuntimeSettings
-from vera_shared.room.qa_broker import QUEUE as OFFICE_QA_QUEUE
 from vera_shared.room.task_status import HELD_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
@@ -285,8 +284,8 @@ def _managed() -> list[ManagedAgent]:
     return [
         ManagedAgent(id="sniffer", name="SnifferBot", queue_name="agent.sniffer",
                      description="Ищет объявления в каталоге и проверяет соответствие запросу."),
-        ManagedAgent(id="otk", name="ОТК", queue_name=OFFICE_QA_QUEUE,
-                     description="Серверный агент логической проверки изменений в коде."),
+        ManagedAgent(id="otk", name="ОТК", queue_name=CATALOG["otk"][2],
+                     description="Проверка кода отключена; очередь служит второму взгляду диспетчера."),
         ManagedAgent(id="finance", name="Финансист", queue_name=CATALOG["finance"][2],
                      description="Сверяет платежи и обязательства. Отвечают только модели по подписке."),
         ManagedAgent(id="triage", name="Разбор входящих", queue_name=TRIAGE_QUEUE,

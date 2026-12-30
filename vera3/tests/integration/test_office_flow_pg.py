@@ -1,7 +1,7 @@
 """PostgreSQL: a request goes through every service of the Office up to one message to the owner.
 
-The parts have their own tests. These ones look for faults between them: a model outage, a lost executor, a refused
-review and a request of a stranger.
+The parts have their own tests. These ones look for faults between them: a model outage, a lost executor, work
+returned to the queue and a request of a stranger.
 """
 from __future__ import annotations
 
@@ -18,16 +18,12 @@ from office_flow_kit import (
     arrive,
     card,
     expire,
-    require_code_review,
-    review,
+    mark_development,
     triage,
 )
 from server_dispatcher.queue_client import QueueResult
-from sqlalchemy import select
 from test_inbox_live_path_pg import conn as live_path  # noqa: F401
 from vera_mcp import room_outgoing_tool, zalo_send
-from vera_shared.db.engine import get_session
-from vera_shared.db.models_room import RoomMessageRow
 from vera_shared.inbox import jobs
 from vera_shared.inbox import receipt_store as store
 from vera_shared.office import task_intake
@@ -41,7 +37,6 @@ from vera_shared.room.task_update import update
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("live_path")]
-SHA, FIXED = "a" * 40, "c" * 40
 RESULT = "Список книг собран, он лежит в общей папке."
 
 
@@ -50,16 +45,14 @@ async def _owner_asks() -> str:
 
 
 async def _assigned() -> str:
-    """The owner's request is already a card that waits for an executor and needs a review."""
+    """The owner's request is already a development card that waits for an executor."""
     task_id = await _owner_asks()
     assert await triage()
-    await require_code_review(task_id)
+    await mark_development(task_id)
     return task_id
 
 
-async def _finish(worker: Worker, task_id: str, sha: str) -> None:
-    revision = await worker.submit(task_id, sha)
-    assert await review(task_id, revision, sha, approved=True, reason="Список полный") == "qa_passed"
+async def _finish(worker: Worker, task_id: str) -> None:
     await worker.close(task_id, RESULT)
 
 
@@ -71,13 +64,10 @@ async def _reported_once(telegram: Telegram, task_id: str) -> None:
     assert len(await telegram.deliver()) == 1
 
 
-async def _refused(worker: Worker) -> str:
-    """The review sent the work back, and the executor returned the card."""
+async def _returned(worker: Worker) -> str:
+    """The executor could not finish and returned the card."""
     task_id = await _assigned()
     await worker.take(task_id)
-    revision = await worker.submit(task_id, SHA)
-    verdict = await review(task_id, revision, SHA, approved=False, reason="Нет авторов")
-    assert verdict == "qa_rejected"
     await release(**worker.lease(task_id), status="open", note="Нужны авторы")
     return task_id
 
@@ -91,12 +81,10 @@ async def test_owner_request_ends_with_one_message():
     ident = task_id.removeprefix("vera-inbox-")
     assert [(ref["kind"], ref["ref"]) for ref in made.refs] == [("event", ident)]
     assert (await st.find(store.RECEIPT, ident))["dispatcher_by"].startswith("queue:agent.office")
-    await require_code_review(task_id)
+    await mark_development(task_id)
 
     worker = await Worker.enter("Duet")
     assert await worker.take_next() == task_id
-    revision = await worker.submit(task_id, SHA)
-    assert await review(task_id, revision, SHA, approved=True, reason="Список полный") == "qa_passed"
     assert await telegram.deliver() == []
     await worker.close(task_id, RESULT)
     await _reported_once(telegram, task_id)
@@ -118,10 +106,10 @@ async def test_model_outage_loses_nothing_and_tells_the_owner_nothing(failure):
     assert waiting["due"] > jobs.stamp(utc_naive_now())
     await st.put(jobs.INPUT, ident, {**waiting, "due": jobs.stamp(utc_naive_now())})
     assert await triage(ASSIGN)
-    await require_code_review(task_id)
+    await mark_development(task_id)
     worker = await Worker.enter("Duet")
     assert await worker.take_next() == task_id
-    await _finish(worker, task_id, SHA)
+    await _finish(worker, task_id)
     await _reported_once(telegram, task_id)
 
 
@@ -139,28 +127,24 @@ async def test_another_executor_finishes_after_the_first_is_lost():
         await update(**lost.lease(task_id), note="Продолжаю")
     with pytest.raises(StaleLease):
         await release(**lost.lease(task_id), status="done", owner_result="Поздний итог")
-    await _finish(other, task_id, SHA)
+    await _finish(other, task_id)
     await _reported_once(telegram, task_id)
 
 
-async def test_refused_work_is_taken_again_and_finished():
+async def test_returned_work_is_taken_again_and_finished():
     telegram = Telegram()
-    task_id = await _refused(await Worker.enter("Duet"))
+    task_id = await _returned(await Worker.enter("Duet"))
     assert (await card(task_id)).status == "open"
-    async with get_session() as db:
-        told = list(await db.scalars(select(RoomMessageRow.body).where(
-            RoomMessageRow.task_id == task_id, RoomMessageRow.to_agent == EXECUTOR)))
-    assert any("Нет авторов" in body for body in told)
     assert await telegram.deliver() == []
 
     other = await Worker.enter("Duet-2")
     await other.take(task_id)
-    await _finish(other, task_id, FIXED)
+    await _finish(other, task_id)
     await _reported_once(telegram, task_id)
 
 
-async def test_refused_work_returns_to_the_queue():
-    task_id = await _refused(await Worker.enter("Duet"))
+async def test_returned_work_returns_to_the_queue():
+    task_id = await _returned(await Worker.enter("Duet"))
     given = await (await Worker.enter("Duet-2")).take_next()
     assert given == task_id
 

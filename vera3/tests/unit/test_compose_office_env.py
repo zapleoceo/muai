@@ -89,13 +89,6 @@ def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> No
     assert all(flag not in (cfg.get("environment") or {}) for name, cfg in services.items() if name != "dashboard")
 
 
-def test_reviewer_switch_is_the_same_for_both_services_and_off_by_default() -> None:
-    services = _services()
-    users = {name for name, cfg in services.items() if "OFFICE_QA_ENGINE" in (cfg.get("environment") or {})}
-    assert users == {"mcp", "dashboard", "bot-telegram"}
-    assert {services[name]["environment"]["OFFICE_QA_ENGINE"] for name in users} == {"${OFFICE_QA_ENGINE:-0}"}
-
-
 def test_pm_switch_is_the_same_everywhere_and_off_by_default() -> None:
     services = _services()
     users = {name for name, cfg in services.items() if "PM_ENGINE" in (cfg.get("environment") or {})}

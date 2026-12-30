@@ -8,14 +8,22 @@ from sqlalchemy import select
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.janitor.prs import PrStatus
-from vera_shared.room import qa, qa_release, task_progress, tasks
+from vera_shared.room import task_progress, tasks
 from vera_shared.room.attention import Attention
 from vera_shared.room.review_guard import under_review
+from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 MIN = timedelta(minutes=1)
 KEY = "main", "completion"
+
+
+async def _write(db, row, kind, data, text):
+    """A record of the removed code review, as its service wrote them."""
+    row.updated_at = utc_naive_now()
+    return await record_event(db, room=row.room, task_id=row.task_id, kind=kind, agent="office-qa",
+                              fencing_token=row.fencing_token, data=data, text=text, source_kind="service")
 
 
 @pytest.fixture(autouse=True)
@@ -32,11 +40,8 @@ async def test_delivered_needs_acceptance_without_reassignment(sqlite_db, paused
         row = await db.get(Task, KEY)
         row.project = "muai"
         row.auto_pickup = True
-        event = await qa._write(db, row, "qa_passed", {
-            "repo": "muai", "pr": 11, "project": "muai", "sha": "a"*40, "tree": "b"*40, "ci": 21}, "PASS")
-        await db.flush()
-        revision = event.id
-    await qa_release.delivery(*KEY, revision, "a"*40, "c"*40, "b"*40, 21, 22, 200)
+        await _write(db, row, "qa_deployed", {"repo": "muai", "pr": 11, "project": "muai", "sha": "a"*40, "tree": "b"*40,
+                                              "ci": 21, "merge": "c"*40, "deploy": 22, "http": 200}, "Прод")
     now = utc_naive_now() + 20*MIN
     if paused:
         await task_progress.set_state(room="main", task_id=KEY[1], agent="claude", fencing_token=1,
@@ -111,8 +116,8 @@ async def test_old_verdict_never_turns_reopened_card_into_acceptance(sqlite_db, 
     async with sqlite_db() as db:
         row = await db.get(Task, KEY)
         row.project, row.auto_pickup = "muai", True
-        await qa._write(db, row, kind, {"project": "muai", "sha": "a"*40}, "old")
-        await qa._write(db, row, "released", {"status": "open"}, "rework")
+        await _write(db, row, kind, {"project": "muai", "sha": "a"*40}, "old")
+        await _write(db, row, "released", {"status": "open"}, "rework")
         row.status, row.lease_holder, row.lease_until = "open", None, None
     assert not await pm.reconcile_office(utc_naive_now() + 40*MIN)
     async with sqlite_db() as db:

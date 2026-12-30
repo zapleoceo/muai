@@ -16,7 +16,9 @@ from vera_shared.office.full_brief import HEAD, save_step, whole_step
 from vera_shared.office.janitor.prs import PrRef
 from vera_shared.office.revision_snapshot import Snapshot, read_snapshots
 from vera_shared.redact_view import redact_view
-from vera_shared.room import qa, qa_release, release_wait
+from vera_shared.room import qa, release_wait
+from vera_shared.room.owner_block import owner_continue_event
+from vera_shared.room.review_guard import verification_event
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -91,7 +93,18 @@ async def _outdated(db: AsyncSession, row: Task, event: Event) -> bool:
     """The work was returned or handed in again after the release."""
     again = select(Event.id).where(Event.room == row.room, Event.task_id == row.task_id, Event.id > event.id,
                                    Event.kind == "review").limit(1)
-    return await db.scalar(again) is not None or await qa_release._back_for_rework(db, row, event)
+    return await db.scalar(again) is not None or await _back_for_rework(db, row, event)
+
+
+async def _back_for_rework(db: AsyncSession, row: Task, event: Event) -> bool:
+    """The card went back to work after the release. A lease that only ran out is not a return."""
+    returned = or_(and_(Event.kind == "released", Event.data["status"].as_string() == "open"),
+                   and_(Event.kind == "watchdog_action", Event.data["action"].as_string() == "pm_requeue",
+                        Event.data["verify"].as_boolean().is_not(True),
+                        Event.data["release_recheck"].as_boolean().is_not(True)),
+                   Event.kind == "recovered", owner_continue_event(), verification_event())
+    return await db.scalar(select(Event.id).where(
+        Event.room == row.room, Event.task_id == row.task_id, Event.id > event.id, returned).limit(1)) is not None
 
 
 async def _reported(db: AsyncSession, row: Task) -> tuple[PrRef, str] | None:
