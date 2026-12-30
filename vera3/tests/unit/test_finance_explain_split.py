@@ -20,7 +20,7 @@ FUNCTIONS = {
         "owner_answer": ["tx_id"],
     },
     "explain_questions": {
-        "for_next": ["op_type", "name"],
+        "for_next": ["name"],
     },
     "explain_owner_rules": {
         "learning_ready": [],

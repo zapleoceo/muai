@@ -118,7 +118,7 @@ async def test_worker_cancelled_after_submission_replays_tool_without_new_mutati
     assert all(text not in json.dumps(saved) for text in ("private-question", "messages", "SIM client"))
     monkeypatch.setattr(agent.tools, "call", AsyncMock(side_effect=AssertionError("repeated tool")))
     assert (await passes.daily_pass(CTX, _ask()))["inbox"] == 1
-    assert submit.await_count == 2 and await suggestions.count("question") == 1
+    assert submit.await_count == 2 and await suggestions.count("question") == 0
     assert [c.args[1] for c in poll.await_args_list] == [51, 52, 51, 52]
 
 

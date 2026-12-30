@@ -481,7 +481,7 @@ docker exec vera3-postgres psql -X -U vera -d vera -c "SELECT body->>'mode' AS m
   страница, новые сверху, курсор `before` из `next`. `unknown` — вся очередь разбора (`unknown` и `needs_owner`),
   `pending` — ещё не разбиралась (`status IS NULL`).
 - `POST /console/api/finance/feed/{id}/classify {explanation, future}` — «Разобрать» и готовый ответ для одной записи
-  (`future`: ответ ещё и правило для следующих таких же, в ответе `rule`):
+  (`future`, по умолчанию `true`: ответ ещё и правило для таких же операций, прошлых и будущих; в ответе `rule`):
   `status=explained`, `explained_by=owner`, `confidence=1`. Личный контур и статус (`unknown`, `needs_owner` или `pending`) проверяет
   сам UPDATE в той же транзакции: уже разобранная запись — 409 (`feed.AlreadyDecided`), ничего не меняется;
   вне контура — 404. Пакетный разбор «похожих» вернётся отдельным PR по идентификатору контрагента с

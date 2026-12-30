@@ -76,13 +76,13 @@ async def test_139_keeps_old_rules_in_place_and_rollback_keeps_the_owner_decisio
     now = utc_naive_now()
     marked = await conn.fetchval(RULE, 1, "tx:1@a", now - timedelta(days=5), "statement")
     legacy = await conn.fetchval(RULE, 2, "tx:2@a", now - timedelta(days=5), None)
-    await _tx(conn, 10, 1, now - timedelta(days=1))  # позже ответа, раньше наката
+    await _tx(conn, 10, 1, now - timedelta(days=1))  # раньше наката: ответ владельца относится и к прошлым таким же
     assert await explain_pass.run_rules(_refs) == 0  # без 139 ничего не пишется
     for _ in range(2):
         await _migrate(conn, schema, "139_fin_auto_journal.sql")
     # прежние правила остались на своём счёте; повторный накат момента не сдвинул
     assert {r["id"] for r in await conn.fetch("SELECT id FROM fin_explain_rules WHERE narrowed")} == {marked, legacy}
-    assert await explain_pass.run_rules(_refs) == 0
+    assert await explain_pass.run_rules(_refs) == 1 and (await explain_view.explanation_of(10))["rule"] == f"owner_rule:{marked}"
     fresh = await conn.fetchval(RULE, 1, "tx:3@a", now, "card")
     assert await conn.fetchval("SELECT NOT narrowed FROM fin_explain_rules WHERE id = $1", fresh)
 
@@ -94,7 +94,7 @@ async def test_139_keeps_old_rules_in_place_and_rollback_keeps_the_owner_decisio
     assert await auto_journal.undo(11)
     await _migrate(conn, schema, "rollback/139_fin_auto_journal.down.sql")
     assert await conn.fetchval("SELECT count(*) FROM fin_explanations") == 0
-    assert [tuple(r) for r in await conn.fetch("SELECT tx_id, action FROM fin_auto_journal ORDER BY id DESC LIMIT 2")] == [
+    assert [tuple(r) for r in await conn.fetch("SELECT tx_id, action FROM fin_auto_journal WHERE tx_id <> 10 ORDER BY id DESC LIMIT 2")] == [
         (12, "rolled_back"), (11, "undone")]
     assert await explain_pass.run_rules(_refs) == 0  # без auto_from ничего не пишется
     plain = await conn.fetchval(RULE, 2, "tx:4@a", now, "card")  # правило прежнего кода
@@ -102,7 +102,7 @@ async def test_139_keeps_old_rules_in_place_and_rollback_keeps_the_owner_decisio
     await _migrate(conn, schema, "139_fin_auto_journal.sql")
     assert await conn.fetchval("SELECT narrowed FROM fin_explain_rules WHERE id = $1", plain)
     assert not await conn.fetchval("SELECT narrowed FROM fin_explain_rules WHERE id = $1", fresh)
-    assert await explain_pass.run_rules(_refs) == 1  # операция 12 позже и второго наката, отмена 11 не забыта
+    assert await explain_pass.run_rules(_refs) == 2  # операции 10 и 12 записаны снова, отмена 11 не забыта
     assert await explain_view.explanation_of(11) is None
 
 
