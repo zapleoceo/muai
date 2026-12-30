@@ -30,8 +30,8 @@ async def test_any_material_is_found_in_every_source() -> None:
     assert reply["results"][0] == {
         "name": "Big Buck Bunny 1080p", "source": "one", "category": "Video", "size": "691 MB", "seeders": 12,
         "leechers": 1, "date": "2026-12-01", "license": "unknown",
-        "magnet_uri": "magnet:?xt=urn:btih:" + "a" * 40, "torrent_url": None,
-        "download_reference_status": "available", "provenance": "unverified_index"}
+        "magnet_uri": None, "torrent_url": None,
+        "download_reference_status": "unavailable", "provenance": "unverified_index"}
     assert [row["source"] for row in reply["results"]] == ["one", "two"]
     assert "page_url" not in str(reply) and "https://index.example" not in str(reply)
 
