@@ -206,7 +206,7 @@ async def board_view(now: datetime | None = None) -> QueueView:
     now = now or utc_naive_now()
     async with get_session() as s:
         cursor = await live_repo.last_event_id(s)
-    tabs, total = await load_board(now, cursor)
+    tabs, total = await load_board(now)
     rules = load_rules()
     items = tabs["me"] + tabs["work"]
     notes = await janitor_notes([(item.row.room, item.row.task_id) for item in items], now)

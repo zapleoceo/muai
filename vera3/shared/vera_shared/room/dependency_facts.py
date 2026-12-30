@@ -1,50 +1,34 @@
-"""Dependencies for display. Load only edges reachable from this page, within each room.
-
-Cards of the page cost no query. Their dependencies off the page are read by key; the recursive
-statement runs only behind an unfinished card off the page that has dependencies of its own."""
+"""Dependencies for display. Load only edges reachable from this page, within each room."""
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import Any
 
 from sqlalchemy import Select, and_, case, column, func, select, true, tuple_, values
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.room.owner_block import Key, key_parts, of_keys
-from vera_shared.room.privacy import may_name
+from vera_shared.room.owner_block import Key, key_parts
+from vera_shared.room.privacy import may_name, visible
 
 _TERMINAL = ("done", "cancelled")
 
 
-def _fields() -> tuple[Any, ...]:
-    """Terminal cards keep no edges; a legacy card carries its project for `may_name`."""
+def _reachable(part: list[Key], *, sqlite: bool) -> Select:
+    """UNION deduplicates vertices, even across cycles and converging branches."""
     t = RoomTaskRow
     edges = case((t.status.not_in(_TERMINAL), t.depends_on)).label("edges")
     legacy_project = case((t.personal.is_(None), t.project)).label("project")
-    return (t.room, t.task_id, t.status, edges, t.personal, legacy_project)
-
-
-def _named(part: list[Key]) -> Select:
-    """The first hop off the page is a plain key lookup: it is nearly always a closed card,
-    and the recursive statement cost about a second per board read (30.12.2026)."""
-    return select(*_fields()).where(of_keys(RoomTaskRow.room, RoomTaskRow.task_id, part))
-
-
-def _reachable(part: list[Key], *, sqlite: bool) -> Select:
-    """UNION deduplicates vertices, even across cycles and converging branches.
-
-    The statement checks no privacy: `may_name` filters its rows, and only cards marked
-    public are expanded here. The rest return to the caller, which resumes behind them."""
-    t = RoomTaskRow
-    fields = _fields()
+    fields = (t.room, t.task_id, t.status, edges, t.personal, legacy_project)
+    allowed = visible(t.room, t.task_id)
     if sqlite:
-        initial = select(*fields).where(tuple_(t.room, t.task_id).in_(part))
+        initial = select(*fields).where(tuple_(t.room, t.task_id).in_(part), allowed)
     else:
+        # Keep the privacy check local to each exact key. A batch-wide anti join
+        # can read the entire archive to find private cards.
         roots = values(column("room", t.room.type), column("task_id", t.task_id.type),
                        name="roots").data(part)
-        seed = (select(*fields).where(t.room == roots.c.room, t.task_id == roots.c.task_id)
+        seed = (select(*fields).where(t.room == roots.c.room, t.task_id == roots.c.task_id, allowed)
                 .correlate(roots).limit(1).lateral())
         initial = select(seed).select_from(roots.join(seed, true()))
     nodes = initial.cte("nodes", recursive=True)
@@ -52,8 +36,10 @@ def _reachable(part: list[Key], *, sqlite: bool) -> Select:
         child = func.json_each(nodes.c.edges).table_valued("value")
     else:
         child = func.jsonb_array_elements_text(nodes.c.edges).table_valued("value").render_derived()
-    source = nodes.join(child, nodes.c.personal.is_(False))
-    match = and_(t.room == nodes.c.room, t.task_id == child.c.value)
+    # SQL lower/trim cannot reproduce Python casefold/strip on every database.
+    # Stop at legacy cards until may_name has checked the original project.
+    source = nodes.join(child, nodes.c.personal.is_not(None))
+    match = and_(t.room == nodes.c.room, t.task_id == child.c.value, allowed)
     if sqlite:
         # Keep json_each before the key lookup. An inner join can scan the room per node.
         following = select(*fields).select_from(source.outerjoin(t, match))
@@ -124,32 +110,20 @@ async def dependency_facts(
             graph[key] = {(row.room, dep) for dep in row.depends_on or []}
             todo.extend(graph[key])
 
-    def take(item: Any) -> set[Key]:
-        key = (item.room, item.task_id)
-        if key in statuses or not may_name(item):
-            return set()
-        statuses[key] = item.status
-        if not item.edges:
-            return set()
-        graph[key] = {(item.room, dep) for dep in item.edges}
-        return graph[key]
-
-    requested = set(outside)
-    deeper: set[Key] = set()
-    for part in key_parts(outside):
-        named = set(part)  # of_keys may also return the room of one key with the number of another
-        for item in await db.execute(_named(part)):
-            if (item.room, item.task_id) in named:
-                deeper.update(take(item))
-    outside = deeper.difference(statuses, requested)
+    requested: set[Key] = set()
     while outside:
         requested.update(outside)
         resume: set[Key] = set()
         for part in key_parts(outside):
             query = _reachable(part, sqlite=db.get_bind().dialect.name == "sqlite")
             for item in await db.execute(query):
-                edges = take(item)
-                if item.personal is not False:
-                    resume.update(edges)
+                key = (item.room, item.task_id)
+                if key in statuses or not may_name(item):
+                    continue
+                statuses[key] = item.status
+                if item.edges:
+                    graph[key] = {(item.room, dep) for dep in item.edges}
+                    if item.personal is None:
+                        resume.update(graph[key])
         outside = resume.difference(statuses, requested)
     return statuses, _cycles(graph)

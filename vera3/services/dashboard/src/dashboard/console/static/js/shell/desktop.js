@@ -4,7 +4,7 @@ import { api, h, icon, toast, usd } from "../kit.js";
 import { spending } from "../views/owner-usage.js";
 import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
-import { activityFeed, daySla, hubData, overviewData } from "../store.js";
+import { daySla, hubData, overviewData } from "../store.js";
 import { actorName } from "../ui.js";
 import { duration } from "../format.js";
 import { presenceWord } from "../views/agent-presence.js";
@@ -238,7 +238,7 @@ export function widgets(ctx) {
   }
   async function updateFeed(current) {
     try {
-      const { items, generated_at } = await activityFeed(() => api("activity"));
+      const { items, generated_at } = await api("activity");
       if (current !== version) return;
       const rows = items.map(e => entry(e, ctx));
       if (!rows.length) rows.push(h("li", { class: "no-activity" }, "Пока нет событий"));

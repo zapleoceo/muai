@@ -137,7 +137,7 @@ const loginDestination = returnCard();
 if (!route(location.hash || loginDestination)) desk.reveal();
 addEventListener("hashchange", () => { if (!location.hash || !route(location.hash)) desk.reveal(); });
 store.subscribe("attention", attention);
-setInterval(() => { if (!document.hidden) store.reread("attention"); }, ATTENTION_POLL_MS);
+setInterval(() => { if (!document.hidden) store.refresh("attention"); }, ATTENTION_POLL_MS);
 watchSignOut();
 /** Тема `tasks` (или все темы) — ещё и экраны вне хранилища: сводка, SLA, открытая карточка. */
 startLive(async (topics) => {
