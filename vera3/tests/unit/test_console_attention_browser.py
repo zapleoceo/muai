@@ -106,6 +106,12 @@ async def test_nested_section_sums_into_parent_on_desktop_menu(served, chromium)
     await page.locator("#dock [data-id='office']").click()
     item = browser.window(page, "office").locator("aside [data-section='tasks'] .attn")
     await item.wait_for()
+    assert await item.evaluate("""ring => {
+        const box = ring.getBoundingClientRect();
+        const svg = ring.querySelector('svg').getBoundingClientRect();
+        return svg.width === box.width && svg.height === box.height &&
+               svg.x === box.x && svg.y === box.y;
+    }""")
     assert await item.get_attribute("title") == "1 вопрос, 2 блокировки"
     assert await page.locator(RING).get_attribute("title") == "1 вопрос, 2 блокировки"  # окно в доке — сумма разделов
 

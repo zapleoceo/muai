@@ -38,7 +38,7 @@
   .section-strip>aside .item {
     white-space:normal; line-height:1.25; padding:6px 9px; gap:9px; min-height:44px;
   }
-  .section-strip>aside .item svg { width:18px; height:18px; }
+  .section-strip>aside .item svg:not(.attn svg) { width:18px; height:18px; }
   @media (pointer:fine) { .section-strip>aside .item { min-height:32px; } }
 }
 .counter{background:var(--accent-fill);color:var(--on-accent);margin-left:auto;border-radius:var(--radius-pill);padding:0 6px}
