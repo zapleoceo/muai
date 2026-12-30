@@ -376,7 +376,7 @@ async def test_invalid_refs_and_depends_on_name_the_rule_without_echo(room_clien
     refs = (([{"kind": "github", "ref": "private-x"}], "refs[0].kind: ref kind must be one of"),
             ([{**good, "private-x": "t"}], "refs[0]: ref must be an object with kind, ref, excerpt only"),
             ([good, {"kind": "url", "ref": ""}], "refs[1].ref: ref must be a string of 1..500 chars"),
-            ([{**good, "excerpt": "private-x" * 100}], "refs[0].excerpt: excerpt must be a string"),
+            ([{**good, "excerpt": ["private-x"]}], "refs[0].excerpt: excerpt must be a string"),
             ([good, "private-x"], "refs[1]: ref must be an object"),
             ("private-x", "refs: refs must be a list of at most 20 items"),
             ([{"kind": "url", "ref": "private-x"}] * 21, "refs: refs must be a list of at most 20 items"))

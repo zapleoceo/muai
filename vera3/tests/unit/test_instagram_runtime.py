@@ -14,24 +14,52 @@ from vera_shared.instagram import client, service, store, worker
 
 
 @pytest.mark.asyncio
-async def test_runtime_uses_private_stdin_and_discards_provider_stderr(monkeypatch):
+async def test_runtime_uses_private_stdin_and_discards_provider_stderr(monkeypatch, tmp_path):
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    monkeypatch.setenv("HUB_SECRET_KEY", "synthetic-key-" * 4)
+    monkeypatch.setenv("DATABASE_URL", "private-db")
     process = AsyncMock()
     process.returncode = 0
-    process.communicate.return_value = (b'{"state":"connected","linked":true}', None)
+    private = {"settings": {"cookies": "private-session"}, "state": "connected"}
+    reply = {"result": {"state": "connected", "linked": True}, "session": private}
+    process.communicate.return_value = (json.dumps(reply).encode(), None)
     start = AsyncMock(return_value=process)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
     result = await service.run("login", {"password": "private-password"})
-    assert result["linked"]
+    assert result == reply["result"]
+    assert store.load() == private
+    assert start.call_args.kwargs["env"] == {"PYTHONUTF8": "1"}
+    assert b"synthetic-key" not in process.communicate.call_args.args[0]
+    assert b"private-db" not in process.communicate.call_args.args[0]
     assert "private-password" not in str(start.call_args)
     assert start.call_args.kwargs["stderr"] == asyncio.subprocess.DEVNULL
     assert (
         json.loads(process.communicate.call_args.args[0])["args"]["password"]
         == "private-password"
     )
+    process.communicate.return_value = (b'{"result":{"state":"connected"},"session":null}', None)
+    await service.run("status")
+    assert json.loads(process.communicate.call_args.args[0])["session"] == {"state": "connected"}
+    assert store.load() == private
 
 
 @pytest.mark.asyncio
-async def test_failed_runtime_does_not_expose_output(monkeypatch):
+async def test_cancelled_operation_reaps_worker_and_releases_lock(monkeypatch, tmp_path):
+    monkeypatch.setattr(store, "ROOT", tmp_path)
+    process = SimpleNamespace(returncode=None, kill=Mock(), wait=AsyncMock(),
+                              communicate=AsyncMock(side_effect=asyncio.CancelledError))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    with pytest.raises(asyncio.CancelledError):
+        await service.run("status")
+    process.kill.assert_called_once()
+    process.wait.assert_awaited_once()
+    async with asyncio.timeout(1), store.locked():
+        assert not (tmp_path / "session").exists()
+
+
+@pytest.mark.asyncio
+async def test_failed_runtime_does_not_expose_output(monkeypatch, tmp_path):
+    monkeypatch.setattr(store, "ROOT", tmp_path)
     process = AsyncMock()
     process.returncode = 1
     process.communicate.return_value = (b"private-session", None)
@@ -43,30 +71,31 @@ async def test_failed_runtime_does_not_expose_output(monkeypatch):
 
 
 def test_worker_returns_only_result_even_if_provider_prints(monkeypatch, capsys):
-    monkeypatch.setattr("sys.stdin", io.StringIO('{"action":"status","args":{}}'))
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"action":"status","args":{},"session":{}}'))
 
-    def run(action, args):
+    def run(action, args, session):
         print("private-session")
-        return {"state": "new"}
+        return {"state": "new"}, None
 
     monkeypatch.setattr(worker, "_run", run)
     worker.main()
     captured = capsys.readouterr()
-    assert json.loads(captured.out) == {"state": "new"}
+    assert json.loads(captured.out) == {"result": {"state": "new"}, "session": None}
     assert "private-session" not in captured.out
 
 
 def test_worker_sanitizes_provider_failures(monkeypatch, capsys):
-    monkeypatch.setattr("sys.stdin", io.StringIO('{"action":"login","args":{}}'))
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"action":"login","args":{},"session":{}}'))
 
-    def fail(action, args):
+    def fail(action, args, session):
         raise ValueError("private-password")
 
     monkeypatch.setattr(worker, "_run", fail)
     worker.main()
     output = capsys.readouterr().out
     assert "private-" not in output
-    assert json.loads(output)["state"] == "error"
+    assert json.loads(output)["result"]["state"] == "error"
+    assert json.loads(output)["session"] is None
 
 def test_factory_restores_device_and_never_automatically_resolves_challenge(
     monkeypatch,

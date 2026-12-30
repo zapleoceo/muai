@@ -2,7 +2,7 @@
 
 Блок `--- attachment: имя ---` читает `vera_shared.money.facts` (источник суммы —
 вложение). Картинки не читаем (их смотрит vision отдельным путём), архивы и офисные
-форматы пропускаем. Лимиты: до 5 вложений на письмо, 8 МБ каждое, 40 тыс. знаков всего.
+форматы пропускаем. Лимит на одно вложение — 8 МБ.
 """
 from __future__ import annotations
 
@@ -17,8 +17,6 @@ from vera_shared.money.finance_scope import finance_scope
 from ingestor_gmail.gmail_api import fetch_attachment
 
 log = logging.getLogger("gmail-attachments")
-MAX_PER_MESSAGE = 5
-MAX_TOTAL_CHARS = 40_000
 
 
 def live_enabled(account: str) -> bool:
@@ -53,9 +51,9 @@ def attachment_parts(payload: dict) -> list[Part]:
 
 async def attachment_blocks(client: httpx.AsyncClient, token: str, msg: dict) -> tuple[str, list[str]]:
     """(текст для дописывания, имена прочитанных вложений). Сбой вложения не роняет письмо."""
-    out, names, total = [], [], 0
-    for part in attachment_parts(msg.get("payload") or {})[:MAX_PER_MESSAGE]:
-        if not is_readable(part.name, part.mime, part.size) or total >= MAX_TOTAL_CHARS:
+    out, names = [], []
+    for part in attachment_parts(msg.get("payload") or {}):
+        if not is_readable(part.name, part.mime, part.size):
             continue
         try:
             data = await fetch_attachment(client, token, msg["id"], part.attachment_id)
@@ -64,9 +62,8 @@ async def attachment_blocks(client: httpx.AsyncClient, token: str, msg: dict) ->
             continue
         text = attachment_text(part.name, part.mime, data) if data else None
         if text:
-            out.append(attachment_block(part.name, text[:MAX_TOTAL_CHARS - total]))
+            out.append(attachment_block(part.name, text))
             names.append(part.name[:120])
-            total += len(out[-1])
     return "".join(out), names
 
 
