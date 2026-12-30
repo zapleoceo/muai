@@ -1089,5 +1089,12 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 Локальные доказательства, ограничения выпуска и передача PM:
 [проверка ссылок torrent](torrent-download-reference-verification.md).
 
-После выпуска проверить состояние в админке Hub и вызвать `vera__torrent__available_sources` и
-`vera__torrent__search_torrents` со свободной раздачей, например `{"query":"big buck bunny"}`. Для остановки отключить upstream в Hub.
+Образ явно устанавливает прямые зависимости `fastmcp` и `httpx` с версиями
+из общих constraints. Пакет поиска тянет `httpx2`, который не предоставляет
+модуль `httpx` для чтения официальных каталогов. Перед публикацией образа
+Dockerfile запускает smoke через настоящий MCP-клиент без сетевых поисков.
+
+После выпуска проверить `tools/list`, `vera__torrent__available_sources` и
+`vera__torrent__search_torrents` только с `query`: `Ubuntu 24.04 LTS server`
+и `Debian netinst`. Подтвердить готовые ссылки и SHA/образ выпущенной версии.
+Для остановки отключить upstream torrent в Hub.
