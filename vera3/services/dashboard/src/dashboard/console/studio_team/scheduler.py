@@ -1,4 +1,4 @@
-"""Single worker, UTC+7. Never replay an ambiguous submission after restart.
+"""Single worker, UTC+7. Recover interrupted submissions with the saved Broker request.
 
 The worker always advances started runs (poll jobs, continue after approval, fail stale runs);
 new runs by time are created only with CONSOLE_STUDIO_SCHEDULER=1. One process: `dashboard.background`.
@@ -18,7 +18,7 @@ from vera_shared.llm.usage_receipts import save_receipt
 from dashboard.console import studio_broker
 from dashboard.console.department import editor_alert, editor_media, plan_runs, worker
 from dashboard.console.finance.calendar_api import nightly_tick
-from dashboard.console.studio_team import engine, schedule
+from dashboard.console.studio_team import engine, schedule, sending
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
 
@@ -29,13 +29,10 @@ FLAG = "CONSOLE_STUDIO_SCHEDULER"
 
 async def _due_one(plan: st.Row, now: str) -> None:
     key = uuid5(NAMESPACE_URL, f"studio:{plan['id']}:{plan['next']}")
-    planned = datetime.fromisoformat(plan["next"])
     if await st.plan_busy(plan["id"]):
         await st.put("plan", plan["id"], {**plan, "next": schedule.next_time(plan), "last_skip": now})
         return
-    row = await engine.enqueue(plan, str(key), "schedule")
-    if datetime.now(UTC) - planned > timedelta(minutes=10):
-        await engine.change(row, "failed", "Пропущено во время простоя. Повтор не отправлен")
+    await engine.enqueue(plan, str(key), "schedule")
     await st.put("plan", plan["id"], {**plan, "next": schedule.next_time(plan)})
 
 
@@ -68,7 +65,7 @@ async def _step(row: st.Row) -> None:
     elif row.get("department"):
         await plan_runs.follow(row)
     elif row["state"] == "sending" and elapsed > timedelta(minutes=3):
-        await engine.transition(row, "failed", "Подтверждение потеряно. Проверьте Брокер перед повтором")
+        await sending.recover(row)
     elif row["state"] == "running":
         if elapsed > timedelta(hours=3):
             await engine.transition(row, "failed", "Время ожидания истекло. Проверьте статус у Брокера")
@@ -84,14 +81,12 @@ async def _fail(row: st.Row, exc: Exception) -> None:
             return
         if current["state"] not in ("running", "sending", "queued"):
             return
-        # A used-up daily limit passes by itself, so the plan stays on for the next hour.
-        refused = http and exc.status_code in (409, 422) and not isinstance(exc, engine.LimitReached)
-        if refused and current["trigger"] == "schedule":
-            plan = await st.require("plan", current["plan"])
-            if plan["rev"] == current["revision"] and plan["enabled"]:
-                await st.put("plan", plan["id"], {**plan, "enabled": False, "next": None})
+        if current["state"] == "sending" and current.get("submission") and (not http or exc.status_code >= 500):
+            log.warning("Studio send %s awaits confirmation: %s", row["id"], exc)
+            await engine.change(current, "sending", "Брокер не подтвердил запрос. Повтор с прежним ключом")
+            return
         await engine.change(current, "failed", str(exc.detail) if http
-                            else "Не удалось выполнить шаг. Проверьте соединение")
+                            else f"Не удалось выполнить шаг: {exc}")
 
 
 async def advance_runs() -> None:
@@ -99,7 +94,11 @@ async def advance_runs() -> None:
         try:
             await _step(row)
         except Exception as exc:
-            await _fail(row, exc)
+            log.warning("Studio run %s failed: %s", row["id"], exc)
+            try:
+                await _fail(row, exc)
+            except Exception:
+                log.exception("Studio run %s failure could not be recorded", row["id"])
 
 
 def schedule_enabled() -> bool:
@@ -107,14 +106,16 @@ def schedule_enabled() -> bool:
 
 
 async def tick(*, schedule: bool | None = None) -> None:
-    await nightly_tick()  # independent flag: does not enable Studio agent schedules
     enabled = schedule_enabled() if schedule is None else schedule
+    steps = [nightly_tick]
     if enabled:
-        await due()
-    await advance_runs()
-    await worker.tick(schedule=enabled)
-    await editor_media.advance()
-    await editor_alert.check()
+        steps.append(due)
+    steps.extend((advance_runs, lambda: worker.tick(schedule=enabled), editor_media.advance, editor_alert.check))
+    for step in steps:
+        try:
+            await step()
+        except Exception:
+            log.exception("Studio scheduler step %s failed", step.__qualname__)
 
 
 async def loop() -> None:
@@ -125,5 +126,5 @@ async def loop() -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.warning("Studio scheduler: %s", type(exc).__name__)
+            log.warning("Studio scheduler: %s", exc)
         await pause(INTERVAL_S)

@@ -167,6 +167,16 @@ async def deliver(call: Row, post: Callable[[], Awaitable[Row]]) -> None:
         await _uncertain(call, exc, first=True)
 
 
+async def recover_request(call: Row) -> Row:
+    """Replay the saved request within the Broker's existing key retention window."""
+    sent_at = call["sent_at"]
+    if isinstance(sent_at, str):
+        sent_at = datetime.fromisoformat(sent_at).replace(tzinfo=None)
+    if _now() - sent_at > KEY_LIFE:
+        raise HTTPException(409, "Брокер мог уже удалить этот запуск. Новый не создан, сверьте вручную")
+    return await studio_broker.post_job(call["request"], call["ticket"], call["target"])
+
+
 async def recover(row: Row, permit: Callable[[Row], Awaitable[object]]) -> None:
     """Continue an interrupted send without a second run of the model."""
     if not row.get("due") and datetime.now(UTC) - datetime.fromisoformat(row["at"]) <= SILENCE:
@@ -186,7 +196,7 @@ async def recover(row: Row, permit: Callable[[Row], Awaitable[object]]) -> None:
         return
     await permit(row)
     try:
-        job = await studio_broker.post_job(call["request"], call["ticket"], call["target"])
+        job = await recover_request(call)
         await _accepted(call, job["job_id"])
     except Superseded:
         raise

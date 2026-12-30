@@ -320,7 +320,7 @@ async def test_plan_resumes_after_an_agent_change_without_resave(broker):
         assert response.is_success and response.json()["enabled"]
 
 
-async def test_plan_resume_requires_resave_after_policy_change(broker):
+async def test_plan_resumes_after_policy_change_without_resave(broker):
     agent_id = PLAN["steps"][0]["agent"]
     path = "/console/api/studio/plans/daily"
     async with client(console_app()) as c:
@@ -328,12 +328,21 @@ async def test_plan_resume_requires_resave_after_policy_change(broker):
         await plans.save_policy(agent_id, await policy(agent_id, rules="Новая редакция"), await plans.roster())
 
         response = await c.post(f"{BASE}/rules/plan/daily/enabled", json={"enabled": True, "rev": paused["rev"]})
-        assert response.status_code == 409
-        assert "пересохраните процесс" in response.json()["detail"]
-        assert await st.require("plan", "daily") == paused
-
-        resaved = (await c.post(path, json={**PLAN, "enabled": False, "rev": paused["rev"]})).json()
-        assert resaved["steps"] != paused["steps"]
-        response = await c.post(f"{BASE}/rules/plan/daily/enabled", json={"enabled": True, "rev": resaved["rev"]})
-        assert response.is_success and response.json()["steps"] == resaved["steps"]
+        assert response.status_code == 200
+        resumed = response.json()
+        assert resumed["enabled"] and resumed["next"]
+        assert resumed["rev"] == paused["rev"] + 1
+        assert resumed["steps"] == paused["steps"]
+        assert await st.require("plan", "daily") == resumed
         assert broker.calls == []
+
+        await st.put("plan", "daily", {**resumed, "next": (
+            datetime.now(UTC) - timedelta(minutes=1)).isoformat()})
+        for _ in range(2):
+            await scheduler.tick(schedule=True)
+        [run] = await st.rows("run")
+        assert run["state"] == "done" and run["jobs"] == [1]
+        assert len(broker.calls) == 1 and "Новая редакция" in broker.calls[0][0]["persona"]
+        current = await st.require("plan", "daily")
+        assert current["enabled"] and current["rev"] == resumed["rev"]
+        assert current["steps"] == paused["steps"]
