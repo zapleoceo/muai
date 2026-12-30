@@ -135,7 +135,7 @@ def build_app(client: TelegramClient | None, *, media_client=None) -> FastAPI:
         body: dict[str, Any],
         x_send_secret: str | None = Header(None, alias="X-Send-Secret"),
     ) -> dict[str, Any]:
-        """Post ``text`` to an chat AS DIMA (send_guard.py).
+        """Post ``text`` to a chat AS DIMA (send_guard.py).
 
         Deliberately outside ``/tools/*`` and absent from TOOL_SPECS: the
         agent must never be able to speak for the owner.

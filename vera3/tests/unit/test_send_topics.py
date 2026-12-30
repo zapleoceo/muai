@@ -26,11 +26,11 @@ def test_other_owner_decisions_stay_with_the_owner(text):
     assert pm_consent.owner_decides(text, None, None)
 
 
-def test_office_rules_version_23_has_no_outgoing_or_money_confirmation():
+def test_office_rules_have_no_outgoing_or_money_confirmation():
     from vera_mcp.room_instructions import ROOM_INSTRUCTIONS
     from vera_shared.room import office_rules
 
-    assert office_rules.VERSION >= 23
+    assert office_rules.VERSION >= 24
     assert "Личное веди в Vera" in office_rules.TEXT
     assert "Личное ведут только DOT и Claude Duet" in ROOM_INSTRUCTIONS
     for text in (office_rules.TEXT, ROOM_INSTRUCTIONS):

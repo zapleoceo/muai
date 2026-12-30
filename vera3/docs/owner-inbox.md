@@ -57,7 +57,7 @@ instance (`privacy.reader`), поэтому PM и разработчики по�
   событий Веры (`events/whatsapp.py`), скрытые не показываются. В `mcp_audit` остаются имя агента и действие,
   без чата, запроса и текста.
 - Отправляет `room_task_outgoing` с `channel=whatsapp` по тем же правилам, что Zalo
-  ([office-outbound.md](office-outbound.md)): подготовка, проверка вторым координатором или «да» владельца,
+  ([office-outbound.md](office-outbound.md)): без подтверждения,
   одна попытка на шаге `start`, повтор по `request_id` возвращает прежний итог. Код в `whatsapp_send.py`.
 
 | recipient | Что будет |

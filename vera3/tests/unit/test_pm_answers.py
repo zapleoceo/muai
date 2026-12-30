@@ -409,7 +409,7 @@ async def test_dispatcher_stage_keeps_a_new_direct_owner_route(sqlite_db, monkey
     monkeypatch.setattr(question_matter, "from_outsider", AsyncMock(return_value=True))
     async with get_session() as db:
         await record_event(db, room=R, task_id=T, kind="metadata_updated", agent="claude",
-                           data={"qid": qid, "matter": "payment"})
+                           data={"qid": qid, "matter": "access"})
     if worker == "dispatcher":
         await question_handoff.poll_dispatcher(now)
     else:
@@ -466,13 +466,22 @@ async def test_without_pm_a_technical_question_goes_to_the_curators(sqlite_db, m
 @pytest.mark.parametrize("card", [
     {"text": "Разрешаете выдать подрядчику доступ к серверу?"},
     {"text": "Удалить старую базу?"},
-    {"text": "Надо оплатить домен.", "waiting_decision_owner": "owner"},
-    {"text": "Оплатить подарок?", "personal": True}])
+    {"text": "Надо удалить старую базу.", "waiting_decision_owner": "owner"},
+    {"text": "Удалить архив писем?", "personal": True}])
 async def test_without_pm_the_matters_of_the_owner_reach_him_once(sqlite_db, monkeypatch, engine, minutes, card):
     monkeypatch.setenv("PM_ENGINE", engine)
     await _old(await _ask(**card), minutes)
     assert await _sent() and not await _sent() and await _asked() == []
     assert (await _attention()).state == "needs_owner"
+
+
+@MODES
+@pytest.mark.parametrize("card", [{"text": "Оплатить домен?"}, {"text": "Отправить письмо заказчику?"},
+                                  {"text": "Надо оплатить домен.", "waiting_decision_owner": "owner"}])
+async def test_money_and_messages_do_not_go_to_the_owner(sqlite_db, monkeypatch, engine, minutes, card):
+    monkeypatch.setenv("PM_ENGINE", engine)
+    await _old(await _ask(**card), minutes)
+    assert not await _sent() and await _asked() == [("claude-duet", False), ("dot", False)]
 
 
 WORK = pytest.mark.parametrize("card", [

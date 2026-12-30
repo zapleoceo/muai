@@ -92,7 +92,7 @@ async def test_unknown_outcome_is_journaled_and_not_retried(monkeypatch, sqlite_
         assert (await steps(task_id))[-1] == "unknown"
         again = await prepare(a, task_id)
         assert again["status"] == "unknown"
-        assert "unknown" in refused(await call(a, "telegram_send_prepare", chat_id=CHAT, task_id=task_id,
+        assert "earlier_attempt_unknown_check_history" in refused(await call(a, "telegram_send_prepare", chat_id=CHAT, task_id=task_id,
                                                text=TEXT, request_id="req-0002-abcdef"))
         assert len(a.telegram.sends) == 1
 
