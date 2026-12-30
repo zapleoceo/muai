@@ -46,7 +46,8 @@ export function update(item) {
   const wait = finished(item) ? null : waitFacts(item), stage = batchText(item);
   if (actor?.kind === "vacant" && item.board_action?.condition && !item.progress_text &&
       (!wait || (!wait.now && !item.attention_reason && !item.waits_for?.task_id))) {
-    return {text:short(item.board_action.condition), at:item.state_since, kind:"stopped"};
+    const reason = short(item.board_action.condition);
+    return {text:stage ? stage + " · " + reason : reason, at:item.state_since, kind:"stopped"};
   }
   const facts = wait?.kind === "missing" && stage ? null : wait;  // этап пачки уже говорит, чего ждёт карточка
   if (facts) {
