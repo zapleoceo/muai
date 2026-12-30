@@ -43,12 +43,13 @@ from vera_shared.room.task_refs import validate_refs
 from vera_shared.room.task_status import BLOCKED, FINAL_STATUSES, IN_PROGRESS
 from vera_shared.room.task_store import _locked
 from vera_shared.room.transitions import By, move
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.timeutil import utc_naive_now
 from vera_shared.voice_help.attest_state import attestation_for
 
 OWNER = "owner"
-MAX_ANSWER_CHARS = 8000
-MAX_QUESTION_CHARS = 4000
+MAX_ANSWER_CHARS = MAX_TEXT_CHARS
+MAX_QUESTION_CHARS = MAX_TEXT_CHARS
 
 
 # Recognize a routine release-only prompt from older clients. Full matches only.

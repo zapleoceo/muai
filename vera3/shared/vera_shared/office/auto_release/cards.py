@@ -328,4 +328,4 @@ async def _tell(s: AsyncSession, row: Task, text: str, mark: str) -> None:
 
 async def _return(s: AsyncSession, row: Task, text: str) -> None:
     await _tell(s, row, text, str(row.fencing_token))
-    await release_held(s, row, status="open", note=text[:4000], keep_wait=False)
+    await release_held(s, row, status="open", note=text, keep_wait=False)

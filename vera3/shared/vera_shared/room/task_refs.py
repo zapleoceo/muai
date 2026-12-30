@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from vera_shared.text_limits import MAX_TEXT_CHARS
+
 #: voice_event / voice_command / source — срочная просьба голосом
 #: (`vera_shared.voice_help`): событие, строка очереди и место в записи.
 REF_KINDS = ("jira", "url", "event", "chunk", "voice_event", "voice_command", "source")
 MAX_REFS = 20
 MAX_REF_LEN = 500
-MAX_EXCERPT_LEN = 300
+MAX_EXCERPT_LEN = MAX_TEXT_CHARS
 REFS_FORMAT = (f"[{{kind: {'|'.join(REF_KINDS)}, ref: 1..{MAX_REF_LEN} chars, "
                f"excerpt?: <={MAX_EXCERPT_LEN} chars}}], at most {MAX_REFS} items, no other keys")
 

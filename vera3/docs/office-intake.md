@@ -137,13 +137,13 @@ MCP получает `OWNER_TELEGRAM_ID` из существующей наст�
 
 ## Поля запроса `create`
 
-`client_task_id` (`tg-<chat>-<msg>`, `[A-Za-z0-9._:-]`, ≤ 128), `title` (≤ 200), `body` (≤ 8000),
+`client_task_id` (`tg-<chat>-<msg>`, `[A-Za-z0-9._:-]`, ≤ 128), `title` и `body` (каждое ≤ 200 000),
 `origin` {channel, chat, thread, message, from_id}, `result_recipient` {channel, chat, reply_to, thread},
 `context` {reply_to {id, user, text, media}}, `attachments` (≤ 10: type, file_id, file_unique_id, mime,
 size, duration, w, h, url, url_expires_at), `causation_id`. Значение `null` отвергается (422): клиент
 опускает отсутствующий ключ. `payload_hash` считается по каноническому JSON присутствующих ключей
 (`intake_input.payload_hash`) без `url`, `url_expires_at` вложений (`intake_input.stable_attachments`)
-и без `causation_id`. Текст ответа-цитаты вычищается `redact_secrets` и режется до 2000 символов
+и без `causation_id`. Текст ответа-цитаты вычищается `redact_secrets` и сохраняется целиком (технический предел 200 000 знаков)
 (`intake_input.clean_context`). Проверки: `clean_ids`, `clean_text`, `clean_map`, `clean_attachments`,
 `clean_limit`, `parse_since`, курсор — `encode_cursor`/`decode_cursor`, хеш ответа — `text_hash`;
 ошибки проверки — `InvalidInput`.

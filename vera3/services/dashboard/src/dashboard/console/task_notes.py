@@ -1,4 +1,6 @@
 """Owner annotations are history only, including on cards under manual pause."""
+from __future__ import annotations
+
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from vera_shared.db.engine import get_session
@@ -8,11 +10,12 @@ from vera_shared.redact_view import redact_view
 from vera_shared.room.source_kind import HUMAN
 from vera_shared.room.task_events import record_event
 from vera_shared.room.tasks import TaskBusy, TaskNotFound
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 
 class NoteBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-    text: str = Field(min_length=1, max_length=16000)
+    text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     client_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 

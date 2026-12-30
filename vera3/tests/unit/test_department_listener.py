@@ -58,7 +58,8 @@ async def test_no_history_chronological_across_sources_and_redaction(sqlite_db, 
     assert all(isinstance(r[2], str) for r in seen)
     assert seen[0][3]["tokens_in"] == 13
     assert seen[1][3]["task_id"] == "t-3"
-    assert seen[2][3]["content_truncated"] and len(seen[2][3]["content_text"]) == 480
+    assert not seen[2][3]["content_truncated"]
+    assert len(seen[2][3]["content_text"]) > 480
     assert "private" not in str(seen) and "password=[скрыто]" in str(seen)
 
 

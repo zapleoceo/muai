@@ -13,6 +13,7 @@ from pydantic import (
 )
 from vera_shared.office.decision_kind import GUIDE, Kind
 from vera_shared.room.task_refs import MAX_REFS, InvalidRefs, validate_refs
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from vera_mcp.auth import allowed_rooms
 from vera_mcp.room_oauth import configured_agents
@@ -56,7 +57,7 @@ def _explain_refs(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
 #: Вид решения: кто отвечает на вопрос
 Matter = Annotated[Kind | None, Field(description=f"Вид решения: {GUIDE}. На work отвечают агенты, на остальные владелец")]
 Refs = Annotated[list[dict[str, Any]] | None, Field(max_length=MAX_REFS), WrapValidator(_explain_refs)]
-MAX_BODY_CHARS = 20_000
+MAX_BODY_CHARS = MAX_TEXT_CHARS
 DEFAULT_LEASE_S = 900
 MAX_LEASE_S = 4 * 3600
 

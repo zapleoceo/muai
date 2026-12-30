@@ -448,13 +448,15 @@ async def test_a_long_brief_in_a_code_fence_is_issued_whole_at_once(broker):
         history = await db.scalar(select(RoomTaskEventRow.text).where(
             RoomTaskEventRow.kind == "metadata_updated",
             RoomTaskEventRow.data["action"].as_string() == full_brief.ACTION))
-        assert len(card.next_action) == full_brief.NEXT_ACTION_MAX and card.next_action.startswith(full_brief.HEAD)
-        assert "я" * 2500 in history and "Проверка в проде" in history and card.note is None
+        assert "я" * 2500 in card.next_action
+        assert not card.next_action.startswith(full_brief.HEAD)
+        assert history is None and card.note is None
+        history = card.next_action
         assert await full_brief.whole_step(db, "main", "c", card.next_action) == history  # the reviewer sees all of it
         assert await full_brief.whole_step(db, "main", "c", "Свой шаг") == "Свой шаг"
         card.note = "Начал"  # the executor writes its own notes, the brief does not depend on them
     read = task_view((await read_card(room="main", task_id="c", events=1))["task"])
-    assert read["full_brief"] == history and read["note"] == "Начал"
+    assert read["next_action"] == history and read["note"] == "Начал"
 
 
 async def test_the_draft_survives_a_failure_of_the_broker(broker):
@@ -470,7 +472,7 @@ async def test_money_after_the_beginning_of_a_brief_is_still_a_matter_of_the_own
     qid = await ask("Какой вариант взять, А или Б?")
     async with get_session() as db:
         task = await db.get(RoomTaskRow, ("main", "t"))
-        task.next_action = full_brief.card_step(text)
+        task.next_action = full_brief.legacy_card_step(text)
         question = await db.get(RoomTaskQuestionRow, qid)
         assert await question_route.first_responder(db, task, question) == pm_engine.WITH_PM
     async with get_session() as db:

@@ -145,7 +145,7 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
     await journal(who, run, "settled")
     handed_in = status == "blocked" and not stopped and run.pr is not None and run.pr.url
     ci = (run.ci, HandIn(run.run_id, run.project_key, run.pr.notice)) if run.ci and run.pr else None
-    await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
+    await release_run(who, run, "blocked" if stopped else status, note + why,
                               temporary, review=handed_in or None, ci=ci if handed_in else None,
                               answer=voice_answer(run, outcome))
     if outcome.out_of_quota and faults >= QUOTA_ALERT_LIMIT:

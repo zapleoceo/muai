@@ -69,7 +69,7 @@ async def test_actions_are_validated_and_owner_only(sqlite_db):
     qid = await seed_tasks()
     async with client(console_app()) as c:
         assert (await c.post(f"{CARD}/actions/destroy", json={"reason": "x"})).status_code == 404
-        assert (await c.post(f"{CARD}/actions/pause", json={"reason": "x" * 2001})).status_code == 422
+        assert (await c.post(f"{CARD}/actions/pause", json={"reason": "x" * 200_001})).status_code == 422
         assert (await c.post(f"{CARD}/answer", json={"qid": qid + 99, "text": "x"})
                 ).status_code == 404
         foreign = await c.post(f"{CARD}/actions/cancel", json={"reason": "x"},

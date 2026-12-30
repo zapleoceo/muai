@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from vera_shared.office.agents import builder
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console.studio_team import schedule, sources
 from dashboard.console.studio_team import state as st
@@ -27,12 +28,12 @@ class Policy(Form):
     lead: Key | None = None
     sources: list[str] = Field(max_length=7)
     peers: list[Key] = Field(max_length=24)
-    rules: str = Field(max_length=3000)
+    rules: str = Field(max_length=MAX_TEXT_CHARS)
 
 
 class Step(Form):
     agent: Key
-    prompt: str = Field(min_length=1, max_length=5000)
+    prompt: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     review: bool = False
     read_only: bool = False
     models: list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] = Field(
@@ -50,7 +51,8 @@ class ScheduleFields(Form):
 
 class Plan(ScheduleFields):
     rev: int = Field(ge=0)
-    title: Name
+    title: Annotated[str, StringConstraints(
+        min_length=1, max_length=MAX_TEXT_CHARS, strip_whitespace=True)]
     steps: list[Step] = Field(min_length=1, max_length=8)
     trigger: Literal["manual", "daily", "workdays", "weekly", "hourly", "interval", "cron"]
     enabled: bool

@@ -65,7 +65,7 @@ async def test_owner_pause_needs_no_lease_and_records_actor_and_reason(sqlite_db
 
 async def test_reason_is_required_and_bounded(sqlite_db):
     await claim()
-    for bad in ("", "   ", "x" * 2001):
+    for bad in ("", "   ", "x" * 200_001):
         with pytest.raises(ValueError):
             await owner_actions.pause_by_owner(room=R, task_id=T, reason=bad)
         with pytest.raises(ValueError):

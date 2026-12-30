@@ -18,6 +18,7 @@ from vera_shared.llm.broker_errors import BrokerCallFailed
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
 from vera_shared.redact_view import redact_view
 from vera_shared.search_client import SEARCH_TIMEOUT_S
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.voice_help.quick_route import QUICK_DECLINE
 
 from dashboard.console.studio_team import state
@@ -41,7 +42,7 @@ class Assignment(BaseModel):
     role: str = "auto"
     read_only: bool = False
     tool: str | None = None
-    task: str = Field(min_length=1, max_length=4000)
+    task: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
 
     @model_validator(mode="after")
     def validate_role(self) -> Assignment:

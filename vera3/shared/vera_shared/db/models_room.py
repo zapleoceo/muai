@@ -67,7 +67,6 @@ class RoomTaskRow(Base):
     __tablename__ = "room_tasks"
     __table_args__ = (
         CheckConstraint("priority BETWEEN 0 AND 3", name="ck_room_tasks_priority"),
-        CheckConstraint("length(next_action) <= 2000", name="ck_room_tasks_next_action_len"),
         CheckConstraint(f"status IN ({_STATUSES_SQL})", name="ck_room_tasks_status"),  # миграция 149
         # миграция 134: открытые по комнате и статусу, держатель, проект, waiting_until
         Index("ix_room_tasks_room_status", "room", "status",

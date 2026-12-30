@@ -6,7 +6,7 @@ import { typed } from "../view.js";
 import { reread, sentAndReread } from "./task-reread.js";
 
 export function noteForm({room, task_id}, reload) {
-  const field = h("textarea", {required: true, rows: 5, maxLength: 16000, "aria-label": "Замечание"});
+  const field = h("textarea", {required: true, rows: 5, "aria-label": "Замечание"});
   const submit = h("button", {type: "submit", class: "primary"}, "Сохранить замечание");
   const error = h("span", {class: "error", role: "alert"});
   const saved = h("span", {class: "muted", role: "status"});

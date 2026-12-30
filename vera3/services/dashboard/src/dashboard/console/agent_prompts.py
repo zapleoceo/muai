@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from vera_shared.llm import agent_registry, prompt_choice
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import outbound, prompt_feedback, sniffer
 from dashboard.console.actions import require_same_origin
@@ -18,7 +19,7 @@ Project = Literal["vera", "sniffer"]
 AgentId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.-]{1,63}$")]
 Version = Annotated[int, Field(ge=0, le=2**53 - 1)]
 TemplateState = Literal["code", "current", "changed", "unknown"]
-Prompt = Annotated[str, Field(min_length=1, max_length=20000)]
+Prompt = Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)]
 
 
 class Update(BaseModel):
@@ -127,7 +128,7 @@ class RoleUpdate(Update):
 class FullUpdate(RoleUpdate):
     tool: AgentId
     expected_tool_version: Version
-    prompt: str = Field(min_length=1, max_length=40002)
+    prompt: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     shared_prefix: Prompt | None = None
 
 

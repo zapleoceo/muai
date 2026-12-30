@@ -19,6 +19,7 @@ from vera_shared.office import (
 )
 from vera_shared.office.send_topics import owner_topic
 from vera_shared.room.lease_check import instance_profile
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from vera_mcp import whatsapp_send, zalo_send
 from vera_mcp.auth import client_of
@@ -28,7 +29,7 @@ from vera_mcp.whatsapp_read_tool import require_reader
 Step = Literal["prepare", "show", "ok", "reject", "start", "sent", "failed", "unknown"]
 Channel = Literal["telegram", "zalo", "whatsapp", "email", "calendar", "other"]
 Recipient = Annotated[str, Field(min_length=1, max_length=500)]
-MessageText = Annotated[str, Field(min_length=1, max_length=20_000)]
+MessageText = Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)]
 Label = Annotated[str, Field(max_length=outbound_message.MAX_LABEL, pattern=r"^[^@]*$")]
 Reason = Annotated[str, Field(max_length=outbound_message.MAX_NOTE)]
 Link = Annotated[str, Field(max_length=500, pattern=r"^https://\S+$")]

@@ -25,7 +25,6 @@ from dashboard.console.studio_team import state as st
 log = logging.getLogger(__name__)
 TEXT = "owner_text"
 FAILURES = 3
-STEP = 2000
 GONE = "Текст вопроса уже не нужен"
 Row = dict[str, Any]
 _PROMPT = (
@@ -90,7 +89,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done:
     if event.get("failures", 0) >= FAILURES:
         return _give_up(qid, "PM не написал понятный текст, вопрос уйдёт своими словами")
     data = {"title": redact_view(task.title or ""), "question": redact_view(question.question),
-            "step": redact_view(step or "")[:STEP], "last_progress": redact_view(task.last_progress_text or "")[:STEP]}
+            "step": redact_view(step or ""), "last_progress": redact_view(task.last_progress_text or "")}
     note = f"\nПрошлый ответ не принят: {event['correction']}." if event.get("correction") else ""
     return roles.Request([{"role": "system", "content": _PROMPT + note}, {"role": "user", "content": masked_json(data)}],
                          {"temperature": 0.2})

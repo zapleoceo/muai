@@ -7,7 +7,7 @@ const presets=[
   ["iris","Ирис","Аналитика","Сравни показатели за указанные периоды. Выдели отклонения, укажи источники и сформулируй выводы."],
   ["pixel","Пиксель","Разработка","Проведи ревью предложенных изменений. Покажи ошибки и приведи примеры проверок."],
   ["luna","Луна","Редактура","Отредактируй текст для указанной аудитории. Сохрани смысл, факты и тон автора."],
-  ["prism","Призма","Расходы ИИ","Сопоставь присланные расходы Брокера с лимитами. Предложи способы снизить стоимость."],
+  ["prism","Призма","Расходы AI","Сопоставь присланные расходы Брокера с лимитами. Предложи способы снизить стоимость."],
 ];
 export const templates=presets.map(([agent_def_id,name,zone,persona])=>({agent_def_id,name,zone,persona}));
 const slug=s=>s.toLowerCase().replace(/[а-яё]/g,c=>("a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch _ y _ e yu ya".split(" "))["абвгдеёжзийклмнопрстуфхцчшщъыьэюя".indexOf(c)]).replace(/[^a-z0-9]+/g,"-").replace(/^[^a-z]+|[-]+$/g,"").slice(0,56);
@@ -23,7 +23,7 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
   const panel=owner?.panel, profileBody=panel?.querySelector(".body");
   const id=input("iris",{required:true,readOnly:editing,pattern:"[a-z][a-z0-9_\\-]{1,63}",value:a.agent_def_id||"",maxLength:64});
   let manual=editing;id.oninput=()=>manual=true;name.oninput=()=>{if(!manual)id.value=slug(name.value);};
-  const persona=h("textarea",{rows:editing?9:5,required:true,maxLength:20000,value:fullPersona(a),
+  const persona=h("textarea",{rows:editing?9:5,required:true,value:fullPersona(a),
     placeholder:"Что нужно делать, как проверить результат и в каком виде его вернуть"});
   const model=select([["","Загрузка каталога…"]],"");
   const free=input("ID модели Брокера",{maxLength:64,value:a.model||"",hidden:true});
@@ -96,7 +96,7 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
   name.focus();
 }
 export function run(ctx,a){
-  const prompt=h("textarea",{rows:6,required:true,autofocus:true,maxLength:20000,placeholder:"Опишите задание и добавьте входные данные"});
+  const prompt=h("textarea",{rows:6,required:true,autofocus:true,placeholder:"Опишите задание и добавьте входные данные"});
   const priority=select([["interactive","Сразу"],["batch","В общей очереди"]],"interactive");
   const owner=ctx.windows.get(ctx.focus()), section=owner?.section, route=location.hash;
   let request_id=crypto.randomUUID();

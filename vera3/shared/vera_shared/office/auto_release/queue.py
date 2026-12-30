@@ -44,14 +44,13 @@ from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 
-MAX_NOTE = 4000
 QUEUED = "release_queued"
 WHY = "замечания проверяющего пришли сообщением"
 WHY_GITHUB = "проверяющий остановил PR на GitHub"
 GITHUB = "отзыв на GitHub"
 _PULL = re.compile(r"https://github\.com/zapleoceo/([A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
 #: замечаний из сообщений в одном возврате и длина каждого
-MAX_REMARKS, MAX_REMARK = 5, 1500
+MAX_REMARKS = 5
 #: статусы сообщения, которыми просят действие; прочее (info, ack) замечанием не считается
 ASKING = ("request", "blocked")
 #: столько сообщений карточки читается за проход
@@ -168,7 +167,7 @@ async def remarks_since(s, row: RoomTaskRow) -> list[str]:
 
 
 def _said(message: dict) -> str:
-    return f"{message['from']}: {redact_view(message['body'].strip())[:MAX_REMARK]}"
+    return f"{message['from']}: {redact_view(message['body'].strip())}"
 
 
 async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = None) -> None:
@@ -205,7 +204,7 @@ async def _return_locked(room: str, task_id: str, client: httpx.AsyncClient | No
             return developer, past.reworks
         parts = [_said(m) for m in found]
         if block is not None and stopped:
-            parts.append(f"{GITHUB}: {block.text[:MAX_REMARK]}")
+            parts.append(f"{GITHUB}: {block.text}")
         line = (f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли сообщением" if found
                 else "Проверяющий остановил PR на GitHub")
         await _hand_back(s, row, developer, parts, line, WHY if found else WHY_GITHUB, [m["id"] for m in found])
@@ -216,7 +215,7 @@ async def _hand_back(s: AsyncSession, row: RoomTaskRow, developer: str, parts: l
                      message_ids: list[int]) -> None:
     clear_holder_wait(row)
     return_to_queue(row, by=By.REMARK, now=utc_naive_now())
-    row.note = f"{line}. Карточка вернулась разработчику. {row.note or ''}"[:MAX_NOTE]
+    row.note = f"{line}. Карточка вернулась разработчику. {row.note or ''}"
     await record_event(s, room=row.room, task_id=row.task_id, kind="unblocked", agent=developer,
                        source_kind=SERVICE, text=line,
                        data={"action": REVIEW_REMARK, "remarks": parts[0], "more": parts[1:], "why": why,
