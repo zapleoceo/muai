@@ -2,6 +2,7 @@
 
 Финансист денежных фактов не пишет: ни оплату платежа плана, ни связь с чеком, ни объяснение.
 Он предлагает; применяет владелец. Отклонённое (`reject`) помнится по (kind, key) и не создаётся снова.
+Вопросов здесь нет: очередь владельца собирает `owner_queue`, здесь хранится только отказ отвечать (`refuse`).
 Предложения о группе похожих операций — `suggestion_groups`, память о разобранном — `review_memory`.
 """
 from __future__ import annotations
@@ -60,23 +61,19 @@ async def available(kind: str, key: str, *, tx_id: int | None = None, target_id:
 
 
 async def spoken_for(kind: str, tx_id: int | None) -> bool:
-    """Об операции уже открыто объяснение, а предлагается вопрос, или наоборот, либо она уже в общем вопросе.
+    """Об операции уже открыто объяснение: вопрос рядом не нужен, а второе объяснение не нужно, если первое общее.
 
-    Предложение по тексту банка (`bank:`) не считается: его и вопрос рядом сверяет `bank_offers`, снять могут и его."""
+    Предложение по тексту банка (`bank:`) не считается: его сверяет `bank_offers`, снять могут и его."""
     if kind not in ("question", "explanation") or tx_id is None:
         return False
-    return any(row["kind"] != kind or row["key"] != str(tx_id) and "similar" in row["payload"]
-               for row in await naming([tx_id]) if row["status"] == "open" and row["kind"] in ("question", "explanation")
+    return any(kind == "question" or row["key"] != str(tx_id) and "similar" in row["payload"]
+               for row in await naming([tx_id]) if row["status"] == "open" and row["kind"] == "explanation"
                and not row["key"].startswith("bank:"))
 
 
 async def apply(write: dict[str, Any]) -> None:
-    """Сохранить предложение, которое модель выбрала во время разбора."""
-    if await spoken_for(write["kind"], write.get("tx_id")):
-        return
-    if write["kind"] == "question":
-        await ask_owner(write["tx_id"], write["payload"])
-    else:
+    """Сохранить предложение, которое модель выбрала во время разбора. Вопрос модели не хранится (`ask_owner`)."""
+    if write["kind"] != "question" and not await spoken_for(write["kind"], write.get("tx_id")):
         await suggest(**write)
 
 
@@ -106,9 +103,7 @@ async def reject(suggestion_id: int, by: str = "owner", *, seen: str | None = No
             raise Changed(suggestion_id)
         await s.execute(update(suggestions_table).where(t.id == suggestion_id).values(
             status="rejected", decided_at=utc_naive_now(), decided_by=by[:64]))
-        if row["key"].startswith(RULE_PREFIX):  # проход F5 мог записать правило, пока предложение было открыто
-            await auto_journal.undo_in(s, row["tx_id"])
-        elif row["key"].startswith((auto_journal.TRANSFER, "bank:")):  # или сам код
+        if row["key"].startswith((auto_journal.TRANSFER, "bank:")):  # код мог записать объяснение сам
             named = row["payload"].get("tx_ids") or (row["payload"].get("similar") or {}).get("tx_ids", [])
             await auto_journal.lock_all(s, named)
             for tx_id in named:
@@ -117,15 +112,20 @@ async def reject(suggestion_id: int, by: str = "owner", *, seen: str | None = No
     return True
 
 
-async def ask_owner(tx_id: int, payload: dict[str, Any]) -> bool:
-    """Keep one open question per transaction and preserve owner decisions."""
+async def ask_owner(tx_id: int, _said: dict[str, Any]) -> bool:
+    """Вопрос модели не хранится: операция без объяснения сама стоит в очереди владельца (`owner_queue`)."""
+    return await available("question", str(tx_id))
+
+
+async def refuse(tx_ids: list[int]) -> None:
+    """Владелец отказался отвечать об операциях: по строке на каждую, её читает `journal.refused_in`."""
+    now = utc_naive_now()
     async with st._use() as s:
-        stmt = _insert(s).values(kind="question", key=str(tx_id), tx_id=tx_id, payload=payload,
-                                 status="open", created_at=utc_naive_now())
-        result = await s.execute(stmt.on_conflict_do_update(
-            index_elements=["kind", "key"], set_={"payload": stmt.excluded.payload},
-            where=suggestions_table.c.status == "open"))
-        return bool(result.rowcount)
+        for tx_id in tx_ids:
+            stmt = _insert(s).values(kind="question", key=str(tx_id), tx_id=tx_id, payload={}, status="rejected",
+                                     created_at=now, decided_at=now, decided_by="owner")
+            await s.execute(stmt.on_conflict_do_update(index_elements=["kind", "key"], set_={
+                name: getattr(stmt.excluded, name) for name in ("payload", "status", "decided_at", "decided_by")}))
 
 
 async def withdraw(kind: str, key: str) -> bool:
@@ -136,36 +136,10 @@ async def withdraw(kind: str, key: str) -> bool:
             t.kind == kind, t.key == key, t.status == "open"))).rowcount)
 
 
-RULE_PREFIX = "owner_rule:"
+RULE_PREFIX = "owner_rule:"  # прежние предложения по правилу из ответа: теперь правило объясняет операцию само
 
 
-async def rule_offer(tx_id: int, rule: dict[str, Any] | None) -> bool:
-    """Операцию объясняет правило из ответа владельца — одно открытое предложение `explanation` со ссылкой на ответ.
-
-    Ключ `owner_rule:<правило>:<операция>`: повтор ничего не добавляет, отклонённое не возвращается. Правило
-    сменилось или отозвано — прежнее открытое предложение этой операции снимается. Решённые не меняются.
-    True — создано новое.
-    """
-    t = suggestions_table.c
-    key = f"{RULE_PREFIX}{rule['rule_id']}:{tx_id}" if rule and rule.get("source_ref") else ""
-    async with st._use() as s:  # внутри записи движка — в той же транзакции, что и отметка разбора
-        await s.execute(delete(suggestions_table).where(
-            t.kind == "explanation", t.tx_id == tx_id, t.status == "open", t.key.startswith(RULE_PREFIX, autoescape=True),
-            t.key != key))
-        made = False
-        if key:
-            payload = json.loads(json.dumps({
-                "explanation": rule["explanation"], "source": "owner_rule", "rule_id": rule["rule_id"],
-                "version": rule["version"], "answer": rule["source_ref"], "answered_at": rule["answered_at"]},
-                default=str))
-            result = await s.execute(_insert(s).values(
-                kind="explanation", key=key, tx_id=tx_id, payload=payload, confidence=1.0, status="open",
-                created_at=utc_naive_now()).on_conflict_do_nothing())
-            made = bool(result.rowcount)
-    return made
-
-
-async def open_list(limit: int = 100) -> list[dict[str, Any]]:
+async def open_list(limit: int | None = 100) -> list[dict[str, Any]]:
     async with get_session() as s:
         rows = await s.execute(select(suggestions_table).where(suggestions_table.c.status == "open")
                                .order_by(suggestions_table.c.id.desc()).limit(limit))

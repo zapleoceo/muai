@@ -63,7 +63,7 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
     q = (select(RoomTaskRow.task_id).where(
         RoomTaskRow.room == room, RoomTaskRow.status == "open",
         _takeable(label), _no_live_lease(utc_naive_now()),
-        RoomTaskRow.recovery_hold.is_(False), ~_unresolved_question(), ~review_condition(),
+        ~_unresolved_question(), ~review_condition(),
         RoomTaskRow.pending_handoff_to.is_(None),
         _not_waiting(utc_naive_now()))
     )

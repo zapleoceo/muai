@@ -88,7 +88,7 @@ async def test_calendar_counts_deposit_payments_as_spent(served, chromium, cafe)
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_role("button", name="Календарь", exact=True).click()
-        spent = view.locator(".fin-month-totals").get_by_text("Потрачено", exact=True).locator("..")
+        spent = view.locator(".fin-month-totals").get_by_text("Расходы", exact=True).locator("..")
         await spent.get_by_text("140 VND", exact=False).wait_for()
         assert not errors
     finally:

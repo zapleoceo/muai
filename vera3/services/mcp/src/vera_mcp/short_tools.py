@@ -57,7 +57,7 @@ from vera_mcp.tool_names import new_names
 
 log = logging.getLogger(__name__)
 ROOM = "main"
-MAX_CARDS = 200
+MAX_CARDS = 2000
 
 
 async def session_of(principal: str, instance: str | None) -> str | None:

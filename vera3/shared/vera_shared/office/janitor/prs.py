@@ -12,7 +12,7 @@ from vera_shared import flags
 
 ENV_REPOS = "OFFICE_JANITOR_REPOS"
 DEFAULT_REPOS = "zapleoceo/muai,zapleoceo/sim"
-MAX_PRS = 5
+MAX_PRS = 50
 
 _URL = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d{1,7})\b")
 _SHORT = re.compile(r"(?<![\w/.-])([a-z0-9_.-]{2,40})#(\d{1,7})\b", re.IGNORECASE)

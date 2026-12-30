@@ -22,8 +22,7 @@ from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
-#: the longest lease is 4 hours, about an hour for each card. A dead session holds no more than this
-MAX_CARDS = 4
+MAX_CARDS = 20
 Fits = Callable[[Card], bool]
 Take = Callable[[str, Fits], Awaitable[Any]]
 

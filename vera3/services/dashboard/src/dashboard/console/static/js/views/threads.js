@@ -6,12 +6,12 @@ export function threadsPanel() {
   const status = h("p", {}, "Проверяем подключение Threads…");
   const secret = h("input", {type:"password", autocomplete:"new-password", "aria-label":"Секретный ключ Threads"});
   const result = h("div", {class:"stack", role:"status", "aria-label":"Результат проверки Threads"});
-  const connect = h("button", {type:"button", onclick:async () => {
+  const connect = h("button", {type:"button", class:"primary", onclick:async () => {
     connect.disabled = true;
     try { location.assign((await api.threadsConnect()).url); }
     catch (error) { result.textContent = error.message; connect.disabled = false; }
   }}, "Подключить Threads");
-  const save = h("button", {type:"button", onclick:async () => {
+  const save = h("button", {type:"button", class:"primary", onclick:async () => {
     save.disabled = true;
     try {
       await api.threadsSecret(secret.value);
@@ -20,7 +20,7 @@ export function threadsPanel() {
     } catch (error) { result.textContent = error.message; }
     finally { save.disabled = false; }
   }}, "Сохранить ключ");
-  const probe = h("button", {type:"button", onclick:async () => {
+  const probe = h("button", {type:"button", class:"ghost", onclick:async () => {
     probe.disabled = true;
     result.textContent = "Читаем профиль, три последних поста и статистику…";
     try {
