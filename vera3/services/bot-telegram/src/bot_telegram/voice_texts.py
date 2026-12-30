@@ -19,6 +19,11 @@ def _short(instruction: str) -> str:
     return text if len(text) <= REQUEST_CHARS else text[:REQUEST_CHARS - 1] + "…"
 
 
+def _quote(instruction: str) -> str:
+    """Длинная диктовка не поместится в одно уведомление Telegram."""
+    return _short(instruction) if len(instruction) > 2000 else instruction
+
+
 def request_line(row: VoiceCommandRow) -> str:
     """О какой просьбе речь. Пусто при рабочем окне, теме IT STEP и неподтверждённом источнике."""
     hidden = (not row.instruction or in_work_window(row.source) or about_it_step(row.instruction)
@@ -30,7 +35,7 @@ def stale_text(row: VoiceCommandRow, age: timedelta) -> str:
     """Одно сообщение об опоздании на оба пути. При рабочем окне просьба не цитируется."""
     instruction = "" if in_work_window(row.source) or about_it_step(row.instruction) else redact_secrets(row.instruction)
     minutes = int(age.total_seconds() // 60)
-    quote = f": „{instruction}“" if instruction else ""
+    quote = f": „{_quote(instruction)}“" if instruction else ""
     return f"Поручение дошло с опозданием ({minutes} мин), не выполняю{quote}. Скажи ещё раз, если ещё нужно."
 
 
@@ -47,7 +52,7 @@ async def say(send: Send, text: str) -> None:
 
 
 def ack_text(instruction: str) -> str:
-    return f"Услышала: „{instruction}“. Делаю."
+    return f"Услышала: „{_quote(instruction)}“. Делаю."
 
 
 def failed_text(instruction: str) -> str:

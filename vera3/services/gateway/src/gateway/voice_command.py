@@ -26,11 +26,14 @@ from gateway.auth import check_internal_secret, check_listener_key
 log = logging.getLogger(__name__)
 router = APIRouter()
 
+VOICE_TEXT_CHARS = 2_000
+PTT_TEXT_CHARS = 12_000
+
 
 class FragmentLine(BaseModel):
     start: float
     end: float
-    text: str = Field(max_length=2000)
+    text: str = Field(max_length=PTT_TEXT_CHARS)
 
 
 class AudioDeclaration(BaseModel):
@@ -56,7 +59,7 @@ class VoiceCommand(BaseModel):
     #: в Telegram — не больше 64 байт.
     command_id: str = Field(min_length=1, max_length=59, pattern=r"^[A-Za-z0-9_.:-]+$")
     kind: Literal["command", "reprompt"] = "command"
-    instruction: str = Field(default="", max_length=2000)
+    instruction: str = Field(default="", max_length=PTT_TEXT_CHARS)
     spoken_at: datetime
     app: str | None = None
     window_title: str | None = None
@@ -80,9 +83,16 @@ class VoiceCommand(BaseModel):
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     @model_validator(mode="after")
-    def _instruction_for_command(self) -> VoiceCommand:
+    def _validate_text(self) -> VoiceCommand:
         if self.kind == "command" and not self.instruction.strip():
             raise ValueError("instruction is required for kind=command")
+        # PTT sends the whole recording as a single line. This does not establish authorship.
+        if self.kind == "command" and self.command_id.startswith("ptt-") and self.audio is not None:
+            return self
+        if len(self.instruction) > VOICE_TEXT_CHARS:
+            raise ValueError("instruction exceeds 2000 characters")
+        if any(len(line.text) > VOICE_TEXT_CHARS for line in self.fragment):
+            raise ValueError("fragment text exceeds 2000 characters")
         return self
 
 

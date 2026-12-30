@@ -175,7 +175,9 @@ async def resolve(row: VoiceCommandRow, now: datetime) -> Verdict | None:
         return None
     # Отметка до вызова: падение процесса посреди разбора не сжигает попытки и срок.
     await _wait(row.command_id, tries + 1, now, now, status="processing")
-    text = " ".join([*(t for _, t in before), row.instruction])[-JOINED_CHARS:]
+    # The join budget may trim earlier context, never the current recording.
+    budget = max(JOINED_CHARS, len(row.instruction))
+    text = " ".join([*(t for _, t in before), row.instruction])[-budget:]
     verdict = await judge(text, row.event_id)
     done = utc_naive_now()
     if verdict is None:
