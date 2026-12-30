@@ -174,6 +174,21 @@ def test_a_failure_after_the_merge_names_the_commit_to_revert():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("message,attempt,reverts", [
+    ("Merge\n\nСлил сервер: office-release", 1, False), ("Merge\n\nСлил сервер: office-release", 2, True),
+    ("Merge", 1, True), (None, 1, True)])
+async def test_the_first_failure_of_a_server_merge_is_not_offered_for_revert(message, attempt, reverts):
+    body = {"id": 5, "run_attempt": attempt, "status": "completed", "conclusion": "failure", "head_sha": SHA,
+            "head_branch": "master", "event": "push", "workflow_id": 7,
+            "head_commit": None if message is None else {"message": message}}
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    async with ci_github.client(transport) as http:
+        text = summary(await ci_github.fetch_run(http, "zapleoceo/muai", 5), (191,), ("docs",))
+    assert ("git revert" in text) is reverts
+    assert ("ничего не отменяйте" in text) is not reverts
+
+
+@pytest.mark.asyncio
 async def test_stop_the_change_did_not_cause_is_not_offered_for_revert():
     jobs = [{"name": "deploy", "conclusion": "failure", "steps": [
         {"name": "Правка ни при чём: мало места на диске", "conclusion": "success"}]}]

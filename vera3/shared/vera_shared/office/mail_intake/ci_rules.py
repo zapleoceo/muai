@@ -109,6 +109,9 @@ def _revert_hint(run: RunFacts, outside: str | None) -> str:
                 "каждые 15 минут. Слитую вручную: повторите упавшее задание.\n")
     if run.event != "push" or run.head_branch not in ("master", "main") or run.never_started:
         return ""
+    if run.server_merged and run.run_attempt == 1:
+        return ("Правку слил сервер. Он сам повторит упавшие задания один раз, после второго падения сам решит, отменять ли. "
+                "До его ответа в карточке ничего не отменяйте.\n")
     return (f"Правка уже слита. Почините новым PR или отмените через PR: git revert -m 1 {run.head_sha}. "
             "Миграции базы назад не откатывать.\n")
 
