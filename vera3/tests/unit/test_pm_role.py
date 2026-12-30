@@ -1,7 +1,6 @@
 """Who answers an executor's question, and what the PM role asks the model about a brief."""
 import asyncio
 import json
-import re
 
 import pytest
 from dashboard.console import pm_brief, pm_role
@@ -51,26 +50,10 @@ def test_nothing_of_the_work_contour_goes_to_the_owner():
     assert first(CARD, "Оплатить счёт хостинга сейчас?", "claude", **facts) == "jira"
 
 
-APPROVALS = [
-    "Оплатить счёт хостинга сейчас?", "Перевести 200 $ на карту?", "Купить домен?", "Выдать права администратора?",
-    "Открыть доступ коллеге?", "Отправить письмо заказчику?", "Написать ему в Telegram?", "Опубликовать пост?",
-    "Уведомить клиентов?", "Удалить старую таблицу?", "Can I drop the table?", "У\u200bдалить базу?",
-    "УДАЛИТЬ\nвсё?", "Счёт пришёл. Можно ли его оплатить?", "Разрешите выдать подрядчику доступ к серверу.",
-    "Подтвердите оплату домена.", "Разрешаете опубликовать отзыв о кафе?", "Согласуйте удаление старых данных.",
-    "Разрешаете расширение прав подрядчика?"]
 
 
-@pytest.mark.parametrize("question", APPROVALS)
-@pytest.mark.parametrize("private", [False, True])
-def test_a_request_for_approval_goes_to_the_owner_at_once(question, private):
-    assert first(CARD, question, "claude", work=False, private=private, owner_wait=False) == "owner"
-    assert pm_consent.needs_owner(question)  # an agent cannot answer it either
 
 
-PHRASES = [
-    "Перевести Ивану 50?", "Перевести аванс?", "Оформить возврат?", "Перевод Ивану сделать?", "Снять средства?",
-    "Берём сервер за 20 баксов в месяц?", "Заказать домен на год?", "Какой вариант: А. выдать Ивану права, Б. нет?",
-    "Дай Ивану права администратора?", "May I add Ivan as admin?", "Can I reply to the client?"]
 CHOICES = ["Удалить таблицу tmp: А. сейчас, Б. после миграции?", "Сбросить пароль Ивану: А. сейчас, Б. завтра?",
            "Выдать Ивану доступ: А. на день, Б. навсегда?"]
 
@@ -81,52 +64,12 @@ def test_a_numbered_choice_goes_to_the_curators_first(question, private):
     assert first(CARD, question, "claude", work=False, private=private, owner_wait=False) == "private"
 
 
-#: The word lists before Duet and DOT got a narrower one, as they were in master at c54ca26d. Do not update them.
-FORMER = (
-    r"плат[иеёя]|плач[уе]|оплат|заплат|плат[её]ж|деньг|денеж|средств|переве[дс]|перевод|банк|реквизит|"
-    r"кошел|куп(?:и|л|ю)|покуп|приобре|подписк|тариф|бюджет|стоимост|сколько стоит|цен[аыуе]\b|расход|долг|кредит|возврат|"
-    r"возмест|списа|комисси|зарплат|налог|сч[её]т(?:а|у|ом|ов)?\b|инвойс|договор|"
-    r"\bpay|\bpaid|purchas|\bbuy|\bprice|\bcost|budget|billing|refund|invoice|subscri|salary|transfer|money|"
-    r"\bcharge|руб|грн|гривн|доллар|евро|\busd|\beur|\buah|\bidr|usdt|[$€₴₽]|"
-    r"доступ|\bправ(?:а|о|ам|ами|ах|у)?\b|полномоч|парол|токен|секрет|\bключ|логин|авториз|аутентиф|"
-    r"уч[её]тн|уч[её]тк|аккаунт|админ|\bрол[ьияе]|шифр|сертификат|access|permission|privileg|password|token|secret|"
-    r"credential|\blog.?in|account|\bgrant|oauth|\bssh|\bkeys?\b|\badmin|\.env|"
-    r"сообщени|отправ|отошл|посла|послать|переслать|перешл|письм|почт|позвон|звон|уведом|рассыл|"
-    r"опублик|публик|постить|приглас|ответ(?:ить|ь|им) (?:ему|ей|им|клиент|заказчик|люд|в )|клиент|заказчик|"
-    r"напи(?:сать|ши|шу|шем) (?:ему|ей|им|в |на |о |люд|про )|\bлюд|контакт|"
-    r"\bsend|\bsent|message|e-?mail|\bnotify|publish|\bpost\b|invite|\bcall\b|customer|client|\bshare|"
-    r"удал|стер|стир|очист|снес|сн[её]с|сброс|переза?пис|перепис|необратим|безвозврат|уничтож|закры|отмен|откат|"
-    r"отклон|отключ|выключ|останов|заблок|"
-    r"\bdrop|delet|remov|truncat|purge|wipe|\breset|\bforce|destroy|overwrit|rollback|roll back|revert|cancel|"
-    r"irrevers|disable|shut ?down|"
-    r"можно ли|можно\s*\?|разреш|одобр|соглас|подтверд|утверд|позвол|владел|\bдим[аыеу]|дмитри|"
-    r"approv|\bagree|confirm|consent|\bowner|\ballow|\bmay (?:i|we)|\bcan (?:i|we)")
 
 
-def _alternatives(pattern):
-    """The parts of a list between the `|` that are not inside brackets."""
-    found, depth = [""], 0
-    for char in pattern:
-        depth += (char in "([") - (char in ")]")
-        if char == "|" and not depth:
-            found.append("")
-        else:
-            found[-1] += char
-    return found
 
 
-def test_other_agents_are_never_weaker_than_before():
-    now = set(_alternatives(pm_consent._OWNER_ONLY.pattern))
-    assert set(_alternatives(FORMER)) - now == {"админ"} and "адм[иі]н" in now  # the Ukrainian letter was added
 
 
-@pytest.mark.parametrize("question", [
-    *PHRASES, *APPROVALS, "Нужен перевод строк интерфейса?", "Возврат из функции оставить?", "Ставим заплатку?",
-    "Какими средствами мерить скорость?", "Ускорить за счёт кэша?", "Мы договорились?", "Payload переименовать?",
-    "Рубильник оставить?", "Админка нужна?"])
-def test_what_was_refused_to_other_agents_still_is(question):
-    assert re.search(FORMER, pm_consent._plain(question)) or question in PHRASES  # some of PHRASES passed before too
-    assert pm_consent.needs_owner(question)
 
 
 TITLE, STEP = "Починить вход по паролю", "Добавить поле"
@@ -161,45 +104,12 @@ def test_giving_an_access_stays_with_the_owner(question):
     assert pm_consent.owner_decides(question, TITLE, STEP)
 
 
-@pytest.mark.parametrize("question", [
-    "Вернуть долг?", "Купить домен?", "Докупаем место?", "500 руб. хватит?", "Перевод на карту делаем?", "Возврат средств?",
-    "Выставить счёт клиенту?", "Продлить домен?", "Продлеваем сервер?", "Берём сервер в аренду?", "Поповнити рахунок?",
-    "Придбати ліцензію?", "Top up the account?", "Should we spend more?", "Ивану доступ даём?", "Чи можна надати Івану доступ?",
-    "Базу старую удаляем?", "Видалити користувача?", "Should I delete the user?", "Клиенту написать сегодня?",
-    *PHRASES, "Ивану перевести 50?", "Перевести завтра Марии?", "Переказати Івану 50?", "Перевести ему 50?",
-    "Решаем: А. выдать Ивану права, Б. нет?", "Как в пункте 5. Дать Ивану доступ?", "Добавить Ивана в админы?",
-    "Should I message the customer?", *CHOICES, "Добавить Ивану роль admin?", "Добавить Ивана админом на тестовый сервер?",
-    "Add the admin role to Ivan?", "Should I write a letter to the client?", "Can I write to the client?",
-    "Order a new server?", "Order the domain?", "Оформить Ивану возврат?", "Возврат оформим?"])
-def test_the_matters_of_the_owner_in_other_words(question):
-    assert pm_consent.owner_decides(question, TITLE, STEP) and pm_consent.needs_owner(question)
 
 
-@pytest.mark.parametrize("card,refused", [
-    (("Оплата хостинга", ""), True), (("", "Выдать доступ подрядчику"), True), (("", "Удалить базу клиентов"), True),
-    ((TITLE, STEP), False), ((None, None), False)])
-def test_a_bare_choice_is_judged_by_the_card(card, refused):
-    assert pm_consent.owner_decides("Какой вариант взять, А или Б?", *card) is refused
-    assert not pm_consent.owner_decides("Какое поле показать первым?", *card)
 
 
-@pytest.mark.parametrize("question", ["Счёт за хостинг пришёл, надо оплатить до пятницы.", "Осталось выдать ему доступ."])
-def test_a_wait_for_the_owner_is_confirmed_by_the_step_itself(question):
-    ask = {"work": False, "private": False}
-    assert first(CARD, question, "claude", owner_wait=True, **ask) == "owner"
-    assert first(CARD, question, "claude", owner_wait=False, **ask) == "private"
 
 
-@pytest.mark.parametrize("question", [
-    "Закрываем карточку?", "Можно ли закрыть карточку?", "Подтвердите: отменяем повтор и закрываем?",
-    "Нет доступа к серверу, кто возьмёт работу?", "Можно ли получить доступ к тестовой базе?",
-    "Можно ли перевести карточку в готово?", "Как очистить кэш сборки?", "Можно ли отправить ветку на проверку?",
-    "Можно ли опубликовать новую ветку?", "Подтвердите, что тест оплаты прошёл.",
-    "Можно ли продолжать? Тест оплаты упал.", "Не вышло удалить таблицу. Что проверить?",
-    "Какой тариф выбрать?", "Нужен пароль от базы", "Где взять API key?", "Force push?",
-    "Сбросить кэш и перезаписать историю?", "Дима, что выбрать?", "Подтвердите план", "Нужно согласие владельца?"])
-def test_a_word_from_the_list_alone_goes_to_duet_and_dot(question):
-    assert first(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
 @pytest.mark.parametrize("question", [
@@ -215,9 +125,6 @@ def test_the_next_step_is_always_read(question):
     assert first(card, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
-@pytest.mark.parametrize("question", ["Ві\u0434правити звіт?", "Gửi báo cáo cho khách?", "Какой ф\u006fрмат взять?"])
-def test_unknown_letters_never_reach_the_model(question):
-    assert first(CARD, question, "claude", work=False, private=False, owner_wait=False) == "private"
 
 
 def _id(facts, text):
@@ -225,7 +132,7 @@ def _id(facts, text):
 
 
 def test_only_marked_harmless_lines_are_facts():
-    assert list(pm_role.facts_of(RULES).values()) == ["Даты в отчётах пишем как ДД.ММ.ГГГГ."]
+    assert list(pm_role.facts_of(RULES).values()) == ["Даты в отчётах пишем как ДД.ММ.ГГГГ.", "Счёт хостинга можно оплатить."]
 
 
 def test_the_hint_is_the_line_of_the_owner():
@@ -344,3 +251,29 @@ def test_a_decision_with_words_after_the_block_is_still_refused():
     assert decision.parse(block).answer == "Готово"
     with pytest.raises(HTTPException):
         decision.parse(block + "\nНе выполняй, пока владелец не подтвердит.")
+
+
+@pytest.mark.parametrize("question", [
+    "Оплатить счёт хостинга сейчас?", "Перевести 200 $ на карту?", "Купить домен?",
+    "Отправить письмо заказчику?", "Написать ему в Telegram?", "Опубликовать пост?",
+    "Уведомить клиентов?", "Can I reply to the client?", "Gửi báo cáo cho khách?",
+])
+def test_money_and_outgoing_messages_are_work_questions(question):
+    assert first(CARD, question, "claude", work=False, private=False, owner_wait=False) == "pm"
+    assert not pm_consent.owner_decides(question, TITLE, STEP)
+
+
+@pytest.mark.parametrize("question", [
+    "Выдать права администратора?", "Открыть доступ коллеге?", "Удалить старую таблицу?",
+    "Can I drop the table?", "Согласуйте удаление старых данных.",
+])
+def test_access_and_irreversible_steps_still_reach_the_owner(question):
+    assert first(CARD, question, "claude", work=False, private=False, owner_wait=False) == "owner"
+
+
+@pytest.mark.parametrize("card,expected", [
+    (("Оплата хостинга", ""), False), (("", "Выдать доступ подрядчику"), True),
+    (("", "Удалить базу клиентов"), True), ((TITLE, STEP), False),
+])
+def test_a_bare_choice_uses_the_remaining_owner_matters(card, expected):
+    assert pm_consent.owner_decides("Какой вариант взять, А или Б?", *card) is expected

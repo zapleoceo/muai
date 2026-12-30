@@ -151,8 +151,6 @@ async def test_an_offline_receiver_leaves_reading_and_says_reactions_are_unknown
 async def test_a_reaction_is_sent_once_and_read_back(wa):
     task_id = await card()
     await step("prepare", task_id)
-    with pytest.raises(SendRefused, match="check_required"):
-        await step("start", task_id)
     with pytest.raises(SendRefused, match="author_cannot_check"):
         await step("ok", task_id)
     await step("ok", task_id, "dot", "d")

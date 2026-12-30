@@ -53,7 +53,7 @@ async def _until_waiting() -> None:
 async def test_a_bot_with_an_old_snapshot_sends_nothing(pg, monkeypatch, state):
     lease = await tasks.claim(room="main", task_id="t", agent="claude", title="Отчёт", lease_seconds=600)
     asked = await questions.ask(room="main", task_id="t", agent="claude", fencing_token=lease["fencing_token"],
-                                question="Оплатить счёт за хостинг?")
+                                question="Удалить старую базу?")
     receipt = (bot.KIND, str(asked["qid"]))
     if state != "new":
         assert await bot.send_next(AsyncMock(side_effect=[ConnectionRefusedError() if state == "refused" else 4]), 7, 8)

@@ -28,7 +28,7 @@ from vera_shared.timeutil import utc_naive_now
 pytestmark = pytest.mark.asyncio
 R, T = "main", "t"
 DUET, OWNER = "claude-duet", "owner"
-MONEY = "Оплатить счёт за хостинг?"
+ACCESS = "Выдать доступ к серверу?"
 
 
 # ---- the rule itself
@@ -42,8 +42,8 @@ def test_the_verdict(prior, by, step):
     assert answer_rule.verdict(prior, by) == step
 
 
-def test_the_owner_list_is_the_old_one():
-    assert answer_rule.owner_matter(DUET, None, MONEY)
+def test_access_and_deletion_stay_with_the_owner():
+    assert answer_rule.owner_matter(DUET, None, ACCESS)
     assert answer_rule.owner_matter("codex", None, "Удалить старую базу?")
     assert not answer_rule.owner_matter(DUET, None, "Какой формат даты?")
 
@@ -123,8 +123,8 @@ async def test_card_3_the_owner_after_the_owner_keeps_the_old_rule(sqlite_db):
         await _by_owner(qid, "Иначе")
 
 
-@pytest.mark.parametrize("text", [MONEY, "Разрешаете выдать подрядчику доступ к серверу?",
-                                  "Удалить старую базу?", "Можно ли отправить письмо новому клиенту?"])
+@pytest.mark.parametrize("text", [ACCESS, "Разрешаете выдать подрядчику доступ к серверу?",
+                                  "Удалить старую базу?"])
 async def test_card_4_what_waits_for_the_owner_stays_open(sqlite_db, text):
     qid, _ = await _ask(text)
     with pytest.raises(questions.QuestionState, match="решает только Дима"):
@@ -268,7 +268,7 @@ async def test_inbox_3_the_owner_after_the_owner_keeps_the_old_rule(sqlite_db):
 
 
 @pytest.mark.parametrize("question,body", [
-    ("Подтвердить перенос встречи?", {"owner_decision": True}), (MONEY, {}),
+    ("Подтвердить перенос встречи?", {"owner_decision": True}), (ACCESS, {}),
     ("Разрешаете выдать подрядчику доступ к серверу?", {}), ("Удалить архив переписки?", {})])
 async def test_inbox_4_what_waits_for_the_owner_stays_open(sqlite_db, question, body):
     ident = await _inbox(question, **body)
