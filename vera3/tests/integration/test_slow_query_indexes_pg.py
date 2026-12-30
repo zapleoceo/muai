@@ -19,7 +19,7 @@ URL = os.environ.get(
 )
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = ROOT / "infra/migrations"
-NAME = "163_slow_query_indexes"
+NAME = "164_slow_query_indexes"
 INDEXES = (
     "ix_events_triage_unfinished",
     "ix_room_task_events_agent_session_at",
