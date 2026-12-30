@@ -15,7 +15,7 @@ SURFACE = {
     "poster_sync": {"tick": [], "loop": []},
     "poster_names": {},
 }
-INNER = {"_shown", "_note", "_review", "_points", "_reconciled", "_save_balance", "_balance", "_save", "_end_ms", "_checks",
+INNER = {"_shown", "_note", "_funds", "_review", "_points", "_reconciled", "_save_balance", "_balance", "_save", "_end_ms", "_checks",
          "_retry", "_cashflow", "_read", "_history"}
 
 
