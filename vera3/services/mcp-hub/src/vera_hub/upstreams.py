@@ -26,6 +26,7 @@ from vera_shared.hub.repo_oauth import open_grant
 from vera_shared.hub.repo_upstreams import list_upstreams
 from vera_shared.hub.secrets import HubKeyMissing, unseal
 from vera_shared.hub.spec import needs_secret
+from vera_shared.instagram import COMMAND as INSTAGRAM_COMMAND
 
 from vera_hub.caller import AGENT_HEADER
 from vera_hub.errors import UpstreamError
@@ -111,6 +112,13 @@ def internal_hosts() -> frozenset[str]:
 
 
 def _build(up: Upstream, http: httpx.AsyncClient) -> Client:
+    if up.command == INSTAGRAM_COMMAND:
+        if ((up.project, up.slug, up.transport, up.auth_kind) != ("vera", "instagram", "stdio", "none")
+                or up.secret_enc or up.auth_header or up.url):
+            raise UpstreamError("down", "Invalid Instagram connector configuration")
+        from vera_hub.instagram_mcp import InstagramConnector
+
+        return InstagramConnector()
     if ((up.project, up.slug, up.transport, up.auth_kind) == ("vera", "threads", "stdio", "none")
             and up.command == ("python", "-m", "vera_hub.threads_mcp")):
         from vera_hub.threads_mcp import ThreadsConnector
