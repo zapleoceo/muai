@@ -64,7 +64,20 @@ def _source_proof(path: str, run: dict[str, Any], pr: int, topic: str, fetch: Fe
         return False
     if run.get("pull_requests"):
         return True
-    return f"qa-source-pr-{docs_attempt}-{pr}-{topic}" in receipts
+    if f"qa-source-pr-{docs_attempt}-{pr}-{topic}" in receipts:
+        return True
+    # GitHub can relabel a reused green job with the latest run_attempt. Its
+    # source receipt still belongs to the successful attempt that produced it.
+    attempts = sorted({int(match[1]) for name in receipts
+                       if (match := _SOURCE.fullmatch(name)) and int(match[2]) == pr
+                       and match[3] == topic and 0 < int(match[1]) < docs_attempt}, reverse=True)
+    for attempt in attempts:
+        previous = fetch(f"{path}/attempts/{attempt}/jobs?per_page=100")
+        if _complete(previous, GATE_JOBS) and any(
+                job["name"] == "docs" and job.get("head_sha") == topic
+                and job.get("run_attempt") == attempt for job in previous["jobs"]):
+            return True
+    return False
 
 
 def _checked_run(repo: str, run: dict[str, Any], pr: int, topic: str, fetch: Fetch,

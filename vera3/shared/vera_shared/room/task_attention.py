@@ -414,7 +414,8 @@ async def _dependencies(s: AsyncSession, cards: dict[Key, RoomTaskRow], found: d
              and found[key].state in (UNASSIGNED, WAITING) and found[key].since == r.waiting_until
              and not found[key].question_with}
     pending = {key: {(r.room, dep) for dep in r.depends_on} for key, r in cards.items()
-               if r.depends_on and (found[key].state == UNASSIGNED or r.waiting_decision_owner
+               if r.status not in (DONE, CANCELLED) and r.depends_on
+               and (found[key].state == UNASSIGNED or r.waiting_decision_owner
                                     or key in pipeline_cards or key in timed)}
     statuses, cycles = await dependency_facts(s, cards, pending)
     unresolved: set[Key] = set()

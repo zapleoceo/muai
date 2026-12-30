@@ -13,6 +13,15 @@ about 35 minutes for the server part and over an hour with Chromium.
 
 ## Auto-deploy
 
+When a successful pull-request run was retried, GitHub may report the latest
+attempt number for the successful `docs` job while its source receipt remains
+on an earlier attempt. The release gate accepts that receipt only after reading
+the earlier attempt's complete job list and confirming successful static checks
+on the exact same head SHA. Receipts for other PRs, heads, future attempts or
+unsuccessful checks do not qualify. The current run must still be successful and
+unchanged when checked again. This avoids rejecting a verified rerun without
+bypassing the release gate.
+
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
 runs the release pipeline. The static gates of the `docs` job precede the backend
 and Chromium tests. Pull requests check affected Docker images. The VPS
