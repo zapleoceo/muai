@@ -277,7 +277,7 @@ services:
   mcp-hub:
     volumes:
       - instagram_data:/data/instagram
-    networks: [default, torrent-search]
+    networks: [default, torrent-search, sniffer]
     build:
       context: ..
       dockerfile: services/mcp-hub/Dockerfile
@@ -961,6 +961,9 @@ services:
 
 networks:
   torrent-search: {}
+  # Сюда подключается sniffer-dashboard из проекта sniffer (там сеть внешняя, имя vera3_sniffer).
+  # Не default: имя postgres указывало бы у него и на базу Веры.
+  sniffer: {}
 
 volumes:
   instagram_data:

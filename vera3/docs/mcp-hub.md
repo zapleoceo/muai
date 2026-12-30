@@ -675,8 +675,8 @@ Calendar API и отказа при проверке аккаунта преду
 | Vera | `vera/room` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `ROOM_TOKENS` |
 | Vera | `vera/memory` | подключён | `http://mcp:8000/mcp`, сервисный токен `hub` в `MCP_TOKENS`; полный доступ к памяти — агентам только по решению Димы |
 | AIbroker | `aib/broker` | код готов, ждёт выпуска ключа | stdio `python -m vera_hub.broker_mcp --allow-writes`, `auth_kind=env`, `BROKER_MANAGEMENT_KEY`; чтение и полное управление, запуск моделей и видео (раздел «Коннектор Брокера»). Отдельный `aib/video` удалён 25.12.2026 по решению владельца |
-| SnifferBot | `sniffer/catalog` | подключён | `https://lbot.zapleo.com/mcp/catalog`, публичный, без ключа |
-| SnifferBot | `sniffer/personal` | подключён | `https://lbot.zapleo.com/mcp/personal`, личный ключ Димы, выпущен на сервере Sniffer тем же `CatalogWatchRepository.issue`, что команда `/mcp` бота |
+| SnifferBot | `sniffer/catalog` | подключён | `http://sniffer-dashboard:8005/mcp/catalog` (сеть `vera3_sniffer`), публичный, без ключа |
+| SnifferBot | `sniffer/personal` | подключён | `http://sniffer-dashboard:8005/mcp/personal`, личный ключ Димы, выпущен на сервере Sniffer тем же `CatalogWatchRepository.issue`, что команда `/mcp` бота |
 | IT STEP | `itstep/crm` | ждёт секрета | токен в URL выдаёт IT STEP, заносит Дима |
 | IT STEP | `itstep/atlassian` | ждёт входа владельца | `https://mcp.atlassian.com/v2/mcp`, вход через браузер (раздел «Atlassian: Jira и Confluence») |
 | Personal | `personal/google` | код готов, выключен | Gmail только чтение для Duet и DOT через `http://mcp:8000/mcp/google-hub`; календаря нет (раздел «Google (Gmail) в хабе») |
