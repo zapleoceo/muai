@@ -444,3 +444,15 @@ async def test_exact_rule_needs_the_same_recipient_account_direction_and_currenc
     loose = explain_rules.OwnerRule(9, "shop", "Магазин")
     assert explain_rules.owner_rule(tx("Shop One"), [loose, rule]).rule == "owner_rule:7"  # точное сильнее подстроки
     assert explain_rules.owner_rule(tx("Shop One"), [explain_rules.OwnerRule(8, "shop one", "x", exact=True)]) is None
+
+
+async def test_operation_is_checked_only_against_rules_of_its_recipient(rules_db, clock, monkeypatch):  # noqa: F811
+    """Сверка каждой операции со всеми правилами занимала Пульт на десятки секунд."""
+    shops = 30
+    for ident in range(1, shops + 1):
+        await _add(rules_db, ident, name=f"Shop N{ident}", amount="-7", at="2026-01-05 09:00:00")
+        await _answer(rules_db, ident, "Продукты", NOW)
+    calls, real = [], deps_plan.by_rules
+    monkeypatch.setattr(deps_plan, "by_rules", lambda tx, *rest: calls.append(tx["id"]) or real(tx, *rest))
+    assert (await backlog_reads.ruled_ids(CTX.refs))["ruled"] == list(range(1, shops + 1))
+    assert len(calls) <= 3 * shops

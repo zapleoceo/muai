@@ -5,13 +5,16 @@
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable
+from datetime import date, timedelta
 from typing import Any
 
 from dashboard.console.finance import fx_days, same_purchase
 from dashboard.console.finance.same_purchase import (
     CHARGE,
     LETTER,
+    NEAR,
     RECEIPT,
     STATEMENT,
     Groups,
@@ -19,6 +22,7 @@ from dashboard.console.finance.same_purchase import (
     days_apart,
     equal,
     exchanged,
+    moved_on,
     ref,
     sort,
 )
@@ -55,6 +59,18 @@ def possible(edges: Edges) -> list[tuple[int, int]]:
     return [(left, right) for left, options in edges.items() for right in options if fits(left, right)]
 
 
+def _nearby(rows: list[Row]) -> Callable[[Row], list[int]]:
+    """Номера строк не дальше `NEAR` дней от данной, по порядку. Дальше пары не бывает, сравнивать там нечего."""
+    days: dict[date, list[int]] = defaultdict(list)
+    for n, row in enumerate(rows):
+        days[date.fromisoformat(moved_on(row))].append(n)
+
+    def near(row: Row) -> list[int]:
+        day = date.fromisoformat(moved_on(row))
+        return sorted(n for shift in range(-NEAR, NEAR + 1) for n in days.get(day + timedelta(shift), ()))
+    return near
+
+
 def find(groups: Groups, days: fx_days.Days) -> list[tuple[Row, Row]]:
     """Похожие и ещё не решённые пары строк. Строка, чья покупка уже собрана частично, остаётся в подборе."""
     kinds: dict[str, list[Row]] = {LETTER: [], RECEIPT: [], CHARGE: [], STATEMENT: []}
@@ -71,13 +87,16 @@ def find(groups: Groups, days: fx_days.Days) -> list[tuple[Row, Row]]:
     def pairs(left: str, right: str, alike: Callable[[Row, Row], bool]) -> list[tuple[Row, Row]]:
         ones = [r for r in kinds[left] if right not in map(sort, groups.of[ref(r)])]
         twos = [r for r in kinds[right] if left not in map(sort, groups.of[ref(r)])]
-        edges = {i: [j for j, two in enumerate(twos) if alike(one, two) and open_(one, two)] for i, one in enumerate(ones)}
+        near = _nearby(twos)
+        edges = {i: [j for j in near(one) if alike(one, twos[j]) and open_(one, twos[j])] for i, one in enumerate(ones)}
         return [(ones[i], twos[j]) for i, j in possible(edges)]
 
     receipts = kinds[RECEIPT]
+    near_receipts = _nearby(receipts)
     return [*pairs(LETTER, STATEMENT, equal), *pairs(RECEIPT, STATEMENT, equal), *pairs(CHARGE, STATEMENT, equal),
             *pairs(LETTER, CHARGE, paid), *pairs(RECEIPT, CHARGE, paid), *pairs(RECEIPT, LETTER, equal),
-            *((one, two) for n, one in enumerate(receipts) for two in receipts[n + 1:] if equal(one, two) and open_(one, two))]
+            *((one, receipts[m]) for n, one in enumerate(receipts) for m in near_receipts(one)
+               if m > n and equal(one, receipts[m]) and open_(one, receipts[m]))]
 
 
 def options(groups: Groups, pairs: list[tuple[Row, Row]]) -> dict[str, dict[str, Row]]:
