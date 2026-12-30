@@ -498,6 +498,8 @@ async def test_linked_record_of_someone_else_does_not_hide_own_payment(sqlite_db
 async def test_two_records_with_one_link_count_the_money_once(sqlite_db, monkeypatch, fields):
     fact, rows = await linked_records(sqlite_db, monkeypatch, fields, fields)
     assert fact == {"VND": 9000}
+    category = "debt_in" if fields["kind"] == "receivable" else fields["kind"]
+    assert {k: sums for k, sums in calendar_facts.activity(rows).items() if sums} == {category: fact}
     assert {r["id"]: (r["state"], r.get("copy")) for r in rows} == {"note-0": ("fact", None), "note-1": ("other", True)}
     assert not any("twin" in r for r in rows)
 
@@ -571,3 +573,44 @@ async def test_only_confirmed_personal_movements_are_counted():
     rows = calendar_facts.month_rows([*counted, *shown, {**op("income", "1"), "movement_day": "2027-01-01"}], [], "2026-12")
     assert len(rows) == len(counted) + len(shown)
     assert calendar_facts.totals(rows, "fact") == {"in": {"USD": 100, "VND": 50000}, "out": {"USD": Decimal("59.50")}}
+
+
+async def test_cashflow_breakdown_separates_debts_refunds_and_income_without_writes(sqlite_db):
+    await journal("salary", kind="income", amount="100", currency="USD")
+    await journal("expense", kind="expense", amount="20", currency="USD")
+    await journal("refund", kind="refund", amount="5", currency="USD")
+    await journal("lent", kind="receivable", amount="2000000", currency="VND",
+                  day="2026-12-01", settled="2026-12-15")
+    await journal("borrowed", kind="payable", amount="70", currency="UAH",
+                  day="2026-12-01", settled="2026-12-16")
+    await journal("own", kind="transfer", amount="390", currency="UAH", account="Карта", target="Копилка")
+    await journal("foreign", kind="receivable", amount="1000", currency="USD",
+                  settled="2026-12-15", payer="other")
+    await journal("planned", kind="receivable", amount="3000000", currency="VND", day="2026-12-25")
+    before = await dump()
+    data = await month()
+    activity = data["totals"]["activity"]
+    assert {name: value["by"] for name, value in activity.items()} == {
+        "income": {"USD": "100"}, "expense": {"USD": "20"}, "refund": {"USD": "5"},
+        "debt_in": {"VND": "2000000"}, "debt_out": {"UAH": "70"},
+    }
+    assert data["totals"]["fact"]["in"]["by"] == {"USD": "105", "VND": "2000000"}
+    assert data["totals"]["fact"]["out"]["by"] == {"UAH": "70", "USD": "20"}
+    assert on(data, "2026-12-01")["fact"]["in"]["by"] == {}
+    assert on(data, "2026-12-15")["activity"]["debt_in"]["by"] == {"VND": "2000000"}
+    assert on(data, "2026-12-16")["activity"]["debt_out"]["by"] == {"UAH": "70"}
+    for bucket, total in activity.items():
+        daily = {}
+        for day in data["days"]:
+            for currency, amount in day["activity"][bucket]["by"].items():
+                daily[currency] = daily.get(currency, Decimal(0)) + Decimal(amount)
+        assert daily == {currency: Decimal(amount) for currency, amount in total["by"].items()}
+    records = await st.rows(ledger.STORE)
+    summary = ledger.dashboard(records, "2026-12")["summaries"]
+    assert Decimal(summary["USD"]["income"]) == Decimal(activity["income"]["by"]["USD"])
+    assert Decimal(summary["USD"]["expense"]) == (
+        Decimal(activity["expense"]["by"]["USD"]) - Decimal(activity["refund"]["by"]["USD"])
+    )
+    assert Decimal(summary["VND"]["receivable"]) == Decimal(activity["debt_in"]["by"]["VND"])
+    assert Decimal(summary["UAH"]["payable"]) == Decimal(activity["debt_out"]["by"]["UAH"])
+    assert await dump() == before
