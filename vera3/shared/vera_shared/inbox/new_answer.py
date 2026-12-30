@@ -25,13 +25,14 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_fields import MAX_DEPENDS_ON
 from vera_shared.room.task_open import open_in_session
 from vera_shared.room.task_status import FINAL_STATUSES
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.timeutil import utc_naive_now
 
 RECEIPT, BRIEF = "inbox_receipt", "office_pm"
 #: The field of the question row with the words for the owner.
 TOLD = "delivered"
 CONFIRMED = "Ответ совпал с ответом агента и записан как ваш. Работа идёт дальше."
-MAX_CHARS = 2000
+MAX_CHARS = MAX_TEXT_CHARS
 #: What PM made of the old answer. Without it the brief is written anew, a running attempt finds itself outdated.
 _MADE = frozenset(("brief", "models", "complexity", "qa_required", "decision_reason", "executor_model", "executor_principal",
                    "broker_key", "broker_job", "broker_context", "policy", "engine", "until"))

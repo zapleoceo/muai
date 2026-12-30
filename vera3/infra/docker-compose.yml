@@ -272,6 +272,8 @@ services:
   # права — в БД (админка /hub дашборда). Отдельный контейнер, а не мир внутри mcp:
   # зависший апстрим или stdio-процесс не задевает комнату и личную память.
   mcp-hub:
+    volumes:
+      - instagram_data:/data/instagram
     networks: [default, torrent-search]
     build:
       context: ..
@@ -695,6 +697,7 @@ services:
     # 20 с на запросы (Dockerfile), остальное на остановку фоновых задач и запись счётчиков
     stop_grace_period: 40s
     volumes:
+      - instagram_data:/data/instagram
       - wa_control:/run/wa:ro
       - zalo_control:/run/zalo:ro
       # Icons and portraits of the console, not in git (docs/console-library.md). Outside vera3/: deploy.sh
@@ -958,6 +961,7 @@ networks:
   torrent-search: {}
 
 volumes:
+  instagram_data:
   wa_control:
   wa_send:
   wa_data:

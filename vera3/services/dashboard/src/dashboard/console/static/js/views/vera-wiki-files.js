@@ -19,8 +19,8 @@ function attachWindow(path, attached) {
   const event = input("Например, 1200", { inputMode: "numeric", pattern: "[1-9][0-9]*", maxLength: 18, required: true });
   const what = select([["", "Файл"], ["link:", "Ссылка"]], "");
   const order = h("input", { type: "number", min: 1, max: 999, value: 1, required: true });
-  const caption = input("", { maxLength: 1000 });
-  const purpose = input("", { maxLength: 1000 });
+  const caption = input("");
+  const purpose = input("");
   modal("Прикрепить к разделу", form("Прикрепить", async (close) => {
     await api(path, { reference: `event:${event.value.trim()}:${what.value}${Number(order.value) - 1}`,
       caption: caption.value.trim(), purpose: purpose.value.trim() });

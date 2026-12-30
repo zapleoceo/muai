@@ -261,7 +261,7 @@ async def test_menu_numbers_match_the_opened_lists(served, chromium, sqlite_db, 
         await letters("Transaction 61 USD", start=100)  # новое письмо приходит само, без обновления экрана
         await review.locator(".counter").get_by_text("61", exact=True).wait_for(timeout=20000)
         await view.locator(".fin-entry").filter(has_text="61 USD").wait_for()
-        await view.locator(".fin-entry").filter(has_text="61 USD").click()
+        await view.locator(".fin-entry").filter(has_text="61 USD").get_by_role("button", name="Подтвердить или исправить").click()
         await view.get_by_role("button", name="Не учитывать", exact=True).click()
         await review.locator(".counter").get_by_text("60", exact=True).wait_for()
         await view.locator(".fin-ledger .fin-entry").first.wait_for()

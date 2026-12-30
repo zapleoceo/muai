@@ -18,7 +18,7 @@ export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
   const draftKey = key => agent + "\n" + key;
   const scope = h("label", {class:"inbox-rule-scope field", hidden:true}, "Область правил", project);
   const catalogNote = h("span", {class:"muted", hidden:true, role:"status"});
-  const field = h("textarea", {rows:standalone ? 9 : 5, maxLength:2000, disabled:true, "aria-label":agent ? "Правила агента" : "Правила диспетчера"});
+  const field = h("textarea", {rows:standalone ? 9 : 5, disabled:true, "aria-label":agent ? "Правила агента" : "Правила диспетчера"});
   const note = h("span", {class:"muted", role:"status"});
   const save = h("button", {type:"button", class:"primary", disabled:true,
     onclick:() => write(key => agentKey(key) ? api.saveAgentRules(field.value, agentKey(key)) : api.saveInboxRules(field.value, key), "Сохранено")}, "Сохранить правила");

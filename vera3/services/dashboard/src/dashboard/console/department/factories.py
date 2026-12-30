@@ -21,6 +21,7 @@ from dashboard.console.department import (
     public_news,
     public_releases,
     reads,
+    threads_tools,
 )
 from dashboard.console.studio_team import sources
 from dashboard.console.studio_team.plans import Form
@@ -55,7 +56,7 @@ class EditorialPost(Form):
 
 
 _SERVICES = {"office": "Офис", "vera": "Вера", "broker": "Брокер", "knowledge": "Центр правды",
-             "editor": "Публичные источники"}
+             "editor": "Публичные источники", "threads": "Threads"}
 _TOOLS = {
     "office.queue": Tool("Очередь задач", ops.queue, ops.Queue),
     "office.task": Tool("Карточка задачи", ops.task, ops.Task),
@@ -95,6 +96,9 @@ _INTERNAL = frozenset({
     "workflow", "fencing_token", "client_id", "authorization", "cookie", "credentials",
     "password", "api_key", "secret", "token",
 })
+
+for _name, _title, _run, _form, _write in threads_tools.entries():
+    _TOOLS[_name] = Tool(_title, _run, _form, write=_write)
 
 
 def catalog() -> list[Row]:

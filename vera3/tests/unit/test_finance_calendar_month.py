@@ -539,11 +539,12 @@ async def test_only_confirmed_personal_movements_are_counted():
                 "currency": kw.pop("currency", "USD"), "origin": origin, **kw}
 
     counted = [op("income", "100"), op("expense", "30"), op("bill", "20", settled="2026-12-10"), op("income", "50000", currency="VND"),
-               op("expense", "2.50", "statement", status="bank", account_owner="self")]
-    shown = [op("income", "5", "statement", status="hold"), op("expense", "7", "statement", status="transfer_hint"),
+               op("expense", "2.50", "statement", status="bank", account_owner="self"),
+               op("expense", "7", "statement", status="transfer_hint")]  # перевод без пары — расход, пока вторая сторона не нашлась
+    shown = [op("income", "5", "statement", status="hold"),
              op("expense", "9", "statement", status="bank", outside_owner=True, account_owner="other"),
              op("expense", "11", "candidate"), op("deposit_charge", "13", "deposit"), op("transfer", "17"),
              op("income", "40", payer="other"), op("expense", "3", "feed")]
     rows = calendar_facts.month_rows([*counted, *shown, {**op("income", "1"), "movement_day": "2027-01-01"}], [], "2026-12")
     assert len(rows) == len(counted) + len(shown)
-    assert calendar_facts.totals(rows, "fact") == {"in": {"USD": 100, "VND": 50000}, "out": {"USD": Decimal("52.50")}}
+    assert calendar_facts.totals(rows, "fact") == {"in": {"USD": 100, "VND": 50000}, "out": {"USD": Decimal("59.50")}}

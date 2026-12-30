@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal, TypeVar
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import broker_queues, outbound, session
 from dashboard.console.actions import require_same_origin
@@ -31,7 +32,7 @@ class _Write(BaseModel):
 class _AgentOptions(_Write):
     model_config = ConfigDict(str_strip_whitespace=True)
     enabled: bool
-    prompt: str = Field(min_length=1, max_length=3000)
+    prompt: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     max_turns: int = Field(ge=2, le=8)
     max_calls: int = Field(ge=1, le=12)
     deadline_s: int = Field(ge=1, le=60)
