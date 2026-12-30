@@ -26,7 +26,7 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.mark.parametrize(
     "state",
-    ["recovery_hold", "holder_pause", "owner_pause", "question", "owner", "dima"],
+    ["holder_pause", "owner_pause", "question", "owner", "dima"],
 )
 async def test_expired_wait_reaches_pickup(sqlite_db, monkeypatch, state) -> None:
     fence = await _open(sqlite_db)
@@ -53,8 +53,6 @@ async def test_expired_wait_reaches_pickup(sqlite_db, monkeypatch, state) -> Non
         row = await session.get(RoomTaskRow, KEY)
         row.waiting_until = utc_naive_now() - timedelta(seconds=1)
         row.lease_until = row.waiting_until
-        if state == "recovery_hold":
-            row.recovery_hold = True
         if state in {"owner", "dima"}:
             row.waiting_decision_owner = state
             assert owner_wait(row)
@@ -62,10 +60,10 @@ async def test_expired_wait_reaches_pickup(sqlite_db, monkeypatch, state) -> Non
     if state == "question":
         async with sqlite_db() as session:
             question = await session.scalar(select(RoomTaskQuestionRow))
-            assert question.status == "withdrawn" and question.ack_by is None
+            assert question.status == "open" and question.ack_by is None
 
 
-@pytest.mark.parametrize("state", ["recovery_hold", "owner_pause", "question"])
+@pytest.mark.parametrize("state", ["owner_pause", "question"])
 async def test_legacy_wait_without_timer_has_bounded_lifetime(
     sqlite_db, monkeypatch, state
 ) -> None:
@@ -80,8 +78,6 @@ async def test_legacy_wait_without_timer_has_bounded_lifetime(
             fencing_token=fence,
             question="Проверка",
         )
-    async with sqlite_db() as session:
-        (await session.get(RoomTaskRow, KEY)).recovery_hold = state == "recovery_hold"
     await _pickup(sqlite_db, monkeypatch, utc_naive_now() + timedelta(hours=3))
 
 
@@ -170,3 +166,132 @@ async def test_capture_target_is_one_minute() -> None:
     assert sla_report([15, 59, 60, 61]).within_target == 3
 
 
+
+async def test_owner_question_stays_open_ten_hours_and_answer_reaches_current_holder(
+    sqlite_db, monkeypatch
+) -> None:
+    from vera_shared.db.models_room import RoomMessageRow
+
+    fence = await _open(sqlite_db)
+    asked = await questions.ask(
+        room=KEY[0], task_id=KEY[1], agent="claude", fencing_token=fence,
+        question="Какое решение владельца?",
+    )
+    await _pickup(sqlite_db, monkeypatch, utc_naive_now() + timedelta(hours=10))
+    async with sqlite_db() as session:
+        q = await session.get(RoomTaskQuestionRow, asked["qid"])
+        assert q.status == "open" and q.ack_by is None
+        row = await session.get(RoomTaskRow, KEY)
+        assert row.lease_holder == "codex"
+        fence = row.fencing_token
+    answered, changed = await questions.answer(
+        room=KEY[0], task_id=KEY[1], qid=asked["qid"], text="Продолжай так", require_open=True,
+    )
+    assert changed and answered["status"] == "answered"
+    async with sqlite_db() as session:
+        message = await session.scalar(select(RoomMessageRow).where(
+            RoomMessageRow.message_id.startswith("task-a-"),
+        ))
+        assert message.task_id == KEY[1] and message.to_agent == "codex"
+        assert "Продолжай так" in message.body
+    await questions.ack(
+        room=KEY[0], task_id=KEY[1], qid=asked["qid"], agent="codex", fencing_token=fence,
+    )
+    async with sqlite_db() as session:
+        q = await session.get(RoomTaskQuestionRow, asked["qid"])
+        assert q.status == "acked" and q.ack_by == "codex"
+
+@pytest.mark.parametrize("count,minutes", [(1, 1), (2, 2), (3, 4), (5, 16), (6, 30), (8, 30)])
+async def test_repeated_obstacle_waits_then_reaches_pickup(
+    sqlite_db, monkeypatch, count, minutes
+) -> None:
+    now = utc_naive_now()
+    await _open(sqlite_db)
+    async with sqlite_db() as session:
+        row = await session.get(RoomTaskRow, KEY)
+        row.status, row.lease_holder, row.lease_until = "blocked", None, None
+        row.fencing_token = count
+        for fence in range(1, count + 1):
+            session.add(RoomTaskEventRow(
+                room=KEY[0], task_id=KEY[1], kind="released", agent="claude",
+                fencing_token=fence, text="Нет доступа к ресурсу", at=now,
+                data={"status": "blocked"},
+            ))
+    assert await _tick(monkeypatch, now + timedelta(seconds=30)) == []
+    assert await _tick(monkeypatch, now + timedelta(minutes=minutes, seconds=-1)) == []
+    async with sqlite_db() as session:
+        row = await session.get(RoomTaskRow, KEY)
+        assert row.waiting_until == now + timedelta(minutes=minutes)
+        assert len(row.steps) == (1 if count >= 3 else 0)
+        if count >= 3:
+            assert "Нет доступа к ресурсу" in row.steps[0]["text"] and not row.steps[0]["done"]
+    await _pickup(sqlite_db, monkeypatch, now + timedelta(minutes=minutes, seconds=1))
+
+
+async def test_changed_obstacle_starts_with_one_minute(sqlite_db, monkeypatch) -> None:
+    now = utc_naive_now()
+    await _open(sqlite_db)
+    async with sqlite_db() as session:
+        row = await session.get(RoomTaskRow, KEY)
+        row.status, row.lease_holder, row.lease_until = "blocked", None, None
+        for fence, reason in enumerate(["Нет доступа"] * 3 + ["Ошибка сборки"], 1):
+            session.add(RoomTaskEventRow(
+                room=KEY[0], task_id=KEY[1], kind="blocked", agent="claude",
+                fencing_token=fence, text=reason, at=now,
+            ))
+    assert await _tick(monkeypatch, now + timedelta(seconds=30)) == []
+    async with sqlite_db() as session:
+        row = await session.get(RoomTaskRow, KEY)
+        assert row.waiting_until == now + timedelta(minutes=1) and not row.steps
+    await _pickup(sqlite_db, monkeypatch, now + timedelta(minutes=1, seconds=1))
+
+
+async def test_new_question_after_requeue_starts_its_own_wait(sqlite_db, monkeypatch) -> None:
+    from vera_shared.room import task_queue
+    from vera_shared.room.task_errors import TaskBusy
+
+    fence = await _open(sqlite_db)
+    await questions.ask(room=KEY[0], task_id=KEY[1], agent="claude", fencing_token=fence,
+                        question="Первый вопрос")
+    await _pickup(sqlite_db, monkeypatch, utc_naive_now() + timedelta(hours=10))
+    async with sqlite_db() as session:
+        row = await session.get(RoomTaskRow, KEY)
+        fence = row.fencing_token
+    asked = await questions.ask(room=KEY[0], task_id=KEY[1], agent="codex", fencing_token=fence,
+                                question="Новый вопрос")
+    async with sqlite_db() as session:
+        row = await session.get(RoomTaskRow, KEY)
+        row.lease_until = utc_naive_now() - timedelta(seconds=1)
+        prior = await session.scalar(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.data["action"].as_string() == "pm_requeue",
+        ).order_by(RoomTaskEventRow.id.desc()).limit(1))
+        (await session.get(RoomTaskQuestionRow, asked["qid"])).asked_at = prior.at
+    with pytest.raises(TaskBusy, match="owner_question"):
+        await tasks.claim(room=KEY[0], task_id=KEY[1], agent="claude", lease_seconds=60)
+    assert await task_queue.next_task(room=KEY[0], agent="claude", project="muai",
+                                      lease_seconds=60, session=None, account=None) is None
+    async with sqlite_db() as session:
+        assert (await session.get(RoomTaskQuestionRow, asked["qid"])).status == "open"
+
+
+async def test_open_question_does_not_prevent_later_block_retry(sqlite_db, monkeypatch) -> None:
+    from vera_shared.room.task_attention import attention_map
+
+    fence = await _open(sqlite_db)
+    asked = await questions.ask(
+        room=KEY[0], task_id=KEY[1], agent="claude", fencing_token=fence,
+        question="Решение владельца?",
+    )
+    await _pickup(sqlite_db, monkeypatch, utc_naive_now() + timedelta(hours=10))
+    async with sqlite_db() as session:
+        row = await session.get(RoomTaskRow, KEY)
+        fence = row.fencing_token
+        label = (await attention_map(session, [row], utc_naive_now()))[KEY]
+        assert label.state == "in_progress" and not label.question_with
+    await tasks.release(
+        room=KEY[0], task_id=KEY[1], agent="codex", fencing_token=fence,
+        status="blocked", note="Нет доступа к ресурсу",
+    )
+    await _pickup(sqlite_db, monkeypatch, utc_naive_now() + timedelta(minutes=2))
+    async with sqlite_db() as session:
+        assert (await session.get(RoomTaskQuestionRow, asked["qid"])).status == "open"

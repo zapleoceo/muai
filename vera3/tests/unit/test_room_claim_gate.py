@@ -76,13 +76,6 @@ async def test_g1_live_foreign_lease_is_held(sqlite_db):
         await claim("codex")
 
 
-async def test_g1_recovery_hold_blocks(sqlite_db):
-    await claim()
-    await expire()
-    await mutate(lease_holder=None, lease_until=None, recovery_hold=True)
-    assert await gate() == "recovery_hold"
-    with pytest.raises(tasks.TaskBusy, match="recovery_hold"):
-        await claim("codex")
 
 
 async def test_g1_the_owners_pause_stops_everyone_the_holders_only_next(sqlite_db):
@@ -215,12 +208,6 @@ async def test_st19_open_question_refuses_claim_next_accept(sqlite_db):
     assert await history_kinds() == ["created", "claimed", "question", "handoff_offer"]
 
 
-async def test_accept_refuses_recovery_hold_and_owner_pause(sqlite_db):
-    tok = (await claim())["fencing_token"]
-    await offer(tok)
-    await mutate(recovery_hold=True)
-    with pytest.raises(handoff.HandoffError, match="recovery_hold"):
-        await handoff.accept(room=R, task_id=T, agent="codex")
 
 
 # ---- next: SQL-фильтр и перепроверка (ST17, ST21) ---------------------------------------
@@ -244,12 +231,10 @@ async def test_st21_next_skips_answered_question_even_with_status_open(sqlite_db
         if False else None
 
 
-async def test_next_skips_recovery_hold_and_owner_wait(sqlite_db):
+async def test_next_skips_owner_wait(sqlite_db):
     await tasks.open_task(room=R, task_id=T, agent="claude", title="t", paths=None,
                           auto_pickup=True)
-    await mutate(recovery_hold=True)
-    assert await task_queue.next_task(**PICK) is None
-    await mutate(recovery_hold=False, waiting_decision_owner="owner")
+    await mutate(waiting_decision_owner="owner")
     assert await task_queue.next_task(**PICK) is None
     await mutate(waiting_decision_owner=None)
     assert (await task_queue.next_task(**PICK))["task_id"] == T

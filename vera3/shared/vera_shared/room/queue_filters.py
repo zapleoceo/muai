@@ -8,6 +8,7 @@ from sqlalchemy import and_, exists, func, or_
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.office.self_pickup import in_self_pickup
 from vera_shared.room.owner_block import answer_requeued
+from vera_shared.room.question_wait import question_waiting
 from vera_shared.room.task_fields import ASSIGNED
 
 
@@ -21,13 +22,13 @@ def _not_waiting(now: Any) -> Any:
 
 
 def _unresolved_question() -> Any:
-    """Вопрос в open (ждёт владельца) или answered (ждёт ack): такую задачу `next` не берёт.
-    Исключение — карточка, которую в очередь вернул сам ответ владельца."""
+    """Ожидание открытого вопроса держит выдачу до возврата PM.
+    Ответ без ack держит её, кроме карточки, которую вернул в очередь сам ответ."""
     def has(status: str) -> Any:
         return exists().where(RoomTaskQuestionRow.room == RoomTaskRow.room,
                               RoomTaskQuestionRow.task_id == RoomTaskRow.task_id,
                               RoomTaskQuestionRow.status == status)
-    return or_(has("open"), and_(has("answered"),
+    return or_(question_waiting(RoomTaskRow.room, RoomTaskRow.task_id), and_(has("answered"),
                                  ~answer_requeued(RoomTaskRow.room, RoomTaskRow.task_id)))
 
 

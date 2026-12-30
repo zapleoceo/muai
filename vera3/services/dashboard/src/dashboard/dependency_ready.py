@@ -150,7 +150,7 @@ async def replay_open_parents(after: str = "") -> str:
         cards = (await db.execute(select(Task.task_id, Task.project).where(
             Task.room == room, Task.task_id > after, Task.status.in_((OPEN, BLOCKED)), Task.auto_pickup,
             Task.depends_on != [],
-            Task.priority < PAUSE_PRIORITY, Task.recovery_hold.is_(False), Task.pending_handoff_to.is_(None),
+            Task.priority < PAUSE_PRIORITY, Task.pending_handoff_to.is_(None),
             or_(Task.lease_until.is_(None), Task.lease_until <= now),
             or_(Task.waiting_until.is_(None), Task.waiting_until <= now),
             ~_has_offer(Task), ~_has_wake(Task),

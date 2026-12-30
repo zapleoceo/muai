@@ -116,7 +116,7 @@ async def by_recover():
 
 
 async def by_owner_start():
-    await held(recovery_hold=True)
+    await held()
     await recovery.start(**KEY, expected_fencing_token=1, status="open")
 
 

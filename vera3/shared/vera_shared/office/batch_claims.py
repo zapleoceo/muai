@@ -60,10 +60,10 @@ def _leased(task: Any, now: datetime) -> Any:
     return and_(task.lease_until > now, task.lease_holder.is_not(None), task.status.not_in(FINAL_STATUSES))
 
 
-def _in_hand(row: RoomTaskRow, batch: Any, now: datetime, *columns: Any) -> Any:
+def _in_hand(row: RoomTaskRow, batch: Any, now: datetime) -> Any:
     """Cards of the batch (None: of any batch) that the session of this one still holds, in the order they were given."""
     task, claim = RoomTaskRow, aliased(RoomTaskEventRow)
-    return select(*(columns or (task,)), *((claim.at,) if columns else ())).join(claim, _claim_of(claim, task)).where(
+    return select(task).join(claim, _claim_of(claim, task)).where(
         task.room == row.room, task.holder_instance == row.holder_instance, _leased(task, now),
         *([task.lease_holder == row.lease_holder] if row.lease_holder else []),
         claim.data[BATCH].as_string().is_not(None) if batch is None else claim.data[BATCH].as_string() == batch).order_by(claim.id)
@@ -101,23 +101,6 @@ def turn_began(at: datetime, mates: Iterable[tuple[str, datetime]]) -> datetime:
     # the first parking counts, not the last: parking one card again and again must not silence the others
     parked = min((when for kind, when in later if kind == "waiting"), default=at)
     return max([at, parked, *(when for kind, when in later if kind in _ENDS)])
-
-
-async def turn(s: AsyncSession, row: RoomTaskRow, batch: str, now: datetime) -> datetime | None:
-    """Since when the session leads this card of its batch. None: the card waits, so nobody asks about it."""
-    task, event = RoomTaskRow, RoomTaskEventRow
-    held = (await s.execute(_in_hand(row, batch, now, task.task_id, task.last_progress_at, task.waiting_until).where(
-        task.status == "in_progress"))).all()
-    current = led(held, now)
-    if current is None or current.task_id != row.task_id:
-        return None
-    claim = aliased(event)
-    mates = await s.execute(select(event.kind, event.at).join(claim, and_(
-        claim.room == event.room, claim.task_id == event.task_id, claim.fencing_token == event.fencing_token,
-        claim.kind.in_(CLAIMS), claim.data[BATCH].as_string() == batch)).where(
-            event.room == row.room, event.task_id != row.task_id, event.at >= current.at,
-            event.kind.in_((*_ENDS, "waiting"))))
-    return turn_began(current.at, mates.all())
 
 
 async def declined_by(s: AsyncSession, room: str, instance_id: str, after: datetime) -> set[str]:

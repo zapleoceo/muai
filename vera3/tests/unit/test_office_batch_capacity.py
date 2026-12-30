@@ -165,7 +165,7 @@ async def test_every_card_passes_the_same_checks(sqlite_db, on) -> None:  # noqa
     await _ask(one, batch=4)
     await _add(sqlite_db, *_related(count=4))
     await _set(sqlite_db, "a1", personal=True)
-    await _set(sqlite_db, "a2", recovery_hold=True)
+    await _set(sqlite_db, "a2", pending_handoff_to="other")
     assert _ids(await _ask(one, batch=None)) == ["a0", "a3"]
 
 

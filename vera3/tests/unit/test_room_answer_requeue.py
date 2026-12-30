@@ -10,7 +10,6 @@ from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.room import (
     owner_actions,
     questions,
-    recovery,
     task_progress,
     task_queue,
     tasks,
@@ -129,14 +128,6 @@ async def test_snooze_survives_an_answer(sqlite_db):
     assert (await task_queue.next_task(**PICK))["task_id"] == T
 
 
-async def test_recovery_hold_survives_an_answer(sqlite_db):
-    [qid] = await asked()
-    await mutate(recovery_hold=True)
-    await answer(qid)
-    assert (await row()).recovery_hold is True
-    assert await task_queue.next_task(**PICK) is None
-    await recovery.start(room=R, task_id=T, expected_fencing_token=1)
-    assert (await task_queue.next_task(**PICK))["task_id"] == T
 
 
 async def test_owner_wait_for_this_question_is_cleared(sqlite_db):

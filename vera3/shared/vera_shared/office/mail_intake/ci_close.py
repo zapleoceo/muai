@@ -159,7 +159,7 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
                 and repo.development_project_matches(row, incident.repo)
                 and row.status == "open" and row.fencing_token == 0 and not row.lease_holder
                 and row.responsible == PM_WAITING_ASSIGNEE and not await owner_assigned(s, row)
-                and not row.owner and not row.pending_handoff_to and not row.recovery_hold
+                and not row.owner and not row.pending_handoff_to
                 and not row.depends_on and not row.waiting_until and not row.waiting_decision_owner
                 and not any(doc.get(k) for k in ("manual", "engine", "broker_job", "trusted",
                                                  "ci_source_task_id", "ci_review", "ci_deploy_review"))):
@@ -208,7 +208,7 @@ async def _close(incident: Incident, found: ci_resolve.Resolution) -> str:
 
 async def _ci_routing_only(s: AsyncSession, row: RoomTaskRow, doc: dict, proof: RoomTaskEventRow) -> bool:
     """A metadata correction changes the route, never the verified intake objective."""
-    if (row.waiting_until or row.pending_handoff_to or row.recovery_hold or row.paths
+    if (row.waiting_until or row.pending_handoff_to or row.paths
             or doc.get("sources") != [row.task_id] or row.title != doc.get("title")
             or doc.get("goal") != f"{proof.text}\n{ci_rules.REPAIR_FAILURE}"
             or any(doc.get(key) for key in ("trusted", "manual", "engine", "broker_job", "ci_deploy_review"))):
@@ -249,7 +249,7 @@ async def _held_source(s: AsyncSession, row: RoomTaskRow, incident: Incident, *,
         return None
     source = await s.get(RoomTaskRow, (row.room, doc["ci_source_task_id"]),
                          with_for_update=lock, populate_existing=lock)
-    if source and (is_personal(source) or source.lease_holder or source.pending_handoff_to or source.recovery_hold):
+    if source and (is_personal(source) or source.lease_holder or source.pending_handoff_to):
         return None
     if source and source.status == "open" and row.task_id in (source.depends_on or ()):
         if await _paused(s, source) or await unresolved(s, source.room, source.task_id):

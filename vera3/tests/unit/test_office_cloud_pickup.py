@@ -93,7 +93,7 @@ async def test_failed_or_uncertain_launch_is_not_retried(sqlite_db, fire, reply,
 
 @pytest.mark.parametrize("fields", [
     {"personal": True}, {"auto_pickup": False}, {"status": "blocked"},
-    {"waiting_until": utc_naive_now() + timedelta(hours=1)}, {"recovery_hold": True},
+    {"waiting_until": utc_naive_now() + timedelta(hours=1)},
     {"depends_on": ["unfinished"]},
 ])
 async def test_ineligible_cards_never_launch(sqlite_db, fire, fields):

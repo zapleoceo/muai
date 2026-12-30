@@ -69,13 +69,13 @@ async def test_recover_then_start_over_http(sqlite_db):
             "effects": "none_known", "residual_risk_ack": "on"})
         assert ok.status_code == 200
         r = await row()
-        assert (r.fencing_token, r.recovery_hold, r.status) == (tok + 1, True, "blocked")
+        assert (r.fencing_token, r.status) == (tok + 1, "blocked")
         stale = await c.post(f"{base}/start", data={"expected_fencing_token": str(tok)})
         assert stale.status_code == 409
         refuse = await c.post(f"{base}/start", data={
             "expected_fencing_token": str(tok + 1), "status": "open"})
         assert refuse.status_code == 422 and "unresolved_question" in refuse.text
         started = await c.post(f"{base}/start", data={"expected_fencing_token": str(tok + 1)})
-        assert started.status_code == 200 and (await row()).recovery_hold is False
+        assert started.status_code == 200
     got = await tasks.claim(room=R, task_id=T, agent="codex", lease_seconds=60)
     assert [a["qid"] for a in got["answered_questions"]] == [qid]

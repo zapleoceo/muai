@@ -118,7 +118,7 @@ def waits(row: RoomTaskRow) -> bool:
 
 async def releasable(s: AsyncSession, row: RoomTaskRow) -> bool:
     """Карточку никто не ведёт и не передаёт, владелец её не откладывал и вопроса к нему нет."""
-    if row.lease_holder is not None or row.pending_handoff_to or row.recovery_hold:
+    if row.lease_holder is not None or row.pending_handoff_to:
         return False
     until = await snooze_until(s, row.room, row.task_id)
     return (until is None or until <= utc_naive_now()) and not (await owner_block(s, row)).active

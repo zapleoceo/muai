@@ -330,7 +330,7 @@ FAR = utc_naive_now() + timedelta(days=30)
 
 
 @pytest.mark.parametrize("fields", [
-    {"status": "blocked"}, {"personal": True}, {"recovery_hold": True}, {"waiting_until": FAR}, {"depends_on": ["gone"]}, {"waiting_decision_owner": "owner"},
+    {"status": "blocked"}, {"personal": True}, {"waiting_until": FAR}, {"depends_on": ["gone"]}, {"waiting_decision_owner": "owner"},
     {"project": "sinos"}, {"refs": [], "paths": ["other.py"]}, {"paths": ["held/x.py"]}, {"auto_pickup": False},
 ])
 async def test_a_card_changed_after_the_offer_is_left_out_alone(sqlite_db, canary, on, fields) -> None:  # noqa: F811

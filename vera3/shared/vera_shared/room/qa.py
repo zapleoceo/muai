@@ -16,7 +16,7 @@ from vera_shared.timeutil import utc_naive_now
 
 def _paused(row, label):
     """The author's own wait is not a pause."""
-    return (row.recovery_hold or row.pending_handoff_to or label.owner_paused or label.question_with
+    return (row.pending_handoff_to or label.owner_paused or label.question_with
             or label.state in ("needs_owner", "paused", "answered")
             or owner_wait(row) and (row.waiting_reason or row.waiting_until))
 

@@ -143,7 +143,7 @@ async def test_submitted_text_is_read_back_by_its_hash(pg_db):
         assert mark is not None and await submitted_card(s, mark) == card
 
 
-@pytest.mark.parametrize("state", ["submitting", "started", "question", "owner", "dima", "pause", "recovery"])
+@pytest.mark.parametrize("state", ["submitting", "started", "question", "owner", "dima", "pause"])
 async def test_expired_wait_returns_to_queue_without_owner(pg_db, state):
     from datetime import timedelta
 
@@ -159,7 +159,6 @@ async def test_expired_wait_returns_to_queue_without_owner(pg_db, state):
         row = await db.get(RoomTaskRow, ("main", "expired"), with_for_update=True)
         row.status = "blocked"
         row.waiting_until = now - timedelta(seconds=1)
-        row.recovery_hold = state == "recovery"
         if state in {"owner", "dima"}:
             row.waiting_decision_owner = state
         if state == "question":
@@ -171,7 +170,7 @@ async def test_expired_wait_returns_to_queue_without_owner(pg_db, state):
         await db.flush()
         assert await _expire_wait(db, row, now + timedelta(minutes=76))
         assert row.status == "open" and row.lease_holder is None
-        assert not row.recovery_hold and row.waiting_decision_owner is None
+        assert row.waiting_decision_owner is None
         assert not await unresolved(db, "main", "expired")
         assert not await _expire_wait(db, row, now + timedelta(minutes=77))
         await db.commit()

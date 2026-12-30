@@ -128,7 +128,7 @@ async def test_reopens_only_one_delivery_and_escalates_to_dispatcher(sqlite_db, 
 async def test_recovery_protects_holds_and_rechecks_after_resume(sqlite_db):
     await configure()
     now = utc_naive_now()
-    rows = [task("qa"), task("owner"), task("snooze"), task("hold", recovery_hold=True),
+    rows = [task("qa"), task("owner"), task("snooze"), task("hold", pending_handoff_to="other"),
             task("wait", waiting_until=now + timedelta(minutes=5)), task("deps", depends_on=["missing"]),
             task("blocked", status="blocked"), task("final", status="done"), task("manual"), task("queued")]
     rows[-2].auto_pickup = False

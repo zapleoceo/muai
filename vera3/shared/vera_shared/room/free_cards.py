@@ -21,7 +21,7 @@ async def free_cards(room: str) -> set[Card]:
     async with get_session() as s:
         rows = (await s.execute(select(
             Task.task_id, Task.auto_pickup, Task.responsible, Task.depends_on).where(
-                Task.room == room, Task.status == "open", Task.recovery_hold.is_(False),
+                Task.room == room, Task.status == "open",
                 Task.pending_handoff_to.is_(None), _no_live_lease(now), _not_waiting(now),
                 or_(Task.auto_pickup.is_(True), Task.responsible.is_not(None)),
                 ~_unresolved_question(), ~review_condition()))).all()

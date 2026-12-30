@@ -25,7 +25,6 @@ from vera_shared.room.attention import (
     DONE,
     JIRA,
     NEEDS_OWNER,
-    RECOVERY_HOLD,
 )
 from vera_shared.room.owner_block import key_parts
 from vera_shared.room.personal import is_personal, private_recipient
@@ -238,8 +237,6 @@ def _wait(item: TaskItem, now: datetime, rules: AreaRules, marks: Marks,
         return WaitsFor(kind="time" if att.snoozed_until else "owner")
     if _is_owner(row.waiting_decision_owner):
         return WaitsFor(kind="owner", since=declared)
-    if att.state == RECOVERY_HOLD:
-        return WaitsFor(kind="owner", since=att.since)
     if att.state == ANSWERED:
         return None  # ответ уже есть, ход за исполнителем
     if row.pending_handoff_to and _live(row, now):

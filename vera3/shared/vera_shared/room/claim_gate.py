@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
@@ -24,6 +24,7 @@ from vera_shared.room.owner_block import (
     snooze_until,
 )
 from vera_shared.room.question_view import load_questions, question_dict
+from vera_shared.room.question_wait import question_requeued
 from vera_shared.room.release_wait import release_ref
 from vera_shared.room.task_status import FINAL_STATUSES
 
@@ -47,7 +48,9 @@ def _live(row: RoomTaskRow, now: datetime) -> bool:
 async def _question_states(s: AsyncSession, row: RoomTaskRow) -> set[str]:
     rows = (await s.execute(select(RoomTaskQuestionRow.status).where(
         RoomTaskQuestionRow.room == row.room, RoomTaskQuestionRow.task_id == row.task_id,
-        RoomTaskQuestionRow.status.in_(("open", "answered"))).distinct())).scalars().all()
+        RoomTaskQuestionRow.status.in_(("open", "answered")),
+        or_(RoomTaskQuestionRow.status == "answered",
+            ~question_requeued(RoomTaskQuestionRow))).distinct())).scalars().all()
     return set(rows)
 
 
@@ -82,9 +85,6 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
         return GateRefusal("final", f"task {tid!r} is {row.status}; open a new task_id")
     if (refusal := _lease_refusal(row, now, agent=agent, via=via)) is not None:
         return refusal
-    if getattr(row, "recovery_hold", False):
-        return GateRefusal("recovery_hold", f"task {tid!r} awaits the owner's start decision "
-                           "after recover")
     pauses = await pause_state(s, row.room, tid)
     if pauses[BY_OWNER]:
         return GateRefusal("paused", f"task {tid!r} is paused by the owner; "

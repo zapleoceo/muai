@@ -4,8 +4,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import datetime
 from hashlib import sha256
 
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
@@ -16,8 +15,6 @@ from vera_shared.room.messages import already_posted, post_message
 log = logging.getLogger(__name__)
 
 ALERT_TO = "dot"
-#: столько карточек сводка называет поимённо
-NAMED_CARDS = 20
 _WHY = {
     QUOTA_EXHAUSTED: "лимит подписки исчерпан",
     "workspace_disk_full": "на диске сервера брокера кончилось место",
@@ -121,14 +118,3 @@ async def alert_refused(who: LeaseHolder, room: str, task_id: str, project: str,
         f"{who.principal} не начал карточку {task_id}: {_WHY[code]} (код {code}). {fate} "
         f"{others} Об этой причине сегодня больше не напишу.",
         room=room, task_id=task_id)
-
-
-async def alert_gave_up(sender: str, room: str, day: date, task_ids: Sequence[str]) -> None:
-    """Сводка за день (UTC): автоподбор этих карточек остановлен."""
-    more = len(task_ids) - NAMED_CARDS
-    names = ", ".join(f"«{task_id}»" for task_id in task_ids[:NAMED_CARDS])
-    await post_alert(
-        f"broker-giveup:{day:%Y-%m-%d}", sender,
-        f"Автоподбор исполнителя брокера за {day:%d.%m} UTC остановлен, карточек — "
-        f"{len(task_ids)}: {names}{f' и ещё {more}' if more > 0 else ''}. Сами они больше не "
-        "предлагаются, их берут вручную. Причина — в заметке каждой карточки.", room=room)

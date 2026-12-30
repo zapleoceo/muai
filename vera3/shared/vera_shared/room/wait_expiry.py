@@ -20,6 +20,7 @@ from vera_shared.room.owner_block import (
     pause_slots,
     snooze_until,
 )
+from vera_shared.room.question_wait import question_requeued
 from vera_shared.room.release_wait import release_ref
 from vera_shared.room.review_guard import under_review
 from vera_shared.room.source_kind import SERVICE
@@ -46,6 +47,7 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
                 RoomTaskQuestionRow.room == row.room,
                 RoomTaskQuestionRow.task_id == row.task_id,
                 RoomTaskQuestionRow.status == "open",
+                ~question_requeued(RoomTaskQuestionRow),
             )
         )
     )
@@ -56,9 +58,9 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
         return False
     deadlines = [event[2] + DEFAULT_STALE_WINDOW for event in active.values()]
     deadlines.extend(q.asked_at + DEFAULT_STALE_WINDOW for q in pending)
-    if row.recovery_hold or owner_wait(row):
+    if owner_wait(row):
         deadlines.append(row.updated_at + DEFAULT_STALE_WINDOW)
-    if not (mark or active or pending or row.recovery_hold or owner_wait(row)):
+    if not (mark or active or pending or owner_wait(row)):
         return False
     # An explicit timer is the deadline of the current wait, including its questions and pause.
     deadline = row.waiting_until or max(deadlines, default=None)
@@ -102,9 +104,6 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
                 text="Срок паузы истёк",
                 data={"by": "owner" if name == OWNER_PAUSE else "holder", "action": "wait_expired"},
             )
-    for question in pending:
-        question.status = "withdrawn"
-    row.recovery_hold = False
     clear_all_wait(row)
     return_to_queue(row, by=By.PM, now=now)
     await record_event(
@@ -116,7 +115,7 @@ async def _expire_wait(db: AsyncSession, row: RoomTaskRow, now: datetime) -> boo
         source_kind=SERVICE,
         fencing_token=row.fencing_token,
         text="Срок ожидания истёк. PM вернул карточку в очередь; согласие владельца не получено",
-        data={"action": "pm_requeue", "expired_questions": [q.qid for q in pending]},
+        data={"action": "pm_requeue", "open_questions": [q.qid for q in pending]},
     )
     await db.flush()
     return True

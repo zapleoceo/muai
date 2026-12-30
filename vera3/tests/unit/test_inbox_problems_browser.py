@@ -32,7 +32,6 @@ async def test_problem_cause_and_roles_are_distinct_in_summary_and_details(serve
         _problem("blocked", "missing"),
         _problem("lease_expired", executor="Получатель", unaccepted=True),
         _problem("stale_progress", executor="Сборщик"),
-        _problem("recovery_hold", actor="Оператор", executor="Исполнитель"),
         _problem("blocked", "ask", signal="question"),
         _problem("blocked", "later", signal="deferred"),
     ])
@@ -58,7 +57,6 @@ async def test_problem_cause_and_roles_are_distinct_in_summary_and_details(serve
         await expect(missing).to_contain_text("Время проблемы неизвестно")
         await expect(view.locator('[data-id="lease_expired"] summary')).to_contain_text("Не принял задачу · Получатель")
         await expect(view.locator('[data-id="stale_progress"] summary')).to_contain_text("Нет обновления")
-        await expect(view.locator('[data-id="recovery_hold"] summary')).to_contain_text("Автор отметки · Оператор")
         await summary.click()
         facts = first.locator(".inbox-path")
         for phrase in ("Проверяющий", "Первый", "Дежурный", "Нет доступа к <архиву>", "Запросить выгрузку", "№72"):

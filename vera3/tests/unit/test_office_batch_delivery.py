@@ -101,7 +101,7 @@ async def test_related_cards_come_with_a_manifest(sqlite_db, on) -> None:  # noq
 async def test_every_project_has_batches_and_independent_ones_go_in_parallel(sqlite_db, on, project) -> None:  # noqa: F811
     """Neither of the lists of projects names these: they decide how cards are handed out, not what goes together."""
     others = [_card(key, project, priority=3, refs=OTHER_PR) for key in ("b1", "b2")]
-    await _add(sqlite_db, *_family(2, project=project), *others, _card("held", project, recovery_hold=True, refs=PR))
+    await _add(sqlite_db, *_family(2, project=project), *others, _card("held", project, pending_handoff_to="other", refs=PR))
     server = await _join("Server", "broker-claude")
     assert await _next("broker-claude", server) is None  # a batch opens no project to a server executor
     first, second = await _ask(await _join("One")), await _ask(await _join("Two"))
@@ -163,7 +163,7 @@ async def test_the_retry_shows_the_same_batch(sqlite_db, on) -> None:  # noqa: F
 
 
 @pytest.mark.parametrize("fields", [
-    {"status": "blocked"}, {"recovery_hold": True}, {"depends_on": ["gone"]}, {"depends_on": ["a1"]},
+    {"status": "blocked"}, {"depends_on": ["gone"]}, {"depends_on": ["a1"]},
     {"waiting_until": FAR}, {"waiting_decision_owner": "owner"}, {"pending_handoff_to": "codex"},
     {"auto_pickup": False}, {"personal": True}, {"project": "sinos"}, {"refs": [*PR, *JIRA]}, {"key": "sintos-9"},
 ])
@@ -606,7 +606,7 @@ async def test_a_card_read_before_its_lock_is_read_again(sqlite_db, on, monkeypa
     async def _changed(self, s, mate, *args):
         loaded.append(await s.get(RoomTaskRow, ("main", mate.task_id)))
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "a2").values(
-            recovery_hold=True).execution_options(synchronize_session=False))
+            pending_handoff_to="other").execution_options(synchronize_session=False))
         return await leaves(self, s, mate, *args)
 
     monkeypatch.setattr(BatchDelivery, "_leaves_enough", _changed)

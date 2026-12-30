@@ -60,11 +60,6 @@ def _describe(task: dict, since: datetime | None, events: list[Event]) -> dict[s
         if expiry and (not held or expiry.id > held.id):
             event = expiry
         reason = "Срок назначения истёк. Исполнитель не продлил его и не закрыл задачу."
-    elif state == "recovery_hold":
-        event = latest.get("recovered")
-        actor = _who(event)
-        at = event.at if event else since
-        reason = "Предыдущий запуск остановлен. Требуется проверка результата перед повторным запуском."
     else:
         reason = ("Истёк срок ожидания. " + task["wait"] if task.get("wait_elapsed") and task.get("wait")
                   else "К контрольному сроку не поступил отчёт о результате работы.")

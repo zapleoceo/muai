@@ -63,7 +63,7 @@ from dashboard.tasks_service import TaskItem, load_tabs
 
 log = logging.getLogger(__name__)
 PAGE = 30
-STUCK = {"blocked", "stale_progress", "lease_expired", "recovery_hold"}
+STUCK = {"blocked", "stale_progress", "lease_expired"}
 DECISIONS = ("pending", "action", "memory", "noise", "work")
 
 

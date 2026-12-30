@@ -51,12 +51,12 @@ async def expire(get_session, task_id: str) -> None:
             utc_naive_now() - timedelta(seconds=5)
 
 
-async def test_next_sql_filter_skips_open_answered_and_recovery_hold(pg_db):
+async def test_next_sql_filter_skips_open_and_answered(pg_db):
     from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.room import questions, task_queue, tasks
 
     get_session = pg_db
-    for tid in ("open-q", "answered-q", "held", "free"):
+    for tid in ("open-q", "answered-q", "free"):
         await tasks.open_task(room=R, task_id=tid, agent="claude", title=tid, paths=None,
                               auto_pickup=True, priority=1 if tid != "free" else 3)
     for tid in ("open-q", "answered-q"):
@@ -70,8 +70,6 @@ async def test_next_sql_filter_skips_open_answered_and_recovery_hold(pg_db):
             row = await s.get(RoomTaskRow, (R, tid))
             row.status, row.lease_holder, row.lease_until = "open", None, None
             row.auto_pickup = True
-    async with get_session() as s:
-        (await s.get(RoomTaskRow, (R, "held"))).recovery_hold = True
     got = await task_queue.next_task(agent="codex", **PICK)
     assert got["task_id"] == "free"
     assert await task_queue.next_task(agent="codex", **PICK) is None
@@ -112,7 +110,7 @@ async def test_concurrent_claims_with_gate_give_exactly_one_lease(pg_db):
     assert won[0]["fencing_token"] == 1
 
 
-async def test_recover_then_claim_race_never_issues_a_lease_before_start(pg_db):
+async def test_recover_then_claim_race_keeps_one_lease_without_extra_start(pg_db):
     from vera_shared.db.models_room import RoomTaskRow
     from vera_shared.room import recovery, tasks
 
@@ -127,11 +125,9 @@ async def test_recover_then_claim_race_never_issues_a_lease_before_start(pg_db):
     leases = [r for r in out[1:] if isinstance(r, dict)]
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (R, "rc"))
-        if isinstance(out[0], dict):  # recover выиграл блокировку: ни одной аренды до start
-            assert not leases and row.recovery_hold is True and row.lease_holder is None
-            assert all(isinstance(r, tasks.TaskBusy) for r in out[1:])
-        else:  # claim выиграл раньше: ровно одна живая аренда, recover отказан
-            assert len(leases) == 1 and row.recovery_hold is False
+        assert len(leases) == 1 and row.lease_holder is not None
+        assert all(isinstance(r, tasks.TaskBusy) for r in out[1:] if not isinstance(r, dict))
+        if not isinstance(out[0], dict):
             assert isinstance(out[0], tasks.StaleLease | recovery.RecoverRefused)
 
 
@@ -147,8 +143,6 @@ async def test_recover_start_claim_ack_flow_on_postgres(pg_db):
     await questions.answer(room=R, task_id="flow", qid=qid, text="да")
     await expire(get_session, "flow")
     await recovery.recover(room=R, task_id="flow", expected_fencing_token=tok, **PROOF)
-    with pytest.raises(tasks.TaskBusy, match="recovery_hold"):
-        await tasks.claim(room=R, task_id="flow", agent="codex", lease_seconds=60)
     await recovery.start(room=R, task_id="flow", expected_fencing_token=tok + 1)
     got = await tasks.claim(room=R, task_id="flow", agent="codex", lease_seconds=60)
     assert got["answered_questions"][0]["qid"] == qid
@@ -156,7 +150,7 @@ async def test_recover_start_claim_ack_flow_on_postgres(pg_db):
                         fencing_token=got["fencing_token"])
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (R, "flow"))
-        assert (row.status, row.recovery_hold) == ("in_progress", False)
+        assert row.status == "in_progress"
 
 
 async def _racing(get_session, first, second) -> tuple[list, object]:
@@ -213,3 +207,33 @@ async def test_a_new_holder_and_a_return_to_the_queue_do_not_mix(pg_db):
         pg_db, tasks.claim(room=R, task_id="race", agent="codex", lease_seconds=600), back())
     assert not isinstance(done[0], BaseException) and done[1] in ("in_progress", "занята")
     assert (row.status, row.lease_holder, row.fencing_token) == ("in_progress", "codex", token + 1)
+
+
+async def test_ten_hour_question_stays_open_and_new_holder_receives_answer(pg_db):
+    from sqlalchemy import select
+    from vera_shared.db.models_room import (
+        RoomMessageRow,
+        RoomTaskQuestionRow,
+        RoomTaskRow,
+    )
+    from vera_shared.room import questions, task_queue, tasks
+    from vera_shared.room.wait_expiry import _expire_wait
+
+    await tasks.open_task(room=R, task_id="late", agent="claude", title="Late owner answer",
+                          auto_pickup=True, paths=None)
+    token = (await tasks.claim(room=R, task_id="late", agent="claude", lease_seconds=60))["fencing_token"]
+    qid = (await questions.ask(room=R, task_id="late", agent="claude", fencing_token=token,
+                               question="Owner decision?"))["qid"]
+    async with pg_db() as db:
+        row = await db.get(RoomTaskRow, (R, "late"), with_for_update=True)
+        assert await _expire_wait(db, row, utc_naive_now() + timedelta(hours=10))
+        assert (await db.get(RoomTaskQuestionRow, qid)).status == "open"
+    taken = await task_queue.next_task(agent="codex", **PICK)
+    assert taken["task_id"] == "late"
+    await questions.answer(room=R, task_id="late", qid=qid, text="Continue", require_open=True)
+    async with pg_db() as db:
+        message = await db.scalar(select(RoomMessageRow).where(
+            RoomMessageRow.room == R, RoomMessageRow.task_id == "late",
+            RoomMessageRow.message_id.startswith("task-a-"),
+        ))
+        assert message.to_agent == "codex" and "Continue" in message.body

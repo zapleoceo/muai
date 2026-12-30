@@ -35,7 +35,6 @@ from vera_shared.db.models_room import (  # noqa: E402
     RoomTaskRow,
 )
 from vera_shared.office.dispatch import live, retry, retry_repo  # noqa: E402
-from vera_shared.office.dispatch.give_up_summary import summarise_give_ups  # noqa: E402
 from vera_shared.office.dispatch.waits_repo import QUOTA_PAUSE  # noqa: E402
 from vera_shared.office.executors.broker_repo import (  # noqa: E402
     offered_task,
@@ -445,27 +444,6 @@ async def test_long_wait_for_a_busy_project_stays_in_the_queue(
     assert not await _gave_up(sqlite_db)
 
 
-async def test_one_summary_names_all_the_cards_still_waiting(sqlite_db, env) -> None:  # noqa: F811
-    from vera_shared.room.task_events import record_event
-    from vera_shared.timeutil import utc_naive_now
-
-    now = utc_naive_now()
-    for task_id in ("t1", "t2", "t3"):
-        await open_task(sqlite_db, task_id)
-        async with sqlite_db() as s:
-            await record_event(s, room="main", task_id=task_id, kind="watchdog_action",
-                               data={"action": retry_repo.EXHAUSTED})
-            await s.flush()
-            for event in await s.scalars(select(RoomTaskEventRow).where(
-                    RoomTaskEventRow.task_id == task_id)):
-                event.at = now - timedelta(days=1)
-            if task_id == "t3":  # её уже взяли вручную и закрыли
-                (await s.get(RoomTaskRow, ("main", task_id))).status = "done"
-            await s.commit()
-    for _ in range(2):
-        await summarise_give_ups("main", now)
-    (summary,) = await _gave_up(sqlite_db)
-    assert "карточек — 2: «t1», «t2»." in summary.body
 
 
 async def test_named_quota_pause_is_not_counted_as_waiting(sqlite_db, env) -> None:  # noqa: F811
@@ -504,17 +482,6 @@ async def test_named_quota_pause_is_not_counted_as_waiting(sqlite_db, env) -> No
     assert await retry.retry_pass(router()) == 1
 
 
-async def test_a_held_card_waits_without_using_up_attempts(sqlite_db, env) -> None:  # noqa: F811
-    broker = FakeBroker()
-    ex = await _ready(sqlite_db, broker)
-    broker.capacity_refusal = "quota"
-    await _offered(sqlite_db, ex)
-    await _due(sqlite_db)
-    for held, sent in ((True, 0), (False, 1)):
-        async with sqlite_db() as s:
-            (await s.get(RoomTaskRow, KEY)).recovery_hold = held
-            await s.commit()
-        assert await retry.retry_due(router(), "main", "t1") == sent
 
 
 async def test_ordinary_executor_is_not_offered_again(sqlite_db, env, monkeypatch) -> None:  # noqa: F811

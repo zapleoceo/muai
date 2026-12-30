@@ -209,7 +209,7 @@ async def _answer_in(s: AsyncSession, room: str, task_id: str, qid: int, text: s
     else:
         body = f"[ответ на вопрос #{qid} по {task_id}] {shown}"
     # Whoever works by the agent's answer now is told, even when it is not the author of the question.
-    holder = task.lease_holder if replaced and task is not None and task.lease_holder else q.asked_by
+    holder = task.lease_holder if task is not None and task.lease_holder else q.asked_by
     await add_message(s, room=room, message_id=f"task-a-{row.id}", from_agent=by,
                       to_agent=holder, task_id=task_id, status="info",
                       in_reply_to=question_message_id(qid), body=body)
@@ -260,7 +260,7 @@ async def _withdraw_released(s: AsyncSession, room: str, task_id: str, qid: int,
     """Only the authenticated instance that asked in this exact lease may retract."""
     identity = await resolve_instance(s, agent, instance)
     task = await _locked(s, room, task_id)
-    if (not identity or not task or task.status not in ("blocked", "open") or task.recovery_hold
+    if (not identity or not task or task.status not in ("blocked", "open")
             or task.pending_handoff_to or task.fencing_token != token
             or task.lease_holder not in (None, agent)
             or (task.lease_until is not None and task.lease_until > utc_naive_now())):

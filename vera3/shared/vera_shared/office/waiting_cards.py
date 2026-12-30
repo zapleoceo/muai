@@ -140,7 +140,7 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
     returns the id to go on from, or an empty string once the list is over."""
     answered, told = _question("answered"), told or {}
     rows = await db.execute(select(Task.task_id, Task.fencing_token, answered).where(
-        Task.room == room, Task.task_id > after, Task.recovery_hold.is_(False), _no_live_lease(now),
+        Task.room == room, Task.task_id > after, _no_live_lease(now),
         # An answered question keeps its card blocked until an executor confirms the answer.
         or_(Task.status == "open", and_(Task.status == "blocked", answered)), not_(_question("open")),
         or_(Task.auto_pickup.is_(True), Task.waiting_reason == ASSIGNED, answered,

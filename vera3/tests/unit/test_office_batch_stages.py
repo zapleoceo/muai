@@ -106,16 +106,13 @@ async def test_cards_with_common_files_wait_and_name_the_one_before(sqlite_db, o
     assert board["a2"].since == done.at  # its turn, not the moment it was given
 
 
-async def test_the_board_agrees_with_the_refusal_and_the_watchdog(sqlite_db, on) -> None:  # noqa: F811
-    """Waiting is what not_its_turn refuses, next is what the watchdog asks about."""
+async def test_the_board_agrees_with_the_refusal(sqlite_db, on) -> None:  # noqa: F811
+    """Waiting is what not_its_turn refuses."""
     await _taken(sqlite_db, *_family(2, **SAME), _card("a3", refs=PR, paths=["b.py"]))
     board, now = await _board(), utc_naive_now()
     async with sqlite_db() as s:
         for row in await s.scalars(select(RoomTaskRow)):
-            batch = await batch_claims.batch_id(s, "main", row.task_id, row.fencing_token)
             assert bool(await batch_claims.not_its_turn(s, row, now)) == (board[row.task_id].stage == "waiting")
-            asked = await batch_claims.turn(s, row, batch, now)
-            assert asked == (board[row.task_id].since if board[row.task_id].stage == "next" else None)
 
 
 async def test_a_declined_card_is_back_in_the_queue(sqlite_db, on) -> None:  # noqa: F811

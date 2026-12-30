@@ -126,7 +126,7 @@ async def test_old_card_without_an_offer_is_not_given_up(sqlite_db, env) -> None
 
 
 @pytest.mark.parametrize("change", [
-    {"auto_pickup": False}, {"status": "blocked"}, {"recovery_hold": True},
+    {"auto_pickup": False}, {"status": "blocked"},
     {"waiting_until": timedelta(hours=1)}, {"project": "Personal"},
 ])
 async def test_held_card_stays_without_an_offer(sqlite_db, env, change) -> None:  # noqa: F811

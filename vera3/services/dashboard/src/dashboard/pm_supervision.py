@@ -192,7 +192,7 @@ def _expired_block(row: Task, label: Attention, prior: dict[str, Any], now: date
 
 def _too_early(row: Task, label: Attention, now: datetime) -> bool:
     """`_due` is None whatever the history says, so the history is not read."""
-    if row.status in _TERMINAL or row.recovery_hold or label.owner_paused or label.question_with:
+    if row.status in _TERMINAL or label.owner_paused or label.question_with:
         return True
     if label.state == "answered":
         return (label.since or row.updated_at) + _GRACE > now
@@ -205,7 +205,7 @@ def _too_early(row: Task, label: Attention, now: datetime) -> bool:
 
 
 def _due(row: Task, label: Attention, prior: dict[str, Any], now: datetime) -> datetime | None:
-    if row.status in _TERMINAL or row.recovery_hold or label.owner_paused:
+    if row.status in _TERMINAL or label.owner_paused:
         return None
     if label.question_with:
         return None  # PM, Duet or DOT has the question. They were asked for it already, a third message would add nothing
@@ -291,8 +291,12 @@ async def _request_review(db: AsyncSession, row: Task, now: datetime, external: 
     answered = [qid for qid, status in pending if status == "answered"]
     scope = "Только в рабочем контуре, без переноса данных в Офис. " if external else ""
     subject = "вопросы " + ", ".join(f"№{qid}" for qid in opened) if opened else "решение"
-    body = (f"Карточка ждёт владельца: {subject}. {scope}Молчание не считается согласием, ожидание сохранено. "
-            "Работа продолжится после ответа.")
+    body = (
+        f"Карточка ждёт владельца: {subject}. {scope}"
+        "Молчание не считается согласием, вопрос остаётся открытым. "
+        "По сроку карточка вернётся в очередь для работы, не зависящей от ответа. "
+        "Ответ останется в этой карточке."
+    )
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
                                agent="watchdog", source_kind=SERVICE, fencing_token=row.fencing_token,
                                text=body, data={"action": "owner_question_review", "checked_at": now.isoformat(),

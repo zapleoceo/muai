@@ -105,7 +105,7 @@ async def test_receipt_alone_is_not_proof(sqlite_db, journaled):
     {"waiting_decision_owner": "owner"},
     {"waiting_decision_owner": "dima"}, {"waiting_decision_owner": " Dima "}, {"responsible": "dima"},
     {"pending_handoff_to": "dima"}, {"owner": "owner"}, {"personal": True}, {"project": "personal"},
-    {"recovery_hold": True}])
+    {"pending_handoff_to": "other"}])
 async def test_card_that_waits_for_the_owner(sqlite_db, changes):
     await card(**changes)
     await journal()
