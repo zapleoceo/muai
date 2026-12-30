@@ -37,6 +37,11 @@ async def step(gh: GitHub, release: Release) -> None:
     if release.ours:
         await renew(release.ours)
         if pull.get("merged"):
+            # бота перезапустили до записи: без шага MERGED сервер принял бы своё слияние за чужое
+            if release.step(MERGING) and not release.step(MERGED) and await gh.signed(rule, pull["merge_commit_sha"]):
+                await note(release.ours, MERGED, f"PR #{release.pr} слит, жду выкладку. Запись восстановлена по GitHub",
+                           merge=pull["merge_commit_sha"])
+                return
             await _landed(gh, release, pull)
             return
     elif pull["state"] != "open" or pull["draft"]:
@@ -53,17 +58,17 @@ async def step(gh: GitHub, release: Release) -> None:
     elif pull.get("mergeable") is False:
         await back(release, f"конфликт с {rule.branch}. Влейте {rule.branch} в ветку и сдайте PR снова.")
     elif await ci_ready(gh, release, pull, CI) and pull.get("mergeable"):
-        await _merge(gh, release, pull["head"]["sha"])
+        await _merge(gh, release, pull)
 
 
-async def _merge(gh: GitHub, release: Release, sha: str) -> None:
-    rule = release.rule
+async def _merge(gh: GitHub, release: Release, pull: Row) -> None:
+    rule, sha = release.rule, pull["head"]["sha"]
     try:
         await note(release.ours, MERGING, f"Сливаю PR #{release.pr} на {sha}", sha=sha)
     except TaskBusy as exc:
         log.info("merge of %s#%s waits: %s", rule.repo, release.pr, exc)
         return
-    done = await gh.merge(rule, release.pr, sha)
+    done = await gh.merge(rule, pull)
     if done.state == "done":
         await note(release.ours, MERGED, f"PR #{release.pr} слит, жду выкладку", merge=done.sha)
     elif done.state == "denied":

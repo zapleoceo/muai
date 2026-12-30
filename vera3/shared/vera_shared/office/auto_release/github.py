@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 import httpx
 
+from vera_shared.office.auto_release import NAME
 from vera_shared.office.auto_release.config import GITHUB_OWNER, Rule
 from vera_shared.office.auto_release.outside import outside_reason
 from vera_shared.office.executors.broker_ci_github import (
@@ -31,6 +32,8 @@ _READY = "mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$
 _REVERT = ("mutation($id:ID!,$title:String!,$body:String!){revertPullRequest(input:{pullRequestId:$id,"
            "title:$title,body:$body}){revertPullRequest{number}}}")
 _MERGE = re.compile(r"Merge pull request #(\d+) from \S+\s*(.*)")
+#: строка в сообщении слияния. Токен сервера выпущен на учётку владельца, автор слияния на GitHub их не различает
+_SIGNED = f"Слил сервер: {NAME}"
 _MIGRATION = re.compile(r"(^|/)migrations/")
 
 
@@ -117,10 +120,15 @@ class GitHub:
     async def why_red(self, rule: Rule, pull: int, run: Row) -> str:
         return await failures(self._http, CiCheck(rule.repo, pull, rule.ci, run["head_sha"]), run)
 
-    async def merge(self, rule: Rule, number: int, sha: str) -> Answer:
-        """GitHub сливает, только если последний коммит PR всё ещё `sha`."""
-        r = await self._http.put(_path(rule, f"pulls/{number}/merge"), json={"sha": sha, "merge_method": "merge"})
+    async def merge(self, rule: Rule, pull: Row) -> Answer:
+        """GitHub сливает, только если последний коммит PR всё ещё тот, что в `pull`."""
+        r = await self._http.put(_path(rule, f"pulls/{pull['number']}/merge"), json={
+            "sha": pull["head"]["sha"], "merge_method": "merge", "commit_message": f"{pull['title']}\n\n{_SIGNED}"})
         return Answer("done", r.json()["sha"]) if r.status_code == 200 else _refusal(r)
+
+    async def signed(self, rule: Rule, sha: str) -> bool:
+        """Это слияние сделал сервер, а не человек."""
+        return _SIGNED in (await self._get(rule, f"commits/{sha}"))["commit"]["message"].splitlines()
 
     async def deployed(self, rule: Rule, sha: str) -> Outcome:
         """Слияние на проде, если последняя успешная выкладка его содержит."""

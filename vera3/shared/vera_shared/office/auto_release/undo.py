@@ -164,6 +164,6 @@ async def revert(gh: GitHub, release: Release, pull: Row) -> None:
             await _stop(gh, release, f"{why}. GitHub {MAX_UNDOING} раз не слил PR #{number} с отменой. {_by_hand(pull)}")
             return
         await note(release.ours, UNDOING, f"Сливаю PR #{number} с отменой PR #{release.pr}", revert=number)
-        answer = await gh.merge(rule, number, undone["head"]["sha"])
+        answer = await gh.merge(rule, undone)
         if answer.state == "denied":
             await no_right(rule, "слить PR", answer.why, "Contents: Read and write")

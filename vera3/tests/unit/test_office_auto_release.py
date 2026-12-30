@@ -51,7 +51,7 @@ def _iso(shift: float = 0) -> str:
 
 
 def _pull(number: int, sha: str) -> dict:
-    return {"number": number, "node_id": f"PR_{number}", "state": "open", "draft": False, "merged": False,
+    return {"number": number, "node_id": f"PR_{number}", "title": "Правка меню", "state": "open", "draft": False, "merged": False,
             "mergeable": True, "merge_commit_sha": MERGE, "merged_at": _iso(-60), "body": "",
             "head": {"sha": sha, "ref": "topic"}, "base": {"ref": "master"}}
 
@@ -61,6 +61,7 @@ class Hub:
 
     def __init__(self, repo: str = "muai") -> None:
         self.rule = RULES[repo]
+        self.message = "Merge pull request #7 from zapleoceo/topic\n\nПравка меню"
         self.pr = _pull(7, SHA)
         self.pr["base"]["ref"] = self.rule.branch
         self.undo: dict | None = None
@@ -110,11 +111,12 @@ class Hub:
         return {"data": {}}
 
     def _merge(self, pull: dict, sent: dict) -> httpx.Response:
-        assert sent == {"sha": pull["head"]["sha"], "merge_method": "merge"}
+        assert sent.items() >= {"sha": pull["head"]["sha"], "merge_method": "merge"}.items()
         self.calls.append("merge" if pull is self.pr else "merge undo")
         if self.merge_answer != 200:
             return httpx.Response(self.merge_answer, json={
                 "message": "Resource not accessible by token" if self.merge_answer == 403 else "Not mergeable"})
+        self.message = f"Merge pull request #{pull['number']} from zapleoceo/topic\n\n{sent['commit_message']}"
         pull.update(merged=True, state="closed")
         return httpx.Response(200, json={"sha": MERGE, "merged": True})
 
@@ -144,7 +146,8 @@ class Hub:
             assert request.url.params["head"] == "zapleoceo:revert-7-topic"
             return httpx.Response(200, json=[self.undo] if self.undo else [])
         if path == f"commits/{MERGE}":
-            return httpx.Response(200, json={"parents": [{"sha": self.before}, {"sha": SHA}]})
+            return httpx.Response(200, json={"parents": [{"sha": self.before}, {"sha": SHA}],
+                                             "commit": {"message": self.message}})
         if path == "pulls/7/files":
             return httpx.Response(200, json=[{"filename": name} for name in self.files])
         if path == "pulls/8/files":
@@ -676,6 +679,28 @@ async def test_merge_made_by_a_person_is_never_reverted(sqlite_db, hub) -> None:
     hub.deploy("failure")
     await _ticks(hub, 2)
     assert not {"retry", "revert"} & set(hub.calls) and f"git revert -m 1 {MERGE}" in (await _card(sqlite_db)).note
+
+
+@pytest.mark.parametrize("sent", [True, False])
+async def test_merge_lost_in_a_restart_is_recorded_only_when_the_server_made_it(sqlite_db, hub, monkeypatch, sent) -> None:
+    """Бота пересоздали после шага merging. Слияние вышло, или его тут же сделал человек на том же коммите."""
+    await _handed(sqlite_db)
+    hub.run("success")
+    merge = hub._merge
+
+    def killed(pull: dict, asked: dict) -> httpx.Response:
+        if sent:
+            merge(pull, asked)
+        raise httpx.ReadError("bot restarted")
+
+    monkeypatch.setattr(hub, "_merge", killed)
+    await _ticks(hub, 2)
+    assert "merging" in await _steps(sqlite_db) and "merged" not in await _steps(sqlite_db)
+    hub.pr.update(merged=True, state="closed", merged_at=_iso(1))
+    hub.deploy("failure")
+    await _ticks(hub, 2)
+    assert ("merged" in await _steps(sqlite_db)) is sent and ("retry" in hub.calls) is sent
+    assert (f"git revert -m 1 {MERGE}" in ((await _card(sqlite_db)).note or "")) is not sent
 
 
 async def test_human_merge_after_a_refused_server_one_is_never_reverted(sqlite_db, hub) -> None:
