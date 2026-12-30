@@ -157,7 +157,8 @@ async def test_room_token_sees_only_room_tools(room_client):
     async with room_client() as c:
         names = await _tool_names(c, ROOM_CODEX)
     assert names == {"room_post", "room_inbox", "room_ack", "room_history",
-                     "room_message_get", "room_inbox_event", "room_whatsapp", "room_task_personal", "room_task_open",
+                     "room_message_get", "room_inbox_event", "room_whatsapp", "room_zalo",
+                     "room_task_personal", "room_task_open",
                      "room_task_claim", "room_task_update", "room_task_progress",
                      "room_task_state", "room_task_history", "room_task_wait",
                      "room_task_qa_submit", "room_task_outgoing",
@@ -171,6 +172,29 @@ async def test_room_token_sees_only_room_tools(room_client):
                      "room_instance_hello", "room_executor_register", "room_executor_report", "room_rules_ack", "office_guard_check",
                      "hello", "inbox", "post", "event_get", "task_open", "task_next", "task_claim", "task_get",
                      "task_list", "task_update", "task_finish", "ask_owner", "machine_sessions"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["status", "chats", "history"])
+async def test_room_zalo_refuses_developer_before_reading(room_client, monkeypatch, action):
+    from vera_mcp import zalo_send
+    from vera_shared.events import zalo
+
+    async def no_read(*args, **kwargs):
+        pytest.fail("A developer must not reach personal Zalo data")
+
+    monkeypatch.setattr(zalo_send, "receiver_status", no_read)
+    monkeypatch.setattr(zalo, "chats", no_read)
+    monkeypatch.setattr(zalo, "history", no_read)
+    async with room_client() as c:
+        instance = await enrolled_instance(c, ROOM_CODEX)
+        response = await c.post("/mcp", json=_rpc("tools/call", {
+            "name": "room_zalo", "arguments": {"action": action, "instance": instance},
+        }), headers=_auth(ROOM_CODEX))
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isError"] is True
+    assert "not_allowed" in result["content"][0]["text"]
 
 
 @pytest.mark.asyncio

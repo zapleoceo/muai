@@ -78,6 +78,7 @@ from vera_mcp.whatsapp_read_tool import WHATSAPP_TOOLS
 from vera_mcp.wiki_attachment_tools import register_attachment_tools
 from vera_mcp.wiki_hub_tools import register_wiki_hub_tools
 from vera_mcp.write_tools import WRITE_TOOLS
+from vera_mcp.zalo_read_tool import ZALO_TOOLS
 
 INSTRUCTIONS = (
     "Vera — личная память владельца: письма, Telegram, Slack и факты из разговоров с агентами. "
@@ -128,10 +129,10 @@ def build_room_mcp(oauth: RoomOAuthProvider | None = None) -> MCPServer:
         mcp.tool()(tool)
     for tool in (*ROOM_TOOLS, *QA_ROOM_TOOLS, *WAIT_TOOLS, *QUESTION_TOOLS, *HANDOFF_TOOLS, *ATTEST_TOOLS,
                  *INTAKE_TOOLS, *INSTANCE_TOOLS, *GUARD_TOOLS, *EVENT_TOOLS, *OUTGOING_TOOLS,
-                 *WHATSAPP_TOOLS):
+                 *WHATSAPP_TOOLS, *ZALO_TOOLS):
         protected = (tool.__name__.startswith("room_task") and tool.__name__ != "room_task_intake") or (
             tool.__name__ in {"room_inbox", "room_inbox_wait", "room_post", "room_history", "room_message_get",
-                               "room_inbox_event", "room_whatsapp"})
+                               "room_inbox_event", "room_whatsapp", "room_zalo"})
         mcp.tool(description=described(tool))(
             room_refusals(require_executor(tool) if protected else tool))
     mcp.tool()(room_refusals(require_executor(room_closure_notice)))

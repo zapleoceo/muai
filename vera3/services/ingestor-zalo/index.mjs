@@ -48,7 +48,7 @@ const pairing=action=>body=>zalo.pairing(action,body)
 const servers=[
   listen('/run/zalo/control.sock',{'/status':()=>zalo.status(),'/start':pairing('start'),'/poll':pairing('poll'),
     '/cancel':pairing('cancel'),'/disconnect':()=>zalo.revoke()},1024),
-  listen('/run/zalo-send/send.sock',{'/ready':()=>({ready:zalo.status().state==='connected'}),
+  listen('/run/zalo-send/send.sock',{'/status':()=>zalo.status(),'/ready':()=>({ready:zalo.status().state==='connected'}),
     '/send':body=>zalo.send(body)},131072),
 ]
 

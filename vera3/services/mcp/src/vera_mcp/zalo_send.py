@@ -59,3 +59,17 @@ async def send(recipient: str, text: str) -> str:
     except (httpx.HTTPError, OSError, ValueError):
         return outbound_message.UNKNOWN
     return _OUTCOMES.get(str(answer.get("result")), outbound_message.UNKNOWN)
+
+
+async def receiver_status() -> dict:
+    """Без QR и секретов: связь и счётчики доставки серверного приёмника."""
+    if not os.getenv("ZALO_SEND_SOCKET"):
+        return {"ok": False, "state": "unavailable"}
+    try:
+        answer = await _ask("status", {}, _READY_TIMEOUT)
+    except (httpx.HTTPError, OSError, ValueError):
+        return {"ok": False, "state": "unavailable"}
+    allowed = ("state", "linked", "pending", "delivered", "rejected", "latest", "delivery_error", "retry_at")
+    if not isinstance(answer.get("state"), str) or not isinstance(answer.get("linked"), bool):
+        return {"ok": False, "state": "unavailable"}
+    return {"ok": True, **{key: answer[key] for key in allowed if key in answer}}
