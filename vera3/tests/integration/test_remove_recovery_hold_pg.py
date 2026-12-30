@@ -13,7 +13,7 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 MIGRATIONS = Path(__file__).resolve().parents[2] / "infra/migrations"
-VERSION = "162_remove_recovery_hold"
+VERSION = "163_remove_recovery_hold"
 
 
 async def _apply(db, path: Path) -> None:
