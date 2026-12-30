@@ -266,7 +266,8 @@ async def submit_run(who: LeaseHolder, w: BrokerWorker, broker: BrokerJobs, task
             publish_message=publish_message(task.task_id),
             base_branch=run.rework.branch if run.rework else None,
             base_sha=run.rework.sha if run.rework else None,
-            session_id=run.rework.session if run.rework and run.rework.author == w.principal else None)
+            session_id=run.rework.session if run.rework and run.rework.author == w.principal else None,
+            answer_versions={str(item["qid"]): item["answer_id"] for item in task.answers})
         if prior is not None and (not own or _stale(prior)):
             run.request = _replacement(req, prior)
             run.card, run.submitter, run.retaken, run.stale = card_of(task), None, False, None

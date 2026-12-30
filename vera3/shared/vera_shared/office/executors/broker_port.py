@@ -94,6 +94,7 @@ class BrokerRunRequest:
     effort: str | None = None
     # Private recovery data in the existing run store only. Never part of the HTTP request.
     conflicts: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
+    answer_versions: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
 
 
 @dataclass(frozen=True)

@@ -40,7 +40,7 @@ async def test_submit_sends_the_profile_and_project_with_its_own_key(sqlite_db) 
 
     run_id = await _client(handler).submit(BrokerRunRequest(
         "agent:claude", "acc", "office", "t1", "do it", "office:main:t1:3",
-        model="claude-sonnet-5-5"))
+        model="claude-sonnet-5-5", answer_versions={"1": 2}))
     body = json.loads(seen[0].content)
     assert seen[0].headers["X-Agent-Id"] == "office_executor"
     assert seen[0].headers["X-Prompt-Version"] == "0"
@@ -49,7 +49,7 @@ async def test_submit_sends_the_profile_and_project_with_its_own_key(sqlite_db) 
     assert (body["profile"], body["project_key"], body["idempotency_key"]) == (
         "agent-executor", "office", "office:main:t1:3")
     assert body["model"] == "claude-sonnet-5-5"
-    assert not {"base_branch", "base_sha"} & set(body)
+    assert not {"base_branch", "base_sha", "answer_versions"} & set(body)
     assert "allowed_tools" not in body and seen[0].headers["X-Project-Key"] == KEY
 
 

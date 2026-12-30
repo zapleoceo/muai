@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from vera_shared.office.executors.broker_answers import ANSWER_REWORK
 from vera_shared.office.executors.broker_return_kinds import FROM_BASE, Handed, Rework
 
 SUBMITTED = ("работа сдана: её вернёт отказ ОТК по версии серверного исполнителя, возврат на доработку "
@@ -73,7 +74,9 @@ class PickupReturns:
                 if self.handed is None else
                 f"Прошлая сдача: {self.handed.line}. {FROM_BASE}")
         why = self.why or ("CI исходного PR красный" if self.author else "после проверки")
+        unsent = self.handed if self.handed and not self.handed.pr and ANSWER_REWORK in self.remarks else None
         return Rework(f"Это доработка №{self.reworks}, {why}. {past}" if self.author else
                       f"Это доработка №{self.reworks} {why}. {past}", self.remarks,
                       self.handed.pr if self.handed else None, self.base_moved,
+                      branch=unsent.branch if unsent else None, sha=unsent.sha if unsent else None,
                       session=self.handed.session if self.author and self.handed else None, author=self.author)

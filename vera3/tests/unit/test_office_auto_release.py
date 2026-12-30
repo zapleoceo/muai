@@ -800,6 +800,41 @@ async def test_only_an_unanswered_question_stops_the_hand_in(sqlite_db, quick) -
     assert quick.calls == ["merge"] and (await _card(sqlite_db)).status == "done"
 
 
+@pytest.mark.parametrize("taken_for_release", [False, True])
+async def test_owner_answer_replacing_an_acked_answer_after_hand_in_stays_actionable(
+    sqlite_db, quick, taken_for_release,
+) -> None:
+    await _held(sqlite_db)
+    async with sqlite_db() as s:
+        s.add(asked := RoomTaskQuestionRow(room="main", task_id="t1", asked_by="pm", question="Где?", status="open"))
+        await s.commit()
+    await questions.answer(room="main", task_id="t1", qid=asked.qid, text="Слева", by="dot")
+    await questions.ack(room="main", task_id="t1", qid=asked.qid, agent="claude", fencing_token=1)
+    await _submit()
+    if taken_for_release:
+        await quick.tick()
+        assert (await _card(sqlite_db)).lease_holder == NAME
+
+    await questions.answer(room="main", task_id="t1", qid=asked.qid, text="Справа")
+    if not taken_for_release:
+        with pytest.raises(TaskBusy, match="Владелец изменил ответ"):
+            await _submit()
+    quick.run("success", full=False)
+    await _ticks(quick, 2)
+    quick.deploy("success")
+    quick.after("success")
+    await _ticks(quick, 2)
+
+    async with sqlite_db() as s:
+        current = await s.get(RoomTaskQuestionRow, asked.qid)
+        returned = await pickup_returns(s, "main", "t1")
+    assert current.status == "answered" and current.ack_by is None
+    assert returned.rework and returned.handed.pr.endswith("/pull/7")
+    card = await _card(sqlite_db)
+    assert (card.status, card.lease_holder) == (("open", None) if taken_for_release else ("in_progress", "claude"))
+    assert quick.calls == []
+
+
 async def test_server_executor_continues_the_pr_submitted_to_the_release(sqlite_db, hub) -> None:
     await _held(sqlite_db)
     await _submit()

@@ -14,9 +14,15 @@ import logging
 import time
 from datetime import UTC, datetime
 
+from vera_shared.db.engine import get_session
 from vera_shared.llm.usage_receipts import save_receipt
 from vera_shared.office.auto_release.config import known
 from vera_shared.office.executors.broker_alerts import alert_quota_cycle
+from vera_shared.office.executors.broker_answers import (
+    ANSWER_CHANGED,
+    AnswerChanged,
+    answer_pending,
+)
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_check import answered, locate, too_early, unclear
 from vera_shared.office.executors.broker_ci_github import full_ci
@@ -122,9 +128,10 @@ async def release_stale(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -
     await journal(who, run, "settled")
     pub = run.publication or {}
     left = f"; its branch {pub.get('branch')} at {full_sha(pub)} is left as it is" if pub else ""
+    reason = {"card_taken": "taken by another holder", ANSWER_CHANGED: "given a new answer"}.get(run.stale or "", "changed")
     await release_run(who, run, "open", (
         f"checkpoint: earlier broker run {run.run_id} ({outcome.kind}) not adopted: the card was "
-        f"{'taken by another holder' if run.stale == 'card_taken' else 'changed'} since{left}. "
+        f"{reason} since{left}. "
         "The next run does the card as it is now"), "busy")
 
 
@@ -142,9 +149,14 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
     await journal(who, run, "settled")
     handed_in = status == "blocked" and run.pr is not None and run.pr.url
     ci = (run.ci, HandIn(run.run_id, run.project_key, run.pr.notice)) if run.ci and run.pr else None
-    await release_run(who, run, status, note + why,
-                              temporary, review=handed_in or None, ci=ci if handed_in else None,
-                              answer=voice_answer(run, outcome))
+    try:
+        await release_run(who, run, status, note + why,
+                          temporary, review=handed_in or None, ci=ci if handed_in else None,
+                          answer=voice_answer(run, outcome))
+    except AnswerChanged:
+        run.stale = ANSWER_CHANGED
+        await release_stale(who, run, outcome)
+        return
     if outcome.out_of_quota and faults >= QUOTA_ALERT_LIMIT:
         await alert_quota_cycle(who, run, faults)
 
@@ -170,6 +182,13 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
                            agent=who.principal, task_id=run.task_id,
                            note={"input_min": 1} if run.usage.get("input_min") else None,
                            success=outcome.kind == "completed" and not unpublished)
+    if outcome.kind != "mismatch":
+        async with get_session() as s:
+            pending_answer = await answer_pending(s, run.room, run.task_id)
+        if pending_answer:
+            run.stale = ANSWER_CHANGED
+            await release_stale(who, run, outcome)
+            return True
     # отправленная ветка идёт на ревью и после worker_lost или отмены: работа в ней сделана
     if outcome.kind != "mismatch" and not run.stale and not unpublished and pub and pub.get("branch"):
         await _hand_over(who, run, pub, outcome)

@@ -23,7 +23,7 @@ from vera_shared.db.models_room import (
 )
 from vera_shared.office import fitness
 from vera_shared.office.dispatch import live
-from vera_shared.office.executors import broker_intake
+from vera_shared.office.executors import broker_intake, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.routing.grants_service import set_project_grants
 from vera_shared.room import questions, task_queue, watchdog
@@ -201,3 +201,58 @@ async def test_an_answer_goes_into_the_task_of_the_run_and_is_read(sqlite_db, pi
     async with sqlite_db() as s:
         read = await s.scalar(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "ack_answer"))
     assert (read.agent, read.data["qid"]) == (PRINCIPAL, qid)
+
+
+async def test_recovered_submission_acks_only_the_question_it_carried(sqlite_db, pickup) -> None:
+    broker = FakeBroker()
+    broker.lose_answer = True
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    original = await _question(sqlite_db)
+    await questions.answer(room="main", task_id="t1", qid=original, text="ДД.ММ.", by="dot")
+    await ex.tick()
+    assert (await _row(sqlite_db, RoomTaskQuestionRow, original)).status == "answered"
+
+    later = await _question(sqlite_db)
+    await questions.answer(room="main", task_id="t1", qid=later, text="ДД.ММ.", by="dot")
+    async with sqlite_db() as s:
+        await s.execute(update(OfficeExecutorRow).values(status="offline"))
+    broker.lose_answer = False
+    recovered = _executor(broker)
+    await recovered.register()
+    await recovered.tick()
+    await recovered.tick()
+
+    assert len(broker.submitted) == 1
+    assert (await _row(sqlite_db, RoomTaskQuestionRow, original)).status == "acked"
+    assert (await _row(sqlite_db, RoomTaskQuestionRow, later)).status == "answered"
+    async with sqlite_db() as s:
+        reads = await s.scalars(select(RoomTaskEventRow.data).where(RoomTaskEventRow.kind == "ack_answer"))
+        assert [read["qid"] for read in reads] == [original]
+
+
+async def test_owner_answer_during_run_returns_the_branch_without_opening_pr(sqlite_db, pickup, monkeypatch) -> None:
+    async def no_pull_request(*_args, **_kwargs):
+        pytest.fail("Прогон со старым ответом не должен открыть PR")
+
+    monkeypatch.setattr(broker_runs, "open_pull_request", no_pull_request)
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await open_task(sqlite_db, "t1")
+    qid = await _question(sqlite_db)
+    await questions.answer(room="main", task_id="t1", qid=qid, text="ДД.ММ.", by="dot")
+    await ex.tick()
+    assert (await _row(sqlite_db, RoomTaskQuestionRow, qid)).status == "acked"
+
+    await questions.answer(room="main", task_id="t1", qid=qid, text="ГГГГ-ММ-ДД")
+    branch, sha = "office/office/run-101", "b" * 40
+    broker.emit(101, "workspace.published", project_key="office", branch=branch, head_sha=sha, files=1)
+    broker.emit(101, "run.completed", final_text="done")
+    await ex.pump()
+
+    assert (await _task(sqlite_db)).status == "open"
+    assert (await _row(sqlite_db, RoomTaskQuestionRow, qid)).status == "answered"
+    async with sqlite_db() as s:
+        returns = await pickup_returns(s, "main", "t1")
+    rework = returns.rework_brief()
+    assert rework and (rework.branch, rework.sha) == (branch, sha)
