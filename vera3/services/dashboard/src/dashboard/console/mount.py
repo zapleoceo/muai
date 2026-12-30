@@ -26,6 +26,7 @@ from dashboard.console import (
     family_api,
     family_public,
     hub_api,
+    instagram,
     library,
     listener_devices,
     machine_leads_api,
@@ -92,6 +93,8 @@ def mount_console(app: FastAPI) -> None:
                    cf_routes.router, duet_wake_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,
                    broker_models.router,
                    broker_observability.router, broker_projects.router, broker_resources.router,
+                   # Match the specific Instagram path before /connectors/{key}/disconnect.
+                   instagram.router,
                    department.router, documents.router, automation.router, inbox.router, connectors.router, office_journal.router, office_telemetry.router,
                    session_release.router, machine_leads_api.router, personal_keepers_api.router, listener_devices.owner, listener_devices.signals, whatsapp.router, finance.router,
                    prefs.router, family_api.router, family_public.router, hub_api.router, sniffer.router, sniffer_connectors.router,
