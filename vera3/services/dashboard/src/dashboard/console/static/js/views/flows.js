@@ -1,5 +1,5 @@
 /** Агенты: процессы из этапов, расписание, согласования передач и журнал запусков. */
-import {h,box,sub,span,button,tool,icon,modal,form,api,label,input,select,stamp,empty,toast,face,errorPanel} from "../kit.js";
+import {h,box,sub,span,button,tool,icon,dialogSheet,modal,form,api,label,input,select,stamp,empty,toast,face,errorPanel} from "../kit.js";
 import {nextScheduleTime,scheduleFields,scheduleText,scheduleTime,TIMED_KINDS} from "../controls/schedule.js";
 const states={queued:"В очереди",sending:"Отправка",running:"В работе",review:"На согласовании",cancelled:"Остановлен",failed:"Ошибка",done:"Готово"};
 const person=(ctx,k)=>ctx.agents.find(a=>a.agent_def_id===k);
@@ -85,14 +85,25 @@ export function editFlow(ctx,p,first,preset){
     }));
   }
   draw();
-  modal(p?"Настройка процесса":"Новый процесс",form("Сохранить процесс",async close=>{
+  const owner=p?null:ctx.windows.get(ctx.focus()), section=owner?.section, route=location.hash;
+  const openEditor=p?modal:dialogSheet;
+  const editor=openEditor(p?"Настройка процесса":"Новый процесс",form("Сохранить процесс",async close=>{
     const timed=trigger.value!=="manual";
     const body={title:title.value.trim(),rev:p?.rev||0,steps,trigger:trigger.value,
       ...timing.values(trigger.value,timed),priority:priority.value,enabled:timed&&enabled.checked};
-    await api("studio/plans/"+id,body);if(!close())return;ctx.reload();ctx.open("flows");toast("Процесс сохранён");
+    await api("studio/plans/"+id,body);
+    const current=p||(ctx.windows.get(ctx.focus())===owner&&owner?.section===section&&location.hash===route);
+    if(!close()||!current)return;
+    ctx.reload();ctx.open("flows");toast("Процесс сохранён");
   },label("Название",title),p&&stale(ctx,p)&&box("note","Проверьте состав и права. При сохранении будут использованы текущие версии сотрудников."),
     stepsNode,add,box("cols",label("Периодичность",trigger),label("Приоритет",priority)),scheduleNode,
     p&&button("В архив",()=>changePlan(ctx,p,"archive"),"text danger")));
+  if(!p){
+    const dialog=editor.closest("dialog"), closeOnRoute=()=>dialog.close();
+    window.addEventListener("hashchange",closeOnRoute,{once:true});
+    dialog.addEventListener("close",()=>window.removeEventListener("hashchange",closeOnRoute),{once:true});
+    title.focus();
+  }
 }
 function runLine(ctx,r){
   return h("button",{class:"record",onclick:()=>showRun(ctx,r)},box("copy",h("b",{},r.title),
