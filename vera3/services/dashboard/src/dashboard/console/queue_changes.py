@@ -16,14 +16,24 @@ from dashboard.console.live import LOOKBACK
 from dashboard.console.queue_view import DONE_DAY, done_day, project_counts, queue_item
 from dashboard.console.task_estimate import with_forecasts
 from dashboard.console.waits import board_waits
+from dashboard.poll_read import PollRead
 from dashboard.tasks_service import classify, load_items, pending_deliveries
 
 # Больше событий — клиенту дешевле перечитать очередь целиком (`full`).
 MAX_EVENTS = 500
+_changes = PollRead[QueueChanges]()
 
 
 async def queue_changes(since: int, now: datetime | None = None, *, active_only: bool = False) -> QueueChanges:
-    now = now or utc_naive_now()
+    if now is not None:
+        return await _build_changes(since, now, active_only=active_only)
+    return await _changes.get(
+        lambda: _build_changes(since, utc_naive_now(), active_only=active_only),
+        key=(since, active_only),
+    )
+
+
+async def _build_changes(since: int, now: datetime, *, active_only: bool) -> QueueChanges:
     # id журнала выдаётся до коммита: окно ниже курсора перечитывается, повтор задачи безвреден
     async with get_session() as s:
         cursor, keys = await live_repo.changed_tasks(s, max(since - LOOKBACK, 0), MAX_EVENTS, now)
