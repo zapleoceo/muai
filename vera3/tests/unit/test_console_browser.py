@@ -447,6 +447,7 @@ async def test_multiple_whatsapp_accounts(served, chromium, sqlite_db, monkeypat
     await second.get_by_role("button", name="Отключить", exact=True).click()
     await second.get_by_role("button", name="Подтвердить отключение").scroll_into_view_if_needed()
     assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
     await shot(page, f"{width}-wa-revoke")
     await second.get_by_role("button", name="Подтвердить отключение").click()
     await second.get_by_text("Не подключён", exact=True).wait_for()
@@ -525,7 +526,6 @@ async def test_whatsapp_second_account_qr_revoke_and_history(served, chromium, s
         "whatsapp_slot": second["id"], "whatsapp_label": "Рабочий", "history": True}), photo)
     page, errors = await open_console(chromium, served, width, "#connectors")
     page.set_default_timeout(8000)
-    section = view(page, "connectors")
     panel = await open_connector(page, "whatsapp")
     # Connectors list the accounts separately.
     await panel.locator("details", has_text="Основной").wait_for()
@@ -614,6 +614,7 @@ async def test_server_whatsapp_explicit_pairing(served, chromium, monkeypatch, w
     await panel.get_by_role("button", name="Показать QR-код").click()
     await panel.locator("canvas").wait_for()
     assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
     assert calls.count("start") == 1
     assert await panel.locator("canvas").evaluate("""el => {
         const rect = el.getBoundingClientRect();
