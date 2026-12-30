@@ -93,3 +93,11 @@ def test_low_memory_starts_no_second_copy(tmp_path):
     _stack(tmp_path, mcp="old", dashboard="old")
     code, calls, out = _run(tmp_path, FRONT_MIN_FREE_MB="99999999")
     assert (code, calls) == (0, []) and "замена с перерывом" in out
+
+
+def test_only_selected_front_service_gets_a_spare(tmp_path):
+    _stack(tmp_path, mcp="old", dashboard="old")
+    code, calls, out = _run(tmp_path, "roll_front dashboard; rc=$?; wait; exit $rc")
+    assert code == 0, out
+    assert not any("vera3-mcp" in call or "8007" in call for call in calls)
+    assert "compose up -d --no-deps --no-build dashboard" in calls

@@ -90,10 +90,13 @@ roll_service() {
 
 
 roll_front() {
-    local pair service free
+    local pair service free plan="${1-*}"
     release_front || return 1
     for pair in $FRONT_SERVICES; do
         service="${pair%:*}"
+        if [[ "$plan" != '*' ]] && ! grep -Fxq -- "$service" <<< "$plan"; then
+            continue
+        fi
         front_changed "$service" || continue
         free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo) || free=0
         if ((${free:-0} < FRONT_MIN_FREE_MB)); then
