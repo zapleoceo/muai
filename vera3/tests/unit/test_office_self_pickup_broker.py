@@ -16,7 +16,11 @@ from test_office_broker_executor import (  # noqa: F401
 )
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_office_registry import OfficeExecutorRow
-from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import (
+    RoomTaskEventRow,
+    RoomTaskQuestionRow,
+    RoomTaskRow,
+)
 from vera_shared.office import fitness
 from vera_shared.office.dispatch import live
 from vera_shared.office.executors import broker_intake
