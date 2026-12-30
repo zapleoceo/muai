@@ -713,6 +713,9 @@ services:
         condition: service_started
       postgres:
         condition: service_healthy
+    env_file:
+      - path: ${STEPAN_PUBLIC_ENV_FILE:-/etc/vera3/stepan-public.env}
+        required: false
     environment: &dashboard-env
       NAS_QUEUE_PRODUCER_TOKEN: ${NAS_QUEUE_PRODUCER_TOKEN:-}
       <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
