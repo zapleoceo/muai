@@ -410,3 +410,32 @@ async def test_narrow_money_axis_keeps_ticks_distinct(served, chromium):
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_portfolio_overlays_preserve_total(served, chromium, width):
+    await seed()
+    await rates(3)
+    page, errors = await browser.open_console(chromium, served, width, "#finance")
+    try:
+        await page.wait_for_load_state("networkidle")
+        view = browser.window(page, "finance").locator(".fin-page")
+        book = view.get_by_role("region", name="Все счета")
+        total = view.locator(".fin-now-total")
+        before = await total.inner_text()
+        line = view.locator(".fin-usd-total .fin-lines-path:not([data-slot=total])")
+        card = book.get_by_role("button", name="Карта A", exact=False)
+        await card.click()
+        assert await card.get_attribute("aria-pressed") == "true"
+        assert await line.count() > 0
+        await book.get_by_role("button", name="BIDV", exact=False).click()
+        assert await line.count() >= 2
+        assert await total.inner_text() == before
+        assert await view.locator(".fin-change rect").count() > 0
+        assert await view.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+        await book.get_by_role("button", name="Только итог").click()
+        assert not await line.count()
+        assert not errors
+    finally:
+        await page.close()

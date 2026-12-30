@@ -91,13 +91,16 @@ async def test_balance_accounts_and_calendar(served, chromium, monkeypatch, hous
         order = await view.locator(":scope > section, :scope > .fin-card").evaluate_all(
             "nodes => nodes.map(n => n.getAttribute('aria-label')).filter(Boolean)")
         assert [o for o in order if o != "Подсказка"] == [
-            "Остатки счетов", "Текущий баланс", "История транзакций"]
+            "Остатки счетов", "История транзакций"]
+        hero = view.get_by_role("region", name="Остатки счетов")
+        assert await hero.locator(":scope > .fin-now:first-child").count() == 1
+        assert await hero.get_by_role("region", name="Все счета").count() == 1
         menu = await view.get_by_role("navigation", name="Разделы финансов").locator("button").evaluate_all(
             "nodes => nodes.map(n => n.firstChild.textContent)")
         assert menu == ["Баланс", "Календарь", "На разбор", "Источники"]
         now = view.get_by_role("region", name="Текущий баланс")
         assert "≈ 1 041,4 USD" in (await now.inner_text()).replace("\xa0", " ").replace("\u202f", " ")
-        chart = view.get_by_role("region", name="Остатки счетов")
+        chart = hero.locator(".fin-trend")
         assert "хотя бы за два дня" in await chart.inner_text() and (await chart.bounding_box())["height"] < 220
         assert await view.get_by_role("button", name="Обновить", exact=False).count() == 0
         for dark in (False, True):
