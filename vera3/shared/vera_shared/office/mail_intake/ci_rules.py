@@ -93,13 +93,16 @@ def _headline(run: RunFacts, outside: str | None = None) -> str:
     return "CI не запустился" if run.never_started else "Упал CI"
 
 
+REPAIR_FAILURE = "Разобрать падение CI по ссылке на прогон и починить."
+
+
 def next_action(run: RunFacts, outside: str | None = None) -> str:
     if outside:
         return f"Устранить причину: {outside}. Правку не отменять, после этого повторить упавшее задание."
     if run.never_started:
         return ("Открыть прогон по ссылке: GitHub пишет там причину. Проверить файл workflow, вызываемые "
                 "общие workflow, раннеры и оплату Actions, починить и добиться запуска.")
-    return "Разобрать падение CI по ссылке на прогон и починить."
+    return REPAIR_FAILURE
 
 
 def _revert_hint(run: RunFacts, outside: str | None) -> str:

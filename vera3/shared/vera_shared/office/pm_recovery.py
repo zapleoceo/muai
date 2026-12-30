@@ -14,7 +14,8 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import delivered, pm_owner_choice
 from vera_shared.office.areas import PERSONAL, area_of, load_rules
-from vera_shared.office.dispatch.offers_repo import withdraw_open
+from vera_shared.office.dispatch.canary import is_canary
+from vera_shared.office.dispatch.offers_repo import advance_epoch, dispatch_row, withdraw_open
 from vera_shared.office.executors.broker_marks import unresolved
 from vera_shared.office.intake_common import auto_pickup
 from vera_shared.room.answer_requeue import PAUSE_PRIORITY
@@ -281,6 +282,11 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
     verify = await delivered.only_rest(db, row, now=now, check_before_pickup=True)
     clear_holder_wait(row)
     return_to_queue(row, by=By.PM, now=now)
+    # Direct claims leave no accepted offer to restart the old dispatch window.
+    # A fresh epoch only invites selection; the live pass still checks admission.
+    if (lost and row.auto_pickup and is_canary(row.project) and not verify
+            and _event_counts(row, label) and not await pm_owner_choice.owner_assigned(db, row)):
+        advance_epoch(await dispatch_row(db, row.room, row.task_id), now)
     await record_event(db, room=row.room, task_id=row.task_id, kind="watchdog_action",
                        agent="watchdog", source_kind=SERVICE, text=reason,
                        fencing_token=row.fencing_token, data={

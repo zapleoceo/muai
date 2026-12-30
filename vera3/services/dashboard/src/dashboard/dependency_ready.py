@@ -98,7 +98,7 @@ async def _recheck(room: str, parent: str, child: str | None) -> bool:
             await db.execute(text("SET LOCAL lock_timeout = '1500ms'"))
         row = await db.get(Task, (room, parent), with_for_update=True)
         if (not row or row.status not in (BLOCKED, OPEN) or not row.depends_on
-                or (row.status != OPEN if child is None else child not in row.depends_on)
+                or (child is not None and child not in row.depends_on)
                 or not row.auto_pickup or row.pending_handoff_to or row.priority >= PAUSE_PRIORITY
                 or is_personal(row)):
             return False
@@ -148,7 +148,7 @@ async def replay_open_parents(after: str = "") -> str:
     room, now = office_room(), utc_naive_now()
     async with get_session() as db:
         cards = (await db.execute(select(Task.task_id, Task.project).where(
-            Task.room == room, Task.task_id > after, Task.status == OPEN, Task.auto_pickup,
+            Task.room == room, Task.task_id > after, Task.status.in_((OPEN, BLOCKED)), Task.auto_pickup,
             Task.depends_on != [],
             Task.priority < PAUSE_PRIORITY, Task.recovery_hold.is_(False), Task.pending_handoff_to.is_(None),
             or_(Task.lease_until.is_(None), Task.lease_until <= now),
