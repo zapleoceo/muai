@@ -48,7 +48,6 @@ from vera_shared.office.executors.broker_progress import (
     outcome_of,
     progress_text,
 )
-from vera_shared.office.executors.broker_release import release_target, request_release
 from vera_shared.office.executors.broker_run_state import (
     ActiveRun,
     LeaseHolder,
@@ -97,7 +96,7 @@ async def _confirm_branch(run: ActiveRun) -> None:
 
 
 async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict, outcome: RunOutcome) -> None:
-    """PR и получатель выпуска. Сделанное помнит прогон: повтор release их не повторяет."""
+    """PR и путь серверного выпуска. Повтор освобождения карточки не открывает второй PR."""
     if run.pr is None and (problem := await handover_problem(who, run)) is not None:
         run.pr = PullRequest(None, problem, UNCHECKED)
     if run.pr is None:
@@ -112,12 +111,12 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict, outcome:
     if run.pr.url and run.release_request is None:
         run.ci = full_ci(run.project_key, run.pr.url, full_sha(published))
         if run.ci is not None:
-            run.release_request = "Запрос на выпуск уйдёт после проверки CI исходного PR"
+            run.release_request = "Выпуск ведёт сервер после проверки CI исходного PR"
             return
         if pull_of(run.pr.url) and PROPOSED not in (run.pr.notice or ""):
             run.release_request = "Выпуск ведёт сервер"
             return
-        run.release_to, run.release_request = await release_target(run.project_key)
+        run.release_request = "Выпуск остановлен: нужно применить служебный патч или уточнить репозиторий"
 
 
 async def release_stale(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -> None:
@@ -132,7 +131,7 @@ async def release_stale(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -
 
 
 async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome) -> None:
-    """Освобождает карточку с итогом и только потом просит о выпуске: раньше её не взять."""
+    """Освобождает карточку с итогом для подхвата серверным выпуском."""
     status, note = settled(run, outcome)
     if run.stale and status == "blocked" and outcome.kind != "mismatch":
         await release_stale(who, run, outcome)
@@ -146,19 +145,13 @@ async def release_settled(who: LeaseHolder, run: ActiveRun, outcome: RunOutcome)
     await journal(who, run, "settled")
     handed_in = status == "blocked" and not stopped and run.pr is not None and run.pr.url
     ci = (run.ci, HandIn(run.run_id, run.project_key, run.pr.notice)) if run.ci and run.pr else None
-    waits = await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
+    await release_run(who, run, "blocked" if stopped else status, note[:4000 - len(why)] + why,
                               temporary, review=handed_in or None, ci=ci if handed_in else None,
                               answer=voice_answer(run, outcome))
-    if run.ci is not None and handed_in and not waits:  # карточка ждёт владельца: ожидания CI нет
-        run.release_to, _ = await release_target(run.project_key)
     if outcome.out_of_quota and faults >= QUOTA_ALERT_LIMIT:
         await alert_quota_cycle(who, run, faults)
     if stopped:
         await alert_stopped(who, run, outcome.error_class or QUOTA_EXHAUSTED, faults)
-    if run.release_to is not None and run.pr is not None and run.pr.url:
-        await request_release(owner=run.release_to, sender=who.principal, room=run.room,
-                              task_id=run.task_id, run_id=run.run_id, pr_url=run.pr.url,
-                              sha=full_sha(run.publication or {}), notice=run.pr.notice)
 
 
 async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,

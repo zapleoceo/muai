@@ -11,7 +11,6 @@ from test_office_broker_publication import (
     PR_URL,
     REPO,
     SHA,
-    _owner_online,
     _requests,
     _running,
     _task,
@@ -30,7 +29,6 @@ REPORT = "**Ночное обновление каталога не реализ
 
 @pytest.mark.parametrize("prefix", ["", "x" * 1600 + " "])
 async def test_incomplete_handoff_stays_blocked_without_pr_or_repeat(sqlite_db, env, github, monkeypatch, prefix):
-    await _owner_online(monkeypatch)
     monkeypatch.setattr(broker_runs, "full_ci", lambda *_: pytest.fail("no CI hand-in"))
     monkeypatch.setenv(broker_pr.REPOS_ENV, "office=" + REPO)
     seen = []

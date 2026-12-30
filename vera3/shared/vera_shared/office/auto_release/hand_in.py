@@ -9,9 +9,9 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.auto_release.cards import lease
 from vera_shared.office.auto_release.config import pull_of
+from vera_shared.office.auto_release.queue import last_hand_in, releasable, return_remarked, waits
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_instructions import PROPOSED
-from vera_shared.office.executors.broker_release_queue import last_hand_in, waits
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.room import qa, release_queue
 from vera_shared.room.task_errors import TaskBusy
@@ -25,12 +25,14 @@ async def _take(task_id: str) -> None:
     async with get_session() as s:
         row = await _locked(s, ACCESS_ROOM, task_id)
         if row is None or not waits(row) or PROPOSED in (row.note or ""):
-            return  # неприменённый патч применяет человек
+            return  # патч сначала нужно применить и сдать новым SHA
         past = await pickup_returns(s, row.room, row.task_id)
         if not release_queue.queued(row) and not (past.submitted and await last_hand_in(s, row.room, row.task_id)):
             return  # отпустил её уже не серверный исполнитель, например сам выпуск с остатком работы
         pull = pull_of(past.handed.pr) if past.handed and past.by_broker else None
         if pull is None:
+            return
+        if not await releasable(s, row) or await return_remarked(s, row):
             return
         await qa._guard(s, row)
         if not await attestation_for(s, row.room, row.task_id):

@@ -1,5 +1,5 @@
 """Did the pushed branch change files that instruct agents, or carry a patch of protected files?
-Then a person reads it before the merge.
+Protected patches must be applied before the merge.
 
 The broker refuses agent notes such as CLAUDE.md, but those only point to ordinary documents, which
 a run may change. The broker reports just the number of files, so the list is read from GitHub by
@@ -24,8 +24,7 @@ INSTRUCTION_FILES = {name.casefold(): name for name in (
     "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", "GEMINI.md")}
 #: GitHub returns no more files for one comparison
 MAX_COMPARED = 300
-UNCHECKED = ("Список изменённых файлов проверить не удалось: до слияния человек должен посмотреть, "
-             "не меняются ли инструкции для агентов")
+UNCHECKED = "Список изменённых файлов проверить не удалось"
 _SHA = re.compile(r"[0-9a-f]{40}")
 PROPOSED = "Служебные файлы предложены патчем"
 
@@ -63,11 +62,6 @@ def _patches(files: Any) -> list[str]:
                   and item.get("status") != "removed" and PROPOSED_PATCH.fullmatch(item["filename"]))
 
 
-def read_first(names: list[str]) -> str:
-    return (f"Меняет инструкции для агентов ({', '.join(names)}): до слияния их должен прочитать "
-            "человек")
-
-
 def _changed(files: Any) -> set[str] | None:
     """Known names only: a path is the run's own text and is not repeated."""
     if not isinstance(files, list) or not files:
@@ -103,7 +97,7 @@ async def review_notice(client: httpx.AsyncClient, repo_url: str,
             return unknown
         if _only_handoff(files):
             return NeedsRework("Вместо реализации передана только записка docs/handoff")
-    lines = [read_first(sorted(found))] if found else []
+    lines: list[str] = []
     if patches := _patches(files):
         lines.append(apply_first(patches))
     if not found and (found is None or len(files or ()) >= MAX_COMPARED):

@@ -17,6 +17,7 @@ from dashboard.console import (
 )
 from dashboard.console.department import roles, routing, store, worker
 from dashboard.console.studio_team import state as st
+from office_qa_legacy import legacy_review  # noqa: F401
 from sqlalchemy import select
 from test_office_qa_role import BASE, CHOICE, REPO, SHA, TREE, file, pull, run
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow

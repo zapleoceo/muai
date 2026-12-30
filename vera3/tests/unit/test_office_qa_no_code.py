@@ -81,9 +81,10 @@ async def test_service_and_empty_reason_cannot_confirm(sqlite_db):
 
 
 @pytest.mark.asyncio
-async def test_refused_after_pr_submission(sqlite_db):
+@pytest.mark.parametrize("method", ["submit", "hand_in"])
+async def test_refused_after_pr_submission(sqlite_db, method):
     await setup_dev(sqlite_db)
-    await qa_submit.submit(**HELD, repo="muai", pr=12, sha=SHA)
+    await getattr(qa_submit, method)(**HELD, repo="muai", pr=12, sha=SHA)
     with pytest.raises(tasks.TaskBusy, match="сдан PR"):
         await confirm()
     # Even if PM marks the card again, an earlier PR still needs an ordinary code review.
@@ -130,11 +131,11 @@ async def test_incident_reference_with_independent_confirmation(sqlite_db, kind)
 
 
 @pytest.mark.asyncio
-async def test_pr_after_confirmation_opens_a_code_review(sqlite_db):
+async def test_pr_after_confirmation_goes_to_server_release(sqlite_db):
     await setup_dev(sqlite_db)
     await confirm()
-    submitted = await qa_submit.submit(**HELD, repo="muai", pr=12, sha=SHA)
-    assert submitted["status"] == "qa_submitted"
-    assert [i["revision"] for i in await qa_queue.pending("main")] == [submitted["revision"]]
+    submitted = await qa_submit.hand_in(**HELD, repo="muai", pr=12, sha=SHA)
+    assert submitted["status"] == "qa_not_required"
+    assert not await qa_queue.pending("main")
     with pytest.raises(tasks.TaskBusy, match="сдан PR"):
         await confirm()

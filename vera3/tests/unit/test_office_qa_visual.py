@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 from dashboard.console import office_qa_github
 from dashboard.console import office_qa_visual as visual
+from office_qa_legacy import legacy_review  # noqa: F401
 from test_office_qa_engine import (
     answer,
     card,

@@ -1,7 +1,6 @@
 """Выпуск без человека по зелёному CI: слияние, выкладка, закрытие карточки, отмена и возврат с причиной."""
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from dataclasses import replace
@@ -30,7 +29,7 @@ from vera_shared.office.auto_release import (
     undo,
     words,
 )
-from vera_shared.office.auto_release.config import ENV, RULES, rule_for
+from vera_shared.office.auto_release.config import RULES, rule_for
 from vera_shared.office.auto_release.outside import OUTSIDE
 from vera_shared.office.executors import broker_pr, broker_runs
 from vera_shared.office.executors.broker_returns import pickup_returns
@@ -43,6 +42,7 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
+ENV = "OFFICE_AUTO_RELEASE"
 SHA, MERGE, OLD = "a" * 40, "d" * 40, "f" * 40
 UNDO, LATER = "b" * 40, "7" * 40
 
@@ -708,7 +708,7 @@ async def test_owner_pause_stops_the_merge(sqlite_db, hub) -> None:
     assert hub.calls == [] and (await _card(sqlite_db)).lease_holder == NAME
 
 
-@pytest.mark.parametrize("case", ["off", "other_repo", "other_pr", "merged_by_hand", "draft", "resumed", "older_ref",
+@pytest.mark.parametrize("case", ["merged_by_hand", "draft", "resumed", "older_ref",
                                   "personal"])
 async def test_what_the_server_does_not_release(sqlite_db, hub, monkeypatch, case) -> None:
     url = "https://github.com/zapleoceo/{}/pull/7"
@@ -716,9 +716,7 @@ async def test_what_the_server_does_not_release(sqlite_db, hub, monkeypatch, cas
     await _handed(sqlite_db, refs=refs if case == "older_ref" else None,
                   project="personal" if case == "personal" else "muai")
     hub.run("success")
-    if case in ("off", "other_repo", "other_pr"):
-        monkeypatch.setenv(ENV, {"off": "", "other_repo": "AIbroker", "other_pr": "muai#8"}[case])
-    elif case == "merged_by_hand":
+    if case == "merged_by_hand":
         hub.pr.update(merged=True, state="closed")
     elif case == "draft":
         hub.pr["draft"] = True
@@ -781,7 +779,7 @@ async def test_a_pr_outside_the_release_is_linked_and_never_reviewed(sqlite_db, 
     await _held(sqlite_db)
     answers = [await _submit(), await _submit()]
     assert {a["status"] for a in answers} == {"qa_not_required"}
-    assert {"release" in a for a in answers} == {rule in ("muai", "muai#7")}
+    assert {"release" in a for a in answers} == {True}
     assert not await _qa_events(sqlite_db)
     assert [r["ref"].rpartition("/")[2] for r in (await _card(sqlite_db)).refs or ()] == ["7"]
     assert [e.data["sha"] for e in await _events(sqlite_db, "metadata_updated")] == [SHA, SHA]
@@ -882,26 +880,6 @@ async def test_next_pr_is_released_in_the_same_card_which_closes_after_both(sqli
     assert [e.data["pr"] for e in await _events(sqlite_db, "metadata_updated") if e.data.get("step") == "deployed"] == [7, 8]
 
 
-async def test_next_pr_outside_the_release_rule_does_not_keep_the_card(sqlite_db, quick, monkeypatch) -> None:
-    monkeypatch.setenv("OFFICE_AUTO_RELEASE", "muai#7")
-    deploy = await _waits_for_deploy(sqlite_db, quick)
-    await _next_pr(quick)
-    await qa_submit.hand_in(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=9, sha=UNDO)
-    now = cards.utc_naive_now()
-    monkeypatch.setattr(cards, "utc_naive_now", lambda: now)
-    await _ticks(quick, 2)
-    assert (await _card(sqlite_db)).lease_holder == NAME
-    assert (await _steps(sqlite_db)).count("dropped") == 2
-    told = [m.body for m in await _messages(sqlite_db) if m.status == "request"]
-    assert len(told) == 2
-    assert all(any(body.startswith(f"{words.RETURN} PR #{pr}") for body in told) for pr in (8, 9))
-    deploy.update(status="completed", conclusion="success")
-    await _ticks(quick, 3)
-    card = await _card(sqlite_db)
-    assert card.status == "open" and card.lease_holder is None
-    assert "PR #8" in card.note and "PR #9" in card.note and "нет действующего правила автовыпуска" in card.note
-    assert MERGE in card.note
-    assert quick.calls == ["merge"]
 
 
 @pytest.mark.parametrize("second_red", [False, True])
@@ -1084,23 +1062,6 @@ async def test_server_developer_card_without_a_ci_wait_is_taken_once(
     assert card.status == "blocked" and card.lease_holder is None and "вторая часть" in card.note
 
 
-@pytest.mark.parametrize("value", [""])
-async def test_empty_switch_touches_neither_the_base_nor_github(monkeypatch, value) -> None:
-    monkeypatch.delenv(ENV, raising=False)
-    if value is not None:
-        monkeypatch.setenv(ENV, value)
-    touched = []
-
-    async def slept(_: float) -> None:
-        raise asyncio.CancelledError
-
-    monkeypatch.setattr(loop, "get_engine", lambda: touched.append("base"))
-    monkeypatch.setattr(loop, "_token", lambda: touched.append("token"))
-    monkeypatch.setattr(loop.asyncio, "sleep", slept)
-    with pytest.raises(asyncio.CancelledError):
-        await loop.run_forever()
-    await loop.tick()
-    assert touched == []
 
 
 @pytest.mark.parametrize("holder", [None, "claude", "broker-claude"])
@@ -1112,11 +1073,6 @@ async def test_every_other_lease_keeps_its_files_as_before(sqlite_db, holder) ->
         assert [row.task_id for row in await in_work(s, "main", utc_naive_now(), "muai")] == ["t1"]
 
 
-async def test_switch_names_repositories_and_single_prs(monkeypatch) -> None:
-    monkeypatch.setenv(ENV, "sniffer#320, muai, chess, sim, AIbroker#x")
-    assert rule_for("muai", 1) and rule_for("sniffer", 320)
-    assert rule_for("sim", 321)
-    assert not (rule_for("chess", 1) or rule_for("AIbroker", 1) or rule_for(None, None))
 
 
 async def test_owner_never_gets_technical_words() -> None:
@@ -1124,9 +1080,75 @@ async def test_owner_never_gets_technical_words() -> None:
     assert words.result([], "PR 12: fix") == words.PLAIN
 
 
-async def test_academy_is_enabled_by_default_and_explicit_configuration_wins(monkeypatch) -> None:
-    monkeypatch.delenv(ENV, raising=False)
-    assert rule_for("academy", 23) == RULES["academy"]
-    assert rule_for("muai", 1) is None
-    monkeypatch.setenv(ENV, "muai")
-    assert rule_for("academy", 23) is None and rule_for("muai", 1) == RULES["muai"]
+
+
+@pytest.mark.parametrize("value", [None, "", "muai#7", "academy", "unknown"])
+async def test_every_repository_is_released_regardless_of_legacy_switch(monkeypatch, value) -> None:
+    if value is None:
+        monkeypatch.delenv(ENV, raising=False)
+    else:
+        monkeypatch.setenv(ENV, value)
+    for repo, rule in RULES.items():
+        assert rule_for(repo, 23) == rule
+    assert rule_for("unknown", 1) is None
+    assert rule_for(None, None) is None
+
+
+@pytest.mark.parametrize("repo", ["academy", "muai"])
+@pytest.mark.parametrize("legacy", ["", "muai#999"])
+async def test_documentation_hand_in_reaches_done_without_a_person(
+        sqlite_db, hub, monkeypatch, repo, legacy) -> None:
+    from vera_shared.office.executors.broker_instructions import review_notice
+
+    monkeypatch.setenv(ENV, legacy)
+    monkeypatch.setenv("OFFICE_BROKER_RELEASE_OWNER", "offline-laptop")
+    hub = Hub(repo)
+    filename = "vera3/docs/conventions.md" if repo == "muai" else "docs/release.md"
+    compare = httpx.MockTransport(lambda _: httpx.Response(200, json={"files": [{"filename": filename}]}))
+    async with httpx.AsyncClient(transport=compare) as client:
+        notice = await review_notice(client, "https://api.github.com/repos/zapleoceo/" + repo,
+                                     {"base_sha": OLD, "head_sha": SHA})
+    assert notice is None
+    hub.files = [filename]
+    await _held(sqlite_db, project=repo)
+    result = await qa_submit.hand_in(room="main", task_id="t1", agent="claude", fencing_token=1,
+                                    repo=repo, pr=7, sha=SHA)
+    assert result["status"] == "qa_not_required"
+    if repo == "academy":
+        run = hub.run(None)
+        await _ticks(hub, 2)
+        assert hub.calls == []
+        run.update(status="completed", conclusion="success")
+    await _ticks(hub, 4)
+    card = await _card(sqlite_db)
+    assert card.status == "done" and hub.calls == ["merge"]
+    assert await _steps(sqlite_db) == ["merging", "merged", "deployed"]
+    assert await _events(sqlite_db, "qa_submitted") == []
+    assert not [m for m in await _messages(sqlite_db) if m.message_id.startswith("office-release:")]
+
+
+async def test_legacy_direct_academy_submission_is_recovered_without_a_recipient(
+        sqlite_db, pickup, github, monkeypatch) -> None:  # noqa: F811
+    async def opened(*_) -> broker_pr.PullRequest:
+        return broker_pr.PullRequest("https://github.com/zapleoceo/academy/pull/833")
+
+    monkeypatch.setenv(ENV, "")
+    monkeypatch.setattr(broker_runs, "open_pull_request", opened)
+    await _handed_in(sqlite_db)
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(project="academy", note="Выпуск никому не передан: ноутбук выключен"))
+        await s.commit()
+    await hand_in.sweep()
+    await hand_in.sweep()
+    (release,) = await cards.releases()
+    assert release.rule.repo == "academy" and release.pr == 833 and release.ours
+    assert len(await _events(sqlite_db, "claimed")) == 2
+
+
+@pytest.mark.parametrize("project", ["muai", "vera", "вера", "Office"])
+async def test_project_aliases_submit_the_same_repository(sqlite_db, project) -> None:
+    await _held(sqlite_db, project=project)
+    result = await _submit()
+    assert result["status"] == "qa_not_required"
+    (release,) = await cards.releases()
+    assert release.rule.repo == "muai" and release.pr == 7

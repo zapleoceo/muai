@@ -2,6 +2,7 @@
 import httpx
 import pytest
 from dashboard.console import office_qa_github
+from office_qa_legacy import legacy_review  # noqa: F401
 from sqlalchemy import select
 from test_office_qa_engine import (  # noqa: F401
     answer,

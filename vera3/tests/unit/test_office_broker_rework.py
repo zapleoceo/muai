@@ -261,7 +261,7 @@ async def test_handed_branch_is_read_from_an_older_release_note(sqlite_db, picku
     assert (handed.pr, handed.branch, handed.sha) == (PR, "office/t1-2", "b" * 40)
 
 
-async def test_real_qa_refusal_and_release_give_one_run(sqlite_db, pickup) -> None:  # noqa: F811
+async def test_real_qa_refusal_and_release_give_one_run(sqlite_db, pickup, monkeypatch) -> None:  # noqa: F811
     """Те же события пишут сами функции комнаты: захват, сдача в ОТК, отказ, освобождение."""
     from vera_shared.room import (
         qa_submit,
@@ -271,6 +271,7 @@ async def test_real_qa_refusal_and_release_give_one_run(sqlite_db, pickup) -> No
         task_take,
     )
 
+    monkeypatch.setattr(qa_submit, "rule_for", lambda repo, pr: None)
     ex, broker = await _submitted_card(sqlite_db)
     async with sqlite_db() as s:
         await s.execute(update(RoomTaskRow).values(status="blocked"))

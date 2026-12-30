@@ -18,7 +18,7 @@ def test_system_review_keeps_the_recommended_class(project, level, model):
 
 
 @pytest.mark.asyncio
-async def test_holder_can_start_review_without_pm(sqlite_db):
+async def test_holder_submits_to_server_release_without_pm(sqlite_db):
     await tasks.open_task(**KEY, title="Fix", project="muai", agent="dot", paths=None)
     await tasks.claim(**KEY, agent="dot", lease_seconds=900)
     async with sqlite_db() as db:
@@ -28,11 +28,11 @@ async def test_holder_can_start_review_without_pm(sqlite_db):
         await qa_submit.submit(**HELD, repo="sniffer", pr=12, sha=SHA)
     for _ in range(2):
         result = await qa_submit.submit(**HELD, repo="muai", pr=12, sha=SHA)
-        assert result["status"] == "qa_submitted"
+        assert result["status"] == "qa_not_required"
     async with sqlite_db() as db:
         events = await db.scalars(select(Event.kind).where(Event.kind.like("qa_%")).order_by(Event.id))
-        assert list(events) == ["qa_required", "qa_submitted"]
-    assert await qa_queue.pending("main")
+        assert list(events) == ["qa_required"]
+    assert not await qa_queue.pending("main")
     assert (await tasks.release(**HELD, status="done", note="готово"))["status"] == "done"
 
 

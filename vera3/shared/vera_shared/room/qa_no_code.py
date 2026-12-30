@@ -1,10 +1,11 @@
 """Closing without code: another agent confirms the work needed no code change and no PR."""
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
+from vera_shared.office.auto_release import HAND_IN
 from vera_shared.redact_view import redact_view
 from vera_shared.room.qa import WORKER, _guard, _write, latest
 from vera_shared.room.qa_independence import require_independent, reviewer_of
@@ -39,9 +40,11 @@ async def confirm_no_code(*, room, task_id, reviewer, reason, instance=None):
         if (previous.data or {}).get("qa_required") is False:
             return {"status": "qa_not_required"}
         submitted = await db.scalar(select(Event.id).where(
-            Event.room == row.room, Event.task_id == row.task_id, Event.kind == "qa_submitted").limit(1))
+            Event.room == row.room, Event.task_id == row.task_id,
+            or_(Event.kind == "qa_submitted",
+                (Event.kind == "metadata_updated") & (Event.data["action"].as_string() == HAND_IN))).limit(1))
         if previous.kind != "qa_required" or submitted:
-            raise TaskBusy("По карточке уже сдан PR. Нужен обычный ОТК кода, "
+            raise TaskBusy("По карточке уже сдан PR. Дождитесь его выпуска, "
                            "подтверждение без кода недоступно.")
         await _guard(db, row)
         if _confirmed(previous, row):

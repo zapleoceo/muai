@@ -6,6 +6,7 @@ import json
 import pytest
 from dashboard.console import office_qa as role
 from dashboard.console.department.roles import Answer
+from office_qa_legacy import legacy_review  # noqa: F401
 from vera_shared.room import (
     qa,
     qa_queue,

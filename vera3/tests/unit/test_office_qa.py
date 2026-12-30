@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from office_qa_legacy import legacy_review  # noqa: F401
 from sqlalchemy import select
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.llm import subscription_route, usage_receipts

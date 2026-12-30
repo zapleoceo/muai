@@ -16,7 +16,6 @@ from test_office_broker_publication import (  # noqa: F401
     _ended,
     _grant,
     _not_rerun,
-    _owner_online,
     _requests,
     _running,
     _task,
@@ -28,7 +27,6 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.executors import (
     broker_pr,
-    broker_release,
     broker_runs,
     broker_stop,
     broker_submit,
@@ -390,44 +388,10 @@ async def test_registered_repository_matches_in_any_case(sqlite_db, env) -> None
     assert broker.cancelled == [] and ("main", "t1") in ex.runs
 
 
-async def test_release_is_requested_only_for_a_free_card(
-        sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
-    await _owner_online(monkeypatch)
-    seen: list[tuple] = []
-
-    async def spy(**kw) -> bool:
-        task = await _task(sqlite_db)
-        seen.append((kw["owner"], task.status, task.lease_holder))
-        return True
-
-    monkeypatch.setattr(broker_runs, "request_release", spy)
-    ex, _ = await _completed(sqlite_db)
-    await ex.pump()
-    assert seen == [(OWNER, "blocked", None)]
 
 
-async def test_failed_release_request_is_visible_on_the_card(
-        sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
-    async def broken(**_):
-        raise RuntimeError("private detail")
-
-    await _owner_online(monkeypatch)
-    monkeypatch.setattr(broker_release, "post_message", broken)
-    ex, _ = await _completed(sqlite_db)
-    await ex.pump()
-    task = await _task(sqlite_db)
-    assert task.note.startswith(f"Запрос на выпуск для {OWNER} не подтверждён. PR {PR_URL}")
-    assert "private detail" not in task.note and ex.runs == {}
 
 
-async def test_release_owner_without_project_access_is_named(
-        sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
-    await _owner_online(monkeypatch)
-    ex, _ = await _completed(sqlite_db)
-    await _grant(PRINCIPAL)
-    await ex.pump()
-    assert f"у {OWNER} нет допуска к проекту office" in (await _task(sqlite_db)).note
-    assert await _requests(sqlite_db) == []
 
 
 @pytest.mark.parametrize("ends", [True, False])

@@ -4,7 +4,7 @@
 (vera_shared.room.release_queue), а просроченная карточка попадает в «застряли». `RemarkWatch.poke` раз в минуту
 смотрит карточки очереди и сданные карточки без ожидания. Замечание сообщением или BLOCK на GitHub возвращает карточку
 тому, кто сдал работу, с текстом замечания. Новых прав ни то, ни другое не даёт: отправитель обязан уже иметь
-допуск к проекту, а брать и сливать работу по-прежнему может только получатель выпуска."""
+допуск к проекту, а слияние выполняет серверный выпуск по проверенному CI."""
 from __future__ import annotations
 
 import logging
@@ -22,7 +22,6 @@ from vera_shared.office.executors.broker_alerts import post_alert
 from vera_shared.office.executors.broker_ci_github import block_remarks
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
-from vera_shared.office.executors.broker_release import MAX_NOTE
 from vera_shared.office.executors.broker_return_kinds import (
     REWORK_LIMIT,
     REWORK_NOTE,
@@ -44,6 +43,7 @@ from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 
+MAX_NOTE = 4000
 QUEUED = "release_queued"
 WHY = "замечания проверяющего пришли сообщением"
 WHY_GITHUB = "проверяющий остановил PR на GitHub"

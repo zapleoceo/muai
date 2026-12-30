@@ -1,6 +1,7 @@
 """The server reviewer reads the whole diff of the exact revision or names why it cannot. Never a pass on doubt."""
 import httpx
 import pytest
+from office_qa_legacy import legacy_review  # noqa: F401
 from sqlalchemy import select
 from vera_mcp import qa_tools, qa_worker
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow

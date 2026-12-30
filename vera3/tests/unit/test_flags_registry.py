@@ -86,8 +86,6 @@ def test_an_empty_value_is_the_default_except_for_lists() -> None:
     assert flags.number("FINANCIER_NIGHT_HOUR", {"FINANCIER_NIGHT_HOUR": " "}) == 3
     assert flags.text("OFFICE_SELF_PICKUP", {}) == "muai,academy"
     assert flags.text("OFFICE_SELF_PICKUP", {"OFFICE_SELF_PICKUP": ""}) == ""
-    assert flags.text("OFFICE_AUTO_RELEASE", {}) == "academy"
-    assert flags.text("OFFICE_AUTO_RELEASE", {"OFFICE_AUTO_RELEASE": ""}) == ""
     assert flags.optional_text("GMAIL_MARK_READ_EXACT", {}) is None
     assert flags.optional_text("GMAIL_MARK_READ_EXACT", {"GMAIL_MARK_READ_EXACT": ""}) == ""
 

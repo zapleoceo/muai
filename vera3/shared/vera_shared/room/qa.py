@@ -57,7 +57,7 @@ def system_repo(project: str | None) -> str | None:
     return SYSTEM_REPOS.get((project or "").strip().casefold())
 
 
-Repository = Literal["muai", "AIbroker", "sniffer", "veranda_my"]
+Repository = Literal["muai", "AIbroker", "sniffer", "veranda_my", "sim", "academy", "zapleo.com", "Webworms"]
 REPOS = get_args(Repository)
 SHA = re.compile("[0-9a-f]{40}")
 

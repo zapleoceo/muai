@@ -25,14 +25,12 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow  # noqa: E402
 from vera_shared.office.executors import (  # noqa: E402
     broker_branch,
     broker_pr,
-    broker_release,
     broker_runs,
 )
 from vera_shared.office.executors.broker_instructions import (  # noqa: E402
     PROPOSED,
     UNCHECKED,
     apply_first,
-    read_first,
     review_notice,
 )
 from vera_shared.office.executors.broker_pr import PullRequest  # noqa: E402
@@ -106,12 +104,6 @@ async def _requests(db) -> list[RoomMessageRow]:
             RoomMessageRow.message_id.startswith("office-release:")))).scalars())
 
 
-async def _owner_online(monkeypatch) -> None:
-    from vera_shared.room.lease_instances import register_instance
-
-    monkeypatch.setenv(broker_release.OWNER_ENV, OWNER)
-    await register_instance(principal=OWNER, label="Release", session="release-1",
-                            client_info={"executor_model": "claude-sonnet-5-5"})
 
 
 async def test_only_generated_ids_become_public() -> None:
@@ -141,58 +133,10 @@ async def test_commit_message_carries_no_card_text(sqlite_db, env) -> None:  # n
     assert req.publish_message == publish_message("t1") == f"office {public_ref('t1')}"
 
 
-async def test_completed_run_opens_a_pr_and_asks_the_release_owner_once(
-        sqlite_db, env, opened, monkeypatch) -> None:  # noqa: F811
-    await _owner_online(monkeypatch)
-    ex, broker = await _completed(sqlite_db)
-    real, failures = broker_runs.release_run, [RuntimeError("database")]
-
-    async def flaky(*args, **kw) -> None:
-        if failures:
-            raise failures.pop()
-        await real(*args, **kw)
-
-    monkeypatch.setattr(broker_runs, "release_run", flaky)
-    await ex.pump()
-    assert ("main", "t1") in ex.runs and (await _task(sqlite_db)).lease_holder == PRINCIPAL
-    await ex.pump()
-    task = await _task(sqlite_db)
-    assert (task.status, task.lease_holder, ex.runs) == ("blocked", None, {})
-    assert task.note.startswith(f"PR {PR_URL}, ветка {BRANCH}, SHA {SHA}. "
-                                f"Запрос на выпуск получит {OWNER} после освобождения")
-    assert opened == [(BRANCH, "main", "t1")]
-    assert len(broker.submitted) == 1 and broker.cancelled == []
-    (msg,) = await _requests(sqlite_db)
-    assert (msg.from_agent, msg.to_agent, msg.task_id, msg.status) == (
-        PRINCIPAL, OWNER, "t1", "request")
-    assert all(text in msg.body for text in (PR_URL, "t1", SHA))
 
 
-async def test_release_request_is_idempotent(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
-    from office_e4_synthetic import open_task
-
-    await _owner_online(monkeypatch)
-    await open_task(sqlite_db, "t1")
-    args = {"owner": OWNER, "sender": PRINCIPAL, "room": "main", "task_id": "t1", "run_id": 101,
-            "pr_url": PR_URL, "sha": SHA}
-    assert await broker_release.request_release(**args)
-    assert await broker_release.request_release(**args)
-    assert len(await _requests(sqlite_db)) == 1
 
 
-@pytest.mark.parametrize(("owner", "line"), [
-    ("", "OFFICE_BROKER_RELEASE_OWNER не задан"), ("broker-codex", "не задан"),
-    (OWNER, f"{OWNER} сейчас не на связи"),
-])
-async def test_missing_release_owner_is_visible_on_the_card(
-        sqlite_db, env, opened, monkeypatch, owner, line) -> None:  # noqa: F811
-    monkeypatch.setenv(broker_release.OWNER_ENV, owner)
-    ex, _ = await _completed(sqlite_db)
-    await ex.pump()
-    task = await _task(sqlite_db)
-    assert task.status == "blocked" and PR_URL in task.note
-    assert "Выпуск никому не передан" in task.note and line in task.note
-    assert await _requests(sqlite_db) == []
 
 
 async def test_error_while_opening_the_pr_keeps_the_run_completed(
@@ -380,10 +324,10 @@ async def test_reason_of_the_refusal_survives_the_lookup(github, status, lookup,
 @pytest.mark.parametrize(("answer", "notice"), [
     ((200, {"files": [{"filename": "src/a.py"}]}), None),
     ((200, {"files": [{"filename": "VERA.md"}, {"filename": "vera3/tests/conftest.py"}]}),
-     read_first(["VERA.md", "conftest.py"])),
+     None),
     ((200, {"files": [{"filename": "docs/old.md",
                        "previous_filename": "vera3/docs/conventions.md"}]}),
-     read_first(["conventions.md"])),
+     None),
     ((200, {"files": [{"filename": f"src/{n}.py"} for n in range(300)]}), UNCHECKED),
     ((200, {"files": []}), UNCHECKED), ((200, []), UNCHECKED), ((404, {}), UNCHECKED),
     ("timeout", UNCHECKED),
@@ -408,26 +352,11 @@ async def test_changed_instructions_are_named_in_the_pull_request(github, answer
     assert pr == PullRequest(PR_URL, notice=notice)
     (body,) = bodies
     assert body == pull_request_body("t1", notice)
-    assert ("инструкции для агентов" in body) is (notice is not None)
-    assert f"карточка `{public_ref('t1')}`" in body and "нужна проверка перед слиянием." in body
+    assert "должен прочитать человек" not in body
+    assert f"карточка `{public_ref('t1')}`" in body and "перед слиянием нужен зелёный CI." in body
     assert OWNER not in body and "DOT" not in body
 
 
-async def test_card_and_release_request_name_the_changed_instructions(
-        sqlite_db, env, monkeypatch) -> None:  # noqa: F811
-    notice = read_first(["VERA.md"])
-
-    async def with_notice(*_) -> PullRequest:
-        return PullRequest(PR_URL, notice=notice)
-
-    await _owner_online(monkeypatch)
-    monkeypatch.setattr(broker_runs, "open_pull_request", with_notice)
-    ex, _ = await _completed(sqlite_db)
-    await ex.pump()
-    assert (await _task(sqlite_db)).note.startswith(
-        f"PR {PR_URL}, ветка {BRANCH}, SHA {SHA}. {notice}. ")
-    (msg,) = await _requests(sqlite_db)
-    assert notice in msg.body
 
 UNCONFIRMED = "workspace_publish_unconfirmed"
 
@@ -610,7 +539,7 @@ async def test_a_continued_branch_keeps_its_open_pull_request(github, state) -> 
     pr = await broker_pr.open_pull_request(
         {**PUBLISHED, "branch": "office/vera3/run-4", "base_sha": "a" * 40, "head_sha": SHA},
         "office/vera3/run-4", "t1", old, transport=httpx.MockTransport(handler))
-    assert compared == [f"{'c' * 40}...{SHA}"] and pr.notice == read_first(["VERA.md"])
+    assert compared == [f"{'c' * 40}...{SHA}"] and pr.notice is None
     if state == "open":
         assert pr.url == old and sent == []
     else:
@@ -655,7 +584,7 @@ async def test_a_patch_of_protected_files_is_named_for_the_reviewer() -> None:
     said = await notice([{"filename": patch, "status": "added"}])
     assert said == apply_first([patch]) and said.startswith(PROPOSED)
     assert await notice([{"filename": patch, "status": "added"}, {"filename": "VERA.md"}]) == (
-        f"{read_first(['VERA.md'])}. {apply_first([patch])}")
+        apply_first([patch]))
     assert await notice([{"filename": patch, "status": "removed"}]) is None
     assert await notice([{"filename": "office-proposed/notes.patch"}]) is None
 
