@@ -20,7 +20,7 @@ from vera_shared.room.task_view import task_dict
 from vera_shared.room.work_start import BATCH, CLAIMS
 
 #: a waiting card is free again this long after the last sign of life of its session
-WAIT_LEASE = timedelta(minutes=30)
+WAIT_LEASE = timedelta(minutes=15)
 RULE = ("Карточку с непустым after начинайте только после названных в нём: их файлы общие или не указаны. Не отдавайте "
         "такие карточки параллельным субагентам. Продление или отчёт по одной карточке бережёт аренду остальных. "
         "Ненужную карточку сразу верните через room_task_release со status=open и причиной в note, остальные останутся у вас.")
@@ -101,23 +101,6 @@ def turn_began(at: datetime, mates: Iterable[tuple[str, datetime]]) -> datetime:
     # the first parking counts, not the last: parking one card again and again must not silence the others
     parked = min((when for kind, when in later if kind == "waiting"), default=at)
     return max([at, parked, *(when for kind, when in later if kind in _ENDS)])
-
-
-async def turn(s: AsyncSession, row: RoomTaskRow, batch: str, now: datetime) -> datetime | None:
-    """Since when the session leads this card of its batch. None: the card waits, so nobody asks about it."""
-    task, event = RoomTaskRow, RoomTaskEventRow
-    held = (await s.execute(_in_hand(row, batch, now, task.task_id, task.last_progress_at, task.waiting_until).where(
-        task.status == "in_progress"))).all()
-    current = led(held, now)
-    if current is None or current.task_id != row.task_id:
-        return None
-    claim = aliased(event)
-    mates = await s.execute(select(event.kind, event.at).join(claim, and_(
-        claim.room == event.room, claim.task_id == event.task_id, claim.fencing_token == event.fencing_token,
-        claim.kind.in_(CLAIMS), claim.data[BATCH].as_string() == batch)).where(
-            event.room == row.room, event.task_id != row.task_id, event.at >= current.at,
-            event.kind.in_((*_ENDS, "waiting"))))
-    return turn_began(current.at, mates.all())
 
 
 async def declined_by(s: AsyncSession, room: str, instance_id: str, after: datetime) -> set[str]:

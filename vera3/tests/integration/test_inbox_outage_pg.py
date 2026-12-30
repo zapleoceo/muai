@@ -13,7 +13,7 @@ from sqlalchemy.dialects import postgresql
 from test_inbox_live_path_pg import MIGRATIONS, Queue, _arrive, conn  # noqa: F401
 from test_inbox_resilience_pg import Dead, _pass
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.inbox import jobs, limits
+from vera_shared.inbox import jobs
 from vera_shared.inbox import receipt_store as store
 from vera_shared.timeutil import utc_naive_now
 
@@ -45,10 +45,10 @@ async def test_one_card_for_the_whole_outage_that_closes_itself(conn):  # noqa: 
     [card] = await conn.fetch(CARDS, "vera-model-outage-%")
     assert card["status"] == "open" and "ждут: 1" in card["next_action"] and "среду" not in card["next_action"]
 
-    # The attempts of the input end during the outage: no second card, and the end of the outage starts it again.
-    await _older(key, rechecks=limits.RECHECKS.tries)
+    # An outage keeps the input queued, without a second incident card.
+    await _older(key, rechecks=100)
     await _pass(Dead())
-    assert (await st.find(jobs.INPUT, key))["state"] == "failed"
+    assert (await st.find(jobs.INPUT, key))["state"] == "fallback"
     await _check()
     assert not await conn.fetch(CARDS, "vera-inflow-stuck-%")
 

@@ -101,7 +101,7 @@ async def test_related_cards_come_with_a_manifest(sqlite_db, on) -> None:  # noq
 async def test_every_project_has_batches_and_independent_ones_go_in_parallel(sqlite_db, on, project) -> None:  # noqa: F811
     """Neither of the lists of projects names these: they decide how cards are handed out, not what goes together."""
     others = [_card(key, project, priority=3, refs=OTHER_PR) for key in ("b1", "b2")]
-    await _add(sqlite_db, *_family(2, project=project), *others, _card("held", project, recovery_hold=True, refs=PR))
+    await _add(sqlite_db, *_family(2, project=project), *others, _card("held", project, status="blocked", refs=PR))
     server = await _join("Server", "broker-claude")
     assert await _next("broker-claude", server) is None  # a batch opens no project to a server executor
     first, second = await _ask(await _join("One")), await _ask(await _join("Two"))
@@ -147,10 +147,10 @@ async def test_without_the_argument_one_card_is_given(sqlite_db, on) -> None:  #
 
 
 async def test_the_server_limits_the_number(sqlite_db, on) -> None:  # noqa: F811
-    assert [batch_limit(n) for n in (1, 2, 4, 100)] == [1, 2, MAX_CARDS, MAX_CARDS]
-    await _add(sqlite_db, *_family(7))
+    assert [batch_limit(n) for n in (1, 2, 4, 100)] == [1, 2, 4, MAX_CARDS]
+    await _add(sqlite_db, *_family(MAX_CARDS + 3))
     assert len(_ids(await _ask(await _join("One"), batch=100))) == MAX_CARDS
-    assert _ids(await _ask(await _join("Two"), batch=1)) == ["a5"]
+    assert _ids(await _ask(await _join("Two"), batch=1)) == [f"a{MAX_CARDS + 1}"]
 
 
 async def test_the_retry_shows_the_same_batch(sqlite_db, on) -> None:  # noqa: F811
@@ -163,7 +163,7 @@ async def test_the_retry_shows_the_same_batch(sqlite_db, on) -> None:  # noqa: F
 
 
 @pytest.mark.parametrize("fields", [
-    {"status": "blocked"}, {"recovery_hold": True}, {"depends_on": ["gone"]}, {"depends_on": ["a1"]},
+    {"status": "blocked"}, {"depends_on": ["gone"]}, {"depends_on": ["a1"]},
     {"waiting_until": FAR}, {"waiting_decision_owner": "owner"}, {"pending_handoff_to": "codex"},
     {"auto_pickup": False}, {"personal": True}, {"project": "sinos"}, {"refs": [*PR, *JIRA]}, {"key": "sintos-9"},
 ])
@@ -392,7 +392,7 @@ async def test_a_parked_card_does_not_hold_the_rest_in_silence(sqlite_db, on) ->
         await _set(sqlite_db, key, lease_until=utc_naive_now() + timedelta(minutes=1))
     await _park(one, "a1", 7 * 86400)
     kept = (await _row(sqlite_db, "a2")).lease_until
-    assert kept - utc_naive_now() > timedelta(minutes=29)  # time to turn to the next card
+    assert kept - utc_naive_now() > timedelta(minutes=14)  # time to turn to the next card
     await tasks.update(room="main", task_id="a1", agent="dot", instance=one, extend_seconds=14400, fencing_token=1)
     assert (await _row(sqlite_db, "a2")).lease_until == kept
     await _set(sqlite_db, "a2", lease_until=FAR)
@@ -443,7 +443,7 @@ async def test_work_on_one_card_keeps_the_others(sqlite_db, on) -> None:  # noqa
         await sign()
         for key in ("a2", "a3"):
             left = (await _row(sqlite_db, key)).lease_until - utc_naive_now()
-            assert timedelta(minutes=29) < left <= WAIT_LEASE, sign.__name__
+            assert timedelta(minutes=14) < left <= WAIT_LEASE, sign.__name__
     assert _ids(await _ask(one)) == ["a2", "a3"]
 
 
@@ -457,7 +457,7 @@ async def test_a_waiting_card_given_back_keeps_the_others(sqlite_db, on) -> None
     await _give_back(sqlite_db, one, "a1")
     assert (await _row(sqlite_db, "a1")).waiting_until
     for key in ("a2", "a3"):
-        assert (await _row(sqlite_db, key)).lease_until > utc_naive_now() + timedelta(minutes=29)
+        assert (await _row(sqlite_db, key)).lease_until > utc_naive_now() + timedelta(minutes=14)
 
 
 async def test_only_live_cards_of_the_batch_are_prolonged(sqlite_db, on) -> None:  # noqa: F811
@@ -606,7 +606,7 @@ async def test_a_card_read_before_its_lock_is_read_again(sqlite_db, on, monkeypa
     async def _changed(self, s, mate, *args):
         loaded.append(await s.get(RoomTaskRow, ("main", mate.task_id)))
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "a2").values(
-            recovery_hold=True).execution_options(synchronize_session=False))
+            status="blocked").execution_options(synchronize_session=False))
         return await leaves(self, s, mate, *args)
 
     monkeypatch.setattr(BatchDelivery, "_leaves_enough", _changed)
