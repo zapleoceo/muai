@@ -3,6 +3,7 @@ import { h } from "../dom.js";
 import { connectorsView } from "./connectors.js";
 import { hubLog } from "./hub-log.js";
 import { hubServers } from "./hub-servers.js";
+import { threadsPanel } from "./threads.js";
 
 export function connectionsView(host, ctx) {
   const hub = hubServers(ctx), log = hubLog();
@@ -10,7 +11,7 @@ export function connectionsView(host, ctx) {
   const target = Object.hasOwn(own, ctx.params?.key ?? "") ? own[ctx.params.key] : null;
   const head = h("h1", {}, "Коннекторы");
   const data = h("div", {});
-  const top = h("div", {class:"connections-top"}, head, hub.node, log.node);
+  const top = h("div", {class:"connections-top"}, head, threadsPanel(), hub.node, log.node);
   host.replaceChildren(top, data);
   // Форма источника занимает весь экран: блоки хаба, как и «Сайты», на это время уходят со страницы.
   function editing(on) {

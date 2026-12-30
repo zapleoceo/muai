@@ -111,6 +111,11 @@ def internal_hosts() -> frozenset[str]:
 
 
 def _build(up: Upstream, http: httpx.AsyncClient) -> Client:
+    if ((up.project, up.slug, up.transport, up.auth_kind) == ("vera", "threads", "stdio", "none")
+            and up.command == ("python", "-m", "vera_hub.threads_mcp")):
+        from vera_hub.threads_mcp import ThreadsConnector
+
+        return ThreadsConnector(http)
     if up.grant_enc:
         return HttpUpstream(http, up.url, {}, token=OAuthToken(up.id, open_grant(up.grant_enc), http))
     secret = up.secret()
