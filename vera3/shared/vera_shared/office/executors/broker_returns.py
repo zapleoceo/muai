@@ -25,6 +25,7 @@ from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow
+from vera_shared.office.auto_release import HAND_IN
 from vera_shared.office.dispatch.retry_repo import CI_RED, HUMAN_REOPEN, REVIEW_REMARK
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX, CHECKED, mark_state
 from vera_shared.office.executors.broker_return_kinds import (
@@ -66,7 +67,9 @@ async def _journal(s: AsyncSession, room: str, task_id: str) -> Result[Any]:
         or_(ev.kind.in_(("claimed", "rebind", "released", "qa_rejected", "review", *_ADVISED)), _reopened_by_person(),
             and_(ev.kind.in_(("watchdog_action", "unblocked", "waiting")),
                  ev.data["action"].as_string().in_((RETURNED, CI_RED, REVIEW_REMARK, CI_MERGED))),
-            and_(ev.kind == "progress", mark_state(ev) == "settled")),
+            and_(ev.kind == "progress", mark_state(ev) == "settled"),
+            and_(ev.kind == "metadata_updated", ev.data["action"].as_string() == HAND_IN,
+                 ev.data["sha"].as_string().is_not(None))),
     ).order_by(ev.id))
 
 
@@ -164,8 +167,9 @@ class _Reading:
             self.progress(fence, data)
         elif kind == "review":
             self.hand_in(None)
-        elif kind in _ADVISED:
-            version, handed = (checked_version(data, past.handed) if kind == "qa_submitted" else None), past.handed
+        elif kind in (*_ADVISED, "metadata_updated"):  # второе: PR сдан сразу в автовыпуск, без заявки в ОТК
+            submitted, handed = kind in ("qa_submitted", "metadata_updated"), past.handed
+            version = checked_version(data, handed) if submitted else None
             self.advised(version)
             if version is not None:
                 past.by_broker = past.by_broker and same_version(version, handed)

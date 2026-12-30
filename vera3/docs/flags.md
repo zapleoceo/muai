@@ -58,7 +58,7 @@
 | `OFFICE_BROKER_HOST_RESERVE_MB` | text | пусто | текст | постоянный | bot-telegram | Запас памяти сервера, МБ; пусто — запас в коде. |
 | `OFFICE_BROKER_GITHUB_REPOS` | text | пусто | текст | постоянный | bot-telegram | Репозитории проектов для PR, `проект=владелец/имя`. |
 | `OFFICE_BROKER_RELEASE_OWNER` | text | пусто | текст | постоянный | bot-telegram | Кто получает просьбу выпустить PR исполнителя. |
-| `OFFICE_AUTO_RELEASE` | text | пусто | текст | постоянный | bot-telegram | Где сервер сам выпускает PR по зелёному CI: репозитории или `репозиторий#PR` через запятую. |
+| `OFFICE_AUTO_RELEASE` | text | пусто | текст | постоянный | mcp, bot-telegram | Где сервер сам выпускает PR по зелёному CI: репозитории или `репозиторий#PR` через запятую. |
 | `OFFICE_NOTICE_CUTOVER_UTC` | text | пусто | текст | постоянный | mcp, bot-telegram | С какого времени бот шлёт отчёты о закрытии; пусто — не шлёт. |
 | `OFFICE_NOTICE_ROOM_PERMITS` | toggle | `off` | on, off | постоянный | mcp | Разрешение на личный отчёт о закрытии из комнаты. |
 | `OFFICE_OWNER_DISPATCH_CHATS` | text | пусто (compose: `-1002884053196`) | текст | постоянный | mcp, bot-telegram, ingestor-telegram | Чаты, где слова владельца принимаются как поручение. |
