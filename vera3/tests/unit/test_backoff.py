@@ -58,7 +58,7 @@ def test_pair_roles_matches_old_formula() -> None:
         assert backoff(n) == old
 
 
-def test_voice_retry_delay_matches_old_formula() -> None:
+def test_voice_retry_delay_caps_at_fifteen_minutes() -> None:
     from vera_shared.voice_commands import RETRY_BASE_S, retry_delay
     for n in range(0, 40):
-        assert retry_delay(n) == timedelta(seconds=RETRY_BASE_S * 2 ** max(0, n - 1))
+        assert retry_delay(n) == timedelta(seconds=min(900, RETRY_BASE_S * 2 ** max(0, n - 1)))

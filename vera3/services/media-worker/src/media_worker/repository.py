@@ -42,6 +42,10 @@ _DOWNLOAD_TRANSIENT = re.compile(r"download: HTTP (?:429|500|502|503|504)(?=:|$)
 #: появится в ней через 2 минуты; удалённое сообщение не вернётся.
 #: Значение — короткий код для `failure_code`.
 _PERMANENT_MARKERS: dict[str, str] = {
+    "access denied": "access_denied",
+    "permission denied": "access_denied",
+    "forbidden": "access_denied",
+    "unauthorized": "access_denied",
     "broker_url": "not_configured",                        # брокер не сконфигурирован
     "empty text": "empty_answer",                          # vision safety-block / пустой ответ
     "too large": "too_large",                              # больше лимита — не влезет никогда
@@ -275,11 +279,14 @@ def _plan_failure(meta: dict | None, err: str) -> dict:
     # если ингестор ещё грузится, он сдаётся через 5 минут и идёт клеймить.
     # Пометить фото вечно-недостижимым по первой же осечке в этом окне —
     # потеря; вторая осечка через 2 минуты — уже факт.
-    permanent = _is_permanent(err) and not (
-        _is_cold_cache(err) and retries == 0 and not _is_permanent_status(err)
-    )
-    # Whisper has no idempotency key. A vision submit without a job id cannot be polled.
-    if err.startswith("whisper:") or (err.startswith("vision:") and not (meta or {}).get("media_job_id")):
+    permanent = _is_permanent(err)
+    if _is_cold_cache(err) and retries == 0:
+        permanent = _is_permanent_status(err) or any(
+            marker in err.lower() for marker in _PERMANENT_MARKERS if marker not in _COLD_CACHE_MARKERS
+        )
+    # A lost Vision response can be recovered only with the same idempotency key or job.
+    resume = (meta or {}).get("media_job_id") or (meta or {}).get("media_submit_key")
+    if err.startswith("whisper:") or (err.startswith("vision:") and not resume):
         permanent = True
     # Even a resumed broker job can submit a replacement. Limit the exemption to fresh reads.
     safe_read = bool(_DOWNLOAD_TRANSIENT.match(err)) and not any(
@@ -314,8 +321,10 @@ async def _on_failure(event_id: int, meta: dict, err: str,
     остаются, и доливка заберёт его, а не оплатит новое."""
     # Only the current attempt can confirm a job still exists. An ended job drops its id.
     decision_meta = {**meta, **(carry_meta or {})}
-    if err.startswith("vision:") and not (carry_meta or {}).get("media_job_id"):
-        decision_meta.pop("media_job_id", None)
+    if err.startswith("vision:"):
+        for field in ("media_job_id", "media_submit_key"):
+            if not (carry_meta or {}).get(field):
+                decision_meta.pop(field, None)
     plan = _plan_failure(decision_meta, err)
     # Разбор стирает triage_error, а метаданные не трогает: причина остаётся здесь.
     failure = {"media_failure_code": failure_code(err), "media_failed_at": utc_naive_now().isoformat()}

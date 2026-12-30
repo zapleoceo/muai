@@ -565,6 +565,15 @@ async def test_download_recovers_after_twenty_transient_failures(monkeypatch, st
     assert "triage_status = 'pending'" in sql and params["app"].endswith("TOTAL")
 
 
+@pytest.mark.parametrize("err", [
+    "download: HTTP 403: Could not find the input entity",
+    "download: HTTP 503: access denied",
+    "download: HTTP 503: permission denied",
+])
+def test_access_refusal_never_retries_even_on_a_cold_cache_or_gateway_failure(err):
+    assert repo._plan_failure({}, err)["permanent"]
+
+
 @pytest.mark.parametrize("err,notes", [
     ("download: HTTP 403", {}),
     ("download: HTTP 503: message not found", {}),
@@ -716,7 +725,7 @@ async def test_failure_leaves_a_short_code_and_the_time_in_metadata(err, code, r
 async def test_on_failure_never_resubmits_an_unconfirmed_paid_call(err):
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
-        action = await repo._on_failure(43, {}, err, {"media_submit_key": "key-1"})
+        action = await repo._on_failure(43, {"media_submit_key": "obsolete"}, err, {})
     assert action == "degraded(permanent)"
     _sql, params = sess.calls[0]
     assert params["perm"] == "true"
@@ -1305,3 +1314,12 @@ async def test_worker_looks_after_the_queue_until_the_stop(monkeypatch, upkeep):
     monkeypatch.setattr(mw, "REQUEUE_CHECK_S", 0)
     await asyncio.wait_for(mw._upkeep(stop), 3)
     assert upkeep.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_lost_vision_response_reuses_original_submit_key():
+    sess = _FakeSession()
+    with patch.object(repo, "get_session", lambda: sess):
+        action = await repo._on_failure(43, {}, "vision: HTTP 502", {"media_submit_key": "key-1"})
+    assert "retry#1" in action
+    assert sess.calls[0][1]["carry"] == '{"media_submit_key": "key-1"}'
