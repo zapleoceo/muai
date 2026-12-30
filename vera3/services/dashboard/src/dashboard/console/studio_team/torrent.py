@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 from fastapi import HTTPException
 from vera_shared.redact_view import redact_view
 
@@ -96,7 +99,39 @@ def matches(task: str, row: dict) -> bool:
     return True
 
 
+async def queue_delivery(row: dict) -> dict:
+    token = os.environ.get("NAS_QUEUE_PRODUCER_TOKEN")
+    if not token:
+        raise HTTPException(503, "Доступ агента к очереди NAS не настроен")
+    reference = row.get("torrent_url")
+    if not reference:
+        hashes = parse_qs(urlsplit(row["magnet_uri"]).query).get("xt", [])
+        if len(hashes) != 1 or not re.fullmatch(r"urn:btih:[0-9a-f]{40}", hashes[0], re.IGNORECASE):
+            raise HTTPException(422, "Нет подтверждённого magnet для Download Station")
+        reference = "magnet:?xt=" + hashes[0].lower()
+    async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+        try:
+            response = await client.post(
+                "https://dima.veranda.my/v1/nas-queue/jobs",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"torrent_url": reference},
+            )
+            if response.status_code == 422:
+                raise HTTPException(422, "Шлюз не подтвердил официальную раздачу для NAS")
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "Шлюз не подтвердил постановку в очередь NAS") from exc
+    return response.json()
+
+
 async def context(task: str | list[str]) -> str:
     from dashboard.console.studio_team.torrent_batch import search_batch
 
-    return await search_batch(task)
+    result = await search_batch(task)
+    if not isinstance(task, str) or not task.startswith("В Download Station:"):
+        return result
+    data = json.loads(result)
+    items = data["items"]
+    if len(items) == 1 and items[0]["status"] != "error" and items[0]["download_reference"]:
+        data["delivery"] = await queue_delivery(items[0]["candidate"])
+    return json.dumps(data, ensure_ascii=False)

@@ -297,4 +297,5 @@
 `history/ГГГГ-ММ-ДД-<тема>.md` и добавьте строку в «Хронику». Новый файл
 добавьте в оглавление, иначе упадёт `test_docs_index.py`.
 
+- [Доставка официальных torrent в Download Station](nas-delivery.md)
 - [Instagram: вход владельца, инструменты и приёмка](instagram.md)
