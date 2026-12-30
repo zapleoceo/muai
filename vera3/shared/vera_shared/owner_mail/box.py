@@ -191,12 +191,13 @@ async def drop(key: str, now: datetime, reason: str) -> None:
 
 async def undelivered(topic: Topic, now: datetime) -> dict[str, bool]:
     """Доставка не подтверждена дольше суток или повторов больше не будет. → могло ли сообщение всё же дойти."""
+    delay = timedelta(days=1) if topic == Topic.ALARM else MAX_RESULT_AGE
     body = Item.body
     async with get_session() as db:
         rows = await db.execute(select(Item.id, Item.body).where(
             Item.kind == KIND, body["topic"].as_string() == topic.value, body["state"].as_string() != "sent",
             or_(body["state"].as_string() == "dropped",
-                body["at"].as_string() <= (now - MAX_RESULT_AGE).isoformat())).order_by(Item.id))
+                body["at"].as_string() <= (now - delay).isoformat())).order_by(Item.id))
         return {key: saved["state"] == "unknown" or bool(saved.get("repeated")) for key, saved in rows}
 
 
