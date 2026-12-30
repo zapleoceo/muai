@@ -30,7 +30,8 @@ def without_the_financier(monkeypatch):
 DDL = (
     "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, source TEXT, name TEXT, provider_ref TEXT)",
     "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, op_type TEXT, at TIMESTAMP,"
-    " amount NUMERIC, currency TEXT, description TEXT)",
+    " amount NUMERIC, currency TEXT, description TEXT, status TEXT, explanation TEXT, explained_by TEXT,"
+    " confidence REAL, explained_at TIMESTAMP)",
 )
 SECRET_AMOUNT = "4817.55"
 
@@ -45,7 +46,7 @@ async def _seed(db, rows):
         s.add_all([Doc(kind="finance_mono", id="self", body={"accounts": {"k1": {}}}),
                    Doc(kind="finance_mono", id="mother", body={"accounts": {"k2": {}}})])
         for n, account, op, age, amount in rows:
-            await s.execute(text("INSERT INTO fin_transactions VALUES (:n,:a,:op,:at,:amount,'UAH','Кофе')"),
+            await s.execute(text("INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, description) VALUES (:n,:a,:op,:at,:amount,'UAH','Кофе')"),
                             {"n": n, "a": account, "op": op, "at": utc_naive_now() - age, "amount": amount})
         await s.commit()
 
@@ -97,7 +98,7 @@ async def test_finance_intake_accepts_a_late_committing_operation_below_existing
     assert await finance_intake.run_once(SOURCE) == 1
     async with sqlite_db() as s:
         await s.execute(text(
-            "INSERT INTO fin_transactions VALUES (1, 1, 'statement', :at, -10, 'UAH', 'fixture')"),
+            "INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, description) VALUES (1, 1, 'statement', :at, -10, 'UAH', 'fixture')"),
             {"at": utc_naive_now() - HOUR})
         await s.commit()
     assert await finance_intake.run_once(SOURCE, limit=1) == 1
@@ -189,8 +190,6 @@ async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatc
     pending = "Передано в очередь Финансиста"
     async with sqlite_db() as s:
         await s.execute(text("CREATE TABLE financier_seen(subject TEXT, fingerprint TEXT, outcome TEXT)"))
-        for column in ("status TEXT", "explanation TEXT", "explained_by TEXT", "confidence REAL", "explained_at TIMESTAMP"):
-            await s.execute(text(f"ALTER TABLE fin_transactions ADD COLUMN {column}"))
         await s.execute(text("CREATE TABLE fin_explanations(tx_id INTEGER, status TEXT, explanation TEXT, "
                              "explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, "
                              "edited_by_owner BOOLEAN, explained_at TIMESTAMP)"))
@@ -205,16 +204,15 @@ async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatc
     result = "Финансист завершил разбор · Владелец — Подписка"
     assert (await finance_rows.rows("", "", "подписка"))[0]["reason"] == result
     assert (await live_feed.feed())["items"][0]["outcome"]["reason"] == result
-    monkeypatch.setenv("FINANCE_EXPLAIN", "off")
+    monkeypatch.setenv("FINANCE_EXPLAIN", "off")  # записанное объяснение видно при любом значении переключателя
     async with sqlite_db() as s:
         await s.execute(text("UPDATE financier_seen SET outcome='error'"))
         await s.commit()
-    assert (await finance_rows.rows("", "", ""))[0]["reason"] == "Финансист не завершил разбор"
+    assert (await finance_rows.rows("", "", ""))[0]["reason"] == "Финансист не завершил разбор · Владелец — Подписка"
     async with sqlite_db() as s:
         await s.execute(text("UPDATE financier_seen SET fingerprint='old'"))
         await s.commit()
-    assert (await finance_rows.rows("", "", ""))[0]["reason"] == pending
-    monkeypatch.setenv("FINANCE_EXPLAIN", "on")
+    assert (await finance_rows.rows("", "", ""))[0]["reason"] == "Владелец — Подписка"
     async with sqlite_db() as s:
         await s.execute(text("UPDATE fin_accounts SET provider_ref='mono:other'"))
         await s.commit()

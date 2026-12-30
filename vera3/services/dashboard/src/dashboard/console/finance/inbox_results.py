@@ -39,13 +39,13 @@ async def results(items: list[InboxItem], visible: dict[int, dict], refs: set[st
     if not selected:
         return {}
     found = await _reviews(selected)
-    if flags.on("FINANCE_EXPLAIN"):
-        ids = [i.tx_id for i in selected.values() if i.tx_id is not None]
-        explanations = await explain_view.visible_explanations(ids, refs)
-        for item in selected.values():
-            details = explanations.get(item.tx_id) if item.tx_id is not None else None
-            if details and details["status"] == "explained" and details["explanation"]:
-                author = {"owner": "Владелец", "rule": "Правило", "owner_rule": "Ваше правило", "code": "Решил код"}.get(details["explained_by"], "Финансы")
-                description = one_line(details["explanation"], 240)
-                found[item.id] = " · ".join(filter(None, (found.get(item.id), f"{author} — {description}")))
+    ids = [i.tx_id for i in selected.values() if i.tx_id is not None]
+    explanations = await explain_view.visible_explanations(ids, refs)
+    for item in selected.values():
+        details = explanations.get(item.tx_id) if item.tx_id is not None else None
+        if details and details["status"] == "explained" and details["explanation"]:
+            author = {"owner": "Владелец", "rule": "Правило", "owner_rule": "Ваше правило", "code": "Решил код",
+                      "agent": "Финансист"}.get(details["explained_by"], "Финансы")
+            description = one_line(details["explanation"], 240)
+            found[item.id] = " · ".join(filter(None, (found.get(item.id), f"{author} — {description}")))
     return found

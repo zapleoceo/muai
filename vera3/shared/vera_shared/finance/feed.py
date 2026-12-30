@@ -41,8 +41,8 @@ def shown() -> bool:
 
 
 async def _f5_available(s) -> bool:
-    enabled = explain_view.enabled()
-    return enabled and await explain_view.storage_available(s)
+    """Записанное объяснение видно всегда: правило из ответа владельца пишется и при FINANCE_EXPLAIN=off."""
+    return await explain_view.storage_available(s)
 
 
 _POSTINGS = " FROM fin_transactions t JOIN fin_accounts a ON a.id = t.account_id"

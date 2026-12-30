@@ -39,9 +39,9 @@ async def owner_rules() -> list[Any]:
 
 async def apply_rule(tx_id: int, refs: set[str]) -> bool:
     """Правило из ответа владельца записывается само (FIN-07, миграция 139): без вопроса и предложения, с журналом
-    и отменой. False — записи нет, остаётся предложение: `FINANCE_EXPLAIN=off`, хранилище без 139, операция раньше
-    ответа, прежнее правило без отметки «и для следующих» или отказ владельца."""
-    return explain_view.enabled() and await explain_pass.apply_rules_to(tx_id, refs)
+    и отменой, при любом значении `FINANCE_EXPLAIN`: владелец уже ответил. False — записи нет: хранилище без 139,
+    прежнее правило без отметки «и для следующих» или отказ владельца."""
+    return await explain_pass.apply_rules_to(tx_id, refs)
 
 
 async def code_ready(tx_ids: list[int], refusal: str | None) -> bool:
