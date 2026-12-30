@@ -1,6 +1,7 @@
 """JSON API пульта (чтение) и отдача оболочки."""
 from __future__ import annotations
 
+from asyncio import to_thread
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -57,6 +58,7 @@ from dashboard.console.queue_view import (
     queue_view,
     task_card,
 )
+from dashboard.console.server_load import ServerLoad, read_load
 from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
@@ -94,6 +96,11 @@ async def retired_people_page() -> RedirectResponse:
     """Old address of the participants page. The console itself decides who may see the map."""
     return RedirectResponse(f"{session.console_base_url()}/#agents-live", status_code=303,
                             headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"})
+
+
+@api.get("/server-load")
+async def get_server_load() -> ServerLoad:
+    return await to_thread(read_load)
 
 
 @api.get("/activity", response_model=ActivityView)

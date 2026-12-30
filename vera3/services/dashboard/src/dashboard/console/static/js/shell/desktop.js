@@ -9,6 +9,7 @@ import { actorName } from "../ui.js";
 import { duration } from "../format.js";
 import { presenceWord } from "../views/agent-presence.js";
 import { virtualOffice } from "./virtual-office.js";
+import { serverLoad } from "./server-load.js";
 import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
 import { inboxFeedWidget } from "../views/inbox-feed.js";
@@ -117,7 +118,8 @@ export function widgets(ctx) {
   arrange({ name: "desk", container: unified, key: el => el.classList[0],
     handle: "header, summary, .desk-metric", halves: ".now, .inbox-feed", fail: toast,
     items: () => [...unified.querySelectorAll(".desk-metrics, .inbox-feed, .now")] });
-  root.append(asks, officeMap.root, unified);
+  const load = serverLoad(() => visible() && !ctx.focus());
+  root.append(asks, load.root, officeMap.root, unified);
 
   let version = 0;
   let lastStats = 0;
@@ -255,7 +257,7 @@ export function widgets(ctx) {
     }
   }
   function show() {
-    if (visible()) { services(); changed(); }
+    if (visible()) { load.refresh(); services(); changed(); }
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
