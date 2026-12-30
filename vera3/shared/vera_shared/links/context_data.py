@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.graph.connection_model import is_established
 from vera_shared.graph.pair_stats import WORK_PROJECTS, partner_stats
+from vera_shared.ingest.authorship import gmail_sender_alias
 from vera_shared.links.scope import ChatContext
 from vera_shared.projects.rules import chat_key as canonical_chat_key
 
@@ -57,8 +58,7 @@ def addresses_of(value: Any) -> list[str]:
 
 def sender_key(view: EventView) -> tuple[str, str] | None:
     if view.source == "gmail":
-        found = addresses_of(view.metadata.get("from"))
-        return ("gmail", found[0]) if found else None
+        return gmail_sender_alias(view.metadata)
     sender = view.metadata.get("sender_id")
     return (view.source, f"user:{sender}") if sender not in (None, "") else None
 

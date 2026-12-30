@@ -227,3 +227,36 @@ async def test_first_name_and_patronymic_phrase_links_mail_and_calls_through_a_g
     await build_all(world)
     tokens = {r for r in await links_of(world, call) if r[1] == "mentioned"}
     assert tokens == {(world["director"], "mentioned", "name_match")}
+
+
+async def test_shared_mailbox_does_not_identify_either_author(sqlite_db):
+    mailbox = "notifications@service.example"
+    await index.reset_cursors()
+    await person("Former alias holder", "301", mailbox)
+    recipient = await person("Recipient", "302", "reader@example.org")
+    personal = await person("First Writer", "303", "first@example.org")
+    expected = {}
+    for n, (label, addr, author) in enumerate((
+        ("First Writer", mailbox, None),
+        ("Second Writer", mailbox, None),
+        ("First Writer", "first@example.org", personal),
+    )):
+        meta = {"from": f"{label} <{addr}>", "author_label": label,
+                "to": "reader@example.org", "direction": "received"}
+        body = f"Message from {label}"
+        eid = await event(sqlite_db, n, "gmail", body, meta=meta)
+        expected[eid] = (n, meta, body, author)
+
+    builder = ContextBuilder()
+    await builder.preload()
+    await index.run_batch(index.FORWARD, await index.load_resources(builder.owner), builder)
+    async with sqlite_db() as session:
+        for eid, (n, meta, body, author) in expected.items():
+            row = await session.get(EventRow, eid)
+            assert (row.source, row.source_event_id, row.metadata_, row.content_text) == (
+                "gmail", f"e{n}", meta, body)
+            links = (await session.execute(select(EventEntityRow).where(
+                EventEntityRow.event_id == eid))).scalars().all()
+            assert [link.entity_id for link in links if link.role == "author"] == (
+                [] if author is None else [author])
+            assert [link.entity_id for link in links if link.role == "recipient"] == [recipient]
