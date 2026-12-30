@@ -134,9 +134,18 @@ class Outcome:
     retry_at: datetime | None
 
 
+def rollback_delay(reason: str, tried: int) -> timedelta | None:
+    """Only explicit transaction aborts, never timeouts or ambiguous submission errors."""
+    if reason not in {"error:SerializationError", "error:DeadlockDetectedError"}:
+        return None
+    return timedelta(minutes=5 * min(tried, 3))
+
+
 def after_failure(attempts: int, reason: str, now: datetime) -> Outcome:
-    """Сбой — повтор с паузой; после MAX_ATTEMPTS строка остаётся failed с причиной для пульта."""
+    """Лимит попыток действует для всех сбоев, кроме подтверждённого отката БД."""
     tried = attempts + 1
+    if pause := rollback_delay(reason, tried):
+        return Outcome(QueueStatus.PENDING, reason, tried, now + pause)
     if tried >= MAX_ATTEMPTS:
         return Outcome(QueueStatus.FAILED, reason, tried, None)
     delay = exp_backoff(tried, RETRY_BASE.total_seconds(), cap=RETRY_CAP.total_seconds())

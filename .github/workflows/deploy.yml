@@ -791,51 +791,6 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,scope=${{ matrix.service }},mode=max
 
-  # Выкладка этот прогон не ждёт. Красный виден в Actions и приходит владельцу сообщением notify.
-  full-after-merge:
-    needs: [docs, deploy]
-    if: >-
-      !cancelled() && github.event_name == 'push' && needs.docs.outputs.tested == 'true'
-      && needs.deploy.result == 'success' && needs.deploy.outputs.code == '0'
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - name: Start the full tests of master
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # Свежий master, а не SHA выкладки: слитая следом документация прогон не запускает, а чужой SHA его пропустил бы.
-        run: |
-          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)"
-          runs="repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?event=workflow_dispatch&head_sha=$head&per_page=100"
-          candidates="$(gh api "$runs" | python3 -c '
-          import json, sys
-          runs = json.load(sys.stdin)["workflow_runs"]
-          for run in runs:
-              if (run["head_sha"] != sys.argv[1] or run["head_branch"] != "master"
-                      or run["display_title"] != "Full tests of master"):
-                  continue
-              if run["status"] != "completed":
-                  print("pending")
-                  break
-              if run["conclusion"] == "success":
-                  print(run["id"])
-          ' "$head")" || candidates=''
-          if grep -Fxq pending <<< "$candidates"; then
-            echo "Full checks already pending or running for $head"
-            exit 0
-          fi
-          while IFS= read -r prior; do
-            if [[ "$prior" =~ ^[0-9]+$ ]] && [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prior/jobs?per_page=100" --jq 'any(.jobs[]; .name == "test" and .conclusion == "success")')" = true ]; then
-              echo "Full checks already passed for $head in run $prior"
-              exit 0
-            fi
-          done <<< "$candidates"
-          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true -f receipt_sha="$head"
-
   # ─── 5. Deploy ───────────────────────────────────────────────────────────
   # Только push в master (или ручной запуск на master); needs — все гейты.
   deploy:
@@ -849,6 +804,9 @@ jobs:
       || needs['console-e2e'].result == 'success')))
     needs: [docs, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
     # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
     # семи в прежний бюджет не влезали, а упор в таймаут даёт cancelled —
     # то есть тихий провал, который уведомление раньше не ловило.
@@ -970,6 +928,44 @@ jobs:
           curl -sf -o /dev/null -w "HTTPS dashboard: %{http_code}\n" \
             https://dima.veranda.my/login | grep -qE "200|303" \
             || echo "(CF probe failed but origin was healthy at deploy end)"
+
+      # Последний шаг, а не отдельное задание: задание ждало свободную машину и держало очередь следующих выкладок.
+      # Красный полный прогон виден в Actions и приходит владельцу сообщением notify.
+      - name: Start the full tests of master
+        id: full
+        if: github.event_name == 'push' && needs.docs.outputs.tested == 'true' && steps.restricted.outputs.code == '0'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Свежий master, а не SHA выкладки: слитая следом документация прогон не запускает, а чужой SHA его пропустил бы.
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?event=workflow_dispatch&head_sha=$head&per_page=100"
+          candidates="$(gh api "$runs" | python3 -c '
+          import json, sys
+          runs = json.load(sys.stdin)["workflow_runs"]
+          for run in runs:
+              if (run["head_sha"] != sys.argv[1] or run["head_branch"] != "master"
+                      or run["display_title"] != "Full tests of master"):
+                  continue
+              if run["status"] != "completed":
+                  print("pending")
+                  break
+              if run["conclusion"] == "success":
+                  print(run["id"])
+          ' "$head")" || candidates=''
+          if grep -Fxq pending <<< "$candidates"; then
+            echo "Full checks already pending or running for $head"
+            exit 0
+          fi
+          while IFS= read -r prior; do
+            if [[ "$prior" =~ ^[0-9]+$ ]] && [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prior/jobs?per_page=100" --jq 'any(.jobs[]; .name == "test" and .conclusion == "success")')" = true ]; then
+              echo "Full checks already passed for $head in run $prior"
+              exit 0
+            fi
+          done <<< "$candidates"
+          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true -f receipt_sha="$head"
 
   # ─── 6. Уведомление о ЛЮБОМ падении ──────────────────────────────────────
   # Отдельный job, а не шаг внутри deploy: при красном гейте job deploy не

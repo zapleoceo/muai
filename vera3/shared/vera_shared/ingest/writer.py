@@ -7,8 +7,7 @@
 
 - `event_values` — одно правило подготовки строки: NUL и одиночные суррогаты
   убираются из текста, метаданных, account и любых jsonb-полей; content_text
-  и transcript_text режутся по потолкам `text_chunks` (content_text с блоками
-  вложений Gmail — до 73 000 вместе, тело до них — по общему потолку), короткие
+  и transcript_text сохраняются целиком, короткие
   строковые колонки — по своей длине; пустой текст всегда "" (`clean_text`);
   начальный статус — только из `START_STATUSES`; `metadata` принимается как
   `metadata_`.
@@ -38,11 +37,9 @@ from sqlalchemy import ColumnElement, String, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from vera_shared.attachment_text import ATTACHMENT_OPEN, MAX_ATTACHMENT_CHARS
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.events.visibility import HIDDEN_STATUS
-from vera_shared.text_chunks import MAX_CONTENT_CHARS, MAX_TRANSCRIPT_CHARS
 
 log = logging.getLogger(__name__)
 
@@ -58,8 +55,6 @@ DEDUP_KEY = ("source", "source_event_id")
 #: такое событие не увидел бы ни один воркер.
 START_STATUSES = ("pending", "media_pending", HIDDEN_STATUS, "superseded",
                   "processing", "done", "error", "dead")
-#: Потолки длинных текстов. Короткие строковые колонки режутся по своей длине.
-TEXT_LIMITS = {"content_text": MAX_CONTENT_CHARS, "transcript_text": MAX_TRANSCRIPT_CHARS}
 
 _COLUMNS = {attr.key: attr.columns[0] for attr in EventRow.__mapper__.column_attrs}
 _STRING_LIMITS = {
@@ -90,7 +85,7 @@ def storable(value: Any) -> Any:
     return value
 
 
-def clean_text(value: str | None, limit: int | None = MAX_CONTENT_CHARS) -> str:
+def clean_text(value: str | None, limit: int | None = None) -> str:
     """Текст события по одному правилу для всех источников.
 
     Пустой текст — не ошибка: у медиа без подписи или реакции текста нет, а
@@ -102,22 +97,6 @@ def clean_text(value: str | None, limit: int | None = MAX_CONTENT_CHARS) -> str:
     if not text.strip():
         return ""
     return text[:limit]
-
-
-def _clip_content(text: str) -> str:
-    """Потолок content_text, не задевающий вложения.
-
-    Gmail режет тело письма сам и дописывает после него текст вложений
-    (`ingestor_gmail.attachments.apply_blocks`), а сумма счёта часто только во
-    вложении (`money.facts`). Поэтому до первого блока `--- attachment:` текст
-    режется по `MAX_CONTENT_CHARS`, а от него до конца — по `MAX_ATTACHMENT_CHARS`
-    плюс то, что тело не заняло: вместе не больше 73 000. Строка-маркер бывает и в
-    самом теле письма; остаток тела после неё не должен вытеснить вложение."""
-    start = text.find(ATTACHMENT_OPEN)
-    if start == -1:
-        return text[:MAX_CONTENT_CHARS]
-    body = text[:start][:MAX_CONTENT_CHARS]
-    return body + text[start:][:MAX_ATTACHMENT_CHARS + MAX_CONTENT_CHARS - len(body)]
 
 
 def valid_spec(spec: dict[str, Any]) -> bool:
@@ -179,9 +158,7 @@ def event_values(spec: dict[str, Any]) -> dict[str, Any]:
     if status not in START_STATUSES:
         raise ValueError(f"событие не может родиться в статусе {status!r}")
     row = storable({**spec, "triage_status": status})
-    row["content_text"] = _clip_content(clean_text(row.get("content_text"), limit=None))
-    if row.get("transcript_text") is not None:
-        row["transcript_text"] = row["transcript_text"][:TEXT_LIMITS["transcript_text"]]
+    row["content_text"] = clean_text(row.get("content_text"))
     for key, length in _STRING_LIMITS.items():
         if isinstance(row.get(key), str):
             row[key] = row[key][:length]
