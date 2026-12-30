@@ -55,7 +55,7 @@
 .bl-content h3 { font-size:var(--fs-base); margin:0; }
 .bl-sheet label { display:grid; gap:6px; min-width:0; font-size:var(--fs-m); color:var(--muted); font-weight:var(--fw-medium); }
 .bl-sheet input, .bl-sheet select { width:100%; min-width:0; border-radius:var(--radius-control); padding:8px 10px;
-  border:1px solid var(--line-strong,var(--line)); font:inherit; font-size:16px; color:var(--ink);
+  border:1px solid var(--line-strong,var(--line)); font:inherit; font-size:var(--fs-input); color:var(--ink);
   background:var(--control); min-height:44px; font-variant-numeric:tabular-nums; }
 .bl-sheet select { font-weight:var(--fw-semibold); }
 .bl-volume { padding-bottom:8px; border-bottom:1px solid var(--separator); }

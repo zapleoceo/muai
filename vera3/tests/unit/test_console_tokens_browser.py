@@ -15,6 +15,7 @@ served = shared.served
 chromium = shared.chromium
 
 SCALES = {
+    "fs-input": "16px", "font-mono": "ui-monospace, Consolas, monospace",
     "font": (
         '14px/1.43 -apple-system, BlinkMacSystemFont, "Inter Variable", system-'
         'ui, "Segoe UI", Roboto, sans-serif'),

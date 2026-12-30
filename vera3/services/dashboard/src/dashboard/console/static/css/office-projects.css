@@ -36,7 +36,7 @@
   .pr-layout { grid-template-columns:minmax(0,1fr); gap:12px; }
   .pr-index select { display:block; }
   .pr-index input,.pr-list { display:none; }
-  .pr-field textarea,.pr-field select,.pr-index select { font-size:16px; }
+  .pr-field textarea,.pr-field select,.pr-index select { font-size:var(--fs-input); }
 }
 
 .pr-field select, .pr-index select, .pr-field textarea, .pr-actions > * { min-width:0; max-width:100%; }
@@ -47,8 +47,8 @@
   .pr-form { gap:12px; }
   .pr-head .pr-field { width:100%; justify-content:space-between; }
   .pr-form .pr-head h2 { display:none; }
-  .pr-field textarea { font-size:16px; }
-  .pr-form .pr-head select { font-size:16px; }
+  .pr-field textarea { font-size:var(--fs-input); }
+  .pr-form .pr-head select { font-size:var(--fs-input); }
   .pr-actions { gap:8px; position:static; background:transparent; }
 }
 @container (max-width:390px) {
@@ -58,7 +58,7 @@
 .pr-index > button.plain { width:100%; margin-bottom:8px; }
 .pr-manage,.pr-editor > p { overflow-wrap:anywhere; }
 .pr-manage h2 { margin:0; font-size:var(--fs-xl); }
-.pr-manage input:not([type=checkbox]) { width:100%; min-width:0; font-size:16px; }
+.pr-manage input:not([type=checkbox]) { width:100%; min-width:0; font-size:var(--fs-input); }
 .pr-buttons,.pr-confirm { display:flex; gap:10px; align-items:center; }
 .pr-buttons { flex-wrap:wrap; }
 .pr-confirm input { flex:none; width:20px; height:20px; }

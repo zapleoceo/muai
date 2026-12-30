@@ -103,10 +103,8 @@
 @media(prefers-reduced-motion:reduce){.desktop *,#dock button,.win *{transition:none!important;scroll-behavior:auto!important}}
 
 
-@container app-window (min-width:741px){ .section-strip>aside .nested { display:none; } }
 @container app-window (max-width:740px){
   .subsections { display:none; }
-  .section-strip>aside .item[data-section=processing] { font-size:var(--fs-s); white-space:normal; line-height:1.15; }
 }
 .desk-down { grid-column:1/-1; margin:6px 0 0; padding:6px 10px; font-size:var(--fs-s); line-height:1.4; overflow-wrap:anywhere; }
 .desk-down[hidden] { display:none; }

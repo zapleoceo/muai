@@ -29,7 +29,7 @@
 .pp-diff-head b,.pp-sign {color:var(--tone)}
 .pp-lines {max-height:45dvh; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding-block:4px}
 .pp-cell {display:grid; grid-template-columns:3ch 2ch minmax(0,1fr); column-gap:3px; white-space:pre-wrap; padding:4px 9px 4px 5px;
-  font:13px/1.55 ui-monospace,Consolas,monospace; tab-size:2}
+  font:var(--fs-m)/1.55 var(--font-mono); tab-size:2}
 .pp-cell[data-side=after],.pp-gap:last-child {border-left:1px solid var(--line)}
 .pp-number {text-align:end; user-select:none; color:var(--muted); font-size:var(--fs-xs)}
 .pp-sign {text-align:center; user-select:none; font-weight:bold}

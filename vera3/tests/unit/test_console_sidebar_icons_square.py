@@ -1,4 +1,4 @@
-"""Значки пунктов меню окна «Офис» квадратные в настоящем Chromium на 375/768/1280; соседнее окно не тронуто."""
+"""Значки пунктов меню окна «Офис» квадратные в настоящем Chromium на 375/768/1280; общий контракт окон."""
 from __future__ import annotations
 
 import pytest
@@ -10,7 +10,7 @@ chromium = shared.chromium
 __all__ = ["library"]
 pytestmark = pytest.mark.asyncio
 
-SECTIONS = ("tasks", "prompt-proposals", "agents-live")
+SECTIONS = ("tasks", "prompt-proposals", "agents-live", "broker-subscriptions")
 BOX = "el => { const r = el.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }"
 
 #: пункты, у которых содержимое вылезает за рамку пункта
@@ -30,7 +30,7 @@ async def _paint_library(page, folder) -> None:
 
 
 @pytest.mark.parametrize("width", [375, 768, 1280])
-async def test_office_menu_icons_are_square_and_other_windows_keep_theirs(library, served, chromium, width):
+async def test_section_icons_share_one_size_across_windows(library, served, chromium, width):
     page, problems = await shared.open_console(chromium, served, width)
     try:
         await _paint_library(page, library)
@@ -49,13 +49,14 @@ async def test_office_menu_icons_are_square_and_other_windows_keep_theirs(librar
             assert await office.locator(".app-heading img").evaluate("el => el.getBoundingClientRect().width") == 30
         await shared.shot(page, f"{width}-office-menu")
 
-        await page.goto(f"{served}/console/#agents-live")
-        team = shared.window(page, "team").locator('aside [data-section="agents-live"] img')
-        await team.wait_for(state="attached")
-        if width == 375:
-            assert not await team.is_visible()
-        else:
-            assert await team.evaluate(BOX) == [30, 20]
+        for app, key in (("team", "agents-live"), ("broker", "broker-subscriptions")):
+            await page.goto(f"{served}/console/#{key}")
+            menu = shared.window(page, app).locator("aside")
+            icon = menu.locator(f'[data-section="{key}"] img')
+            await icon.wait_for(state="attached")
+            assert await icon.evaluate(BOX) == [20, 20]
+            assert await menu.locator(".item").evaluate_all(OVERLAPS) == []
+            assert await shared.no_sideways_scroll(page)
         # 404 — значки остальных разделов, которых в тестовой библиотеке нет: вместо них рисованные
         assert not [p for p in problems if "404" not in p]
     finally:
