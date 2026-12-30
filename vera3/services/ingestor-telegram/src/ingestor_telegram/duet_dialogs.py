@@ -101,13 +101,19 @@ async def send_approved(client: TelegramClient, chat_id: int, text: str, reply_t
     return message_id
 
 
+def _linked(text: str) -> tuple[str, dict[str, list[types.MessageEntityTextUrl]]]:
+    plain, links = hidden_links(text)
+    return plain, {"formatting_entities": [types.MessageEntityTextUrl(*link) for link in links]} if links else {}
+
+
 async def send_checked(client: TelegramClient, chat_id: int, text: str, reply_to: int | None,
                        last_check: Callable[[], Awaitable[None]]) -> tuple[int, str]:
     """Existing dialog, Office policy, then last_check right before Telegram: (id, chat title)."""
     dialog = await _send_target(client, chat_id)
+    plain, options = _linked(text)
     await last_check()
-    message = await client.send_message(dialog.input_entity, text, reply_to=reply_to,
-                                        parse_mode=None, link_preview=False)
+    message = await client.send_message(dialog.input_entity, plain, reply_to=reply_to,
+                                        parse_mode=None, link_preview=False, **options)
     return int(message.id), str(dialog.name or "")
 
 
@@ -140,8 +146,7 @@ async def send_attachment(client: TelegramClient, item: duet_pending.Pending,
         await check_account(client)
         dialog = await _send_target(client, item.chat_id)
         await last_check()
-        caption, links = hidden_links(item.text or "")
-        options = {"formatting_entities": [types.MessageEntityTextUrl(*link) for link in links]} if links else {}
+        caption, options = _linked(item.text or "")
         sent = await client.send_file(dialog.input_entity, media, caption=caption,
                                       parse_mode=None, reply_to=item.reply_to, **options)
         return int(sent.id)
