@@ -124,7 +124,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    the PR workflow fail before release; images are not published. Per-service
    GitHub Actions caches keep unchanged dependency layers reusable.
    Dashboard changes also test the Dispatcher image, which copies Dashboard
-   sources. Shared changes affect every Python image. A service Dockerfile
+   sources. Shared Python source and files outside services do not select images on a pull request:
+   they are only copied into images and tests cover them, while fifteen builds took most of the runners.
+   Shared dependency files (`pyproject.toml`, constraints) still select every Python image. A service Dockerfile
    change selects that service and its known dependants. Unknown inputs and an
    unavailable comparison base check all known images. Docs, tests, and CI or
    deploy scripts skip image builds.
@@ -172,7 +174,7 @@ after the merge is what catches it. A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After a confirmed deployment, the `full-after-merge` job starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
+After a confirmed deployment, the last step of the `deploy` job (it never fails the deploy) starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
 server groups on `master` and includes Chromium when the selected revision affects the interface.
 It compares against the last verified full Chromium ancestor, covering all merges since that run.
 If there is no usable evidence, it runs Chromium.
