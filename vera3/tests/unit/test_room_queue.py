@@ -11,7 +11,10 @@ from vera_mcp import room_tools as r
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
 from vera_shared.room import tasks
+from vera_shared.room.task_attention import attention_map
+from vera_shared.room.task_events import record_event
 from vera_shared.room.tasks import StaleLease
+from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
@@ -36,6 +39,31 @@ async def set_row(task_id: str, **fields) -> None:
 
 async def by_id(**kw) -> dict:
     return {t["task_id"]: t for t in (await r.room_tasks(**kw))["tasks"]}
+
+
+async def test_rebind_and_renewal_do_not_restart_claim_progress_window(sqlite_db):
+    await r.room_task_claim("fresh", CLAUDE)
+    now = utc_naive_now()
+    key = ("main", "fresh")
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, key)
+        row.last_progress_at = now - timedelta(days=6)
+        row.lease_until = now + timedelta(hours=5)
+        assert (await attention_map(db, [row], now + timedelta(seconds=28)))[key].state == "in_progress"
+        for kind, mode in (("heartbeat", "heartbeat"), ("rebind", "rebind"), ("rebind", "renewed")):
+            await record_event(db, room="main", task_id="fresh", kind=kind, agent="claude",
+                               data={"mode": mode}, at=now + timedelta(hours=2))
+        await db.flush()
+        label = (await attention_map(db, [row], now + timedelta(hours=3)))[key]
+        assert label.state == "stale_progress" and label.label_ru == "нет обновления 3 ч"
+        accepted = now + timedelta(hours=3)
+        row.lease_holder = "codex"
+        row.fencing_token += 1
+        await record_event(db, room="main", task_id="fresh", kind="handoff_accept", agent="codex",
+                           fencing_token=row.fencing_token, at=accepted)
+        await db.flush()
+        label = (await attention_map(db, [row], accepted + timedelta(seconds=28)))[key]
+        assert (label.state, label.since) == ("in_progress", accepted)
 
 
 async def test_room_tasks_carries_attention_and_queue_filters(sqlite_db):

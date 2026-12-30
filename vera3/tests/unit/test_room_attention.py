@@ -52,6 +52,20 @@ def test_before_checkpoint_is_in_progress():
     assert attention(t, NOW).state == att.IN_PROGRESS
 
 
+@pytest.mark.parametrize("checkpoint", [None, NOW - 5 * H])
+def test_new_claim_keeps_previous_result_but_starts_its_own_silence(checkpoint):
+    previous = NOW - timedelta(days=6)
+    t = task(last_progress_at=previous, last_progress_text="previous result",
+             next_checkpoint_at=checkpoint, lease_until=NOW + 5 * H)
+    fresh = attention(t, NOW + timedelta(seconds=28), claimed_at=NOW)
+    assert (fresh.state, fresh.since) == (att.IN_PROGRESS, NOW)
+    assert fresh.last_result_text == "previous result" and fresh.last_result_at == previous
+    overdue = attention(t, NOW + 3 * H, claimed_at=NOW)
+    assert (overdue.state, overdue.label_ru) == (att.STALE_PROGRESS, "нет обновления 3 ч")
+    t.last_progress_at = NOW + 2 * H
+    assert attention(t, NOW + 3 * H, claimed_at=NOW).since == NOW + 2 * H
+
+
 def test_checkpoint_older_than_last_progress_is_ignored():
     t = task(last_progress_at=NOW - timedelta(minutes=10), next_checkpoint_at=NOW - 3 * H)
     assert attention(t, NOW).state == att.IN_PROGRESS

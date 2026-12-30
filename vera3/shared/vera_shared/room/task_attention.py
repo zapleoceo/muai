@@ -384,7 +384,8 @@ def attention_slots() -> dict[str, Any]:
 
     Для отсрочки берётся последнее из явной отсрочки владельца и его «Продолжить»: отчёты
     сторожа под условие не попадают и её не отменяют."""
-    return {**pause_slots(), CLAIMED: RoomTaskEventRow.kind == "claimed", SNOOZE: snooze_event(),
+    return {**pause_slots(), CLAIMED: RoomTaskEventRow.kind.in_(("claimed", "handoff_accept")),
+            SNOOZE: snooze_event(),
             HAND_IN: hand_in_news()}
 
 
