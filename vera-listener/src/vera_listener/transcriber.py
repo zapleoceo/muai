@@ -137,6 +137,8 @@ def device_chain(preferred: str) -> list[str]:
 
 class Transcriber:
     def __init__(self, config: Config):
+        if config.stt_backend not in {"tinyasr", "whisper"}:
+            raise ValueError(f"Unknown STT backend: {config.stt_backend}")
         self.config = config
         self._pipe = None
         self._device: str | None = None
@@ -181,6 +183,13 @@ class Transcriber:
     def _load(self):
         if self._pipe is not None:
             return self._pipe
+        if self.config.stt_backend == "tinyasr":
+            from vera_listener.tinyasr import TinyASR
+
+            self._pipe = TinyASR(self.config.model_dir / "tinyasr-prepared")
+            self._device = "CPU"
+            log.info("TinyASR ABI 10, CPU, один поток")
+            return self._pipe
         import openvino_genai as ov_genai
 
         model_dir = self._model_dir()
@@ -217,6 +226,8 @@ class Transcriber:
         if len(audio) < MIN_AUDIO_S * SAMPLE_RATE:
             return []
         pipe = self._load()
+        if self.config.stt_backend == "tinyasr":
+            return pipe.transcribe(audio, self.config.language)
         fixed = self.config.language != AUTO_LANGUAGE
         result = self._generate(pipe, audio, self.config.language if fixed else None)
         if not fixed:

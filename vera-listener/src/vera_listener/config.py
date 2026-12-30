@@ -83,6 +83,7 @@ class Config:
     #: GPU быстрее, но слушатель работает сутками, и Arc нужнее владельцу.
     #: Нет устройства — сам откатится на CPU, см. device_chain().
     stt_device: str = "NPU"
+    stt_backend: str = "whisper"
     #: Язык распознавания. `auto` — модель решает сама на каждом куске.
     #:
     #: Раньше здесь был жёсткий `ru`, и это молча портило украинскую речь:
@@ -216,6 +217,7 @@ def load_config() -> Config:
         audio_token=listener_token or get("VERA_LISTENER_AUDIO_TOKEN", "").strip(),
         root=Path(get("VERA_LISTENER_ROOT", str(DEFAULT_ROOT))),
         model_id=get("VERA_MODEL_ID", Config.model_id),
+        stt_backend=get("VERA_STT_BACKEND", "whisper").strip().lower(),
         stt_device=get("VERA_STT_DEVICE", Config.stt_device),
         language=get("VERA_LANGUAGE", Config.language),
         silence_timeout_s=float(get("VERA_SILENCE_S", str(Config.silence_timeout_s))),

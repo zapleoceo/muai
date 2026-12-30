@@ -33,6 +33,7 @@ VERA_LISTENER_TOKEN=
 # Отсюда его берёт и claude_chat_sync.py. Сначала перенеси INTERNAL_SECRET в
 # ~/.claude/vera_sync.env и проверь синхронизацию, только потом удаляй здесь.
 # INTERNAL_SECRET=
+# VERA_STT_BACKEND=whisper
 # VERA_STT_DEVICE=NPU          # NPU | GPU | CPU, откатится сам (NPU→GPU→CPU)
 # VERA_MODEL_ID=OpenVINO/whisper-large-v3-turbo-int8-ov
 # VERA_ALLOW_APPS=zoom.exe,telegram.exe,discord.exe
@@ -59,7 +60,10 @@ def warmup() -> int:
     бы через минуты, а со стороны выглядело бы как повисание.
     """
     config = load_config()
-    print(f"устройство: {config.stt_device}, модель: {config.model_id}")
+    if config.stt_backend == "tinyasr":
+        print("TinyASR ABI 10, CPU, один поток")
+    else:
+        print(f"устройство: {config.stt_device}, модель: {config.model_id}")
     transcriber = Transcriber(config)
     started = time.monotonic()
     device = transcriber.warm_up()
