@@ -233,7 +233,7 @@ async def test_wait_cleanup_keeps_unproven_manual_or_active_pins(sqlite_db):
 
 
 @pytest.mark.parametrize("kind", ["waiting", "blocked"])
-async def test_pin_cleanup_carries_only_the_current_dependency_event(sqlite_db, kind):
+async def test_pin_cleanup_preserves_dependency_evidence_after_requeue(sqlite_db, kind):
     now = utc_naive_now()
     reason = "depends_on=dependency"
     wait = ({"waiting_until": now + DAYS, "waiting_reason": reason}
@@ -260,9 +260,10 @@ async def test_pin_cleanup_carries_only_the_current_dependency_event(sqlite_db, 
     async with sqlite_db() as db:
         rows = [await db.get(RoomTaskRow, ("main", key)) for key in originals]
         labels = await attention_map(db, rows, now)
-        assert await worth_locking(db, rows, labels, now) == ({"current", "stale"} if kind == "waiting" else {"current"})
+        assert await worth_locking(db, rows, labels, now) == {"current", "stale"}
         assert await recover(db, rows[0], labels["main", "current"], now)
-        assert await recover(db, rows[1], labels["main", "stale"], now) is None
+        stale_return = await recover(db, rows[1], labels["main", "stale"], now)
+        assert bool(stale_return) == (kind == "blocked")
         assert rows[0].status == "open" and rows[0].waiting_until is None and rows[0].fencing_token == 8
         for key, fence in (("current", 7), ("stale", 6)):
             original = await db.get(RoomTaskEventRow, originals[key])
@@ -322,7 +323,7 @@ async def test_presence_counts_the_day_the_archive_and_unregistered_writers(sqli
     assert found == {"Day": True, "Old": False, "Answered": False, "Quiet": True, "Writer": True}
 
 
-async def test_a_stuck_card_stays_with_pm_and_no_coordinator_is_written_to(sqlite_db):
+async def test_a_stuck_card_returns_to_queue_without_a_coordinator(sqlite_db):
     await _all_coordinators_gone(sqlite_db)
     now = utc_naive_now()
     await _card(sqlite_db, "stuck", project="Vera", status="blocked", responsible=None, updated_at=now - timedelta(hours=1))
@@ -330,9 +331,10 @@ async def test_a_stuck_card_stays_with_pm_and_no_coordinator_is_written_to(sqlit
         assert await coordinator.choose(db, now, PM) == ("", False, "", "")
     assert await dispatch_blocked(now) == ["stuck"]
     await coordinator_on(sqlite_db, now + timedelta(hours=3))
-    assert await pm.reconcile_office(now + timedelta(hours=3)) == []
+    assert await pm.reconcile_office(now + timedelta(hours=3)) == ["stuck"]
     assert await _messages(sqlite_db) == []
-    assert (await _state(sqlite_db, "stuck"))["responsible"] == "PM"
+    state = await _state(sqlite_db, "stuck")
+    assert state["status"] == "open" and state["lease_holder"] is None
 
 
 async def test_a_new_card_without_an_executor_goes_to_the_pool_once_the_coordinator_is_gone(sqlite_db):

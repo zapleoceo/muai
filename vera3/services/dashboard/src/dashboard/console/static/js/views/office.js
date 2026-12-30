@@ -23,7 +23,7 @@ async function fillProjects(field){
 
 export function newTask(ctx,draft={}){
   const titleField=input("Что нужно сделать?",{required:true,value:draft.title||""});
-  const goal=h("textarea",{placeholder:"Как понять, что задача выполнена?",required:true,rows:5,value:(draft.text||"")});
+  const goal=h("textarea",{placeholder:"Как понять, что задача выполнена?",required:true,rows:5,value:draft.text||""});
   const codes=draft.project&&!KNOWN.includes(draft.project)?[...KNOWN,draft.project]:KNOWN;
   const project=select(codes.map(code=>[code,code]),draft.project||"Office");
   project.dataset.custom=PROJECT_CODE;
@@ -40,7 +40,7 @@ export function newTask(ctx,draft={}){
     }
     ctx.reload();ctx.task(result.room,result.task_id);
   },label("Название",titleField),box("cols",label("Проект",project),label("Приоритет",priority)),
-    label("Что считать готовым",goal),draft.text?.length>1800&&sub("Вставлены первые 1 800 знаков ответа. Проверьте текст перед отправкой."),
+    label("Что считать готовым",goal),
     sub("Перед началом работы менеджер проекта уточнит задание. Ход подготовки виден во «Входящих».")));
   titleField.focus();
   fillProjects(project);

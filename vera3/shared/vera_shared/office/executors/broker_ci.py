@@ -2,7 +2,7 @@
 
 Зелёный — карточка переходит в очередь серверного выпуска. Красный — в ветку один раз вливается master: причину могли
 там уже исправить. Красный и после этого — карточка возвращается тому, кто её сдал, в ту же сессию и ветку,
-с именами упавших тестов. Возвраты считает pickup_returns, предел общий с доработками (REWORK_LIMIT).
+с именами упавших тестов. Число возвратов не останавливает автоматическую доработку.
 Снятый прогон не красный. Нет итога за CI_WAIT — проверку продолжает серверный выпуск."""
 from __future__ import annotations
 
@@ -37,8 +37,7 @@ from vera_shared.office.executors.broker_ci_github import (
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_instructions import PROPOSED
 from vera_shared.office.executors.broker_pr import TIMEOUT_S, _token, github_headers
-from vera_shared.office.executors.broker_return_kinds import REWORK_LIMIT
-from vera_shared.office.executors.broker_returns import REMARKS_MAX, pickup_returns
+from vera_shared.office.executors.broker_returns import REMARKS_MAX
 from vera_shared.room import ci_hand_in
 from vera_shared.room.ci_hand_in import HandIn
 from vera_shared.room.ci_wait import OWNER, CiCheck, conflict_reason
@@ -151,25 +150,17 @@ async def _give_back(
         if held is None:
             return
         s, row = held
-        past = await pickup_returns(s, card.room, card.task_id)
         # Возврат по CI закрывает эту сдачу: замечания проверяющих уходят вместе с ним, иначе они потеряются.
         written = (await remarks_since(s, row))[1 - REMARKS_MAX:]  # отчёт CI тоже должен поместиться
-        if past.reworks < REWORK_LIMIT:
-            clear_holder_wait(row)
-            return_to_queue(row, by=By.CI, now=utc_naive_now())
-            row.note = f"{about}. Карточка вернулась исполнителю."
-            await record_event(s, room=card.room, task_id=card.task_id, kind="unblocked", agent=card.agent,
-                               source_kind=SERVICE, text=about,
-                               data={"action": CI_RED, "remarks": f"{about}\n{remarks}", "more": written,
-                                     "from_base": from_base})
-            await s.commit()
-            return
-    if await post_alert(
-            f"broker-reworks:{card.room}:{card.task_id}:{past.reworks + 1}", card.agent,
-            f"Карточка {card.task_id}: {about}. Доработок уже {past.reworks}, больше серверные исполнители "
-            f"сами не берут. {remarks}\nРешите, кто её доведёт: другой исполнитель, человек, или задачу нужно "
-            "переписать.", room=card.room, task_id=card.task_id):
-        await _finish(card, f"{about}, доработок больше {REWORK_LIMIT}: карточка у координатора")
+        clear_holder_wait(row)
+        return_to_queue(row, by=By.CI, now=utc_naive_now())
+        row.note = f"{about}. Карточка вернулась исполнителю."
+        await record_event(s, room=card.room, task_id=card.task_id, kind="unblocked", agent=card.agent,
+                           source_kind=SERVICE, text=about,
+                           data={"action": CI_RED, "remarks": f"{about}\n{remarks}", "more": written,
+                                 "from_base": from_base})
+        await s.commit()
+        return
 
 
 async def _red(client: httpx.AsyncClient, card: _Card, state: CiState) -> None:

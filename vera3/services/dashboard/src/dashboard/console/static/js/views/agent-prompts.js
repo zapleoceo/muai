@@ -57,7 +57,7 @@ export function promptRegistry(redraw) {
     const row = rows.get(k);
     if (!row) return null;
     const draft = drafts.get(k);
-    const field = h("textarea", {rows:8, required:true, maxLength:20000, value:draft?.text ?? row.prompt});
+    const field = h("textarea", {rows:8, required:true, value:draft?.text ?? row.prompt});
     const version = draft?.version ?? row.version;
     const message = h("small", {role:"status"});
     const conflict = version !== row.version;

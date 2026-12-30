@@ -183,12 +183,20 @@
 .fin-ledger-day .fin-label { display: grid; flex: 1; gap: 2px; }
 .fin-ledger-day .fin-line small { padding: 0; }
 .fin-ledger-day .fin-row-warning { color: var(--serious); }
-.fin-ledger-day [data-direction=income] .fin-value { color: var(--fin-income); }
-.fin-ledger-day [data-direction=expense] .fin-value { color: var(--fin-expense); }
+/* Цвет суммы: расход красный, доход зелёный, белый только у парного перевода между своими счетами. */
+.fin-page .fin-ledger-day .fin-entry .fin-value { color: var(--text-2); }
+.fin-page .fin-ledger-day .fin-entry[data-tone=income] .fin-value { color: var(--fin-income); }
+.fin-page .fin-ledger-day .fin-entry[data-tone=expense] .fin-value { color: var(--fin-expense); }
+.fin-page .fin-ledger-day .fin-entry[data-tone=transfer] .fin-value { color: var(--text); }
+.fin-page .fin-day-part[data-state=review] .fin-ledger-day .fin-entry .fin-value { color: var(--text-2); }
+.fin-more > summary { display: block; cursor: pointer; list-style: none; }
+.fin-more > summary::-webkit-details-marker { display: none; }
+.fin-more > summary:focus-visible { outline: 2px solid var(--accent); border-radius: var(--radius-xs); }
+.fin-pair-lines { display: grid; gap: 2px; }
+.fin-detail { display: grid; justify-items: start; gap: var(--space-2); padding: 6px 0 2px; color: var(--text-2); min-width: 0; overflow-wrap: anywhere; }
+.fin-entry > :is(.fin-explain, .fin-feed-choose, .ghost) { margin-block-start: 6px; }
 .fin-coverage { border-block-start: 1px solid var(--separator); padding-block-start: 7px; }
 .fin-results .fin-entry { width: 100%; }
-.fin-results .fin-entry > summary { display: block; cursor: pointer; }
-.fin-results .fin-entry > summary:focus-visible { outline: 2px solid var(--accent); border-radius: var(--radius-xs); }
 .fin-results .fin-label { min-width: 0; overflow-wrap: anywhere; }
 .fin-results .fin-value { overflow-wrap: anywhere; }
 
@@ -430,7 +438,6 @@ body.dark {
 .fin-twin { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); }
 .fin-twin .fin-label { flex: 1 1 200px; }
 .fin-twin .fin-feed-choose { width: auto; }
-.fin-page .fin-entry[data-linked][data-direction] .fin-value { color: var(--text-2); }
 
 /* Календарь: сетка месяца, рядом выбранный день или то, что впереди. */
 .fin-month-view { display: grid; gap: var(--space-3); min-width: 0; }

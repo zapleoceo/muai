@@ -1,7 +1,7 @@
 """Блок владельца (OB, дизайн §2.7): вопрос, ожидание владельца, пауза владельца.
 
-Исполнитель не может снять OB сам: снимают только события разрешения владельца
-или подтверждение ответа. Здесь — предикаты и отказ; запись событий разрешения
+До срока исполнитель не снимает OB сам. После срока PM возвращает карточку в очередь
+без ответа или согласия от имени владельца. Здесь — предикаты и отказ; запись событий разрешения
 (маршруты владельца) сюда не входит.
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskQuestionRow, Ro
 from vera_shared.timeutil import parse_iso_naive
 
 SNOOZE_ACTION = "owner_snooze"
-OWNER_LABELS = frozenset({"owner"})
+OWNER_LABELS = frozenset({"owner", "dima"})
 BY_HOLDER, BY_OWNER = "holder", "owner"
 PAUSE_KINDS = ("paused", "resumed")
 #: `data.requeue` события, которым ответ владельца вернул карточку в очередь
@@ -63,7 +63,7 @@ def owner_wait(row: RoomTaskRow) -> bool:
 
 
 def clear_all_wait(row: RoomTaskRow) -> None:
-    """Обнуляет поля ожидания целиком; зовут только события владельца (wait/resolve, start)."""
+    """Обнуляет ожидание при решении владельца либо при истечении его срока."""
     row.waiting_until, row.waiting_reason, row.waiting_decision_owner = None, None, None
 
 

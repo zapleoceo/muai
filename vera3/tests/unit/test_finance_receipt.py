@@ -383,8 +383,10 @@ async def test_review_shows_one_payment_and_keeps_refusals_aside(served, chromiu
         await history.get_by_text("Отклонено", exact=False).wait_for()
         assert await rows.count() == 2  # объявление в историю не попадает
         await view.get_by_role("button", name="На разбор", exact=True).click()
-        await history.get_by_text("Другие суммы в письме", exact=False).wait_for()
+        await rows.get_by_text("Требует подтверждения", exact=False).wait_for()
         assert await rows.count() == 1
+        await rows.locator("summary").first.click()
+        await history.get_by_text("Другие суммы в письме", exact=False).wait_for()
         assert "12" in await rows.inner_text()
         await history.get_by_text("Отказы и предложения решения не требуют · 2", exact=False).wait_for()
         await browser.shot(page, f"synthetic-finance-one-payment-{width}")

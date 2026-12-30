@@ -69,8 +69,8 @@ async def broker_run_refusal(s: AsyncSession, row: RoomTaskRow) -> GateRefusal |
         return None
     return GateRefusal("broker_run_open", f"task {row.task_id!r} has an unfinished "
                        f"{run_name(mark)}; a broker executor finishes it if those are switched on "
-                       "and the card is open, otherwise the owner checks it at the broker and "
-                       "closes it on the card page")
+                       "and the card is open; after the check deadline PM closes the mark "
+                       "and returns the card to the queue")
 
 
 async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, agent: str,

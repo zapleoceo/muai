@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator
 from vera_shared.office.intake_common import office_room
+from vera_shared.room.task_fields import PROJECT_RE
 from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import routes, studio_tasks
@@ -48,7 +49,7 @@ class Task(Form):
 class CreateTask(Form):
     title: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     goal: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
-    project: Literal["Vera", "Office", "AIbroker"]
+    project: str = Field(pattern=PROJECT_RE.pattern)
     priority: int = Field(ge=0, le=3)
 
     @field_validator("title", "goal")

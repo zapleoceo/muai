@@ -40,6 +40,7 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
         await row.get_by_role("button", name="Моя операция", exact=True).click()
         await row.wait_for(state="detached")
         await view.get_by_role("button", name="Баланс", exact=True).click()
+        await row.locator("summary").first.click()  # решённое вопросом не висит: кнопка в подробностях
         await row.get_by_role("button", name="Вернуть на проверку", exact=True).wait_for()
         assert await row.get_attribute("data-direction") == "unknown"
         assert "дивиденд" not in (await row.inner_text()).lower()
@@ -47,6 +48,7 @@ async def test_owner_confirms_a_candidate_in_the_console(served, chromium, cafe,
         # Своя по правилу: вопроса нет, но ошибку можно поправить и вернуть.
         auto = view.locator(f'.fin-entry[data-key="deposit:{DIVIDEND}-4"]')
         assert await auto.get_by_text("Нужно подтвердить", exact=False).count() == 0
+        await auto.locator("summary").first.click()
         await auto.get_by_role("button", name="Не моя", exact=True).click()
         await auto.get_by_role("button", name="Всё-таки моя", exact=True).click()
         await auto.get_by_role("button", name="Не моя", exact=True).wait_for()
@@ -68,7 +70,8 @@ async def test_zero_deposit_is_folded(served, chromium, server):
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         await view.get_by_text("в расходы не входит", exact=False).first.wait_for()
-        assert await view.locator('.fin-entry[data-direction="deposit"]').count() == 1
+        paid = view.locator('.fin-entry[data-direction="expense"][data-tone="expense"]').filter(has_text="чек № 11")
+        assert await paid.count() == 1  # оплата с депозита — расход, красная
         assert await view.locator('.fin-entry[data-direction="expense"]').get_by_text("Заказ оплачен: картой", exact=False).count() == 1
         await view.get_by_role("button", name="Источники", exact=True).click()
         sources = view.get_by_role("region", name="Счета", exact=True)

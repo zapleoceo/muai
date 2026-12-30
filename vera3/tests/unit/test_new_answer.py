@@ -260,3 +260,16 @@ async def test_the_financier_reads_the_author(sqlite_db, by, left):
         assert [row["event_id"] for row in rows] == left
         found = await event_outcome._read(db, {"event_id": 81, "business": True, "tx_id": None})
     assert found[0]["answer_agent"] == (by if by == DUET else None)
+
+
+def test_long_owner_text_reaches_the_dispatcher_and_pm():
+    from types import SimpleNamespace
+
+    from vera_shared.inbox.dispatch_core.owner_rules import _text
+    from vera_shared.inbox.new_answer import _to_pm
+
+    text = "Правило " * 12500 + "конец"
+    assert _text({"text": text, "version": 7}) == (text, "7")
+    brief = SimpleNamespace(body={"sources": ["1"], "goal": "Задача", "attempts": 0})
+    _to_pm(1, SimpleNamespace(body={}), brief, text)
+    assert brief.body["goal"].endswith(text)

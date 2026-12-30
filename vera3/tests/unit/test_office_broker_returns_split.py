@@ -15,11 +15,11 @@ PACKAGE = "vera_shared.office.executors"
 #: внешние имена broker_returns.py до разделения и модуль, где каждое теперь определено
 BEFORE = {
     "RETURNED": "broker_return_record", "record_return": "broker_return_record",
-    "REWORK_LIMIT": "broker_return_kinds", "WATCHDOG": "broker_return_kinds",
+    "WATCHDOG": "broker_return_kinds",
     "REWORK_NOTE": "broker_return_kinds", "UNCONFIRMED_LINE": "broker_return_kinds",
     "FROM_BASE": "broker_return_kinds", "Handed": "broker_return_kinds", "Rework": "broker_return_kinds",
     "SUBMITTED": "broker_return_state", "FAILED": "broker_return_state",
-    "AUTHOR_FIRST": "broker_return_state", "OVER_LIMIT": "broker_return_state",
+    "AUTHOR_FIRST": "broker_return_state",
     "PickupReturns": "broker_return_state",
     "PAUSES": "broker_returns", "REMARKS_MAX": "broker_returns", "AUTHOR_HOLD": "broker_returns",
     "pickup_returns": "broker_returns",

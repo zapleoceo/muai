@@ -29,7 +29,7 @@ export function actions(card, reload) {
   // отметка живёт две минуты: позже открытая карточка не показывает устаревшее «Задача на паузе»
   const last = Date.now() - (recent.get(key)?.at ?? 0) < 120000 ? recent.get(key) : null;
   const undo = last && !last.undone && !last.idle && card.actions.includes(UNDO[last.action]) ? UNDO[last.action] : null;
-  const reason = h("input", { maxLength: 2000, placeholder: "Например: дубль, уже не нужно", "aria-label": "Причина (необязательно)" });
+  const reason = h("input", { placeholder: "Например: дубль, уже не нужно", "aria-label": "Причина (необязательно)" });
   const error = h("span", { class: "error", role: "alert" }, last?.idle ? IDLE : null);
   const buttons = [];
   let requestId; // «Отложить» не идемпотентно: повтор без ответа идёт с прежним ключом
