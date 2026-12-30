@@ -138,3 +138,40 @@ async def test_submitted_text_is_read_back_by_its_hash(pg_db):
     async with pg_db() as s:
         mark = await open_mark(s, "main", "t1")
         assert mark is not None and await submitted_card(s, mark) == card
+
+
+@pytest.mark.parametrize("state", ["submitting", "started", "question", "owner", "dima", "pause", "recovery"])
+async def test_expired_wait_returns_to_queue_without_owner(pg_db, state):
+    from datetime import timedelta
+
+    from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+    from vera_shared.office.executors.broker_marks import unresolved
+    from vera_shared.room.task_events import record_event
+    from vera_shared.room.wait_expiry import _expire_wait
+    from vera_shared.timeutil import utc_naive_now
+
+    now = utc_naive_now()
+    steps = ((state, 1),) if state in {"submitting", "started"} else ()
+    await _card(pg_db, "expired", steps)
+    async with pg_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "expired"), with_for_update=True)
+        row.status = "blocked"
+        row.waiting_until = now - timedelta(seconds=1)
+        row.recovery_hold = state == "recovery"
+        if state in {"owner", "dima"}:
+            row.waiting_decision_owner = state
+        if state == "question":
+            db.add(RoomTaskQuestionRow(room="main", task_id="expired", asked_by="claude",
+                                       question="Проверка", status="open"))
+        if state == "pause":
+            await record_event(db, room="main", task_id="expired", kind="paused",
+                               agent="owner", data={"by": "owner"})
+        await db.flush()
+        assert await _expire_wait(db, row, now + timedelta(minutes=76))
+        assert row.status == "open" and row.lease_holder is None
+        assert not row.recovery_hold and row.waiting_decision_owner is None
+        assert not await unresolved(db, "main", "expired")
+        assert not await _expire_wait(db, row, now + timedelta(minutes=77))
+        await db.commit()
+    async with pg_db() as db:
+        assert (await db.get(RoomTaskRow, ("main", "expired"))).status == "open"

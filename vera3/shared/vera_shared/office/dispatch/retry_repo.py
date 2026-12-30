@@ -3,7 +3,7 @@
 
 Отдельной таблицы нет. Временный возврат помечен причиной принятого офера (`returned_*`),
 пропуск занятого проекта — событием offer_declined с причиной project_busy, номер повтора —
-полем retry события offer_sent, предел — событием watchdog_action offers_exhausted. Счёт
+полем retry события offer_sent. Старые offers_exhausted не останавливают выдачу. Счёт
 начинается заново, когда карточку вернул человек, владелец закрыл сверенный прогон или по ней
 начался настоящий прогон."""
 from __future__ import annotations
@@ -15,7 +15,6 @@ from typing import Any
 
 from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from vera_shared.db.models_office_dispatch import OfficeTaskDispatchRow
 from vera_shared.db.models_office_offers import OfficeOfferRow
@@ -80,7 +79,7 @@ def _resets(event: Any) -> Any:
                    event.source_kind == HUMAN, event.data["action"].as_string().in_((CI_RED, REVIEW_REMARK)))),
                and_(event.kind == "progress", or_(
                    mark_state(event) == "started",
-                   and_(mark_state(event) == CHECKED, event.source_kind == HUMAN))))
+                   mark_state(event) == CHECKED)))
 
 
 async def free_projects(s: AsyncSession, executor_ids: Iterable[str]) -> dict[str, frozenset[str]]:
@@ -232,7 +231,6 @@ async def candidates(s: AsyncSession, room: str, *, now: datetime,
     или чей прежний прогон ещё не разобран. missed — ещё и те, что ему ни разу не предлагали:
     в первые секунды карточки свободных не было (none_free) или диспетчер не работал."""
     task, offer, ex, ev = RoomTaskRow, OfficeOfferRow, OfficeExecutorRow, RoomTaskEventRow
-    later = aliased(RoomTaskEventRow)
     to_broker = and_(offer.room == task.room, offer.task_id == task.task_id,
                      ex.executor_id == offer.executor_id,
                      ex.principal.startswith(BROKER_PREFIX))
@@ -246,10 +244,6 @@ async def candidates(s: AsyncSession, room: str, *, now: datetime,
                              ev.data["reason"].as_string() == PROJECT_BUSY)
     # без квоты офера могло не быть ни одного: карточку вернёт в выборку этот след
     no_quota = exists().where(own, ev.kind == "watchdog_action", ev.data["action"].as_string() == NO_QUOTA)
-    ended = exists().where(own, ev.kind == "watchdog_action",
-                           ev.data["action"].as_string() == EXHAUSTED,
-                           ~exists().where(later.room == ev.room, later.task_id == ev.task_id,
-                                           later.id > ev.id, _resets(later)).correlate(ev))
     offered = exists().where(to_broker)
     # след ищется только у карточек, которые исполнителю брокера хоть раз предлагали
     traces = [refused, skipped, no_quota, and_(offered, has_live_mark()), *([~offered] if missed else [])]
@@ -258,6 +252,6 @@ async def candidates(s: AsyncSession, room: str, *, now: datetime,
         task.recovery_hold.is_(False), task.pending_handoff_to.is_(None),
         or_(task.lease_until.is_(None), task.lease_until <= now),
         or_(task.waiting_until.is_(None), task.waiting_until <= now),
-        or_(*traces), ~ended,
+        or_(*traces),
     ).order_by(task.priority, task.created_at, task.task_id))
     return [key for key, project in rows if project_key_or_none(project) in projects]

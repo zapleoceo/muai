@@ -15,7 +15,7 @@ from dataclasses import asdict
 from typing import Literal
 
 from vera_shared.db.engine import get_session
-from vera_shared.office.executors.broker_marks import card_sha
+from vera_shared.office.executors.broker_marks import CHECKED, card_sha
 from vera_shared.office.executors.broker_port import BrokerEvent, BrokerJobs
 from vera_shared.office.executors.broker_progress import full_sha, outcome_of
 from vera_shared.office.executors.broker_run_state import ActiveRun, LeaseHolder
@@ -29,7 +29,8 @@ MAX_PAGES = 100
 STOP_POLL_S = 0.5
 _TEXT = {"submitting": "broker: ставлю прогон", "refused": "broker: брокер отказал, прогона нет",
          "started": "broker: прогон {} записан",
-         "settled": "broker: итог прогона {} получен"}
+         "settled": "broker: итог прогона {} получен",
+         CHECKED: "broker: срок сверки прогона {} истёк, постановка закрыта"}
 
 
 def _handed(run: ActiveRun) -> dict[str, str | None] | None:
@@ -45,7 +46,7 @@ def _handed(run: ActiveRun) -> dict[str, str | None] | None:
 
 
 async def journal(who: LeaseHolder, run: ActiveRun,
-                  state: Literal["submitting", "refused", "started", "settled"], *,
+                  state: Literal["submitting", "refused", "started", "settled", "checked"], *,
                   replaces: str | None = None) -> None:
     """Под арендой: чужая аренда даёт StaleLease, и постановки не будет.
     replaces — ключ прерванного прогона: он закрывается вместе с записью продолжающего."""

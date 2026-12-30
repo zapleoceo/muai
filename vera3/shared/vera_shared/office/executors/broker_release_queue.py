@@ -18,13 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.dispatch.retry_repo import REVIEW_REMARK
-from vera_shared.office.executors.broker_alerts import post_alert
 from vera_shared.office.executors.broker_ci_github import block_remarks
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.office.executors.broker_release import MAX_NOTE
 from vera_shared.office.executors.broker_return_kinds import (
-    REWORK_LIMIT,
     REWORK_NOTE,
     Handed,
     other_agent,
@@ -172,43 +170,32 @@ def _said(message: dict) -> str:
 
 async def _return(row_key: tuple[str, str], client: httpx.AsyncClient | None = None) -> None:
     room, task_id = row_key
-    over = await _return_locked(room, task_id, client)
-    if over is None:
-        return
-    # Сообщение берёт ту же строку карточки: писать его можно только после её освобождения.
-    developer, reworks = over
-    await post_alert(
-        f"broker-reworks:{room}:{task_id}:{reworks + 1}", developer,
-        f"Карточка {task_id}: к PR есть замечания, но доработок уже {reworks}, "
-        "больше серверные исполнители сами не берут. Решите, кто её доведёт.", room=room, task_id=task_id)
+    await _return_locked(room, task_id, client)
 
-
-async def _return_locked(room: str, task_id: str, client: httpx.AsyncClient | None) -> tuple[str, int] | None:
-    """Вернуть карточку разработчику. Ответ: кто сдал и сколько было доработок, если предел исчерпан."""
+async def _return_locked(room: str, task_id: str, client: httpx.AsyncClient | None) -> None:
+    """Вернуть карточку разработчику без предела числа доработок."""
     block = await _github_block(room, task_id, client)
     async with get_session() as s:
         row = await _locked(s, room, task_id)
         if row is None or not await _returnable(s, row):
-            return None
+            return
         past = await pickup_returns(s, room, task_id)
         hand_in = await last_hand_in(s, room, task_id)
         if not (past.submitted and past.by_broker) or hand_in is None:
-            return None  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
+            return  # работу сдал или отложил не серверный разработчик: её вернёт тот, кто это сделал
         developer = hand_in.agent
         found = await _remarks(s, row, hand_in)
         stopped = (block is not None and past.handed == block.version
                    and hand_in.id == block.hand_in_id and row.fencing_token == block.fence)
         if not found and not stopped:
-            return None
-        if past.reworks >= REWORK_LIMIT:
-            return developer, past.reworks
+            return
         parts = [_said(m) for m in found]
         if block is not None and stopped:
             parts.append(f"{GITHUB}: {block.text[:MAX_REMARK]}")
         line = (f"Замечания от {', '.join(dict.fromkeys(m['from'] for m in found))} пришли сообщением" if found
                 else "Проверяющий остановил PR на GitHub")
         await _hand_back(s, row, developer, parts, line, WHY if found else WHY_GITHUB, [m["id"] for m in found])
-        return None
+        return
 
 
 async def _hand_back(s: AsyncSession, row: RoomTaskRow, developer: str, parts: list[str], line: str, why: str,
@@ -225,8 +212,7 @@ async def _hand_back(s: AsyncSession, row: RoomTaskRow, developer: str, parts: l
 
 async def needs_rework(s: AsyncSession, row: RoomTaskRow) -> bool:
     """Есть замечания, с которыми разработчик ещё может вернуться: о выпуске не просят."""
-    return bool(await remarks_since(s, row)
-                and (await pickup_returns(s, row.room, row.task_id)).reworks < REWORK_LIMIT)
+    return bool(await remarks_since(s, row))
 
 
 async def return_remarked(s: AsyncSession, row: RoomTaskRow) -> bool:

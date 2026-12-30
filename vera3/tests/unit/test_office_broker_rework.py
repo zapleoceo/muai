@@ -29,14 +29,12 @@ from vera_shared.office.executors.broker_prompt import PROMPT_MAX, task_prompt
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.office.executors.broker_return_hint import RETURN_HINT, return_hint
 from vera_shared.office.executors.broker_return_kinds import (
-    REWORK_LIMIT,
     REWORK_NOTE,
     Rework,
 )
 from vera_shared.office.executors.broker_return_offers import without_brokers
 from vera_shared.office.executors.broker_return_state import (
     FAILED,
-    OVER_LIMIT,
     SUBMITTED,
 )
 from vera_shared.office.executors.broker_returns import pickup_returns
@@ -215,24 +213,16 @@ async def test_a_person_does_not_cancel_the_remarks(sqlite_db, pickup) -> None: 
     assert await _runs(ex, broker) == 1
 
 
-async def test_limit_counts_the_card_and_not_the_executor(sqlite_db, pickup) -> None:  # noqa: F811
+async def test_fourth_rework_still_starts_a_broker_run(sqlite_db, pickup) -> None:  # noqa: F811
     ex, broker = await _submitted_card(sqlite_db)
-    for agent in ("broker-codex", PRINCIPAL, "broker-codex")[:REWORK_LIMIT]:
+    for agent in ("broker-codex", PRINCIPAL, "broker-codex"):
         await _write(sqlite_db, TAKE, SUBMIT, REJECT, FREE)
         assert not (await _past(sqlite_db)).submitted
         await _hand_in(sqlite_db, agent)
-        assert (await _past(sqlite_db)).submitted
     await _write(sqlite_db, TAKE, SUBMIT, REJECT, FREE)
-    await ex.tick()
-    await ex.tick()
-    past = await _past(sqlite_db)
-    assert not broker.submitted and past.reworks == REWORK_LIMIT + 1
-    assert past.refusal("broker-codex", utc_naive_now()) == OVER_LIMIT
-    async with sqlite_db() as s:
-        told = list(await s.execute(select(RoomMessageRow.to_agent, RoomMessageRow.body).where(
-            RoomMessageRow.message_id == f"broker-reworks:main:t1:{REWORK_LIMIT + 1}")))
-    assert len(told) == 1 and told[0].to_agent == "dot"
-    assert REVIEW in told[0].body and PR in told[0].body
+    assert (await _past(sqlite_db)).reworks == 4
+    assert await _runs(ex, broker) == 1
+    assert "доработка №4" in broker.submitted[0].prompt
 
 
 async def test_reason_is_one_line_without_messages(sqlite_db, pickup, caplog) -> None:  # noqa: F811
@@ -386,14 +376,14 @@ async def test_unclear_submission_is_repeated_word_for_word(sqlite_db, pickup) -
     assert len(asked) == 2 and asked[0] == asked[1] and "доработка №2" in asked[0].prompt
 
 
-async def test_returns_after_failed_runs_count_to_the_limit(sqlite_db, pickup) -> None:  # noqa: F811
+async def test_failed_runs_preserve_the_rework_count_without_a_limit(sqlite_db, pickup) -> None:  # noqa: F811
     await _submitted_card(sqlite_db)
     fail = (("claimed", PRINCIPAL, {"via": "next"}), ("released", PRINCIPAL, {"status": "open"}))
-    for number in range(1, REWORK_LIMIT + 2):
+    for number in range(1, 6):
         await _write(sqlite_db, TAKE, BACK)
         assert (await _past(sqlite_db)).reworks == number
         await _write(sqlite_db, *fail)
-    assert (await _past(sqlite_db)).refusal(OTHER, utc_naive_now()) == OVER_LIMIT
+    assert (await _past(sqlite_db)).refusal(OTHER, utc_naive_now()) is None
 
 
 async def test_remarks_go_as_data_and_not_as_instructions(sqlite_db, pickup) -> None:  # noqa: F811

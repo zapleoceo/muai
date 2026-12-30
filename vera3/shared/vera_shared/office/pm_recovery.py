@@ -23,6 +23,7 @@ from vera_shared.room.attention import Attention
 from vera_shared.room.ci_wait import CiVerdict
 from vera_shared.room.claim_wait import claimed, wake_holder
 from vera_shared.room.executor_capacity import quota_only
+from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.personal import is_personal
 from vera_shared.room.queue_checks import _deps_done
 from vera_shared.room.release_wait import release_ref
@@ -117,7 +118,7 @@ def _held_back(row: Task, label: Attention, now: datetime, *, check_live: bool =
                control: bool = True) -> bool:
     states = {"lease_expired", "blocked", "unassigned"} | ({"waiting"} if _early(row, now) else set())
     return bool(label.owner_paused or label.state not in states or release_ref(row)
-                or row.recovery_hold or row.waiting_decision_owner in {"owner", "dima"}
+                or row.recovery_hold or owner_wait(row)
                 or _unconfirmed_voice(row.refs)
                 or (not check_live and row.lease_holder and (not row.lease_until or row.lease_until > now))
                 or (control and row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until))
@@ -172,7 +173,7 @@ def _may_return(row: Task, label: Attention, now: datetime) -> bool:
         return _event_counts(row, label) and bool(
             awaited_cards(row) or quota_only(row.waiting_reason) or claim_target(row.waiting_reason))
     if row.status == "blocked":
-        return bool(row.depends_on)
+        return True
     return bool(row.waiting_until or (row.pending_handoff_to and row.lease_holder))
 
 
@@ -189,9 +190,6 @@ async def worth_locking(db: AsyncSession, rows: list[Task], labels: dict[tuple[s
         done = set(await db.scalars(select(Task.task_id).where(
             Task.room == room, Task.task_id.in_(awaited), Task.status == "done")))
         rows = [row for row in rows if done.issuperset(row.depends_on or ())]
-    named = await _blocked_by_dependency(db, [row for row in rows if row.status == "blocked"])
-    rows = [row for row in rows if row.status != "blocked" or row.task_id in named
-            or row.waiting_decision_owner in (row.depends_on or ())]
     if not rows:
         return set()
     # Only notifying the current holder is compatible with a pending review.
@@ -257,9 +255,8 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         return None
     expired = bool(row.waiting_until and row.waiting_until <= now)
     if row.status == "blocked":
-        if not await _dependency_block(db, row):
-            return None
-        reason = "Все указанные зависимости выполнены"
+        reason = ("Все указанные зависимости выполнены" if row.depends_on
+                  else "PM вернул блокировку без решения владельца в общую очередь")
     elif early:
         reason = early
     elif row.pending_handoff_to and row.lease_holder:

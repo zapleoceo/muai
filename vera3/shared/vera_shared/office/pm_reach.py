@@ -1,5 +1,4 @@
-"""May this session be handed this card. One answer for the hand-out (`selection.pm_routes`) and for the wait for a
-better session (`pm_lease_refusal._better_free`): nobody waits for a session that the card would never be sent to."""
+"""Whether PM can deliver a card through an admitted registered session."""
 from __future__ import annotations
 
 import re

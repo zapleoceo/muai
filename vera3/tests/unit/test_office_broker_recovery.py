@@ -84,7 +84,7 @@ async def _reopen(db) -> None:
     if (await _task(db)).status == "blocked":
         await continue_by_owner(room="main", task_id="t1", reason="Сверено")
     else:
-        await watchdog.check_task("main", "t1", utc_naive_now() + timedelta(hours=6))
+        await watchdog.check_task("main", "t1", utc_naive_now() + timedelta(minutes=31))
     task = await _task(db)
     assert (task.status, task.lease_holder) == ("open", None)
 
