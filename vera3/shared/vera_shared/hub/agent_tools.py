@@ -81,7 +81,9 @@ async def _send(subject: str, op: str, params: dict) -> dict:
         raise HubToolError(TOO_LARGE)
     headers = {SIGNATURE: sign_agent_request(key, raw), "Content-Type": "application/json"}
     try:
-        async with httpx.AsyncClient(timeout=10, trust_env=False, follow_redirects=False) as client:
+        # Torrent metadata has a 35-second source deadline and a 40-second Hub deadline.
+        timeout = 45 if op == "call" and params.get("name") == "vera__torrent__search_torrents" else 10
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False) as client:
             response = await client.post("http://mcp-hub:8000" + PATH, content=raw, headers=headers)
     except (ConnectError, ConnectTimeout):
         raise HubToolError(UNREACHABLE) from None

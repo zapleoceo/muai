@@ -15,7 +15,7 @@ from vera_shared.office import architecture_report as report
 from vera_shared.office import architecture_review as review
 
 from dashboard.console import studio_broker
-from dashboard.console.studio_team import plans, seed, sources
+from dashboard.console.studio_team import plans, seed, sources, torrent
 from dashboard.console.studio_team import state as st
 
 log = logging.getLogger(__name__)
@@ -99,7 +99,13 @@ async def send(agent: st.Row, prompt: str, priority: str, ticket: str, *, run: s
         model = await studio_broker.resolve_model(agent["model"])
         # Department decisions carry untrusted event data and can trigger actions.
         # Only ordinary Studio jobs expose their original instruction to the isolated selector.
-        if editor:
+        if key == torrent.PROFILE:
+            if (not model["id"].startswith("opencode-sub/") or model.get("owned_by") != "opencode-sub"
+                    or policy["sources"] or policy["peers"] or previous or included_sources):
+                raise HTTPException(409, "Нужны подписка OpenCode и профиль без дополнительных источников")
+            prompt += "\n\nМетаданные поиска (JSON)\n" + await torrent.context(prompt)
+            agent = {**agent, "no_shell": True}
+        elif editor:
             agent = {**agent, "no_shell": True}
         elif before_submit is None:
             observation = await read_context("persona:" + key, prompt, model=model["id"], capability=model["chat"])

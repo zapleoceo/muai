@@ -275,3 +275,27 @@ async def test_protected_guards_on_both_url_groups(sqlite_db):
         assert (await c.post(base + "protected_branch", json=body)).status_code == 409
         rollback = {"to_version": 1, "reason": "Тест", "expected_version": 2}
         assert (await c.post(base + "protected_branch/rollback", json=rollback)).status_code == 200
+
+
+async def test_torrent_studio_run_pins_subscription(sqlite_db, monkeypatch):
+    from dashboard.console.studio_team import torrent
+
+    model = {**MODEL, "owned_by": "opencode-sub", "id": "opencode-sub/fixture"}
+    request = AsyncMock(side_effect=[{"data": [model]}, {"data": [model]}, {"job_id": 37}])
+    monkeypatch.setattr(studio_broker, "request", request)
+    read = AsyncMock(return_value={"isError": False, "content": [
+        {"text": '{"results":[],"sources":[{"source":"index","status":"empty"}]}'},
+    ]})
+    monkeypatch.setattr(torrent.agent_tools, "call_tool", read)
+    path = ROOT + "/agents/" + torrent.PROFILE
+    async with client(console_app()) as c:
+        saved = await c.post(path, json={**AGENT, "active": True, "model": model["id"]})
+        assert saved.status_code == 200
+        result = await c.post(path + "/run", json={**RUN, "prompt": "Ubuntu 24.04.5 server amd64"})
+        assert result.json() == {"job_id": 37}
+    read.assert_awaited_once_with("persona:" + torrent.PROFILE, torrent.TOOL,
+                                  {"query": "ubuntu 24.04 server amd64"})
+    payload = request.await_args.kwargs["post"]
+    assert payload["subscription_models"] == [model["id"]]
+    assert payload["key_tier"] == "subscription" and payload["no_shell"]
+    assert '"results": []' in payload["messages"][-1]["content"]
