@@ -176,27 +176,20 @@ def route_reason(route: _Route) -> str:
         parts.append("модель ниже рекомендованной: более подходящей свободной сессии нет")
     if route.fit == pm_model_fit.UNKNOWN_MODEL:
         parts.append("семейство модели не распознано: более подходящей свободной сессии нет")
-    if route.quota is not None:
-        parts.append(f"после карточки останется {route.quota:.0f}% подписки")
-    else:
-        parts.append("остаток подписки не подтверждён свежим замером")
     parts.append("общий пул" if route.pooled else "своя сессия проекта")
     return ", ".join(parts) + "."
 
 
-# What else keeps a card waiting, besides pm_model_fit.QUOTA_LOW.
+# Availability reasons for a waiting card.
 NOBODY, BUSY = "nobody", "busy"
 
 
 def waiting_for(models: Collection[str], lacking: Counter | None = None) -> str:
     """The reason of a card that waits: no live free session with access whose quota is not surely low."""
     families = " / ".join(name.title() for name in models)
-    need = (f"Ожидает исполнителя: нужна живая свободная сессия с доступом к проекту, у которой после карточки "
-            f"останется не меньше {pm_model_fit.QUOTA_FLOOR:.0f}% подписки. Предпочтительно {families}.")
+    need = f"Ожидает исполнителя: нужна живая свободная сессия с доступом к проекту. Предпочтительно {families}."
     lacking = lacking or Counter()
     found = []
-    if lacking[pm_model_fit.QUOTA_LOW]:
-        found.append(f"{pm_model_fit.lacking([pm_model_fit.QUOTA_LOW], models)} — {lacking[pm_model_fit.QUOTA_LOW]}")
     if lacking[BUSY]:
         found.append(f"подходящие заняты — {lacking[BUSY]}")
     if not found:
@@ -216,9 +209,8 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
     needs comes from the card, without it from the words of the goal. A manual or a private choice is not checked.
     models are the families recommended by the PM brief, judged by `pm_model_fit.judge` as on every other hand-out.
     They only order: the family, a stronger reserve, a weaker one and an unknown model, within each a known quota
-    before an unknown one, then the earliest finish (the share of busy slots), then the price. Only a quota that is
-    surely below QUOTA_FLOOR leaves a session with access out. A session without a declared model takes part.
-    lacking counts the sessions with access that are left out (pm_model_fit.QUOTA_LOW, BUSY)."""
+    before an unknown one, then the earliest finish (the share of busy slots), then the price. A session without a declared model takes part.
+    lacking counts busy sessions with access."""
     room = office_room()
     private = private_project(project) if private is None else private
     # The owner's choice and a personal card are not judged by the brief.
@@ -258,10 +250,6 @@ async def pm_routes(db, now, project, goal, *, private=None, skip_task=None, man
         verdict = pm_model_fit.Verdict(pm_model_fit.FAMILY, None)
         if models:
             verdict = await pm_model_fit.judge(db, ident, model, models, (room, skip_task or ""))
-            if not verdict.ok:  # the quota is surely below QUOTA_FLOOR
-                if lacking is not None:
-                    lacking[pm_model_fit.QUOTA_LOW] += 1
-                continue
         load = leases.get(ident, 0) + reservations[label.casefold()]
         slots = reg.max_parallel if reg else 1
         if load >= slots:

@@ -9,7 +9,6 @@ from sqlalchemy import select
 from vera_shared.control import OFFICE_WAITING_SIGNAL
 from vera_shared.db.models import AppControlRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
-from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import (
     RoomMessageRow,
     RoomTaskAnswerRow,
@@ -270,34 +269,6 @@ async def test_lease_expiry_does_not_inherit_external_wait_from_previous_claim(s
     async with sqlite_db() as db:
         tasks = await db.scalars(select(RoomMessageRow.task_id).where(RoomMessageRow.from_agent == "watchdog"))
         assert sorted(tasks) == ["early", "external"]
-
-
-async def test_nobody_with_quota_is_said_once_and_stays_on_the_card(sqlite_db, monkeypatch):
-    from vera_shared.office import batch_quota
-    from vera_shared.room.lease_instances import register_instance
-
-    async def _left(_db, _ident, _card):
-        return batch_quota.Left(room, "unknown")
-
-    room = 0
-    monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
-    monkeypatch.setattr(batch_quota, "cards_left", _left)
-    await _add(sqlite_db, _card("c1"), _card("c2"))
-    assert {card.reason for card in (await _waiting(sqlite_db)).values()} == {None}  # nobody is connected at all
-    ident = (await register_instance(principal="broker-claude"))["instance"].split("~")[0]
-    async with sqlite_db() as db:
-        db.add(OfficeExecutorRow(executor_id=ident, principal="broker-claude", machine="", runtime="aibroker-claude",
-                                 epoch=1))
-    room = 1
-    assert {card.reason for card in (await _waiting(sqlite_db)).values()} == {None}
-    room, send = 0, AsyncMock(return_value=11)
-    for hours in (0, 3, 6, 9):
-        await _send(send, NOW + hours * HOUR)
-    assert cards_module.NO_QUOTA in send.await_args.args[1]
-    async with sqlite_db() as db:
-        said = list(await db.scalars(select(RoomTaskEventRow).where(RoomTaskEventRow.kind == "watchdog_action")))
-    assert sorted(event.task_id for event in said) == ["c1", "c2"]
-    assert all(event.data == {"action": "no_quota"} and "паспорт" in event.text for event in said)
 
 
 async def test_brief_returns_of_a_server_executor_are_not_announced_again(sqlite_db):

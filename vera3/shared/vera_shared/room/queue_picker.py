@@ -14,7 +14,6 @@ from vera_shared.office import delivered, fitness, pm_lease_refusal
 from vera_shared.office.batch_claims import BATCH
 from vera_shared.office.batch_delivery import BatchDelivery, Fits
 from vera_shared.office.batch_queue import BatchQueue
-from vera_shared.office.batch_quota import Gate
 from vera_shared.office.batches import Card, batch_mode
 from vera_shared.room.claim_gate import answered_questions
 from vera_shared.room.lease_check import LeaseIdentity
@@ -42,7 +41,6 @@ class Picker:
     query: Any
     batches: BatchQueue
     delivery: BatchDelivery | None
-    quota: Gate
     ready: Callable[[AsyncSession, RoomTaskRow], Awaitable[bool]]
     take: Callable[..., Awaitable[dict[str, Any] | None]]
 
@@ -95,7 +93,6 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
     delivery = (BatchDelivery(batches, batch, room=room, instance_id=first.instance_id, spoken=spoken, joined=joined)
                 if batch and first and not probe_only and batches.mode == "on" else None)
 
-    quota = Gate(first.instance_id if first else None)
 
     async def ready(s: AsyncSession, row: RoomTaskRow) -> bool:
         return await _still_eligible(s, row, utc_naive_now(), agent, named=_named_for(row, label))
@@ -148,9 +145,6 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
             return None
         if fits and not fits(Card.of(row)) or not await batches.allows(s, row):
             return None
-        # a companion fits into what was counted for the first card, a relay does not do the work
-        if fits is None and not relay and not await quota.opens(s, (room, task_id)):
-            return None
         if probe_only or peek:
             return {"available": True}
         answered = await answered_questions(s, row)
@@ -166,4 +160,4 @@ async def picker(s: AsyncSession, *, room: str, agent: str, first: LeaseIdentity
         await s.refresh(row)
         return {**task_dict(row), **({"answered_questions": answered} if answered else {})}
 
-    return Picker(q, batches, delivery, quota, ready, take)
+    return Picker(q, batches, delivery, ready, take)

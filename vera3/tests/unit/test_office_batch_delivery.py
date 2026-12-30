@@ -291,7 +291,7 @@ async def test_a_card_hidden_after_the_claim_still_stands_first(sqlite_db, on) -
     assert _order({"batch": (await _ask(one))["batch"]})["a2"] == ("waiting", ["a1"])
 
 
-@pytest.mark.parametrize(("files", "waits"), [(["a.py"], True), ([], True), (["z.py"], False)])
+@pytest.mark.parametrize(("files", "waits"), [(["a.py"], True), ([], False), (["z.py"], False)])
 async def test_a_card_taken_beside_the_batch_waits_for_it(sqlite_db, on, files, waits) -> None:  # noqa: F811
     await _add(sqlite_db, *_family(2, paths=["a.py"]))
     one = await _join("One")
@@ -306,13 +306,13 @@ async def test_a_card_taken_beside_the_batch_waits_for_it(sqlite_db, on, files, 
     await _progress(sqlite_db, one, "z")
 
 
-async def test_cards_without_files_are_never_independent(sqlite_db, on) -> None:  # noqa: F811
-    """They join only through another bond, and then they wait for each other and for every card with files."""
+async def test_cards_without_files_are_not_serialized(sqlite_db, on) -> None:  # noqa: F811
+    """A common dependency joins cards without asserting that their unknown files overlap."""
     await _add(sqlite_db, _card("a1", depends_on=["d"]), _card("a2", depends_on=["d"]),
                _card("a3", depends_on=["d"], paths=["a.py"]), _card("c"), _card("d", status="done"))
     one = await _join("One")
     result = await _ask(one)
-    assert _order(result) == {"a1": ("active", []), "a2": ("waiting", ["a1"]), "a3": ("waiting", ["a1", "a2"])}
+    assert _order(result) == dict.fromkeys(("a1", "a2", "a3"), ("active", []))
     assert result["batch"]["cards"][2]["bound_by"] == ["общая зависимость d"]
     await tasks.claim(room="main", task_id="a1", agent="dot", instance=one, lease_seconds=900, paths=["x.py"])
     await tasks.claim(room="main", task_id="a2", agent="dot", instance=one, lease_seconds=900, paths=["y.py"])

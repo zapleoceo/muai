@@ -352,7 +352,7 @@ def test_quick_scope_keeps_explicit_files_and_caps_unmapped_fallback(tmp_path, m
 
 def test_quick_check_takes_the_affected_postgres_tests(tmp_path, monkeypatch):
     for folder, name, text in (("integration", "test_migration_chain_pg", ""), ("integration", "test_quota_pg",
-                               "from vera_shared.office import batch_quota\n"), ("pg", "test_other_pg", "")):
+                               "from vera_shared.office import batches\n"), ("pg", "test_other_pg", "")):
         file = tmp_path / "vera3/tests" / folder / f"{name}.py"
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text, encoding="utf-8")
@@ -361,7 +361,7 @@ def test_quick_check_takes_the_affected_postgres_tests(tmp_path, monkeypatch):
     select = scope["_postgres_tests"]
     every = ["tests/integration/test_migration_chain_pg.py", "tests/integration/test_quota_pg.py",
              "tests/pg/test_other_pg.py"]
-    assert select(["vera3/shared/vera_shared/office/batch_quota.py"], {}) == every
+    assert select(["vera3/shared/vera_shared/office/batches.py"], {}) == every
     assert select(["vera3/infra/migrations/999_x.sql"], {}) == every
     assert select(["vera3/tests/integration/test_quota_pg.py"], {}) == ["tests/integration/test_quota_pg.py"]
     assert select(["vera3/docs/x.md"], {}) == []

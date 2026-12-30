@@ -93,7 +93,8 @@ async def _offer(sqlite_db, text, project="Vera"):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("project", ["Vera", "Office", "academy", "SIM", "Veranda"])
 @pytest.mark.parametrize("text", ["Проверить звук на Acer", "У Acer нет звука"])
-async def test_pool_is_not_offered_a_device_card(sqlite_db, project, text):
+async def test_pool_is_not_offered_a_device_card(sqlite_db, monkeypatch, project, text):
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "muai")  # the hand-out under test does not touch self-pickup projects
     await _join(sqlite_db, "claude", "Fresh")
     target, state, reason = await _offer(sqlite_db, text, project)
     assert (target, state) == (SERVER_DISPATCHER, "waiting_executor") and common_pool.DEVICE in reason

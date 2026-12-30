@@ -79,7 +79,7 @@ async def available(db: AsyncSession, card: Task, now: datetime, *, pending: boo
         return False
     refusal = await check_new_lease(db, card, now, agent=pm_engine.PM, via="next")
     if pending:
-        return bool(refusal and refusal.code == "pm_estimate_pending" and not card.auto_pickup
+        return bool(not refusal and not card.auto_pickup
                     and (card.responsible == pm_owner_choice.PM_WAITING_ASSIGNEE or await _addressed(db, card, proof))
                     and card.waiting_reason == MISSING_ESTIMATE)
     return bool(not refusal and card.auto_pickup and not card.waiting_reason

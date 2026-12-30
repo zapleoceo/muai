@@ -45,12 +45,9 @@ def _ranked_family(model: str) -> str | None:
         found = next((name for pattern, name in _BARE if pattern.search(model.casefold())), None)
     return found
 
-# A session whose subscription surely keeps less than this share after the card does not get it.
-QUOTA_FLOOR = 5.0
 # How a model suits the brief. It orders the candidates and never leaves one out.
 FAMILY, STRONGER, WEAKER, UNKNOWN_MODEL = 0, 1, 2, 3
-# What a session lacks: QUOTA_LOW leaves it out, MODEL and QUOTA_UNKNOWN only put it lower.
-MODEL, QUOTA_UNKNOWN, QUOTA_LOW = "model", "quota_unknown", "quota_low"
+MODEL = "model"
 _LEVELS = {name: level for level, names in enumerate(CLASSES.values()) for name in names}
 # Fable is no class of a brief. It stands above complex: a stronger reserve for every card.
 _LEVELS["fable"] = len(CLASSES)
@@ -79,37 +76,24 @@ def shortfall(model: str | None, models: Collection[str]) -> int:
 
 @dataclass(frozen=True)
 class Verdict:
-    """fit: FAMILY, STRONGER, WEAKER or UNKNOWN_MODEL. quota: the share of the subscription left
-    after the card, None unknown. short: see `shortfall`. stops: a low quota is a refusal, only for a
-    server executor (`batch_quota.stops`)."""
+    """Model suitability; quota is retained as an empty display field."""
     fit: int
-    quota: float | None
+    quota: float | None = None
     short: int = 0
-    stops: bool = False
-
-    @property
-    def ok(self) -> bool:
-        """Only a share that is surely below QUOTA_FLOOR leaves a server executor out."""
-        return not self.stops or self.quota is None or self.quota >= QUOTA_FLOOR
 
     @property
     def rank(self) -> tuple[int, int, int]:
-        """Lower is better: the model first, of two weaker ones the nearer, then the quota: enough, unknown, low."""
-        return self.fit, self.short, 1 if self.quota is None else 2 if self.quota < QUOTA_FLOOR else 0
+        """Lower is better: the model first, then the nearer class."""
+        return self.fit, self.short, 0
 
     @property
     def claim_rank(self) -> tuple[int, int, int]:
         """The order when the executor takes the card itself. The quota of a session never makes it give way."""
-        return self.rank if self.stops else (self.fit, self.short, 0)
+        return self.rank
 
     @property
     def lack(self) -> tuple[str, ...]:
-        found = [MODEL] if self.fit in (WEAKER, UNKNOWN_MODEL) else []
-        if self.quota is None:
-            found.append(QUOTA_UNKNOWN)
-        elif self.quota < QUOTA_FLOOR:
-            found.append(QUOTA_LOW)
-        return tuple(found)
+        return (MODEL,) if self.fit in (WEAKER, UNKNOWN_MODEL) else ()
 
 
 BEST = (FAMILY, 0, 0)
@@ -117,20 +101,12 @@ BEST = (FAMILY, 0, 0)
 
 async def judge(db: Any, ident: str, model: str | None, models: Collection[str],
                 card: tuple[str, str]) -> Verdict:
-    """One rule for every hand-out of a PM card: the first choice, an offer, a return, a self-pickup.
-
-    The quota is that of `batch_quota.share_left`: fresh, of the whole account, with its cards in
-    hand. The model, an unknown quota and an old measurement only put the session lower."""
-    from vera_shared.office import batch_quota
-
-    return Verdict(model_fit(model, models), await batch_quota.share_left(db, ident, card),
-                   shortfall(model, models), await batch_quota.stops(db, ident))
+    """Rank models without estimating subscription consumption."""
+    return Verdict(model_fit(model, models), short=shortfall(model, models))
 
 
 def lacking(lack: Iterable[str], models: Collection[str]) -> str:
     """The words for what a session lacks, without its name."""
     families = " / ".join(name.title() for name in models)
-    words = {MODEL: f"модель ниже {families} или не распознана",
-             QUOTA_UNKNOWN: "остаток подписки не подтверждён свежим замером",
-             QUOTA_LOW: f"после карточки останется меньше {QUOTA_FLOOR:.0f}% подписки"}
+    words = {MODEL: f"модель ниже {families} или не распознана"}
     return ", ".join(words[one] for one in lack if one in words)

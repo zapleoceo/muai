@@ -10,7 +10,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import batch_quota
 from vera_shared.office.dispatch.offers_repo import can_receive_offer
 from vera_shared.office.dispatch.retry_repo import free_brokers
 from vera_shared.office.dispatcher_names import DISPATCHERS
@@ -46,9 +45,9 @@ async def candidates(room: str) -> list[str]:
 
 
 async def _server_takes(s: AsyncSession, task: Task, now: datetime) -> bool:
-    """A free slot without a rest of the subscription does not count: that executor leaves the card in the queue."""
+    """A free eligible server executor gets the card before a cloud launch."""
     free = await free_brokers(s, task.project, now)
-    return await batch_quota.first_with_quota(s, (task.room, task.task_id), free) is not None
+    return bool(free)
 
 
 async def reserve(room: str, task_id: str) -> bool:

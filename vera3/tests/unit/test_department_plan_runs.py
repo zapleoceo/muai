@@ -271,12 +271,12 @@ async def test_journal_revision_counts_facts_only(sqlite_db, kind, data, counts)
     assert (await revision() != before) is counts
 
 
-async def test_one_extra_round_at_most(broker):
+async def test_multiple_extra_rounds_complete(broker):
     fake, answers = broker
     answers.update({1: {"actions": [LIST]}, 2: {"actions": [LIST]}})
     run = await fire()
-    assert run["state"] == "failed" and run["events"][-1]["message"] == economy.EXHAUSTED
-    assert len(fake.calls) == 2 and (await st.require("plan", "control"))["enabled"]
+    assert run["state"] == "done"
+    assert len(fake.calls) == 3 and (await st.require("plan", "control"))["enabled"]
 
 
 async def test_the_same_hour_never_runs_twice(broker):
@@ -300,15 +300,15 @@ async def test_event_keeps_the_planned_time_of_a_late_start(broker):
     assert worker.planned(event) == datetime.fromisoformat(when)
 
 
-async def test_used_up_limit_ends_the_run_and_keeps_the_plan_on(broker):
+async def test_legacy_daily_limit_does_not_stop_a_scheduled_run(broker):
     fake, _ = broker
     await fire()
     await limit(1)
     await write("Две задачи ждут")
     run = await fire()
     plan = await st.require("plan", "control")
-    assert run["state"] == "failed" and "Дневной лимит агента исчерпан" in run["events"][-1]["message"]
-    assert plan["enabled"] and plan["next"] > st.clock() and len(fake.calls) == 1
+    assert run["state"] == "done"
+    assert plan["enabled"] and plan["next"] > st.clock() and len(fake.calls) == 2
     await limit(2)
     assert (await fire())["state"] == "done" and len(fake.calls) == 2
 
@@ -345,14 +345,14 @@ async def test_studio_way_limit_and_policy_changes_keep_the_plan_enabled(broker)
     await engine.send(await plans.current(OTHER), "Text", "batch", "ticket")
     await plant("other")
     run = await drive()
-    assert run["state"] == "failed" and "лимит" in run["events"][-1]["message"] and len(fake.calls) == 1
+    assert run["state"] == "done" and len(fake.calls) == 2
     assert (await st.require("plan", "other"))["enabled"]
     for key, agent in (("other", OTHER), ("control", AGENT)):
         await st.put("policy", agent, {**await st.policy(agent), "rev": 9, "limit": None})
         await plant(key)
         await drive()
         assert (await st.require("plan", key))["enabled"]
-    assert len(fake.calls) == 3
+    assert len(fake.calls) == 4
 
 
 async def test_owner_stops_the_run_before_and_after_the_send(broker):

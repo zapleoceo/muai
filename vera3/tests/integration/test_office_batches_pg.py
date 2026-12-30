@@ -41,18 +41,13 @@ async def _ask(instance):
 
 def _rule_on(monkeypatch):
     """Files and pull requests need a passport of a coder. That check is not the subject here."""
-    from vera_shared.office import batch_quota, fitness, quota_order
-    from vera_shared.office.batch_quota import Left
+    from vera_shared.office import fitness
 
     async def _fits(*_args):
         return fitness.Needs()
 
-    async def _plenty(*_args):
-        return Left(100, "reserve")
 
     monkeypatch.setattr(fitness, "withheld", _fits)
-    monkeypatch.setattr(batch_quota, "cards_left", _plenty)
-    monkeypatch.setattr(quota_order, "UNKNOWN", Left(100, "reserve"))  # of a caller without an instance
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
 
 

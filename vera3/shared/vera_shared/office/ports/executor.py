@@ -98,7 +98,7 @@ class OfferLost(RuntimeError):
 
 
 class NoQuota(OfferLost):
-    """Подписка исполнителя не выдержит карточку (batch_quota.Why): офер не принят, карточка в очереди."""
+    """Брокер сообщил исчерпание подписки: карточка остаётся в очереди."""
 
 
 class NotAllowed(PermissionError):

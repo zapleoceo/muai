@@ -90,8 +90,8 @@ def share_files(one: Card, two: Card) -> bool:
 
 
 def one_after_another(one: Card, two: Card) -> bool:
-    """Even one session must not do these two at the same time. Files nobody named may be the same files."""
-    return one.project == two.project and (not (one.names_files and two.names_files) or share_files(one, two))
+    """Only explicitly overlapping paths serialize two cards."""
+    return share_files(one, two)
 
 
 def new_files(files: Iterable[str], known: Collection[str]) -> frozenset[str]:

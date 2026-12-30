@@ -57,7 +57,7 @@ async def _better_free(db: Any, known: dict[str, tuple[str, str, str | None]], i
     Free: its leases and the cards it was asked to take leave a slot of its registration.
     Would get it: `pm_reach`, the rule of `selection.pm_routes`, then `admitted`, and with the
     batches on a proven room of a server executor, without which the queue gives it nothing."""
-    from vera_shared.office import batch_quota, common_pool, pm_reach
+    from vera_shared.office import common_pool, pm_reach
     from vera_shared.office.registry import registry_repo
 
     card = (task.room, task.task_id)
@@ -81,7 +81,7 @@ async def _better_free(db: Any, known: dict[str, tuple[str, str, str | None]], i
     reachable = [one for one in free if await reach.way(db, one, fixed=fixed)]
     for one in await pm_executor_selection.admitted(db, task, reachable, now):
         verdict = await pm_model_fit.judge(db, one, known[one][2], models, card)
-        if verdict.ok and verdict.rank < rank and await batch_quota.Gate(one).opens(db, card):
+        if verdict.rank < rank:
             return True
     return False
 
@@ -172,19 +172,14 @@ async def refusal(db, task, now, agent, session, identity, *, chosen: bool = Fal
     if choices and models:
         # A self-pickup follows the order of every other hand-out. A session
         # that suits the brief less leaves the card to a better free one, FALLBACK_AFTER at most.
-        card, deferred = (task.room, task.task_id), False
+        card = (task.room, task.task_id)
         for ident in choices:
             verdict = await pm_model_fit.judge(db, ident, known[ident][2], models, card)
-            if not verdict.ok:
-                continue
             # The session the card was handed to keeps it: it was chosen by the same order.
             handed = known[ident][1] == task.responsible
             if (verdict.claim_rank == pm_model_fit.BEST or handed or waited(task.created_at, now)
                     or not await _better_free(db, known, ident, verdict.claim_rank, models, task, now)):
                 return None
-            deferred = True
-        if not deferred:
-            return "pm_requirements: " + pm_model_fit.lacking([pm_model_fit.QUOTA_LOW], models) + "."
         minutes = FALLBACK_AFTER.total_seconds() / 60
         return ("pm_requirements: свободна сессия, которая лучше подходит по ТЗ. "
                 f"Карточка ждёт её не дольше {minutes:.0f} минут с создания.")

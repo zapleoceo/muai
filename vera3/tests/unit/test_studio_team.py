@@ -75,7 +75,7 @@ async def test_pipeline(broker):
     assert len(data["agents"]) == 5 and len(data["plans"]) == 3
     assert not any(p["enabled"] or p["next"] for p in data["plans"])
     assert data["scheduler_enabled"] is False
-    assert all(a["policy"]["limit"] is None for a in data["agents"])
+    assert all("limit" not in a["policy"] for a in data["agents"])
     run = await _morning_in_review(broker)
     yes = api.Decision(index=0, action="continue")
     await api.decision(run["id"], yes)
@@ -118,7 +118,7 @@ async def test_invalid_grants_and_current_policy(broker):
             await api.policy(k, await policy(k, **fields))
     launch = api.Launch(request_id=str(uuid4()), rev=1)
     await api.start("morning", launch)
-    await api.policy(k, await policy(k, limit=4))
+    await api.policy(k, await policy(k, rules="Новое правило"))
     await scheduler.tick()
     assert (await api.run_detail(launch.request_id))["state"] == "running"
     await scheduler.tick()
@@ -129,29 +129,26 @@ async def test_invalid_grants_and_current_policy(broker):
     assert len(broker.calls) == 1
 
 
-async def test_daily_cap_is_off_by_default_and_applies_when_set(broker):
-    k = "staff-prism"
-    agent = await plans.current(k)
-    for _ in range(9):
+async def test_legacy_daily_cap_does_not_stop_sends(broker):
+    key = "staff-prism"
+    saved = await st.policy(key)
+    await st.put("policy", key, {**saved, "limit": 1})
+    agent = await plans.current(key)
+    for _ in range(13):
         await engine.send(agent, "Text", "batch", str(uuid4()))
-    assert len(broker.calls) == 9 and await st.used_today(k) == 9
-    await api.policy(k, await policy(k, limit=1))
-    agent = await plans.current("staff-iris")
-    await api.policy("staff-iris", await policy("staff-iris", limit=1))
-    ticket = str(uuid4())
-    for _ in range(2):
-        assert (await engine.send(agent, "Text", "batch", ticket))["job_id"] == 10
-    with pytest.raises(HTTPException, match="лимит"):
-        await engine.send(agent, "Text", "batch", str(uuid4()))
-    assert len(broker.calls) == 10
+    assert len(broker.calls) == 13 and await st.used_today(key) == 13
+    assert "limit" not in await st.policy(key)
 
 
-async def test_parallel_sends_reserve_one_slot(broker):
-    await api.policy("staff-prism", await policy("staff-prism", limit=1))
+async def test_parallel_sends_keep_ticket_idempotency_without_daily_cap(broker):
     agent = await plans.current("staff-prism")
-    results = await asyncio.gather(*(engine.send(agent, "Text", "batch", str(uuid4()))
-                                     for _ in range(3)), return_exceptions=True)
-    assert sum(isinstance(r, HTTPException) for r in results) == 2 and len(broker.calls) == 1
+    results = await asyncio.gather(*(engine.send(agent, "Text", "batch", str(uuid4())) for _ in range(3)))
+    assert len(results) == len(broker.calls) == 3
+    ticket = str(uuid4())
+    repeated = await asyncio.gather(*(engine.send(agent, "Text", "batch", ticket) for _ in range(3)),
+                                    return_exceptions=True)
+    assert len(broker.calls) == 4
+    assert any(isinstance(result, dict) for result in repeated)
 
 
 async def test_approve_and_stop_cannot_both_win(broker):

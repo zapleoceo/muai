@@ -102,7 +102,7 @@ FLOWS = [
 def seed_policies() -> list[tuple[str, plans.Policy]]:
     return [("staff-" + slug, plans.Policy(
         rev=0, role=role, department=dept, lead=None if "staff-" + slug == LEAD else LEAD,
-        sources=sources, peers=["staff-" + p for p in peers], limit=None, rules=rules))
+        sources=sources, peers=["staff-" + p for p in peers], rules=rules))
         for slug, _name, role, dept, _zone, _prompt, rules, sources, peers in ROLES]
 
 

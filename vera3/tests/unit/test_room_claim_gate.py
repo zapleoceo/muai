@@ -289,3 +289,15 @@ async def test_owner_snooze_survives_watchdog_and_question_wins(sqlite_db):
     assert queue_item(item, now).owner_signal == "question"
     await expire()
     assert await gate() == "paused"
+
+
+@pytest.mark.parametrize("via", ["claim", "next", "accept"])
+async def test_pending_pm_estimate_does_not_refuse_a_new_lease(sqlite_db, via):
+    from vera_shared.db.models_console import ConsoleStudioItemRow
+
+    await claim()
+    await expire()
+    async with get_session() as session:
+        session.add(ConsoleStudioItemRow(kind="office_pm", id=T,
+                                         body={"estimate_pending": True, "state": "ready"}))
+    assert await gate(via=via, pending_handoff_to="codex") is None

@@ -23,8 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_owner_choice
-from vera_shared.office.batch_quota import first_with_quota
-from vera_shared.office.batches import batch_mode
 from vera_shared.office.dispatch import offers_repo, quota_waits, retry_repo, waits_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary, offers_missed
 from vera_shared.office.dispatch.give_up_summary import summarise_give_ups
@@ -154,15 +152,6 @@ async def _plan(s: AsyncSession, row: RoomTaskRow | None, now: datetime) -> Retr
     return RetryPlan(epoch, since, past.attempts, past.tries, past.barred, pauses, past.last_quota)
 
 
-async def _waits_for_quota(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: datetime) -> bool:
-    """Предложить некому только из-за запаса подписки; начало и конец такого времени — в журнал."""
-    if batch_mode() != "on" and all(end != quota_waits.OPEN for _, end in plan.pauses):
-        return False  # правило выключено, и незакрытого ожидания от него не осталось
-    waits = await quota_waits.withheld(s, row, plan.barred, now)
-    await quota_waits.note(s, row, waits)
-    return waits
-
-
 async def retry_due(router: Router, room: str, task_id: str) -> int:
     async with get_session() as s:
         row, now = await _locked(s, room, task_id), utc_naive_now()
@@ -171,7 +160,7 @@ async def retry_due(router: Router, room: str, task_id: str) -> int:
             return 0
         if (not plan.spent and (plan.last_quota or not plan.overdue(now))
                 and not await retry_repo.has_free_broker(s, row.project, now)):
-            await _waits_for_quota(s, row, plan, now)
+            await quota_waits.close(s, row)
             await s.commit()
             return 0  # ждём без Router: таких карточек много, а проход общий с живыми оферами
         project = row.project
@@ -186,8 +175,8 @@ async def retry_due(router: Router, room: str, task_id: str) -> int:
         if row is None or row.project != project or await _plan(s, row, now) != plan:
             return 0  # пока решали, карточку взяли, предложили или изменили
         target = await _free_target(s, row, ranked, plan, now)
-        no_quota = target is None and not plan.spent and await _waits_for_quota(s, row, plan, now)
-        if plan.spent or (plan.overdue(now) and not no_quota and not plan.last_quota
+        await quota_waits.close(s, row)
+        if plan.spent or (plan.overdue(now) and not plan.last_quota
                           and (target is None or plan.tries >= len(RETRY_DELAYS))):
             await _give_up(s, row, plan, now)
             await s.commit()
@@ -209,7 +198,7 @@ async def _free_target(s: AsyncSession, row: RoomTaskRow, ranked: tuple[str, ...
     # открытый офер другой карточки займёт исполнителя: второй сжёг бы повтор на «занят»
     offered = await retry_repo.with_open_offer(s, brokers, now)
     ranked = await offers_repo.offerable(s, row, tuple(e for e in ranked if e in brokers), plan.barred, now)
-    return await first_with_quota(s, (row.room, row.task_id), [e for e in ranked if e not in offered])
+    return next((e for e in ranked if e not in offered), None)
 
 
 async def _give_up(s: AsyncSession, row: RoomTaskRow, plan: RetryPlan, now: datetime) -> None:

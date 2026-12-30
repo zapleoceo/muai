@@ -11,7 +11,7 @@ from vera_shared import duet_wake
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import batch_quota, cloud_pickup
+from vera_shared.office import cloud_pickup
 from vera_shared.office import cloud_pickup_repo as repo
 from vera_shared.office.pm_owner_choice import CHOOSING
 from vera_shared.room import tasks
@@ -182,14 +182,8 @@ async def test_live_server_free_projects_control_launch(sqlite_db, fire):
 async def test_a_free_server_without_its_subscription_does_not_hold_the_card(sqlite_db, monkeypatch, fire):
     await ready(sqlite_db)
     monkeypatch.setattr(repo, "free_brokers", AsyncMock(return_value=["li_server"]))
-    monkeypatch.setattr(batch_quota, "batch_mode", lambda: "on")
-    monkeypatch.setattr(batch_quota, "stops", AsyncMock(return_value=True))
-    monkeypatch.setattr(batch_quota, "cards_left", AsyncMock(return_value=batch_quota.Left(1, "reserve")))
     await cloud_pickup.pickup_pass()
     fire.assert_not_awaited()
-    batch_quota.cards_left.return_value = batch_quota.UNKNOWN
-    await cloud_pickup.pickup_pass()
-    assert fire.await_count == 1
 
 
 async def test_reserved_mark_survives_crash_before_http(sqlite_db, fire):

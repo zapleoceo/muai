@@ -2028,12 +2028,12 @@ async def test_department_console_roundtrip(served, chromium, monkeypatch, width
 
     await check("department")
     await body.get_by_text("Ирис", exact=True).click()
-    for tab, content in [("Профиль", "Изменить агента"), ("Бюджет", "Сохранить бюджет"),
+    for tab, content in [("Профиль", "Изменить агента"), ("Бюджет", "Расходы проекта"),
                          ("Обязанности", "Новая обязанность"), ("Инструменты", "Сохранить назначения"),
                          ("Контроль", "Последние решения")]:
         await panel.get_by_role("button", name=tab, exact=True).click()
         if tab == "Бюджет":
-            budget = page.get_by_role("dialog", name="Бюджет · Ирис", exact=True)
+            budget = page.get_by_role("dialog", name="Расходы · Ирис", exact=True)
             await budget.get_by_role("button", name=content, exact=True).wait_for()
             await page.keyboard.press("Escape")
             await playwright.expect(budget).to_be_hidden()

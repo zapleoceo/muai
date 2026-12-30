@@ -14,9 +14,7 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office import device_route
 from vera_shared.office.batch_claims import untouched_fences
-from vera_shared.office.batch_quota import nobody_has_room
-from vera_shared.office.batches import URGENT, batch_mode
-from vera_shared.office.dispatch import quota_waits
+from vera_shared.office.batches import URGENT
 from vera_shared.office.executors.broker_return_record import RETURNED
 from vera_shared.office.files_in_work import files_free_since, files_wait
 from vera_shared.office.name_book import shown_name
@@ -41,8 +39,6 @@ URGENT_AFTER, NORMAL_AFTER = timedelta(hours=1), timedelta(hours=4)
 SELF_PICKUP_AFTER = timedelta(minutes=15)  # nobody hands these cards out, so there is nothing to wait for
 _URGENT = 1
 FILES_BUSY = "срочная, но ждёт карточку в работе: файлы у них общие или не указаны"  # nobody else would tell the owner
-NO_QUOTA = "у всех подключённых исполнителей нет подтверждённого запаса подписки 5%"
-NO_SERVER_QUOTA = "у серверных исполнителей нет подтверждённого запаса подписки 5%"
 TITLE_CHARS = 200
 PER_PASS = 50  # each card takes several queries
 # After these the card is free again. Updates of the row do not count: every pickup request makes one.
@@ -109,8 +105,6 @@ async def _reason(db: AsyncSession, task: Task, answered: bool) -> str | None:
         return "исполнители не отвечают на запросы"
     if ticket.get("state") == "unroutable":
         return "назначенный исполнитель не подключён к Офису"
-    if batch_mode() == "on" and await quota_waits.is_open(db, task.room, task.task_id):
-        return NO_SERVER_QUOTA
     if ticket.get("state") in {"waiting_executor", "waiting_model"}:
         return "нет свободного исполнителя"
     return None
@@ -157,7 +151,6 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
         or_(Task.created_at <= now - NORMAL_AFTER,
             and_(in_self_pickup(Task.project), Task.created_at <= now - SELF_PICKUP_AFTER),
             and_(Task.priority <= _URGENT, Task.created_at <= now - URGENT_AFTER))).order_by(Task.task_id))
-    quota: bool | None = None  # one answer for the whole pass, it looks at every executor
     fresh = [(key, replied) for key, fence, replied in rows if told.get(key) != fence]
     projects, found = excluded_projects(), []
     for key, replied in fresh[:PER_PASS]:
@@ -175,9 +168,7 @@ async def waiting_cards(db: AsyncSession, room: str, now: datetime, *, told: Map
             found.append((task.priority > _URGENT, since, WaitingCard(
                 key, task.fencing_token, "", is_personal(task), since, None, external)))
             continue
-        if quota is None:
-            quota = await nobody_has_room(db, (room, key))
-        reason = FILES_BUSY if waits else NO_QUOTA if quota else await _reason(db, task, replied)
+        reason = FILES_BUSY if waits else await _reason(db, task, replied)
         found.append((task.priority > _URGENT, since, WaitingCard(
             key, task.fencing_token, shown_title(task), is_personal(task), since, reason)))
     cards = [card for *_, card in sorted(found, key=lambda entry: entry[:2])]

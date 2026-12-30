@@ -221,8 +221,7 @@ async def test_wait_for_dependencies_then_dispatch_once(broker, monkeypatch, tic
     async with get_session() as db:
         task = await db.get(Task, ("main", "a"))
         assert not task.auto_pickup and task.responsible == "PM"
-        refusal = await check_new_lease(db, task, utc_naive_now(), agent="dot", via="claim")
-        assert refusal and refusal.code == "pm_estimate_pending"
+        assert await check_new_lease(db, task, utc_naive_now(), agent="dot", via="claim") is None
         assert not await db.scalar(select(Message.id))
         (await db.get(Task, ("main", "dep"))).status = "done"
     for _ in range(3):

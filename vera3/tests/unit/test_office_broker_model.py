@@ -26,7 +26,7 @@ from test_office_broker_resume import OTHER, _other
 from vera_shared.db.models_console import ConsoleStudioItemRow
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import batch_quota, pm_executor_profiles
+from vera_shared.office import pm_executor_profiles
 from vera_shared.office.executors import broker_model
 from vera_shared.office.executors.broker_config import parse_workers
 from vera_shared.office.executors.broker_http import HttpBrokerJobs
@@ -50,11 +50,6 @@ def chosen(sqlite_db, monkeypatch):
 
     async def profiles(db, _now, **_):
         return {i.instance_id: (i.principal, i.label, OPUS) for i in await db.scalars(select(RoomLeaseInstanceRow))}
-
-    async def share_left(s, instance_id, card):
-        return 50.0
-
-    monkeypatch.setattr(batch_quota, "share_left", share_left)
 
     def choose(*models):
         async def open_task(db, task_id):

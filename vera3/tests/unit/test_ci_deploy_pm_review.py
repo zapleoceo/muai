@@ -73,8 +73,7 @@ async def test_drift_requires_actual_pm_estimate(sqlite_db, github, monkeypatch)
     row = await card(sqlite_db)
     assert row.status == "open" and not row.auto_pickup and row.waiting_reason == MISSING_ESTIMATE
     async with sqlite_db() as s:
-        refusal = await check_new_lease(s, row, utc_naive_now(), agent="test", via="claim")
-        assert refusal.code == "pm_estimate_pending"
+        assert await check_new_lease(s, row, utc_naive_now(), agent="test", via="claim") is None
     assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
     assert await st.require(KIND, CARD) == doc
     await pm_turn()
@@ -164,8 +163,7 @@ async def test_drift_reframes_unclaimed_pm_brief(sqlite_db, github, monkeypatch,
     assert review["ci_deploy_review"]["ci_event_id"] == issued["ci_event_id"]
     assert "Без изменения кода" in review["goal"] and "room_task_qa" not in review["goal"]
     async with sqlite_db() as s:
-        refusal = await check_new_lease(s, after, utc_naive_now(), agent="test", via="claim")
-        assert refusal.code == "pm_estimate_pending"
+        assert await check_new_lease(s, after, utc_naive_now(), agent="test", via="claim") is None
     assert (await ci_close.run_once(github.transport()))["unresolved"] == 1
     assert await st.require(KIND, CARD) == review
 

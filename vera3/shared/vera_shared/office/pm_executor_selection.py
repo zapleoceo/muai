@@ -55,8 +55,6 @@ async def eligible(db, task, now, ranked):
         rank = pm_model_fit.BEST
         if models:
             verdict = await pm_model_fit.judge(db, ident, model, models, (task.room, task.task_id))
-            if not verdict.ok:
-                continue
             rank = verdict.rank
         if not manual or label == manual:
             result.append((rank, ident))

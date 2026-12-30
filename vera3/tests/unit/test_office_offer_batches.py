@@ -510,11 +510,11 @@ async def test_offered_cards_without_files_do_not_wait_for_each_other(sqlite_db,
         assert await _held(sqlite_db, one) == [offer.task_id]
 
 
-async def test_offered_related_cards_without_files_go_together_one_by_one(sqlite_db, canary, on) -> None:  # noqa: F811
+async def test_offered_related_cards_without_files_go_together_without_waiting(sqlite_db, canary, on) -> None:  # noqa: F811
     one, = await _sessions(sqlite_db, 4)
     await _add(sqlite_db, *_family(2, paths=[]))
     batch = (await _accept(one, await _offer(sqlite_db)))[1]
-    assert [(card["task_id"], card["after"]) for card in batch["cards"]] == [("a1", []), ("a2", ["a1"])]
+    assert [(card["task_id"], card["after"]) for card in batch["cards"]] == [("a1", []), ("a2", [])]
 
 
 async def test_the_manifest_belongs_to_the_lease_that_was_accepted(sqlite_db, canary, on) -> None:  # noqa: F811
