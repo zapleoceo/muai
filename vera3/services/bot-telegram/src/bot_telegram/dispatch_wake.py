@@ -30,6 +30,6 @@ async def listen() -> None:
         await asyncio.sleep(2)
 
 
-def _on_ack(conn: asyncpg.Connection, pid: int, channel: str, room: str) -> None:
+def _on_ack(_conn: asyncpg.Connection, _pid: int, _channel: str, room: str) -> None:
     if room == help_room():
         ready.set()
