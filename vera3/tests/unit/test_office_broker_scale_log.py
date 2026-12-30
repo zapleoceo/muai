@@ -176,4 +176,4 @@ async def test_only_rows_older_than_thirty_days_are_removed(sqlite_db) -> None:
         rows = (await s.scalars(select(ROW).order_by(ROW.at))).all()
     assert [naive - r.at for r in rows] == [*ages[1:], timedelta(0)]
     assert (rows[-1].principal, rows[-1].mode, rows[-1].reasons[0]) == (
-        "broker-claude", "shadow", "потолок 4 на сервер, занято 0")
+        "broker-claude", "shadow", "потолок 16 на сервер, занято 0")

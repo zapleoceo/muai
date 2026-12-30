@@ -36,6 +36,7 @@ from vera_shared.voice_help.send_policy import (
 
 KIND = "owner_mail"
 KEEP = timedelta(days=90)
+UNCONFIRMED_AFTER = timedelta(days=1)  # не подтверждённое за сутки видно в Пульте, сколько бы ни шли повторы
 ALARM_EVERY = timedelta(hours=1)  # редкий дубль тревоги лучше её потери
 _TEXT = ("html", "plain")
 _WAITING = ("pending", "rejected", "unknown")
@@ -196,7 +197,7 @@ async def undelivered(topic: Topic, now: datetime) -> dict[str, bool]:
         rows = await db.execute(select(Item.id, Item.body).where(
             Item.kind == KIND, body["topic"].as_string() == topic.value, body["state"].as_string() != "sent",
             or_(body["state"].as_string() == "dropped",
-                body["at"].as_string() <= (now - MAX_RESULT_AGE).isoformat())).order_by(Item.id))
+                body["at"].as_string() <= (now - UNCONFIRMED_AFTER).isoformat())).order_by(Item.id))
         return {key: saved["state"] == "unknown" or bool(saved.get("repeated")) for key, saved in rows}
 
 

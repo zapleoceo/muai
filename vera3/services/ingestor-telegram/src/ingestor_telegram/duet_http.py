@@ -12,6 +12,7 @@ from telethon import TelegramClient
 from vera_shared import telegram_duet as duet
 from vera_shared.auth import internal_secret_ok
 from vera_shared.db import duet_media
+from vera_shared.db import duet_pending as pending
 from vera_shared.db import duet_usage as usage
 
 from ingestor_telegram import (
@@ -66,10 +67,13 @@ def router(client: TelegramClient) -> APIRouter:
         return result
 
     async def _delivered(who: str | usage.HubCaller, result: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(who, usage.HubCaller) or who.agent != duet.EDITOR:
-            return result
-        return await duet_standing.deliver(
-            result, lambda pending_id: duet_approved.execute_approved(client, pending_id))
+        if isinstance(who, usage.HubCaller) and who.agent == duet.EDITOR:
+            return await duet_standing.deliver(
+                result, lambda pending_id: duet_approved.execute_approved(client, pending_id))
+        item = await pending.get(result["pending_id"])
+        if item is not None and item.status == "approved":
+            return {**result, **await duet_approved.execute_approved(client, item.id)}
+        return result
 
     async def serve(operation: str, who: str | usage.HubCaller, request: Request) -> dict[str, Any]:
         try:

@@ -465,7 +465,8 @@ async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monk
         hub.deploy("success", OLD)
     else:
         monkeypatch.setattr(flow, "STARTS", timedelta(0))
-    await _ticks(hub, 8)
+    ticks = max(flow.MAX_REFUSED, steps.MAX_RUNS) + 2 if case in {"refused", "cancelled"} else 8
+    await _ticks(hub, ticks)
     card = await _card(sqlite_db)
     assert card.status == "open" and card.lease_holder is None
     assert card.note.startswith(words.RETURN) and said in card.note
@@ -473,6 +474,9 @@ async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monk
     assert back.to_agent == "claude" and back.status == "request" and said in back.body
     assert hub.calls.count("merge") == {
         "no_deploy": 1, "reverted": 1, "rolled_back": 1, "refused": flow.MAX_REFUSED}.get(case, 0)
+
+    if case == "cancelled":
+        assert len(hub.runs) == steps.MAX_RUNS
 
 
 async def _merged(db, hub) -> dict:

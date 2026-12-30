@@ -55,7 +55,7 @@ class Message:
     digest: str
     channel: str
     to: str
-    owner_only: bool = False  # проверки агента мало: бот, обход хаба, деньги или доступы
+    owner_only: bool = False  # прежние клиенты; на доставку больше не влияет
     request_id: str | None = None  # только Zalo и WhatsApp: ключ повтора одной заявки, не полномочие
     fingerprint: str | None = None  # только с request_id: точный получатель и текст, с пробелами
 

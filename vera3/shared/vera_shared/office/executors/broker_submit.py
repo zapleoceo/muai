@@ -14,13 +14,11 @@ from contextlib import suppress
 from dataclasses import asdict, replace
 
 from vera_shared.inbox.policy import load_policy
-from vera_shared.office.executors.broker_alerts import alert_stopped
 from vera_shared.office.executors.broker_check import submit_keyed, unclear
 from vera_shared.office.executors.broker_config import PROVIDERS, BrokerWorker
 from vera_shared.office.executors.broker_continue import continue_previous
 from vera_shared.office.executors.broker_continue_lost import without_session
 from vera_shared.office.executors.broker_faults import (
-    FAULT_LIMIT,
     SUBMIT_DENIED,
     card_faults,
     server_side,
@@ -122,14 +120,11 @@ async def _settle_earlier(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
 
 async def _denied(who: LeaseHolder, run: ActiveRun, note: str) -> None:
     """403 — о ключе или модели, а не о карточке: она возвращается как после сбоя сервера и
-    останавливается на том же пределе."""
+    повторяется после растущей паузы."""
     outcome = RunOutcome("failed", "", error_class=SUBMIT_DENIED)
     faults = await card_faults(run, outcome)
     temporary, why = temporary_return(run, outcome, faults)
-    stopped = faults >= FAULT_LIMIT
-    await release_run(who, run, "blocked" if stopped else "open", note + why, temporary)
-    if stopped:
-        await alert_stopped(who, run, SUBMIT_DENIED, faults)
+    await release_run(who, run, "open", note + why, temporary)
 
 
 async def _refused(who: LeaseHolder, run: ActiveRun, exc: BrokerRefused, again: bool) -> Result:

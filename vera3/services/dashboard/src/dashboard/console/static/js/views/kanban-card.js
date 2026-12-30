@@ -95,7 +95,7 @@ export function boardCard(item, { open, mark, near, pick }) {
       go();
     },
   }, h("div", { class: "kheading" }, h("p", { class: "title" }, item.title),
-    item.task_number ? h("small", { class: "knumber" }, "№" + item.task_number) : null),
+    item.task_number ? h("small", { class: "knumber" }, String(item.task_number)) : null),
   h("p", { class: "kwho", "data-nobody": person.nobody ? "" : null, title: person.model },
     person.nobody || person.kind === "release" ? null : avatar(person.face, person.model),
     h("span", {}, person.nobody && meta && h("small", {}, meta),

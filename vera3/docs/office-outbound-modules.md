@@ -2,9 +2,10 @@
 
 Этап 8 разбора больших файлов Пульта (карточка `pult-r8-outbound-split-20261226`). Прежний
 `shared/vera_shared/office/outbound.py` (367 строк) разделён на четыре модуля по обязанностям.
-Поведение не менялось: кто проверяет и отправляет, срок проверки 24 часа, запрет повтора после
-`unknown`, блокировка строки карточки и `pg_advisory_xact_lock`, порядок проверок и записей,
-границы транзакций и тексты событий те же. Правила отправки — в [office-outbound.md](office-outbound.md).
+При разделении поведение сохранялось. Решение владельца от 30.12.2026 снимает обязательное
+подтверждение отправки и денег: теперь подготовка и проверка необязательны, а журнал, блокировки
+и защита от повторной доставки сохраняются. Правила описаны в
+[документации отправки](office-outbound.md).
 
 ## Модули
 
@@ -12,8 +13,8 @@
 |---|---|---|
 | `outbound_message.py` | Данные сообщения и отпечаток: шаги журнала, участники, сообщение | `KIND`, `DUET`, `DOT`, `CHECKERS`, `CHECK_LIFE`, `PREPARED`, `CHECKED`, `REFUSED`, `STARTED`, `SENT`, `FAILED`, `UNKNOWN`, `OUTCOMES`, `ZALO`, `WHATSAPP`, `SERVER_SENT`, `MAX_LABEL`, `MAX_NOTE`, `CHANNELS`, `SendRefused`, `Actor`, `Message`, `Card`, `coordinator`, `message_digest`, `request_fingerprint`, `telegram_link` |
 | `outbound_journal.py` | Чтение журнала: последний шаг, прежние попытки по хэшу, карточка сообщения | `confirm_code`, `find`, `earlier_uncertain`, `earlier_sent`, `exists` |
-| `outbound_owner.py` | Допуск и слова владельца: чья карточка, его «да», одно сообщение за раз | `words_of` |
-| `outbound.py` | Шаги отправки, каждый в своей транзакции под блокировкой карточки | `prepare`, `prepare_request` (возвращает проверку, итог и код своей подготовки), `check`, `start`, `finish`, `record_direct` |
+| `outbound_owner.py` | Исходная просьба и защита от повторной доставки | `words_of` |
+| `outbound.py` | Шаги отправки, каждый в своей транзакции под блокировкой карточки | `prepare`, `prepare_request` (возвращает совместимый признак, итог и пустое поле кода), `check`, `start`, `finish`, `record_direct` |
 
 Импорты идут в одну сторону: `outbound_message` ← `outbound_journal` ← `outbound_owner` ← `outbound`.
 Переходников нет: каждое имя берут из модуля, где оно объявлено, например

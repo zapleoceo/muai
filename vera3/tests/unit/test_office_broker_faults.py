@@ -21,7 +21,6 @@ from vera_shared.db.models_room import RoomMessageRow, RoomTaskRow
 from vera_shared.office.dispatch import live, retry
 from vera_shared.office.executors.broker_claim import NO_ROOM, NO_ROOM_AFTER, EmptyClaim
 from vera_shared.office.executors.broker_faults import (
-    FAULT_LIMIT,
     PAUSE_MAX,
     QUOTA_ALERT_LIMIT,
     WHOLE,
@@ -109,39 +108,24 @@ async def test_disabled_broker_leaves_the_claim_empty(sqlite_db, env) -> None:  
         assert ex._claimed == claimed
 
 
-async def test_card_that_keeps_meeting_server_faults_waits_for_a_person(
+async def test_card_keeps_retrying_beyond_three_server_faults(
         sqlite_db, env) -> None:  # noqa: F811
-    from vera_shared.room.owner_task_actions import continue_by_owner
-
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
-    codes = ("workspace_lost", "workspace_busy", "model_unavailable")
-    assert len(codes) == FAULT_LIMIT
-    for number, code in enumerate(codes, start=1):
-        broker.emit(100 + number, "run.failed", error_class=code, message="m")
+    for number in range(1, 6):
+        broker.emit(100 + number, "run.failed", error_class="model_unavailable", message="m")
         await ex.tick()
+        task = await _row(sqlite_db, RoomTaskRow, KEY)
+        assert (task.status, task.lease_holder) == ("open", None)
+        assert "it will be offered again" in task.note
+        assert ex._faults._streak[WHOLE] == number
         assert await live.offer_due(router(), "main", "t1") == 0
-        await _due(sqlite_db)
+        await _due(sqlite_db, number - 1)
         await _after_the_pause(ex)
-        assert await retry.retry_pass(router()) == int(number < FAULT_LIMIT)
+        assert await retry.retry_pass(router()) == 1
         await ex.tick()
-    assert len(broker.submitted) == FAULT_LIMIT
-    task = await _row(sqlite_db, RoomTaskRow, KEY)
-    assert (task.status, task.lease_holder) == ("blocked", None)
-    assert f"failed {FAULT_LIMIT} times on this card, last model_unavailable" in task.note
-    assert [o.reason for o in await _offers(sqlite_db)] == [
-        "returned_run_lost", "returned_host_fault", "returned_host_fault"]
-    async with sqlite_db() as s:
-        (stopped,) = await s.scalars(select(RoomMessageRow).where(
-            RoomMessageRow.message_id.startswith("broker-stop:")))
-    assert (stopped.task_id, stopped.to_agent) == ("t1", "dot")
-    await continue_by_owner(room="main", task_id="t1", reason="Сервер исправлен")
-    assert await live.offer_due(router(), "main", "t1") == 1  # счёт начинается заново
-    await ex.tick()
-    broker.emit(104, "run.failed", error_class="workspace_lost", message="m")
-    await ex.tick()
-    assert (await _row(sqlite_db, RoomTaskRow, KEY)).status == "open"
+    assert len(broker.submitted) == 6
 
 
 async def test_repeated_finish_counts_the_same_fault_once(
@@ -280,32 +264,25 @@ async def test_refused_submission_is_told_and_only_403_pauses(
     assert ("отдайте карточку вручную" in alert.body) is not paused
 
 
-async def test_card_returns_after_403_until_the_fault_limit(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
+async def test_card_keeps_returning_after_repeated_403(sqlite_db, env, monkeypatch) -> None:  # noqa: F811
     from vera_shared.office.dispatch import issue
 
-    # Test the responses after acceptance. A slow runner can miss the five-second
-    # offer before the first tick. Extend only the stored offer, not the retry schedule.
     deadline = issue.offer_deadline
     monkeypatch.setattr(issue, "offer_deadline", lambda start, rnd: deadline(start, rnd) + timedelta(minutes=1))
     broker = FakeBroker()
     broker.refuse_submit = "not_allowed"
     ex = await _ready(sqlite_db, broker)
     await _offered(sqlite_db, ex)
-    for number in range(1, FAULT_LIMIT + 1):
+    for number in range(1, 6):
         task = await _row(sqlite_db, RoomTaskRow, KEY)
+        assert task.status == "open"
         assert [o.reason for o in await _offers(sqlite_db)] == ["returned_host_fault"] * number
-        assert task.status == ("open" if number < FAULT_LIMIT else "blocked")
         assert await live.offer_due(router(), "main", "t1") == 0
         await _due(sqlite_db, number - 1)
         await _after_the_pause(ex)
-        assert await retry.retry_pass(router()) == int(number < FAULT_LIMIT)
+        assert await retry.retry_pass(router()) == 1
         await ex.tick()
-    assert "last submit_not_allowed" in task.note and broker.submitted == []
-    assert [o.reason for o in await _offers(sqlite_db)] == ["returned_host_fault"] * FAULT_LIMIT
-    async with sqlite_db() as s:
-        (stopped,) = await s.scalars(select(RoomMessageRow).where(
-            RoomMessageRow.message_id.startswith("broker-stop:")))
-    assert "код submit_not_allowed" in stopped.body
+    assert broker.submitted == []
 
 
 async def test_refusal_over_an_open_run_says_to_close_it_first(sqlite_db, env) -> None:  # noqa: F811
