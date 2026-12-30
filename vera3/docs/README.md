@@ -34,6 +34,7 @@
 | [flags.md](./flags.md) | Переключатели поведения: значения, умолчания, сроки, какие службы читают |
 | [conventions.md](./conventions.md) | File layout, async, types, comments, tests, risk levels |
 | [security.md](./security.md) | OAuth permanence, owner gate, encryption at rest |
+| [Threads — личный профиль](./threads.md) | Официальный коннектор Threads: вход, инструменты, продление и отзыв |
 | [deploy-ops.md](./deploy-ops.md) | Выкладка, откат, миграции, монитор, бэкапы, runbook |
 | [deploy-ops-memory.md](./deploy-ops-memory.md) | Потолки памяти контейнеров — замеры |
 | [pinned-versions.md](./pinned-versions.md) | Закреплённые версии библиотек для образов и CI |
@@ -293,3 +294,5 @@
 дописывайте историю в текущий текст: разбор сбоя кладите в
 `history/ГГГГ-ММ-ДД-<тема>.md` и добавьте строку в «Хронику». Новый файл
 добавьте в оглавление, иначе упадёт `test_docs_index.py`.
+
+- [Instagram: вход владельца, инструменты и приёмка](instagram.md)

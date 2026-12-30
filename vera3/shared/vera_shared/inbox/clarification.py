@@ -18,6 +18,7 @@ from vera_shared.office import answer_rule, decision_kind
 from vera_shared.office.intake_common import office_room
 from vera_shared.pult_bridge import SEAT, VIA_MCP
 from vera_shared.redact_view import redact_view
+from vera_shared.text_limits import MAX_TEXT_CHARS
 from vera_shared.timeutil import utc_naive_now
 
 KIND = "inbox_clarification"
@@ -122,7 +123,7 @@ async def request_clarification(db: AsyncSession, event_id: int, question: str,
             await db.flush()
         return True
     now = utc_naive_now()
-    prompt = redact_view(question.strip())[:3000]
+    prompt = redact_view(question.strip())[:MAX_TEXT_CHARS]
     summary = decision_context(owner_context, prompt)
     eligible = (owner_decision and summary and signal_group and not manual_only
                 and await telegram_allowed(db, event, prompt, project, now))
@@ -232,8 +233,8 @@ async def answer_clarification(db: AsyncSession, event_id: int, text: str, by: s
     from vera_shared.inbox.policy import record_answer
 
     text = text.strip()
-    if not 1 <= len(text) <= 8000:
-        raise ValueError("Нужен ответ длиной от 1 до 8000 символов")
+    if not 1 <= len(text) <= MAX_TEXT_CHARS:
+        raise ValueError(f"Нужен ответ длиной от 1 до {MAX_TEXT_CHARS} символов")
     by = by or answer_rule.caller() or answer_rule.OWNER
     key = str(event_id)
     # Same lock order as rapid._commit. No external call while holding these locks.

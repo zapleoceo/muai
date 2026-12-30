@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from dashboard.console import threads_routes
 from dashboard.console.vera import (
     approvals,
     connect,
@@ -21,6 +22,7 @@ from dashboard.console.vera import (
 )
 
 ROUTERS: tuple[APIRouter, ...] = (
+    threads_routes.router,
     search.router, events.router, people.router, people_edit.router, duplicates.router,
     approvals.router, progress.router, hub_admin.router, hub_access.router, hub_login.router,
     connect.router, deploy_params.router, wiki.router,

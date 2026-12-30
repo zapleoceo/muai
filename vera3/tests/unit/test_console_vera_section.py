@@ -58,6 +58,18 @@ def hub_key(monkeypatch):
 async def test_owner_only_every_vera_route_refuses_anonymous_and_foreign_origin(sqlite_db):
     routes = _vera_routes()
     assert len(routes) >= 30  # весь раздел на месте: тест не проходит «вхолостую»
+    owner_routes = {(method, r.path) for r in routes if r.path.startswith("/console/threads/") for method in r.methods}
+    assert owner_routes == {
+        ("GET", "/console/threads/status"), ("GET", "/console/threads/callback"),
+        ("POST", "/console/threads/secret"), ("POST", "/console/threads/connect"),
+        ("POST", "/console/threads/probe"),
+    }
+    mounted = {(method, r.path) for r in _flat(console_app().routes)
+               if r.path.startswith("/console/threads/") for method in r.methods}
+    assert mounted == owner_routes | {
+        ("POST", "/console/threads/deauthorize"), ("POST", "/console/threads/delete"),
+        ("GET", "/console/threads/delete"),
+    }
     async with client(console_app(), signed_in=False) as anonymous:
         for route in routes:
             for method in sorted(route.methods - {"HEAD", "OPTIONS"}):

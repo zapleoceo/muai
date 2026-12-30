@@ -57,7 +57,7 @@ export function newObligationForm({finance, done, cancel}) {
   const day = h("input", {type:"date"});
   const monthly = h("input", {type:"checkbox"});
   const until = h("input", {type:"month", placeholder:"ГГГГ-ММ", pattern:"\\d{4}-(0[1-9]|1[0-2])"});
-  const terms = h("textarea", {maxLength:2000, placeholder:"Как договорились"});
+  const terms = h("textarea", {placeholder:"Как договорились"});
   const event = h("input", {inputMode:"numeric", autocomplete:"off", placeholder:"необязательно"});
   const dayField = field("Когда платить", day);
   const partField = field("Платёж в месяц", part), untilField = field("Последний месяц, если есть", until);

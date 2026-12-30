@@ -24,7 +24,7 @@ export function assignmentLog(roles, onfail) {
     return h("details", {class:"tile","data-assignment":row.id,"data-state":row.state,open},
       h("summary",{},h("strong",{},title(row))," ",tag(text,tone)),
       box("stack",sub(stamp(row.at)+(row.by ? " · поручил агент "+(knownName(row.by) || row.by) : "")),
-        sub(row.task.length>160 ? row.task.slice(0,160)+"…" : row.task),
+        sub(row.task),
         row.state==="done" && sub(row.reason || "Причина выбора не записана"),
         row.state==="done" && h("p",{},row.result || "Ответ без текста"),
         row.state==="failed" && h("p",{},row.error)));

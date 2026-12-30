@@ -152,10 +152,14 @@ async def test_office_queue_uses_canonical_project_key(sqlite_db):
 
 async def test_factories_validation_and_inputs():
     catalog = factories.catalog()
-    assert [s["id"] for s in catalog] == ["office", "vera", "broker", "knowledge", "editor"]
+    assert [s["id"] for s in catalog] == ["office", "vera", "broker", "knowledge", "editor", "threads"]
     tools = {t["id"]: t for s in catalog for t in s["tools"]}
     assert {k for k, t in tools.items() if t["write"]} == {
         "editor.cover", "editor.text_photo", "knowledge.save", "office.create_task",
+        "threads.publish", "threads.publish_container", "threads.manage_reply", "threads.delete",
+    }
+    assert {k for k, t in tools.items() if k.startswith("threads.") and not t["write"]} == {
+        "threads.profile", "threads.posts", "threads.replies", "threads.mentions", "threads.insights", "threads.search",
     }
     assert tools["editor.public_search"]["write"] is False
     assert all(t["schema"]["additionalProperties"] is False for t in tools.values())

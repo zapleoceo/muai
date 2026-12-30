@@ -13,9 +13,9 @@ export function editFamily(type, item, data, focus, saved) {
     fields.push(label(title, control, hint));
   }
   function text(key, title, maxLength, required = false) {
-    const props = { maxLength, required, value: item[key] || "" };
-    field(key, title, maxLength >= 4000 ? h("textarea", { rows: 3, ...props }) :
-      input("", { ...props, type: key === "url" ? "url" : "text" }));
+    const props = { required, value: item[key] || "" };
+    field(key, title, maxLength == null ? h("textarea", { rows: 3, ...props }) :
+      input("", { ...props, maxLength, type: key === "url" ? "url" : "text" }));
   }
   if (type === "people") {
     text("name", "Имя", 300, true);
@@ -40,10 +40,10 @@ export function editFamily(type, item, data, focus, saved) {
     text("title", "Название источника", 300, true);
     text("url", "Ссылка (https или http)", 2048);
   }
-  text("notes", "Заметки", 8000);
+  text("notes", "Заметки");
   if (type !== "sources") {
     text("confidence", "Достоверность", 80);
-    text("questions", "Открытые вопросы", 4000);
+    text("questions", "Открытые вопросы");
     fields.push(h("strong", {}, "Источники"));
     for (const s of data.sources) {
       const check = h("input", { type: "checkbox", value: s.id, checked: !!item.source_ids?.includes(s.id) });

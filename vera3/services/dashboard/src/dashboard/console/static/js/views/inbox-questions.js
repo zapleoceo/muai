@@ -22,7 +22,7 @@ function headline(q, group = false) {
 
 function questionRow(q) {
   const id = q.event_id;
-  const text = h("textarea", {rows:2, maxLength:8000, required:true});
+  const text = h("textarea", {rows:2, required:true});
   const revisit = h("input", {type:"checkbox"});
   const error = h("div", {role:"alert", class:"error"});
   const send = button("Ответить в Пульте", async () => {
