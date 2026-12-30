@@ -1,4 +1,4 @@
-"""Deliver what an agent wrote to the owner himself: as it is, no buttons.
+"""Deliver what an agent wrote to the owner himself with text links and no buttons.
 
 The text stays encrypted in telegram_duet_pending, so it does not pass through the common mail."""
 from __future__ import annotations
@@ -13,7 +13,7 @@ from aiogram.exceptions import (
     TelegramNetworkError,
     TelegramServerError,
 )
-from aiogram.types import FSInputFile, MessageEntity
+from aiogram.types import FSInputFile, LinkPreviewOptions, MessageEntity
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_media
 from vera_shared.db import duet_own as own
@@ -52,6 +52,11 @@ def _text(item: pending.Pending) -> str:
     return again if item.notice_message_id == pending.SHOWN_AGAIN and utf16_len(again) <= MAX_UNITS else text
 
 
+def _linked(text: str) -> tuple[str, list[MessageEntity]]:
+    plain, links = hidden_links(text)
+    return plain, [MessageEntity(type="text_link", offset=at, length=size, url=url) for at, size, url in links]
+
+
 async def _deliver(bot: Bot, owner_id: int, item: pending.Pending) -> None:
     try:
         if item.attachment_id:
@@ -60,16 +65,20 @@ async def _deliver(bot: Bot, owner_id: int, item: pending.Pending) -> None:
                     await _journal(item, "failed")
                     return
                 file = FSInputFile(path, filename=meta["filename"])
-                caption, links = hidden_links(item.text or "")
-                options = {"caption_entities": [MessageEntity(type="text_link", offset=at, length=size, url=url)
-                                                for at, size, url in links]} if links else {}
+                caption, entities = _linked(item.text or "")
+                options = {"caption_entities": entities} if entities else {}
                 if meta["mode"] == "photo":
                     sent = await bot.send_photo(owner_id, file, caption=caption, parse_mode=None, **options)
                 else:
                     sent = await bot.send_document(owner_id, file, caption=caption, parse_mode=None,
                                                    disable_content_type_detection=True, **options)
         else:
-            sent = await bot.send_message(owner_id, _text(item), parse_mode=None)
+            text, entities = _linked(_text(item))
+            if entities:
+                sent = await bot.send_message(owner_id, text, parse_mode=None, entities=entities,
+                                              link_preview_options=LinkPreviewOptions(is_disabled=True))
+            else:
+                sent = await bot.send_message(owner_id, text, parse_mode=None)
     except Denied:
         await _close(item, "rejected")
     except (TelegramNetworkError, TelegramServerError):
@@ -97,7 +106,9 @@ async def _recover(now: datetime) -> None:
             await _close(item, "unknown")
             continue
         taken = item.decided_at or now
-        if number := await shown_since(taken, item.text or ""):
+        # Telegram echoes visible labels. Older deliveries may still contain the original markup.
+        source = _text(item)
+        if number := await shown_since(taken, source, hidden_links(source)[0]):
             await _close(item, "sent", number)
         elif not await pending.requeue(item, own.QUEUED):
             await _close(item, "unknown")
