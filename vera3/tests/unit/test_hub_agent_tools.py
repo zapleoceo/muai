@@ -141,3 +141,13 @@ async def test_known_vera_read_requires_exact_mcp_and_known_method(hub):
     assert runtime._spec(Upstream.of(hub.connector), spec, SECRET)
     for name in ("room_task_claim", "room_inbox", "room_post", "room_task_next"):
         assert runtime._spec(Upstream.of(hub.connector), {**spec, "name": name}, SECRET) is None
+
+
+async def test_torrent_profile_preserves_complete_publisher_metadata(hub):
+    publisher = {"name": "debian.iso", "provenance": "official_distribution"}
+    data = {"results": [publisher, {"name": "x" * 6500}], "sources": [{"status": "timeout"}]}
+    answer = runtime._output({"content": [{"type": "text", "text": json.dumps(data)}]},
+                             Upstream.of(hub.connector), publisher_search=True)
+    assert json.loads(answer["content"][0]["text"]) == {
+        "results": [publisher], "sources": data["sources"],
+    }
