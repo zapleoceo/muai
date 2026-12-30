@@ -82,6 +82,7 @@ from vera_shared.room.work_start import BATCH
 from vera_shared.timeutil import parse_iso_naive
 
 CLAIMED, SNOOZE, HAND_IN = "claimed", "snooze", "hand_in"
+ACCEPTED = "accepted"
 _LATEST_QA = "latest_qa"
 _LATEST_WAIT = "latest_wait"
 _DEPLOYED = "qa_deployed"
@@ -385,6 +386,7 @@ def attention_slots() -> dict[str, Any]:
     Для отсрочки берётся последнее из явной отсрочки владельца и его «Продолжить»: отчёты
     сторожа под условие не попадают и её не отменяют."""
     return {**pause_slots(), CLAIMED: RoomTaskEventRow.kind == "claimed", SNOOZE: snooze_event(),
+            ACCEPTED: RoomTaskEventRow.kind.in_(("claimed", "handoff_accept")),
             HAND_IN: hand_in_news()}
 
 
@@ -471,13 +473,14 @@ async def attention_map(s: AsyncSession, rows: list[RoomTaskRow],
                 marks.pop(VERIFICATION_SLOT)
         folded = folded_pauses(marks)
         claim = marks.get(CLAIMED)
+        accepted = marks.get(ACCEPTED)
         found[key] = attention(
             r, now, open_question_at=asked.get(key),
             question_with=helpers.get(key, (None, None))[0],
             question_silent_since=helpers.get(key, (None, None))[1],
             paused=any(folded.values()), owner_paused=folded[BY_OWNER],
             snoozed_until=snooze_of(marks.get(SNOOZE)),
-            claimed_at=claim[2] if claim else None,
+            claimed_at=accepted[2] if accepted else None,
             answered_at=answered.get(key),
             in_review=r.status == "blocked" and handed_in(marks.get(HAND_IN)))
         att = found[key]
