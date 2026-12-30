@@ -211,8 +211,8 @@ async def test_st19_open_question_refuses_claim_next_accept(sqlite_db):
     assert await gate(via="next") == "owner_question"
     with pytest.raises(tasks.TaskBusy, match="owner_question"):
         await claim("codex")
-    # попытки ничего не изменили, в журнале осталась только причина отказа в захвате
-    assert await history_kinds() == ["created", "claimed", "question", "handoff_offer", "watchdog_action"]
+    # попытки ничего не изменили и в журнал ничего не записали
+    assert await history_kinds() == ["created", "claimed", "question", "handoff_offer"]
 
 
 async def test_accept_refuses_recovery_hold_and_owner_pause(sqlite_db):

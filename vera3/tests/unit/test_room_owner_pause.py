@@ -164,7 +164,7 @@ async def test_claim_of_open_owner_paused_task_is_refused_and_changes_nothing(sq
     before, events = await snapshot(), await kinds()
     with pytest.raises(tasks.TaskBusy, match="paused by the owner"):
         await claim("codex")
-    assert await snapshot() == before and await kinds() == [*events, "watchdog_action"]
+    assert await snapshot() == before and await kinds() == events
     assert before[0] == "open" and before[2] is None
 
 
@@ -177,7 +177,7 @@ async def test_claim_after_expiry_is_refused_even_for_the_same_agent(sqlite_db):
     for agent in ("claude", "codex"):
         with pytest.raises(tasks.TaskBusy, match="paused by the owner"):
             await claim(agent)
-    assert await snapshot() == before and await kinds() == [*events, "watchdog_action", "watchdog_action"]
+    assert await snapshot() == before and await kinds() == events
 
 
 async def test_claim_is_allowed_again_after_owner_resume(sqlite_db):
