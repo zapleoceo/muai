@@ -1,5 +1,7 @@
+import { acceptedHistory } from "./prompt-history.js";
 /** Обязанности и события AI-департамента. Состояние поступает из рабочего реестра. */
 import {api, box, button, dialogSheet, empty, face, form, h, hide, icon, input, label, select, span, stamp, sub, toast} from "../kit.js";
+import {closeOnRoute} from "../controls/sheet.js";
 import {touched} from "../preserve.js";
 import {scheduleFields,scheduleText,TIMED_KINDS} from "../controls/schedule.js";
 import {dispatch} from "./department-journal.js";
@@ -89,13 +91,6 @@ function eventFields(data, row = {}, schedule = false) {
   };
 }
 
-function closeOnRoute(editor) {
-  const dialog = editor.closest("dialog");
-  const close = () => dialog.close();
-  window.addEventListener("hashchange", close, {once:true});
-  dialog.addEventListener("close", () => window.removeEventListener("hashchange", close), {once:true});
-}
-
 function editDuty(ctx, data, fixed, row = {}) {
   const id = row.id || crypto.randomUUID();
   const title = input("Название обязанности", {value:row.title || "", required:true,  autofocus:true});
@@ -137,7 +132,7 @@ function editDuty(ctx, data, fixed, row = {}) {
   }, label("Название", title), fields.node, label("Набор расписаний и правил", audience),
   box("cols", fixed ? label("Агент", span(person(data, fixed)?.name || fixed)) : label("Агент", agent),
     label("Приоритет", priority, "От 0 до 1000. Сначала проверяются меньшие числа.")),
-  label("Инструкция", prompt), filters, h("label", {class:"check"}, enabled, "Включить обязанность")));
+  label("Инструкция", prompt), row.id && acceptedHistory(["duty:"+row.id]), filters, h("label", {class:"check"}, enabled, "Включить обязанность")));
   closeOnRoute(editor);
 }
 

@@ -1,16 +1,14 @@
+import { flowLine } from "./flows.js";
+import { acceptedHistory } from "./prompt-history.js";
 /** Правила именно профилей Studio, а не права всех участников Офиса. */
-import {api,box,button,dialogSheet,empty,face,form,h,label,sub,tag,toast} from "../kit.js";
-import {flowLine} from "./flows.js";
+import {api,box,button,dialogSheet,form,h,label,sub,toast} from "../kit.js";
 
 const key=a=>a.agent_def_id;
 const complete=p=>p&&Number.isSafeInteger(p.rev)&&typeof p.role==="string"&&typeof p.department==="string"&&
   (p.lead===null||typeof p.lead==="string")&&Array.isArray(p.sources)&&Array.isArray(p.peers)&&
   typeof p.rules==="string";
 const fields=p=>({rev:p.rev,role:p.role,department:p.department,lead:p.lead,sources:p.sources,peers:p.peers,rules:p.rules});
-const count=a=>a.used==null?"—":String(a.used);
-const quota=a=>"Запросов сегодня: "+count(a);
-
-function editPolicy(ctx,a){
+export function editPolicy(ctx,a,saved=()=>{}){
   const p=a.policy;
   const rules=h("textarea",{rows:5,value:p.rules,autofocus:true});
   dialogSheet("Правила · "+a.name,form("Сохранить",async close=>{
@@ -20,34 +18,30 @@ function editPolicy(ctx,a){
     const answer=await api("studio/policy/"+key(a),update);
     if(!complete(answer)||answer.rev<=p.rev||JSON.stringify({...fields(answer),rev:p.rev})!==JSON.stringify(update))
       throw Error("Сервер не подтвердил изменение. Обновите страницу.");
-    if(close()){await ctx.reload();toast("Правила сохранены");}
-  },label("Инструкции для модели",rules),
+    if(close()){a.policy=answer;saved(answer);await ctx.reload();toast("Правила сохранены");}
+  },label("Инструкции для модели",rules),acceptedHistory(["policy:"+key(a)]),
     sub("После изменения пересохраните процессы с этим профилем.")));
 }
 
-function policyCard(ctx,a,data,openProfile){
+export function policyDetails(ctx,a){
   const p=a.policy;
-  if(!complete(p))return h("article",{class:"tile stack","data-studio-policy":key(a)},h("h2",{},a.name),sub("Правила не получены."));
-  const names=new Map(data.catalog.map(item=>[key(item),item.name]));
-  return h("article",{class:"tile stack","data-studio-policy":key(a)},
-    box("row wrap",face(key(a)),box("copy",h("h2",{},a.name),sub([p.role,p.department].filter(Boolean).join(" · "))),
-      tag(a.active?"Включён":"Выключен",a.active?"good":"neutral")),
-    h("div",{class:"row wrap"},h("b",{},quota(a))),
-    h("div",{},h("b",{},"Инструкции для модели"),box("prose",p.rules||"Дополнительных инструкций нет")),
-    h("div",{class:"prose"},sub("Передача результата: "+(p.peers.length?p.peers.map(id=>names.get(id)||id).join(", "):"только владельцу"))),
-    box("row wrap",button("Изменить правила",()=>editPolicy(ctx,a),"primary","edit"),
-      button("Настройки профиля",()=>openProfile(ctx,a,"settings"),"plain","settings")));
+  if(!complete(p))return sub("Правила не получены.");
+  const names=new Map((ctx.team?.catalog || ctx.agents || []).map(item=>[key(item),item.name]));
+  const text=box("prose",p.rules||"Дополнительных инструкций нет");
+  return h("section",{class:"stack","data-studio-policy":key(a),"data-key":"policy:"+key(a),"data-local":String(p.rev)},
+    h("h3",{},"Инструкции для модели"),text,
+    sub("Передача результата: "+(p.peers.length?p.peers.map(id=>names.get(id)||id).join(", "):"только владельцу")),
+    button("Изменить правила",()=>editPolicy(ctx,a,answer=>{text.textContent=answer.rules||"Дополнительных инструкций нет";}),"plain","edit"));
 }
 
-export function studioPolicies(ctx,data,openProfile){
+export function studioTemplates(ctx){
+  const data=ctx.team;
+  if(!data)return null;
   const saved=data.catalog.filter(a=>!ctx.agents.includes(a));
   const paused=data.allPlans.filter(p=>!data.plans.includes(p));
-  const full={...ctx,agents:data.catalog,team:{...data,agents:data.catalog,plans:data.allPlans}};
-  full.profile=(a,tab,beforeOpen)=>{if(!beforeOpen||beforeOpen())openProfile(full,a,tab);};
-  return box("pad",h("h1",{},"Правила работы Studio"),
-    sub("Инструкции профилей Studio. Лимиты расхода определяет Брокер."),
-    !ctx.agents.length&&empty("Нет рабочих профилей Studio."),
-    ...ctx.agents.map(a=>policyCard(ctx,a,data,openProfile)),
-    (saved.length+paused.length)>0&&h("details",{class:"tile"},h("summary",{},"Стартовые шаблоны Studio"),
-      box("stack",...saved.map(a=>button(a.name,()=>openProfile(full,a),"text")), ...paused.map(p=>flowLine(full,p)))));
+  if(!saved.length&&!paused.length)return null;
+  const full={...ctx,agents:data.catalog};
+  return h("details",{class:"tile","data-key":"studio-templates"},h("summary",{},"Стартовые шаблоны Studio"),
+    box("stack",...saved.map(a=>button(a.name,()=>ctx.profile(a),"text")),
+      ...paused.map(p=>flowLine(full,p))));
 }
