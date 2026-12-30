@@ -34,7 +34,12 @@ from vera_shared.office.pm_estimates import MISSING_ESTIMATE, PREPARATION, pm_ro
 from vera_shared.office.pm_intake import KIND
 from vera_shared.office.pm_owner_choice import CHOOSING, ISSUED, PM_WAITING_ASSIGNEE, owner_assigned
 from vera_shared.room.claim_gate import check_new_lease
-from vera_shared.room.owner_block import owner_block, pause_state, snooze_until
+from vera_shared.room.owner_block import (
+    owner_block,
+    owner_continue_event,
+    pause_state,
+    snooze_until,
+)
 from vera_shared.room.personal import is_personal
 from vera_shared.room.qa import KINDS as QA_KINDS
 from vera_shared.room.qa import _guard, latest
@@ -145,7 +150,8 @@ async def held_back(s: AsyncSession, row: RoomTaskRow, incident: Incident,
         if found.merged and doc.get("ci_source_task_id"):
             proof = await s.get(RoomTaskEventRow, incident.last_event)
             if (found.green.failed == incident.source and not row.owner and not event
-                    and not await owner_assigned(s, row) and await _held_source(s, row, incident, lock=True)
+                    and not await owner_assigned(s, row)
+                    and await _held_source(s, row, incident, lock=True, green_ci=True)
                     and await matching_source_hold(s, row, doc["ci_source_task_id"], proof)):
                 return None
             return "protected"
@@ -200,19 +206,47 @@ async def _close(incident: Incident, found: ci_resolve.Resolution) -> str:
     return "closed"
 
 
-async def _held_source(s: AsyncSession, row: RoomTaskRow, incident: Incident, *, lock: bool = False) -> tuple[dict, dict, str | None] | None:
-    """Only an untouched, server-authored PM source hold is eligible for this reconciliation."""
+async def _ci_routing_only(s: AsyncSession, row: RoomTaskRow, doc: dict, proof: RoomTaskEventRow) -> bool:
+    """A metadata correction changes the route, never the verified intake objective."""
+    if (row.waiting_until or row.pending_handoff_to or row.recovery_hold or row.paths
+            or doc.get("sources") != [row.task_id] or row.title != doc.get("title")
+            or doc.get("goal") != f"{proof.text}\n{ci_rules.REPAIR_FAILURE}"
+            or any(doc.get(key) for key in ("trusted", "manual", "engine", "broker_job", "ci_deploy_review"))):
+        return False
+    event = RoomTaskEventRow
+    same = (event.room == row.room, event.task_id == row.task_id)
+    # Only an owner Continue may have re-enabled automatic pickup during a PM hold.
+    if row.auto_pickup and not await s.scalar(select(event.id).where(
+            *same, event.id > proof.id, owner_continue_event(), event.data["auto_pickup"].as_boolean().is_(True))):
+        return False
+    before = {"responsible": PM_WAITING_ASSIGNEE, "next_action": row.waiting_reason}
+    after = {"responsible": row.responsible, "next_action": row.next_action}
+    if before == after:
+        return True
+    changes = (await s.scalars(select(event).where(
+        *same, event.id > proof.id, event.kind == "metadata_updated",
+        event.data["after"].as_string().is_not(None),
+    ))).all()
+    return (len(changes) == 1 and changes[0].source_kind == AGENT
+            and changes[0].data == {"before": before, "after": after})
+
+
+async def _held_source(s: AsyncSession, row: RoomTaskRow, incident: Incident, *, lock: bool = False,
+                       green_ci: bool = False) -> tuple[dict, dict, str | None] | None:
+    """Only a verified green incident may finish after its routing was corrected."""
     doc = await st.find(KIND, row.task_id)
     if not (_own(row) and doc and doc.get("ci_source_task_id") and not doc.get("ci_review")
             and doc.get("state") == "ready" and doc.get("estimate_pending") is True
             and doc.get("ci_event_id") == incident.last_event and await ci_provenance(s, row, doc)
             and row.status == "open" and row.fencing_token == 0 and not row.lease_holder
-            and not row.auto_pickup and row.responsible == row.waiting_decision_owner == PM_WAITING_ASSIGNEE
-            and row.waiting_reason == row.next_action == doc.get("reason")
+            and row.waiting_decision_owner == PM_WAITING_ASSIGNEE and row.waiting_reason == doc.get("reason")
             and not row.depends_on and not await _paused(s, row) and not await latest(s, row)
             and not await unresolved(s, row.room, row.task_id) and not await attestation_for(s, row.room, row.task_id)):
         return None
     proof = await s.get(RoomTaskEventRow, doc["ci_event_id"])
+    routed = row.auto_pickup or row.responsible != PM_WAITING_ASSIGNEE or row.next_action != row.waiting_reason
+    if routed and not (green_ci and await _ci_routing_only(s, row, doc, proof)):
+        return None
     source = await s.get(RoomTaskRow, (row.room, doc["ci_source_task_id"]),
                          with_for_update=lock, populate_existing=lock)
     if source and (is_personal(source) or source.lease_holder or source.pending_handoff_to or source.recovery_hold):
@@ -221,6 +255,8 @@ async def _held_source(s: AsyncSession, row: RoomTaskRow, incident: Incident, *,
         if await _paused(s, source) or await unresolved(s, source.room, source.task_id):
             return None
         return doc, proof.data, "downstream"
+    if routed:
+        return None  # only the reverse dependency proves installation is a separate task
     return doc, proof.data, source.status if source else None
 
 

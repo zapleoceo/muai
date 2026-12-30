@@ -13,7 +13,12 @@ from vera_shared.timeutil import utc_naive_now
 
 
 @pytest.mark.asyncio
-async def test_committed_done_rechecks_only_eligible_dependency_parents(sqlite_db, monkeypatch):
+@pytest.mark.parametrize("replay", [False, True])
+async def test_committed_done_rechecks_only_eligible_dependency_parents(sqlite_db, monkeypatch, replay):
+    if replay:
+        monkeypatch.setenv("OFFICE_DISPATCH_CANARY", "muai")
+        monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
+        monkeypatch.setenv("PM_ENGINE", "off")
     monkeypatch.setenv("OFFICE_ROOM", "main")
     room, agent = "main", "claude"
 
@@ -34,11 +39,14 @@ async def test_committed_done_rechecks_only_eligible_dependency_parents(sqlite_d
 
     assert await recheck_parents(room, "last") == []
     await finish("last", "done")
-    assert await recheck_parents(room, "last") == ["ready"]
-    assert await recheck_parents(room, "last") == []
+    if replay:
+        assert await replay_open_parents() == ""
+    else:
+        assert await recheck_parents(room, "last") == ["ready"]
+        assert await recheck_parents(room, "last") == []
     async with get_session() as db:
         for key, status in (("ready", "open"), ("paused", "blocked"), ("submitted", "blocked"),
-                            ("unrelated", "blocked")):
+                            ("unrelated", "open" if replay else "blocked")):
             row = await db.get(RoomTaskRow, (room, key))
             assert (row.status, row.lease_holder, row.fencing_token) == (status, None, 1)
 

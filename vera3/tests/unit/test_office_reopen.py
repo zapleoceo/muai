@@ -66,6 +66,49 @@ async def _two() -> tuple[str, str]:
     return await ready_executor(max_parallel=2), await ready_executor(max_parallel=2)
 
 
+@pytest.mark.parametrize("mode", ["automatic", "manual", "paused"])
+async def test_pm_return_after_direct_claim_restarts_overdue_offer_window(sqlite_db, canary, mode):
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_office_registry import OfficeExecutorRow
+    from vera_shared.db.models_room import RoomTaskRow
+    from vera_shared.office.dispatch import live
+    from vera_shared.office.pm_recovery import recover
+    from vera_shared.room import tasks
+    from vera_shared.room.owner_task_actions import snooze_by_owner
+    from vera_shared.room.task_attention import attention_map
+    from vera_shared.timeutil import utc_naive_now
+
+    handle = await ready_executor()
+    await set_policy(sqlite_db, ["claude"])
+    await open_task(sqlite_db, "t1")
+    assert await live.live_pass(router()) == 1
+    # A direct claim leaves no accepted offer for the dispatcher to detect later.
+    await tasks.claim(room="main", task_id="t1", agent="claude", instance=handle, lease_seconds=900)
+    now = utc_naive_now()
+    if mode == "paused":
+        await snooze_by_owner(room="main", task_id="t1", reason="later", span=timedelta(hours=1))
+    async with sqlite_db() as db:
+        row = await db.get(RoomTaskRow, ("main", "t1"), with_for_update=True)
+        original = await db.scalar(select(OfficeOfferRow))
+        original.sent_at = now - timedelta(hours=2)
+        original.expires_at = original.sent_at + timedelta(seconds=5)
+        (await db.get(OfficeExecutorRow, original.executor_id)).status = "offline"
+        row.created_at = now - timedelta(hours=2)
+        row.lease_until = now - timedelta(minutes=1)
+        row.auto_pickup = mode != "manual"
+        await db.flush()
+        label = (await attention_map(db, [row], now))["main", "t1"]
+        assert bool(await recover(db, row, label, now, disconnected=True)) == (mode != "paused")
+    if mode == "automatic":
+        replacement = await ready_executor()
+        offer, holder, result = await _accepted(sqlite_db, replacement)
+        assert (offer.offer_epoch, offer.round, holder) == (2, 1, replacement)
+        assert result.fencing_token == 2
+        assert await live.live_pass(router()) == 0
+    else:
+        assert await live.live_pass(router()) == 0
+
+
 async def _release(handle: str, fencing: int, status: str) -> None:
     from vera_shared.room import tasks
 

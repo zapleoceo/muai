@@ -619,7 +619,10 @@ async def test_pm_source_hold_reconciles_only_exact_current_failure(sqlite_db, g
         broker.assert_not_awaited()
 
 
-@pytest.mark.parametrize("case", ["ok", "paused", "skipped", "newer", "changed", "fork", "wrong_merge", "wrong_branch"])
+@pytest.mark.parametrize("case", [
+    "ok", "paused", "skipped", "newer", "changed", "fork", "wrong_merge", "wrong_branch",
+    "rerouted", "rerouted_pause", "rerouted_goal", "rerouted_lease", "rerouted_owner", "rerouted_unproven",
+])
 async def test_merged_listener_ci_closes_incident_only(sqlite_db, github, monkeypatch, case):
     from dashboard.console import office_pm
     from dashboard.console.studio_team import state as st
@@ -636,7 +639,26 @@ async def test_merged_listener_ci_closes_incident_only(sqlite_db, github, monkey
     async with sqlite_db() as db:
         source = await db.get(RoomTaskRow, ("main", "install"))
         source.depends_on = [CARD]
-    if case == "paused":
+    if case.startswith("rerouted"):
+        from vera_shared.room.owner_task_actions import continue_by_owner
+        from vera_shared.room.source_kind import AGENT, HUMAN, writing_as
+        from vera_shared.room.task_metadata import correct_metadata
+
+        await continue_by_owner(room="main", task_id=CARD, reason="Resume")
+        current = await card(sqlite_db)
+        assert current.auto_pickup
+        with writing_as(HUMAN if case == "rerouted_owner" else AGENT):
+            await correct_metadata(room="main", task_id=CARD, agent="dot", reason="Review",
+                                   expected_updated_at=current.updated_at.isoformat(),
+                                   responsible="review-session", next_action="Check CI")
+        if case == "rerouted_goal":
+            doc = await st.require(office_pm.KIND, CARD)
+            await st.put(office_pm.KIND, CARD, dict(doc, goal="Additional development"))
+        if case == "rerouted_lease":
+            await change(lease_holder="another", fencing_token=1)
+        if case == "rerouted_unproven":
+            await change(next_action="Other work")
+    if case in ("paused", "rerouted_pause"):
         await pause_by_owner(room="main", task_id=CARD, reason="Wait")
     github.pull.update(number=191, merged=True, merged_at="2026-12-27T10:00:00Z", state="closed",
                        merge_commit_sha=MERGE if case == "wrong_merge" else SHA)
@@ -673,7 +695,7 @@ async def test_merged_listener_ci_closes_incident_only(sqlite_db, github, monkey
     monkeypatch.setattr(ci_github, "get", get)
     result = await ci_close.run_once(github.transport())
     row = await card(sqlite_db)
-    if case == "ok":
+    if case in ("ok", "rerouted"):
         assert result["closed"] == 1 and row.status == "done" and "Установка на устройстве" in row.note
     else:
         assert row.status == "open"
