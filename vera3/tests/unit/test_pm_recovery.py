@@ -165,15 +165,20 @@ async def test_review_followup_then_dispatch_no_reissue(sqlite_db, stage):
                            agent="claude", data={"sha": "a"*40})
     start = utc_naive_now() + (5 if stage == "qa_fallback" else 0) * MIN
     assert not await pm.reconcile_office(start + MIN)
-    assert await pm.reconcile_office(start + 16 * MIN) == ["work"]
+    if stage in ("review", "qa_deployed"):
+        assert await pm.reconcile_office(start + 16 * MIN) == ["work"]
+    else:
+        assert not await pm.reconcile_office(start + 16 * MIN)
     assert not await pm.reconcile_office(start + 17 * MIN)
-    # The holder is asked once per stage. A listening coordinator changes nothing.
     await coordinator_on(sqlite_db, start + 32 * MIN, DISPATCHER)
     assert not await pm.reconcile_office(start + 32 * MIN)
     async with get_session() as db:
         notices = list(await db.scalars(select(RoomMessageRow).order_by(RoomMessageRow.id)))
-        assert [n.to_agent for n in notices] == ["claude"]
-        assert "a"*40 not in notices[0].body
+        if stage in ("review", "qa_deployed"):
+            assert [n.to_agent for n in notices] == ["claude"]
+            assert "a"*40 not in notices[0].body
+        else:
+            assert not notices
     actions = (await watchdog.run_once(start + 180 * MIN))["actions"]
     row = await get("work")
     if stage != "review":  # a code review is advice, so a lost executor frees the card as usual

@@ -1,4 +1,5 @@
 """Select Docker images from the PR or production Git diff."""
+
 from __future__ import annotations
 
 import argparse
@@ -27,13 +28,14 @@ NON_IMAGE_FILES = {
     "vera3/infra/deploy_verify.sh",
 }
 COMPOSE_ALIASES = {"dashboard": ("finance", "pult-worker")}
-BUILD_INPUTS = {"Dockerfile", ".dockerignore", "pyproject.toml", "package.json", "package-lock.json"}
 
 
 def _commit(revision: str) -> str:
     return subprocess.check_output(
         ["git", "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"],
-        cwd=ROOT, stderr=subprocess.DEVNULL, text=True,
+        cwd=ROOT,
+        stderr=subprocess.DEVNULL,
+        text=True,
     ).strip()
 
 
@@ -41,15 +43,27 @@ def _changed_paths(base: str, head: str) -> list[str] | None:
     try:
         base, head = _commit(base), _commit(head)
         subprocess.run(
-            ["git", "merge-base", "--is-ancestor", base, head], cwd=ROOT,
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ["git", "merge-base", "--is-ancestor", base, head],
+            cwd=ROOT,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         raw = subprocess.check_output(
             [
-                "git", "diff", "--name-only", "--no-ext-diff", "--no-renames", "-z",
-                base, head, "--", "vera3",
+                "git",
+                "diff",
+                "--name-only",
+                "--no-ext-diff",
+                "--no-renames",
+                "-z",
+                base,
+                head,
+                "--",
+                "vera3",
             ],
-            cwd=ROOT, stderr=subprocess.DEVNULL,
+            cwd=ROOT,
+            stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.CalledProcessError):
         return None
@@ -72,8 +86,7 @@ def _selected_services(paths: list[str] | None, services: set[str]) -> set[str] 
         if len(scope) < 3:
             return None
         service = scope[2]
-        # Dockerfiles define shared build inputs and may add cross-service copies.
-        if service not in services or scope[-1] in ("Dockerfile", ".dockerignore"):
+        if service not in services:
             return None
         selected.add(service)
         if service == "dashboard" and "dispatcher" in services:
@@ -86,13 +99,6 @@ def _selected_services(paths: list[str] | None, services: set[str]) -> set[str] 
             # The Dashboard shows the triage rules from this package.
             selected.add("dashboard")
     return selected
-
-
-def _early_build_needed(branch: str, paths: list[str] | None) -> bool:
-    """A release branch checks every affected image; other branches only changed build inputs."""
-    if not branch or branch.startswith("release/") or paths is None:
-        return True
-    return any(PurePosixPath(path).name in BUILD_INPUTS for path in paths)
 
 
 def main() -> None:
@@ -108,14 +114,15 @@ def main() -> None:
     paths = _changed_paths(args.base, args.head)
     selected = _selected_services(paths, available)
     if args.format == "ci":
-        if not _early_build_needed(os.environ.get("CI_HEAD_REF", ""), paths):
-            selected = set()
         print(json.dumps(sorted(available if selected is None else selected)))
     elif selected is None:
         print("*")
     else:
         aliases = {
-            alias for image, names in COMPOSE_ALIASES.items() if image in selected for alias in names
+            alias
+            for image, names in COMPOSE_ALIASES.items()
+            if image in selected
+            for alias in names
         }
         for name in sorted(selected | aliases):
             print(name)

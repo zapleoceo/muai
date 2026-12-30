@@ -48,3 +48,7 @@ async def pin(repo: str, pr: int, check: str, head_sha: str | None = None) -> Ci
     if head_sha and head_sha.lower() != head:
         raise ValueError(f"head_sha {head_sha} is not the head of {repo}#{pr}: GitHub has {head}; the wait is not set")
     return CiCheck(repo, pr, check, head)
+
+
+def conflict_reason(pr: int, branch: str) -> str:
+    return f"Возврат на доработку: PR #{pr} конфликтует с {branch}, влей её и сдай снова"

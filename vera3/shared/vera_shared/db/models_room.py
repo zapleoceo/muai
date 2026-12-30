@@ -19,7 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column, validates
+from sqlalchemy.orm import Mapped, mapped_column, query_expression, validates
 
 from vera_shared.db.engine import Base
 from vera_shared.db.models import BigIntPk, JsonType
@@ -64,6 +64,7 @@ _NOT_FINAL = "status NOT IN ('done', 'cancelled')"
 
 class RoomTaskRow(Base):
     """Каждый новый захват увеличивает fencing_token — устаревший держатель отвергается."""
+    public_number: Mapped[int | None] = query_expression()
     __tablename__ = "room_tasks"
     __table_args__ = (
         CheckConstraint("priority BETWEEN 0 AND 3", name="ck_room_tasks_priority"),

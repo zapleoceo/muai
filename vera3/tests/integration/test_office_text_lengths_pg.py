@@ -9,8 +9,8 @@ from vera_shared.db.engine import close_engine, get_session, init_engine
 from vera_shared.db.models_room import RoomTaskRow
 
 pytestmark = pytest.mark.asyncio
-UP = "159_office_text_lengths.sql"
-DOWN = "rollback/159_office_text_lengths.down.sql"
+UP = "160_office_text_lengths.sql"
+DOWN = "rollback/160_office_text_lengths.down.sql"
 
 
 async def test_migration_accepts_long_text_and_rollback_preserves_it(pg_schema_reset):

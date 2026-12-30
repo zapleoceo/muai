@@ -32,6 +32,7 @@ from vera_shared.room.task_events import record_event
 from vera_shared.room.task_lease import _unconfirmed_voice, clear_holder_wait
 from vera_shared.room.transitions import (
     By,
+    left_by,
     return_to_queue,
 )
 from vera_shared.room.wait_link import (
@@ -280,6 +281,10 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         reason += ". Возврат в автоматический подбор после наблюдения"
     await withdraw_open(db, row.room, row.task_id, now, "pm_requeue")
     verify = await delivered.only_rest(db, row, now=now, check_before_pickup=True)
+    if previous and not parked and (row.lease_until is None or row.lease_until <= now):
+        await record_event(db, room=row.room, task_id=row.task_id, kind="lease_expired",
+                           agent="watchdog", source_kind=SERVICE, fencing_token=row.fencing_token,
+                           text=reason, data={"holder": previous, "freed": True, **left_by(row)})
     clear_holder_wait(row)
     return_to_queue(row, by=By.PM, now=now)
     # Direct claims leave no accepted offer to restart the old dispatch window.
