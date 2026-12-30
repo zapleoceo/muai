@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_voice import VoiceCommandRow
-from vera_shared.office.executors.broker_progress import MAX_FINAL_CHARS, RunOutcome
+from vera_shared.office.executors.broker_progress import RunOutcome
 from vera_shared.office.executors.broker_run_state import ActiveRun
 from vera_shared.office.question_route import jira_only
 from vera_shared.room import qa
@@ -21,7 +21,6 @@ def voice_answer(run: ActiveRun, outcome: RunOutcome) -> str | None:
             or outcome.kind != "completed" or outcome.incomplete
             or not run.published or run.published.get("branch") or run.published.get("error_class")
             or run.published.get("files") or run.publishing
-            or len(outcome.detail) >= MAX_FINAL_CHARS
             or not outcome.detail.startswith(PREFIX)):
         return None
     try:

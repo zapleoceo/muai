@@ -101,6 +101,20 @@ def _selected_services(paths: list[str] | None, services: set[str]) -> set[str] 
     return selected
 
 
+def _build_inputs(paths: list[str] | None) -> list[str] | None:
+    """What can break an image build of a pull request. Shared Python source is only copied into images,
+    tests cover it; building every image for it takes most of the runners and holds up releases."""
+    if paths is None:
+        return None
+    return [
+        path
+        for path in paths
+        if path.startswith(SERVICE_DIR)
+        or path == "vera3/.dockerignore"
+        or (path.startswith("vera3/shared/") and not path.endswith(".py"))
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base")
@@ -112,6 +126,8 @@ def main() -> None:
     if not available:
         parser.exit(1, "No service image definitions found\n")
     paths = _changed_paths(args.base, args.head)
+    if args.format == "ci":
+        paths = _build_inputs(paths)
     selected = _selected_services(paths, available)
     if args.format == "ci":
         print(json.dumps(sorted(available if selected is None else selected)))

@@ -18,14 +18,13 @@ from telethon import types
 from test_telegram_duet_approval import OWNER, BotDouble
 from test_telegram_duet_userbot import CHAT
 from test_telegram_hub import APPROVAL, REQ, apps, call, payload
-from test_telegram_hub_check import OTHER, both, check, owner_card, refused
+from test_telegram_hub_check import OTHER, both, check, owner_card, refused, steps
 from vera_shared.db import duet_media as media
 from vera_shared.db import duet_pending as pending
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetUploadPart as Part
 from vera_shared.db.models_hub import HubAgentRow
 from vera_shared.db.models_mcp import McpAuditRow
-from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
@@ -125,6 +124,9 @@ async def test_binding_preview_and_owner_button(sqlite_db, monkeypatch):
 
 
 async def test_checked_parts_and_exact_review(sqlite_db, monkeypatch):
+    """A row left in checking by the previous version can still be reviewed."""
+    create = pending.create
+    monkeypatch.setattr(pending, "create", lambda *args, **kw: create(*args, **{**kw, "status": pending.CHECKING}))
     async with apps(monkeypatch) as a:
         await both(a)
         data = b"x" * media.CHUNK + DATA
@@ -213,24 +215,15 @@ async def test_only_hub_can_stage_attachment_and_cancel_removes_all_parts(sqlite
         assert not await parts() and not a.telegram.sends
 
 
-async def test_owner_card_cancelled_during_upload_stops_checked_send(sqlite_db, monkeypatch):
+async def test_card_attachment_is_sent_without_a_check_and_journaled(sqlite_db, monkeypatch):
     async with apps(monkeypatch) as a:
         await both(a)
         task = await owner_card()
-        key = payload(await prepare(a, await upload(a), task_id=task))["pending_id"]
-        shown = payload(await check(a, key))
-
-        async def cancel(*args, **kwargs):
-            async with get_session() as db:
-                await db.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == task).values(status="cancelled"))
-            return "uploaded"
-
-        a.telegram.upload_file = AsyncMock(side_effect=cancel)
+        a.telegram.upload_file = AsyncMock(return_value="uploaded")
         a.telegram.send_file = AsyncMock(return_value=SimpleNamespace(id=42))
-        refused(await check(a, key, verdict="ok", hash=shown["hash"]))
-        a.telegram.upload_file.assert_awaited_once()
-        a.telegram.send_file.assert_not_awaited()
-        assert (await pending.get(key)).status == "failed"
+        done = payload(await prepare(a, await upload(a), task_id=task))
+        assert done["status"] == "sent" and await steps(task) == ["prepared", "started", "sent"]
+        a.telegram.send_file.assert_awaited_once()
         assert not await parts()
 
 

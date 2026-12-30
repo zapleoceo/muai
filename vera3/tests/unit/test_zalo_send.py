@@ -52,20 +52,15 @@ async def checked(task_id=None, request_id=None, text=TEXT):
     return task_id
 
 
-async def test_nothing_leaves_without_a_check(zalo):
+async def test_start_delivers_without_preparation_or_confirmation(zalo):
     task_id = await card()
-    with pytest.raises(SendRefused, match="check_required"):
-        await step("start", task_id)
-    await step("prepare", task_id)
-    with pytest.raises(SendRefused, match="check_required"):
-        await step("start", task_id)
-    assert zalo.sent == []
+    assert (await step("start", task_id))["step"] == "sent"
+    assert len(zalo.sent) == 1
+    assert [e.data["send"]["step"] for e in await journal(task_id)] == ["prepared", "started", "sent"]
 
 
 async def test_a_checked_message_is_sent_once(zalo):
     task_id = await checked()
-    with pytest.raises(SendRefused, match="check_required"):
-        await step("start", task_id, text="другой текст")
     assert (await step("start", task_id))["step"] == "sent"
     with pytest.raises(SendRefused, match="request_id"):
         await step("start", task_id)
@@ -135,9 +130,8 @@ async def test_a_repeat_by_another_actor_or_with_another_text_is_refused(zalo):
             await step(name, task_id, request_id=RID, text="Другой текст")
     other = await card("c2")
     assert other != task_id
-    with pytest.raises(SendRefused):
-        await step("start", other, request_id=RID)
-    assert len(zalo.sent) == 1
+    assert (await step("start", other, request_id=RID))["step"] == "sent"
+    assert len(zalo.sent) == 2  # request_id is scoped to the card
 
 
 async def test_a_new_request_with_the_same_text_needs_its_own_id_and_check(zalo):
@@ -146,8 +140,6 @@ async def test_a_new_request_with_the_same_text_needs_its_own_id_and_check(zalo)
     with pytest.raises(SendRefused, match="pass_new_request_id"):
         await step("prepare", task_id)
     assert (await step("prepare", task_id, request_id=RID2))["check_enough"]
-    with pytest.raises(SendRefused, match="check_required"):
-        await step("start", task_id, request_id=RID2)
     await step("ok", task_id, "dot", "d", request_id=RID2)
     assert (await step("start", task_id, request_id=RID2))["step"] == "sent"
     assert len(zalo.sent) == 2
@@ -156,8 +148,6 @@ async def test_a_new_request_with_the_same_text_needs_its_own_id_and_check(zalo)
 
 async def test_a_legacy_client_keeps_its_first_cycle(zalo):
     task_id = await checked()
-    with pytest.raises(SendRefused, match="check_required"):
-        await step("start", task_id, request_id=RID)
     assert (await step("start", task_id))["step"] == "sent"
     with pytest.raises(SendRefused, match="pass_new_request_id"):
         await step("prepare", task_id)
@@ -270,11 +260,12 @@ async def test_unknown_stays_protected_and_other_requests_go(zalo):
         await step("prepare", task_id)
     zalo.answer = {"result": "sent", "message_id": "9"}
     again = await card("c2")
-    assert not (await step("prepare", again))["check_enough"]  # чужая неясная попытка: нужно «да» владельца
+    with pytest.raises(SendRefused, match="unknown"):
+        await step("prepare", again)
     await checked(task_id, text="Другой текст")
     assert (await step("start", task_id, text="Другой текст"))["step"] == "sent"
     assert len(zalo.sent) == 2
 
 
-async def test_money_waits_for_the_owner(zalo):
-    assert not (await step("prepare", await card(), text="Переведи 500 долларов"))["check_enough"]
+async def test_money_words_do_not_require_confirmation(zalo):
+    assert (await step("start", await card(), text="Переведи 500 долларов"))["step"] == "sent"

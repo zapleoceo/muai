@@ -16,6 +16,7 @@ from sqlalchemy import delete, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.knowledge.queue import rollback_delay
 from vera_shared.timeutil import utc_naive_now
 
 from brain_triage.config import REL_EXTRACT_TIMEOUT_S
@@ -28,7 +29,7 @@ MAX_ATTEMPTS = 3
 BACKOFF = (timedelta(minutes=5), timedelta(minutes=30))
 #: Простой модели: пауза растёт с его длиной, а после OUTAGE_LIMIT строка получает итог.
 OUTAGE_PAUSE_MIN = timedelta(minutes=1)
-OUTAGE_PAUSE_MAX = timedelta(hours=6)
+OUTAGE_PAUSE_MAX = timedelta(minutes=15)
 OUTAGE_LIMIT = timedelta(days=3)
 FAILED_KEPT = timedelta(days=30)
 #: Дольше, чем идёт одна попытка: иначе её взяла бы вторая реплика.
@@ -121,9 +122,15 @@ async def done(one: Claimed) -> None:
 
 
 async def retry(one: Claimed, reason: str, *, keep_job: bool = True) -> None:
-    """Попытка потрачена."""
+    """Повтор после отката БД не тратит попытку только при сохранённом задании."""
     async def change(_: AsyncSession, item: Item) -> None:
         now, attempts = utc_naive_now(), item.body["attempts"]
+        count = item.body.get("rollbacks", 0) + 1
+        if keep_job and item.body.get("job_id") is not None and (pause := rollback_delay(reason, count)):
+            rolled = {k: v for k, v in item.body.items() if k != "lease"}
+            item.body = {**rolled, "state": "waiting", "reason": reason, "rollbacks": count,
+                         "attempts": attempts - 1, "due": stamp(now + pause)}
+            return
         if attempts >= MAX_ATTEMPTS:
             _fail(item, reason, now)
             return

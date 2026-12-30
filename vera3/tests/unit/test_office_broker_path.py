@@ -14,7 +14,6 @@ from test_office_broker_resume import OTHER, _other
 from test_office_self_pickup_broker import pickup  # noqa: F401
 from vera_shared.db.models import UsageLogRow
 from vera_shared.db.models_room import RoomTaskEventRow
-from vera_shared.office.executors.broker_faults import FAULT_LIMIT
 
 pytestmark = pytest.mark.asyncio
 
@@ -87,23 +86,20 @@ async def test_a_card_waits_in_the_queue_while_both_subscriptions_are_empty(
     assert (task.status, task.lease_holder, len(codex.submitted)) == ("in_progress", OTHER, 2)
 
 
-async def test_a_card_whose_process_is_killed_is_tried_three_times_with_pauses(sqlite_db, pickup) -> None:  # noqa: F811
+async def test_killed_process_keeps_retrying_with_growing_pauses(sqlite_db, pickup) -> None:  # noqa: F811
     broker = FakeBroker()
     ex = await _ready(sqlite_db, broker)
     await open_task(sqlite_db, "t1")
-    for number in range(1, FAULT_LIMIT + 1):
+    for number in range(1, 6):
         assert await ex._pick() == "accepted"
         broker.emit(100 + number, "run.failed", error_class="cli_killed", message="codex exited -9")
         await ex.pump()
-        assert len(broker.submitted) == number and ex._faults.held(datetime.now(UTC)) == frozenset()
-        if number < FAULT_LIMIT:
-            assert (await _task(sqlite_db)).status == "open"
-            assert await ex._pick() is None  # no second run at once
-            async with sqlite_db() as s:
-                for event in await s.scalars(select(RoomTaskEventRow)):
-                    event.at -= timedelta(minutes=5)
-                await s.commit()
-    task = await _task(sqlite_db)
-    assert (task.status, task.lease_holder) == ("blocked", None)
-    assert "не хватает памяти" in task.note
-    assert await ex._pick() is None
+        assert len(broker.submitted) == number
+        task = await _task(sqlite_db)
+        assert (task.status, task.lease_holder) == ("open", None)
+        assert await ex._pick() is None
+        ex._faults._until.clear()
+        async with sqlite_db() as s:
+            for event in await s.scalars(select(RoomTaskEventRow)):
+                event.at -= timedelta(hours=2)
+            await s.commit()

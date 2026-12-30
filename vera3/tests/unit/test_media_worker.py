@@ -539,6 +539,56 @@ class _FakeSession:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+async def test_download_recovers_after_twenty_transient_failures(monkeypatch, status):
+    sess = _FakeSession()
+    monkeypatch.setattr(repo, "get_session", lambda: sess)
+    monkeypatch.setattr(mw, "try_wake", wake := AsyncMock())
+    monkeypatch.setattr(rec, "_download", AsyncMock(side_effect=[
+        *[(None, None, f"HTTP {status}: unavailable")] * 20, (b"img", "image/jpeg", None),
+    ]))
+    monkeypatch.setattr(rec, "_recognize_photo", recognize := AsyncMock(return_value="TOTAL"))
+    meta = {"media_kind": "photo", "chat_id": 1, "msg_id": 2}
+    row = {"id": 5, "metadata": meta}
+    for count, delay in enumerate([2, 4, 8] + [15] * 17, 1):
+        await mw._handle_row(row)
+        sql, params = sess.calls[-1]
+        assert "media_next_retry_at" in sql
+        assert (params["cnt"], params["backoff"]) == (count, delay)
+        meta["media_retry_count"] = params["cnt"]
+    recognize.assert_not_awaited()
+    wake.assert_not_awaited()
+    await mw._handle_row(row)
+    recognize.assert_awaited_once()
+    wake.assert_awaited_once()
+    sql, params = sess.calls[-1]
+    assert "triage_status = 'pending'" in sql and params["app"].endswith("TOTAL")
+
+
+@pytest.mark.parametrize("err", [
+    "download: HTTP 403: Could not find the input entity",
+    "download: HTTP 503: access denied",
+    "download: HTTP 503: permission denied",
+])
+def test_access_refusal_never_retries_even_on_a_cold_cache_or_gateway_failure(err):
+    assert repo._plan_failure({}, err)["permanent"]
+
+
+@pytest.mark.parametrize("err,notes", [
+    ("download: HTTP 403", {}),
+    ("download: HTTP 503: message not found", {}),
+    ("download: error HTTP 503", {}),
+    ("download: HTTP 503", {"media_submit_key": "unknown"}),
+    ("download: HTTP 503", {"media_job_id": 77}),
+    ("whisper: broker whisper HTTP 503", {}),
+    ("vision: broker vision: broker poll 502", {"media_job_id": 77}),
+    ("unexpected: HTTP 502", {}),
+])
+def test_only_fresh_transient_downloads_escape_the_attempt_limit(err, notes):
+    assert repo._plan_failure({"media_retry_count": 20, **notes}, err)["degrade"]
+
+
+@pytest.mark.asyncio
 async def test_on_success_merges_extra_meta():
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
@@ -671,16 +721,14 @@ async def test_failure_leaves_a_short_code_and_the_time_in_metadata(err, code, r
 
 
 @pytest.mark.asyncio
-async def test_on_failure_marks_transient_degrade_as_recoverable():
-    """Три провала подряд на 503 — событие деградирует, но пометить его
-    недостижимым нельзя: пул оживёт, и фото надо будет добрать."""
+@pytest.mark.parametrize("err", ["whisper: broker whisper HTTP 503", "vision: broker vision HTTP 503: no provider"])
+async def test_on_failure_never_resubmits_an_unconfirmed_paid_call(err):
     sess = _FakeSession()
     with patch.object(repo, "get_session", lambda: sess):
-        action = await repo._on_failure(
-            43, {"media_retry_count": 2}, "vision: broker vision HTTP 503: no provider")
-    assert action == "degraded"
+        action = await repo._on_failure(43, {"media_submit_key": "obsolete"}, err, {})
+    assert action == "degraded(permanent)"
     _sql, params = sess.calls[0]
-    assert params["perm"] == "false"
+    assert params["perm"] == "true"
 
 
 @pytest.mark.asyncio
@@ -1266,3 +1314,12 @@ async def test_worker_looks_after_the_queue_until_the_stop(monkeypatch, upkeep):
     monkeypatch.setattr(mw, "REQUEUE_CHECK_S", 0)
     await asyncio.wait_for(mw._upkeep(stop), 3)
     assert upkeep.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_lost_vision_response_reuses_original_submit_key():
+    sess = _FakeSession()
+    with patch.object(repo, "get_session", lambda: sess):
+        action = await repo._on_failure(43, {}, "vision: HTTP 502", {"media_submit_key": "key-1"})
+    assert "retry#1" in action
+    assert sess.calls[0][1]["carry"] == '{"media_submit_key": "key-1"}'

@@ -30,7 +30,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_duet_pending import DuetPendingSend
 from vera_shared.hub.telegram import family_agent
 from vera_shared.timeutil import utc_naive_now
-from vera_shared.voice_help.send_policy import CLAIM_TIMEOUT, MAX_RESULT_AGE
+from vera_shared.voice_help.send_policy import CLAIM_TIMEOUT
 
 TTL = timedelta(minutes=10)
 # A coordinator checks on his next round, not on a phone: the wait is longer than the owner's.
@@ -221,7 +221,7 @@ async def stuck(status: str, now: datetime) -> list[Pending]:
     taken = DuetPendingSend.decided_at
     async with get_session() as db:
         rows = await db.scalars(select(DuetPendingSend).where(
-            DuetPendingSend.status == status, taken <= now - CLAIM_TIMEOUT, taken > now - MAX_RESULT_AGE))
+            DuetPendingSend.status == status, taken <= now - CLAIM_TIMEOUT, taken > now - timedelta(days=1)))
         return [_snapshot(row) for row in rows]
 
 

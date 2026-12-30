@@ -296,7 +296,7 @@ async def test_a_long_outage_is_asked_about_rarely(sqlite_db, monkeypatch, model
         item = await s.scalar(select(Item).where(Item.kind == rq.KIND))
         item.body = {**item.body, "silent_since": rq.stamp(utc_naive_now() - timedelta(days=2))}
     await rl.run_once()
-    assert _pause(await _item(sqlite_db)) == 360
+    assert _pause(await _item(sqlite_db)) == 15
 
 
 @pytest.mark.parametrize("closed", ["is_backfill_paused", "llm_cooldown_remaining_s"])
@@ -388,3 +388,32 @@ async def test_no_more_than_the_ceiling_at_once(sqlite_db, monkeypatch, model):
 async def test_the_attempt_ends_before_the_lease_and_after_the_broker_deadline():
     from vera_shared.llm.broker_client import JOB_POLL_DEADLINE_S
     assert JOB_POLL_DEADLINE_S <= rl.REL_EXTRACT_TIMEOUT_S < rq.LEASE.total_seconds()
+
+
+@pytest.mark.parametrize("reason", ["error:SerializationError", "error:DeadlockDetectedError"])
+async def test_rolled_back_transaction_resumes_one_job_after_twenty_retries(sqlite_db, monkeypatch, model, reason):
+    await _triaged(sqlite_db, monkeypatch)
+    for n in range(20):
+        (one,) = await rq.claim(1)
+        if n == 0:
+            await rq.remember_job(one, 77)
+        else:
+            assert one.job_id == 77
+        await rq.retry(one, reason)
+        body = await _item(sqlite_db)
+        assert body["attempts"] == 0 and _pause(body) == min(5 * (n + 1), 15)
+        assert await rq.claim(1) == []
+        await _due(sqlite_db)
+    assert await rl.run_once() == 1
+    assert model.await_args.kwargs["resume_job_id"] == 77
+    assert await _links(sqlite_db) == 1 and await _item(sqlite_db) is None
+
+
+async def test_rollback_without_saved_job_keeps_attempt_limit(sqlite_db, monkeypatch, model):
+    await _triaged(sqlite_db, monkeypatch)
+    for _ in range(rq.MAX_ATTEMPTS):
+        await _due(sqlite_db)
+        (one,) = await rq.claim(1)
+        await rq.retry(one, "error:SerializationError")
+    assert (await _item(sqlite_db))["state"] == "failed"
+    model.assert_not_awaited()

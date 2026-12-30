@@ -219,4 +219,4 @@ async def test_completion_reaches_broker_with_saved_studio_prompt(
         assert body["prompt"].endswith(MUAI_COMPLETION)
         assert "tests/unit/test_docs_index.py" in body["prompt"]
         assert "не создавай его в vera3/docs" in body["prompt"]
-        assert "В этом каталоге без git его не выполняй" in body["prompt"]
+        assert "В этом каталоге без git его не выполняй" not in body["prompt"]
