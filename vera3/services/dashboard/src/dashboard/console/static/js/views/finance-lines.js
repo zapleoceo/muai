@@ -5,6 +5,7 @@
 import { h } from "../dom.js";
 import { SLOTS, accountName, carriedOn, carriedText, clipRuns, compact, dateTicks, day, mark, money, moneyTickLabels, niceTicks, runPath, svg,
   valueAt as pointAt } from "./finance-chart-kit.js";
+import { portfolio } from "./finance-portfolio.js";
 import { periodBar, visible } from "./finance-period.js";
 import { totalsChart, totalsTable } from "./finance-totals.js";
 import { usdBalanceChart } from "./finance-total-summary.js";
@@ -18,7 +19,7 @@ function chart(code, days, group, ctx = {}) {
   const n = days.length;
   const x = i => n > 1 ? W*i/(n-1) : W/2;
   const series = [
-    ...group.lines.accounts.map((a, i) => ({key:a.account, name:accountName(a.account), slot:i, runs:a.runs, inTotal:a.in_total,
+    ...group.lines.accounts.map((a, i) => ({key:a.account, name:a.label || accountName(a.account), slot:a.slot ?? i, runs:a.runs, inTotal:a.in_total,
       color:a.color, off:Boolean(a.hidden), ref:a.source || a}))
       .filter(s => s.runs.length),
     ...(group.lines.total.length ? [{key:"\u0000total", name:"Итог", slot:-1, runs:group.lines.total, inTotal:true}] : []),
@@ -59,6 +60,19 @@ function chart(code, days, group, ctx = {}) {
     const y = v => PAD + (H-2*PAD)*(hi-v)/(hi-lo);
     const graph = svg("svg", {viewBox:`0 0 ${W} ${H}`, preserveAspectRatio:"none", "aria-hidden":"true"});
     for (const v of grid) graph.append(svg("line", {x1:0, x2:W, y1:y(v), y2:y(v), class:v === 0 ? "zero" : "grid"}));
+    if (ctx.aggregate && shown.length === 1 && shown[0].slot < 0) {
+      const fade = svg("linearGradient", {id:"fin-volume", x1:0, x2:0, y1:0, y2:1});
+      fade.append(svg("stop", {offset:"0%", "stop-color":"var(--accent)", "stop-opacity":.24}),
+        svg("stop", {offset:"100%", "stop-color":"var(--accent)", "stop-opacity":.015}));
+      graph.append(fade);
+      let prior = null;
+      for (const run of shown[0].runs) {
+        const start = prior && prior.start+prior.values.length === run.start ? run.start-1 : run.start;
+        const area = runPath(run,prior,x,y)+" L"+x(run.start+run.values.length-1)+" "+H+" L"+x(start)+" "+H+" Z";
+        graph.append(svg("path", {d:area, fill:"url(#fin-volume)"}));
+        prior = run;
+      }
+    }
     const dots = [];
     for (const s of shown) {
       let previous = null;
@@ -183,7 +197,7 @@ function chart(code, days, group, ctx = {}) {
 }
 
 let chosen = "";
-let opened = null;  // automatic until the owner explicitly opens or closes a detail
+let opened = "";
 let compare = false;
 
 /** Счета одной валюты за тот же период; ось обрезана по данным этой валюты. */
@@ -214,32 +228,39 @@ function accountCharts(report, period, ctx) {
 export function balanceLines(report, ctx = {}) {
   const {days = [], currencies = {}} = report?.balances || {};
   const root = h("section", {class:"fin-card fin-lines", "aria-label":"Остатки счетов"});
-  const title = h("h2", {}, "Общий баланс");
+  const title = h("h2", {}, "Динамика баланса");
+  if (ctx.now) root.append(ctx.now);
   if (!Object.values(currencies).some(c => c.lines && [...c.lines.accounts.flatMap(a => a.runs), ...c.lines.total].length)) {
-    root.append(title, h("p", {class:"fin-note"}, "Остатков пока нет."));
+    root.append(portfolio(report, () => {}).list, h("p", {class:"fin-note"}, "Остатков пока нет."));
     return root;
   }
   const main = h("div", {class:"fin-totals"}), extra = h("div", {class:"fin-totals-extra"});
-  const redrawMain = () => main.replaceChildren(compare ? totalsChart(report, bar.period()) : usdBalanceChart(report, bar.period(), chart));
+  const book = portfolio(report, () => {
+    compare = false;
+    comparison.setAttribute("aria-pressed", "false");
+    redrawMain();
+  });
+  function redrawMain() {
+    const period = bar.period();
+    main.replaceChildren(compare ? totalsChart(report, period) : usdBalanceChart(report, period, chart, book.selected()),
+      book.movement(period));
+  }
   const bar = periodBar(days.at(-1), () => { redrawMain(); showExtra(); });
   const comparison = h("button", {type:"button", class:"plain", "aria-pressed":String(compare), onclick:() => {
     compare = !compare; comparison.setAttribute("aria-pressed", String(compare)); redrawMain();
   }}, "Изменение валют, %");
-  const activeExtra = () => opened ?? (Object.values(currencies).some(c => {
-    const runs = c.lines?.accounts.flatMap(a => a.runs) || [];
-    const view = visible(bar.period(), days, runs);
-    return view && view.a < view.b;
-  }) ? "accounts" : "");
   const more = h("div", {class:"fin-totals-more"}, comparison, ...[["accounts", "По счетам"], ["table", "Таблица и курсы"]].map(([id, text]) =>
-    h("button", {type:"button", class:"plain", "data-key":id, onclick:() => { opened = activeExtra() === id ? "" : id; showExtra(); }}, text)));
+    h("button", {type:"button", class:"plain", "data-key":id, onclick:() => { opened = opened === id ? "" : id; showExtra(); }}, text)));
   function showExtra() {
-    const active = activeExtra();
+    const active = opened;
     for (const b of more.querySelectorAll("[data-key]")) b.setAttribute("aria-expanded", String(b.dataset.key === active));
     extra.replaceChildren(...(active === "accounts" ? [accountCharts(report, bar.period(), ctx)] :
       active === "table" ? [totalsTable(report, bar.period())] : []));
   }
   redrawMain();
   showExtra();
-  root.append(h("header", {class:"fin-balance-header"}, title, bar.group), bar.range, main, more, extra);
+  const panel = h("div", {class:"fin-trend"}, h("header", {class:"fin-balance-header"}, title, bar.group),
+    bar.range, main, more);
+  root.append(h("div", {class:"fin-portfolio"}, panel, book.list), extra);
   return root;
 }
