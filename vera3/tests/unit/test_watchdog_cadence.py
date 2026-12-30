@@ -11,7 +11,7 @@ from dashboard import loops_owner
 from dashboard import watchdog_loop as wd
 from dashboard.loops import Loops, Spec
 from dashboard.watchdog_loop import WatchdogStep
-from test_office_janitor_service import DEPLOYED, PR, enforce, messages_for, seed
+from test_office_janitor_service import DEPLOYED, enforce, messages_for, seed
 from test_pult_loops import Lock
 from vera_shared.office.janitor import service
 from vera_shared.timeutil import utc_naive_now
@@ -146,7 +146,7 @@ async def test_second_owner_rechecks_overdue_work_without_another_notice(
     lock = Lock()
     monkeypatch.setattr(loops_owner, "ownership", lock.ownership)
     monkeypatch.setattr(loops_owner, "RETRY_S", 0.01)
-    monkeypatch.setattr(service, "pr_statuses", AsyncMock(return_value={PR: DEPLOYED}))
+    monkeypatch.setattr(service, "pr_statuses", AsyncMock(side_effect=lambda refs, **_: dict.fromkeys(refs, DEPLOYED)))
     late = utc_naive_now() + timedelta(hours=8)
     passes: list[int] = []
 
