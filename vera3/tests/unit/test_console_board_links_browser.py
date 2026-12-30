@@ -77,14 +77,14 @@ async def test_card_says_four_things(served, chromium, width):
             ("b", "Codex, Asus: Офис", "осталось ≈ 0,5", "Поле готово, проверяю права доступа."),
             ("c", "CI/CD", "без оценки", "Сборка идёт, осталась одна проверка."),
             ("d", "Дот", "без оценки", "Отчётов ещё нет"),
-            ("f", "Не назначен", "Создана ", "никто не взял"),
-            ("g", "Не назначен", "без оценки", "Нет доступа к серверу"),
+            ("f", "Без исполнителя", "Создана ", "никто не взял"),
+            ("g", "Без исполнителя", "без оценки", "Нет доступа к серверу"),
             ("h", "Claude, Acer: Автовыпуск", "без оценки", "Проверка прошла, жду слияния."),
         ):
             card = board.locator(f"[data-task={key}]")
             classes = await card.evaluate("node => [...node.children].map(child => child.className)")
             assert classes == ["title", "kwho", "ktime", "klast"], key
-            await expect(card.locator(".kwho")).to_have_text(who)
+            await expect(card.locator(".kwho .kname")).to_have_text(who)
             await expect(card.locator(".ktime")).to_contain_text(time)
             await expect(card.locator(".klast > p").first).to_have_text(last)
             wide = await card.evaluate("e => [...e.querySelectorAll('p')].filter(n => !n.matches('.kfoot')).filter(n => n.scrollWidth > n.clientWidth + 1 && getComputedStyle(n).display !== 'inline').map(n => n.className)")

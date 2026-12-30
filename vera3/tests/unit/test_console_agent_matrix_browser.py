@@ -23,7 +23,9 @@ async def test_matrix_is_on_the_agents_page_with_real_grants(served, chromium, s
         assert await view.locator(".ag-routes").evaluate(
             "node => Boolean(node.compareDocumentPosition(node.parentElement.querySelector('.ag-access-matrices')) & Node.DOCUMENT_POSITION_FOLLOWING)")
         for label in ("Внешние агенты", "Агенты Веры", "Должности"):
-            await expect(matrix.get_by_role("rowheader", name=label, exact=False)).to_be_visible()
+            await expect(matrix.get_by_role("columnheader", name=label, exact=False)).to_be_visible()
+        await expect(matrix.get_by_role("columnheader", name="probe", exact=True)).to_be_visible()
+        await expect(matrix.get_by_role("rowheader", name="Память")).to_be_visible()
         memory = matrix.get_by_role("switch", name="Доступ · Память · probe", exact=True)
         await expect(memory).to_have_attribute("aria-checked", "false")
         await memory.click()
@@ -101,16 +103,16 @@ async def test_partial_grant_data_is_not_an_editable_denial(served, chromium):
             "agents": [profile], "plans": [], "runs": [], "scheduler_enabled": False}))
         await page.evaluate("location.hash='access'")
         view = browser.window(page, "team").locator("[data-view=agents-live]")
-        external = view.locator('tr[data-key="client:12"]')
-        await expect(external.get_by_text("Неизвестно")).to_be_visible()
+        external = view.locator('td[data-key="client:12"]')
+        await expect(external.get_by_text("Неизвестно").first).to_be_visible()
         await expect(external.get_by_role("switch")).to_have_count(0)
-        status = view.get_by_role("columnheader", name="Память Не отвечает")
+        status = view.get_by_role("rowheader", name="Память Не отвечает")
         await expect(status.get_by_text("Не отвечает", exact=True)).to_be_visible()
         granted = view.get_by_role("switch", name="Доступ · Память · Есть право", exact=True)
         await expect(granted).to_have_attribute("aria-checked", "true")
         await expect(granted).to_have_accessible_description("Не отвечает")
         assert await granted.text_content() == "Есть"
-        studio = view.locator('tr[data-key="partial"]')
+        studio = view.locator('td[data-key="partial"]')
         await expect(studio.get_by_text("Неизвестно")).to_have_count(7)
         await expect(studio.get_by_role("switch")).to_have_count(0)
         assert not writes and not errors

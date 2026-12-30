@@ -1,4 +1,4 @@
-"""Как владелец видит закрытия: своё поручение отдельно, чужие строкой в сводке, сбой поручения сразу."""
+"""Как владелец видит закрытия: своё поручение отдельно, остальные только в Пульте, сбой поручения сразу."""
 from __future__ import annotations
 
 import asyncio
@@ -39,16 +39,10 @@ def failed_html(card: Card, kind: str) -> str:
             f"\n\n{_open(card)}")
 
 
-def digest_html(cards: list[Card]) -> str:
-    lines = [f"• {link(short(card.words, LINE), task_link(card.task_id))}" for card in cards]
-    return "\n".join([styled(f"Закрытые задачи: {len(cards)} — действий не требуется"), "", *lines])
-
-
 async def pass_once(since: datetime | None, now: datetime) -> None:
     steps: list[Callable[[], Awaitable[int]]] = [lambda: office_closures.post_failures(now, failed_html)]
     if since is not None:
-        steps += [lambda: office_closures.sort_closures(since, now, done_html),
-                  lambda: office_closures.post_digest(since, now, digest_html)]
+        steps.append(lambda: office_closures.sort_closures(since, now, done_html))
     for step in steps:
         try:
             await step()

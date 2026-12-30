@@ -2,7 +2,7 @@
  * Всё остальное лежит в «Подробностях» (task-details.js). */
 import { notStarted } from "../batch-stage.js";
 import { h } from "../dom.js";
-import { executorOf, executorPill } from "../executor.js";
+import { cardExecutor, executorPill } from "../executor.js";
 import { duration, parseUtc, when } from "../format.js";
 import { avatar } from "../portraits.js";
 import { plain, since } from "../ui.js";
@@ -55,9 +55,13 @@ function doneStep(card) {
 
 /** Кто за карточкой, с какого времени и сколько осталось. */
 function people(card, item) {
-  const now = executorOf(item), span = now && card.performed?.find(({name}) => name === now.id);
+  const now = cardExecutor(item), span = now && card.performed?.find(({name}) => name === now.id);
+  const actor = now?.kind === "vacant" ? (now.owner ? "Отвечает " + now.owner : "Ответственный не указан")
+    : now ? executorPill(now, now.kind === "release" ? null : portrait(now.face, now.model)) : "Не назначен";
   const facts = [
-    !finished(item) && [now?.role ?? "Исполнитель", now ? executorPill(now, portrait(now.face, now.model)) : "Не назначен"],
+    !finished(item) && [now?.role ?? "Исполнитель", actor],
+    !finished(item) && now?.kind === "release" && item.progress_text && ["Операция", item.progress_text],
+    now?.kind === "vacant" && item.board_action?.condition && ["Причина", item.board_action.condition],
     now?.agent && !notStarted(item) && span && ["Взята", worked(span, true)],
     plan(card),
   ].filter(Boolean);

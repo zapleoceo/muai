@@ -113,6 +113,22 @@ async def test_no_ping_and_protected_work(sqlite_db, reason):
         assert bool(task.lease_holder) == (reason not in {"old", "archived"})
 
 
+@pytest.mark.parametrize("seconds", [600, 3600])
+async def test_detached_holder_checkpoint_is_not_an_extension_of_its_lease(sqlite_db, seconds):
+    _, now = await _held(sqlite_db, seconds=seconds, archived=True)
+    async with sqlite_db() as db:
+        row = await db.get(Task, ("main", "pm-work"))
+        row.next_checkpoint_at = now + 90 * MIN
+
+    await presence.check_presence(now + 16 * MIN)
+    async with sqlite_db() as db:
+        row = await db.get(Task, ("main", "pm-work"))
+        if seconds == 600:
+            assert row.status == "open" and not row.lease_holder and row.auto_pickup
+        else:
+            assert row.status == "in_progress" and row.lease_holder == "codex"
+
+
 async def test_fresh_bound_session_only_without_tasks(sqlite_db):
     client = await register_instance(principal="codex", session=SESSION,
                                      client_info={"executor_model": TERRA})

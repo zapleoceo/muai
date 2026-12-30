@@ -234,7 +234,9 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
     """Only resolve a proven blocker. A return to the pool never grants a lease."""
     milestone = _early(row, now) and bool(claim_target(row.waiting_reason))
     parked = False if milestone else await _parked_for_quota(db, row, label, now)
-    if _held_back(row, label, now, check_live=parked or milestone):
+    # A progress reminder cannot extend the lease of a confirmed disconnected holder.
+    lost = disconnected and label.state == "lease_expired"
+    if _held_back(row, label, now, check_live=parked or milestone, control=not lost):
         return None
     if milestone:
         if ci or row.status != "in_progress" or not _event_counts(row, label):
@@ -261,7 +263,7 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         reason = early
     elif row.pending_handoff_to and row.lease_holder:
         reason = "Срок аренды отправителя истёк до подтверждения передачи"
-    elif disconnected and label.state == "lease_expired":
+    elif lost:
         reason = "Исполнитель не на связи, срок аренды истёк. Повторный подбор PM"
     elif expired:
         reason = "Истёк срок ожидания исполнителя"

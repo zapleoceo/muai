@@ -42,7 +42,7 @@ def _visible(html: str) -> str:
 
 
 def _incoming() -> Incoming:
-    return Incoming(**({name: None for name in Incoming.__dataclass_fields__}
+    return Incoming(**(dict.fromkeys(Incoming.__dataclass_fields__)
                        | {"event_id": 9, "chat_id": 1, "chat_title": "Анна", "sender_name": "Анна",
                           "text": "Привет"}))
 
@@ -82,12 +82,6 @@ def test_stopped_order_names_reason_place_and_step(kind, step):
     text = _visible(html)
     assert "Оплатить счёт" in text and "Причина: Не получен документ" in text
     assert "Что сделать" in text and step in text and "#task:main:t2" in html
-
-
-def test_closed_digest_says_nothing_is_needed():
-    html = office_closures.digest_html([Card("a", "Письма"), Card("b", "Отчёт")])
-    assert "Закрытые задачи: 2 — действий не требуется" in _visible(html).splitlines()[0]
-    assert html.count("https://my.zapleo.com/#task:main:") == 2
 
 
 def test_waiting_list_gives_a_step_and_a_link_per_card():

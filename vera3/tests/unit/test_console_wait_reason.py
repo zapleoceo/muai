@@ -446,12 +446,12 @@ async def test_board_shows_why_each_card_waits(served, chromium, width):
 
         for key in ("w-real-released", "o-external"):
             released = root.locator(f"[data-task={key}]")
-            await expect(released.locator(".kwho")).to_have_text("Дот")
+            await expect(released.locator(".kwho .kname")).to_have_text("Дот")
             await expect(block(key).locator("[data-wait-what]")).to_contain_text("обычный кадр")
             await expect(block(key).locator("[data-wait-by]")).to_contain_text("Условие подтверждает")
         source_hold = root.locator("[data-task=w-source-hold]")
-        await expect(source_hold).not_to_contain_text("Не назначен")
-        await expect(root.locator("[data-task=w-none] .kwho")).to_have_text("Не назначен")
+        await expect(source_hold).to_contain_text("Отвечает PM")
+        await expect(root.locator("[data-task=w-none] .kwho .kname")).to_have_text("Без исполнителя")
         await expect(block("o-external").locator("[data-wait-next]")).to_contain_text("Контроль был")
 
         long = block("w-long")
