@@ -126,11 +126,12 @@ export function connectionsView(host, ctx) {
   root.addEventListener("hubchange", () => hub.refresh({live:true}));
   host.replaceChildren(root);
   paint();
-  void sources.refresh();
-  // Список серверов приходит позже и сдвигает экран: переход по ссылке повторяем на готовом.
   const first = ctx.params?.key;
   aim(first);
-  hub.refresh({live:true}).then(() => { if (first === "hub") aim(first); });
+  // Аккаунты и серверы приходят позже и сдвигают экран: переход к серверам повторяем на готовом.
+  for (const ready of [sources.refresh(), hub.refresh({live:true})]) {
+    ready.then(() => { if (first === "hub" && !shown?.body.isConnected) aim(first); });
+  }
   return {
     refresh(options) {
       void hub.refresh({live:Boolean(options?.keepInput)});

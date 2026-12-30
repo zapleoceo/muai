@@ -47,6 +47,8 @@
 /* Узко: название во всю ширину, под ним состояние и суть. */
 @container (max-width: 480px) {
   .cn-row { gap: 6px; padding-inline-end: 10px; }
+  /* Кнопка входа занимает место стрелки: иначе суть строки обрезается. */
+  .cn-row > .plain + svg { display: none; }
   .cn-open { grid-template-columns: 30px auto minmax(0, 1fr); column-gap: 10px; padding-inline-start: 10px; }
   .cn-open > .cn-icon { grid-column: 1; }
   .cn-open > b { grid-column: 2 / -1; }
