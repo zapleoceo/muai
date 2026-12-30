@@ -9,7 +9,7 @@ from vera_shared.llm import agent_registry as ar
 from vera_shared.llm import broker_client as bc
 from vera_shared.llm import broker_conn as conn
 from vera_shared.llm import broker_job_calls as jc
-from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES
+from vera_shared.llm.employee_roles import READER_RULES, ROLE_BY_TOOL, ROLES
 
 pytestmark = pytest.mark.asyncio
 
@@ -58,7 +58,7 @@ async def test_russian_instructions_preserve_system_markers_and_user_edits(sqlit
 async def test_registry_renders_dynamic_data_once(sqlite_db):
     for agent in ar.DYNAMIC:
         info = await ar.get_agent(agent)
-        values = {k: "data-{untouched}" for k in info["fields"]}
+        values = dict.fromkeys(info["fields"], "data-{untouched}")
         assert values
         old = info["prompt"].format(**values)
         await ar.save_prompt(agent, "Edited " + info["prompt"], 0)
@@ -78,7 +78,7 @@ async def test_registry_renders_dynamic_data_once(sqlite_db):
     ("dispatcher", "decision"), ("triage", "triage"), ("triage-batch", "triage-batch")])
 async def test_dispatcher_operations_carry_server_identity(sqlite_db, agent, operation):
     spoof = {"operation_owner": "finance", "operation": "x", "custom": "keep", "agent": "other"}
-    values = {k: "v" for k in (await ar.get_agent(agent))["fields"]}
+    values = dict.fromkeys((await ar.get_agent(agent))["fields"], "v")
     original = ar.TEMPLATES[agent].format_map(values)
     runtime = await ar.get_agent(agent, runtime=True)
     assert (runtime["operation_owner"], runtime["operation"]) == ("dispatcher", operation)
@@ -162,19 +162,20 @@ async def test_registry_revision_is_visible_on_next_job(sqlite_db, monkeypatch):
                                            "employee_version": "0", "tool_version": str(version)}
             if version == 0:
                 await ar.save_prompt("finance", "Проверить основание", 0)
-    assert sent[0]["messages"][0]["content"] == "## Цель\n" + ROLES["finance"][1] + "\n\n" + ar.TEMPLATES["finance"] + "\nКонтекст"
+    suffix = "\n\n" + READER_RULES + "\nКонтекст"
+    assert sent[0]["messages"][0]["content"] == "## Цель\n" + ROLES["finance"][1] + "\n\n" + ar.TEMPLATES["finance"] + suffix
     assert sent[0]["messages"][1] == messages[1]
-    assert sent[1]["messages"][0]["content"] == "## Цель\n" + ROLES["finance"][1] + "\n\nПроверить основание\nКонтекст"
+    assert sent[1]["messages"][0]["content"] == "## Цель\n" + ROLES["finance"][1] + "\n\nПроверить основание" + suffix
     assert sent[1]["messages"][1] == messages[1]
 
 
 async def test_full_prompt_replacement_preserves_future_role_changes(sqlite_db):
     await ar.save_combined("translator", "translate", "Переводи точно.", 0, 0)
-    assert (await ar.get_agent("translate", runtime=True))["prompt"] == "Переводи точно."
+    assert (await ar.get_agent("translate", runtime=True))["prompt"] == "Переводи точно.\n\n" + READER_RULES
     await ar.save_role("translator", "Роль переводчика.", 1)
     data = {"messages": [{"role": "user", "content": ar.TEMPLATES["translate"] + "\nInput"}]}
     rendered = await ar.prepare_payload("translate", data)
-    assert rendered["messages"][0]["content"] == "Роль переводчика.\n\nПереводи точно.\nInput"
+    assert rendered["messages"][0]["content"] == "Роль переводчика.\n\nПереводи точно.\n\n" + READER_RULES + "\nInput"
 
 
 async def test_full_prompt_shared_prefix_requires_consent_and_both_versions(sqlite_db):

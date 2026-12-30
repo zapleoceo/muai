@@ -51,6 +51,29 @@ _TOOLS = {
 }
 ROLE_BY_TOOL = {tool: role for role, tools in _TOOLS.items() for tool in tools}
 
+# Apply after loading the editable role and tool. Saved instructions replace
+# templates, so a template-only change would miss existing employees.
+READER_TOOLS = frozenset({
+    "studio", "draft", "translate", "search", "search-quick", "agent-loop",
+    "pm", "finance", "office_executor",
+})
+READER_RULES = (
+    "Во всех исходящих сообщениях и материалах для чтения, включая документы, карточки, "
+    "письма, публикации, заголовки и текст на изображениях, на любом языке пиши AI латиницей. "
+    "Каждую ссылку привязывай к содержательным словам, называющим источник или действие. "
+    "Читатель не должен видеть URL или подписи вроде «здесь». Используй родной формат канала "
+    "или документа. В Markdown ставь ссылку на название, в HTML используй элемент a с href, "
+    "в редакторе документа назначай гиперссылку выделенным словам. В простом тексте без поддержки "
+    "ссылок оставь название, цель передай в отдельном поле ссылки или вложении, если оно доступно. "
+    "Если передать цель негде, укажи это заказчику. Перед сохранением и отправкой проверь видимый текст "
+    "и адрес каждой ссылки. Сохраняй точные адреса в технических полях refs, href и API, "
+    "соблюдай схему ответа и не добавляй полей."
+)
+
+
+def reader_instruction(tool: str, instruction: str) -> str:
+    return f"{instruction}\n\n{READER_RULES}" if tool in READER_TOOLS else instruction
+
 
 def role_for_tool(tool: str) -> str | None:
     return ROLE_BY_TOOL.get(tool)

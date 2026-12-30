@@ -48,7 +48,9 @@ class EditorialPost(Form):
     target: editor_media.Target
     caption: Annotated[str, AfterValidator(_caption), Field(description=(
         f"Видимый текст без адресов не больше {CAPTION_LIMIT} знаков UTF-16. Не удлиняй его ради объёма. "
-        "Ссылки только в виде [слова](https://адрес). Голоса и комментарии Hacker News нужны для отбора, "
+        "Ссылки только в виде [название источника или события](https://адрес), без скобок в адресе. "
+        "Пиши AI латиницей. Сначала подготовь текст, затем подробное задание на обложку по главной мысли. "
+        "Голоса и комментарии Hacker News нужны для отбора, "
         "в тексте их не упоминай."))]
 
 
@@ -78,7 +80,9 @@ _TOOLS = {
     "broker.job": Tool("Результат запуска Vera Studio", studio.studio_result, reads.JobQuery),
     "knowledge.list": Tool("Список документов", ops.list_documents),
     "knowledge.read": Tool("Прочитать документ", ops.read_document, ops.ReadDocument),
-    "knowledge.save": Tool("Сохранить документ", ops.save_document, ops.SaveDocument, write=True),
+    "knowledge.save": Tool("Сохранить документ. Поля title и text показываются как простой текст. "
+                           "Оставь названия источников без адресов и разметки ссылок.",
+                           ops.save_document, ops.SaveDocument, write=True),
     "editor.text_photo": Tool("Подготовить выпуск BEER AI", editor_media.queue, EditorialPost, write=True,
                               dated=True),
     "editor.cover": Tool("Обложка BEER AI на неделю", editor_cover.cover, editor_cover.Order, write=True, dated=True),

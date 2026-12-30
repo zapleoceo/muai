@@ -4,7 +4,12 @@ from __future__ import annotations
 import pytest
 from console_kit import client, console_app
 from vera_shared.llm import agent_registry as registry
-from vera_shared.llm.employee_roles import ROLE_BY_TOOL, ROLES, role_for_tool
+from vera_shared.llm.employee_roles import (
+    READER_RULES,
+    ROLE_BY_TOOL,
+    ROLES,
+    role_for_tool,
+)
 
 pytestmark = pytest.mark.asyncio
 PATH = "/console/api/agents/roles"
@@ -46,7 +51,7 @@ async def test_api_only_owner_can_edit_one_role_and_never_the_tool(sqlite_db):
         tool = await api.post("/console/api/agents/prompts", json={**update, "prompt": "Мой инструмент"})
         assert tool.status_code == 200 and tool.json()["version"] == 1
         runtime = await registry.get_agent("pm", runtime=True)
-        assert runtime["prompt"] == "Моя цель\n\nМой инструмент"
+        assert runtime["prompt"] == "Моя цель\n\nМой инструмент\n\n" + READER_RULES
         assert runtime["version"] == 2**32 + 1
 
 
@@ -64,7 +69,8 @@ async def test_literal_role_prompt_and_dynamic_tool_rendering_are_separate(sqlit
                                 "operation_owner": "dispatcher", "operation": "triage-batch"}
     for tool in ("choose-tool", "draft", "dispatcher"):
         runtime = await registry.get_agent(tool, runtime=True)
-        assert runtime["prompt"] == role_prompt + "\n\n" + registry.TEMPLATES[tool]
+        suffix = "\n\n" + READER_RULES if tool == "draft" else ""
+        assert runtime["prompt"] == role_prompt + "\n\n" + registry.TEMPLATES[tool] + suffix
         assert runtime["version"] == 2**32
     assert (await registry.get_agent("finance", runtime=True))["version"] == 0
 
@@ -77,7 +83,8 @@ async def test_selected_tool_receives_its_employee_and_the_actual_task(sqlite_db
     messages = [{"role": "system", "content": registry.TEMPLATES[tool]},
                 {"role": "user", "content": "Задание владельца"}]
     sent = await registry.prepare_payload(tool, {"messages": messages})
-    assert sent["messages"][0]["content"] == ROLES[role][1] + "\n\n" + registry.TEMPLATES[tool]
+    suffix = "" if tool == "choose-tool" else "\n\n" + READER_RULES
+    assert sent["messages"][0]["content"] == ROLES[role][1] + "\n\n" + registry.TEMPLATES[tool] + suffix
     assert sent["messages"][1] == messages[1]
     assert sent["labels"]["employee"] == role and sent["labels"]["agent"] == tool
 
