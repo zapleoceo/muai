@@ -2,6 +2,7 @@ import { acceptedHistory } from "./prompt-history.js";
 import { fullPersona } from "./agent-fields.js";
 /** Агенты: шаблоны, форма сотрудника (версии в штатной базе Веры) и разовое задание Брокеру. */
 import {h,sub,box,span,button,dialogSheet,hide,form,label,input,select,toast,api} from "../kit.js";
+import {closeOnRoute} from "../controls/sheet.js";
 
 const presets=[
   ["atlas","Атлас","Координация","Разбери входящие задачи. Расставь приоритеты, укажи зависимости и предложи следующий шаг по каждой задаче."],
@@ -13,11 +14,6 @@ const presets=[
 export const templates=presets.map(([agent_def_id,name,zone,persona])=>({agent_def_id,name,zone,persona}));
 const slug=s=>s.toLowerCase().replace(/[а-яё]/g,c=>("a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch _ y _ e yu ya".split(" "))["абвгдеёжзийклмнопрстуфхцчшщъыьэюя".indexOf(c)]).replace(/[^a-z0-9]+/g,"-").replace(/^[^a-z]+|[-]+$/g,"").slice(0,56);
 let editorVersion=0;
-function closeOnRoute(editor){
-  const dialog=editor.closest("dialog"), close=()=>dialog.close();
-  window.addEventListener("hashchange",close,{once:true});
-  dialog.addEventListener("close",()=>window.removeEventListener("hashchange",close),{once:true});
-}
 export function editAgent(ctx,a={}, {stayInList=false}={}){
   const editing=!!a.version, name=input("Например, Ирис",{value:a.name||"",required:true,maxLength:128});
   const owner=ctx.windows.get(ctx.focus()), section=owner?.section, route=location.hash, version=++editorVersion;

@@ -1,6 +1,7 @@
 import { acceptedHistory } from "./prompt-history.js";
 /** Агенты: процессы из этапов, расписание, согласования передач и журнал запусков. */
 import {h,box,sub,span,button,tool,icon,dialogSheet,modal,form,api,label,input,select,stamp,empty,toast,face,errorPanel} from "../kit.js";
+import {closeOnRoute} from "../controls/sheet.js";
 import {nextScheduleTime,scheduleFields,scheduleText,scheduleTime,TIMED_KINDS} from "../controls/schedule.js";
 const states={queued:"В очереди",sending:"Отправка",running:"В работе",review:"На согласовании",cancelled:"Остановлен",failed:"Ошибка",done:"Готово"};
 const person=(ctx,k)=>ctx.agents.find(a=>a.agent_def_id===k);
@@ -17,11 +18,6 @@ const stale=(ctx,p)=>p.steps.some(s=>{const a=person(ctx,s.agent);return !a?.act
 function route(ctx,p){
   return box("route",...p.steps.flatMap((s,i)=>[i>0&&span(p.steps[i-1].review?"✓ →":"→","edge"),
     button(box("row",face(s.agent),span(name(ctx,s.agent))),()=>ctx.profile(person(ctx,s.agent)),"path-node")]));
-}
-function closeOnRoute(editor){
-  const dialog=editor.closest("dialog"), close=()=>dialog.close();
-  window.addEventListener("hashchange",close,{once:true});
-  dialog.addEventListener("close",()=>window.removeEventListener("hashchange",close),{once:true});
 }
 function changePlan(ctx,p,key,{parent,current}={}){
   const archive=key==="archive",title=archive?"Архивировать":"Отключить расписание";

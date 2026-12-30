@@ -198,7 +198,7 @@ const legacyTeam = [
   ["dispatch", "Журнал агентов", "jobs"], ["tools", "Инструменты", "settings"],
   ["knowledge", "Центр правды", "links"], ["flows", "Процессы", "links"],
 ];
-const studioOnly = new Set(["approvals", "access", "policy", "log"]);
+const studioOnly = new Set(["access", "log"]);
 export const menuSections = (id, enabled) => APPS[id].sections.filter(
   ([key]) => key !== "sla" && (id !== "team" || enabled || !studioOnly.has(key)));
 

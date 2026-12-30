@@ -1,6 +1,7 @@
 import { acceptedHistory } from "./prompt-history.js";
 /** Обязанности и события AI-департамента. Состояние поступает из рабочего реестра. */
 import {api, box, button, dialogSheet, empty, face, form, h, hide, icon, input, label, select, span, stamp, sub, toast} from "../kit.js";
+import {closeOnRoute} from "../controls/sheet.js";
 import {touched} from "../preserve.js";
 import {scheduleFields,scheduleText,TIMED_KINDS} from "../controls/schedule.js";
 import {dispatch} from "./department-journal.js";
@@ -88,13 +89,6 @@ function eventFields(data, row = {}, schedule = false) {
         ...timing.values(every.value, kind.disabled)};
     }
   };
-}
-
-function closeOnRoute(editor) {
-  const dialog = editor.closest("dialog");
-  const close = () => dialog.close();
-  window.addEventListener("hashchange", close, {once:true});
-  dialog.addEventListener("close", () => window.removeEventListener("hashchange", close), {once:true});
 }
 
 function editDuty(ctx, data, fixed, row = {}) {

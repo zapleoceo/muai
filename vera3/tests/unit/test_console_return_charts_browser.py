@@ -66,7 +66,7 @@ async def test_touch_targets_keep_the_full_height(served, chromium):  # noqa: F8
     page.set_default_timeout(10000)
     for section, selector in [
         ("summary", ".gantt-period button"),
-        ("inbox", ".inbox-header > button.primary, .iq-proposals"),
+        ("inbox", ".inbox-header > button.primary"),
         ("connectors", ".connector-filters button"),
         ("finance", ".fin-tabs button"),
         ("sniffer", ".sn-tabs a"),

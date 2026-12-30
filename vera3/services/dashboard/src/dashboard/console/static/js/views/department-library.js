@@ -1,5 +1,6 @@
 /** Инструменты фабрик и документы, которые агент получает при запуске. */
 import {api, box, button, dialogSheet, empty, face, form, h, hide, icon, input, label, modal, span, stamp, sub, toast} from "../kit.js";
+import {closeOnRoute} from "../controls/sheet.js";
 
 import {eventName} from "./event-names.js";
 
@@ -83,12 +84,6 @@ function editDocument(ctx, doc = {}, historyPane) {
       await ctx.reload();
     }, doc.id && sub("Текущая версия · " + doc.rev), label("Название", title), label("Текст", text)));
   closeOnRoute(editor);
-}
-
-function closeOnRoute(editor) {
-  const dialog = editor.closest("dialog"), close = () => dialog.close();
-  window.addEventListener("hashchange", close, {once:true});
-  dialog.addEventListener("close", () => window.removeEventListener("hashchange", close), {once:true});
 }
 
 function editGrants(ctx, data, agent) {

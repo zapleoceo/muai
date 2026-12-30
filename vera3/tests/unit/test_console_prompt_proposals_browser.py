@@ -191,23 +191,19 @@ async def test_outdated_proposal_is_marked_and_cannot_be_accepted(served, chromi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", ["error", "no-items", "no-effect", "silent"])
-async def test_screen_unchanged_without_effect(served, chromium, answer):
+async def test_queue_does_not_read_accepted_history(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
     pending = [{"id": "1", "key": "triage", "label": "Секретарь", "status": "pending", "before": "Старое",
                 "after": "Новое", "reason": "Причина", "created_at": "2026-12-21T01:30:00Z", "evidence": []}]
 
+    history = []
+
     async def handle(route):
-        if not route.request.url.endswith("/accepted"):
+        if "/accepted" not in route.request.url:
             await route.fulfill(json={"items": pending})
-        elif answer == "silent":
-            return  # принятые правки молчат: очередь на проверку их не ждёт
-        elif answer == "error":
-            await route.fulfill(status=500, json={"detail": "сбой"})
-        elif answer == "no-items":
-            await route.fulfill(json={})
         else:
-            await route.fulfill(json={"items": [_accepted("a", "Без поля")]})
+            history.append(route.request.url)
+            await route.fulfill(status=500, json={"detail": "сбой"})
 
     try:
         await page.route("**/api/prompt-proposals**", handle)
@@ -215,8 +211,17 @@ async def test_screen_unchanged_without_effect(served, chromium, answer):
         view = page.locator('[data-view="prompt-proposals"]')
         await expect(view.locator(".pp-count")).to_have_text("1")
         await expect(view.get_by_role("button", name="Принять", exact=True)).to_be_enabled()
-        await expect(view.locator(".pp-accepted")).to_be_hidden()
         await expect(view.locator(".pp-notice")).to_have_text("")
+        assert history == []
+        # Сбой истории виден в её окне и не трогает очередь решений.
+        await page.evaluate("""async () => {
+          const {acceptedHistory}=await import('./static/js/views/prompt-history.js');
+          const button=acceptedHistory(['triage']);document.body.append(button);button.click();
+        }""")
+        dialog = page.get_by_role("dialog", name="Принятые правки", exact=True)
+        await expect(dialog.get_by_role("alert")).to_contain_text("Не удалось загрузить принятые правки")
+        await expect(view.locator(".pp-count")).to_have_text("1")
+        assert len(history) == 1
         assert not [error for error in errors if "500" not in error]
     finally:
         await page.context.close()

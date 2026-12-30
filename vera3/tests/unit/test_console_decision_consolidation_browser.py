@@ -46,7 +46,7 @@ async def test_inbox_proposal_and_two_stage_handoff(served, chromium, width):
         await page.route("**/console/api/studio/team", lambda route: route.fulfill(json=team))
         await page.route("**/console/api/studio/runs/synthetic", running)
         await page.route("**/console/api/studio/jobs/71", lambda route: route.fulfill(json={"text": "Результат первого этапа", "status": "done"}))
-        await page.route("**/console/api/prompt-proposals", proposals)
+        await page.route("**/console/api/prompt-proposals**", proposals)
         await page.evaluate("location.hash='inbox'")
         inbox = browser.view(page, "inbox")
         await inbox.locator('[data-view="prompt-proposals"] > details > summary').click()
