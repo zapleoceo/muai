@@ -81,7 +81,7 @@ export function financeCalendar(ctx) {
   function cell(d) {
     const {fact, expected} = d, ahead = d.awaited > 0, today = data.today;
     const label = [capital(longDay.format(utc(d.day))),
-      some(fact.out) ? "потрачено " + exact(fact.out) : "", some(fact.in) ? "получено " + exact(fact.in) : "",
+      some(fact.out) ? "списано " + exact(fact.out) : "", some(fact.in) ? "поступило " + exact(fact.in) : "",
       d.review ? "на разборе " + d.review : "", ahead ? "ожидается " + d.awaited : ""].filter(Boolean).join(" · ");
     const sums = ["out", "in"].filter(side => some(fact[side])).map(side => h("span", {class:"fin-cell-sum " + TONE[side]},
       SIGN[side] + (fact[side].usd == null ? "…" : short(fact[side].usd))));
@@ -115,8 +115,8 @@ export function financeCalendar(ctx) {
   function dayPanel() {
     const rows = data.rows.filter(r => r.movement_day === state.day), d = data.days.find(x => x.day === state.day);
     const entries = data.expected.filter(e => e.day === state.day), sure = entries.filter(e => !e.unconfirmed);
-    const part = (name, wanted, hint) => {
-      const found = rows.filter(r => r.state === wanted);
+    const part = (name, wanted, hint, include = () => true) => {
+      const found = rows.filter(r => r.state === wanted && include(r));
       return found.length ? h("div", {class:"fin-day-part", "data-state":wanted}, h("h3", {}, name + " · " + found.length), hint ? note(hint) : null,
         h("div", {class:"fin-ledger-day"}, ...found.flatMap(r => historyRow(r, actions, state)))) : null;
     };
@@ -126,7 +126,9 @@ export function financeCalendar(ctx) {
       some(d.fact.out) || some(d.fact.in) ? h("p", {class:"fin-day-sums"},
         some(d.fact.out) ? h("span", {class:"fin-minus"}, "− " + exact(d.fact.out)) : null,
         some(d.fact.in) ? h("span", {class:"fin-plus"}, "+ " + exact(d.fact.in)) : null) : null,
-      part("Проведено", "fact"),
+      part("Доходы и расходы", "fact", "", r => !["payable", "receivable", "refund"].includes(r.kind)),
+      part("Возвраты покупок", "fact", "В денежном потоке показаны отдельно от доходов.", r => r.kind === "refund"),
+      part("Расчёты по долгам", "fact", "Возврат тела долга не является доходом или потребительским расходом.", r => ["payable", "receivable"].includes(r.kind)),
       part("На разбор", "review", "Ещё не подтверждены и в суммы дня не входят."),
       part("Переводы и справочные", "other", "Свои переводы, пополнения депозита, удержания, чужие счета и вторые строки уже посчитанных покупок. В потраченное и полученное не входят."),
       ahead("Ожидается", sure), ahead(DOUBT, entries.filter(e => e.unconfirmed)),
@@ -173,9 +175,12 @@ export function financeCalendar(ctx) {
         note("Собираем операции месяца…"));
       return;
     }
-    const {fact, review, expected} = data.totals;
+    const {activity, review, expected} = data.totals;
     const reviewSums = [some(review.out) ? "− " + exact(review.out) : "", some(review.in) ? "+ " + exact(review.in) : ""].filter(Boolean);
-    const tiles = h("div", {class:"fin-tiles fin-month-totals"}, total("Потрачено", fact.out, "out"), total("Получено", fact.in, "in"),
+    const tiles = h("div", {class:"fin-tiles fin-month-totals"}, total("Расходы", activity.expense, "out"), total("Доходы", activity.income, "in"),
+      some(activity.refund) ? total("Возвраты покупок", activity.refund, "in") : null,
+      some(activity.debt_in) ? total("Поступило по долгам", activity.debt_in, "in") : null,
+      some(activity.debt_out) ? total("Выплачено по долгам", activity.debt_out, "out") : null,
       total("Ещё ждём списаний", expected.out, "out", "guess"), total("Ещё ждём поступлений", expected.in, "in", "guess"),
       review.count ? h("div", {class:"fin-tile review"}, h("span", {}, "На разборе"), h("strong", {}, plural(review.count, "операция", "операции", "операций")),
         reviewSums.length ? h("small", {}, reviewSums.join("; ")) : null) : null);
@@ -186,10 +191,10 @@ export function financeCalendar(ctx) {
     root.replaceChildren(...[head, error ? h("div", {class:"fin-warning", role:"alert"}, error + " Показаны прежние данные.") : null, tiles,
       h("div", {class:"fin-month-layout"}, h("section", {class:"fin-month-main", "aria-label":"Календарь"}, grid,
         h("div", {class:"fin-month-keys"},
-          h("span", {}, h("i", {class:"fin-cell-sum"}, "−12"), "проведено"),
-          h("span", {}, h("i", {class:"fin-cell-review"}, "2"), "на разборе"),
-          h("span", {}, h("i", {class:"fin-cell-plan"}, "−12"), "ожидается")),
-        note("В клетках суммы примерно в USD по последнему курсу. Точные суммы видны в самом дне.")),
+          h("span", {}, h("i", {class:"fin-cell-sum"}, "±"), "движение денег"),
+          h("span", {}, h("i", {class:"fin-cell-review"}, "?"), "на разборе"),
+          h("span", {}, h("i", {class:"fin-cell-plan"}, "±"), "ожидается")),
+        note("В клетках денежный поток примерно в USD: включая возвраты и расчёты по долгам. Точные суммы видны в самом дне. Значки легенды условные; числа в днях приходят из учёта.")),
       state.day ? dayPanel() : aheadPanel())].filter(Boolean));
   }
 
