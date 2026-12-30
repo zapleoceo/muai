@@ -128,3 +128,37 @@ async def test_exact_window_of_107_with_only_two_decisions(db):
     assert await state(db) == before
     assert await db.fetchval("SELECT count(*) FROM knowledge_facts") == 2
     assert await db.fetchval("SELECT count(*) FROM events WHERE project='beer-ai'") == 107
+
+
+@pytest.mark.parametrize("apply", [False, True])
+async def test_mixed_chat_keys_keep_exact_event_metadata_pair_and_scope(db, apply):
+    short = chat_key(CHAT)
+    full_row = await event(db, 1)
+    short_row = await event(db, 2, chat=short)
+    await event(db, 3, chat=short + 1)
+    await event(db, 4, chat=short, chat_kind="private")
+    await event(db, 5, chat=short, project="family")
+    await event(db, 6, chat=short, is_supergroup=False)
+    await event(db, 7, chat=short, account="tg:second")
+    marked = await event(db, 8, chat=short)
+    await db.execute("INSERT INTO inbox_items(source_kind,source_ref,status,steps,personal)"
+                     " VALUES ('event',$1,'new','[]',true)", str(marked))
+    mismatch = await event(db, 9)
+    await db.execute("UPDATE events SET source_event_id=$2 WHERE id=$1",
+                     mismatch, f"tg:{short}:9")
+    through = await event(db, 10, chat=short)
+    await db.execute("UPDATE events SET source_event_id=$2 WHERE id=$1",
+                     through, f"tg:{CHAT}:10")
+    await drain()
+    before = await state(db)
+    with pytest.raises(Refused, match="invalid_scope"):
+        await replay(short, through, 3, apply=apply)
+    result = await replay(CHAT, through, 3, apply=apply)
+    assert result == {"selected": 3, "projects": 2, "candidates": 2, "protected": 1}
+    assert await state(db) == before
+    changed = await db.fetch("SELECT id FROM events WHERE project='beer-ai' ORDER BY id")
+    assert [row[0] for row in changed] == ([full_row, short_row] if apply else [])
+    assert await db.fetchval("SELECT count(*) FROM knowledge_facts") == (2 if apply else 0)
+    await db.execute("UPDATE project_membership SET source='auto'")
+    with pytest.raises(Refused, match="unverified_binding"):
+        await replay(CHAT, through, 3, apply=apply)
