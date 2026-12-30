@@ -1,3 +1,4 @@
+import { acceptedHistory } from "./prompt-history.js";
 /** Общие и проектные правила диспетчера. Область редактора независима от фильтра ленты. */
 import { api } from "../api.js";
 import { h } from "../dom.js";
@@ -110,7 +111,8 @@ export function inboxRulesEditor(agent = "", {standalone = false} = {}) {
     h("p", {class:"muted"}, agent ? "Действуют вместе с правилами проекта. При конфликте нужен ответ владельца." :
       "Общие правила диспетчера дополняются правилами проекта и агента. Запрет любого уровня обязателен."),
     ...(!agent ? [h("a", {href:"#projects"}, "Описания и правила проектов")] : []),
-    scope, catalogNote, field, h("div", {class:"inbox-rules-actions toolbar"}, save, revert, note),
+    scope, catalogNote, field, acceptedHistory(()=>[agentKey(project.value) ? "agent:"+agentKey(project.value) :
+      project.value ? "project:"+project.value : "rules:common"]), h("div", {class:"inbox-rules-actions toolbar"}, save, revert, note),
   ];
   if (standalone) {
     read();

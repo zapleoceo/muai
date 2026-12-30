@@ -158,7 +158,7 @@ async def test_anything_else_gives_no_run(sqlite_db, pickup, events) -> None:  #
 
 
 @pytest.mark.parametrize("held", [
-    {"recovery_hold": True}, {"auto_pickup": False}, {"pending_handoff_to": "dot"},
+    {"auto_pickup": False}, {"pending_handoff_to": "dot"},
     {"waiting_decision_owner": "owner", "waiting_reason": "ждёт решения"}, {"personal": True},
     {"lease_holder": "claude", "lease_until": "later"}, {"waiting_until": "later"},
     {"depends_on": ["missing"]},

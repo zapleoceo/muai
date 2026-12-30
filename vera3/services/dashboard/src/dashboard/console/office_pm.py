@@ -115,7 +115,7 @@ async def _ci_preparation_allowed(db, card: Task, live: dict) -> bool:
     """Don't replace an owner's decision or an already started/reviewed incident with a PM brief."""
     return (await ci_provenance(db, card, live)
             and card.status == "open" and not card.lease_holder
-            and not card.recovery_hold and not card.pending_handoff_to
+            and not card.pending_handoff_to
             and not card.waiting_decision_owner and not card.waiting_until
             and card.responsible in (None, PM_WAITING_ASSIGNEE)
             and card.waiting_reason in (None, MISSING_ESTIMATE)
@@ -402,7 +402,7 @@ async def _unassigned_failure_notice(db: AsyncSession, live: dict, reason: str) 
 
 async def _keep_preparation(db: AsyncSession, live: dict, card: Task) -> None:
     if (not live.get("estimate_pending") or card.project != live["project"] or card.status != "open"
-            or card.lease_holder or card.pending_handoff_to or card.recovery_hold
+            or card.lease_holder or card.pending_handoff_to
             or card.waiting_reason != MISSING_ESTIMATE or (await owner_block(db, card)).active
             or await under_review(db, card)):
         return

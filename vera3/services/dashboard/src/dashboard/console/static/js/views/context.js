@@ -6,7 +6,7 @@ import { inputSummary, splitAgent, titles } from "./agent-fields.js";
 import { api, loadFailed, toast } from "../kit.js";
 
 const POLL_MS = 4000;
-const LIVE_SECTIONS = ["log", "approvals", "schedule", "jobs", "flows", "org", "dispatch", "department", "disconnected"];
+const LIVE_SECTIONS = ["log", "schedule", "jobs", "flows", "org", "dispatch", "department", "disconnected"];
 const STILL_SECTIONS = ["models", "access"];
 
 /** Флаг общего планировщика сервера: в `studio/team` или в `studio/settings` (объектом или строкой списка).

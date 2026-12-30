@@ -1,3 +1,4 @@
+import { acceptedHistory } from "./prompt-history.js";
 /** Версия привязана к паре проект/агент. Черновики остаются только в памяти окна. */
 import { api, box, button, h, label, pending, select, sub } from "../kit.js";
 import { codeRules, versionNotice } from "./prompt-versions.js";
@@ -103,7 +104,7 @@ export function promptRegistry(redraw) {
       conflict && label("Действующая версия", h("textarea", {rows:5, readOnly:true, value:row.prompt})),
       conflict && sub("Версия изменилась. Скопируйте нужные правки перед возвратом к актуальному тексту."),
       label(conflict ? "Ваш черновик" : caption, field),
-      box("toolbar", save, discard), message);
+      box("toolbar", save, discard, acceptedHistory(["tool:"+project+":"+id])), message);
   }
 
   reload();

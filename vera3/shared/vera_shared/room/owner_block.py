@@ -230,6 +230,13 @@ async def owner_block(s: AsyncSession, row: RoomTaskRow) -> OwnerBlockState:
         pauses=await pause_state(s, row.room, row.task_id))
 
 
+async def owner_awaited(s: AsyncSession, row: RoomTaskRow) -> OwnerBlockState:
+    """Тот же блок без отвеченных вопросов: выпуску и возврату карточки непрочитанный ответ не мешает."""
+    q = RoomTaskQuestionRow
+    asked = await s.scalar(select(exists().where(q.room == row.room, q.task_id == row.task_id, q.status == "open")))
+    return owner_block_of(row, questioned=bool(asked), pauses=await pause_state(s, row.room, row.task_id))
+
+
 async def require_no_owner_block(s: AsyncSession, row: RoomTaskRow, action: str,
                                  ) -> None:
     state = await owner_block(s, row)

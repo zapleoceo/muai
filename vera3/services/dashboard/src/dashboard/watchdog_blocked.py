@@ -68,7 +68,7 @@ async def _episodes(db: AsyncSession, rows: list[Task]) -> dict[str, tuple[int, 
 def _eligible(row: Task, now: datetime) -> bool:
     return (row.status == "blocked" and not row.pending_handoff_to
             and not any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in row.refs or ())
-            and not row.recovery_hold and not owner_wait(row)
+            and not owner_wait(row)
             and not (row.waiting_decision_owner and not row.waiting_until)
             and (row.waiting_until is None or row.waiting_until <= now))
 

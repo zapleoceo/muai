@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import and_, exists, func, or_
+from sqlalchemy import and_, func, or_
 
-from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
+from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.self_pickup import in_self_pickup
-from vera_shared.room.owner_block import answer_requeued
+from vera_shared.room.question_wait import question_waiting
 from vera_shared.room.task_fields import ASSIGNED
 
 
@@ -21,14 +21,8 @@ def _not_waiting(now: Any) -> Any:
 
 
 def _unresolved_question() -> Any:
-    """Вопрос в open (ждёт владельца) или answered (ждёт ack): такую задачу `next` не берёт.
-    Исключение — карточка, которую в очередь вернул сам ответ владельца."""
-    def has(status: str) -> Any:
-        return exists().where(RoomTaskQuestionRow.room == RoomTaskRow.room,
-                              RoomTaskQuestionRow.task_id == RoomTaskRow.task_id,
-                              RoomTaskQuestionRow.status == status)
-    return or_(has("open"), and_(has("answered"),
-                                 ~answer_requeued(RoomTaskRow.room, RoomTaskRow.task_id)))
+    """Ожидание открытого вопроса держит выдачу до возврата PM. Отвеченный вопрос её не держит."""
+    return question_waiting(RoomTaskRow.room, RoomTaskRow.task_id)
 
 
 def _takeable(label: str | None) -> Any:

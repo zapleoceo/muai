@@ -28,6 +28,7 @@ export function inboxView(root, ctx) {
 
   void n.scope.refresh();
   const initial = filter.load();
+  n.proposals.aim(ctx.params);
   store.subscribe("inbox", read.show);
   if (s.target) initial.then(() => { if (s.target) read.aim(ctx.params); });
   return {
@@ -39,7 +40,7 @@ export function inboxView(root, ctx) {
       showPreparations();
       return keepInput ? Promise.resolve(true) : store.refresh("inbox");
     },
-    aim: read.aim,
-    destroy: () => recoveryView.destroy(),
+    aim: params => { n.proposals.aim(params); return read.aim(params); },
+    destroy: () => { recoveryView.destroy(); n.proposals.destroy(); },
   };
 }

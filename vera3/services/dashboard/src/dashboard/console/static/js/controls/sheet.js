@@ -17,3 +17,18 @@ export function sheet(title, closeIcon, ...kids) {
   dlg.showModal();
   return body;
 }
+
+const routed = new Set();
+
+/** Форма закрывается при переходе по адресу. */
+export function closeOnRoute(editor) {
+  const dialog = editor.closest("dialog");
+  routed.add(dialog);
+  dialog.addEventListener("close", () => routed.delete(dialog), { once: true });
+}
+
+/** Зовёт `main.js` до смены раздела: закрытие возвращает фокус кнопке прежнего окна, и после перехода
+ * это окно поднялось бы поверх нового. */
+export function closeRouted() {
+  for (const dialog of routed) dialog.close();
+}

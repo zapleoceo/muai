@@ -90,7 +90,6 @@ async def _seed(rnd: random.Random) -> None:
                         waiting_until=rnd.choice((None, None, NOW - timedelta(hours=1),
                                                   NOW + timedelta(hours=1))),
                         waiting_decision_owner=rnd.choice((None, None, "owner", "pm")),
-                        recovery_hold=rnd.random() < 0.1,
                         last_progress_at=rnd.choice((None, made + timedelta(hours=1))),
                         last_progress_text=rnd.choice((None, "шаг"))))
                 for ev in _events(rnd):
@@ -187,7 +186,6 @@ async def _old_facts_of(s, row: RoomTaskRow, now: datetime) -> StallFacts:
         status=row.status,
         live_lease=bool(row.lease_holder and row.lease_until and row.lease_until > now),
         owner_blocked=(await owner_block(s, row)).active,
-        recovery_hold=bool(row.recovery_hold),
         attested=await attestation_for(s, row.room, row.task_id) is not None,
         waiting_until=row.waiting_until,
         last_activity=last_activity(row),

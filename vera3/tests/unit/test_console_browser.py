@@ -73,7 +73,7 @@ STUDIO = {
 STUDIO_SECTIONS = {
     "broker": ["usage", "pool", "models", "assignment", "broker-requests", "broker-subscriptions"],
     "vera": ["sources", "processing"],
-    "team": ["agents-live", "schedule", "approvals", "policy", "log"],
+    "team": ["agents-live", "schedule", "log"],
 }
 OFFICE_SECTIONS = ["inbox", "tasks", "connectors", "agent-access", "office-journal"]
 SEARCH_READS = ["overview", "queue"]
@@ -294,7 +294,13 @@ async def open_directory(page, term: str = ""):
 
 async def open_legacy_team(page, section: str) -> None:
     await page.evaluate("section => { location.hash = section; }", section)
-    await window(page, "team").locator(f'[data-studio-section="{section}"]').wait_for()
+    if section == "approvals":
+        await view(page, "inbox").wait_for()
+    elif section in {"policy", "log"}:
+        target = "agents-live" if section == "policy" else section
+        await window(page, "team").locator(f'[data-view="{target}"]').wait_for()
+    else:
+        await window(page, "team").locator(f'[data-studio-section="{section}"]').wait_for()
 
 
 @pytest.mark.parametrize("width", [375, 1280])
@@ -1282,7 +1288,7 @@ async def agent_reload_does_not_replace_studio_view(page, destination):
     await page.route("**/api/studio/team", lambda route: route.fulfill(json=data))
     await open_legacy_team(page, "policy")
     team = window(page, "team")
-    old_view = team.locator('[data-studio-section="policy"]')
+    old_view = team.locator('[data-view="agents-live"]')
     await old_view.get_by_text("Стартовые шаблоны Studio", exact=True).click()
     await old_view.get_by_role("button", name="Атлас", exact=True).click()
     profile = team.locator(".inspector[open]")
@@ -1308,14 +1314,13 @@ async def agent_reload_does_not_replace_studio_view(page, destination):
         await editor.wait_for(state="hidden")
         await playwright.expect(page.locator("#toast")).to_contain_text("Сохранена версия 2")
         if destination == "section":
-            await go(page, "team", "approvals")
-            await page.wait_for_url("**/#approvals")
+            await go(page, "team", "schedule")
+            await page.wait_for_url("**/#schedule")
         else:
             await edit.click()
             await editor.get_by_label("Имя", exact=True).fill("Черновик новой версии")
     finally:
         resume.set()
-    await team.locator("[data-before-reload]").wait_for(state="detached")
     await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     if destination == "section":
         await playwright.expect(profile).to_have_count(0)
@@ -1445,7 +1450,7 @@ async def test_late_process_save_stays_in_the_selected_section(served, chromium,
             await asyncio.wait_for(saving.wait(), timeout=5)
             await page.evaluate("location.hash = 'approvals'")
             await form.wait_for(state="hidden")
-            await window(page, "team").locator('[data-studio-section="approvals"]').wait_for()
+            await view(page, "inbox").wait_for()
         finally:
             resume.set()
     response = await pending.value
@@ -1455,7 +1460,7 @@ async def test_late_process_save_stays_in_the_selected_section(served, chromium,
     assert body["steps"][0]["review"] is False
     assert body["trigger"] == "manual" and not body["enabled"]
     await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
-    await playwright.expect(page).to_have_url(re.compile("#approvals$"))
+    await playwright.expect(page).to_have_url(re.compile("#inbox$"))
     await playwright.expect(page.locator("#toast")).to_be_hidden()
     assert not problems
 
@@ -1737,11 +1742,11 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     for section in ("flows", "approvals", "log", "access", "policy"):
         assert not await window(page, "team").locator(f"aside [data-section='{section}']").count()
     # Старые ссылки и шаблоны доступны и без включённых профилей.
-    for section in ("flows", "schedule", "approvals", "log", "assignment"):
+    for section in ("flows", "schedule", "log", "assignment"):
         app = "broker" if section == "assignment" else "team"
         await page.goto(f"{served}/console/#{section}")
         node = window(page, app).locator(".content")
-        await node.locator(f'[data-studio-section="{section}"] h1').first.wait_for(timeout=5000)
+        await node.locator("h1:visible").first.wait_for(timeout=5000)
         assert "Атлас" not in await node.inner_text()
         assert "Утренняя планёрка" not in await node.inner_text()
     await page.goto(f"{served}/console/#access")

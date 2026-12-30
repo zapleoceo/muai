@@ -52,10 +52,6 @@ def test_sorted_by_priority_then_recent_activity():
     assert ids == ["low", "new", "old"]
 
 
-def test_recovery_hold_without_question_stays_with_agents():
-    from dashboard.tasks_service import ME_STATES
-    from vera_shared.room.attention import RECOVERY_HOLD
-    assert RECOVERY_HOLD not in ME_STATES
 
 
 def test_delivery_flag_is_work_for_a_day_from_the_close_event_then_done():

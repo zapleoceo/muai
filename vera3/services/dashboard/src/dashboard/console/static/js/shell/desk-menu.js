@@ -19,8 +19,9 @@ export function deskMenu(desk) {
     const shown = new Set(menuSections(id, desk.studioEnabled).map(([key]) => key));
     const own = new Map();
     for (const [key, counts] of attention) {
-      const top = parentOf(key);
-      if (appOf(key) !== id || !shown.has(top)) continue;
+      const destination = ({"prompt-proposals":"inbox",approvals:"inbox",policy:"agents-live"})[key] || key;
+      const top = parentOf(destination);
+      if (appOf(destination) !== id || !shown.has(top)) continue;
       own.set(top, [...(own.get(top) ?? []), counts]);
     }
     return own;

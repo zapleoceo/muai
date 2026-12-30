@@ -10,7 +10,7 @@ chromium = shared.chromium
 __all__ = ["library"]
 pytestmark = pytest.mark.asyncio
 
-SECTIONS = ("tasks", "prompt-proposals", "agents-live", "broker-subscriptions")
+SECTIONS = ("tasks", "projects", "agents-live", "broker-subscriptions")
 BOX = "el => { const r = el.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }"
 
 #: пункты, у которых содержимое вылезает за рамку пункта
@@ -37,8 +37,8 @@ async def test_section_icons_share_one_size_across_windows(library, served, chro
         await page.reload(wait_until="domcontentloaded")
         await page.goto(f"{served}/console/#tasks")
         office = shared.window(page, "office").locator("aside")
-        await office.locator('[data-section="prompt-proposals"] img').wait_for(state="attached")
-        items = [office.locator(f'[data-section="{key}"] img') for key in ("tasks", "prompt-proposals")]
+        await office.locator('[data-section="projects"] img').wait_for(state="attached")
+        items = [office.locator(f'[data-section="{key}"] img') for key in ("tasks", "projects")]
         for item in items:
             assert await item.is_visible()
             assert await item.evaluate(BOX) == [20, 20]

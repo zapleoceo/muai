@@ -49,7 +49,7 @@ async def _successor(db: AsyncSession, row: Task, now: datetime) -> str:
     if row.auto_pickup:
         policy = await pm_owner_choice.policy_for(db, row)
         if _pm_controls_selection(row, policy):
-            if (row.recovery_hold or release_ref(row) or await under_review(db, row) or await awaited_ci(db, row)
+            if (release_ref(row) or await under_review(db, row) or await awaited_ci(db, row)
                     or await attestation_for(db, row.room, row.task_id) or await _delivery_pending(db, row, now)
                     or await unresolved(db, row.room, row.task_id)):
                 return row.responsible or ""
@@ -93,7 +93,7 @@ async def _delivery_pending(db: AsyncSession, row: Task, now: datetime) -> bool:
 async def _clear_wait_pin(db: AsyncSession, row: Task, now: datetime) -> bool:
     if (not row.auto_pickup or row.created_by != "office_dashboard"
             or (row.lease_holder and (not row.lease_until or row.lease_until > now))
-            or row.recovery_hold or release_ref(row)):
+            or release_ref(row)):
         return False
     item = await db.get(Item, ("office_pm", row.task_id))
     pin = (item.body or {}) if item else {}

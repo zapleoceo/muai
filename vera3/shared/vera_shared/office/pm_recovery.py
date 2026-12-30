@@ -12,7 +12,7 @@ from vera_shared.db import models_office_registry  # noqa: F401 — office_offer
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import delivered, pm_owner_choice
+from vera_shared.office import block_retry, delivered, pm_owner_choice
 from vera_shared.office.areas import PERSONAL, area_of, load_rules
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.offers_repo import advance_epoch, dispatch_row, withdraw_open
@@ -119,7 +119,7 @@ def _held_back(row: Task, label: Attention, now: datetime, *, check_live: bool =
                control: bool = True) -> bool:
     states = {"lease_expired", "blocked", "unassigned"} | ({"waiting"} if _early(row, now) else set())
     return bool(label.owner_paused or label.state not in states or release_ref(row)
-                or row.recovery_hold or owner_wait(row)
+                or owner_wait(row)
                 or _unconfirmed_voice(row.refs)
                 or (not check_live and row.lease_holder and (not row.lease_until or row.lease_until > now))
                 or (control and row.next_checkpoint_at and row.next_checkpoint_at > now and not row.waiting_until))
@@ -269,6 +269,8 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
     else:
         return None
     if await _busy_elsewhere(db, row, now):
+        return None
+    if row.status == "blocked" and not await block_retry.ready(db, row, now):
         return None
     previous = row.lease_holder
     if parked:

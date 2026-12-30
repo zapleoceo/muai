@@ -71,3 +71,50 @@ async def test_expired_block_returns_to_queue_without_a_reviewer(sqlite_db, monk
         assert not any(e.data.get("block_review") for e in returns)
         final = await db.get(RoomTaskRow, (ROOM, KEY))
         assert final.status == "open" and not final.lease_holder and final.waiting_until is None
+
+
+async def test_live_offer_keeps_factual_block_review_reachable(sqlite_db, monkeypatch):
+    """The former hand-out path can still review a block while an offer reserves its card."""
+    from vera_shared.db.models_office_offers import OfficeOfferRow
+    from vera_shared.db.models_office_registry import OfficeExecutorRow
+    from vera_shared.room import block_review_reply
+    from vera_shared.room.messages import post_message
+
+    monkeypatch.setenv("OFFICE_SELF_PICKUP", "")
+    now = utc_naive_now()
+    registration = await register_instance(
+        principal="dot", label=SESSIONS[0], session=SESSIONS[0],
+        client_info={"executor_model": "gpt-6.2-sol"},
+    )
+    ident = registration["instance_id"]
+    row = task(KEY, status="blocked", waiting_until=now - timedelta(hours=1),
+               waiting_reason="Проверить помеху", next_checkpoint_at=now - timedelta(minutes=1))
+    row.project, row.auto_pickup, row.personal = "Vera", True, False
+    await add(sqlite_db, row, Grant(room=ROOM, project="muai", principals=["dot"],
+                                  version=1, changed_by="owner", reason="synthetic fixture"))
+    async with sqlite_db() as db:
+        db.add(OfficeExecutorRow(executor_id=ident, principal="dot", runtime="mcp", machine="test"))
+        await db.flush()
+        db.add(OfficeOfferRow(offer_id="live-reservation", room=ROOM, task_id=KEY,
+                              executor_id=ident, round=1, offer_epoch=1, state="sent",
+                              expires_at=now + timedelta(minutes=5)))
+    await routeable_reviewers(sqlite_db, now, {SESSIONS[0]: ident})
+    assert await pm._signal(ROOM, KEY, now)
+    asked = await requests(sqlite_db)
+    assert len(asked) == 1 and asked[0].to_agent == "dot"
+    async with sqlite_db() as db:
+        reviews = list(await db.scalars(select(RoomTaskEventRow).where(
+            RoomTaskEventRow.task_id == KEY, RoomTaskEventRow.kind == "watchdog_action")))
+        assert reviews[-1].data["block_review"] and reviews[-1].data["reviewer_instance"] == ident
+        card = await db.get(RoomTaskRow, (ROOM, KEY))
+        assert card.status == "blocked"
+        prior = {**reviews[-1].data, "id": reviews[-1].id}
+    await post_message(
+        room=ROOM, message_id="factual-reply", from_agent="dot",
+        from_session=SESSIONS[0], instance=registration["instance"],
+        task_id=KEY, in_reply_to=asked[0].message_id, status="blocked",
+        body="Помеха сохраняется.",
+    )
+    async with sqlite_db() as db:
+        card = await db.get(RoomTaskRow, (ROOM, KEY))
+        assert await block_review_reply.acknowledged(db, card, prior)

@@ -32,7 +32,7 @@ async def untaken(s: AsyncSession, room: str, now: datetime) -> list[Untaken]:
     asked = exists().where(Question.room == Task.room, Question.task_id == Task.task_id, Question.status == "open")
     rows = await s.scalars(select(Task).where(
         Task.room == room, personal_card(Task), Task.status == "open", Task.created_at <= cut,
-        _no_live_lease(now), ~asked, Task.recovery_hold.is_(False),
+        _no_live_lease(now), ~asked,
         or_(Task.auto_pickup.is_(True), Task.waiting_reason == ASSIGNED),
         Task.waiting_decision_owner.is_(None), Task.pending_handoff_to.is_(None),
         or_(Task.waiting_until.is_(None), Task.waiting_until <= now)).order_by(Task.created_at).limit(LIMIT))

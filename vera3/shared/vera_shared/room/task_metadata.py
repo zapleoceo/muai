@@ -32,7 +32,7 @@ from vera_shared.voice_help.attest_state import attestation_for
 
 
 async def _verification(db, row, revision, now, next_action):
-    if (row.status != "open" or not row.auto_pickup or row.recovery_hold
+    if (row.status != "open" or not row.auto_pickup
             or row.waiting_until or row.waiting_reason or row.waiting_decision_owner
             or is_personal(row) or _unconfirmed_voice(row.refs) or await owner_assigned(db, row)):
         raise TaskBusy("verification requires an unheld, eligible PM card")

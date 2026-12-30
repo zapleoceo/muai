@@ -116,9 +116,6 @@ class RoomTaskRow(Base):
     waiting_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     waiting_decision_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
     responsible: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    # после recover никто не берёт задачу, пока владелец не одобрит старт (миграция 060)
-    recovery_hold: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default=text("false"))
     # экземпляр и эпоха держателя (миграция 067); NULL — аренда старого клиента без instance
     holder_instance: Mapped[str | None] = mapped_column(String(64), nullable=True)
     holder_epoch: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

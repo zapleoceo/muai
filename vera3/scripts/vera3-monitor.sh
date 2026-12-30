@@ -804,7 +804,7 @@ fi
 # Нет лимита в .env — действует 2.0. Считает awk: пустой ввод bc давал пустой
 # порог, и проверка падала с синтаксической ошибкой, выглядя как «в пределах».
 if [ -n "$db_up" ]; then
-    spent_today=$(query "SELECT COALESCE(ROUND(SUM(cost_usd)::numeric, 2), 0) FROM usage_log WHERE created_at::date = current_date")
+    spent_today=$(query "SELECT COALESCE(ROUND(SUM(cost_usd)::numeric, 2), 0) FROM usage_log WHERE created_at >= current_date AND created_at < current_date + interval '1 day'")
     global_cap=$(grep ^VERA_DAILY_GLOBAL_CAP_USD= "$ENV_FILE" 2>/dev/null | cut -d= -f2- | tr -d '\r "'"'"'')
     global_cap="${global_cap:-2.0}"
     money='^[0-9]+([.][0-9]+)?$'

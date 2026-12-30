@@ -66,7 +66,7 @@ def random_cards(count: int, events: int, seed: int = 7) -> list[Any]:
             "status": status, "auto_pickup": rnd.random() < .4, "priority": rnd.randint(0, 3),
             "waiting_until": moment(.3), "next_checkpoint_at": moment(.6), "last_progress_at": ago(rnd.randint(1, 400)),
             "waiting_decision_owner": rnd.choice((None, None, None, None, "owner", "dot")),
-            "recovery_hold": rnd.random() < .05, "updated_at": ago(rnd.randint(1, 600))}
+            "updated_at": ago(rnd.randint(1, 600))}
         if status != "open" and rnd.random() < .7:
             fields |= {"lease_holder": "claude", "lease_until": ago(rnd.randint(-300, 300))}
         made.append(card(key, **fields))

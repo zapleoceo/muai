@@ -39,8 +39,6 @@ def one_line(text: object) -> str:
 
 def _held_back(row: Any, now: datetime, free: frozenset[str]) -> str | None:
     """Почему свободную карточку не проверяют подробно."""
-    if row.recovery_hold:
-        return "ждёт решения владельца после восстановления"
     if row.pending_handoff_to:
         return "передаётся другому исполнителю"
     if row.waiting_until and row.waiting_until > now:
@@ -58,7 +56,7 @@ async def candidates(s: AsyncSession, principal: str, room: str, granted: frozen
     """Свободные карточки проектов исполнителя по порядку очереди: номер → личная ли она."""
     task, now = RoomTaskRow, utc_naive_now()
     rows = await s.execute(select(
-        task.task_id, task.project, task.personal, task.auto_pickup, task.recovery_hold,
+        task.task_id, task.project, task.personal, task.auto_pickup,
         task.pending_handoff_to, task.waiting_until, has_live_mark().label("running"),
         review_condition().label("review"),
     ).where(

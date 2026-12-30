@@ -107,7 +107,7 @@ async def _check(db, key, now, may_ask):
     task = await db.get(Task, (room, key), with_for_update={"skip_locked": True})
     if (not task or task.status != "in_progress" or not task.lease_holder
             or is_self_pickup(task.project)  # the watchdog frees the card once the lease is over
-            or task.pending_handoff_to or task.recovery_hold or owner_wait(task)
+            or task.pending_handoff_to or owner_wait(task)
             or area_of(task, load_rules()) != PERSONAL
             or any(isinstance(ref, dict) and ref.get("kind") == "jira" for ref in task.refs or ())):
         return False

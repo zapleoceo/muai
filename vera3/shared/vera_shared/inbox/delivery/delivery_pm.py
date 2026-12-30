@@ -13,7 +13,6 @@ from vera_shared.inbox.delivery import (
     delivery_hold,
     delivery_issue,
     pickup_backoff,
-    pool_limits,
     selection,
 )
 from vera_shared.office import common_pool, fitness, pm_lease_refusal, pm_owner_choice
@@ -66,8 +65,6 @@ async def _deliver_pm(db, item, task, now, policy):
             and (unchanged and details["state"] != "waiting_model"
                  or automatic and target == details.get("target"))):
         missed[target] = min(now, closes)
-        if not await pickup_backoff.unread_until(db, task.room, details, now):
-            await pool_limits.missed(db, task, details, missed[target])
     # A live session can miss one delivery while it is busy. Let new activity
     # after the missed deadline re-enable it once its growing cooldown has elapsed.
     backoff = await pickup_backoff.assess(db, task, details, missed, now, manual=not automatic)

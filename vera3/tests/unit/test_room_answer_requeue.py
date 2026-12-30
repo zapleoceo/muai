@@ -128,13 +128,6 @@ async def test_snooze_survives_an_answer(sqlite_db):
     assert (await task_queue.next_task(**PICK))["task_id"] == T
 
 
-async def test_recovery_hold_does_not_keep_an_answered_card(sqlite_db):
-    [qid] = await asked()
-    await mutate(recovery_hold=True)
-    await answer(qid)
-    assert (await row()).recovery_hold is True
-    assert (await task_queue.next_task(**PICK))["task_id"] == T
-    assert (await row()).recovery_hold is False
 
 
 async def test_owner_wait_for_this_question_is_cleared(sqlite_db):
@@ -185,9 +178,11 @@ async def test_new_question_closes_the_queue_again(sqlite_db):
     tok = (await task_queue.next_task(**PICK))["fencing_token"]
     again = (await questions.ask(room=R, task_id=T, agent="codex", fencing_token=tok,
                                  question="ещё?"))["qid"]
-    await answer(again)  # аренда жива: событие возврата не пишется
     await mutate(status="open", lease_holder=None, lease_until=None)
     assert await task_queue.next_task(**PICK) is None
+    await answer(again)
+    picked = await task_queue.next_task(**PICK)
+    assert [q["qid"] for q in picked["answered_questions"]] == [qid, again]
 
 
 async def test_card_under_review_is_not_reopened(sqlite_db):
