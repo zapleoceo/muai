@@ -4,6 +4,7 @@ import pytest
 import test_console_browser as browser
 from dashboard.console.finance import balances, ledger, mono_sync
 from dashboard.console.studio_team import state as st
+from finance_feed_schema import empty_feed
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.room import tasks
@@ -107,6 +108,7 @@ async def test_unified_finance_history_keeps_filters(served, chromium, monkeypat
 
 @pytest.mark.asyncio
 async def test_finance_statement_panel_uses_account_identity_and_stays_read_only(served, chromium):
+    await empty_feed()
     day = ledger.today().isoformat()
     for owner, reference, amount in (("self", "mono-a", "-10"), ("mother", "mono-b", "30")):
         await st.put(mono_sync.STORE, owner, {"accounts": {reference: {
@@ -138,6 +140,7 @@ async def test_finance_statement_panel_uses_account_identity_and_stays_read_only
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 1280])
 async def test_empty_and_unknown_accounts_are_folded_below_the_money(served, chromium, monkeypatch, width):
+    await empty_feed()
     monkeypatch.setitem(browser.WIDTHS, 320, 700)
     now = ledger.today()
     await st.put(mono_sync.STORE, "self", {"since": 1, "retry": 1, "accounts": {

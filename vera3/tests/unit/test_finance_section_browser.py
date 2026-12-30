@@ -9,11 +9,8 @@ import pytest_asyncio
 import test_console_browser as browser
 from dashboard.console.finance import balances, fx_repo, ledger, mono_sync
 from dashboard.console.studio_team import state as st
+from finance_feed_schema import empty_feed
 from page_clock import on_day
-from sqlalchemy import text
-from test_finance_auto_rules import DDL as RULES_DDL
-from test_finance_auto_rules import M139
-from test_finance_feed import DDL
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.timeutil import utc_naive_now
@@ -42,15 +39,13 @@ async def journal(key: str, **fields) -> None:
 
 
 @pytest_asyncio.fixture
-async def household(served, monkeypatch, sqlite_db) -> date:
+async def household(served, monkeypatch) -> date:
     """Вымышленное хозяйство: подключённый банк, банк с ошибкой, наличные, почта, подписка, долг и план."""
     async def lookup(base: str, quote: str) -> dict:
         return {"base": base, "quote": quote, "rate": RATES.get(base), "gap": base not in RATES, "reason": None,
                 "source": "fixture", "quoted_at": None, "stale": False, "approximate": False}
 
-    async with sqlite_db() as db:
-        for statement in (*DDL, *RULES_DDL[2:], *M139):
-            await db.execute(text(statement))
+    await empty_feed()
     monkeypatch.setattr(fx_repo, "lookup", lookup)
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
     today = TODAY

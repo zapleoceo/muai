@@ -42,11 +42,11 @@ def stores(monkeypatch):
     return calls, pg
 
 
-def test_mode_defaults_to_kv(monkeypatch):
+def test_mode_defaults_to_pg_fallback(monkeypatch):
     monkeypatch.delenv("FINANCE_READ", raising=False)
-    assert fr.mode() == "kv"
+    assert fr.mode() == "pg_fallback"
     monkeypatch.setenv("FINANCE_READ", "nonsense")
-    assert fr.mode() == "kv"
+    assert fr.mode() == "pg_fallback"
     monkeypatch.setenv("FINANCE_READ", " Shadow ")
     assert fr.mode() == "shadow"
 
@@ -199,7 +199,7 @@ async def test_pg_fallback_counts_table_reads_and_fallbacks(sqlite_db, monkeypat
 
 @pytest.mark.asyncio
 async def test_kv_mode_writes_no_counts(sqlite_db, monkeypatch):
-    monkeypatch.delenv("FINANCE_READ", raising=False)
+    monkeypatch.setenv("FINANCE_READ", "kv")
     await fr.rows("finance")
     await stats.drain()
     assert await fr.st.rows(stats.STORE) == []
