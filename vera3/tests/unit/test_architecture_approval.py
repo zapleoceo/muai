@@ -57,10 +57,13 @@ async def preview(key: str) -> list[str]:
 
 
 @pytest.mark.parametrize("department", [False, True])
-async def test_both_result_paths_wait_for_owner(sqlite_db, monkeypatch, department):
+@pytest.mark.parametrize("wrapped", [False, True])
+async def test_both_result_paths_wait_for_owner(sqlite_db, monkeypatch, department, wrapped):
     key = await run(text="[]")
     row = await engine.change(await st.require("run", key), "running", "Тест", jobs=[42])
     text = json.dumps([SAMPLE])
+    if wrapped:
+        text = json.dumps({"answer": text})
     if department:
         event = {"state": "done", "answer": text, "jobs": [42]}
         monkeypatch.setattr(plan_runs.store, "require", AsyncMock(return_value=event))
@@ -71,6 +74,28 @@ async def test_both_result_paths_wait_for_owner(sqlite_db, monkeypatch, departme
         monkeypatch.setattr(scheduler, "save_receipt", AsyncMock())
         await scheduler.poll(row)
     assert (await st.require("run", key))["state"] == "review"
+    assert not await st.rows("office_pm")
+
+
+async def test_empty_broker_answer_finishes_without_delivery(sqlite_db, monkeypatch):
+    key = await run(text="[]")
+    row = await engine.change(await st.require("run", key), "running", "Тест", jobs=[703900])
+    result = {"status": "done", "text": '{"answer":"[]"}', "agent": "demo"}
+    monkeypatch.setattr(scheduler.studio_broker, "job_detail", AsyncMock(return_value=result))
+    monkeypatch.setattr(scheduler, "save_receipt", AsyncMock())
+    await scheduler.poll(row)
+    done = await st.require("run", key)
+    assert done["state"] == "done" and done["jobs"] == [703900] and done["reviews"] == []
+    assert not await review.take(key) and not await st.rows("office_pm")
+
+
+async def test_invalid_envelopes_and_findings_fail_closed(sqlite_db):
+    for payload in ({"answer": []}, {"answer": "[]", "approved": True}, {"answer": "not JSON"},
+                    {"answer": '{"answer":"[]"}'}, {"answer": "[{}]"},
+                    {"answer": json.dumps([SAMPLE, SAMPLE])}):
+        key = await run(text=json.dumps(payload))
+        assert (await st.require("run", key))["state"] == "failed"
+        assert not await review.take(key)
     assert not await st.rows("office_pm")
 
 

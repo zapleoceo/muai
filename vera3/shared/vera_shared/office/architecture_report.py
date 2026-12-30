@@ -52,7 +52,13 @@ class Finding(BaseModel):
 
 
 def parse(text: str) -> list[Finding]:
-    batch = TypeAdapter(Annotated[list[Finding], Field(max_length=6)]).validate_python(json.loads(text))
+    if not isinstance(text, str):
+        raise ValueError("Ожидался текст отчёта")
+    payload = json.loads(text)
+    # The department may already have extracted answer. Direct Broker jobs can return the envelope.
+    if isinstance(payload, dict) and payload.keys() == {"answer"} and isinstance(payload["answer"], str):
+        payload = json.loads(payload["answer"])
+    batch = TypeAdapter(Annotated[list[Finding], Field(max_length=6)]).validate_python(payload)
     if len({(f.project, f.key) for f in batch}) != len(batch):
         raise ValueError("Повтор ключа предложения")
     for finding in batch:
