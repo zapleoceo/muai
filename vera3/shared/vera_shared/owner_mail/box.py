@@ -66,6 +66,8 @@ async def post(db: AsyncSession, key: str, topic: Topic, html: str, now: datetim
                plain: str | None = None, task_id: str | None = None,
                reply_key: str | None = None) -> bool:
     """Записать в транзакции вызывающего. False: сообщение с этим ключом уже есть."""
+    if OUTCOMES[topic] is Outcome.SILENT:
+        return False
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     made = await db.scalar(insert(Item).values(kind=KIND, id=key, body={
         "state": "pending", "topic": topic.value, "html": html, "plain": plain or visible_text(html),
@@ -87,7 +89,8 @@ async def claim(now: datetime) -> Mail | None:
     async with get_session() as db:
         item = await db.scalar(select(Item).where(
             Item.kind == KIND,
-            topic.not_in([each.value for each in Topic if OUTCOMES[each] is Outcome.DIGEST and not digest_time(now)]),
+            topic.not_in([each.value for each, result in OUTCOMES.items() if result is Outcome.SILENT
+                          or (result is Outcome.DIGEST and not digest_time(now))]),
             or_(state == "pending",
                 and_(state == "rejected", body["retry_at"].as_string() <= now.isoformat())),
         ).order_by(case((topic.in_([each.value for each in Topic if OUTCOMES[each] is Outcome.FIRST]), 0), else_=1),
@@ -155,6 +158,9 @@ async def settle_unclear(now: datetime) -> None:
         )).with_for_update(skip_locked=True))
         for item in rows.all():
             claimed = stamp(item.body["claimed_at"]) or now
+            if item.body["topic"] == Topic.CLOSURE:
+                item.body = _closed(item.body, "dropped", now, reason="Сводки закрытий выключены")
+                continue
             alarm = item.body["topic"] == Topic.ALARM
             # A late echo of any earlier attempt also ends the repeats of an alarm.
             since = (stamp(item.body["at"]) or claimed) if alarm else claimed
@@ -179,7 +185,7 @@ async def unsent(topic: Topic) -> dict[str, bool]:
 async def drop(key: str, now: datetime, reason: str) -> None:
     async with get_session() as db:
         item = await db.get(Item, (KIND, key), with_for_update=True)
-        if item is not None and item.body["state"] in _WAITING:
+        if item is not None and item.body["state"] in _WAITING and "html" in item.body:
             item.body = _closed(item.body, "dropped", now, reason=reason)
 
 

@@ -240,7 +240,7 @@ def qa_matches(card: RoomTaskRow, repo: str, sha: str, prs: list[int] | tuple[in
     return qa_pull_matches(card, repo, prs, revision) and (revision or {}).get("sha") == sha
 
 
-async def linked_development(s: AsyncSession, data: dict) -> str | None:
+async def linked_development(s: AsyncSession, data: dict, *, incident_id: str) -> str | None:
     """Before PM issues, recheck the verified failure against *current* live, non-incident work."""
     name, sha, prs = data.get("repo"), data.get("head_sha"), data.get("prs")
     if (not isinstance(name, str) or not REPO_NAME.fullmatch(name)
@@ -251,7 +251,9 @@ async def linked_development(s: AsyncSession, data: dict) -> str | None:
     wanted = ci_rules.verified_targets(name, data["run_id"], data["run_attempt"], sha, prs)
 
     def candidate(row: RoomTaskRow) -> bool:
-        return row.created_by != AGENT and not is_personal(row) and development_project_matches(row, name)
+        # A follow-up (e.g. device acceptance) can cite the same PR but waits for this fix.
+        return (row.created_by != AGENT and not is_personal(row) and development_project_matches(row, name)
+                and incident_id not in (row.depends_on or ()))
 
     def matches(row: RoomTaskRow, revision: dict | None) -> bool:
         return candidate(row) and (ci_rules.refers_to(row.refs, wanted) or qa_matches(row, name, sha, prs, revision))

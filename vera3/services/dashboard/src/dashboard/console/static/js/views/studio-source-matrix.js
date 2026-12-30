@@ -67,14 +67,16 @@ export function studioSourceMatrix(host, ctx) {
         h("button",{type:"button",class:"plain",onclick:retry,disabled:busy},"Повторить")].filter(Boolean)); return;
     }
     const keys = Object.entries(channels);
-    const header = h("thead",{},h("tr",{},h("th",{scope:"col"},"Профиль"),
-      ...keys.map(([id,[title,hint]])=>h("th",{scope:"col","data-key":id,title:hint},title))));
-    const rows = profiles.map(profile=>h("tr",{"data-key":profile.agent_def_id},
-      h("th",{scope:"row"},editable(profile)?h("button",{type:"button",class:"aa-matrix-agent",onclick:()=>ctx.studio.profile(profile,"settings")},profile.name):profile.name,
-        !profile.active&&h("small",{},"Неактивен")),
-      ...keys.map(([id,[title]])=>{
+    const header = h("thead",{},h("tr",{},h("th",{scope:"col"},"Источник"),
+      ...profiles.map(profile=>h("th",{scope:"col","data-key":profile.agent_def_id},
+        editable(profile)?h("button",{type:"button",class:"aa-matrix-agent",
+          onclick:()=>ctx.studio.profile(profile,"settings")},profile.name):profile.name,
+        !profile.active&&h("small",{},"Неактивен")))));
+    const rows = keys.map(([id,[title,hint]])=>h("tr",{"data-key":id},
+      h("th",{scope:"row",title:hint},title),
+      ...profiles.map(profile=>{
         const canEdit=editable(profile), allowed=canEdit&&profile.policy.sources.includes(id);
-        return h("td",{"data-key":id},canEdit?
+        return h("td",{"data-key":profile.agent_def_id},canEdit?
           h("button",{type:"button",role:"switch","aria-label":"Источник · "+title+" · "+profile.name,
             "aria-checked":String(!!allowed),"aria-disabled":busy?"true":null,class:"aa-matrix-switch",
             onclick:()=>change(profile,id)},allowed?"Есть":"Нет"):h("span",{class:"muted"},"Неизвестно"));
@@ -82,7 +84,7 @@ export function studioSourceMatrix(host, ctx) {
     patchChildren(content,[failed&&h("p",{role:"alert",class:"note error"},failed),
       (uncertain.size>0||profiles.some(row=>!complete(row.policy)))&&
         h("button",{type:"button",class:"plain",onclick:retry,disabled:busy},"Перечитать права Studio"),
-      rows.length?h("div",{class:"aa-matrix-scroll",tabIndex:0,"aria-label":"Матрица источников Studio"},
+      profiles.length?h("div",{class:"aa-matrix-scroll",tabIndex:0,"aria-label":"Матрица источников Studio"},
         h("table",{class:"kit-table aa-matrix"},header,h("tbody",{},...rows))):h("p",{class:"muted"},"Профилей Studio нет.")].filter(Boolean),true);
   }
   paint();

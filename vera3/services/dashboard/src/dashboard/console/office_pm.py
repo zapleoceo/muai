@@ -129,7 +129,7 @@ async def _hold_linked_ci(db, card: Task, live: dict) -> bool:
     from vera_shared.office.mail_intake.repository import linked_development
 
     proof = await db.get(Event, live["ci_event_id"])
-    source = await linked_development(db, proof.data or {})
+    source = await linked_development(db, proof.data or {}, incident_id=card.task_id)
     if not source:
         return False
     reason = f"Ждёт: результат карточки {source} и подтверждение GitHub. Отдельная работа не нужна."

@@ -210,6 +210,10 @@ async def _held_source(s: AsyncSession, row: RoomTaskRow, incident: Incident, *,
                          with_for_update=lock, populate_existing=lock)
     if source and (is_personal(source) or source.lease_holder or source.pending_handoff_to or source.recovery_hold):
         return None
+    if source and source.status == "open" and row.task_id in (source.depends_on or ()):
+        if await _paused(s, source) or await unresolved(s, source.room, source.task_id):
+            return None
+        return doc, proof.data, "downstream"
     return doc, proof.data, source.status if source else None
 
 
@@ -225,6 +229,11 @@ async def _still_failed(http: httpx.AsyncClient, incident: Incident, proof: dict
     if newest != run:
         return False
     pull = await ci_github.get(http, f"/repos/{incident.repo}/pulls/{incident.prs[0]}")
+    if run.event == "push" and pull.get("state") == "closed":
+        base = pull.get("base") or {}
+        return bool(run.head_repo == run.provider_repo and pull.get("merged_at")
+                    and pull.get("merge_commit_sha") == run.head_sha
+                    and run.head_branch == base.get("ref") == (base.get("repo") or {}).get("default_branch"))
     return bool(pull.get("state") == "open" and (pull.get("head") or {}).get("sha") == run.head_sha)
 
 
@@ -232,18 +241,18 @@ async def _reconcile_hold(http: httpx.AsyncClient, incident: Incident) -> str:
     async with get_session() as s:
         row = await s.get(RoomTaskRow, (repo.ROOM, incident.task_id))
         snapshot = await _held_source(s, row, incident) if row else None
-    if not snapshot or snapshot[2] not in (DONE, CANCELLED, None):
+    if not snapshot or snapshot[2] not in (DONE, CANCELLED, None, "downstream"):
         return "unresolved"
     doc, proof, status = snapshot
     # Cancelled/missing work is a PM decision, not permission to restart it.
-    retry = status == DONE and await _still_failed(http, incident, proof)
-    if status == DONE and not retry:
+    retry = status in (DONE, "downstream")
+    if retry and not await _still_failed(http, incident, proof):
         return "unresolved"
     async with st.atomic(), st._use() as s:
         row = await repo.lock_card(s, incident.task_id)
         if not row or await _held_source(s, row, incident, lock=True) != snapshot:
             return "changed"
-        if await repo.linked_development(s, proof):
+        if await repo.linked_development(s, proof, incident_id=row.task_id):
             return "unresolved"
         now = utc_naive_now()
         if retry:
@@ -339,7 +348,7 @@ async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> s
         expected_gate = None if row.auto_pickup else "pm_estimate_pending"
         if ((gate.code if gate else None) != expected_gate or await _paused(s, row)
                 or await unresolved(s, row.room, row.task_id) or await attestation_for(s, row.room, row.task_id)
-                or await repo.linked_development(s, events[-1].data)):
+                or await repo.linked_development(s, events[-1].data, incident_id=row.task_id)):
             return "unresolved"
         proof = dict(asdict(drift), ci_event_id=incident.last_event, repo=incident.repo, pr=incident.prs[0])
         goal = (f"Только проверка {incident.repo} PR #{incident.prs[0]}. После слияния {drift.merge} "

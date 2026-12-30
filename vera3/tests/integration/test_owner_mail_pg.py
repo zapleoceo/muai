@@ -104,7 +104,7 @@ async def test_code_first_waits_for_the_migration_and_loses_nothing(conn):
     assert len(letters) == 1 and "Готово" in letters[0]
 
 
-async def test_order_comes_apart_and_the_rest_is_one_digest(conn):
+async def test_only_direct_orders_are_sent(conn):
     await conn.execute(_sql(UP))
     order = await close("order", "Счёт оплачен", owner=True)
     await close("a", "Письма открываются быстрее")
@@ -113,20 +113,18 @@ async def test_order_comes_apart_and_the_rest_is_one_digest(conn):
     await asyncio.gather(*(office_closures.sort_closures(SINCE, NOW, view.done_html) for _ in range(2)))
     await pass_once(SINCE, NOW)
     await pass_once(SINCE, NOW)
-    assert await states(conn) == {"order": "queued", "a": "queued", "b": "queued", "today": "digest"}
-    first, digest = await sent()
+    assert await states(conn) == {"order": "queued", "a": "closed", "b": "closed", "today": "closed"}
+    first, = await sent()
     assert "Счёт оплачен" in first and "#task:main:order" in first
-    assert "Письма открываются быстрее" in digest and "задача b" in digest and "PRM-15" not in digest
-    assert "Счёт оплачен" not in digest and "Это завтра" not in digest
     assert not await sent()
     status = await notice_status("order")
     assert (status["event_id"], status["state"], status["message_id"]) == (order, "sent", 100)
-    for hours in (15, 18):  # 23:00 and 02:00: the digest keeps its schedule
+    for hours in (15, 18):  # Neither night nor the next morning may release the backlog.
         await pass_once(SINCE, NOW + timedelta(hours=hours))
         assert not await sent(NOW + timedelta(hours=hours))
     tomorrow = NOW + timedelta(days=1)
     await pass_once(SINCE, tomorrow)
-    assert ["Это завтра" in letter for letter in await sent(tomorrow)] == [True]
+    assert not await sent(tomorrow)
 
 
 async def test_restart_between_the_record_and_the_send(conn):
@@ -154,19 +152,39 @@ async def test_two_bots_never_take_one_letter(conn):
     assert keys and len(keys) == len(set(keys))
 
 
-async def test_card_closed_again_is_reported_again(conn):
+async def test_internal_card_closed_again_stays_silent(conn):
     await conn.execute(_sql(UP))
     await close("a", "Первый итог")
     await office_closures.sort_closures(SINCE, NOW, view.done_html)
     again = await close("a", "Второй итог")
     assert await states(conn) == {"a": "pending"}
     await pass_once(SINCE, NOW)
-    letters = await sent()
-    assert len(letters) == 1 and "Второй итог" in letters[0] and "Первый" not in letters[0]
+    assert not await sent()
+    assert await states(conn) == {"a": "closed"}
     assert (await notice_status("a"))["event_id"] == again
 
 
-async def test_hold_keeps_a_closure_out_of_the_digest(conn):
+async def test_upgrade_retires_existing_digest_and_keeps_a_pending_order(conn):
+    await conn.execute(_sql(UP))
+    await close("legacy")
+    await close("queued")
+    await close("order", "Готово", owner=True)
+    await conn.execute("UPDATE office_notice SET state='digest' WHERE task_id='legacy'")
+    await conn.execute("UPDATE office_notice SET state='queued',mail_key='digest:1' WHERE task_id='queued'")
+    async with get_session() as db:
+        db.add(Item(kind=box.KIND, id="digest:1", body={
+            "topic": "closure", "state": "pending", "at": NOW.isoformat(), "attempts": 0,
+            "html": "Старый список", "plain": "Старый список",
+        }))
+    await office_closures.mark_started(NOW)
+    await office_closures.mark_started(NOW)
+    await pass_once(SINCE, NOW)
+    assert await states(conn) == {"legacy": "closed", "queued": "closed", "order": "queued"}
+    letters = await sent()
+    assert len(letters) == 1 and "Готово" in letters[0]
+
+
+async def test_held_closure_is_still_silent(conn):
     await conn.execute(_sql(UP))
     event = await close("a", "Итог")
     await manage_notice(agent="dot", task_id="a", event_id=event, action="hold", result="", check="",

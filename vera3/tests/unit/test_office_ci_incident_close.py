@@ -505,6 +505,19 @@ async def test_external_resolution_can_close_estimated_but_unclaimed_incident(sq
 
 
 
+async def test_follow_up_needing_incident_cannot_own_its_fix(sqlite_db, github):
+    from dashboard.console import office_pm
+    from dashboard.console.studio_team import state as st
+
+    await incident(sqlite_db, github)
+    await tasks.open_task(room="main", task_id="source", agent="codex", title="install", paths=None,
+                          project="Vera", refs=[{"kind": "url", "ref": PR_URL}], depends_on=[CARD])
+    async with st.atomic(), st._use() as db:
+        doc = await st.require(office_pm.KIND, CARD)
+        assert not await office_pm._hold_linked_ci(db, await db.get(RoomTaskRow, ("main", CARD)), doc)
+    assert not (await st.require(office_pm.KIND, CARD)).get("ci_source_task_id")
+
+
 async def test_linked_source_wait_closes_only_on_github_proof(sqlite_db, github):
     from dashboard.console import office_pm
     from dashboard.console.studio_team import state as st
@@ -529,6 +542,8 @@ async def test_linked_source_wait_closes_only_on_github_proof(sqlite_db, github)
     ("still_failed", "pm_requeued"), ("changed_head", "unresolved"), ("new_run", "unresolved"),
     ("cancelled", "pm_review"), ("missing", "pm_review"), ("active", "unresolved"), ("owner_pause", "unresolved"),
     ("deployed", "closed"), ("another_source", "unresolved"),
+    ("downstream", "pm_requeued"), ("merged_push", "pm_requeued"), ("wrong_merge", "unresolved"),
+    ("source_paused", "unresolved"), ("source_leased", "unresolved"),
 ])
 async def test_pm_source_hold_reconciles_only_exact_current_failure(sqlite_db, github, monkeypatch, scenario, outcome):
     from dashboard.console import office_pm
@@ -552,11 +567,21 @@ async def test_pm_source_hold_reconciles_only_exact_current_failure(sqlite_db, g
     assert held["ci_source_task_id"] == "source" and held["estimate_pending"]
     async with sqlite_db() as db:
         source = await db.get(RoomTaskRow, ("main", "source"))
-        if scenario == "missing":
+        if scenario in ("downstream", "merged_push", "wrong_merge", "source_paused", "source_leased"):
+            source.depends_on = [CARD]
+            if scenario == "source_leased":
+                source.lease_holder = "codex"
+        elif scenario == "missing":
             await db.delete(source)
         else:
             source.status = "cancelled" if scenario == "cancelled" else "open" if scenario == "active" else "done"
-    if scenario == "changed_head":
+    if scenario in ("merged_push", "wrong_merge"):
+        github.runs[15].update(event="push", head_branch="master")
+        github.pull.update(state="closed", merged_at="2026-12-27T10:00:00Z",
+                           merge_commit_sha=SHA if scenario == "merged_push" else MERGE)
+    elif scenario == "source_paused":
+        await pause_by_owner(room="main", task_id="source", reason="Wait")
+    elif scenario == "changed_head":
         github.pull["head"]["sha"] = "c" * 40
     elif scenario == "new_run":
         github.newest = [{**github.runs[15], "id": 16, "status": "in_progress"}]

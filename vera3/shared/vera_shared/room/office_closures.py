@@ -1,4 +1,4 @@
-"""Закрытые карточки Офиса → исходящие владельцу: его поручения отдельно, остальное утренней сводкой."""
+"""Закрытые карточки Офиса → исходящие владельцу: его поручения отдельно, остальное только в Пульте."""
 from __future__ import annotations
 
 import re
@@ -18,7 +18,7 @@ from vera_shared.office.owner_task import OWNER, owner_words
 from vera_shared.office.waiting_cards import shown_title
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.plain import told
-from vera_shared.owner_mail.policy import Topic, digest_time, last_morning
+from vera_shared.owner_mail.policy import Topic
 from vera_shared.room.office_notice import ORDINARY, digest_ready
 from vera_shared.voice_help.policy import help_task_id
 
@@ -26,7 +26,6 @@ ROOM = "main"
 MARK = "owner_mail_mark"  # started: первый запуск этих правил, читает миграция 144; failures: курсор событий
 PER_PASS = 50
 REASON_CHARS = 180
-PER_MESSAGE = 25  # строк в одном сообщении сводки
 SETTLE = timedelta(seconds=5)  # вопрос по остановленной карточке задают следом: тогда придёт только он
 LATE = timedelta(hours=1)  # номер события выдаётся до фиксации транзакции: столько ждём её соседей с меньшим номером
 FAILED = ("blocked", "cancelled")
@@ -51,7 +50,14 @@ def plain_title(task: Task) -> str:
 
 async def mark_started(now: datetime) -> None:
     """Граница накопленного: всё, что закрыли раньше, миграция 144 закроет без отправки."""
+    for key in await box.unsent(Topic.CLOSURE):
+        await box.drop(key, now, "Сводки закрытий выключены")
     async with get_session() as db:
+        if db.get_bind().dialect.name == "postgresql" and await digest_ready(db):
+            await db.execute(text("UPDATE office_notice SET state='closed',mail_key=NULL,reason='Сводки выключены' "
+                                  "WHERE state='digest' OR (state='queued' AND mail_key LIKE 'digest:%' "
+                                  "AND mail_key IN (SELECT id FROM console_studio_items "
+                                  "WHERE kind=:kind AND body->>'state'='dropped'))"), {"kind": box.KIND})
         if await db.get(Item, (MARK, "started")) is None:
             db.add(Item(kind=MARK, id="started", body={"at": now.isoformat()}))
 
@@ -82,7 +88,7 @@ async def _queued(db: AsyncSession, events: list[int], key: str) -> None:
 
 
 async def sort_closures(since: datetime, now: datetime, render: Render) -> int:
-    """Поручение владельца уходит отдельным сообщением, остальное ждёт сводки."""
+    """Поручение владельца уходит отдельным сообщением, остальные закрытия видны в Пульте."""
     async with get_session() as db:
         if not await digest_ready(db):
             return 0
@@ -93,22 +99,8 @@ async def sort_closures(since: datetime, now: datetime, render: Render) -> int:
                 await box.post(db, key, Topic.ORDER_DONE, render(card), now, task_id=card.task_id)
                 await _queued(db, [event_id], key)
             else:
-                await db.execute(text("UPDATE office_notice SET state='digest' WHERE event_id=:id"), {"id": event_id})
-        return len(rows)
-
-
-async def post_digest(since: datetime, now: datetime, render: Callable[[list[Card]], str]) -> int:
-    """Закрытое до 08:00, по строке на карточку. Собирается по расписанию сводок."""
-    if not digest_time(now):
-        return 0
-    async with get_session() as db:
-        if not await digest_ready(db):
-            return 0
-        rows = await _closed(db, "digest", since, last_morning(now), PER_MESSAGE)
-        if rows:
-            key = f"digest:{rows[0][0]}"
-            await box.post(db, key, Topic.CLOSURE, render([card for _, card, _ in rows]), now)
-            await _queued(db, [event_id for event_id, _, _ in rows], key)
+                await db.execute(text("UPDATE office_notice SET state='closed',mail_key=NULL,reason='Сводки выключены' "
+                                      "WHERE event_id=:id"), {"id": event_id})
         return len(rows)
 
 

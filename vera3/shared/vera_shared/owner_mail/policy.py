@@ -13,6 +13,7 @@ DIGEST_FROM, DIGEST_TO = 8, 22  # расписание сводок, часы в
 
 
 class Outcome(StrEnum):
+    SILENT = "silent"  # прежние сводки закрытий больше не отправляем
     FIRST = "first"  # сразу и раньше остальных в очереди
     NOW = "now"  # сразу
     DIGEST = "digest"  # сводка, её собирают по расписанию
@@ -44,7 +45,7 @@ OUTCOMES = {
     Topic.RULE_CHANGED: Outcome.NOW,
     Topic.WAITING_CARDS: Outcome.DIGEST,
     Topic.PERSONAL_WAIT: Outcome.DIGEST,
-    Topic.CLOSURE: Outcome.DIGEST,
+    Topic.CLOSURE: Outcome.SILENT,
     Topic.INCOMING_DIGEST: Outcome.DIGEST,
 }
 

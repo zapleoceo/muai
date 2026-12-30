@@ -27,7 +27,7 @@ from vera_shared.office.intake_common import office_room
 from vera_shared.owner_mail import box, policy
 from vera_shared.owner_mail.policy import OUTCOMES, Outcome, Topic
 from vera_shared.room import office_closures
-from vera_shared.room.office_closures import Card, plain_title
+from vera_shared.room.office_closures import plain_title
 from vera_shared.voice_help.chat_echo import VERA_BOT
 from vera_shared.voice_help.send_policy import (
     CLAIM_TIMEOUT,
@@ -40,7 +40,7 @@ DAY = datetime(2026, 12, 25, 5)  # noon for the owner
 NIGHT = datetime(2026, 12, 25, 16)  # 23:00 for the owner
 LATE_NIGHT = datetime(2026, 12, 25, 19)  # 02:00 for the owner
 MORNING = datetime(2026, 12, 26, 1)  # 08:00 for the owner
-DIGESTS = [Topic.CLOSURE, Topic.WAITING_CARDS, Topic.PERSONAL_WAIT, Topic.INCOMING_DIGEST]
+DIGESTS = [Topic.WAITING_CARDS, Topic.PERSONAL_WAIT, Topic.INCOMING_DIGEST]
 
 
 async def post(key, topic=Topic.ORDER_DONE, now=DAY, **extra):
@@ -59,7 +59,7 @@ def test_every_topic_has_an_outcome():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("now", [LATE_NIGHT, NIGHT])
-@pytest.mark.parametrize("topic", [topic for topic in Topic if topic not in DIGESTS])
+@pytest.mark.parametrize("topic", [topic for topic in Topic if OUTCOMES[topic] in (Outcome.FIRST, Outcome.NOW)])
 async def test_personal_mail_of_every_topic_goes_at_any_hour_once(sqlite_db, topic, now):
     await post("k", topic, now)
     send = AsyncMock(return_value=1)
@@ -147,7 +147,7 @@ async def test_lost_answer_of_telegram_is_repeated_once(sqlite_db):
 async def test_alarm_survives_a_lost_connection_and_is_repeated_hourly(sqlite_db):
     await post("alarm", Topic.ALARM)
     lost, tries = AsyncMock(side_effect=TimeoutError()), []
-    for minute in range(0, 185):
+    for minute in range(185):
         await deliver_due(lost, DAY + timedelta(minutes=minute))
         tries.append(lost.await_count)
     assert (tries[0], tries[5], tries[60], tries[184]) == (1, 2, 2, 5)
@@ -267,17 +267,27 @@ def test_private_card_is_named_to_the_owner_without_codes():
     assert "483920" not in plain_title(card)
 
 
-def test_digest_is_one_linked_line_per_card():
-    html = view.digest_html([Card("a", "Письма <открываются> быстрее"), Card("b", "x" * 200)])
-    lines = html.splitlines()
-    assert "Закрытые задачи: 2" in lines[0] and len(lines) == 4
-    assert lines[2] == '• <a href="https://my.zapleo.com/#task:main:a">Письма &lt;открываются&gt; быстрее</a>'
-    assert "x" * 140 not in lines[3]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["pending", "rejected", "sending", "unknown"])
+async def test_closure_digest_silent_even_if_queued_before_upgrade(sqlite_db, state):
+    assert not await post("disabled", Topic.CLOSURE)
+    await post("digest:1", Topic.INCOMING_DIGEST)
+    async with get_session() as db:
+        old = await db.get(Item, (box.KIND, "digest:1"))
+        old.body = {**old.body, "topic": "closure", "state": state, "claimed_at": NIGHT.isoformat(),
+                    "retry_at": NIGHT.isoformat(), "repeat_at": NIGHT.isoformat()}
+    await post("direct")
+    send = AsyncMock(return_value=1)
+    await box.settle_unclear(MORNING)
+    assert await deliver_due(send, MORNING) == 1
+    assert send.await_args.args[1] == "direct"
+    await office_closures.mark_started(MORNING)
+    assert (await body("digest:1"))["state"] == "dropped"
 
 
 @pytest.mark.asyncio
 async def test_failed_step_of_closures_does_not_stop_the_others(monkeypatch):
-    steps = {name: AsyncMock(return_value=0) for name in ("post_failures", "sort_closures", "post_digest")}
+    steps = {name: AsyncMock(return_value=0) for name in ("post_failures", "sort_closures")}
     steps["post_failures"].side_effect = RuntimeError
     for name, step in steps.items():
         monkeypatch.setattr(office_closures, name, step)
