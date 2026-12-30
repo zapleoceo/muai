@@ -807,10 +807,10 @@ jobs:
     permissions:
       actions: write
       contents: read
-    # 25, а не 15: опрос занятого замка до десяти минут плюс сам деплой до
-    # семи в прежний бюджет не влезали, а упор в таймаут даёт cancelled —
-    # то есть тихий провал, который уведомление раньше не ловило.
-    timeout-minutes: 25
+    # Дольше серверного срока: опрос занятого замка до 10 минут плюс 40 минут
+    # работы на сервере (DEPLOY_DEADLINE_S). При 25 минутах удачная выкладка
+    # 30.12.2026 получила cancelled, хотя сервер её закончил.
+    timeout-minutes: 55
     outputs:
       code: ${{ steps.restricted.outputs.code }}
       outside: ${{ steps.failed.outputs.outside }}

@@ -321,7 +321,7 @@ back production, see [rollback](#откат-одна-команда), then rever
 
 **A job hit its time limit.** Every job has its own `timeout-minutes` in
 `deploy.yml` (`docs` 15 on a master push, 10 otherwise, `collect` 10, `test-shard` 35, `test` 10,
-`console-e2e` 20, `deploy` 25), and a job that reaches it ends as `cancelled`,
+`console-e2e` 20, `deploy` 55), and a job that reaches it ends as `cancelled`,
 not `failure` — this is not a failing test. `deploy` then does not run, so the
 new version does NOT reach production even if the PR is already merged. Open
 the job log and confirm the test step was cut off rather than failed, rerun only
@@ -406,7 +406,7 @@ The wrapper does:
 в них бывают строки таблиц. Наружу печатаются только имя, код ошибки и путь к файлу. Журналы старше
 30 дней (`DEPLOY_LOG_KEEP_DAYS`) убирает сама выкладка, только свои, по имени.
 
-**Сроки.** У job в CI 25 минут, у работы на сервере общий срок 40 (`DEPLOY_DEADLINE_S`): по нему
+**Сроки.** У job в CI 55 минут (ожидание замка до 10 плюс серверный срок), у работы на сервере общий срок 40 (`DEPLOY_DEADLINE_S`): по нему
 снимаются все её процессы, и зависший docker не держит замок вечно. Копии базы отведено 10 минут
 (`PRE_MIGRATION_TIMEOUT_S`), иначе код 24. Запрос, который psql уже отдал серверу, базой может
 доработаться и после снятия: перед повтором посмотрите `pg_stat_activity`.
@@ -1321,7 +1321,7 @@ DDL встала бы в очередь вся работа с таблицей.
 запустите её ещё раз, когда таблица освободится. Файл, где только `CREATE INDEX CONCURRENTLY`, ждёт
 5 минут (`MIGRATION_INDEX_LOCK_TIMEOUT`): чтение и запись он не держит. Свой короткий `lock_timeout` в
 такой файл не пишите, он сорвёт построение. `statement_timeout` снят, сроки из `db/engine.py` на psql не
-действуют. Многочасовой накат в выкладку не ставьте: у job 25 минут. Ему `deferred-until` и ручной
+действуют. Многочасовой накат в выкладку не ставьте: у работы на сервере 40 минут. Ему `deferred-until` и ручной
 запуск в своё окно.
 
 #### Копия перед миграциями
