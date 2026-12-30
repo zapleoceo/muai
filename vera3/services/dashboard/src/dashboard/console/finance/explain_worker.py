@@ -14,12 +14,12 @@ INTERVAL_SECONDS = 300
 
 
 async def tick() -> int:
-    if not explain_view.enabled():
-        return 0
     async with get_session() as session:
         if not await explain_view.storage_available(session):
             return 0
-    return await explain_pass.run_rules(scope.confirmed_refs, limit=explain_pass.LOOKBACK_LIMIT)
+    # Ответ владельца «и для следующих» пишется всегда; остальные правила — только при FINANCE_EXPLAIN=on.
+    return await explain_pass.run_rules(scope.confirmed_refs, limit=explain_pass.LOOKBACK_LIMIT,
+                                        answers_only=not explain_view.enabled())
 
 
 async def loop() -> None:

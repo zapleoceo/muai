@@ -20,10 +20,18 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 
+
+@pytest.fixture(autouse=True)
+def without_the_financier(monkeypatch):
+    """Финансист включён по умолчанию и читает свои таблицы; здесь проверяется лента без него."""
+    monkeypatch.setenv("FINANCIER", "off")
+
+
 DDL = (
     "CREATE TABLE fin_accounts (id INTEGER PRIMARY KEY, source TEXT, name TEXT, provider_ref TEXT)",
     "CREATE TABLE fin_transactions (id INTEGER PRIMARY KEY, account_id INTEGER, op_type TEXT, at TIMESTAMP,"
-    " amount NUMERIC, currency TEXT, description TEXT)",
+    " amount NUMERIC, currency TEXT, description TEXT, status TEXT, explanation TEXT, explained_by TEXT,"
+    " confidence REAL, explained_at TIMESTAMP)",
 )
 SECRET_AMOUNT = "4817.55"
 
@@ -38,7 +46,7 @@ async def _seed(db, rows):
         s.add_all([Doc(kind="finance_mono", id="self", body={"accounts": {"k1": {}}}),
                    Doc(kind="finance_mono", id="mother", body={"accounts": {"k2": {}}})])
         for n, account, op, age, amount in rows:
-            await s.execute(text("INSERT INTO fin_transactions VALUES (:n,:a,:op,:at,:amount,'UAH','Кофе')"),
+            await s.execute(text("INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, description) VALUES (:n,:a,:op,:at,:amount,'UAH','Кофе')"),
                             {"n": n, "a": account, "op": op, "at": utc_naive_now() - age, "amount": amount})
         await s.commit()
 
@@ -90,7 +98,7 @@ async def test_finance_intake_accepts_a_late_committing_operation_below_existing
     assert await finance_intake.run_once(SOURCE) == 1
     async with sqlite_db() as s:
         await s.execute(text(
-            "INSERT INTO fin_transactions VALUES (1, 1, 'statement', :at, -10, 'UAH', 'fixture')"),
+            "INSERT INTO fin_transactions (id, account_id, op_type, at, amount, currency, description) VALUES (1, 1, 'statement', :at, -10, 'UAH', 'fixture')"),
             {"at": utc_naive_now() - HOUR})
         await s.commit()
     assert await finance_intake.run_once(SOURCE, limit=1) == 1
@@ -169,8 +177,8 @@ async def test_feed_row_has_transaction_action_and_flag(sqlite_db, monkeypatch):
     rows = await finance_rows.rows("", "", "")
     assert len(rows) == 3 and all(r["mark"]["tx_id"] and r["id"].startswith("tx:") for r in rows)
     assert await finance_rows.rows("telegram", "", "") == []
-    monkeypatch.setenv("FINANCE_INBOX", "both")  # неверное значение — как off на показе, ленту не ломаем
-    assert await finance_rows.rows("", "", "") == []
+    monkeypatch.setenv("FINANCE_INBOX", "both")  # неверное значение действует как значение по умолчанию: on
+    assert await finance_rows.rows("", "", "") == rows
 
 
 async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatch):
@@ -182,8 +190,6 @@ async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatc
     pending = "Передано в очередь Финансиста"
     async with sqlite_db() as s:
         await s.execute(text("CREATE TABLE financier_seen(subject TEXT, fingerprint TEXT, outcome TEXT)"))
-        for column in ("status TEXT", "explanation TEXT", "explained_by TEXT", "confidence REAL", "explained_at TIMESTAMP"):
-            await s.execute(text(f"ALTER TABLE fin_transactions ADD COLUMN {column}"))
         await s.execute(text("CREATE TABLE fin_explanations(tx_id INTEGER, status TEXT, explanation TEXT, "
                              "explained_by TEXT, rule TEXT, confidence REAL, linked_tx_id INTEGER, "
                              "edited_by_owner BOOLEAN, explained_at TIMESTAMP)"))
@@ -198,16 +204,15 @@ async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatc
     result = "Финансист завершил разбор · Владелец — Подписка"
     assert (await finance_rows.rows("", "", "подписка"))[0]["reason"] == result
     assert (await live_feed.feed())["items"][0]["outcome"]["reason"] == result
-    monkeypatch.setenv("FINANCE_EXPLAIN", "off")
+    monkeypatch.setenv("FINANCE_EXPLAIN", "off")  # записанное объяснение видно при любом значении переключателя
     async with sqlite_db() as s:
         await s.execute(text("UPDATE financier_seen SET outcome='error'"))
         await s.commit()
-    assert (await finance_rows.rows("", "", ""))[0]["reason"] == "Финансист не завершил разбор"
+    assert (await finance_rows.rows("", "", ""))[0]["reason"] == "Финансист не завершил разбор · Владелец — Подписка"
     async with sqlite_db() as s:
         await s.execute(text("UPDATE financier_seen SET fingerprint='old'"))
         await s.commit()
-    assert (await finance_rows.rows("", "", ""))[0]["reason"] == pending
-    monkeypatch.setenv("FINANCE_EXPLAIN", "on")
+    assert (await finance_rows.rows("", "", ""))[0]["reason"] == "Владелец — Подписка"
     async with sqlite_db() as s:
         await s.execute(text("UPDATE fin_accounts SET provider_ref='mono:other'"))
         await s.commit()
@@ -216,10 +221,12 @@ async def test_finance_result_current_visible_and_optional(sqlite_db, monkeypatc
 
 
 async def test_flag_validation_and_off_tick(sqlite_db, monkeypatch):
-    monkeypatch.delenv("FINANCE_INBOX", raising=False)
+    monkeypatch.setenv("FINANCE_INBOX", "off")
     assert enabled() is False and await finance_worker.tick() == 0
+    monkeypatch.delenv("FINANCE_INBOX")
+    assert enabled() is True  # по умолчанию операции попадают во Входящие
     monkeypatch.setenv("FINANCE_INBOX", "both")
-    assert enabled() is False
+    assert enabled() is True  # неверное значение действует как значение по умолчанию
 
 
 def test_summary_sign():
@@ -291,8 +298,10 @@ async def test_feed_end_to_end_tiles_counts_and_filters(sqlite_db, monkeypatch):
     assert not [m for m in (await feed.inbox("", "open", "", ""))["items"] if m["source"] == "finance"]  # фильтр задач
     assert not [m for m in (await feed.inbox("", "", "", "", owner="claude"))["items"] if m["source"] == "finance"]
     monkeypatch.setenv("FINANCE_INBOX", "both")
-    broken = await feed.inbox("", "", "", "")  # неверный флаг не ломает ленту
-    assert broken["items"] and not any(t["id"] == "finance" for t in broken["sources"])
+    broken = await feed.inbox("", "", "", "")  # неверный флаг не ломает ленту и действует как on
+    assert broken["items"] and any(t["id"] == "finance" for t in broken["sources"])
+    monkeypatch.setenv("FINANCE_INBOX", "off")
+    assert not any(t["id"] == "finance" for t in (await feed.inbox("", "", "", ""))["sources"])
 
 
 async def test_feed_finance_rows_match_reaction_and_waiting_filters(sqlite_db, monkeypatch):

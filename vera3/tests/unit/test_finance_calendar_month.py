@@ -21,6 +21,7 @@ TODAY = date(2026, 12, 20)
 @pytest.fixture(autouse=True)
 def _day(monkeypatch):
     monkeypatch.setenv("VERA_FINANCE_SOURCES", '[["gmail","fixture"]]')
+    monkeypatch.setenv("FINANCE_READ", "kv")  # зеркала таблиц в этой базе нет: его сбой писал бы счётчик чтения
     monkeypatch.setattr(ledger, "today", lambda: TODAY)
 
 

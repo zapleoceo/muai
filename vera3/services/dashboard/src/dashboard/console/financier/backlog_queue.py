@@ -25,7 +25,7 @@ from dashboard.console.financier import backlog_reads, bank_rule
 from dashboard.console.financier.backlog_reads import FROM, bind_lists, known_column
 from dashboard.console.financier.deps import personal_event_sql
 from dashboard.console.financier.journal import refused
-from dashboard.console.financier.review_memory import MAX_ATTEMPTS, RETRY_AFTER
+from dashboard.console.financier.review_memory import rest_params, rest_sql
 
 DOCUMENT_DAYS = 34  # месяц операции и три дня вокруг неё
 
@@ -59,22 +59,22 @@ def _due(s: Any) -> str:
         " WHEN t.id IN :banked THEN 'bank_rule'"
         " WHEN s.fingerprint LIKE 'm%' AND s.fingerprint NOT LIKE :version THEN 'rules' END AS reason,"
         f" {known_column()},"
-        " CASE WHEN (s.outcome <> 'done' AND s.attempts >= :attempts AND s.updated_at > :retry)"
+        f" CASE WHEN {rest_sql('s')}"
         " OR EXISTS (SELECT 1 FROM financier_seen f WHERE f.subject = 'retry:tx:' || CAST(t.id AS TEXT)"
-        " AND f.outcome <> 'done' AND f.attempts >= :attempts AND f.updated_at > :retry) THEN 1 ELSE 0 END AS held"
+        f" AND {rest_sql('f')}) THEN 1 ELSE 0 END AS held"
         f" {FROM}")
 
 
 async def _params(refs: set[str], version: str, now: datetime, paired: Iterable[int],
                   only: Iterable[int] | None = None) -> dict[str, Any]:
-    return {**await backlog_reads.ruled_ids(refs, only), "paired": sorted(paired), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", "attempts": MAX_ATTEMPTS,
-            "retry": now - RETRY_AFTER, "veranda_mail_pattern": veranda_mail_pattern()}
+    return {**await backlog_reads.ruled_ids(refs, only), "paired": sorted(paired), "refs": sorted(refs), "kinds": list(POSTINGS), "version": f"m{version}:%", **rest_params(now), "veranda_mail_pattern": veranda_mail_pattern()}
 
 
 async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, after: int = 0,
               limit: int = 50, skip: set[int] | None = None, paired: Iterable[int] = (),
               banked: Iterable[int] | None = None, only: list[int] | None = None) -> list[int]:
-    """Следующая пачка по кругу от курсора. Свежие новые операции разбирает дневной проход.
+    """Следующая пачка по кругу от курсора. Свежие новые операции разбирает дневной проход, сбой — эта очередь
+    после паузы (`review_memory.rest_sql`).
 
     `skip` — операции, которые ждут ответа модели: они не занимают места в пачке.
     `paired` — операции, у которых нашлась пара (`transfer_scan`): это отдельный повод для разбора.
@@ -88,7 +88,7 @@ async def due(refs: set[str], version: str, now: datetime, *, fresh: datetime, a
     async with get_session() as s:
         stmt, params = bind_lists(
             f"SELECT id FROM ({_due(s)}) q WHERE reason IS NOT NULL AND held = 0"
-            " AND (reason NOT IN ('new', 'error') OR at < :fresh) AND id NOT IN :skip"
+            " AND (reason <> 'new' OR at < :fresh) AND id NOT IN :skip"
             f"{'' if only is None else ' AND id IN :only'}"
             " ORDER BY CASE WHEN id > :after THEN 0 ELSE 1 END, id LIMIT :limit",
             {**base, "fresh": fresh, "after": after, "limit": limit, "skip": sorted(skip or ())})

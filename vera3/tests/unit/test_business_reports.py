@@ -2,7 +2,14 @@
 from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.financier import deps_io, event_queue, event_review
+from dashboard.console.department import roles
+from dashboard.console.financier import (
+    deps_io,
+    engine_role,
+    event_queue,
+    event_review,
+)
+from dashboard.console.financier.gate import EVENT
 from dashboard.console.inbox import finance_reports
 from dashboard.console.studio_team import state as st
 from financier_support import sql
@@ -111,6 +118,34 @@ async def hand_over(db, case=ORDINARY, **over):
         row.content_text, row.triage_metadata = content, found
 
 
+class _Handed:
+    """Stands for `gate.Engine`: the pass only hands the event over, the engine itself does not run here."""
+
+    async def put(self, *_):
+        return None
+
+
+async def review_events(ask, limit=1):
+    """The pass over the events, then the answer of the model `ask` to those it handed to the engine role.
+
+    The request and the saved decision are the role's own (`engine_role._prepare_event` and `_apply_event`)."""
+    waiting: set[int] = set()
+    handled, failed = await event_review.review_events(CTX, _Handed(), limit, waiting)
+    for ident in sorted(waiting):
+        row = {"kind": EVENT, "data": {"payload": {"event_id": ident, "backlog": False}}}
+        step = await engine_role._prepare_event(row, CTX)
+        if isinstance(step, roles.Request):
+            text, _ = await ask(step.messages)
+            step = await engine_role._apply_event({**row, "memo": step.memo}, text)
+        if not isinstance(step, roles.Done):
+            failed += 1
+            continue
+        if step.effect:
+            await step.effect()
+        handled += 1
+    return handled, failed
+
+
 async def queued(db):
     async with db() as s:
         return [row["event_id"] for row in await event_queue.handoffs(s, ids=[81])]
@@ -134,7 +169,7 @@ async def test_ordinary_report_asks_nothing_at_the_financier(sqlite_db, monkeypa
     assert await deps_io.inbox_count() == 1  # the project is only a guess
     await bind(sqlite_db)
     ask = AsyncMock()
-    assert await event_review.review_events(CTX, ask, 2) == (0, 0)
+    assert await review_events(ask, 2) == (0, 0)
     ask.assert_not_awaited()
     assert await event_review.handover(81) is None and await deps_io.inbox_count() == 0
     assert not await st.find(event_queue.KIND, "81") and not await st.find(QUESTION, "81")
@@ -146,7 +181,7 @@ async def test_problem_or_payment_reaches_the_financier(sqlite_db, name):
     await bind(sqlite_db)
     assert await queued(sqlite_db) == [81]
     ask = AsyncMock(return_value=('{"decision":"include","reason":"Учесть"}', {}))
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert await review_events(ask, 1) == (1, 0)
 
 
 async def test_a_problem_sent_to_people_is_not_touched(sqlite_db, one):
@@ -228,7 +263,7 @@ async def test_what_counts_as_a_report(change, expected):
 async def open_question(db, case=ORDINARY):
     await hand_over(db, case)
     ask = AsyncMock(return_value=('{"decision":"clarify","reason":"Какую сумму учесть?"}', {}))
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
+    assert await review_events(ask, 1) == (1, 0)
     await st.put(repo.RECEIPT, "81", {"decision": "memory", "reaction": "finance", "project": "veranda",
                                       "dispatcher_reaction": "to_finance"})
     assert (await st.find(QUESTION, "81"))["status"] == "open"

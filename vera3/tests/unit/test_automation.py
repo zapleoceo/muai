@@ -94,12 +94,13 @@ async def test_registry_lists_every_kind_and_marks_read_only(broker):
     assert counts["on"] + counts["paused"] <= counts["all"] and counts["time"] + counts["event"] == counts["all"]
 
 
-async def test_finance_service_keeps_financier_in_the_registry(sqlite_db, monkeypatch):
+async def test_finance_service_loops_stay_in_the_registry_without_the_financier(sqlite_db, monkeypatch):
     monkeypatch.setenv("FINANCE_SYNC", "service")
     monkeypatch.setenv("FINANCIER", "on")
     async with client(console_app()) as c:
         rules = (await c.get(BASE)).json()["rules"]
-    for name in ("financier", "finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster"):
+    assert all(row["id"] != "loop:financier" for row in rules)  # проходы Финансиста ведёт роль движка
+    for name in ("finance-bybit", "finance-bybit-ledger", "finance-mono", "finance-fx", "finance-poster"):
         found, = (row for row in rules if row["id"] == f"loop:{name}")
         assert "vera3-finance" in found["source"]
         assert found["enabled"] is None and not found["can_toggle"]

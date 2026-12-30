@@ -22,6 +22,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстура clock
     _add,
     _asked,
     _model,
+    _run,
     clock,
 )
 from test_financier_owner_rules import (  # noqa: F401 — фикстура rules_db
@@ -61,7 +62,7 @@ async def _applied(db, clock, ask=None):  # noqa: F811
     await _answer(db, 1, "Продукты", NOW)
     await _add(db, 2, name="Shop One", at="2026-12-19 10:30:00")
     clock.now = NOW + 60 * HOUR
-    return await backlog.backlog_pass(CTX, ask)
+    return await _run(CTX, ask)
 
 
 async def test_new_operation_is_written_without_offer_or_question(auto_db, clock):  # noqa: F811
@@ -71,11 +72,21 @@ async def test_new_operation_is_written_without_offer_or_question(auto_db, clock
     assert await suggestions.open_list() == [] and not calls
 
 
-async def test_switched_off_explanations_write_nothing_and_ask_nothing(auto_db, clock, monkeypatch):  # noqa: F811
+async def test_with_explanations_switched_off_the_owner_answer_still_explains_the_next_one(auto_db, clock, monkeypatch):  # noqa: F811
+    """Владелец уже ответил «и для следующих»: новая операция того же получателя объяснена и видна в истории.
+    Операция без правила объяснения не получает, отмена работает как при включённом флаге."""
     monkeypatch.setenv("FINANCE_EXPLAIN", "off")
+    await _add(auto_db, 3, name="Other Shop", at="2026-12-19 11:00:00")
     await _applied(auto_db, clock)
-    assert await explain_view.explanation_of(2) is None
-    assert await _ruled(auto_db) == [2] and await _asked() == [] and await suggestions.open_list() == []
+    written = await explain_view.explanation_of(2)
+    assert (written["explained_by"], written["explanation"]) == ("owner_rule", "Продукты")
+    assert await explain_view.explanation_of(3) is None
+    await sql(auto_db, "ALTER TABLE fin_accounts ADD COLUMN source TEXT")
+    shown = await feed.named(CTX.refs, {2, 3})
+    assert (shown[2]["status"], shown[2]["explanation"]) == ("explained", "Продукты") and shown[3]["status"] != "explained"
+    assert [(row["tx_id"], row["action"]) for row in await auto_journal.entries(CTX.refs)] == [(2, "applied")]
+    assert await suggestions.open_list() == []
+    assert await auto_journal.undo(2) and await explain_view.explanation_of(2) is None
 
 
 async def test_undone_operation_returns_to_the_owner_as_a_question(auto_db, clock):  # noqa: F811
@@ -86,12 +97,12 @@ async def test_undone_operation_returns_to_the_owner_as_a_question(auto_db, cloc
     progress = await backlog_queue.progress(CTX.refs, state["rules_version"], clock.now)
     assert progress["reasons"] == {"undone": 1}
     clock.now += HOUR
-    assert (await backlog.backlog_pass(CTX, ask))["result"] == {"undone": 1}
+    assert (await _run(CTX, ask))["result"] == {"undone": 1}
     assert await suggestions.open_list() == [] and await _asked() == [2] and not calls
     progress = await backlog_queue.progress(CTX.refs, state["rules_version"], clock.now)
     assert (progress["done"], progress["asked"], progress["left"]) == (1, 1, 0)
     clock.now += HOUR
-    await backlog.backlog_pass(CTX, ask)  # повтор: вопрос тот же, правило не вернулось
+    await _run(CTX, ask)  # повтор: вопрос тот же, правило не вернулось
     assert await _asked() == [2]
     assert await explain_view.explanation_of(2) is None
 

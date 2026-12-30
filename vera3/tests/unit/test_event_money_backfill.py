@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy.exc import ProgrammingError
 from vera_shared.attachment_text import attachment_text
 from vera_shared.money import backfill
-from vera_shared.money.facts import MAX_FACTS, extract_facts
+from vera_shared.money.facts import extract_facts
 
 AT = datetime(2026, 12, 1, 10, 0)
 
@@ -37,9 +37,9 @@ def test_pdf_text_is_read():
     assert "Total 99 USD" in (attachment_text("inv.pdf", "application/pdf", _pdf("Total 99 USD")) or "")
 
 
-def test_facts_cap_and_unparsable_amounts():
-    body = "---\n" + " ".join(f"{i} USD" for i in range(1, MAX_FACTS + 30))
-    assert len(extract_facts(body)) == MAX_FACTS
+def test_every_amount_is_a_fact_and_unparsable_amounts():
+    body = "---\n" + " ".join(f"{i} USD" for i in range(1, 121))
+    assert len(extract_facts(body)) == 120
     assert extract_facts("---\n$0") == []  # нулевая сумма не факт
 
 

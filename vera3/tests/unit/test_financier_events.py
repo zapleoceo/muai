@@ -1,10 +1,19 @@
-"""Financial handoffs without a posting, late receipts, scope and idempotency."""
-import json
+"""Financial handoffs without a posting, scope and idempotency. The code decides or hands over to the engine role;
+
+what the model answers is in `test_financier_engine.py`."""
+from datetime import timedelta
 from decimal import Decimal
-from unittest.mock import AsyncMock
 
 import pytest
-from dashboard.console.financier import deps, deps_io, event_queue, event_review
+from dashboard.console.department import roles, store
+from dashboard.console.financier import (
+    deps,
+    deps_io,
+    engine_role,
+    event_queue,
+    event_review,
+)
+from dashboard.console.financier.gate import EVENT, Engine
 from dashboard.console.financier.tools import Ctx
 from dashboard.console.inbox import clarifications
 from dashboard.console.studio_team import repo
@@ -16,7 +25,22 @@ from vera_shared.inbox.clarification import KIND as QUESTION
 
 pytestmark = pytest.mark.asyncio
 CTX = Ctx(REFS, TODAY)
-ANSWER = ('{"decision":"include","reason":"Оплата проекта"}', {})
+
+
+@pytest.fixture
+def role(monkeypatch):
+    """The engine role is registered, the engine itself does not run: handed over events stay queued."""
+    monkeypatch.setattr(roles, "ROLES", {})
+    roles.register(engine_role.ROLE)
+
+
+async def _review(limit=1):
+    waiting = set()
+    return await event_review.review_events(CTX, Engine(), limit, waiting), waiting
+
+
+async def _handed():
+    return [(row["kind"], row["state"], row["data"]["payload"]) for row in await store.rows()]
 
 
 async def _seed(db, project="veranda", source="telegram", meta=None, tx_id=None):
@@ -39,48 +63,36 @@ async def _body(db, kind=event_queue.KIND):
         return await repo.get_body(s, kind, "81", lock=False)
 
 
-async def test_event_without_tx_then_receipt(sqlite_db, monkeypatch):
+async def test_event_without_tx_goes_to_the_role_once(sqlite_db, monkeypatch, role):
     monkeypatch.setenv("FINANCIER", "on")
     await _seed(sqlite_db)
-    ask = AsyncMock(return_value=ANSWER)
     assert await deps_io.inbox_count() == 1
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
-    assert await deps_io.inbox_count() == 0
-    await sql(sqlite_db, "UPDATE inbox_items SET updated_at='2027-01-01 00:00:00'")
-    assert await event_review.review_events(CTX, ask, 1) == (0, 0)
-    messages = ask.await_args.args[0]
+    assert await _review() == ((0, 0), {81})
+    assert await _handed() == [(EVENT, "queued", {"event_id": 81, "backlog": False})]
+    assert await _review() == ((0, 0), {81})  # тот же вход: событие движка одно
+    assert len(await _handed()) == 1 and not await _body(sqlite_db)
+    assert await deps_io.inbox_count() == 1  # решения ещё нет
+    now = await event_review.handover(81)
+    messages = await event_review.question(now.row, now.policy, CTX)
     assert all(label in messages[0]["content"] for label in ("role instruction", "project instruction"))
-    assert "secret" not in str(messages)
-    body = await _body(sqlite_db)
-    assert (body["project"], body["source"], body["decision"], body["tx_id"]) == ("veranda", "telegram", "include", None)
-    assert "Учесть" in (await event_queue.event_results([81]))[81]
-    await sql(sqlite_db, "INSERT INTO fin_tx_links VALUES (1,81,'receipt',1,'owner')")
-    assert await event_queue.event_results([81]) == {}
-    assert await event_review.review_events(CTX, ask, 1) == (0, 0)
-    await sql(sqlite_db, "INSERT INTO fin_accounts VALUES (1,'Mine','USD','mono:k1')")
-    await sql(sqlite_db, "INSERT INTO fin_transactions VALUES (1,1,'statement',:at,:day,50,'USD','shop',NULL)",
-              {"at": NOW, "day": TODAY})
-    ask.return_value = ('{"decision":"exclude","reason":"Дубликат"}', {})
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
-    assert await event_review.review_events(CTX, ask, 1) == (0, 0)
-    assert ask.await_count == 2
-    assert (await _body(sqlite_db))["tx_id"] == 1
-    assert "Исключить" in (await event_queue.event_results([81]))[81]
+    assert "secret message" not in str(messages) and "secret summary" not in str(messages)
+    await sql(sqlite_db, "UPDATE event_money SET amount=70")  # вход изменился: его берёт новое событие
+    assert await _review() == ((0, 0), {81})
+    assert len(await _handed()) == 2
 
 
-async def test_unknown_project_single_question_then_requeue(sqlite_db):
+async def test_unknown_project_single_question_then_requeue(sqlite_db, role):
     await _seed(sqlite_db, project="other")
-    ask = AsyncMock(return_value=ANSWER)
-    assert await event_review.review_events(CTX, ask, 3) == (1, 0)
+    assert await _review(3) == ((1, 0), set())
     assert (await _body(sqlite_db))["decision"] == "clarify"
     assert (await _body(sqlite_db, QUESTION))["delivery"] == "manual"
-    assert await event_review.review_events(CTX, ask, 3) == (0, 0)
-    ask.assert_not_awaited()
+    assert await _review(3) == ((0, 0), set())
+    assert await _handed() == []  # модель не нужна
     async with sqlite_db() as s:
         item = await s.get(InboxItemRow, 1)
         item.kv_receipt = {"project": "personal"}
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
-    assert (await _body(sqlite_db))["decision"] == "include"
+    assert await _review() == ((0, 0), {81})
+    assert len(await _handed()) == 1 and (await _body(sqlite_db))["decision"] == "clarify"  # прежнее, пока нет ответа
 
 
 @pytest.mark.parametrize(("case", "expected", "reason"), [
@@ -94,9 +106,8 @@ async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, ex
     source = "unlisted" if case == "other_source" else "telegram"
     meta = {"direction": "outgoing"} if case == "outgoing" else None
     await _seed(sqlite_db, project="other", source=source, meta=meta)
-    ask = AsyncMock()
-    assert await event_review.review_events(CTX, ask, 1) == (1, 0)
-    ask.assert_not_awaited()
+    assert await _review() == ((1, 0), set())
+    assert await store.rows() == []
     if case in ("answered", "changed_review"):
         assert (await clarifications.answer(81, {"answer": "Ответ по этому событию"}))["accepted"]
     if case == "changed_review":
@@ -124,9 +135,8 @@ async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, ex
 async def test_project_connectors_do_not_reach_review(sqlite_db, monkeypatch, source, meta):
     monkeypatch.setenv("VERANDA_PAYMENT_MAILBOX", "payments+1@example.invalid")
     await _seed(sqlite_db, project="personal", source=source, meta=meta)
-    ask = AsyncMock()
-    assert await event_review.review_events(CTX, ask, 2) == (0, 0)
-    ask.assert_not_awaited()
+    assert await _review(2) == ((0, 0), set())
+    assert await store.rows() == []
     assert not await _body(sqlite_db)
     assert not await _body(sqlite_db, QUESTION)
     assert not await deps.money_near(Decimal(50), "USD", NOW)
@@ -134,18 +144,30 @@ async def test_project_connectors_do_not_reach_review(sqlite_db, monkeypatch, so
     assert not await deps.linked_receipts(1)
 
 
-async def test_invalid_reply_retry_and_changed_route(sqlite_db):
+async def test_failed_review_waits_its_pause_and_changed_route_leaves_the_queue(sqlite_db, monkeypatch, role):
     await _seed(sqlite_db)
-    ask = AsyncMock(return_value=(json.dumps({"decision": "done"}), {}))
-    assert await event_review.review_events(CTX, ask, 2) == (0, 1)
-    assert "decision" not in await _body(sqlite_db)
+    real = event_review.question
 
-    async def reroute(_):
-        await sql(sqlite_db, "UPDATE inbox_items SET reaction='no_action'")
-        return ANSWER
+    async def broken(*_args):
+        raise RuntimeError("fixture")
 
-    assert await event_review.review_events(CTX, reroute, 2) == (0, 0)
-    assert "decision" not in await _body(sqlite_db)
+    monkeypatch.setattr(event_review, "question", broken)
+    assert await _review(2) == ((0, 1), set())
+    body = await _body(sqlite_db)
+    assert body["attempts"] == 1 and "decision" not in body
+    assert await _review(2) == ((0, 0), set())  # пауза после сбоя ещё идёт
+    for attempts in range(2, 9):  # предела попыток нет: после паузы событие берётся снова
+        body = await _body(sqlite_db)
+        async with sqlite_db() as s:
+            await repo.upsert(s, event_queue.KIND, "81", {**body, "at": (NOW - timedelta(days=30)).isoformat()})
+        assert await _review(2) == ((0, 1), set())
+        assert (await _body(sqlite_db))["attempts"] == attempts
+    async with sqlite_db() as s:
+        await repo.upsert(s, event_queue.KIND, "81", {**await _body(sqlite_db), "at": (NOW - timedelta(days=30)).isoformat()})
+    monkeypatch.setattr(event_review, "question", real)
+    await sql(sqlite_db, "UPDATE inbox_items SET reaction='no_action'")
+    assert await _review(2) == ((0, 0), set())
+    assert "decision" not in await _body(sqlite_db) and await store.rows() == []
 
 
 async def test_card_counts_only_exact_visible_event_ids(sqlite_db, monkeypatch):

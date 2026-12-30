@@ -4,9 +4,10 @@ from __future__ import annotations
 import re
 from collections import Counter
 from contextlib import contextmanager
+from datetime import timedelta
 
 import pytest
-from dashboard.console.financier import backlog_groups
+from dashboard.console.financier import backlog, backlog_groups
 from financier_support import NOW
 from sqlalchemy import event
 from test_financier_auto_rules import auto_db  # noqa: F401 — фикстура
@@ -18,6 +19,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстура clock
     clock,
 )
 from test_financier_by_code import (  # noqa: F401 — фикстура code_db
+    CTX,
     FEE,
     _half,
     _op,
@@ -93,7 +95,8 @@ async def test_each_decision_sees_the_ledger_as_it_is(code_db, clock, monkeypatc
 async def test_a_pass_reads_the_ledger_a_fixed_number_of_times(code_db, clock):  # noqa: F811
     """До FIN-10 журнал целиком читался 22 раза, до FIN-09 на проход уходило 2752 запроса."""
     await _ledger(code_db)
-    ask, _ = _model(DONE)
-    with _counted() as seen:
-        await _pass(clock, ask)
+    clock.now += timedelta(hours=1)
+    with _counted() as seen:  # один проход: что код не решил, он отдаёт роли движка и модели не ждёт
+        body = await backlog.backlog_pass(CTX, model=True)
+    assert body["result"]["pending"] == 2 and "failed" not in body["result"]
     assert seen["journal"] <= 6 and seen["all"] <= 1700

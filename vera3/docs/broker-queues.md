@@ -48,7 +48,7 @@
 
 | Ключ | Название | Кто вызывает |
 |---|---|---|
-| `agent.office` | Диспетчер | сервис `dispatcher`; разборы Финансиста из `financier/resume.py` |
+| `agent.office` | Диспетчер | сервис `dispatcher` |
 | `agent.office.finance` | Финансист | агент `finance` |
 | `agent.office.pm` | PM | `console/office_pm.py` |
 | `agent.office.qa` | ОТК | второй взгляд диспетчера (`DISPATCHER_SECOND_QUEUE`); проверка кода отключена ([office-qa.md](office-qa.md)) |

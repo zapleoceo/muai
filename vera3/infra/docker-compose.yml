@@ -729,7 +729,7 @@ services:
       VERA_FINANCE_SOURCES: "${VERA_FINANCE_SOURCES:-}"
       # Recompute the derived finance calendar after 02:00 ICT; 0 disables it.
       VERA_FINANCE_CALENDAR_NIGHTLY: "${VERA_FINANCE_CALENDAR_NIGHTLY:-1}"
-      FINANCE_FEED: "${FINANCE_FEED:-off}"
+      FINANCE_FEED: "${FINANCE_FEED:-on}"
       # Удаление молчащих регистраций (docs/office-lease-identity.md): off | dry_run (только числа в журнал) | on.
       OFFICE_FORGET_SESSIONS: "${OFFICE_FORGET_SESSIONS:-off}"
       PM_ENGINE: "${PM_ENGINE:-off}"
@@ -749,11 +749,10 @@ services:
       VERA_POSTER_CANDIDATES: "${VERA_POSTER_CANDIDATES:-}"
       FINANCE_EXPLAIN: "${FINANCE_EXPLAIN:-off}"
       # Чтение ручных записей Финансов (docs/finance-store.md): kv | shadow | pg_fallback.
-      FINANCE_READ: "${FINANCE_READ:-kv}"
-      FINANCE_INBOX: "${FINANCE_INBOX:-off}"
-      FINANCIER: "${FINANCIER:-off}"
-      FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
-      FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"
+      FINANCE_READ: "${FINANCE_READ:-pg_fallback}"
+      FINANCE_INBOX: "${FINANCE_INBOX:-on}"
+      FINANCIER: "${FINANCIER:-on}"
+      FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-on}"
       FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
       DATABASE_URL: postgresql+asyncpg://vera:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/vera
       TOKEN_SECRET: ${TOKEN_SECRET:?TOKEN_SECRET must be set}
@@ -909,10 +908,6 @@ services:
       VERA_POSTER_DIVIDEND_CATEGORIES: "${VERA_POSTER_DIVIDEND_CATEGORIES:-}"
       VERA_POSTER_PAYEE: "${VERA_POSTER_PAYEE:-}"
       VERA_POSTER_CANDIDATES: "${VERA_POSTER_CANDIDATES:-}"
-      FINANCIER: "${FINANCIER:-off}"
-      FINANCIER_BACKLOG: "${FINANCIER_BACKLOG:-off}"
-      FINANCIER_ENGINE: "${FINANCIER_ENGINE:-off}"
-      FINANCIER_NIGHT_HOUR: "${FINANCIER_NIGHT_HOUR:-3}"
       BROKER_URL: ${BROKER_URL:-}
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       DB_POOL_SIZE: "2"
