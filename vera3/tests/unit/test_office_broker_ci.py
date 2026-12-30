@@ -18,7 +18,6 @@ from test_office_broker_rework import _past, fresh_lines  # noqa: F401
 from test_office_self_pickup_broker import pickup  # noqa: F401
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.office.executors import (
-    broker_ci,
     broker_continue,
     broker_pr,
     broker_runs,
@@ -109,8 +108,6 @@ def github(monkeypatch, tmp_path) -> GitHub:
 
     monkeypatch.setattr(broker_runs, "open_pull_request", opened)
     monkeypatch.setattr(broker_runs, "handover_problem", fine)
-    monkeypatch.setattr(broker_runs, "release_target", target)
-    monkeypatch.setattr(broker_ci, "release_target", target)
     monkeypatch.setattr(broker_continue, "previous_pull", previous)
     return fake
 
@@ -163,15 +160,11 @@ async def test_release_is_asked_only_after_a_green_ci(sqlite_db, pickup, github)
     github.ci("success")
     await _look(github)
     await _look(github)
-    (request,) = await _messages(sqlite_db)
-    assert request.message_id == "office-release:101" and request.to_agent == OWNER
-    assert PR in request.body and SHA in request.body and NO_CI not in request.body
-    assert "Полный CI проверяется на дереве выпуска" in request.body
+    assert await _messages(sqlite_db) == []
     card = await _card(sqlite_db)
     assert card.note.startswith("CI исходного PR зелёный")
-    assert release_queue.queued(card) and release_queue.who(card) == OWNER  # CI-ожидание сменила очередь выпуска
+    assert release_queue.queued(card) and release_queue.who(card) == "office-release"
     assert sum(link.get("ref") == PR for link in card.refs) == 1
-    assert card.responsible != OWNER  # просьба о выпуске не меняет поле, дающее права
 
 
 @pytest.mark.parametrize("before, asked", [(None, True), ("vera3/shared/a.py", False)])
@@ -210,8 +203,8 @@ async def test_a_red_ci_with_an_unapplied_patch_goes_to_the_reviewer(sqlite_db, 
     _, broker = await _handed_in(sqlite_db)
     github.ci("failure")
     await _look(github)
-    (request,) = await _messages(sqlite_db)
-    assert request.to_agent == OWNER and "git apply --index" in request.body
+    assert await _messages(sqlite_db) == []
+    assert "Нужно применить служебный патч" in (await _card(sqlite_db)).note
     assert (await _past(sqlite_db)).reworks == 0 and len(broker.submitted) == 1
     assert (await _card(sqlite_db)).note.startswith("CI красный до применения патча")
 
@@ -254,8 +247,9 @@ async def test_master_is_merged_before_the_first_return(sqlite_db, pickup, githu
     assert past.handed.sha == MERGED and past.submitted
     github.ci("success", MERGED)
     await _look(github)
-    (request,) = await _messages(sqlite_db)
-    assert MERGED in request.body and (await _past(sqlite_db)).reworks == 0
+    assert await _messages(sqlite_db) == []
+    assert (await _past(sqlite_db)).handed.sha == MERGED
+    assert release_queue.queued(await _card(sqlite_db)) and (await _past(sqlite_db)).reworks == 0
 
 
 async def test_red_after_the_merge_is_returned_without_another_merge(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -290,9 +284,9 @@ async def test_no_finished_run_is_not_red_and_not_forever(sqlite_db, pickup, git
     assert past.submitted and past.reworks == 0 and await _messages(sqlite_db) == []
     await _time_is_up(sqlite_db)
     await _look(github)
-    (request,) = await _messages(sqlite_db)
-    assert request.message_id == "office-release:101" and NO_CI in request.body
-    assert not release_queue.queued(await _card(sqlite_db))
+    assert await _messages(sqlite_db) == []
+    assert release_queue.queued(await _card(sqlite_db))
+    assert NO_CI in (await _card(sqlite_db)).note
 
 
 async def test_a_cancelled_run_does_not_hide_the_finished_one(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -300,8 +294,8 @@ async def test_a_cancelled_run_does_not_hide_the_finished_one(sqlite_db, pickup,
     github.ci("success")
     github.ci("cancelled")
     await _look(github)
-    (request,) = await _messages(sqlite_db)
-    assert NO_CI not in request.body
+    assert await _messages(sqlite_db) == []
+    assert NO_CI not in (await _card(sqlite_db)).note
 
 
 async def test_a_new_sha_replaces_the_awaited_one(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -313,8 +307,8 @@ async def test_a_new_sha_replaces_the_awaited_one(sqlite_db, pickup, github) -> 
     assert card.waiting_reason.endswith(MERGED[:7]) and (await _past(sqlite_db)).reworks == 0
     github.ci("success", MERGED)
     await _look(github)
-    (request,) = await _messages(sqlite_db)
-    assert MERGED in request.body
+    assert await _messages(sqlite_db) == []
+    assert release_queue.queued(await _card(sqlite_db))
 
 
 async def test_a_taken_card_is_left_alone(sqlite_db, pickup, github) -> None:  # noqa: F811
@@ -362,8 +356,7 @@ async def test_a_project_without_a_known_ci_keeps_manual_review(sqlite_db, picku
     monkeypatch.setenv(broker_pr.REPOS_ENV, "office=elsewhere/thing")
     assert full_ci("office", "https://github.com/elsewhere/thing/pull/1", SHA) is None
     await _handed_in(sqlite_db)
-    (request,) = await _messages(sqlite_db)
-    assert request.message_id == "office-release:101"
+    assert await _messages(sqlite_db) == []
     card = await _card(sqlite_db)
     assert card.status == "blocked" and card.waiting_until is None and not release_queue.queued(card)
 
@@ -403,8 +396,7 @@ async def test_a_wait_for_the_owner_is_not_replaced(sqlite_db, pickup, github) -
     await _finish(ex, broker)
     card = await _card(sqlite_db)
     assert (card.status, card.waiting_reason) == ("blocked", "решение")
-    (request,) = await _messages(sqlite_db)
-    assert request.message_id == "office-release:101"
+    assert await _messages(sqlite_db) == []
 
 
 @pytest.mark.parametrize(("code", "said", "headers"), [

@@ -8,7 +8,7 @@
 - `room_task_qa_submit` только сдаёт PR в выпуск. Его ведёт `qa_submit.hand_in`: под арендой держателя пишет в журнал
   запись `metadata_updated` с `action=pr_handed_in` (репозиторий, PR, SHA) и добавляет ссылку на PR в `refs` карточки.
   По записи PR находит [автовыпуск](office-auto-release.md), по ссылке его узнают доска и письма CI. Ответ всегда
-  `qa_not_required`; поле `release` есть, если для PR действует правило `OFFICE_AUTO_RELEASE`. Событий `qa_required`,
+  `qa_not_required`; поле `release` есть, если у репозитория PR есть правило выпуска (все известные репозитории). Событий `qa_required`,
   `qa_submitted`, `qa_running`, `qa_fallback`, `qa_rejected` сдача не создаёт. Сдать можно PR репозитория проекта карточки
   или PR, уже указанный в её `refs`; личные карточки и чужие PR получают `qa_not_required` без записи о версии.
   Сдача через `task_update` со `state=review` и ссылкой на PR последней в `refs` работает как прежде.

@@ -47,7 +47,7 @@ SLOT_BUSY = ("busy", "returned_busy", *QUOTA_RETURNS)
 HUMAN_REOPEN = ("unblocked", "start_approved")
 #: сданный PR вернул исполнителю красный CI (broker_ci.py): предложения начинаются заново
 CI_RED = "ci_red"
-#: замечания проверяющего к сданному PR пришли сообщением (broker_release_queue.py): так же начинают заново
+#: замечания проверяющего к сданному PR пришли сообщением (auto_release/queue.py): так же начинают заново
 REVIEW_REMARK = "review_remark"
 GAVE_UP = "Автоподбор исполнителя брокера остановлен: "
 
