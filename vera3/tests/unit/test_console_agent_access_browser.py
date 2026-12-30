@@ -243,9 +243,10 @@ async def test_role_contains_calls_and_only_readers_have_switches(served, chromi
                        connector_reader=key != TOOL)
             return row
 
-        async def answer(self, route):
+        async def answer(self, route) -> None:
             if route.request.method != "GET":
-                return await super().answer(route)
+                await super().answer(route)
+                return
             await route.fulfill(json={
                 "connectors": [{"id": "vera/memory", "title": "Память", "enabled": True, "state": "ok"}],
                 "subjects": [self.subject(ROLE, "Секретарь"), self.subject(TOOL, "Диспетчер"),
