@@ -10,7 +10,7 @@ class OwnerChallenge(RuntimeError):
     pass
 
 
-def stop_challenge(*args: object, **kwargs: object) -> str:
+def stop_challenge(*_args: object, **_kwargs: object) -> str:
     raise OwnerChallenge("Complete the Instagram check in the Instagram app")
 
 

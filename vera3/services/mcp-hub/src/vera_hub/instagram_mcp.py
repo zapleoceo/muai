@@ -64,6 +64,7 @@ class InstagramConnector(StdioTools):
     async def call_tool(
         self, name: str, args: dict[str, Any], params: dict[str, Any]
     ) -> dict[str, Any]:
+        del params  # StdioTools supplies the request envelope. Only validated tool arguments reach the provider.
         try:
             if name not in PARAMS:
                 raise ValueError
