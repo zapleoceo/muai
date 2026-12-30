@@ -1,6 +1,6 @@
 import { fullPersona } from "./agent-fields.js";
 /** Агенты: шаблоны, форма сотрудника (версии в штатной базе Веры) и разовое задание Брокеру. */
-import {h,sub,box,span,button,dialogSheet,hide,modal,form,label,input,select,toast,api} from "../kit.js";
+import {h,sub,box,span,button,dialogSheet,hide,form,label,input,select,toast,api} from "../kit.js";
 
 const presets=[
   ["atlas","Атлас","Координация","Разбери входящие задачи. Расставь приоритеты, укажи зависимости и предложи следующий шаг по каждой задаче."],
@@ -12,6 +12,11 @@ const presets=[
 export const templates=presets.map(([agent_def_id,name,zone,persona])=>({agent_def_id,name,zone,persona}));
 const slug=s=>s.toLowerCase().replace(/[а-яё]/g,c=>("a b v g d e e zh z i y k l m n o p r s t u f h ts ch sh sch _ y _ e yu ya".split(" "))["абвгдеёжзийклмнопрстуфхцчшщъыьэюя".indexOf(c)]).replace(/[^a-z0-9]+/g,"-").replace(/^[^a-z]+|[-]+$/g,"").slice(0,56);
 let editorVersion=0;
+function closeOnRoute(editor){
+  const dialog=editor.closest("dialog"), close=()=>dialog.close();
+  window.addEventListener("hashchange",close,{once:true});
+  dialog.addEventListener("close",()=>window.removeEventListener("hashchange",close),{once:true});
+}
 export function editAgent(ctx,a={}, {stayInList=false}={}){
   const editing=!!a.version, name=input("Например, Ирис",{value:a.name||"",required:true,maxLength:128});
   const owner=ctx.windows.get(ctx.focus()), section=owner?.section, route=location.hash, version=++editorVersion;
@@ -67,10 +72,7 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
     label("Промпт агента",persona),
     label("Модель Брокера",model),free,h("label",{class:"row check"},active,"Активировать агента"),hint,
     editing&&sub("Процессы этого агента со следующего этапа возьмут новую версию.")));
-  const dialog=editor.closest("dialog");
-  const closeOnRoute=()=>dialog.close();
-  window.addEventListener("hashchange",closeOnRoute,{once:true});
-  dialog.addEventListener("close",()=>window.removeEventListener("hashchange",closeOnRoute),{once:true});
+  closeOnRoute(editor);
   function fill(){
     const options=catalog.filter(m=>m.eligible&&m.offered!==false).map(m=>[m.id,m.id]);
     const kept=catalog.some(m=>m.id===a.model&&m.eligible);
@@ -94,14 +96,17 @@ export function editAgent(ctx,a={}, {stayInList=false}={}){
   name.focus();
 }
 export function run(ctx,a){
-  const prompt=h("textarea",{rows:6,required:true,maxLength:20000,placeholder:"Опишите задание и добавьте входные данные"});
+  const prompt=h("textarea",{rows:6,required:true,autofocus:true,maxLength:20000,placeholder:"Опишите задание и добавьте входные данные"});
   const priority=select([["interactive","Сразу"],["batch","В общей очереди"]],"interactive");
+  const owner=ctx.windows.get(ctx.focus()), section=owner?.section, route=location.hash;
   let request_id=crypto.randomUUID();
   prompt.oninput=priority.onchange=()=>request_id=crypto.randomUUID();
-  modal("Задание для "+a.name,form("Запустить",async close=>{
+  const editor=dialogSheet("Задание для "+a.name,form("Запустить",async close=>{
     const event=await api("department/manual",{agent:a.agent_def_id,prompt:prompt.value,version:a.version,priority:priority.value,request_id});
-    if(!close())return;
+    const current=ctx.windows.get(ctx.focus())===owner&&owner?.section===section&&location.hash===route;
+    if(!close()||!current)return;
     ctx.dispatchFilter="";ctx.dispatchSource="";ctx.dispatchOpen=event.id;ctx.open("team","dispatch");
   },label("Задание",prompt),label("Приоритет",priority),sub(a.model+" · версия "+a.version),
     box("note",ctx.inputSummary(a)+" Агент сможет вызвать назначенные инструменты. Ход работы и результат появятся в «Событиях».")));
+  closeOnRoute(editor);
 }

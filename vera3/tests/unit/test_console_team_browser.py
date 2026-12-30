@@ -261,6 +261,28 @@ async def test_directory_map_and_passports(served, chromium, monkeypatch, width)
     await shot(page, f"{width}-agent-map")
     await content.locator("[data-profile=junior]").click()
     await panel.locator(".ag-facts").get_by_text("Атлас").wait_for()
+    assign = panel.get_by_role("button", name="Дать задание")
+    assignment = page.get_by_role("dialog", name="Задание для Редактор", exact=True)
+    path = "**/api/department/manual"
+    await page.route(path, lambda route: route.fulfill(json={"id": "mock-assignment"}))
+    await assign.click()
+    prompt = assignment.get_by_label("Задание", exact=True)
+    await expect(prompt).to_be_focused()
+    await page.keyboard.press("Escape")
+    await expect(assignment).to_be_hidden()
+    await expect(assign).to_be_focused()
+    await assign.click()
+    await prompt.fill("Собери выжимку")
+    await assignment.get_by_label("Приоритет").select_option("batch")
+    async with page.expect_response(path) as submitted:
+        await assignment.get_by_role("button", name="Запустить", exact=True).click()
+    request = (await submitted.value).request
+    assert request.method == "POST"
+    payload = request.post_data_json
+    assert re.fullmatch(r"[0-9a-f-]{36}", payload.pop("request_id"))
+    assert payload == {"agent": "junior", "prompt": "Собери выжимку", "priority": "batch", "version": child["version"]}
+    await expect(assignment).to_be_hidden()
+    await expect(page).to_have_url(re.compile("#dispatch$"))
     assert problems == []
 
 

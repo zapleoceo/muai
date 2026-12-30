@@ -1363,13 +1363,56 @@ async def test_architect_preset_uses_common_schedule_editor(served, chromium, wi
     assert body["steps"][0]["read_only"]
     assert "IT STEP" in body["steps"][0]["prompt"]
     await form.wait_for(state="hidden")
-    assert not problems
+
+    await page.get_by_role("button", name="Изменить", exact=True).click()
+    editor = page.get_by_role("dialog", name="Настройка процесса", exact=True)
+    title = editor.get_by_label("Название", exact=True)
+    await playwright.expect(title).to_be_focused()
+    await playwright.expect(title).to_have_value("Утренняя планёрка")
+    await title.fill("Утренний обзор")
+    archive = editor.get_by_role("button", name="В архив", exact=True)
+    save = editor.get_by_role("button", name="Сохранить процесс")
+    confirm = page.get_by_role("dialog", name="Архивировать?", exact=True)
+    path = "**/studio/plans/morning"
+    saving, resume = asyncio.Event(), asyncio.Event()
+
+    async def reject_edit(route):
+        saving.set()
+        await resume.wait()
+        await route.fulfill(status=409, json={"detail": "Процесс изменился"})
+
+    await page.route(path, reject_edit, times=1)
+    await save.click()
+    try:
+        await asyncio.wait_for(saving.wait(), timeout=5)
+        await playwright.expect(archive).to_be_disabled()
+        await archive.evaluate("button => button.click()")
+        await playwright.expect(confirm).to_be_hidden()
+    finally:
+        resume.set()
+    await playwright.expect(editor.get_by_text("Процесс изменился", exact=True)).to_be_visible()
+    await playwright.expect(archive).to_be_enabled()
+    await archive.click()
+    await confirm.get_by_role("button", name="Отмена", exact=True).click()
+    await playwright.expect(confirm).to_be_hidden()
+    await playwright.expect(title).to_have_value("Утренний обзор")
+    async with page.expect_response(path) as update:
+        await save.click()
+    response = await update.value
+    assert response.ok and response.request.method == "POST"
+    body = response.request.post_data_json
+    assert body["title"] == "Утренний обзор" and body["rev"] == 1
+    assert body["steps"][0]["prompt"] == "Сводка"
+    await playwright.expect(editor).to_be_hidden()
+    await playwright.expect(page).to_have_url(re.compile("#flows$"))
+    assert not [problem for problem in problems if not problem.endswith("409 (Conflict)")]
 
 
-async def test_late_new_process_save_stays_in_the_selected_section(served, chromium):
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "edit"])
+async def test_late_process_save_stays_in_the_selected_section(served, chromium, existing):
     page, problems = await open_console(chromium, served, 1280, "#flows")
-    await page.get_by_role("button", name="Новый процесс", exact=True).click()
-    form = page.get_by_role("dialog", name="Новый процесс", exact=True)
+    await page.get_by_role("button", name="Изменить" if existing else "Новый процесс", exact=True).click()
+    form = page.get_by_role("dialog", name="Настройка процесса" if existing else "Новый процесс", exact=True)
     title = form.get_by_label("Название", exact=True)
     await playwright.expect(title).to_be_focused()
     await title.fill("Разовый обзор")
@@ -1377,7 +1420,7 @@ async def test_late_new_process_save_stays_in_the_selected_section(served, chrom
     await form.get_by_placeholder("Что сотрудник должен сделать и вернуть?").fill("Собери выжимку")
 
     saving, resume = asyncio.Event(), asyncio.Event()
-    path = re.compile(r"/studio/plans/[0-9a-f-]+$")
+    path = re.compile(r"/studio/plans/morning$" if existing else r"/studio/plans/[0-9a-f-]+$")
 
     async def delayed_save(route):
         saving.set()
@@ -1397,7 +1440,7 @@ async def test_late_new_process_save_stays_in_the_selected_section(served, chrom
     response = await pending.value
     assert response.ok
     body = response.request.post_data_json
-    assert body["title"] == "Разовый обзор" and body["rev"] == 0
+    assert body["title"] == "Разовый обзор" and body["rev"] == int(existing)
     assert body["trigger"] == "manual" and not body["enabled"]
     await page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     await playwright.expect(page).to_have_url(re.compile("#approvals$"))
@@ -1452,7 +1495,7 @@ async def test_schedule_tells_when_the_server_planner_is_off(served, chromium, p
         await off.wait_for()
         assert await content.get_by_text("Следующий запуск ·").count() == 0
         await content.get_by_role("button", name="Настроить", exact=True).click()
-        await window(page, "team").locator(".inspector").get_by_text(
+        await page.get_by_role("dialog", name="Настройка процесса", exact=True).get_by_text(
             "Плановые запуски на этом сервере выключены").wait_for()
         await page.keyboard.press("Escape")
     # запуск вручную доступен в любом случае
