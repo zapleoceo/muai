@@ -57,6 +57,7 @@ class Verified:
     skip: str | None
     jobs: tuple[str, ...] = ()
     mark_proof: dict[str, Any] | None = None
+    outside: str | None = None
 
 
 def mode() -> str:
@@ -78,7 +79,8 @@ async def _verify(http: httpx.AsyncClient, ci: CiMail) -> Verified:
     prs = run.pr_numbers or await ci_github.prs_of_run(http, run)
     if await ci_resolve.already_shipped(http, run, prs):
         return Verified(run, prs, RESOLVED)
-    return Verified(run, prs, None, await ci_github.failed_jobs(http, run))
+    jobs, outside = await ci_github.failed_jobs(http, run)
+    return Verified(run, prs, None, jobs, outside=outside)
 
 
 def _concerns(card, verified: Verified, wanted: set[str], revision: dict | None) -> bool:
@@ -103,7 +105,7 @@ def _incident(v: Verified) -> bool:
 
 async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: bool,
                  ) -> tuple[str, list[str], str | None]:
-    text = ci_rules.summary(v.run, v.prs, v.jobs)
+    text = ci_rules.summary(v.run, v.prs, v.jobs, v.outside)
     data = {"repo": v.run.repo, "run_id": v.run.run_id, "run_attempt": v.run.run_attempt,
             "head_sha": v.run.head_sha, "workflow": v.run.workflow_id, "prs": list(v.prs), "jobs": list(v.jobs)}
     wanted = ci_rules.targets(v.run, v.prs)
@@ -143,13 +145,13 @@ async def _route(s: AsyncSession, v: Verified, key: str, now: datetime, dry: boo
     if not _incident(v):
         return "ignored", [], "branch_without_card"
     row = await repo.open_card(
-        s, task_id=ci_rules.task_id_for(v.run, v.prs), title=ci_rules.card_title(v.run, v.prs),
+        s, task_id=ci_rules.task_id_for(v.run, v.prs), title=ci_rules.card_title(v.run, v.prs, v.outside),
         project=ci_rules.project_of(v.run.repo), refs=ci_rules.card_refs(v.run, v.prs),
-        next_action=ci_rules.next_action(v.run), now=now)
+        next_action=ci_rules.next_action(v.run, v.outside), now=now)
     if row is None:  # IT STEP ведётся только в Jira: письмо обработано без карточки
         return "ignored", [], JIRA_ONLY_REASON
     event = await repo.mark_failure(s, row, key=key, text=text, data=data, to_agent=None)
-    await repo.prepare_ci(row, event, f"{text}\n{ci_rules.next_action(v.run)}")
+    await repo.prepare_ci(row, event, f"{text}\n{ci_rules.next_action(v.run, v.outside)}")
     return "card_opened", [row.task_id], None
 
 

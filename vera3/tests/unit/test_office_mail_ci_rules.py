@@ -171,3 +171,19 @@ def test_a_failure_after_the_merge_names_the_commit_to_revert():
     assert command in summary(run(event="push", head_branch="master"), (191,), ("deploy",))
     assert command not in summary(run(), (191,), ("deploy",))
     assert command not in summary(run(event="push", head_branch="fix/duet"), (), ("deploy",))
+
+
+@pytest.mark.asyncio
+async def test_stop_the_change_did_not_cause_is_not_offered_for_revert():
+    jobs = [{"name": "deploy", "conclusion": "failure", "steps": [
+        {"name": "Правка ни при чём: мало места на диске", "conclusion": "success"}]}]
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={"jobs": jobs}))
+    merged = run(event="push", head_branch="master")
+    async with ci_github.client(transport) as http:
+        names, outside = await ci_github.failed_jobs(http, merged)
+    text = summary(merged, (191,), names, outside)
+    assert (names, outside) == (("deploy",), "мало места на диске")
+    assert "мало места на диске" in text and "Отменять правку не нужно" in text
+    assert not any(word in text for word in ("Упал CI", "git revert"))
+    assert card_title(merged, (191,), outside).startswith("Выкладка остановилась, правка ни при чём")
+    assert "Правку не отменять" in next_action(merged, outside)
