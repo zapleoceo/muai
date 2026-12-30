@@ -1,0 +1,127 @@
+"""The owner hears once about a BEER AI edition that broke, and nothing about a quality skip."""
+from __future__ import annotations
+
+import pytest
+from dashboard.console.department import editor_alert
+from dashboard.console.studio_team import scheduler
+from dashboard.console.studio_team import state as st
+from editor_kit import CAPTION, EDITION, PLANNED, install
+from sqlalchemy import select
+from vera_shared.beer_ai import CHANNEL, post_key
+from vera_shared.db.engine import get_session
+from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.owner_mail import box
+
+pytestmark = pytest.mark.asyncio
+SOON, LATE = "2026-12-26T04:30:00+00:00", "2026-12-26T07:30:00+00:00"
+MIDNIGHT, NEXT_DAY = "2026-12-26T17:15:00+00:00", "2026-12-27T05:00:00+00:00"
+
+
+async def told() -> list[str]:
+    async with get_session() as db:
+        return [body["plain"] for body in await db.scalars(select(Item.body).where(Item.kind == box.KIND))]
+
+
+async def run(state: str) -> None:
+    await st.put("run", "r", {"plan": editor_alert.PLAN, "state": state, "at": PLANNED.isoformat(),
+                              "scheduled_at": PLANNED.isoformat()})
+
+
+async def cover(state: str = "ready") -> None:
+    await st.put("editor_cover", EDITION, {"edition": EDITION, "state": state, "at": SOON})
+
+
+async def post(state: str, **values: str) -> None:
+    await st.put("editor_post", post_key(EDITION, CHANNEL), {
+        "edition": EDITION, "target": CHANNEL, "caption": CAPTION, "state": state, "at": SOON, **values})
+
+
+@pytest.mark.parametrize(("run_state", "cover_state", "post_state", "values", "now", "trouble"), [
+    ("failed", None, None, {}, SOON, editor_alert.NOT_WRITTEN),
+    ("done", "ready", None, {}, SOON, editor_alert.NOT_WRITTEN),
+    ("done", "failed", "queued", {}, SOON, editor_alert.NO_COVER),
+    ("done", "ready", "failed", {"error": "Telegram: revoked"}, SOON, editor_alert.NOT_SENT),
+    ("done", "ready", "failed", {"error": "Telegram: expired", "delivery": "approved"}, SOON, editor_alert.NOT_SENT),
+    ("done", "ready", "failed", {"error": "Telegram: failed", "delivery": "pending"}, SOON, editor_alert.NOT_SENT),
+    ("done", "ready", "failed", {"error": "Telegram: revoked", "delivery": "pending"}, SOON, editor_alert.NOT_SENT),
+    ("done", "ready", "queued", {"error": "Хаб не подтвердил операцию"}, MIDNIGHT, editor_alert.NOT_SENT),
+    ("done", "ready", "preparing", {}, MIDNIGHT, editor_alert.UNCLEAR),
+    ("done", "ready", "unconfirmed", {}, SOON, editor_alert.UNCLEAR),
+    ("done", "ready", "queued", {"error": "Хаб не подтвердил операцию"}, LATE, editor_alert.DELAYED),
+])
+async def test_broken_edition_is_told_once(sqlite_db, monkeypatch, run_state, cover_state, post_state, values, now, trouble):
+    install(monkeypatch, now)
+    await run(run_state)
+    if cover_state:
+        await cover(cover_state)
+    if post_state:
+        await post(post_state, **values)
+    for _ in range(3):
+        await editor_alert.check()
+    [message] = await told()
+    assert message.startswith("\n".join(trouble))
+
+
+@pytest.mark.parametrize(("run_state", "post_state", "values", "now"), [
+    ("done", None, {}, LATE),  # no worthy news
+    ("running", None, {}, SOON),
+    ("cancelled", None, {}, SOON),
+    ("done", "sent", {}, LATE),
+    ("done", "prepared", {}, SOON),
+    ("done", "failed", {"error": "Telegram: cancelled"}, SOON),
+    ("done", "failed", {"error": "Telegram: expired", "delivery": "pending"}, SOON),
+    ("done", "prepared", {"delivery": "pending"}, MIDNIGHT),  # the buttons are in front of him
+    ("failed", None, {}, NEXT_DAY),
+])
+async def test_silence(sqlite_db, monkeypatch, run_state, post_state, values, now):
+    install(monkeypatch, now)
+    await run(run_state)
+    if post_state:
+        await cover()
+        await post(post_state, **values)
+    await editor_alert.check()
+    assert await told() == []
+
+
+@pytest.mark.parametrize(("run_state", "cover_state", "post_state"), [
+    ("failed", None, None), ("done", "ready", None), ("done", "failed", "queued"),
+    ("done", "ready", "failed"), ("done", "ready", "unconfirmed"), ("done", "ready", "queued")])
+async def test_channel_not_switched_on_is_silent(sqlite_db, monkeypatch, run_state, cover_state, post_state):
+    install(monkeypatch, LATE)
+    monkeypatch.delenv("BEER_AI_CHANNEL_ID")
+    await run(run_state)
+    if cover_state:
+        await cover(cover_state)
+    if post_state:
+        await post(post_state)
+    await editor_alert.check()
+    assert await told() == []
+
+
+@pytest.mark.parametrize(("early", "message"), [
+    (("queued",), editor_alert.DELAYED), (("unconfirmed",), editor_alert.UNCLEAR),
+    (("queued", "unconfirmed"), editor_alert.DELAYED)])
+async def test_one_early_message_and_one_about_the_failure(sqlite_db, monkeypatch, early, message):
+    install(monkeypatch, LATE)
+    await run("done")
+    await cover()
+    for state in (*early, "failed", *early):
+        await post(state, error="Telegram: failed")
+        for _ in range(2):
+            await editor_alert.check()
+    titles = sorted(text.split("\n")[0] for text in await told())
+    assert titles == sorted([message[0], editor_alert.FAILED])
+
+
+async def test_failure_of_an_earlier_week_is_not_told_today(sqlite_db, monkeypatch):
+    install(monkeypatch, "2027-01-02T04:30:00+00:00")
+    await run("failed")
+    await editor_alert.check()
+    assert await told() == []
+
+
+async def test_studio_loop_runs_the_check(sqlite_db, monkeypatch):
+    install(monkeypatch, SOON)
+    await run("failed")
+    await scheduler.tick(schedule=False)
+    assert len(await told()) == 1
