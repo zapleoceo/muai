@@ -80,7 +80,8 @@ def result_text(text: str, limit: int = TELEGRAM_MAX_CHARS) -> str:
     return body if len(body) <= limit else body[:limit - 1] + "…"
 
 
-async def _about(task_id: str, body: str, ending: str = "", mark: str = DONE) -> tuple[str, str]:
+async def _about(task_id: str, body: str, ending: str = "", mark: str = DONE, *,
+                 authored: bool = False) -> tuple[str, str]:
     """HTML и простой текст с номером карточки. `ending` — конец строки, когда ответа `body` нет.
 
     Вид тот же, что у отчёта Офиса о закрытии: разбор входящих узнаёт по нему эхо своего бота."""
@@ -93,7 +94,7 @@ async def _about(task_id: str, body: str, ending: str = "", mark: str = DONE) ->
         body = (f"Просьба «{title}» " if title else "Просьба ") + ending
     # Номер — первое событие карточки; у закрытой карточки событие есть всегда.
     html, plain, _ = numbered_message(mark + result_text(body, TELEGRAM_MAX_CHARS - FOOTER_CHARS),
-                                      help_room(), task_id, number or 0, None)
+                                      help_room(), task_id, number or 0, None, authored=authored)
     return html, plain
 
 
@@ -105,6 +106,7 @@ async def _compose(row: VoiceCommandRow) -> tuple[str, str] | None:
         return await _about(task_id, "", "закрыта, но ответа исполнитель не оставил. Подробности в карточке.")
     _, note, owner_result = found
     said = clean_protocol(owner_result)
+    authored = bool(said)
     if confirms_preliminary(note):
         if confirmable(row.source):
             return None
@@ -123,7 +125,7 @@ async def _compose(row: VoiceCommandRow) -> tuple[str, str] | None:
             return await _about(task_id, "", "не получилась: свежие данные проверить не удалось. "
                                 "Подробности в карточке. Повтори просьбу, и я посмотрю заново.", mark="")
         said = f"{said} {NOT_FRESH}"
-    return await _about(task_id, said, "закрыта. Подробности в карточке.")
+    return await _about(task_id, said, "закрыта. Подробности в карточке.", authored=authored)
 
 
 async def deliver_result(send: Send, row: VoiceCommandRow, now: datetime) -> bool:

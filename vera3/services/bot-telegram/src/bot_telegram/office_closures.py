@@ -5,6 +5,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from html import escape
 
 from vera_shared.room import office_closures
 from vera_shared.room.office_closures import Card
@@ -14,6 +15,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from bot_telegram.message_style import card as styled
 from bot_telegram.message_style import link
+from bot_telegram.office_links import result_body
 
 log = logging.getLogger(__name__)
 PASS_S = 10
@@ -29,7 +31,8 @@ def _open(card: Card) -> str:
 
 
 def done_html(card: Card) -> str:
-    return (f"{styled('Ваше поручение выполнено', blocks=[card.words, 'Действий от вас не требуется.'])}"
+    words = result_body(card.words)[0] if card.authored else escape(card.words, quote=False)
+    return (f"{styled('Ваше поручение выполнено')}\n\n{words}\n\nДействий от вас не требуется."
             f"\n\n{link('Результат в Пульте', task_link(card.task_id))}")
 
 

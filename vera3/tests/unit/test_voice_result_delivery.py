@@ -13,6 +13,7 @@ from vera_shared.db.models_voice import VoiceCommandRow
 from vera_shared.inbox.runtime_rapid import markers
 from vera_shared.room import tasks
 from vera_shared.voice_help import delivery_claim, result_state
+from vera_shared.voice_help.chat_echo import visible_text
 from vera_shared.voice_help.preliminary import handoff_text
 from vera_shared.voice_help.result_state import PENDING, RESULT_MAX_ERRORS
 from vera_shared.voice_help.send_policy import REPEAT_NOTE
@@ -107,6 +108,23 @@ async def test_owner_gets_owner_result_and_never_the_technical_note(note):
     assert re.fullmatch(r"✅ Бот снова отвечает\. Перезапускать ничего не нужно\.\n\n№[1-9]\d*", visible)
     assert _is_own_echo(visible)
     assert (await queue_row("vc-help1")).help_state == "closed"
+
+
+@uses_db
+async def test_linked_result_keeps_visible_echo_and_technical_card_separate():
+    opened, _ = await _opened()
+    await _finish("не показывать", owner_result="Проверьте [отчёт & даты](https://example.org/a?x=1&y=2).")
+    send = AsyncMock(return_value=72)
+    await help_worker.track_help(send, opened + timedelta(minutes=1))
+    await help_worker.track_help(send, opened + timedelta(minutes=2))
+    send.assert_awaited_once()
+    html, plain = send.await_args.args
+    assert '<a href="https://example.org/a?x=1&amp;y=2">отчёт &amp; даты</a>' in html
+    assert f'href="https://my.zapleo.com/#task:{ROOM}:{TASK}"' in html
+    assert visible_text(html) == _visible(plain)
+    assert re.fullmatch(r"✅ Проверьте отчёт & даты\.\n\n№[1-9]\d*", visible_text(html))
+    assert _is_own_echo(visible_text(html))
+    assert (await queue_row("vc-help1")).source["result_message_id"] == 72
 
 
 @uses_db

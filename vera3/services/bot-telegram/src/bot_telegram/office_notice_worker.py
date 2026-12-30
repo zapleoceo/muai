@@ -34,7 +34,7 @@ async def send_next_notice(send: Callable[[str, str], Awaitable[int]], since: da
         await settle_notice(event_id, "rejected")
         return True
     try:
-        html, plain, _ = numbered_message(body, "main", task_id, number, original)
+        html, plain, _ = numbered_message(body, "main", task_id, number, original, authored=True)
         receipt = await send(html, plain)
     except Exception as exc:
         # Only an explicit definite rejection may be permitted again by the coordinator.
