@@ -126,9 +126,18 @@ async def test_poll_snapshot_shares_and_invalidates_on_a_journal_event(
     snapshot, read = PollRead[int](ttl=ttl), Slow()
     first = asyncio.create_task(snapshot.get(read))
     await read.running(1)
+    # The second poll reads its cursor from SQLite before it joins the running
+    # computation. Yielding a fixed number of times can release the first early.
+    joined = asyncio.Event()
+    get = snapshot._read.get
+
+    async def joining(revision, build):
+        joined.set()
+        return await get(revision, build)
+
+    monkeypatch.setattr(snapshot._read, "get", joining)
     second = asyncio.create_task(snapshot.get(read))
-    for _ in range(50):
-        await asyncio.sleep(0)
+    await asyncio.wait_for(joined.wait(), timeout=5)
     read.free.set()
     assert await asyncio.gather(first, second) == [1, 1]
     assert await snapshot.get(read) == again
