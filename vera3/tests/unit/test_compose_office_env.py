@@ -72,13 +72,13 @@ def test_broker_executor_settings_are_opt_in_and_only_on_bot():
 
 def test_broker_autoscale_is_off_by_default_and_only_on_bot() -> None:
     services = _services()
-    defaults = {"AUTOSCALE": "off", "SCALE_MAX": "4", "RUN_QUOTA": "", "RUN_PEAK_MB": "",
+    defaults = {"AUTOSCALE": "off", "SCALE_MAX": "4", "RUN_PEAK_MB": "",
                 "HOST_RESERVE_MB": ""}
     for key, default in defaults.items():
         name = f"OFFICE_BROKER_{key}"
         assert services["bot-telegram"]["environment"][name] == "${" + name + ":-" + default + "}"
         others = {k for k, s in services.items() if name in (s.get("environment") or {})} - {"bot-telegram"}
-        assert others == (set(OFFICE) - {"bot-telegram"} if key == "RUN_QUOTA" else set())
+        assert not others
 
 
 def test_single_file_probe_is_only_exposed_to_dashboard_and_defaults_off() -> None:
@@ -106,7 +106,7 @@ def test_pm_switch_is_the_same_everywhere_and_off_by_default() -> None:
 def test_self_pickup_reaches_every_office_process_and_can_be_emptied() -> None:
     services = _services()
     for name in ("mcp", "bot-telegram", "dashboard", "dispatcher"):
-        assert services[name]["environment"]["OFFICE_SELF_PICKUP"] == "${OFFICE_SELF_PICKUP-muai}"
+        assert services[name]["environment"]["OFFICE_SELF_PICKUP"] == "${OFFICE_SELF_PICKUP-muai,academy}"
 
 
 def test_every_inbox_process_knows_our_bot_ids() -> None:
@@ -124,9 +124,9 @@ def test_every_service_that_checks_the_telegram_grant_knows_the_client() -> None
         assert None not in values.values() and len(set(values.values())) == 1, (key, values)
 
 
-def test_every_process_that_gives_cards_has_the_same_estimate_of_a_card() -> None:
+def test_processes_do_not_predict_subscription_consumption() -> None:
     services = _services()
     users = [name for name, one in services.items() if "OFFICE_PM_BATCHES" in (one.get("environment") or {})]
     assert sorted(users) == sorted(OFFICE)
     for name in users:
-        assert services[name]["environment"]["OFFICE_BROKER_RUN_QUOTA"] == "${OFFICE_BROKER_RUN_QUOTA:-}"
+        assert "OFFICE_BROKER_RUN_QUOTA" not in services[name]["environment"]

@@ -8,7 +8,6 @@ from sqlalchemy import String, cast, tuple_
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batch_claims import BATCH, WAIT_LEASE, held_batch
-from vera_shared.office.batch_quota import REASONS
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.room.lease_check import resolve_instance
 from vera_shared.room.queue_picker import WHOLE_QUEUE, picker
@@ -52,7 +51,7 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
     relay: служба только передаёт карточку дальше и сама её не выполняет, пригодность не проверяется.
     batch: сколько смежных карточек экземпляр готов взять сразу (`office.batch_delivery`). Без визита не действует:
     повтор запроса узнаётся только по карточкам, которые экземпляр уже держит.
-    held_back: сюда пишется, почему карточка есть, но подписка её не выдержит (`office.batch_quota`)."""
+    held_back: совместимое поле ответа для прежних клиентов."""
     async with get_session() as s:
         first = await resolve_instance(s, agent, instance)
         require_instance_if_canary(agent, first)
@@ -77,18 +76,14 @@ async def next_task(*, room: str, agent: str, project: str | None, lease_seconds
             else:
                 identity = await resolve_instance(s, agent, instance)
             taken = await take(s, task_id, identity)
-            if taken and delivery and identity and pick.quota.left:
+            if taken and delivery and identity:
                 await delivery.fill(s, task_id, lambda key, fits, s=s, who=identity: take(
-                    s, key, who, int(WAIT_LEASE.total_seconds()), fits), pick.quota.left)
+                    s, key, who, int(WAIT_LEASE.total_seconds()), fits))
                 if row := await s.get(RoomTaskRow, (room, task_id)):
                     given = await held_batch(s, row, utc_naive_now())
-                    taken[BATCH] = given and {**given, **({"limited": delivery.limited} if delivery.limited else {})}
+                    taken[BATCH] = given
             if taken:
                 return taken
-        if why := pick.quota.shut:  # the same for every other card
-            if held_back is not None:
-                held_back.update(limited=why, reason=f"Карточка не выдана. {REASONS[why]}.")
-            return None
     if visit and batches.files_busy:
         visit.reasons.add(batches.files_busy)
     return None

@@ -13,19 +13,16 @@ from vera_shared.control import OFFICE_WAITING_SIGNAL, get_control
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomMessageRow as Message
-from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.intake_common import office_room
-from vera_shared.office.waiting_cards import NO_QUOTA, WaitingCard, waiting_cards
+from vera_shared.office.waiting_cards import WaitingCard, waiting_cards
 from vera_shared.owner_mail import box
 from vera_shared.owner_mail.policy import Topic, digest_time
 from vera_shared.redact_view import redact_view
 from vera_shared.room.attention import humanize
 from vera_shared.room.messages import add_message
 from vera_shared.room.office_report import task_link
-from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.stall_rules import short
-from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import FINAL_STATUSES
 from vera_shared.timeutil import utc_naive_now
 
@@ -59,17 +56,6 @@ def _message(cards: list[WaitingCard], room: str, now: datetime) -> tuple[str, s
 def _general(state: dict[str, Any], now: datetime) -> bool:
     """Between general messages only the self-pickup projects speak up, see SELF_PICKUP_AFTER."""
     return now - datetime.fromisoformat(state["at"]) >= INTERVAL
-
-
-async def _mark_card(db: AsyncSession, room: str, card: WaitingCard) -> None:
-    """The reason stays on the card, once for each free period even if the message is sent again."""
-    if await db.scalar(select(Event.id).where(
-            Event.room == room, Event.task_id == card.task_id, Event.fencing_token == card.fence,
-            Event.kind == "watchdog_action", Event.data["action"].as_string() == "no_quota").limit(1)):
-        return
-    await record_event(db, room=room, task_id=card.task_id, kind="watchdog_action", agent="watchdog",
-                       source_kind=SERVICE, fencing_token=card.fence, data={"action": "no_quota"},
-                       text=f"Карточку никто не берёт: {NO_QUOTA}. Нужен свежий паспорт с лимитами")
 
 
 async def _remind_condition_owner(db: AsyncSession, room: str, card: WaitingCard, now: datetime) -> None:
@@ -115,9 +101,6 @@ async def _announce(now: datetime) -> bool:
         item.body = {**item.body, "state": "sent", cursor: after,
                      "at": now.isoformat() if general else item.body["at"],
                      "cards": told | {card.task_id: card.fence for card in fresh}}
-        for card in fresh:
-            if card.reason == NO_QUOTA:
-                await _mark_card(db, room, card)
         html, plain = _message(fresh, room, now)
         return await box.post(db, f"waiting:{room}:{now.isoformat()}", Topic.WAITING_CARDS, html, now, plain=plain)
 

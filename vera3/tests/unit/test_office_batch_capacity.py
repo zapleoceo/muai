@@ -17,7 +17,7 @@ from vera_mcp.room_inbox_wait import WORK_HINT, room_inbox_wait
 from vera_mcp.tool_names import new_names
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
-from vera_shared.office import batch_capacity, batch_quota
+from vera_shared.office import batch_capacity
 from vera_shared.office.batch_capacity import INVITATION, KEY
 from vera_shared.office.batch_delivery import MAX_CARDS
 from vera_shared.room import visit
@@ -122,10 +122,7 @@ async def test_the_invitation_stops_when_the_number_is_known(sqlite_db, on) -> N
 
 @pytest.mark.parametrize("mode", ["off", "shadow", "on"])
 async def test_every_way_to_work_invites_only_in_the_mode(sqlite_db, office, monkeypatch, mode) -> None:  # noqa: F811
-    async def _plenty(*_args):
-        return batch_quota.Left(9, "reserve")
 
-    monkeypatch.setattr(batch_quota, "cards_left", _plenty)
     # Проба подсказки молча сдаётся через 1,5 с; первый прогон на занятом CI бывает дольше
     # (KeyError 'work_hint' в [off], PR #992). Как `_slow_machine` в test_room_idle_hint.py.
     real_timeout = asyncio.timeout

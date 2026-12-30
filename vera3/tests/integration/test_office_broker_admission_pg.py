@@ -14,7 +14,6 @@ from test_office_broker_marks_pg import (  # noqa: F401
     pytestmark,
 )
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office.batch_quota import Left
 from vera_shared.office.executors.broker_port import (
     BrokerAccount,
     BrokerCapacity,
@@ -47,7 +46,7 @@ class _Member:
 def _board(*members: _Member) -> ScaleBoard:
     """Отдельная доска — как отдельный процесс: общая у них только база."""
     now = datetime.now(UTC)
-    board = ScaleBoard(ScaleSettings(mode="on", run_quota={"5h": 10.0, "week": 10.0}),
+    board = ScaleBoard(ScaleSettings(mode="on", max_total=1),
                        sampler=lambda: None)
     for minutes in (6, 3, 0):
         board.history.add(HostSample(now - timedelta(minutes=minutes), 16, 64000, 60000, 0, 0, 0.5))
@@ -77,13 +76,13 @@ async def test_two_processes_share_one_last_place(pg_db):  # noqa: F811
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("mark", "taken"), [(MARK, [False, True]), (OTHER, [True, True])])
-async def test_two_names_share_a_place_only_within_one_subscription(pg_db, mark, taken):  # noqa: F811
+@pytest.mark.parametrize("mark", [MARK, OTHER])
+async def test_two_names_share_host_capacity_regardless_of_subscription(pg_db, mark):  # noqa: F811
     for task_id in ("t1", "t2"):
         await _card(pg_db, task_id, ())
     first, second = _Member(), _Member(SECOND, "claude-2", mark)
     assert sorted(await asyncio.gather(
-        _process(pg_db, "t1", first, second), _process(pg_db, "t2", second, first))) == taken
+        _process(pg_db, "t1", first, second), _process(pg_db, "t2", second, first))) == [False, True]
 
 
 @pytest.mark.asyncio
@@ -107,10 +106,7 @@ async def test_accept_inside_the_admission_does_not_wait_for_itself(pg_db, monke
     offer = await offered(pg_db, "t1")
     monkeypatch.setenv("OFFICE_PM_BATCHES", "on")
 
-    async def _plenty(*_args):  # сам остаток проверяет test_office_batch_quota_pg.py
-        return Left(9, "reserve")
 
-    monkeypatch.setattr("vera_shared.office.batch_quota.cards_left", _plenty)
     me = _Member()
     async with asyncio.timeout(20), _board(me).admission(me) as room:
         assert room.fresh

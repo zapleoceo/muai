@@ -36,7 +36,7 @@ function settings(ctx,a,apply){
   policySheet(ctx,{
     title:"Права и связи · "+a.name,submit:"Сохранить правила",apply,success:"Правила сохранены. Проверьте процессы агента.",
     save(){
-      const body={rev:p.rev,role:role.value.trim(),department:dept.value.trim(),lead:lead.value||null,sources:sources.values(),peers:peers.values(),limit:p.limit,rules:rules.value};
+      const body={rev:p.rev,role:role.value.trim(),department:dept.value.trim(),lead:lead.value||null,sources:sources.values(),peers:peers.values(),rules:rules.value};
       return api("studio/policy/"+key(a),body);
     }
   },box("cols",label("Должность",role),label("Отдел",dept),label("Руководитель",lead)),
@@ -60,7 +60,7 @@ function identity(ctx,a,editSettings){
     box("row wrap",a.active&&button("Дать задание",()=>run(ctx,a),"primary","play"),
     button("Изменить агента",()=>editAgent(ctx,a),"plain","edit"),button("Права и связи",editSettings,"plain","settings")),
     box("dual",box("tile stack",h("h3",{},"Промпт агента"),box("prose",fullPersona(a)||"Нет инструкции")),
-      box("tile stack",h("h3",{},"Правила работы"),span(p.rules||"Нет дополнительных инструкций"),sub("Сегодня · "+a.used+(p.limit?" из "+p.limit:"")+" запросов"))),
+      box("tile stack",h("h3",{},"Правила работы"),span(p.rules||"Нет дополнительных инструкций"),sub("Сегодня · "+a.used+" запросов"))),
     box("tile stack",box("row wrap between",h("h3",{},"Входные данные"),p.sources.length>0&&button("Посмотреть данные",()=>preview(a),"text","overview")),
       span(inputSummary(a)),h("h3",{},"Принимает от"),incoming.length?chips(ctx,incoming):sub("Только от владельца"),
       h("h3",{},"Может передать"),p.peers.length?chips(ctx,p.peers):sub("Только владельцу")),

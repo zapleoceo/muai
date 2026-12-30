@@ -84,8 +84,7 @@ async def _fail(row: st.Row, exc: Exception) -> None:
             return
         if current["state"] not in ("running", "sending", "queued"):
             return
-        # A used-up daily limit passes by itself, so the plan stays on for the next hour.
-        refused = http and exc.status_code in (409, 422) and not isinstance(exc, engine.LimitReached)
+        refused = http and exc.status_code in (409, 422)
         if refused and current["trigger"] == "schedule":
             plan = await st.require("plan", current["plan"])
             if plan["rev"] == current["revision"] and plan["enabled"]:

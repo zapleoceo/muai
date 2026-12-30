@@ -48,7 +48,7 @@ class Grants(plans.Form):
     tools: list[str]
     documents: list[str]
     # Economy mode of scheduled runs. None keeps the saved list, [] switches the mode off.
-    prefetch: list[decision.Action] | None = Field(default=None, max_length=economy.LIMIT)
+    prefetch: list[decision.Action] | None = None
 
 
 class Incoming(plans.Form):

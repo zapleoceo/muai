@@ -14,8 +14,8 @@ export function studioSourceMatrix(host, ctx) {
   const strings = list => Array.isArray(list)&&list.every(value=>typeof value==="string");
   const complete = p => p && Number.isSafeInteger(p.rev)&&p.rev>=0 &&
     typeof p.role==="string"&&typeof p.department==="string"&&(p.lead===null||typeof p.lead==="string")&&
-    strings(p.sources)&&strings(p.peers)&&(p.limit===null||Number.isInteger(p.limit))&&typeof p.rules==="string";
-  const fields = p => ({rev:p.rev,role:p.role,department:p.department,lead:p.lead,sources:p.sources,peers:p.peers,limit:p.limit,rules:p.rules});
+    strings(p.sources)&&strings(p.peers)&&typeof p.rules==="string";
+  const fields = p => ({rev:p.rev,role:p.role,department:p.department,lead:p.lead,sources:p.sources,peers:p.peers,rules:p.rules});
   const editable = row => complete(row.policy)&&!uncertain.has(row.agent_def_id);
   function update(rows) {
     if (busy) return;

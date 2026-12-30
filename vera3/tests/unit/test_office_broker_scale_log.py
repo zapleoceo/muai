@@ -66,14 +66,14 @@ async def test_a_changed_decision_is_written_with_memory_and_quota() -> None:
     await board.flush_log()
     (row,) = writer.rows
     assert (row.mode, row.principal, row.n_limit, row.new_runs, row.known) == (
-        "shadow", "broker-claude", 7, 7, True)
+        "shadow", "broker-claude", 8, 8, True)
     assert (row.mem_available_mb, row.swap_used_mb, row.left_5h, row.left_week) == (
         30000, 500, 80.0, 90.0)
     assert row.at == NOW and any("потолок" in r for r in row.reasons)
-    m.last_account = None  # лимиты неизвестны: решение сменилось
+    m.last_account = None  # отсутствие квоты не меняет решение
     board.limit(m)
     await board.flush_log()
-    assert [(r.n_limit, r.known, r.left_5h) for r in writer.rows[1:]] == [(0, False, None)]
+    assert writer.rows[1:] == []
 
 
 @pytest.mark.asyncio

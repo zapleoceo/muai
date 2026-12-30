@@ -118,8 +118,6 @@ async def offer_waiting(
         except NotAllowed:
             continue
         verdict = await pm_model_fit.judge(db, ident, model, models, (task.room, task.task_id))
-        if not verdict.ok:
-            continue
         route = selection._Route(principal, model, quota=verdict.quota, fit=verdict.fit)
         why = selection.route_reason(route) if models else None
         before = task.responsible, task.updated_at, pm.body

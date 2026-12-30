@@ -16,8 +16,7 @@ from sqlalchemy import select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow, RoomTaskRow
-from vera_shared.office import file_barrier, pm_lease_refusal, quota_order
-from vera_shared.office.batches import batch_mode
+from vera_shared.office import file_barrier, pm_lease_refusal
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.room import estimate
 from vera_shared.room.claim_gate import broker_run_refusal, check_new_lease
@@ -140,10 +139,6 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         taker = file_barrier.Taker(agent, identity.instance_id if identity else None, session)
         if reason := await file_barrier.refusal(s, row, taker, via="handoff"):
             raise HandoffError(reason)
-        ordered = await quota_order.handed_by(s, row, proposal) if batch_mode() == "on" else None
-        quota = await quota_order.named_card(s, row, agent, identity, ordered=ordered)
-        if quota.refusal:
-            raise HandoffError(quota.refusal)
         give_lease(row, agent, until=now + timedelta(seconds=lease_seconds), session=session, account=account,
                    instance=identity.instance_id if identity else None, epoch=identity.epoch if identity else None)
         drop_lease(row, HANDOFF)
@@ -154,15 +149,13 @@ async def accept(*, room: str, task_id: str, agent: str, session: str | None = N
         data: dict[str, Any] = {"from": sender, "offer_id": current}
         if identity:
             data["instance_id"] = identity.instance_id
-        if quota.note:
-            data[quota_order.OVER_QUOTA] = quota.note
         proposed = proposal.get("estimate_hours")
         if proposed is not None and proposed != row.estimate_hours:
             data.update(previous_estimate_hours=row.estimate_hours, estimate_hours=proposed)
             row.estimate_hours = proposed
         await record_event(s, room=room, task_id=task_id, kind="handoff_accept", agent=agent,
                            session=session, account=account, fencing_token=row.fencing_token,
-                           data=data, text=quota.text)
+                           data=data)
         recipient = row.created_by or sender
         if recipient:
             detail = f" ({session})" if session else ""

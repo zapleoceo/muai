@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
-from vera_shared.office import file_barrier, fitness, pm_lease_refusal, quota_order
+from vera_shared.office import file_barrier, fitness, pm_lease_refusal
 from vera_shared.office.batch_claims import BATCH, batch_id, keep_waiting
 from vera_shared.office.batches import Card, batch_mode, clean_files, new_files
 from vera_shared.office.executors.broker_reservations import take_turn
@@ -87,13 +87,6 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                 files = await file_barrier.verdict(s, row, taker, via="claim", card=card)
             if files.refusal:
                 raise TaskBusy(files.refusal)
-            quota = quota_order.Verdict()
-            renews = own_live and (not takeover or row.holder_instance == taker.instance_id)
-            # a holder that comes back after its term goes on, a takeover from another instance is a new holder
-            if not renews and not taker.holds(row):
-                quota = await quota_order.named_card(s, row, agent, identity)
-            if quota.refusal:
-                raise TaskBusy(quota.refusal)
             warning = (await fitness.claim_warning(s, row, identity.instance_id if identity else None)
                        if new_binding else None)
             # the note may name a personal card, so only the holder reads it: the journal has its own text of it
@@ -129,13 +122,12 @@ async def claim(*, room: str, task_id: str, agent: str, lease_seconds: int,
                         and (batch := await batch_id(s, room, task_id, prev_fence))):
                     data = {**(data or {}), BATCH: batch}  # a reconnect does not break up the batch
                 events = [(claim_event(outcome), {**(data or {}), **estimated,
-                                                  **({"warning": warning} if warning else {}),
-                                                  **({quota_order.OVER_QUOTA: quota.note} if quota.note else {})})]
+                                                  **({"warning": warning} if warning else {})})]
             for kind, data in events:
                 if data or outcome != "heartbeat":
                     await record_event(s, room=room, task_id=task_id, kind=kind, agent=agent,
                                        session=row.holder_session, account=row.holder_account,
-                                       fencing_token=row.fencing_token, data=data or None, text=quota.text)
+                                       fencing_token=row.fencing_token, data=data or None)
             await keep_waiting(s, row, now)
             await s.flush()  # an empty renewal writes no event, so nothing else flushes it
             await s.refresh(row)

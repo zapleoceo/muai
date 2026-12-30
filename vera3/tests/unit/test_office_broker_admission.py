@@ -92,17 +92,17 @@ async def _claims(db) -> Counter[str]:
             RoomTaskEventRow.kind == "claimed")))
 
 
-async def test_two_executors_of_one_account_take_one_last_place(sqlite_db, pickup) -> None:
+async def test_two_executors_share_one_last_host_slot(sqlite_db, pickup) -> None:
     broker = FakeBroker()
     broker.account = _measured(85.0)  # после одного прогона остаётся ровно 5 %
-    pair = await _pair(sqlite_db, _board(), broker, "t1", "t2")
+    pair = await _pair(sqlite_db, _board(avail=1600), broker, "t1", "t2")
     taken = await asyncio.gather(*(ex._pick() for ex in pair))
     assert sorted(taken, key=str) == [None, "accepted"]
     assert len(broker.submitted) == 1 and sum((await _claims(sqlite_db)).values()) == 1
 
 
 async def _aliases(db, *marks: str | None) -> tuple[list[FakeBroker], list[BrokerExecutor]]:
-    """Два имени учётки, у каждого свой ответ брокера; после одного прогона остаётся ровно 5 %."""
+    """Два имени учётки с низким остатком, который не ограничивает допуск в Офисе."""
     board, brokers, pair = _board(), [], []
     for principal, name, mark in zip((FIRST, SECOND), ("owner", "claude-2"), marks, strict=True):
         broker = FakeBroker()
@@ -115,15 +115,15 @@ async def _aliases(db, *marks: str | None) -> tuple[list[FakeBroker], list[Broke
     return brokers, pair
 
 
-async def test_two_names_of_one_subscription_take_one_last_place(sqlite_db, pickup) -> None:
+async def test_two_names_of_one_subscription_can_use_free_host_slots(sqlite_db, pickup) -> None:
     brokers, pair = await _aliases(sqlite_db, MARK, MARK)
     taken = await asyncio.gather(*(ex._pick() for ex in pair))
-    assert sorted(taken, key=str) == [None, "accepted"]
-    assert sum(len(broker.submitted) for broker in brokers) == 1
+    assert sorted(taken, key=str) == ["accepted", "accepted"]
+    assert sum(len(broker.submitted) for broker in brokers) == 2
 
 
-@pytest.mark.parametrize(("second", "taken"), [(OTHER, "accepted"), (None, None)])
-async def test_another_subscription_has_its_own_place_and_an_unknown_one_none(
+@pytest.mark.parametrize(("second", "taken"), [(OTHER, "accepted"), (None, "accepted")])
+async def test_unknown_subscription_does_not_refuse_free_host_slots(
         sqlite_db, pickup, second, taken) -> None:
     _, (first, other) = await _aliases(sqlite_db, MARK, second)
     assert await first._pick() == "accepted"
@@ -150,7 +150,7 @@ async def test_a_refused_run_gives_its_place_back(sqlite_db, pickup) -> None:
 
 
 @pytest.mark.parametrize("end", ["run.failed", "run.completed"])
-async def test_an_ended_run_frees_the_host_at_once_and_quota_after_a_measurement(
+async def test_an_ended_run_frees_the_host_without_a_new_quota_measurement(
         sqlite_db, pickup, end) -> None:
     broker, board = FakeBroker(), _board(avail=1600)  # сервер вмещает один прогон
     broker.account = _measured(75.1, timedelta(minutes=1))
@@ -160,10 +160,6 @@ async def test_an_ended_run_frees_the_host_at_once_and_quota_after_a_measurement
     broker.emit(101, end, error_class="tool_error", message="m", final_text="ok")
     await first.pump()
     assert not first.runs
-    assert await second._pick() is None  # замер расхода этого прогона ещё не видел
-    broker.account = _measured(80.0)
-    second._account_at = float("-inf")  # прошло CLAIM_EVERY_S: такт перечитывает ёмкость
-    await second.sync_account()
     assert await second._pick() == "accepted"
 
 
@@ -176,7 +172,7 @@ async def _revoke() -> None:
     {"account": _measured(95.0)}, {"account": None}, {"account": _measured(20.0, mark=None)},
     {"enabled": False}, {"free": 0}, {"projects": frozenset()},
     {"capacity_refusal": "not_allowed"}, {"down": True}, None])
-async def test_a_change_between_capacity_and_submit_stops_the_run(
+async def test_capacity_or_access_change_stops_the_run_but_quota_change_does_not(
         sqlite_db, pickup, monkeypatch, change) -> None:
     """change None — у исполнителя сняли допуск к проекту."""
     broker = FakeBroker()
@@ -197,6 +193,10 @@ async def test_a_change_between_capacity_and_submit_stops_the_run(
         return await policy(*args)
 
     monkeypatch.setattr(broker_submit, "load_policy", changed_meanwhile)
+    if change is not None and set(change) == {"account"}:
+        assert await ex._pick() == "accepted"
+        assert len(broker.submitted) == 2
+        return
     assert await ex._pick() == "no_room"
     task = await _row(sqlite_db, RoomTaskRow, ("main", "t2"))
     assert (task.status, task.lease_holder, len(broker.submitted)) == ("open", None, 1)
@@ -227,7 +227,7 @@ async def test_restart_keeps_the_place_of_a_live_run(sqlite_db, pickup) -> None:
     assert (await _row(sqlite_db, RoomTaskRow, ("main", "t2"))).status == "open"
 
 
-async def test_restart_with_unknown_quota_settles_the_old_run_and_starts_none(
+async def test_restart_with_unknown_quota_finishes_the_old_run_and_can_start_new_work(
         sqlite_db, pickup) -> None:
     broker = FakeBroker()
     broker.account = _measured(20.0)
@@ -236,9 +236,8 @@ async def test_restart_with_unknown_quota_settles_the_old_run_and_starts_none(
     broker.account = None
     ex = await _join(_board(), broker)
     await ex.tick()
-    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
-    assert (task.status, task.lease_holder, ex.runs) == ("open", None, {})
-    assert len(broker.submitted) == 1
+    assert len(broker.submitted) > 1
+    assert all(run.run_id != 101 for run in ex.runs.values())
 
 
 async def _offer(db, broker: FakeBroker, board: ScaleBoard, monkeypatch) -> BrokerExecutor:
@@ -296,3 +295,13 @@ async def test_cli_prints_the_plan_and_changes_nothing(sqlite_db, pickup, monkey
     assert lines[1].startswith("очередь: office 1;")
     assert lines[2].startswith(f"{FIRST} (учётка claude/owner, /n=1, занято 0): N=1, новых 1: ")
     assert not broker.submitted and not await _claims(sqlite_db)
+
+
+async def test_broker_quota_refusal_leaves_the_card_for_another_executor(sqlite_db, pickup) -> None:
+    brokers, (first, second) = await _aliases(sqlite_db, MARK, OTHER)
+    brokers[0].refuse_submit = "quota"
+    assert await first._pick() == "refused:quota"
+    assert await second._pick() == "accepted"
+    assert len(brokers[1].submitted) == 1
+    task = await _row(sqlite_db, RoomTaskRow, ("main", "t1"))
+    assert task.lease_holder == SECOND

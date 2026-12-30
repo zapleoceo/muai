@@ -388,8 +388,7 @@ async def _review_deploy(incident: Incident, drift: ci_resolve.DeployDrift) -> s
                 return "unresolved"  # no interrupting an active request or reversing a cancellation
         now = utc_naive_now()
         gate = await check_new_lease(s, row, now, agent=repo.AGENT, via="next")
-        expected_gate = None if row.auto_pickup else "pm_estimate_pending"
-        if ((gate.code if gate else None) != expected_gate or await _paused(s, row)
+        if (gate is not None or await _paused(s, row)
                 or await unresolved(s, row.room, row.task_id) or await attestation_for(s, row.room, row.task_id)
                 or await repo.linked_development(s, events[-1].data, incident_id=row.task_id)):
             return "unresolved"

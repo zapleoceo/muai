@@ -27,7 +27,6 @@ class Policy(Form):
     lead: Key | None = None
     sources: list[str] = Field(max_length=7)
     peers: list[Key] = Field(max_length=24)
-    limit: int | None = Field(default=None, ge=1, le=100)
     rules: str = Field(max_length=3000)
 
 

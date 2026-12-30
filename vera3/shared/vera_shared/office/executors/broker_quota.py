@@ -6,7 +6,6 @@
 исполнителем держит место у всех имён этого провайдера."""
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -16,8 +15,6 @@ from vera_shared.office.executors.broker_port import BrokerAccount
 
 #: окна лимита подписки, без любого из них лимит считается неизвестным
 QUOTA_REQUIRED = ("5h", "week")
-#: столько процентов окна остаётся после всех резервов и нового прогона
-QUOTA_FLOOR = 5.0
 #: брокер мерит окна раз в 10 минут; старше этого замер устарел
 QUOTA_STALE = timedelta(minutes=30)
 #: замер «из будущего» дальше этого — часы расходятся, сведения противоречивы
@@ -203,27 +200,3 @@ def quota_view(me: QuotaUser, everyone: Iterable[QuotaUser], now: datetime) -> Q
                                         f"известный: {text}", since, frozenset(old))
     return QuotaView("ok", used, f"{who}: {text}", since)
 
-
-def quota_room(view: QuotaView, held: int, run_quota: dict[str, float]) -> tuple[int | None, str]:
-    """Сколько новых прогонов подписки можно поставить при held резервах. None — лимиты неизвестны.
-
-    После всех резервов и самого нового прогона в каждом окне остаётся не меньше QUOTA_FLOOR.
-    Устаревшее или ещё не измеренное окно прогоны не останавливает: в устаревшем решает последний
-    известный остаток без резервов, а исчерпание сообщает брокер (решение владельца 26.12)."""
-    if not view.usable:
-        return None, f"{view.reason} — новых прогонов нет"
-    rooms: list[int] = []
-    for name in view.used:
-        cost = run_quota[name]
-        kept = 0 if name in view.old else held
-        left = 100.0 - view.used[name] - kept * cost
-        room = math.floor((left - QUOTA_FLOOR) / cost + 1e-9)
-        if room < 1:
-            return 0, (f"{view.reason}; резервов {kept} по {cost:g}% → {name} свободно "
-                       f"{max(0.0, left):g}%, нужно {QUOTA_FLOOR + cost:g}%, новых прогонов нет")
-        rooms.append(room)
-    if not rooms:
-        return 1, f"{view.reason} → новых до 1"
-    each = ", ".join(f"{n} {run_quota[n]:g}%" for n in view.used)
-    return min(rooms), (f"{view.reason}; резервов {held}, "
-                        f"оценка прогона {each} → новых до {min(rooms)}")

@@ -39,7 +39,23 @@ fi
 if [ -n "$NET_REMOVED" ]; then
   echo "Removed public names: $NET_REMOVED"
   for name in $NET_REMOVED; do
-    if grep -rqE -- "\b$name\b" vera3/docs/ 2>/dev/null; then
+    # A name may survive in another module; prose words such as "stops" are not code references.
+    if grep -rqE --include='*.py' -- "^(async )?def $name\(|^class $name[(:]" vera3/services/ vera3/shared/ 2>/dev/null; then
+      continue
+    fi
+    if python - "$name" <<'PYREF'
+import re
+import sys
+from pathlib import Path
+
+name = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(sys.argv[1]) + r"(?![A-Za-z0-9_])")
+for document in Path("vera3/docs").rglob("*.md"):
+    for line in document.read_text().splitlines():
+        if any(name.search(code) for code in line.split("`")[1::2]):
+            sys.exit(0)
+sys.exit(1)
+PYREF
+    then
       echo "::error::Removed symbol '$name' still referenced in vera3/docs/ (orphan)"
       fail=1
     fi

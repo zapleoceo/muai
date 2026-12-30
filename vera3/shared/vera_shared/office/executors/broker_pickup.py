@@ -18,7 +18,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import delivered, fitness, pm_lease_refusal, pm_owner_choice
 from vera_shared.office.batch_queue import BatchQueue
-from vera_shared.office.batch_quota import Gate
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
 from vera_shared.office.executors.broker_marks import open_mark
@@ -120,7 +119,7 @@ async def _unsuited(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident:
 
 async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
                 access: ProjectAccess, batches: BatchQueue,
-                admission: Admission, quota: Gate) -> PickedTask | str:
+                admission: Admission) -> PickedTask | str:
     """Взятая карточка или причина, почему её не взять."""
     async with get_session() as s:
         await take_turn(s)
@@ -137,8 +136,6 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
             return why
         if not await batches.allows(s, task):
             return "не черёд по пачкам или файлы карточки в работе"
-        if not await quota.opens(s, (room, task_id)):
-            return "нет запаса подписки"
         now = utc_naive_now()
         verify = await delivered.before_pickup(s, task, now)
         apply_claim(task, agent=who.principal, now=now, lease_seconds=ACCEPT_LEASE_S,
@@ -172,7 +169,6 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
                 await explain(who.principal, room, task_id, why)
 
     batches = BatchQueue(room=room, agent=who.principal, instance_id=who.instance_id)
-    quota = Gate(who.instance_id)
 
     async def ready(s: AsyncSession, task: RoomTaskRow) -> bool:
         past = await pickup_returns(s, task.room, task.task_id)
@@ -181,7 +177,7 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
         return await withheld(s, task, utc_naive_now(), who.principal, past) is None
 
     async for task_id in batches.walk(queue(), ready):
-        taken = await _take(room, task_id, who, free, access, batches, admission, quota)
+        taken = await _take(room, task_id, who, free, access, batches, admission)
         if isinstance(taken, PickedTask):
             forget(who.principal, room, task_id)
             return taken

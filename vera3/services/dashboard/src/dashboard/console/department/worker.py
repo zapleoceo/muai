@@ -93,7 +93,7 @@ async def _compare(row: st.Row) -> None:
                              answer=economy.UNCHANGED, unchanged=True, same_as=last[1],
                              fingerprint=digest)
         return
-    await routing.record(row, "queued", "agent", "Данные собраны сервером, нужен один запрос к модели",
+    await routing.record(row, "queued", "agent", "Данные собраны сервером, передаём данные модели",
                          fingerprint=digest)
 
 
@@ -173,13 +173,8 @@ async def _poll(row: st.Row) -> None:
                 await store.save_prefetched(economy.memo_key(row), row["fingerprint"], row["id"])
             await routing.record(row, "done", "result", "Обработка завершена", answer=reply.answer)
             return
-        extra: st.Row = {}
-        if row.get("economy"):
-            if row.get("rounds", 0) >= economy.ROUNDS:
-                raise HTTPException(409, economy.EXHAUSTED)
-            extra["rounds"] = row.get("rounds", 0) + 1
         row = await routing.record(row, "executing", "agent",
-                                   "Выбрано действий · " + str(len(actions)), **extra)
+                                   "Выбрано действий · " + str(len(actions)))
     await _execute(row, actions)
 
 

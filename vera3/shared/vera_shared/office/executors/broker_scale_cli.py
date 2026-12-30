@@ -67,8 +67,7 @@ async def report(samples: int, every_s: float) -> list[str]:
     workers = await current_workers()
     lines = [f"режим {settings.mode}; потолок {settings.max_total}; "
              f"оценка прогона: память {settings.run_peak_mb:g} МБ, "
-             f"запас {settings.reserve_mb:g} МБ, квота "
-             + ", ".join(f"{k} {v:g}%" for k, v in settings.run_quota.items())]
+             f"запас {settings.reserve_mb:g} МБ"]
     queue = await _queue()
     lines.append("очередь: " + (", ".join(f"{k} {n}" for k, n in sorted(queue.items()))
                                 or "открытых карточек нет")

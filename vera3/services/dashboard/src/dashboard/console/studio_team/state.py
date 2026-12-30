@@ -1,7 +1,7 @@
 """Studio documents in Postgres. Never hold `atomic` across network awaits.
 
 `atomic` is one transaction under one lock (Postgres advisory key plus an in-process lock), so
-limit reservations, schedule triggers and run transitions never interleave, per agent, plan or run.
+ticket reservations, schedule triggers and run transitions never interleave, per agent, plan or run.
 """
 
 from __future__ import annotations
@@ -116,14 +116,16 @@ async def used_today(agent_id: str) -> int:
 
 
 async def policy(agent_id: str) -> Row:
-    return await find("policy", agent_id) or {
+    saved = await find("policy", agent_id)
+    if saved:
+        return {key: value for key, value in saved.items() if key != "limit"}
+    return {
         "id": agent_id,
         "rev": 0,
         "role": "Специалист",
         "lead": None,
         "sources": [],
         "peers": [],
-        "limit": None,
         "rules": "",
         "department": "Общий отдел",
     }

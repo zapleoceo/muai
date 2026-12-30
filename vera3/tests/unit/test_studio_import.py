@@ -59,7 +59,7 @@ async def test_dry_run_then_apply_only_policies_and_plans(script, tmp_path, caps
     out = capsys.readouterr().out
     assert "записано: новых 9" in out
     assert "Расписания выключены для plan:plan-0, plan:plan-1, plan:plan-2" in out
-    assert len(await st.rows("policy")) == 6 and (await st.policy("staff-0"))["limit"] == 8
+    assert len(await st.rows("policy")) == 6 and "limit" not in await st.policy("staff-0")
     plans = await st.rows("plan")
     assert len(plans) == 3 and not any(p["enabled"] or p["next"] for p in plans)
     assert await st.rows("run") == [] and await st.rows("attempt") == []
@@ -122,4 +122,4 @@ async def test_seed_apply_pins_steps_to_e9(script, tmp_path):
     assert await script.run([str(tmp_path / "nothing.db"), "--from-seed", "--apply"]) == 0
     plan = await st.require("plan", "morning")
     assert not plan["enabled"] and all(s["policy"] == 1 for s in plan["steps"])
-    assert (await st.policy("staff-atlas"))["limit"] is None
+    assert "limit" not in await st.policy("staff-atlas")

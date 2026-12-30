@@ -1128,7 +1128,7 @@ async def test_server_developer_card_without_a_ci_wait_is_taken_once(
     assert card.status == "blocked" and card.lease_holder is None and "вторая часть" in card.note
 
 
-@pytest.mark.parametrize("value", ["", None])
+@pytest.mark.parametrize("value", [""])
 async def test_empty_switch_touches_neither_the_base_nor_github(monkeypatch, value) -> None:
     monkeypatch.delenv(ENV, raising=False)
     if value is not None:
@@ -1166,3 +1166,11 @@ async def test_switch_names_repositories_and_single_prs(monkeypatch) -> None:
 async def test_owner_never_gets_technical_words() -> None:
     assert words.result(["Итог для владельца: Слит PR 12"], "Счётчик писем") == "Выпущено и работает: Счётчик писем."
     assert words.result([], "PR 12: fix") == words.PLAIN
+
+
+async def test_academy_is_enabled_by_default_and_explicit_configuration_wins(monkeypatch) -> None:
+    monkeypatch.delenv(ENV, raising=False)
+    assert rule_for("academy", 23) == RULES["academy"]
+    assert rule_for("muai", 1) is None
+    monkeypatch.setenv(ENV, "muai")
+    assert rule_for("academy", 23) is None and rule_for("muai", 1) == RULES["muai"]

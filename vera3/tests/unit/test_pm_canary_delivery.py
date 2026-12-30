@@ -16,7 +16,7 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Instance
 from vera_shared.inbox.delivery import delivery, selection
-from vera_shared.office import batch_quota, pm_access, pm_owner_choice
+from vera_shared.office import pm_access, pm_owner_choice
 from vera_shared.office.dispatch import accept, live, offers_repo
 from vera_shared.office.ports.executor import NotAllowed
 from vera_shared.office.registry import probing
@@ -167,7 +167,6 @@ async def test_ready_broker_waits_for_offers_instead_of_room(sqlite_db, short):
         "race",
         "reserved_name",
         "wrong_signature",
-        "pm_quota",
         "grant",
         "competitor",
     ],
@@ -225,15 +224,6 @@ async def test_no_offer_leaves_no_binding(sqlite_db, monkeypatch, reason):
         if reason == "wrong_signature":
             inst = await db.get(Instance, holder.instance_id)
             inst.label = "Claude Opus 5.6 · Hetzner"
-        if reason == "pm_quota":
-            async def insufficient(*args, **kwargs):
-                return 4.0
-
-            async def server(*args):
-                return True
-
-            monkeypatch.setattr(batch_quota, "share_left", insufficient)
-            monkeypatch.setattr(batch_quota, "stops", server)
         if reason == "competitor":
             db.add(listening(_profile("Acer_Office", "claude-opus-5-6"), now))
         if reason == "race":

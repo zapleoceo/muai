@@ -39,11 +39,10 @@
 |---|---|---|---|---|---|---|
 | `OFFICE_ROOM` | text | `main` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance, ingestor-telegram, brain-triage | Комната карточек Офиса. |
 | `OFFICE_AUTO_PICKUP` | toggle | `on` | on, off | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Новые карточки можно брать из общей очереди. |
-| `OFFICE_SELF_PICKUP` | text | `muai` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Проекты через запятую, где исполнители берут карточки сами; пусто возвращает прежнюю раздачу. |
+| `OFFICE_SELF_PICKUP` | text | `muai,academy` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Проекты через запятую, где исполнители берут карточки сами; пусто возвращает прежнюю раздачу. |
 | `OFFICE_DISPATCH_CANARY` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Проекты через запятую, где диспетчер рассылает предложения. |
 | `OFFICE_EXECUTOR_TIERS` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Очередность исполнителей: `имя:primary` через запятую. |
 | `OFFICE_PM_BATCHES` | mode | `off` | off, shadow, on | 2027-03-31 | dashboard, dispatcher, mcp, bot-telegram, finance | Смежные готовые карточки выдаются пачкой. |
-| `OFFICE_BROKER_RUN_QUOTA` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Оценка расхода одной карточки, `5h:10,week:2`; пусто — оценка кода. |
 | `STALL_EXCLUDE_PROJECTS` | text | `Lamas,Sintegrum,SinHRM,ИИ-звонилка` | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Проекты, которые не считаются зависшими; пусто — считаются все. |
 | `CONSOLE_WORK_PROJECTS` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Рабочие проекты через запятую; пусто — список в коде. |
 | `CONSOLE_WORK_HOSTS` | text | пусто | текст | постоянный | dashboard, dispatcher, mcp, bot-telegram, finance | Рабочие хосты через запятую; пусто — список в коде. |
@@ -58,7 +57,7 @@
 | `OFFICE_BROKER_HOST_RESERVE_MB` | text | пусто | текст | постоянный | bot-telegram | Запас памяти сервера, МБ; пусто — запас в коде. |
 | `OFFICE_BROKER_GITHUB_REPOS` | text | пусто | текст | постоянный | bot-telegram | Репозитории проектов для PR, `проект=владелец/имя`. |
 | `OFFICE_BROKER_RELEASE_OWNER` | text | пусто | текст | постоянный | bot-telegram | Кто получает просьбу выпустить PR исполнителя. |
-| `OFFICE_AUTO_RELEASE` | text | пусто | текст | постоянный | mcp, bot-telegram | Где сервер сам выпускает PR по зелёному CI: репозитории или `репозиторий#PR` через запятую. |
+| `OFFICE_AUTO_RELEASE` | text | `academy` | текст | постоянный | mcp, bot-telegram | Где сервер сам выпускает PR по зелёному CI: репозитории или `репозиторий#PR` через запятую. |
 | `OFFICE_NOTICE_CUTOVER_UTC` | text | пусто | текст | постоянный | mcp, bot-telegram | С какого времени бот шлёт отчёты о закрытии; пусто — не шлёт. |
 | `OFFICE_NOTICE_ROOM_PERMITS` | toggle | `off` | on, off | постоянный | mcp | Разрешение на личный отчёт о закрытии из комнаты. |
 | `OFFICE_OWNER_DISPATCH_CHATS` | text | пусто (compose: `-1002884053196`) | текст | постоянный | mcp, bot-telegram, ingestor-telegram | Чаты, где слова владельца принимаются как поручение. |

@@ -22,7 +22,6 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_offers import OfficeOfferRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office import pm_executor_selection
-from vera_shared.office.batch_quota import first_with_quota
 from vera_shared.office.batches import batch_mode
 from vera_shared.office.dispatch import offer_batches, offers_repo, quota_waits, retry_repo
 from vera_shared.office.dispatch.canary import canary_projects, is_canary
@@ -119,12 +118,12 @@ async def offer_due(router: Router, room: str, task_id: str) -> int:
     if outcome.reason in ("picked", "ranked") and outcome.executor_ids:
         sent = await _send(room, task_id, epoch, round_no, start, outcome.executor_ids, project)
     if not sent and batch_mode() == "on":
-        await _note_quota(room, task_id)
+        await _close_legacy_quota_wait(room, task_id)
     return sent
 
 
-async def _note_quota(room: str, task_id: str) -> None:
-    """Карточку, которой помешал только запас подписки, после последнего раунда по этой записи найдёт retry."""
+async def _close_legacy_quota_wait(room: str, task_id: str) -> None:
+    """Завершить старый интервал ожидания, который больше не ограничивает выдачу."""
     async with get_session() as s:
         row, now = await _locked(s, room, task_id), utc_naive_now()
         if (not awaits_executor(row, now) or not is_canary(row.project)
@@ -134,8 +133,7 @@ async def _note_quota(room: str, task_id: str) -> None:
             s, room, task_id, create=False) or START_EPOCH)
         if any(o.state == "sent" for o in offers):
             return
-        barred = (await retry_repo.history(s, room, task_id)).barred
-        await quota_waits.note(s, row, await quota_waits.withheld(s, row, barred, now))
+        await quota_waits.close(s, row)
         await s.commit()
 
 
@@ -189,8 +187,7 @@ async def _send(room: str, task_id: str, epoch: int, round_no: int, start: datet
         if not eligible:
             await s.commit()
             return 0
-        target = await first_with_quota(
-            s, (room, task_id), [e for e in eligible if e not in tried] or eligible[:1])
+        target = next(iter([e for e in eligible if e not in tried] or eligible[:1]), None)
         if target is None:  # the card stays in the queue, the next round looks again
             await s.commit()
             return 0
@@ -224,7 +221,7 @@ async def reopen_offer(s: AsyncSession, task: RoomTaskRow, now: datetime, *,
             s, room, task_id, tuple(e for e in ranked if e in brokers and e not in tried))
     else:
         ranked = await without_brokers(s, task, ranked)
-    target = await first_with_quota(s, (room, task_id), [one for one in ranked if one not in tried])
+    target = next((one for one in ranked if one not in tried), None)
     if target is None or not await offers_repo.can_receive_offer(s, task, now, DISPATCHER_AGENT):
         return False
     dispatch = await offers_repo.dispatch_row(s, room, task_id)
