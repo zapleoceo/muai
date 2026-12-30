@@ -428,7 +428,9 @@ async def test_delta_agrees_with_the_board(sqlite_db):
     assert changed.held_since == same.held_since == now
 
 
-async def test_board_query_count_does_not_grow_with_cards(sqlite_db):
+async def test_board_query_count_does_not_grow_with_cards(sqlite_db, monkeypatch):
+    # Direct fixture inserts can leave the journal unchanged. Measure both board sizes.
+    monkeypatch.setattr("dashboard.tasks_service._board._ttl", 0)
     now = utc_naive_now()
 
     def kinds(n: int) -> list:
@@ -438,7 +440,7 @@ async def test_board_query_count_does_not_grow_with_cards(sqlite_db):
                 _card(f"t{n}", now, waiting_until=now + timedelta(hours=1)),
                 _card(f"d{n}", now, depends_on=[f"q{n}"])]
 
-    async def count() -> int:
+    async def count(size: int) -> int:
         calls: list[str] = []
 
         def capture(connection, cursor, statement, parameters, context, many):
@@ -454,14 +456,15 @@ async def test_board_query_count_does_not_grow_with_cards(sqlite_db):
             event.remove(engine, "before_cursor_execute", capture)
         assert reply.status_code == 200
         found = {i["task_id"]: i["waits_for"] for i in reply.json()["items"]}
+        assert len(found) == size
         assert [found[key]["kind"] for key in ("q0", "h0", "t0", "d0")] == ["agent", "agent", "time", "task"]
         return len(calls)
 
     await _seed(sqlite_db, *kinds(0))
-    await count()  # первый запрос может заполнять кэши процесса
-    small = await count()
+    await count(4)  # первый запрос может заполнять кэши процесса
+    small = await count(4)
     await _seed(sqlite_db, *(row for n in range(1, 12) for row in kinds(n)))
-    assert await count() == small
+    assert await count(48) == small
 
 
 async def test_wait_for_a_named_card_shows_the_card_and_the_deadline(sqlite_db):

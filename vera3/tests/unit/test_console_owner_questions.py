@@ -19,7 +19,9 @@ async def ask(n: int) -> None:
                         question=f"Question {n}, token=abcdef123456")
 
 
-async def test_question_list_matches_old_projection_with_constant_query_count(sqlite_db):
+async def test_question_list_matches_old_projection_with_constant_query_count(sqlite_db, monkeypatch):
+    # Asking more questions advances the journal. Compare two full reads at different sizes.
+    monkeypatch.setattr("dashboard.tasks_service._board._ttl", 0)
     await seed_tasks()
 
     async def count():
