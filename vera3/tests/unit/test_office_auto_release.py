@@ -339,6 +339,7 @@ async def test_green_deploy_closes_card_on_next_tick_regardless_of_full_run(sqli
     deploy = quick.deploy(None)
     if full != "absent":
         quick.after(full)
+    quick.after(None)["display_title"] = "Superseded background dispatch"
     await quick.tick()
     assert (await _card(sqlite_db)).lease_holder == NAME
 
