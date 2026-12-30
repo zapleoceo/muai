@@ -65,3 +65,22 @@ def test_windows_publisher_requires_verified_origin() -> None:
            "torrent_url": f"https://download.documentfoundation.org/stable/{name}.torrent"}
     assert not torrent.matches("LibreOffice Windows x64", row)
     assert torrent.matches("LibreOffice Windows x64", {**row, "provenance": "official_distribution"})
+
+
+@pytest.mark.asyncio
+async def test_delivery_uses_first_matched_reference_only_on_request(monkeypatch):
+    name = "debian-13.8.0-amd64-netinst.iso"
+    row = {"name": name, "source": "cdimage.debian.org", "provenance": "official_distribution",
+           "torrent_url": f"https://cdimage.debian.org/debian-cd/current/amd64/bt-cd/{name}.torrent"}
+    data = {"results": [row], "sources": [{"source": row["source"], "status": "ok"}]}
+    reply = {"isError": False, "content": [{"text": json.dumps(data)}]}
+    monkeypatch.setattr(torrent_batch.agent_tools, "call_tool", AsyncMock(return_value=reply))
+    submit = AsyncMock(return_value={"id": 7, "status": "queued"})
+    monkeypatch.setattr(torrent, "queue_delivery", submit)
+    await torrent.context("Debian netinst")
+    batch = json.loads(await torrent.context("В Download Station: Debian netinst\nDebian netinst"))
+    assert len(batch["items"]) == 2
+    submit.assert_not_awaited()
+    result = json.loads(await torrent.context("В Download Station: Debian netinst"))
+    assert result["delivery"] == {"id": 7, "status": "queued"}
+    assert submit.await_args.args[0]["torrent_url"] == row["torrent_url"]

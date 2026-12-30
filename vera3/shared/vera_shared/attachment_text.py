@@ -9,15 +9,8 @@ import io
 import re
 
 MAX_BYTES = 8 * 1024 * 1024
-MAX_CHARS = 20_000
-MAX_PDF_PAGES = 30
 #: Начало блока вложения в content_text (`attachment_block`).
 ATTACHMENT_OPEN = "\n--- attachment: "
-#: Место под блоки вложений одного события. Gmail дописывает до 40 тыс. знаков текста
-#: (`ingestor_gmail.attachments.MAX_TOTAL_CHARS`) плюс заголовки блоков. Общий писатель
-#: режет тело до первого блока по `MAX_CONTENT_CHARS` (32 000), а тело вместе с блоками —
-#: по сумме двух потолков, 73 000.
-MAX_ATTACHMENT_CHARS = 41_000
 
 _TEXT_MIMES = ("text/plain", "text/csv", "text/tab-separated-values", "application/json")
 _TEXT_EXT = (".txt", ".csv", ".tsv", ".json", ".md", ".log")
@@ -51,14 +44,14 @@ def _pdf_text(data: bytes) -> str | None:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
             return None
-        pages = [(p.extract_text() or "") for p in reader.pages[:MAX_PDF_PAGES]]
+        pages = [(p.extract_text() or "") for p in reader.pages]
     except Exception:  # битый файл — пропуск, не сбой приёма
         return None
     return "\n".join(pages)
 
 
 def attachment_text(name: str, mime: str, data: bytes) -> str | None:
-    """Текст вложения (до MAX_CHARS) или None, если формат не читаем или текста нет."""
+    """Текст вложения или None, если формат не читаем или текста нет."""
     if len(data) > MAX_BYTES:
         return None
     low, m = name.lower(), mime.lower()
@@ -72,7 +65,7 @@ def attachment_text(name: str, mime: str, data: bytes) -> str | None:
         return None
     # Postgres не принимает NUL в тексте (PDF и бинарные «текстовые» файлы его содержат).
     text = "\n".join(line.strip() for line in (raw or "").replace("\x00", "").splitlines() if line.strip())
-    return text[:MAX_CHARS] or None
+    return text or None
 
 
 def attachment_block(name: str, text: str) -> str:

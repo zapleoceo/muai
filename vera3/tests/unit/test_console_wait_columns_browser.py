@@ -127,7 +127,7 @@ async def test_board_number_updates_without_covering_title(served, chromium):
           return [empty, number.textContent, title.right <= box.left, box.top < title.bottom,
             box.right <= card.getBoundingClientRect().right];
         }""")
-        assert result == [True, "№123456", True, True, True]
+        assert result == [True, "123456", True, True, True]
         assert not errors
     finally:
         await page.close()

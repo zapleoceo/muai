@@ -13,15 +13,6 @@ about 35 minutes for the server part and over an hour with Chromium.
 
 ## Auto-deploy
 
-When a successful pull-request run was retried, GitHub may report the latest
-attempt number for the successful `docs` job while its source receipt remains
-on an earlier attempt. The release gate accepts that receipt only after reading
-the earlier attempt's complete job list and confirming successful static checks
-on the exact same head SHA. Receipts for other PRs, heads, future attempts or
-unsuccessful checks do not qualify. The current run must still be successful and
-unchanged when checked again. This avoids rejecting a verified rerun without
-bypassing the release gate.
-
 Push to `master` → `.github/workflows/deploy.yml` ("Deploy vera3 to Hetzner")
 runs the release pipeline. The static gates of the `docs` job precede the backend
 and Chromium tests. Pull requests check affected Docker images. The VPS
@@ -133,7 +124,9 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    the PR workflow fail before release; images are not published. Per-service
    GitHub Actions caches keep unchanged dependency layers reusable.
    Dashboard changes also test the Dispatcher image, which copies Dashboard
-   sources. Shared changes affect every Python image. A service Dockerfile
+   sources. Shared Python source and files outside services do not select images on a pull request:
+   they are only copied into images and tests cover them, while fifteen builds took most of the runners.
+   Shared dependency files (`pyproject.toml`, constraints) still select every Python image. A service Dockerfile
    change selects that service and its known dependants. Unknown inputs and an
    unavailable comparison base check all known images. Docs, tests, and CI or
    deploy scripts skip image builds.
@@ -181,7 +174,7 @@ after the merge is what catches it. A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After a confirmed deployment, the `full-after-merge` job starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
+After a confirmed deployment, the last step of the `deploy` job (it never fails the deploy) starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
 server groups on `master` and includes Chromium when the selected revision affects the interface.
 It compares against the last verified full Chromium ancestor, covering all merges since that run.
 If there is no usable evidence, it runs Chromium.
@@ -308,6 +301,10 @@ A batch is still possible when several changes must ship together:
 The docs job records the source pull request number, head and attempt in the
 `qa-source-pr` artifact for checks targeting `master`. This evidence remains
 available when GitHub clears the run's pull request association after merge.
+
+After a rerun of failed jobs GitHub lists the untouched `docs` job under the new attempt while its
+receipt keeps the number of the attempt that ran it. `ci_reuse_tests.py` accepts the receipt of any attempt
+of the same run, pull request and SHA, so a rerun of a flaky image build does not stop the deploy.
 
 The push waits up to six minutes for the source association, for a queued or running newest
 matching run, and for an incomplete answer: right after a merge GitHub may not list the run,

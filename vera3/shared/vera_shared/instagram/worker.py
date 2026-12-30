@@ -13,10 +13,11 @@ def main() -> None:
     payload = json.load(sys.stdin)
     try:
         with redirect_stdout(sys.stderr):
-            result = _run(payload["action"], payload["args"])
+            result, session = _run(payload["action"], payload["args"], payload["session"])
     except Exception:
         result = {"error": "Instagram runtime unavailable", "state": "error", "linked": False}
-    print(json.dumps(result, ensure_ascii=False, default=str))
+        session = None
+    print(json.dumps({"result": result, "session": session}, ensure_ascii=False, default=str))
 
 
 if __name__ == "__main__":

@@ -54,8 +54,8 @@ async def test_the_owner_reads_and_saves(broker):
         page = (await api.get(PATH)).json()
         assert page["items"] == [{"principal": "broker-codex", "name": "Codex", "provider": "codex-sub",
                                   "model": "gpt-6.1-sol", "models": None, "max_parallel": 3, "version": 0,
-                                  "projects": None, "wall_timeout_s": 3600, "idle_timeout_s": 600, "effort": None, "account": "owner"}]
-        assert page["projects"] == ["aibroker", "muai"] and "без git" in page["workspace_rules"]
+                                  "projects": None, "wall_timeout_s": 10_800, "idle_timeout_s": 10_800, "effort": None, "account": "owner"}]
+        assert page["projects"] == ["aibroker", "muai"] and "office-proposed/*.patch" in page["workspace_rules"]
         assert [rule["id"] for rule in page["rules"]] == list(RULES)
         assert [(g["provider"], g["account_id"], g["subscription"]) for g in page["catalog"]] == [
             ("claude-sub", "claude-2", True), ("claude-sub", "owner", True), ("codex-sub", "owner", True),
@@ -94,7 +94,7 @@ async def test_the_sample_is_what_the_model_gets_and_follows_the_saved_rules(bro
 @pytest.mark.parametrize(("changes", "status"), [
     ({"principal": "broker-other"}, 404), ({"models": ["gpt-6.1-sol"]}, 422), ({"max_parallel": 0}, 422),
     ({"max_parallel": 17}, 422), ({"projects": []}, 422), ({"projects": ["family"]}, 422),
-    ({"wall_timeout_s": 7201}, 422), ({"idle_timeout_s": 1}, 422), ({"effort": "ultra"}, 422), ({"models": []}, 422), ({"extra": 1}, 422),
+    ({"wall_timeout_s": 10801}, 422), ({"idle_timeout_s": 1}, 422), ({"effort": "ultra"}, 422), ({"models": []}, 422), ({"extra": 1}, 422),
     ({"model": "claude-opus-5-6", "models": None}, 422), ({"model": "gpt-gone", "models": None}, 422)])
 async def test_wrong_values_change_nothing(broker, changes, status):
     async with client(console_app()) as api:

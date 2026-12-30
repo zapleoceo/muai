@@ -1,8 +1,7 @@
 """Перевод событий прогона брокера в отчёт room_task_progress и чекпоинт освобождения.
 
 Отчёт — только содержательные события (старт, рабочий каталог, инструменты, файлы,
-ожидание квоты); `message.delta` и `usage` в задачу не идут. Текст ответа модели в
-отчёт не копируется целиком: итог обрезается."""
+ожидание квоты); `message.delta` и `usage` в задачу не идут. Текст итогового ответа сохраняется целиком."""
 from __future__ import annotations
 
 import re
@@ -12,10 +11,6 @@ from typing import Any
 from vera_shared.office.executors.broker_instructions import reports_incomplete
 from vera_shared.office.executors.broker_port import TERMINAL_EVENTS, BrokerEvent
 
-MAX_REPORT_CHARS = 3500
-MAX_FINAL_CHARS = 1500
-#: пояснение брокера к отказу в отправке: чужой текст, в карточку идёт одной короткой строкой
-MAX_BROKER_SAID = 300
 PATH_REFUSED = "workspace_path_refused"
 UNCONFIRMED = "workspace_publish_unconfirmed"
 #: ветка, которую продолжал прогон, удалена или уже на другом коммите: до запуска модели или при отправке
@@ -83,8 +78,7 @@ def progress_text(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> str | 
     lines = [line for e in events if (line := _line(e)) is not None]
     if not lines:
         return None
-    text = "\n".join(dict.fromkeys(lines))
-    return text if len(text) <= MAX_REPORT_CHARS else text[:MAX_REPORT_CHARS - 1] + "…"
+    return "\n".join(dict.fromkeys(lines))
 
 
 def outcome_of(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> RunOutcome | None:
@@ -93,8 +87,8 @@ def outcome_of(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> RunOutcom
     for e in sorted(events, key=lambda e: e.type not in TERMINAL_EVENTS):
         if e.type in TERMINAL_EVENTS:
             p = e.payload
-            detail = {"run.completed": str(p.get("final_text") or "")[:MAX_FINAL_CHARS],
-                      "run.failed": f"{p.get('error_class')}: {str(p.get('message') or '')[:300]}",
+            detail = {"run.completed": str(p.get("final_text") or ""),
+                      "run.failed": f"{p.get('error_class')}: {str(p.get('message') or '')}",
                       "run.timed_out": f"limit={p.get('limit')}"}.get(e.type, "")
             error = str(p.get("error_class") or "") if e.type == "run.failed" else ""
             reset = p.get("reset_at") if error == QUOTA_EXHAUSTED else None
@@ -120,8 +114,6 @@ def full_sha(published: dict[str, Any]) -> str | None:
 def _broker_said(published: dict[str, Any]) -> str:
     """Поле `message` (например, отвергнутый путь) шлёт только новый брокер."""
     text = " ".join(str(published.get("message") or "").split())
-    if len(text) > MAX_BROKER_SAID:
-        text = text[:MAX_BROKER_SAID - 1] + "…"
     return f" Ответ брокера: {text.rstrip('.')}." if text else ""
 
 
