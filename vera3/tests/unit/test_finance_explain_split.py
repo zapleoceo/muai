@@ -40,7 +40,7 @@ FUNCTIONS = {
         "code_ready": ["tx_ids", "refusal"],
         "write_code": ["tx_ids", "explanation", "rule", "refs", "refusal"],
         "agent_text": ["kind", "category", "amount"],
-        "write_agent": ["s", "tx", "kind", "explanation", "refs", "remember"],
+        "write_agent": ["s", "tx_id", "kind", "explanation", "refs"],
         "undone": ["tx_ids"],
         "rollback": ["run_id"],
     },

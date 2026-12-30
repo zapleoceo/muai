@@ -66,12 +66,12 @@ async def test_model_reads_the_whole_bank_text_and_records_the_kind_which_the_ow
 
 async def test_a_transfer_between_own_accounts_and_an_income_are_kinds_too(code_db, clock):  # noqa: F811
     await _op(code_db, 1, "250", name="Studio North")
-    model, _calls = _model(_record(kind="expense", category="Еда"), _record(kind="income", category="", remember=True), DONE)
+    model, _calls = _model(_record(kind="expense", category="Еда"), _record(kind="income", category="", remember=True), DONE)  # «запомнить» у модели нет
     await _run(CTX, model)  # расход с плюсом модель записать не может, доход — может
     written = await explain_view.explanation_of(1)
     assert (written["rule"], written["explanation"]) == ("agent:income", "Доход")
-    assert await sql(code_db, "SELECT pattern, explanation, direction FROM fin_explain_rules WHERE NOT archived") == [
-        ("studio north", "Доход", "in")]  # «запомнить»: следующие поступления этого отправителя запишет код
+    # Правила даёт только владелец своим ответом: запись модели их не прибавляет, что бы она ни прислала.
+    assert await sql(code_db, "SELECT count(*) FROM fin_explain_rules") == [(0,)]
     await _op(code_db, 2, "-300", name="Deposit Desk")
     model, _calls = _model(_record(kind="transfer"), DONE)
     await _run(CTX, model)

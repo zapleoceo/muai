@@ -179,8 +179,7 @@ async def _record(c: Ctx, a: dict[str, Any]) -> Any:
     if not explain_view.enabled():
         return await _propose(c, "explanation", str(tx["id"]), {"explanation": words, "source": "agent"},
                               tx_id=tx["id"], confidence=1.0)
-    write = {"kind": RECORD, "tx_id": tx["id"], "payload": {"kind": kind, "explanation": words,
-                                                             "remember": a.get("remember") is True}}
+    write = {"kind": RECORD, "tx_id": tx["id"], "payload": {"kind": kind, "explanation": words}}
     if c.writes is None:
         return await record(write, c.refs)
     c.writes[:] = [w for w in c.writes if w["kind"] != RECORD] + [write]
@@ -193,8 +192,7 @@ async def record(write: dict[str, Any], refs: set[str]) -> bool:
     if not found:
         return False
     async with st._use() as s:
-        return await explain_write.write_agent(
-            s, deps_plan.as_tx(found[0]), said["kind"], said["explanation"], refs, remember=said["remember"])
+        return await explain_write.write_agent(s, write["tx_id"], said["kind"], said["explanation"], refs)
 
 
 RECORD = "record"
@@ -218,8 +216,7 @@ TOOLS: tuple[Tool, ...] = (
          {"days": "30|90"},
          lambda c, a: forecast_compute(c.refs, c.today, int(a.get("days") or 30))),
     Tool("tx.record", "записать вид и категорию текущей операции, когда они следуют из данных; владелец может отменить",
-         {"kind": "expense|income|transfer (перевод между своими счетами)", "category": "короткая категория",
-          "remember": "true — так же записывать следующие операции этого получателя"}, _record),
+         {"kind": "expense|income|transfer (перевод между своими счетами)", "category": "короткая категория"}, _record),
     Tool("suggest.plan_paid", "предложить владельцу: текущая операция закрывает платёж плана",
          {"item_id": "число", **_WHY}, _suggest_plan),
     Tool("suggest.explanation", "предложить объяснение текущей операции", {"explanation": "короткая фраза без номеров операций",
