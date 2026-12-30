@@ -132,6 +132,11 @@ async def test_a_guess_is_asked_as_yes_or_no_and_can_be_declined_or_skipped(sqli
         # догадка, где названа чужая операция, владельцу не показана, и о чужой операции решить нельзя
         other = next(item for item in await owner_queue._items(REFS) if item["id"] == "tx:2")
         assert other["guess"] is None and "SENTINEL" not in str(await owner_queue._items(REFS))
+        foreign = next(row for row in await suggestions.open_list() if row["key"] == "foreign")
+        refused = await c.post(f"{URL}/financier/suggestions/{foreign['id']}/reject",
+                               json={"seen": suggestions.content_mark(foreign)})
+        assert refused.status_code == 409 and "SENTINEL" not in refused.text
+        assert (await c.post(f"{URL}/financier/suggestions/999/reject", json={"seen": "x"})).status_code == 404
         assert (await c.post(f"{URL}/financier/question/skip", json={"tx_ids": [1, 5]})).status_code == 409
         assert (await c.post(f"{URL}/financier/question/skip", json={"tx_ids": [1]})).status_code == 200
         assert (await _question(c))["question"]["id"] == "tx:2" and await journal.refused_in([1, 2]) == {1}
