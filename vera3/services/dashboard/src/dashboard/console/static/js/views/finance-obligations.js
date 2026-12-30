@@ -37,7 +37,7 @@ export function obligationsPanel({finance, onSaved = () => {}}) {
   function obligationEditor(row) {
     const name = h("input", {value:row.title, maxLength:160, required:true});
     const left = h("input", {value:row.remaining_amount ?? "", inputMode:"decimal"});
-    const terms = h("textarea", {value:row.terms ?? "", maxLength:2000});
+    const terms = h("textarea", {value:row.terms ?? ""});
     const status = h("select", {}, ...[["active","Действует"],["paused","Приостановлено"],["closed","Закрыто"]]
       .map(([value, label]) => h("option", {value, selected:value === row.status}, label)));
     return form([["Название", name], ["Осталось", left], ["Условия", terms], ["Статус", status]], async () => {

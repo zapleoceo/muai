@@ -206,7 +206,7 @@ export function inboxItem(row, source, actions) {
 /** На вопрос диспетчера ответил агент. Ответ владельца заменит его. */
 function otherwise(row, number, actions) {
   const {by, question, answer} = row.agent_answer;
-  const text = h("textarea", {rows:2, maxLength:8000, required:true, "aria-label":"Ответ диспетчеру"});
+  const text = h("textarea", {rows:2, required:true, "aria-label":"Ответ диспетчеру"});
   const error = h("span", {role:"alert", class:"error"});
   const send = h("button", {type:"button", class:"primary", onclick:async () => {
     if (send.disabled || !text.reportValidity()) return;
@@ -221,7 +221,7 @@ function otherwise(row, number, actions) {
 
 /** «Ответить»/«Написать» открывают черновик; отправляет его владелец вне экрана. */
 function ownerActions(row, actions, error) {
-  const draft = h("textarea", {rows:4, maxLength:4000, hidden:true, "aria-label":"Черновик"});
+  const draft = h("textarea", {rows:4, hidden:true, "aria-label":"Черновик"});
   const copy = h("button", {type:"button", class:"plain", hidden:true, onclick:() => navigator.clipboard?.writeText(draft.value)}, "Копировать черновик");
   const show = label => () => { draft.hidden = copy.hidden = false; draft.placeholder = label; draft.focus(); };
   const dismiss = h("button", {type:"button", class:"plain", "data-action":"dismiss-reply", onclick:async () => {

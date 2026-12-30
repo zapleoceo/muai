@@ -4,7 +4,6 @@ import { futureBox } from "./finance-feed.js";
 
 const KIND = {question:"Вопрос", explanation:"Предлагает объяснение", event_link:"Нашёл событие Веры",
   plan_paid:"Нашёл оплату по плану"};
-const LIMIT = 300;
 const st = {proposals:null, items:null, available:true, more:false, error:"", said:"", busy:false, picked:new Map(), draft:new Map(), future:new Map(), refuse:null};
 const money = (x, c) => Number(x).toLocaleString("ru-RU", {maximumFractionDigits:8}) + " " + (c || "");
 const when = iso => new Date(iso).toLocaleString("ru-RU", {timeZone:"Asia/Ho_Chi_Minh", day:"numeric", month:"short",
@@ -122,13 +121,13 @@ export function questionsPanel({finance, presets, onAnswered, onShown, proposals
     const count = picked(item).size;
     const off = st.busy || !count;
     const next = future(item);
-    const free = h("input", {type:"text", maxLength:LIMIT, placeholder:"Свой вариант", "aria-label":"Свой ответ",
+    const free = h("input", {type:"text", placeholder:"Свой вариант", "aria-label":"Свой ответ",
       value:st.draft.get(item.id) || "", oninput:ev => st.draft.set(item.id, ev.target.value)});
     return h("div", {class:"fin-feed-choose", role:"group", "aria-label":"Ответ Финансисту"},
       next === null ? null : futureBox({"data-focus":"future-" + item.id, checked:next, disabled:st.busy,
         onchange:ev => { st.future.set(item.id, ev.target.checked); }}),
       item.kind === "explanation" ? h("button", {type:"button", class:"plain fin-chip", "data-focus":"take-" + item.id, disabled:st.busy, onclick:() => {
-        st.draft.set(item.id, item.text.slice(0, LIMIT));
+        st.draft.set(item.id, item.text);
         render();
       }}, "Взять его объяснение") : null,
       ...presets().map(p => h("button", {type:"button", class:"plain fin-chip", disabled:off, onclick:() => answer(item, p)}, p)),

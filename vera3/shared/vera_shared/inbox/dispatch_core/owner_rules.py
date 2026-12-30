@@ -16,10 +16,11 @@ from typing import Any
 from vera_shared import flags
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_console import ConsolePrefRow, ConsoleStudioItemRow
+from vera_shared.text_limits import MAX_TEXT_CHARS
 
 PREFS_KEY = "dispatcher.rules"
 DEFAULT_RULES = "Разбери входящее по правилам его проекта в пределах своих полномочий."
-MAX_CHARS = 4000
+MAX_CHARS = MAX_TEXT_CHARS
 
 
 @dataclass(frozen=True)
