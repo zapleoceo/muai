@@ -148,7 +148,7 @@ async def test_expired_wait_returns_to_queue_without_owner(pg_db, state):
     from datetime import timedelta
 
     from vera_shared.db.models_room import RoomTaskQuestionRow, RoomTaskRow
-    from vera_shared.office.executors.broker_marks import unresolved
+    from vera_shared.office.executors.broker_marks import UNREAD_MAX_S, unresolved
     from vera_shared.room.task_events import record_event
     from vera_shared.timeutil import utc_naive_now
 
@@ -169,11 +169,14 @@ async def test_expired_wait_returns_to_queue_without_owner(pg_db, state):
             await record_event(db, room="main", task_id="expired", kind="paused",
                                agent="owner", data={"by": "owner"})
         await db.flush()
-        assert await _expire_wait(db, row, now + timedelta(minutes=76))
+        if steps:
+            assert not await _expire_wait(db, row, now + timedelta(minutes=76))
+        after_timeout = now + timedelta(seconds=UNREAD_MAX_S + 60)
+        assert await _expire_wait(db, row, after_timeout)
         assert row.status == "open" and row.lease_holder is None
         assert not row.recovery_hold and row.waiting_decision_owner is None
         assert not await unresolved(db, "main", "expired")
-        assert not await _expire_wait(db, row, now + timedelta(minutes=77))
+        assert not await _expire_wait(db, row, after_timeout + timedelta(minutes=1))
         await db.commit()
     async with pg_db() as db:
         assert (await db.get(RoomTaskRow, ("main", "expired"))).status == "open"
