@@ -81,7 +81,9 @@ async def test_g1_recovery_hold_does_not_block(sqlite_db):
     await expire()
     await mutate(lease_holder=None, lease_until=None, recovery_hold=True)
     assert await gate() is None
-    assert (await claim("codex"))["lease_holder"] == "codex"
+    got = await claim("codex")
+    # the new lease ends the hold: PM and the watchdog skip a card that still has it
+    assert got["lease_holder"] == "codex" and got["recovery_hold"] is False
 
 
 async def test_g1_the_owners_pause_stops_everyone_the_holders_only_next(sqlite_db):
@@ -214,7 +216,7 @@ async def test_st19_open_question_refuses_claim_next_accept(sqlite_db):
     assert await history_kinds() == ["created", "claimed", "question", "handoff_offer"]
 
 
-async def test_accept_refuses_recovery_hold_and_owner_pause(sqlite_db):
+async def test_accept_passes_recovery_hold(sqlite_db):
     tok = (await claim())["fencing_token"]
     await offer(tok)
     await mutate(recovery_hold=True)
@@ -242,7 +244,7 @@ async def test_st21_next_skips_answered_question_even_with_status_open(sqlite_db
         if False else None
 
 
-async def test_next_skips_recovery_hold_and_owner_wait(sqlite_db):
+async def test_next_skips_owner_wait_but_not_recovery_hold(sqlite_db):
     await tasks.open_task(room=R, task_id=T, agent="claude", title="t", paths=None,
                           auto_pickup=True)
     await mutate(recovery_hold=True, waiting_decision_owner="owner")

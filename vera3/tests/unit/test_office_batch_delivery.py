@@ -12,11 +12,11 @@ from vera_shared.db import engine as engine_module
 from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import batch_claims, fitness
-from vera_shared.office.batch_claims import WAIT_LEASE
 from vera_shared.office.batch_delivery import MAX_CARDS, BatchDelivery, batch_limit
 from vera_shared.office.batches import Card, bonds
 from vera_shared.office.waiting_cards import waiting_cards
 from vera_shared.room import privacy, task_progress, task_wait, tasks, watchdog
+from vera_shared.room.late_renewal import RENEWAL
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.room.task_errors import TaskBusy
@@ -412,7 +412,7 @@ async def test_when_all_are_parked_nobody_is_asked(sqlite_db, on) -> None:  # no
 async def test_a_dead_session_loses_the_waiting_cards_in_half_an_hour(sqlite_db, on) -> None:  # noqa: F811
     await _add(sqlite_db, *_family(4))
     result = await _ask(await _join("One"), lease_seconds=4 * 3600)
-    limit = (utc_naive_now() + WAIT_LEASE).isoformat()
+    limit = (utc_naive_now() + RENEWAL).isoformat()
     assert all(card["lease_until"] < limit for card in result["batch"]["cards"][1:])
     assert await _watch(sqlite_db, 26) == []
     assert await _watch(sqlite_db, 31) == []
@@ -443,7 +443,7 @@ async def test_work_on_one_card_keeps_the_others(sqlite_db, on) -> None:  # noqa
         await sign()
         for key in ("a2", "a3"):
             left = (await _row(sqlite_db, key)).lease_until - utc_naive_now()
-            assert timedelta(minutes=14) < left <= WAIT_LEASE, sign.__name__
+            assert timedelta(minutes=14) < left <= RENEWAL, sign.__name__
     assert _ids(await _ask(one)) == ["a2", "a3"]
 
 

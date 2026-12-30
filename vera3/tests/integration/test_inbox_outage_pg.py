@@ -60,6 +60,7 @@ async def test_one_card_for_the_whole_outage_that_closes_itself(conn):  # noqa: 
     assert card["status"] == "cancelled" and "opened" not in await st.find(*outage.KEY)
     assert not await conn.fetch(CARDS, "vera-inflow-stuck-%")
     assert (await st.find(jobs.INPUT, key))["state"] == "fallback"
+    await _older(key)  # its pause, at most fifteen minutes, is over
     await _pass(Queue())
     assert (await st.find(store.RECEIPT, key))["decision"] == "action"
 

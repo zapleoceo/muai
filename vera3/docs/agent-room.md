@@ -831,7 +831,7 @@ bearer_token_env_var = "VERA_ROOM_TOKEN"
 - Держатель был на связи в момент ответа, а потом пропал: когда срок аренды вышел, карточку тем же правилом возвращает
   сторож Room, в любом проекте (`left_with_answer` находит, `requeue_answered` возвращает). Раньше так было только в
   проектах `OFFICE_SELF_PICKUP`, в остальных карточка оставалась заблокированной.
-- Пауза и отсрочка владельца, `recovery_hold` остаются и по-прежнему не дают взять карточку. Ожидание владельца
+- Пауза и отсрочка владельца остаются и по-прежнему не дают взять карточку. Ожидание владельца
   снимается (`wait_resolved`), только если его поставил сам спросивший после отвеченного вопроса в той же
   аренде; иначе остаётся. Ожидание держателя с будущим сроком остаётся.
 - Карточка, сданная на ручную проверку (`under_review`, событие `review`), и неподтверждённый голосовой источник в очередь не возвращаются.
@@ -1085,7 +1085,6 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 |---|---|---|---|---|
 | `final` | `done`/`cancelled` | отказ | отказ | отказ |
 | `held` | живая аренда другого / предложено не этому агенту | отказ | отказ | отказ |
-| `recovery_hold` | после `recover`, до `start` | отказ | отказ | отказ |
 | `paused` (владелец) | последнее `paused{by:owner}` | отказ | отказ | отказ |
 | `paused` (держатель) | последнее `paused{by:holder}` | нет | отказ | отказ |
 | `owner_question` | вопрос в `open` | отказ | отказ | отказ |
@@ -1093,6 +1092,8 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 | `owner_wait` | `waiting_decision_owner` из `OWNER_LABELS` | отказ | отказ | отказ |
 | `broker_run_open` | прежний прогон брокера не закрыт (`broker_marks.open_mark`) | отказ | отказ (офер диспетчера, `broker_offer=True`, проходит) | отказ |
 | `attested`, `voice_hold` | как раньше | как раньше | как раньше | как раньше |
+
+Отметка `recovery_hold` после `recover` взять карточку не мешает, новая аренда её снимает (`give_lease`).
 
 После этих ворот каждый путь спрашивает барьер по файлам `file_barrier` (выключен по умолчанию). Сессии, которая берёт
 карточку сама, он не отказывает, а пишет заметку `files_shared`; код `files_busy` остался для очереди и серверных исполнителей: [office-batches.md](./office-batches.md#барьер-по-файлам).
@@ -1105,7 +1106,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 `answered_questions: [{qid, question, answers: [{text, by, at}]}]` (функция `answered_questions`; форма `answers` та же, что у `room_task_questions`; MCP-вид `task_view` маскирует текст вопроса и ответов как остальной свободный текст), событие `claimed`
 несёт `data.answered_qids`. `next` отдаёт те же поля для карточки, которую вернул в очередь ответ
 владельца; остальные задачи с вопросом `open`/`answered` не берёт (SQL-фильтр
-`_unresolved_question` + перепроверка в `_still_eligible`) и с `recovery_hold`. `accept` отказывает
+`_unresolved_question` + перепроверка в `_still_eligible`). `accept` отказывает
 при любом незакрытом вопросе. `ack` нового держателя пишет `ack_answer` с `data.inherited=true` и
 `asked_by` (`ack` не требует, чтобы подтверждал задавший). Вопрос бота `vera` (удержание
 голосового источника, `voice_help.hold`) закрывается самим `lift_hold`: иначе `answered` без `ack`
@@ -1170,8 +1171,8 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
   карточку получатель не сможет.
 - `room_task_handoff_accept(task_id, lease_seconds, session, account)` → `handoff.accept`:
   принять может только `pending_handoff_to`, и только если проходят ворота `check_new_lease`
-  (не `done`/`cancelled`, нет паузы, вопроса `open`/`answered`, ожидания владельца и
-  `recovery_hold`; иначе `HandoffError` с кодом). Аренда переходит получателю на
+  (не `done`/`cancelled`, нет паузы, вопроса `open`/`answered` и ожидания
+  владельца; иначе `HandoffError` с кодом). Аренда переходит получателю на
   `lease_seconds` (по умолчанию `DEFAULT_HANDOFF_LEASE_S` = 900), `fencing_token` растёт на 1
   (токен отправителя сразу устаревает — `StaleLease`), `holder_session`/`holder_account`
   берутся из приёма, `pending_handoff_to` сбрасывается, событие `handoff_accept`.

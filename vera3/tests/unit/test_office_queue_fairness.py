@@ -38,10 +38,10 @@ async def test_bad_delivery_does_not_stop_page_or_cursor(sqlite_db, monkeypatch)
 
 
 @pytest.mark.parametrize("broken", [True, False])
-async def test_first_32_cannot_starve_later_tasks(sqlite_db, monkeypatch, broken):
+async def test_a_full_pass_cannot_starve_later_tasks(sqlite_db, monkeypatch, broken):
     monkeypatch.setattr(pm, "_rounds", {})
     now = utc_naive_now()
-    keys = [f"t{i:02}" for i in range(33)]
+    keys = [f"t{i:03}" for i in range(pm._AUTO_LIMIT + 1)]
     await add(sqlite_db, *(task(k, next_checkpoint_at=now - timedelta(minutes=5)) for k in keys))
     calls = []
 
@@ -56,9 +56,9 @@ async def test_first_32_cannot_starve_later_tasks(sqlite_db, monkeypatch, broken
     monkeypatch.setattr(dr, "recheck_delivery", attempt)
     monkeypatch.setattr(pm, "_signal", AsyncMock(return_value=False))
     assert not await pm.reconcile_office(now)
-    assert len(calls) == 32
+    assert len(calls) == pm._AUTO_LIMIT
     assert await pm.reconcile_office(now + timedelta(minutes=1)) == [keys[-1]]
-    assert calls[32] == keys[-1]
+    assert calls[pm._AUTO_LIMIT] == keys[-1]
 
 
 async def test_live_input_gap_visible_before_card_and_retry_is_unique(sqlite_db):
