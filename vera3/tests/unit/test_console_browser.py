@@ -1269,11 +1269,15 @@ async def test_agent_form_offers_only_models_the_account_lists_and_keeps_the_sav
 
 
 async def agent_reload_does_not_replace_studio_view(page, destination):
+    data = {**STUDIO["team"], "agents": [ATLAS, {**ATLAS, "agent_def_id": "iris", "name": "Ирис"}],
+            "templates": {"agents": ["atlas"], "plans": []}}
+    await page.route("**/api/studio/team", lambda route: route.fulfill(json=data))
     await open_legacy_team(page, "policy")
     team = window(page, "team")
-    await team.get_by_role("button", name="Настройки профиля").click()
+    old_view = team.locator('[data-studio-section="policy"]')
+    await old_view.get_by_text("Стартовые шаблоны Studio", exact=True).click()
+    await old_view.get_by_role("button", name="Атлас", exact=True).click()
     profile = team.locator(".inspector[open]")
-    await profile.get_by_role("button", name="Профиль", exact=True).click()
     await profile.locator(".body").evaluate("body => body.dataset.beforeAgentReload = ''")
     edit = profile.get_by_role("button", name="Изменить агента")
     await edit.click()
@@ -1285,11 +1289,10 @@ async def agent_reload_does_not_replace_studio_view(page, destination):
     async def hold_reload(route):
         reading.set()
         await resume.wait()
-        await studio_api(route)
+        await route.fulfill(json=data)
 
     await page.route("**/api/studio/team", hold_reload)
     await page.route("**/api/studio/agents/atlas", lambda route: route.fulfill(json={**ATLAS, "version": 2}))
-    old_view = team.locator('[data-studio-section="policy"]')
     await old_view.evaluate("view => view.dataset.beforeReload = ''")
     try:
         await editor.get_by_role("button", name="Сохранить версию").click()
