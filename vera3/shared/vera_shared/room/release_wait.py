@@ -33,9 +33,14 @@ def _reference(value: str, repo: str) -> PrRef | None:
     return refs[0] if len(refs) == 1 else None
 
 
+def project_repo(project: str | None) -> str:
+    """Короткое имя репозитория проекта строчными буквами."""
+    name = (project or "").strip().casefold()
+    return {"office": "muai", "vera": "muai", "vera3": "muai", "veranda": "veranda_my"}.get(name, name)
+
+
 def _repo(row: RoomTaskRow) -> str | None:
-    project = (row.project or "").strip().casefold()
-    short = {"office": "muai", "vera": "muai", "vera3": "muai", "veranda": "veranda_my"}.get(project, project)
+    short = project_repo(row.project)
     return known_repos().get(short, "zapleoceo/veranda_my" if short == "veranda_my" else None)
 
 

@@ -16,13 +16,14 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.auto_release import ACTION, DEPLOYED, HAND_IN, NAME
-from vera_shared.office.auto_release.config import Pull, Rule, known, pull_of, rule_for
+from vera_shared.office.auto_release.config import Pull, Rule, known, rule_for
 from vera_shared.office.auto_release.words import RETURN, owner_text
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.room import qa
 from vera_shared.room.messages import add_message
 from vera_shared.room.personal import is_personal
+from vera_shared.room.release_wait import project_repo
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_errors import TaskBusy
 from vera_shared.room.task_events import record_event
@@ -48,11 +49,15 @@ ACTS = (MERGING, RETRY, RETRY_AFTER, WAITING, REVERT, UNDOING)
 _ENDS = ("claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")
 
 
-def handed_pull(row: Task) -> Pull | None:
-    """Последняя ссылка на PR в refs карточки: её добавляют при сдаче, прежние PR стоят раньше."""
-    urls = [str(ref.get("ref") or ref.get("url") or "") for ref in row.refs or () if isinstance(ref, dict)]
-    pulls = [url for url in urls if known(url)]
-    return pull_of(pulls[-1]) if pulls and not is_personal(row) else None
+def _pulls(refs: Iterable[Any] | None) -> list[Pull]:
+    urls = [ref.get("ref") or ref.get("url") for ref in refs or () if isinstance(ref, dict)]
+    return [pull for url in urls if (pull := known(url))]
+
+
+def _submitted(row: Task, data: dict[str, Any]) -> Pull | None:
+    """PR из room_task_qa_submit. Чужой проекту карточки PR годится, только если он в ней указан."""
+    pull = data["repo"], data["pr"]
+    return pull if project_repo(row.project) == pull[0].casefold() or pull in _pulls(row.refs) else None
 
 
 @dataclass(frozen=True)
@@ -113,7 +118,8 @@ async def _taken(s: AsyncSession, room: str) -> list[tuple[Task, Pull, tuple[Ste
 
 
 async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pull]]:
-    """Сданные карточки и их PR. Сдача: state=review со ссылкой в refs или вызов room_task_qa_submit."""
+    """Сданные карточки и их PR, решает последняя сдача. Сдача: вызов room_task_qa_submit или state=review,
+    тогда PR это последняя ссылка в refs."""
     end = aliased(Event)
     ended = select(func.max(end.id)).where(
         end.room == Task.room, end.task_id == Task.task_id, end.kind.in_(_ENDS)).correlate(Task).scalar_subquery()
@@ -125,9 +131,14 @@ async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pu
             and_(Task.status == OPEN, Task.lease_holder.is_(None))),  # аренда кончилась, сдача осталась
         *only).order_by(Event.id))
     found: dict[str, tuple[Task, Pull]] = {}
+    before: dict[str, list[Pull]] = {}
     for row, event in rows:
-        pull = handed_pull(row) if event.kind == "review" else (event.data["repo"], event.data["pr"])
-        if pull and not is_personal(row):  # review без ссылки на PR прежнюю сдачу не отменяет
+        if event.kind == "review":
+            # ссылка, которая уже была при вызове room_task_qa_submit, названный в нём PR не заменяет
+            pull = next((p for p in _pulls(row.refs)[-1:] if p not in before.get(row.task_id, ())), None)
+        elif pull := _submitted(row, event.data):
+            before[row.task_id] = _pulls(event.data.get("refs"))
+        if pull and not is_personal(row):
             found[row.task_id] = row, pull
     return list(found.values())
 

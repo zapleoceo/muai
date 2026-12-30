@@ -56,7 +56,7 @@ async def submit(*, room, task_id, agent, fencing_token, repo, pr, sha, instance
         expected = _expected_repo(row, repo)
         # The release needs every call: a repeated SHA or a project without QA leaves no other record.
         await record_event(db, room=room, task_id=task_id, kind="metadata_updated", agent=agent,
-                           fencing_token=row.fencing_token, data={"action": HAND_IN, "repo": repo, "pr": pr})
+                           fencing_token=row.fencing_token, data={"action": HAND_IN, "repo": repo, "pr": pr, "refs": list(row.refs or ())})
         previous = await latest(db, row)
         if (not previous or (previous.data or {}).get("qa_required") is False) and room == "main" and expected and not is_personal(row):
             # An explicit code submission by the lease holder also covers cards created outside PM.

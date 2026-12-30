@@ -763,30 +763,58 @@ async def test_hand_in_survives_a_progress_note_and_a_lost_lease(sqlite_db, hub,
     assert hub.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
 
 
-async def _submit(fence: int = 1, agent: str = "claude") -> dict:
-    return await qa_submit.submit(room="main", task_id="t1", agent=agent, fencing_token=fence, repo="muai", pr=7, sha=SHA)
+async def _submit(repo: str = "muai") -> dict:
+    return await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo=repo, pr=7, sha=SHA)
 
 
-async def _held(db, *, project: str = "muai") -> None:
+async def _held(db, *, project: str = "muai", refs: tuple[str, ...] = ()) -> None:
     """Исполнитель держит карточку, state=review не ставил, ссылки на PR в ней нет."""
     now = utc_naive_now()
     async with db() as s:
         s.add(RoomTaskRow(room="main", task_id="t1", title="Правка меню", created_by="dima", status="in_progress",
                           fencing_token=1, paths=[], project=project, auto_pickup=False, lease_holder="claude",
-                          lease_until=now + timedelta(hours=1), created_at=now, refs=[]))
+                          lease_until=now + timedelta(hours=1), created_at=now,
+                          refs=validate_refs([{"kind": "url", "ref": f"https://github.com/zapleoceo/{url}"} for url in refs])))
         await s.commit()
     await _record(db, "claimed", fencing_token=1)
 
 
-@pytest.mark.parametrize("case", ["submit", "submit_then_review", "no_qa_project"])
+@pytest.mark.parametrize("case", ["submit", "submit_then_review", "old_ref", "old_ref_then_review"])
 async def test_pr_submitted_to_qa_is_released_without_a_verdict(sqlite_db, hub, case) -> None:
-    await _held(sqlite_db, project="veranda" if case == "no_qa_project" else "muai")
-    assert (await _submit())["status"] == ("qa_not_required" if case == "no_qa_project" else "qa_submitted")
-    if case == "submit_then_review":
+    """В карточке мог остаться прежний PR: выходит тот, что назван в сдаче."""
+    await _held(sqlite_db, refs=("muai/pull/5",) if case.startswith("old_ref") else ())
+    assert (await _submit())["status"] == "qa_submitted"
+    if case.endswith("then_review"):
         await _record(sqlite_db, "review")
     hub.run("success")
     await _ticks(hub, 2)
     assert hub.calls == ["merge"] and (await _card(sqlite_db)).lease_holder == NAME
+
+
+async def test_new_ref_after_a_submission_is_a_later_hand_in(sqlite_db, hub) -> None:
+    await _held(sqlite_db)
+    await qa_submit.submit(room="main", task_id="t1", agent="claude", fencing_token=1, repo="muai", pr=5, sha=SHA)
+    async with sqlite_db() as s:
+        await s.execute(update(RoomTaskRow).values(refs=validate_refs(
+            [{"kind": "url", "ref": "https://github.com/zapleoceo/muai/pull/7"}])))
+        await s.commit()
+    await _record(sqlite_db, "review")
+    hub.run("success")
+    await _ticks(hub, 2)
+    assert hub.calls == ["merge"]
+
+
+@pytest.mark.parametrize(("project", "refs", "released"), [
+    ("Veranda", (), True), ("sim", (), False), ("sim", ("veranda_my/pull/7",), True)])
+async def test_submission_releases_only_the_project_of_the_card(sqlite_db, hub, monkeypatch, project, refs, released) -> None:
+    """Чужой PR выходит, только если он указан в самой карточке."""
+    monkeypatch.setenv(ENV, "veranda_my")
+    hub = Hub("veranda_my")
+    await _held(sqlite_db, project=project, refs=refs)
+    assert (await _submit("veranda_my"))["status"] == "qa_not_required"
+    hub.run("success")
+    await _ticks(hub, 2)
+    assert hub.calls == (["merge"] if released else [])
 
 
 @pytest.mark.parametrize("case", ["draft", "paused", "resumed", "personal"])
