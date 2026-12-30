@@ -63,20 +63,15 @@ async def declined(ids: list[int]) -> set[int]:
             and row["key"] == str(row["tx_id"]) for ident in named_in(row)}
 
 
-async def offered(ids: list[int]) -> set[int]:
-    """Для каких операций открыто объяснение. О тексте банка (`bank:`) решает `bank_offers`."""
-    return {ident for row in await naming(ids) if (row["kind"], row["status"]) == ("explanation", "open")
-            and not row["key"].startswith("bank:") for ident in named_in(row)}
-
-
 async def in_pairs(ids: list[int], *statuses: str) -> set[int]:
     """Какие из операций названы в открытом или принятом предложении перевода: о них отдельно не спрашивают."""
     return {ident for row in await naming(ids) if row["key"].startswith("transfer:")
             and row["status"] in (statuses or ("open", "accepted")) for ident in named_in(row)}
 
 
-async def waiting_for_owner() -> set[int]:
-    """Операции, о которых уже есть открытое предложение или вопрос."""
+async def refused() -> set[int]:
+    """Все операции, о которых владелец отказался отвечать: в его очереди их нет."""
+    t = suggestions_table.c
     async with st._use() as s:
-        found = await s.execute(columns().where(suggestions_table.c.status == "open"))
+        found = await s.execute(columns().where(t.kind == "question", decision() == "rejected"))
         return {ident for row in found.mappings() for ident in named_in(dict(row))}

@@ -15,9 +15,6 @@ from dashboard.console.financier import (
     backlog_state,
     deps_ledger,
     deps_plan,
-    hidden_offers,
-    open_questions,
-    pair_questions,
     suggestion_groups,
     suggestions,
 )
@@ -26,6 +23,7 @@ from test_financier_backlog import (  # noqa: F401 — фикстура clock
     COLUMNS,
     DONE,
     _add,
+    _asked,
     _model,
     clock,
 )
@@ -93,9 +91,10 @@ async def _rules(db):
                          " revoked_at IS NOT NULL FROM fin_explain_rules ORDER BY id")
 
 
-async def _offers():
-    return [(r["key"], r["tx_id"], r["payload"]["explanation"], r["payload"].get("version"))
-            for r in await suggestions.open_list() if r["payload"].get("source") == "owner_rule"]
+async def _ruled(db):
+    """Операции, которые объясняет правило из ответа: о них владельца не спрашивают, предложения о них нет."""
+    answered = {ident for ident, in await sql(db, "SELECT id FROM fin_transactions WHERE explained_by = 'owner'")}
+    return [ident for ident in (await backlog_reads.ruled_ids({*CTX.refs, "mono:k2"}))["ruled"] if ident not in answered]
 
 
 async def _seed_shop(db, clock):  # noqa: F811
@@ -117,14 +116,14 @@ async def test_answer_becomes_rule_and_old_operation_is_explained_without_model(
     (rule, pattern, words, archived, version, ref, _, revoked), = await _rules(rules_db)
     assert (pattern, words, archived, version, revoked) == ("shop one", "Продукты", 0, 1, 0)
     assert ref.startswith("tx:1@2026-12-19T11:00")
-    assert await _offers() == [(f"owner_rule:{rule}:2", 2, "Продукты", 1)]
+    assert await _ruled(rules_db) == [2] and await suggestions.open_list() == []
     progress = await backlog_queue.progress(CTX.refs, state["rules_version"], clock.now)
     assert (progress["done"], progress["unknown"]) == (2, 1)  # «Shop One Plus» не затронут
     # повтор ничего не добавляет
     clock.now = NOW + 3 * HOUR
     again = await backlog.backlog_pass(CTX, ask)
     assert again["result"] == {} and len(await _rules(rules_db)) == 1
-    assert len(await suggestions.open_list()) == 1 and not calls
+    assert await suggestions.open_list() == [] and not calls
     # денежные факты не меняются: статус только у ответа владельца, связей и объяснений F5 нет
     assert await sql(rules_db, "SELECT id FROM fin_transactions WHERE status IS NOT NULL") == [(1,)]
     assert await sql(rules_db, "SELECT count(*) FROM fin_tx_links") == [(0,)]
@@ -136,15 +135,14 @@ async def test_one_answer_covers_facebook_charges_whose_code_changes(rules_db, c
         await _add(rules_db, ident, name=name, amount=f"-{ident}", at=f"2026-01-0{ident} 09:00:00")
     ask, _ = _model('{"tool": "owner.ask", "args": {"question": "Что это?"}}', DONE)
     await backlog.backlog_pass(CTX, ask)
-    asked = [r["payload"]["similar"]["tx_ids"] for r in await suggestions.open_list() if r["payload"].get("similar")]
-    assert [1, 2, 3] in asked  # один вопрос на все списания
+    assert await _asked() == [1, 2, 3, 4]
     clock.now = NOW + HOUR
     await _answer(rules_db, 1, "Реклама", clock.now)
     clock.now = NOW + 2 * HOUR
     await backlog.backlog_pass(CTX, ask)
     (rule, pattern, *_), = await _rules(rules_db)
     assert pattern == "facebk"
-    assert sorted(await _offers()) == [(f"owner_rule:{rule}:{i}", i, "Реклама", 1) for i in (2, 3)]
+    assert rule and await _ruled(rules_db) == [2, 3] and await _asked() == [4]  # один ответ на все списания
 
 
 async def _shop_named_later(db, *ids):
@@ -154,42 +152,25 @@ async def _shop_named_later(db, *ids):
                       " description='Покупка по карте · Shop One' WHERE id=:i", {"i": ident, "at": NOW + HOUR})
 
 
-async def test_shop_named_later_replaces_the_questions_and_an_answer_becomes_a_rule(rules_db, clock):  # noqa: F811
+async def test_shop_named_later_is_asked_as_one_shop_and_an_answer_becomes_a_rule(rules_db, clock):  # noqa: F811
     for ident in (1, 2, 3):
         await _add(rules_db, ident, name=None, amount="-7", at=f"2026-01-0{ident} 09:00:00")
         await sql(rules_db, "UPDATE fin_transactions SET description='Покупка по карте · Bybit' WHERE id=:i", {"i": ident})
-    await suggestions.ask_owner(3, {"question": "Что это?"})  # прежний вопрос об одной операции
-    question = '{"tool": "owner.ask", "args": {"question": "Что за магазин?"}}'
-    ask, calls = _model(question, DONE)
+    ask, calls = _model(DONE)
     await backlog.backlog_pass(CTX, ask)
-    assert len(await suggestions.open_list()) == 2 and not calls  # общий без магазина и отдельный
+    assert await _asked() == [1, 2, 3] and not calls  # магазина нет: модели судить не о чем
     clock.now = NOW + 2 * HOUR
     await _shop_named_later(rules_db, 1, 2, 3)
     await backlog.backlog_pass(CTX, ask)
-    asked, = await suggestions.open_list()  # один вопрос на магазин, прежние закрыты кодом и остались в истории
-    assert asked["payload"]["similar"]["tx_ids"] == [1, 2, 3] and len(calls) == 2
-    closed = await sql(rules_db, "SELECT decided_by FROM financier_suggestions WHERE status='rejected'")
-    assert closed == [("financier:revision",)] * 2
+    assert await _asked() == [1, 2, 3] and len(calls) == 1 and await suggestions.open_list() == []
     clock.now = NOW + 3 * HOUR
     await _answer(rules_db, 1, "Продукты", clock.now)
     clock.now = NOW + 4 * HOUR
     await backlog.backlog_pass(CTX, ask)
-    assert len(calls) == 2
-    (rule, pattern, words, *_), = await _rules(rules_db)
+    assert len(calls) == 1
+    (_, pattern, words, *_), = await _rules(rules_db)
     assert (pattern, words) == ("shop one", "Продукты")
-    assert sorted(await _offers()) == [(f"owner_rule:{rule}:{i}", i, "Продукты", 1) for i in (2, 3)]
-
-
-@pytest.mark.parametrize("group, answered, closed", [([1, 2], False, True), ([1, 2], True, False), ([1], False, False)])
-async def test_single_question_closes_only_while_the_group_covers_it(rules_db, group, answered, closed):
-    for ident in (1, 2):
-        await _add(rules_db, ident, name="Shop One")
-    await suggestions.ask_owner(1, {"question": "?", "similar": {"tx_ids": group}})
-    await suggestions.ask_owner(2, {"question": "?"})
-    if answered:
-        await _answer(rules_db, 2, "Продукты", NOW)
-    await pair_questions.close_covered(2, NOW)
-    assert [row["tx_id"] for row in await suggestions.open_list()].count(2) == (0 if closed else 1)
+    assert await _ruled(rules_db) == [2, 3] and await _asked() == []
 
 
 async def test_revoked_rule_returns_its_operations_once_and_explains_nothing_new(rules_db, clock):  # noqa: F811
@@ -205,7 +186,7 @@ async def test_revoked_rule_returns_its_operations_once_and_explains_nothing_new
     # ответ владельца остался объяснением своей операции (её вход не изменился); операция 2 вернулась один раз
     # и вместе с новой ушла к модели одним разбором группы
     assert state["result"] == {"known_group": 1, "reviewed": 1, "unchanged": 1} and len(calls) == 1
-    assert await _offers() == [] and await explain_owner_rules.rules() == []
+    assert await _ruled(rules_db) == [] and await explain_owner_rules.rules() == []
     (_, _, _, archived, version, _, _, revoked), = await _rules(rules_db)
     assert (archived, version, revoked) == (1, 1, 1)  # строка осталась в истории
     clock.now = NOW + 5 * HOUR
@@ -245,7 +226,7 @@ async def test_revocation_covers_every_same_answer_given_before_it(rules_db, clo
     clock.now = NOW + 9 * HOUR
     await backlog.backlog_pass(CTX, ask)
     rule, = await explain_owner_rules.rules()
-    assert await _offers() == [(f"owner_rule:{rule.id}:4", 4, "Продукты", rule.version)]
+    assert rule.version and await _ruled(rules_db) == [4]
 
 
 async def test_group_keeps_to_the_account_and_to_owner_words(rules_db, clock):  # noqa: F811
@@ -300,7 +281,7 @@ async def test_later_contradicting_answer_wins_and_earlier_stays_in_history(rule
     assert state["result"]
     old, new = await _rules(rules_db)
     assert (old[3], old[6], new[2], new[3], new[4]) == (1, new[0], "Подарки", 0, 2)
-    assert await _offers() == [(f"owner_rule:{new[0]}:4", 4, "Подарки", 2)]  # прежнее предложение снято, дубля нет
+    assert await _ruled(rules_db) == [4] and await suggestions.open_list() == []
     assert [r["state"] for r in await explain_owner_rules.rule_history()] == ["active", "superseded"]
     assert first[0] == old[0]
 
@@ -315,12 +296,12 @@ async def test_failure_between_rule_and_queue_loses_nothing(rules_db, clock, mon
     monkeypatch.setattr(backlog_queue, "due", broken)
     await backlog.guarded(CTX, _model(DONE)[0])
     assert (await backlog_state.state())["error_kind"] == "TimeoutError"
-    assert len(await _rules(rules_db)) == 1 and await _offers() == []  # правило записано, возврата ещё не было
+    assert len(await _rules(rules_db)) == 1  # правило записано, возврата ещё не было
     monkeypatch.setattr(backlog_queue, "due", real)
     clock.now = NOW + 3 * HOUR
     state = await backlog.backlog_pass(CTX, _model(DONE)[0])
     assert state["result"] == {"explained": 2}
-    assert [o[1] for o in await _offers()] == [2]
+    assert await _ruled(rules_db) == [2]
 
 
 async def test_an_answer_about_transfers_keeps_to_them_unless_the_owner_says_more(rules_db, clock):  # noqa: F811
@@ -333,15 +314,15 @@ async def test_an_answer_about_transfers_keeps_to_them_unless_the_owner_says_mor
     clock.now = NOW + 2 * HOUR
     await backlog.backlog_pass(CTX, ask)
     assert await _rules(rules_db) == []
-    asked, = await suggestions.open_list()  # об остальных по-прежнему вопрос, чужое объяснение им не предложено
-    assert (asked["kind"], asked["payload"]["similar"]["tx_ids"]) == ("question", [2, 3])
+    # об остальных по-прежнему вопрос, чужое объяснение им не предложено
+    assert await suggestions.open_list() == [] and await _asked() == [2, 3]
     clock.now = NOW + 3 * HOUR
-    assert await _answer(rules_db, 2, "Аренда", clock.now)  # «и для следующих таких же»
+    assert await _answer(rules_db, 2, "Аренда", clock.now)  # ответ запомнен правилом
     clock.now = NOW + 4 * HOUR
     await backlog.backlog_pass(CTX, ask)
     (rule, pattern, words, *_), = await _rules(rules_db)
     assert (pattern, words) == ("іван зразок", "Аренда")
-    assert await _offers() == [(f"owner_rule:{rule}:3", 3, "Аренда", 1)]
+    assert rule and await _ruled(rules_db) == [3] and await _asked() == []
 
 
 async def test_a_shop_answer_without_the_mark_is_only_offered_to_its_group(rules_db, clock):  # noqa: F811
@@ -364,7 +345,7 @@ async def test_a_whole_group_answer_makes_one_rule(rules_db):
 async def test_no_rule_without_a_recipient_that_can_repeat(rules_db, name):
     await _add(rules_db, 1, name=name)
     assert await _answer(rules_db, 1, "Продукты", NOW) is False and await _rules(rules_db) == []
-    assert explain_questions.for_next("card", name) is None
+    assert explain_questions.for_next(name) is False
 
 
 async def test_add_rule_keeps_one_live_rule_and_revocation_is_final(rules_db):
@@ -447,187 +428,6 @@ async def test_no_rule_before_the_kind_can_be_stored(rules_db):
     assert await _answer(rules_db, 1, "Продукты", NOW) is False
     assert [r.id for r in await explain_owner_rules.rules()] == [old]
     assert (await explain_owner_rules.rule_history())[0]["op_type"] is None
-
-
-async def _rule_offers(db):
-    return await sql(db, "SELECT tx_id, status, decided_by FROM financier_suggestions WHERE key LIKE 'owner\\_rule:%'"
-                         " ESCAPE '\\' ORDER BY id")
-
-
-async def _offered(rules_db, clock):  # noqa: F811
-    await _seed_shop(rules_db, clock)
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
-    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
-
-
-async def _marks(refs=None):
-    """Строка предложения и то, что владелец видит рядом с ней: `seen` и отпечаток операции."""
-    (offer,) = (r for r in await suggestions.open_list() if r["kind"] == "explanation")
-    applied = await hidden_offers.applied_marks([offer], refs or CTX.refs)
-    return offer, suggestions.content_mark(offer), applied.get(offer["id"])
-
-
-async def _confirm(clock, refs=None):  # noqa: F811
-    offer, seen, applied = await _marks()
-    return await hidden_offers.confirm_applied(offer["id"], refs or CTX.refs, seen=seen, operation=applied or "none",
-                                               now=clock.now)
-
-
-@pytest.mark.parametrize("words", ["Продукты", "Продукты — овощи и фрукты"])
-async def test_exact_confirmation_accepts_the_applied_offer_without_undo(rules_db, clock, monkeypatch, words):  # noqa: F811
-    async def confirmed():
-        return CTX.refs
-
-    monkeypatch.setattr(open_questions.scope, "confirmed_refs", confirmed)
-    await sql(rules_db, "ALTER TABLE fin_accounts ADD COLUMN source TEXT NOT NULL DEFAULT 'mono'")
-    await _offered(rules_db, clock)
-    assert (await _marks())[2] is None  # пока операцию не объяснили, подтверждать нечего
-    await _answer(rules_db, 2, words, clock.now, future=False)
-    assert await backlog.backlog_pass(CTX, _model(DONE)[0])  # проход очереди сам предложение не закрывает
-    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
-    shown = [r for r in await open_questions.scoped_suggestions() if r["kind"] == "explanation"]
-    assert shown[0]["applied"] and shown[0]["seen"]
-    assert [i["applied"] for i in (await open_questions.open_questions())["items"] if i["kind"] == "explanation"] == [shown[0]["applied"]]
-    with pytest.raises(suggestions.Changed):
-        await open_questions.refuse(shown[0]["id"], shown[0]["seen"])
-    assert await open_questions.confirm_applied(shown[0]["id"], shown[0]["seen"], shown[0]["applied"])
-    assert await _rule_offers(rules_db) == [(2, "accepted", hidden_offers.APPLIED_BY)]
-    assert not [r for r in await open_questions.scoped_suggestions() if r["kind"] == "explanation"]
-    offer_id = (await sql(rules_db, "SELECT id FROM financier_suggestions"))[0][0]
-    assert await hidden_offers.confirm_applied(offer_id, CTX.refs, seen="x", operation="y", now=clock.now) is False  # повтор
-    assert len(await _rules(rules_db)) == 1 and (await _rules(rules_db))[0][3:5] == (0, 1)  # правило действует
-    assert await sql(rules_db, "SELECT count(*) FROM fin_auto_journal") == [(0,)]  # проводку не отменяли
-    assert await sql(rules_db, "SELECT explanation FROM fin_transactions WHERE id = 2") == [(words,)]
-    assert not await suggestions.reject(offer_id)  # закрытое отказом не станет
-    clock.now = NOW + 5 * HOUR
-    await backlog.backlog_pass(CTX, _model(DONE)[0])  # повторный прогон: вопроса и дубля нет
-    assert await _rule_offers(rules_db) == [(2, "accepted", hidden_offers.APPLIED_BY)]
-    assert not await suggestions.open_list() and len(await _rules(rules_db)) == 1
-
-
-async def test_confirmation_is_refused_for_other_words_or_more_detail(rules_db, clock):  # noqa: F811
-    await _offered(rules_db, clock)
-    await _answer(rules_db, 2, "Продукты и хозтовары", clock.now, future=False)  # конкретика сверх предложенного — не то же слово
-    assert (await _marks())[2] is None
-    with pytest.raises(suggestions.Changed):
-        await _confirm(clock)
-    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
-
-
-async def test_later_manual_explanation_invalidates_the_offer_mark(rules_db, clock, monkeypatch):  # noqa: F811
-    await _offered(rules_db, clock)
-    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
-    monkeypatch.setenv("FINANCE_EXPLAIN", "1")
-    offer, seen, applied = await _marks()
-    assert applied
-    await sql(rules_db, "INSERT INTO fin_explanations (tx_id, explanation, explained_by, edited_by_owner, explained_at)"
-                         " VALUES (2, 'Подарок', 'owner', true, :at)", {"at": clock.now + HOUR})
-    assert (await _marks())[2] is None
-    with pytest.raises(suggestions.Changed):
-        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
-    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
-
-
-@pytest.mark.parametrize("change", [
-    "UPDATE fin_transactions SET counterparty_raw = 'Other Shop' WHERE id = 2",
-    "UPDATE fin_transactions SET amount = -10 WHERE id = 2",
-    "UPDATE fin_transactions SET at = '2026-01-06 09:01:00' WHERE id = 2",
-    "UPDATE fin_transactions SET currency = 'EUR' WHERE id = 2",
-    "UPDATE fin_transactions SET op_type = 'statement' WHERE id = 2",
-    "UPDATE fin_transactions SET explained_at = '2026-12-19 13:00:00' WHERE id = 2",
-    "UPDATE fin_transactions SET description = '' WHERE id = 2",
-    "UPDATE fin_accounts SET provider_ref = 'mono:other' WHERE id = 1",
-    "UPDATE fin_explain_rules SET archived = 1, revoked_at = '2026-01-01 00:00:00'",
-    "UPDATE financier_suggestions SET payload = json_set(payload, '$.note', 'new')",
-])
-async def test_confirmation_rechecks_the_snapshot_at_the_final_update(rules_db, clock, monkeypatch, change):  # noqa: F811
-    await _offered(rules_db, clock)
-    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
-    offer, seen, applied = await _marks()
-    real_applied = hidden_offers._applied
-    read_rules = deps_plan.owner_rules
-
-    async def with_late_change(row, refs):
-        result = await real_applied(row, refs)
-        assert result is not None
-
-        async def change_after_snapshot():
-            rules = await read_rules()
-            await sql(rules_db, change)
-            return rules
-
-        monkeypatch.setattr(deps_plan, "owner_rules", change_after_snapshot)
-        return result
-
-    monkeypatch.setattr(hidden_offers, "_applied", with_late_change)
-    with pytest.raises(suggestions.Changed):
-        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
-    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
-
-
-async def test_confirmation_is_refused_for_another_operation_scope_or_stale_marks(rules_db, clock):  # noqa: F811
-    await _offered(rules_db, clock)
-    await _answer(rules_db, 3, "Продукты", clock.now, future=False)  # другая операция
-    assert (await _marks())[2] is None
-    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
-    offer, seen, applied = await _marks()
-    with pytest.raises(suggestions.Changed):  # чужой контур
-        await hidden_offers.confirm_applied(offer["id"], {"mono:other"}, seen=seen, operation=applied, now=clock.now)
-    with pytest.raises(suggestions.Changed):  # отпечаток предложения не тот
-        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen="0" * 32, operation=applied, now=clock.now)
-    with pytest.raises(suggestions.Changed):  # отпечаток операции не тот
-        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation="0" * 32, now=clock.now)
-    await sql(rules_db, "UPDATE financier_suggestions SET payload = json_set(payload, '$.note', 'new')")
-    with pytest.raises(suggestions.Changed):
-        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
-    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "open")]
-
-
-async def test_confirmation_is_refused_for_a_new_rule_version_revoked_rule_or_earlier_refusal(rules_db, clock):  # noqa: F811
-    await _offered(rules_db, clock)
-    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
-    offer, seen, applied = await _marks()
-    await sql(rules_db, "UPDATE fin_explain_rules SET version = 2")  # правило другой ревизии
-    assert (await _marks())[2] is None
-    with pytest.raises(suggestions.Changed):
-        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
-    await sql(rules_db, "UPDATE fin_explain_rules SET version = 1")
-    (rule, *_), = await _rules(rules_db)
-    assert await explain_owner_rules.revoke_rule(rule)  # правило отозвано после чтения
-    with pytest.raises(suggestions.Changed):
-        await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now)
-    assert await suggestions.reject(offer["id"])  # отказ владельца остаётся отказом
-    assert await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied, now=clock.now) is False
-    assert [(tx, status) for tx, status, _ in await _rule_offers(rules_db)] == [(2, "rejected")]
-
-
-async def test_repeated_confirmation_closes_once(rules_db, clock):  # noqa: F811
-    await _offered(rules_db, clock)
-    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
-    offer, seen, applied = await _marks()
-    results = []
-    for _ in range(2):
-        results.append(await hidden_offers.confirm_applied(offer["id"], CTX.refs, seen=seen, operation=applied,
-                                                           now=clock.now))
-    assert results == [True, False]
-    assert await _rule_offers(rules_db) == [(2, "accepted", hidden_offers.APPLIED_BY)]
-
-
-async def test_next_exact_match_is_explained_by_the_live_rule_once(rules_db, clock):  # noqa: F811
-    await _offered(rules_db, clock)
-    await _answer(rules_db, 2, "Продукты", clock.now, future=False)
-    await _confirm(clock)
-    await _add(rules_db, 6, name="Shop One", amount="-3", at="2026-01-10 09:00:00")
-    clock.now = NOW + 6 * HOUR
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
-    rows = await sql(rules_db, "SELECT tx_id, count(*) FROM fin_explanations GROUP BY tx_id")
-    assert all(count == 1 for _, count in rows) and 2 not in {tx for tx, _ in rows}  # по уже объяснённой записи нет
-    (rule, *_), = await _rules(rules_db)
-    assert await explain_owner_rules.revoke_rule(rule)
-    await _add(rules_db, 7, name="Shop One", amount="-2", at="2026-01-11 09:00:00")
-    clock.now = NOW + 7 * HOUR
-    await backlog.backlog_pass(CTX, _model(DONE)[0])
-    assert await sql(rules_db, "SELECT count(*) FROM fin_explanations WHERE tx_id = 7") == [(0,)]  # отозванное не действует
 
 
 async def test_exact_rule_needs_the_same_recipient_account_direction_and_currency():

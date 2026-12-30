@@ -4,6 +4,7 @@
 своими счетами без модели → кандидат платежа плана → кандидат чека) → предложения кодом (`review_propose`) →
 модель, если операция осталась неизвестной (видит минимальные поля операции, связанных чеков и статус
 сверки без текста и идентификаторов кандидатов) → отметка разбора. Результаты сохраняются в `financier_suggestions`.
+Операция, которую после разбора никто не объяснил, сама встаёт в очередь вопросов владельцу (`owner_queue`).
 Платёж, который назвал сам банк (`bank_rule`), до модели не доходит.
 """
 from __future__ import annotations
@@ -12,21 +13,18 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from vera_shared.finance.explain_rules import identifies
-from vera_shared.finance.recipient_name import seller_name
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import (
     agent,
     bank_rule,
+    flag,
     own_transfer,
-    pair_questions,
     resume,
     review_assess,
     review_memory,
     review_propose,
     suggestions,
-    text_questions,
 )
 from dashboard.console.financier.gate import (
     BY_CODE,
@@ -89,25 +87,10 @@ async def settle(tx: dict[str, Any], found: review_assess.Assessment, mark: str,
     await bank_rule.remember(tx, found.out["bank_rule"])
 
 
-async def _ask_rest(tx: dict[str, Any], similar: dict[str, Any]) -> None:
-    """Прежний отказ касался других операций: о новых задаётся свой вопрос, без модели."""
-    if tx["id"] in similar["tx_ids"]:
-        name = tx["counterparty_raw"]
-        question = (f"Новые операции получателя «{seller_name(name)}», о них ещё не спрашивали. Что это за платежи?" if identifies(name)
-                    else f"Операции, где вместо имени получателя указано «{name}». Что это за платежи? Ответ нужен на каждую.")
-        await suggestions.ask_owner(tx["id"], {
-            "question": question, "source": "group_rest", "similar": plain(similar)})
-
-
-async def join_group(tx: dict[str, Any], refs: set[str], similar: dict[str, Any]) -> None:
-    """Группу уже разбирали: операция входит в открытый вопрос о ней, а если его нет, о ней спрашивают. Получатель не
-    назван: объяснение одной операции к другим не относится, подходит только вопрос."""
-    asked, rest = await pair_questions.join(
-        refs, similar, ("question", "explanation") if identifies(tx["counterparty_raw"]) else ("question",))
-    if rest and not asked and not await pair_questions.returning(tx["id"]):
-        await _ask_rest(tx, rest)
-    # Получателя источник назвал позже: прежний вопрос об одной операции не остаётся рядом с общим о группе.
-    await pair_questions.close_covered(tx["id"], utc_naive_now())
+def unnamed(tx: dict[str, Any]) -> bool:
+    """Получателя банк не назвал: модели судить не о чем, об операции спросят владельца. В очереди старых операций то
+    же решает `gate.by_code`. При `FINANCIER_BACKLOG=off` не действует."""
+    return flag.backlog_enabled() and account_group(tx) is None
 
 
 async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | None = None,
@@ -126,8 +109,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
         return out
     if out["bank_rule"]:
         out["reason"], ask = bank_rule.REASON, None  # платёж назвал сам банк: модель и вопрос не нужны
-    elif ask is not None and gate is None and not (out["explained"] or found.evidence or found.code) and await text_questions.settles(tx):
-        out["reason"], ask = NO_DATA, None  # в очереди старых операций то же самое решает `gate.by_code`
+    elif ask is not None and gate is None and not (out["explained"] or found.evidence or found.code) and unnamed(tx):
+        out["reason"], ask = NO_DATA, None
     out["suggested"] = await review_propose.propose(tx, found)
     mark = "d"
     if found.transfer:
@@ -149,10 +132,8 @@ async def review_tx(tx: dict[str, Any], ctx: Ctx, ask: agent.Ask | Handoff | Non
                     await _judge(tx, ctx, ask, found, similar)
             else:
                 await _judge(tx, ctx, ask, found, similar)
-                if similar:  # следующие операции группы войдут в этот же вопрос
+                if similar:  # следующие операции группы встанут в тот же вопрос владельцу без модели
                     await review_memory.remember(account_group(tx), rules_version(found.policy), "done")
-        if decision == KNOWN and similar:
-            await join_group(tx, ctx.refs, similar)
         if decision in (MODEL, KNOWN):
             mark = f"m{rules_version(found.policy)}"
     await settle(tx, found, mark, started)

@@ -1,4 +1,4 @@
-"""Предложения Финансиста о группе похожих операций: общий вопрос, его расширение и общий ответ владельца.
+"""Предложения Финансиста о группе похожих операций: ждёт ли группа владельца и общий ответ владельца.
 
 Перенесено из `suggestions` без изменений (пульт, этап 8). Строки те же (`financier_suggestions`), меняется только
 то, что относится сразу к нескольким операциям группы.
@@ -10,45 +10,36 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import bindparam, delete, select, text
 from vera_shared.db.engine import get_session
+from vera_shared.finance.explain_view import OWNER_ANSWER
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.financier import suggestions
 from dashboard.console.financier.tables import refused_by_owner, suggestions_table
 from dashboard.console.studio_team import state as st
 
+_WAITING = text(
+    "SELECT 1 FROM fin_transactions t JOIN financier_seen s ON s.subject = 'tx:' || CAST(t.id AS TEXT)"
+    f" WHERE t.id IN :ids AND s.outcome = 'done' AND NOT COALESCE(({OWNER_ANSWER}), false)"
+    " AND NOT EXISTS (SELECT 1 FROM fin_explanations e WHERE e.tx_id = t.id) LIMIT 1").bindparams(
+        bindparam("ids", expanding=True))
 
-async def group_open(similar: dict[str, Any], kinds: tuple[str, ...] = ("question", "explanation")) -> bool:
-    """Есть ли открытая строка об этой группе, в которую войдёт новая операция (`widen_group`)."""
+
+async def group_open(similar: dict[str, Any]) -> bool:
+    """Группа уже ждёт владельца: об одной из её операций открыто объяснение или её разбор закончен без ответа.
+
+    Тогда новая операция группы встаёт в тот же вопрос владельцу (`owner_queue`), модель для неё не нужна."""
     t, ids = suggestions_table.c, set(similar["tx_ids"])
     async with st._use() as s:
         rows = (await s.execute(select(t.tx_id, t.payload).where(
-            t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
-    return any(_about(ids, tx_id, payload) for tx_id, payload in rows)
+            t.status == "open", t.kind == "explanation", t.tx_id.is_not(None)))).all()
+        waiting = (await s.execute(_WAITING, {"ids": sorted(ids)})).first()
+    return waiting is not None or any(_about(ids, tx_id, payload) for tx_id, payload in rows)
 
 
 def _about(ids: set[int], tx_id: int, payload: dict[str, Any]) -> bool:
     return "similar" in payload and bool(ids.intersection([tx_id, *payload["similar"].get("tx_ids", ())]))
-
-
-async def widen_group(similar: dict[str, Any], kinds: tuple[str, ...] = ("question", "explanation")) -> bool:
-    """Новая операция группы входит в уже открытый вопрос или объяснение: решение владельца относится и к ней.
-
-    Состав заменяется целиком, поэтому строки с операциями вне группы заранее отсеивает `pair_questions.join`.
-    Получатель не назван: `kinds` только вопрос, объяснение остаётся своей операции. False: открытого нет.
-    """
-    widened = False
-    t, ids = suggestions_table.c, set(similar["tx_ids"])
-    async with st.atomic(), st._use() as s:  # строк несколько: общий замок вместо порядка их блокировки
-        open_rows = (await s.execute(select(t.id, t.tx_id, t.payload).where(
-            t.status == "open", t.kind.in_(kinds), t.tx_id.is_not(None)))).all()
-        for ident, tx_id, payload in open_rows:
-            if _about(ids, tx_id, payload):
-                widened = True
-                await s.execute(update(suggestions_table).where(t.id == ident, t.status == "open").values(
-                    payload={**payload, "similar": json.loads(json.dumps(similar, default=str))}))
-    return widened
 
 
 @dataclass(frozen=True)
@@ -90,7 +81,7 @@ async def share_answer(group: str, answer: GroupAnswer) -> bool:
     """
     t, key = suggestions_table.c, answer_key(group, answer.explanation)
     similar = answer.rest if answer.spreads else None
-    async with st.atomic(), st._use() as s:  # как в `widen_group`
+    async with st.atomic(), st._use() as s:  # строк несколько: общий замок вместо порядка их блокировки
         opened = (await s.execute(select(t.id, t.kind, t.key, t.tx_id, t.payload).where(
             t.status == "open", t.kind.in_(("question", "explanation"))))).all()
         members = set(answer.tx_ids) if answer.spreads else set()

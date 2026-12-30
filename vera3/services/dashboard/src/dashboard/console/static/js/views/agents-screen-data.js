@@ -64,7 +64,7 @@ export function backlogFacts(b) {
   const eventReasons = counts(EVENT_LEFT_WHY, b.events?.left_reasons);
   return [["Объяснено операций", `${b.done} из ${b.total}`],
     ["Проверено, объяснения нет", b.asked == null ? String(b.unknown ?? 0)
-      : `${b.unknown} · ждут вашего решения: ${b.asked} · пока ничего: ${b.unknown - b.asked}`],
+      : `${b.unknown} · ждут вашего ответа: ${b.asked} · вы решили не отвечать: ${b.unknown - b.asked}`],
     ["Осталось", b.left ? `${b.left} · ${counts(BACKLOG_WHY, b.reasons)}` : "0"],
     ["Последний проход очереди", `${when(b.at)} · ${counts(BACKLOG_RESULT, b.result) || "нечего разбирать"}`],
     ...(b.events?.total ? [["Финансовые события", `решено ${b.events.done} из ${b.events.total} · ждут ответа во Входящих ${b.events.waiting_owner} · осталось ${b.events.left}${eventReasons ? ` (${eventReasons})` : ""}`]] : []),

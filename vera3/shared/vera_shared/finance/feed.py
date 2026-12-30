@@ -84,7 +84,7 @@ def _view(r: Any, links: dict[int, list[dict]], rules: dict[str, dict]) -> dict[
             "amount": str(r.amount), "currency": r.currency, "sign": "in" if r.amount > 0 else "out",
             "counterparty": r.counterparty_raw, "description": r.description, "category": r.category,
             "status": r.status or "pending", "explanation": r.explanation, "explained_by": r.explained_by,
-            "confidence": r.confidence, "future": explain_questions.for_next(r.op_type, r.counterparty_raw), "links": links.get(r.id, []),
+            "confidence": r.confidence, "future": explain_questions.for_next(r.counterparty_raw), "links": links.get(r.id, []),
             # Записано кодом: запись можно отменить, правило из ответа — сузить до его счёта
             "auto_rule": {"id": None, "narrowed": True, "pair": r.rule if r.rule.startswith(auto_journal.TRANSFER) else None} if r.explained_by == auto_journal.BY_CODE
             else rules.get(r.rule) if r.explained_by == auto_journal.BY_RULE else None}
@@ -206,9 +206,9 @@ class AlreadyDecided(LookupError):
     """Операция уже разобрана (например, в другой вкладке): чужой ответ не затираем."""
 
 
-async def classify(refs: set[str], tx_id: int, explanation: str, *, future: bool = False) -> bool:
-    """Владелец разобрал одну операцию: explained/owner/1.0. С `future` ответ ещё и правило для следующих таких же
-    (`explain_answers.add_answer`), без него других операций не касается. Возвращает, есть ли правило. Проверка состояния и UPDATE — в одной транзакции:
+async def classify(refs: set[str], tx_id: int, explanation: str, *, future: bool = True) -> bool:
+    """Владелец разобрал одну операцию: explained/owner/1.0. Ответ запоминается правилом для таких же операций, прошлых
+    и будущих (`explain_answers.add_answer`); `future=False` — ответ только об этой. Возвращает, есть ли правило. Проверка состояния и UPDATE — в одной транзакции:
     границы (личный контур, статус из ANSWERABLE) стоят в самом UPDATE, поэтому ответ из устаревшей вкладки
     не затирает уже разобранную запись. Нет такой в контуре — NotFound, уже разобрана — AlreadyDecided
     (транзакция откатывается, ничего не меняется). Пакетный разбор «похожих» здесь намеренно отсутствует."""

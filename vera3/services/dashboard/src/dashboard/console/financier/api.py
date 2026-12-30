@@ -1,4 +1,4 @@
-"""Финансист в пульте: карточка для экрана «Агенты», открытые предложения и отказ владельца."""
+"""Финансист в пульте: карточка для экрана «Агенты», текущий вопрос владельцу, его отказы и правила из ответов."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Path
@@ -8,15 +8,21 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import actions
 from dashboard.console.finance import scope
-from dashboard.console.financier import open_questions, suggestions
+from dashboard.console.financier import owner_queue, suggestions
 from dashboard.console.financier.card import FinancierCard, financier_card
 
 router = APIRouter()
+OUTSIDE = "Здесь названа операция вне личных счетов, решить о ней нельзя"
 
 
 class Refusal(BaseModel):
-    """`seen` из ответа со списком: отказ относится только к прочитанному содержанию."""
+    """`seen` из вопроса: отказ относится только к прочитанной догадке."""
     seen: str = Field(min_length=1, max_length=64)
+
+
+class Skipped(BaseModel):
+    """Операции вопроса, о которых владелец отвечать не будет."""
+    tx_ids: list[int] = Field(min_length=1, max_length=500)
 
 
 @router.get("/financier")
@@ -24,43 +30,30 @@ async def get_financier() -> FinancierCard:
     return await financier_card(utc_naive_now())
 
 
-@router.get("/financier/suggestions")
-async def get_suggestions() -> dict:
-    return {"items": await open_questions.scoped_suggestions()}
+@router.get("/financier/question")
+async def get_question() -> dict:
+    """Один текущий вопрос Финансиста и сколько вопросов за ним. Следующий виден после ответа."""
+    return await owner_queue.current()
 
 
-@router.get("/financier/questions")
-async def get_questions() -> dict:
-    """Что Финансист спрашивает и предлагает: полный текст и каждая названная операция."""
-    return await open_questions.open_questions()
+@router.post("/financier/question/skip", dependencies=[Depends(actions.require_same_origin)])
+async def skip_question(body: Skipped) -> dict:
+    try:
+        await owner_queue.skip(body.tx_ids)
+    except owner_queue.NotOwn:
+        raise HTTPException(409, OUTSIDE) from None
+    return {"ok": True}
 
 
 @router.post("/financier/suggestions/{suggestion_id}/reject", dependencies=[Depends(actions.require_same_origin)])
 async def reject_suggestion(body: Refusal, suggestion_id: int = Path(ge=1)) -> dict:
+    """«Нет, это другое»: догадка Финансиста отклонена, об операциях он спросит без неё."""
     try:
-        result = await open_questions.refuse(suggestion_id, body.seen)
-    except open_questions.NamesHidden:
-        raise HTTPException(409, "Предложение касается и операций вне личных счетов, здесь его закрыть нельзя") from None
+        result = await owner_queue.decline(suggestion_id, body.seen)
+    except owner_queue.NotOwn:
+        raise HTTPException(409, OUTSIDE) from None
     except suggestions.Changed:
         raise HTTPException(409, "Вопрос изменился, пока вы его читали. Прочитайте новый и решите ещё раз") from None
-    if not result:
-        raise HTTPException(404, "нет открытого предложения")
-    return {"ok": True}
-
-
-class Confirmation(BaseModel):
-    """`seen` и `applied` из ответа со списком: подтверждается ровно прочитанное предложение и снятая с него операция."""
-    seen: str = Field(min_length=1, max_length=64)
-    applied: str = Field(min_length=1, max_length=64)
-
-
-@router.post("/financier/suggestions/{suggestion_id}/confirm-applied", dependencies=[Depends(actions.require_same_origin)])
-async def confirm_applied_suggestion(body: Confirmation, suggestion_id: int = Path(ge=1)) -> dict:
-    """Владелец подтверждает, что предложение по правилу уже применено: строка принимается, запись не отменяется."""
-    try:
-        result = await open_questions.confirm_applied(suggestion_id, body.seen, body.applied)
-    except suggestions.Changed:
-        raise HTTPException(409, "Предложение или операция изменились, пока вы их читали. Обновите список") from None
     if not result:
         raise HTTPException(404, "нет открытого предложения")
     return {"ok": True}

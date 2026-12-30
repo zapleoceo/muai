@@ -24,7 +24,7 @@ from vera_shared.projects.source_identity import veranda_mail_pattern
 from dashboard.console.financier import backlog_reads, bank_rule
 from dashboard.console.financier.backlog_reads import FROM, bind_lists, known_column
 from dashboard.console.financier.deps import personal_event_sql
-from dashboard.console.financier.journal import waiting_for_owner
+from dashboard.console.financier.journal import refused
 from dashboard.console.financier.review_memory import MAX_ATTEMPTS, RETRY_AFTER
 
 DOCUMENT_DAYS = 34  # месяц операции и три дня вокруг неё
@@ -100,16 +100,16 @@ async def progress(refs: set[str], version: str, now: datetime, paired: Iterable
                    banked: Iterable[int] | None = None) -> dict[str, Any]:
     """`done` — объяснены, `unknown` — проверены, но объяснения нет, `left` — ждут разбора.
 
-    `asked` — та часть `unknown`, о которой уже открыт вопрос или предложение. Об остальных нет ничего.
+    `asked` — та часть `unknown`, что стоит в очереди владельца (`owner_queue`). Об остальных он отвечать отказался.
     """
     if not refs:
         return {"total": 0, "done": 0, "unknown": 0, "asked": 0, "left": 0, "reasons": {}}
     base = {**await _params(refs, version, now, paired), "banked": await bank_rule.unreviewed(refs) if banked is None else sorted(banked),
-            "asked": sorted(await waiting_for_owner())}
+            "asked": sorted(await refused())}
     async with get_session() as s:
         stmt, params = bind_lists(
             "SELECT CASE WHEN held = 1 AND reason IS NOT NULL THEN 'retry_later'"
-            " WHEN reason IS NOT NULL THEN reason WHEN known = 1 THEN '' WHEN id IN :asked THEN 'asked' ELSE 'unknown' END AS why, count(*) AS n"
+            " WHEN reason IS NOT NULL THEN reason WHEN known = 1 THEN '' WHEN id IN :asked THEN 'unknown' ELSE 'asked' END AS why, count(*) AS n"
             f" FROM ({_due(s)}) q GROUP BY 1", base)
         found = {why: int(n) for why, n in await s.execute(stmt, params)}
     done, asked = found.pop("", 0), found.pop("asked", 0)
