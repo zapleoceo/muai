@@ -1,4 +1,4 @@
-"""Expose source-provided download references without downloading content."""
+"""Search metadata only: no magnet, no page link, no hash, so nothing here can start a download."""
 from __future__ import annotations
 
 import asyncio
@@ -22,31 +22,12 @@ def _cleaned(query: str) -> str:
 async def search(find: Find, query: str, limit: int) -> dict[str, Any]:
     if not 1 <= limit <= MAX_ITEMS:
         raise ValueError(f"Limit must be between 1 and {MAX_ITEMS}")
-    try:
-        async with asyncio.timeout(TIMEOUT_S):
-            found, outcomes = await find(_cleaned(query), limit)
-    except TimeoutError as exc:
-        raise RuntimeError("Search sources timed out before the Hub deadline") from exc
+    async with asyncio.timeout(TIMEOUT_S):
+        found, outcomes = await find(_cleaned(query), limit)
     if not any(outcome.status in ("ok", "empty") for outcome in outcomes):
-        raise RuntimeError(
-            "Every search source is unavailable: "
-            + ", ".join(f"{o.source}={o.status}" for o in outcomes)
-        )
+        raise RuntimeError("Every search source is unavailable")
     return {
-        "results": [_result(row) for row in found[:limit]],
+        "results": [{"name": row.filename, **{key: getattr(row, key) for key in FIELDS}, "license": "unknown"}
+                    for row in found[:limit]],
         "sources": [{"source": outcome.source, "status": outcome.status} for outcome in outcomes],
-    }
-
-
-def _result(row: Any) -> dict[str, Any]:
-    magnet = getattr(row, "magnet_link", None)
-    torrent_url = getattr(row, "torrent_url", None)
-    return {
-        "name": row.filename,
-        **{key: getattr(row, key, None) for key in FIELDS},
-        "license": "unknown",
-        "magnet_uri": magnet,
-        "torrent_url": torrent_url,
-        "download_reference_status": "available" if magnet or torrent_url else "unavailable",
-        "provenance": getattr(row, "provenance", "unverified_index"),
     }

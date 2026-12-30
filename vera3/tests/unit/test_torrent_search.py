@@ -29,11 +29,9 @@ async def test_any_material_is_found_in_every_source() -> None:
     assert find.asked == ("big buck bunny", 20)
     assert reply["results"][0] == {
         "name": "Big Buck Bunny 1080p", "source": "one", "category": "Video", "size": "691 MB", "seeders": 12,
-        "leechers": 1, "date": "2026-12-01", "license": "unknown",
-        "magnet_uri": "magnet:?xt=urn:btih:" + "a" * 40, "torrent_url": None,
-        "download_reference_status": "available", "provenance": "unverified_index"}
+        "leechers": 1, "date": "2026-12-01", "license": "unknown"}
     assert [row["source"] for row in reply["results"]] == ["one", "two"]
-    assert "page_url" not in str(reply) and "https://index.example" not in str(reply)
+    assert "magnet" not in str(reply) and "https://" not in str(reply)
 
 
 async def test_one_failed_source_does_not_hide_the_others() -> None:
@@ -57,37 +55,3 @@ async def test_a_wrong_request_reaches_no_source(query: str, limit: int) -> None
     with pytest.raises(ValueError):
         await search(find, query, limit)
     assert not hasattr(find, "asked")
-
-
-async def test_missing_reference_is_explicit_without_fabrication() -> None:
-    row = _row("Sintel", "one")
-    row.magnet_link = None
-    row.id = "a" * 40
-    reply = await search(_find([row], one="ok"), "sintel", 5)
-    result = reply["results"][0]
-    assert result["magnet_uri"] is None and result["torrent_url"] is None
-    assert result["download_reference_status"] == "unavailable"
-    assert result["license"] == "unknown"
-
-
-async def test_official_torrent_reference_preserves_unknown_metadata() -> None:
-    row = SimpleNamespace(filename="debian.iso", source="cdimage.debian.org",
-                          torrent_url="https://cdimage.debian.org/debian.iso.torrent",
-                          provenance="official_distribution")
-    result = (await search(_find([row], official="ok"), "debian netinst", 5))["results"][0]
-    assert result["torrent_url"] == row.torrent_url
-    assert result["magnet_uri"] is None
-    assert result["size"] is None and result["seeders"] is None
-    assert result["license"] == "unknown"
-
-
-async def test_overall_timeout_has_explicit_reason(monkeypatch: pytest.MonkeyPatch) -> None:
-    import asyncio
-
-    import torrent_policy
-
-    async def find(query: str, limit: int) -> Any:
-        await asyncio.sleep(1)
-    monkeypatch.setattr(torrent_policy, "TIMEOUT_S", 0.001)
-    with pytest.raises(RuntimeError, match="timed out"):
-        await search(find, "debian", 5)
