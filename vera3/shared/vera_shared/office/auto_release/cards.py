@@ -18,7 +18,13 @@ from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.office.auto_release import ACTION, DEPLOYED, HAND_IN, NAME
 from vera_shared.office.auto_release.config import Pull, Rule, rule_for
 from vera_shared.office.auto_release.pulls import pulls_of, submitted_pull
-from vera_shared.office.auto_release.words import RETURN, owner_text, rest_of
+from vera_shared.office.auto_release.words import (
+    NEXT_STEP,
+    RETURN,
+    continue_after,
+    owner_text,
+    rest_of,
+)
 from vera_shared.office.executors.broker_config import ACCESS_ROOM
 from vera_shared.office.executors.broker_marks import BROKER_PREFIX
 from vera_shared.room import qa
@@ -284,6 +290,11 @@ async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, de
             result, rest = await owner_text(s, row, pull_body, card_now.rests)
             if rest:
                 await release_held(s, row, status="blocked", note=f"{text}. Карточка не закрыта, осталось: {rest}")
+            elif await continue_after(s, row, card_now.out):
+                await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated",
+                                   agent=NAME, source_kind=SERVICE, fencing_token=row.fencing_token,
+                                   data={"action": NEXT_STEP})
+                await release_held(s, row, status="open", note=f"{text}. Продолжить с первого неотмеченного шага.")
             else:
                 await release_held(s, row, status="done", note=text, owner_result=result)
             return True

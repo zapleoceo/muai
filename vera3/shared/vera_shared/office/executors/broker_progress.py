@@ -101,7 +101,9 @@ def outcome_of(events: tuple[BrokerEvent, ...] | list[BrokerEvent]) -> RunOutcom
     return None
 
 
-def checkpoint_note(run_id: int, last_seq: int, outcome: RunOutcome) -> str:
+def checkpoint_note(run_id: int, last_seq: int, outcome: RunOutcome, *, result: str | None = None) -> str:
+    if result and outcome.kind == "completed":
+        return f"checkpoint: broker run {run_id}, seq {last_seq}, completed\nИтог для владельца: {result}"
     return (f"checkpoint: broker run {run_id}, seq {last_seq}, {outcome.kind}"
             + (f" — {outcome.detail}" if outcome.detail else ""))
 

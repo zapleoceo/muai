@@ -42,6 +42,7 @@ class OfferedTask:
     personal: bool | None = None
     #: доработка после проверки: прошлая сдача (broker_return_state.PickupReturns.rework_brief)
     rework: Rework | None = None
+    steps: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -111,13 +112,13 @@ async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> Offe
     row = (await s.execute(
         select(OfficeOfferRow.offer_epoch, OfficeOfferRow.room, OfficeOfferRow.task_id,
                RoomTaskRow.project, RoomTaskRow.title, RoomTaskRow.note,
-               RoomTaskRow.next_action, RoomTaskRow.personal)
+               RoomTaskRow.next_action, RoomTaskRow.personal, RoomTaskRow.steps)
         .join(RoomTaskRow, (RoomTaskRow.room == OfficeOfferRow.room)
               & (RoomTaskRow.task_id == OfficeOfferRow.task_id))
         .where(OfficeOfferRow.offer_id == offer_id,
                OfficeOfferRow.executor_id == executor_id))).one_or_none()
     if row is None:
         return None
-    found = OfferedTask(offer_id, *row)
+    found = OfferedTask(offer_id, *row[:-1], steps=tuple(row.steps or ()))
     return replace(found, next_action=await whole_step(s, found.room, found.task_id, found.next_action),
                    rework=(await pickup_returns(s, found.room, found.task_id)).rework_brief())

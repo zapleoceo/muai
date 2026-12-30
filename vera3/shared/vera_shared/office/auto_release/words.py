@@ -9,12 +9,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
+from vera_shared.office.auto_release.config import Pull, known
 from vera_shared.room.office_report import owner_result_text
 
 RETURN = "Возврат на доработку:"
 _RESULT = re.compile(r"^\W*Итог для владельца:\W*(\S.*)$", re.IGNORECASE | re.MULTILINE)
 _REST = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?Не закрывать:[ \t]*(\S[^\r\n]*)\r?$", re.IGNORECASE | re.MULTILINE)
 PLAIN = "Изменение по этой карточке проверено, выпущено и работает."
+NEXT_STEP = "broker_next_step"
+
+
+async def continue_after(s: AsyncSession, row: Task, released: Iterable[Pull]) -> bool:
+    """Только явная просьба последнего прогона для выпущенного PR. Список шагов сам по себе не блокирует итог."""
+    latest = await s.scalar(select(Event.data).where(
+        Event.room == row.room, Event.task_id == row.task_id, Event.kind == "progress",
+        Event.data["broker_run"]["state"].as_string() == "settled").order_by(Event.id.desc()).limit(1))
+    mark = (latest or {}).get("broker_run") or {}
+    return mark.get("submit") == "next" and known((mark.get("handed") or {}).get("pr")) in released
 
 
 def _allowed(text: str) -> str | None:

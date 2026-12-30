@@ -23,6 +23,7 @@ from vera_shared.office.executors.broker_progress import (
     publication_line,
 )
 from vera_shared.office.executors.broker_return_kinds import Rework
+from vera_shared.office.executors.broker_updates import CardUpdates
 from vera_shared.office.executors.broker_usage import add_usage
 from vera_shared.room.ci_wait import CiCheck
 
@@ -101,6 +102,7 @@ class ActiveRun:
     session: str | None = None  # сессия CLI, из session.assigned
     lost_run: int | None = None  # прерванный прогон, работу которого продолжает этот
     followed_by: ActiveRun | None = None  # кто продолжает этот прерванный прогон
+    updates: CardUpdates = field(default_factory=CardUpdates)
 
     @property
     def resumed(self) -> bool:
@@ -176,7 +178,9 @@ class ActiveRun:
             self.bounds[event.seq] = (event.type, None if lost else event.at)
         if event.type == "run.started":
             self.provider = PROVIDERS.get(str(event.payload.get("capability")), self.provider)
-        if event.type == "usage":
+        if event.type == "office.update":
+            self.updates.receive(event.seq, event.payload)
+        elif event.type == "usage":
             self.add_usage(event.seq, event.payload)
         elif event.type == "session.assigned":
             self.session = str(event.payload.get("session_id") or "") or self.session
@@ -208,7 +212,7 @@ def with_publication(run: ActiveRun, kind: str, note: str) -> str:
 def settled(run: ActiveRun, outcome: RunOutcome) -> tuple[str, str]:
     """Статус и заметка, с которыми карточка освобождается после конца прогона.
     Ветка, которая есть или может быть на GitHub, ждёт человека: повтор сделал бы вторую."""
-    note = checkpoint_note(run.run_id, run.after_seq, outcome)
+    note = checkpoint_note(run.run_id, run.after_seq, outcome, result=run.updates.result)
     status = "blocked" if run.may_have_branch else RELEASE_STATUS.get(outcome.kind, "open")
     if run.base_moved and outcome.kind == "completed":
         status = "open"

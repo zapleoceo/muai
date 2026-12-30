@@ -63,6 +63,9 @@ async def journal(who: LeaseHolder, run: ActiveRun,
         mark["work"] = work
     if state == "settled" and (handed := _handed(run)):
         mark["handed"] = handed
+        if (run.updates.submit == "next" and handed["pr"] and run.outcome
+                and run.outcome.kind == "completed" and not run.outcome.incomplete):
+            mark["submit"] = "next"
         if run.pr and run.pr.reason == "needs_rework":
             mark["needs_rework"] = run.pr.notice
         if run.session:
