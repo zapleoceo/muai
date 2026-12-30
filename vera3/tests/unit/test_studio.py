@@ -294,7 +294,7 @@ async def test_long_studio_text_survives_validation_and_storage(sqlite_db, size)
 
 
 async def test_torrent_studio_run_pins_subscription(sqlite_db, monkeypatch):
-    from dashboard.console.studio_team import torrent
+    from dashboard.console.studio_team import torrent, torrent_batch
 
     model = {**MODEL, "owned_by": "opencode-sub", "id": "opencode-sub/fixture"}
     request = AsyncMock(side_effect=[{"data": [model]}, {"data": [model]}, {"job_id": 37}])
@@ -302,7 +302,7 @@ async def test_torrent_studio_run_pins_subscription(sqlite_db, monkeypatch):
     read = AsyncMock(return_value={"isError": False, "content": [
         {"text": '{"results":[],"sources":[{"source":"index","status":"empty"}]}'},
     ]})
-    monkeypatch.setattr(torrent.agent_tools, "call_tool", read)
+    monkeypatch.setattr(torrent_batch.agent_tools, "call_tool", read)
     path = ROOT + "/agents/" + torrent.PROFILE
     async with client(console_app()) as c:
         saved = await c.post(path, json={**AGENT, "active": True, "model": model["id"]})
@@ -314,4 +314,9 @@ async def test_torrent_studio_run_pins_subscription(sqlite_db, monkeypatch):
     payload = request.await_args.kwargs["post"]
     assert payload["subscription_models"] == [model["id"]]
     assert payload["key_tier"] == "subscription" and payload["no_shell"]
-    assert '"results": []' in payload["messages"][-1]["content"]
+    assert '"schema_version": 2' in payload["messages"][-1]["content"]
+    assert '"status": "not_found"' in payload["messages"][-1]["content"]
+    assert any(
+        message["role"] == "system" and torrent_batch.INSTRUCTION in message["content"]
+        for message in payload["messages"]
+    )
