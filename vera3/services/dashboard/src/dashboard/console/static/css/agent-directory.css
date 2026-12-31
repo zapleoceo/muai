@@ -33,7 +33,7 @@
 .ag-directory .ag-found {
   display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:10px; width:100%;
   min-height:var(--target); padding:9px 8px; text-align:left; color:var(--ink); border:0; border-radius:10px;
-  white-space:normal;
+  white-space:normal; content-visibility:auto; contain-intrinsic-size:auto 56px;
 }
 .ag-found:hover { background:var(--hover) }
 .ag-found:focus-visible { outline:2px solid var(--focus); outline-offset:-2px }

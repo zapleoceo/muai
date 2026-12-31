@@ -14,6 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_room import RoomTaskRow
+from vera_shared.office.cloud_launchers import CLOUD_AGENTS
+from vera_shared.office.cloud_marks import launch_late
 from vera_shared.office.executors.broker_marks import open_mark, run_name
 from vera_shared.room.owner_block import (
     BY_HOLDER,
@@ -75,6 +77,9 @@ async def check_new_lease(s: AsyncSession, row: RoomTaskRow, now: datetime, *, a
         return GateRefusal("final", f"task {tid!r} is {row.status}; open a new task_id")
     if (refusal := _lease_refusal(row, now, agent=agent, via=via)) is not None:
         return refusal
+    if agent in CLOUD_AGENTS and await launch_late(s, row.room, tid, now):
+        return GateRefusal("cloud_launch_late", f"the cloud launch for {tid!r} expired after 10 minutes; "
+                           "do not take this card, finish the session")
     pauses = await pause_state(s, row.room, tid)
     if pauses[BY_OWNER]:
         return GateRefusal("paused", f"task {tid!r} is paused by the owner; "

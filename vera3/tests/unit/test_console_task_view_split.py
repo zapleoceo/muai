@@ -16,11 +16,15 @@ VIEWS = pages.STATIC_DIR / "js" / "views"
 EXPORTS = {
     "task.js": ["taskView"],
     "task-actions.js": ["actions"],
-    "task-brief.js": ["brief"],
+    "task-brief.js": ["nextStep"],
+    "task-comments.js": ["comments"],
     "task-details.js": ["taskDetails"],
     "task-handoff.js": ["effort", "handoff"],
+    "task-link-form.js": ["linkForm", "unlink"],
     "task-linked.js": ["linkedCards", "linkedList"],
+    "task-menu.js": ["closeMenuOutside", "menu"],
     "task-note.js": ["noteForm"],
+    "task-order.js": ["assignment"],
     "task-question.js": ["ANSWERABLE", "otherwise", "question"],
     "task-reread.js": ["newest", "reread", "sentAndReread"],
     "task-story.js": ["story"],
@@ -93,14 +97,18 @@ async def test_card_uses_the_same_modules_and_shows_every_part(served, chromium,
     try:
         await page.goto(f"{served}/console/#task:main:T-held", wait_until="domcontentloaded")
         card = page.locator("[data-card='task:main:T-held']").first
+        assert not await card.locator("[data-action='cancel']").is_visible()  # действия спрятаны под «•••»
+        await card.get_by_label("Действия с задачей").click()
         await card.locator("[data-action='cancel']").wait_for()
         # части, собранные из разных модулей, на месте (разметка — из task-*.js)
         assert await card.locator("[data-key='actions'] [data-action]").count() >= 1
-        await card.locator("[data-key='owner-note'] > summary").filter(has_text="Добавить замечание").wait_for()
+        await card.locator("[data-key='owner-note'] > summary").filter(has_text="Написать").wait_for()
+        await page.keyboard.press("Escape")
+        assert not await card.locator(".task-menu").evaluate("e => e.open")
         details = card.locator("[data-key='details']")
         assert not await details.evaluate("e => e.open")  # длинное закрыто, пока его не попросили
         await details.locator("> summary").filter(has_text="Подробности").click()
-        await card.get_by_role("heading", name="Ход работы").wait_for()
+        await card.get_by_role("heading", name="История").wait_for()
         assert await card.locator("ul.timeline").count() == 1
         assert await card.locator("[data-key='service'] > summary").text_content() == "Служебное"
         found = await page.evaluate("""async ([build, names]) => {

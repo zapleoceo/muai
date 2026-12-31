@@ -34,6 +34,7 @@ async def refuse(route) -> None:
 
 async def card_of(chromium, served, width: int):
     page, _, card, sent = await open_card(chromium, served, "T-held")
+    await card.get_by_label("Действия с задачей").click()  # меню закрыто: оно лежит поверх вопроса
     await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
     return page, card, sent
 
@@ -195,9 +196,10 @@ async def test_card_action_keeps_other_drafts_focus_and_scroll(served, chromium,
     ask = card.locator(".ask")
     answer = ask.get_by_label("Ответ", exact=True)
     reason = card.get_by_label(REASON)
-    note = card.get_by_label("Замечание", exact=True)
+    note = card.get_by_label("Комментарий", exact=True)
     await card.locator("[data-key=details] > summary").click()  # короткой карточке прокручивать нечего
-    await card.get_by_text("Добавить замечание", exact=True).click()
+    await card.get_by_label("Действия с задачей").click()
+    await card.get_by_text("Написать", exact=True).click()
     await note.fill("Черновик замечания")
     await reason.fill("ждём поставщика")
     await answer.fill("Да, берём")
@@ -224,11 +226,11 @@ async def test_card_action_keeps_other_drafts_focus_and_scroll(served, chromium,
 
     # Замечание сохранено: его поле пустое, форма снова готова, набранная причина цела.
     await reason.fill("проверю завтра")
-    await card.get_by_role("button", name="Сохранить замечание").click()
-    await expect(card.get_by_role("status").filter(has_text="Замечание сохранено")).to_be_visible()
+    await card.get_by_role("button", name="Отправить").click()
+    await expect(card.get_by_role("status").filter(has_text="Комментарий отправлен")).to_be_visible()
     await expect(note).to_have_value("")
     await expect(note).to_be_editable()
-    await expect(card.locator(".story-text").filter(has_text="Черновик замечания").first).to_be_attached()
+    await expect(card.locator(".comment-text").filter(has_text="Черновик замечания").first).to_be_attached()
     await expect(reason).to_have_value("проверю завтра")
     assert await no_sideways_scroll(page)
     await page.context.close()

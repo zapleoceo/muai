@@ -7,6 +7,7 @@ from typing import Literal
 from vera_shared.hub.names import (
     ALL,
     EXACT_GRANT_UPSTREAMS,
+    ROLES,
     WRITE,
     Level,
     allowed,
@@ -15,11 +16,11 @@ from vera_shared.hub.names import (
 
 from dashboard.console.vera.hub_catalog import visible_in_personal_hub
 
-Via = Literal["", "all", "project", "exact"]
+Via = Literal["", "all", "project", "role", "exact"]
 
 
 def access_via(allow: Iterable[str], connector: str) -> Via:
-    """Откуда право: общее (`*`), на проект целиком или на сам коннектор."""
+    """Откуда право: общее (`*`), на проект целиком, через роль или на сам коннектор."""
     grants = set(allow)
     project, slug = split_connector(connector)
     if not allowed(grants, project, slug):
@@ -28,13 +29,15 @@ def access_via(allow: Iterable[str], connector: str) -> Via:
         return "exact"
     if ALL in grants:
         return "all"
-    return "project" if project in grants else "exact"
+    if project in grants:
+        return "project"
+    return "exact" if grants & {connector, connector + WRITE} else "role"
 
 
 def _revoke(grants: set[str], connector: str, inventory: Iterable[str]) -> set[str]:
     """Общую запись, которая даёт этот коннектор, заменяет список остальных нынешних."""
     target = split_connector(connector)
-    broad = {entry for entry in (ALL, target[0]) if entry in grants and allowed({entry}, *target)}
+    broad = {entry for entry in (ALL, target[0], *ROLES) if entry in grants and allowed({entry}, *target)}
     left = grants - broad - {connector, connector + WRITE}
     return left | {key for key in inventory if key != connector and allowed(broad, *split_connector(key))}
 

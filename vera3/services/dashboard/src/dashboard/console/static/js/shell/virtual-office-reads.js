@@ -1,6 +1,7 @@
 /** Чтение источников сцены: доска из хранилища, входящие отдельно, остальные с общей паузой между обновлениями. */
 import { api } from "../api.js";
 import { utcMs } from "../format.js";
+import { scrollEnd } from "../scrolling.js";
 import { hubData, deskOverviewData, store } from "../store.js";
 import { inboxEntries } from "./virtual-office-flow.js";
 
@@ -81,7 +82,7 @@ export function officeReads(s,{shown,draw,settle,talked}) {
       ["finance",afterFirst(()=>api.financier(signal).then(r=>({available:r?.available,queue:r?.queue,alive:r?.alive,model:r?.model,daily:r?.last_daily_at,nightly:r?.last_nightly_at})))],
       ["hub",afterFirst(()=>hubData().then(r=>({connected:r?.connected,ok:r?.ok})))],
     ].filter(([key])=>!["finance","hub"].includes(key) || force || Date.now()-(data[key]?.readAt??0)>REREAD);
-    const publish=()=>{if(current()&&shown())draw();};
+    const publish=()=>scrollEnd().then(()=>{if(current()&&shown())draw();});
     try {
       const cachedBoard=store.get("tasks");
       // Поток не сообщает о продлении аренды и не доказывает, что доска цела: раз в минуту она читается целиком,

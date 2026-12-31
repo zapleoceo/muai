@@ -8,7 +8,7 @@ from typing import Any
 from vera_shared.redact_view import redact_fields
 
 _MESSAGE_TEXT = ("body",)
-_TASK_TEXT = ("title", "note", "next_action", "full_brief", "last_progress_text", "waiting_reason")
+_TASK_TEXT = ("title", "note", "next_action", "full_brief", "brief", "last_progress_text", "waiting_reason")
 _EVENT_TEXT = ("text",)
 _QUESTION_TEXT = ("question",)
 # Свободный текст внутри event.data: до/после правки метаданных, заметка, причина, передача.
@@ -43,6 +43,8 @@ def task_view(t: dict[str, Any] | None) -> dict[str, Any] | None:
         out["refs"] = _refs(t["refs"])
     if "steps" in t:
         out["steps"] = [redact_fields(step, ("text",)) for step in t["steps"]]
+    if "comments" in t:
+        out["comments"] = [redact_fields(comment, ("text",)) for comment in t["comments"]]
     if "answered_questions" in t:  # выдача claim: текст вопроса и ответов владельца
         out["answered_questions"] = questions_view(t["answered_questions"] or [])
     return out

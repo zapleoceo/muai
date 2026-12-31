@@ -1,11 +1,9 @@
-"""One Claude web launch per ready PM card when the server has no free executor."""
+"""Готовая карточка PM уходит в облако, когда на сервере её взять некому: по одному запуску."""
 from __future__ import annotations
-
-import asyncio
 
 import httpx
 
-from vera_shared import duet_wake
+from vera_shared.office import cloud_launchers
 from vera_shared.office import cloud_pickup_repo as repo
 from vera_shared.office.intake_common import office_room
 
@@ -13,21 +11,20 @@ from vera_shared.office.intake_common import office_room
 async def pickup_pass() -> None:
     room = office_room()
     await repo.expire(room)
-    setting = await duet_wake.current_setting(secret=repo.SECRET)
-    if setting is None:
+    launchers = {item.name: item for item in await cloud_launchers.load()}
+    if not launchers or await repo.launch_waiting(room):
         return
-    reserved = []
     for task_id in await repo.candidates(room):
-        if await repo.reserve(room, task_id):
-            reserved.append(task_id)
-    states = await asyncio.gather(*(_fire(setting.target, task_id) for task_id in reserved))
-    for task_id, state in zip(reserved, states, strict=True):
-        await repo.outcome(room, task_id, state)
+        if name := await repo.reserve(room, task_id, list(launchers)):
+            state, session = await _fire(launchers[name], task_id)
+            await repo.outcome(room, task_id, state, session,
+                               cloud_launchers.session_link(launchers[name].kind, session) if session else None)
+            return
 
 
-async def _fire(target: duet_wake.WakeTarget, task_id: str) -> str:
+async def _fire(launcher: cloud_launchers.Launcher, task_id: str) -> tuple[str, str | None]:
     try:
-        code = await duet_wake.fire(target, task_id)
+        reply = await cloud_launchers.fire(launcher, task_id)
     except httpx.HTTPError:
-        return "unknown"
-    return "accepted" if 200 <= code < 300 else "refused"
+        return "unknown", None
+    return ("accepted" if 200 <= reply.code < 300 else "refused"), reply.session
