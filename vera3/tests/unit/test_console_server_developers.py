@@ -118,3 +118,10 @@ async def test_unknown_accounts_leave_one_group_per_subscription(broker, monkeyp
         assert [(g["provider"], g["account_id"]) for g in groups] == [
             (name, None) for name in ("claude-sub", "codex-sub", "gemini", "openrouter")]
         assert (await api.post(PATH, json=_body())).status_code == 200
+
+
+async def test_the_kimi_developer_is_listed_by_its_own_name(broker, monkeypatch):
+    monkeypatch.setenv("OFFICE_BROKER_EXECUTORS", "broker-opencode-kimi=opencode:kimi-k3.1-pro@owner/1")
+    async with client(console_app()) as api:
+        item, = (await api.get(PATH)).json()["items"]
+    assert (item["name"], item["provider"], item["model"]) == ("Kimi", "opencode-sub", "kimi-k3.1-pro")
