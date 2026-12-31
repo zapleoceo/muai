@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("name", ["live-scene", "courier"])
+@pytest.mark.parametrize("name", ["live-scene", "courier", "viewport"])
 def test_scene_card_permissions_states_and_transitions(
     tmp_path: Path, name: str,
 ) -> None:

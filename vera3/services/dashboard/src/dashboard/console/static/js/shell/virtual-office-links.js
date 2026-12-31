@@ -1,4 +1,5 @@
 /** Кто с кем работает: тонкие неподвижные линии между местами. Видны и в тихое время, движения не дают. */
+import { localRect, sceneBox } from "./virtual-office-geometry.js";
 import { svg } from "../kit.js";
 
 /** @param {HTMLElement} scene сцена; слой лежит под столами и участками */
@@ -7,9 +8,9 @@ export function workLinks(scene) {
   let pairs = [];
 
   function draw() {
-    const box = scene.getBoundingClientRect(), centre = node => {
-      const r = (node.querySelector(".portrait") ?? node).getBoundingClientRect();
-      return [r.left - box.left + r.width / 2, r.top - box.top + r.height / 2];
+    const box = sceneBox(scene), centre = node => {
+      const r = localRect(node.querySelector(".portrait") ?? node,box);
+      return [r.left + r.width / 2, r.top + r.height / 2];
     };
     layer.replaceChildren(...pairs.filter(({from, to}) => from.isConnected && to.isConnected).map(({key, from, to}) => {
       const [x1, y1] = centre(from), [x2, y2] = centre(to), lift = Math.min(40, Math.hypot(x2 - x1, y2 - y1) / 8);
