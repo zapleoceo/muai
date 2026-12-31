@@ -118,5 +118,5 @@ def test_both_pickup_paths_read_the_same_flag() -> None:
     services = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]
     found = {name: cfg["environment"]["OFFICE_PM_BATCHES"] for name, cfg in services.items()
              if "OFFICE_PM_BATCHES" in (cfg.get("environment") or {})}
-    # pult-worker берёт окружение dashboard целиком
-    assert found == dict.fromkeys((*OFFICE, "pult-worker"), "${OFFICE_PM_BATCHES:-off}")
+    # pult-worker и dashboard-reader берут окружение dashboard целиком
+    assert found == dict.fromkeys((*OFFICE, "pult-worker", "dashboard-reader"), "${OFFICE_PM_BATCHES:-off}")

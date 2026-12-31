@@ -233,6 +233,7 @@
 |---|---|
 | [office-panel.md](./office-panel.md) | Пульт my.zapleo.com: вход, API, экраны |
 | [pult-worker.md](./pult-worker.md) | Фоновые циклы Пульта: список, отдельная служба, один владелец |
+| [pult-reader.md](./pult-reader.md) | Чтения стола в отдельном процессе: адреса, маршрут, откат |
 | [console-desktop.md](./console-desktop.md) | Рабочий стол владельца: окна, раскладка, стек, разделы и обновление |
 | [pult-attention-counter.md](./pult-attention-counter.md) | Счётчики вопросов и блокировок в меню Пульта |
 | [console-dashboard.md](./console-dashboard.md) | Дашборд пульта |
