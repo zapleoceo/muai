@@ -10,7 +10,7 @@ import httpx
 from cryptography.fernet import InvalidToken
 from sqlalchemy.exc import SQLAlchemyError
 from vera_shared.hub.repo_oauth import LoginRequired, renew_grant
-from vera_shared.hub.upstream_oauth import OAuthError
+from vera_shared.hub.upstream_oauth import OAuthError, is_meta_ads, meta_read_scope
 
 from vera_hub.errors import UpstreamError
 
@@ -22,21 +22,29 @@ FRESH_S = 300
 
 
 class OAuthToken:
-    def __init__(self, upstream_id: int, grant: dict[str, Any], http: httpx.AsyncClient) -> None:
+    def __init__(self, upstream_id: int, grant: dict[str, Any], http: httpx.AsyncClient, *, url: str) -> None:
         self._id, self._grant, self._http = upstream_id, grant, http
+        self._meta_ads = is_meta_ads(url)
         self._task: asyncio.Task[str] | None = None
         self._retry_at = 0.0
 
-    async def get(self) -> str:
-        """Действующий токен; если обновить заранее не вышло, служит прежний."""
-        now, renew_at = time.time(), self._grant["renew_at"]
-        if renew_at and now >= max(renew_at, self._retry_at) and await self._renew() == "login":
+    def _access(self) -> str:
+        if self._meta_ads and (not is_meta_ads(self._grant.get("resource", ""))
+                               or not meta_read_scope(self._grant.get("scope"))):
             raise UpstreamError("down", "sign-in required")
         return self._grant["access"]
 
+    async def get(self) -> str:
+        """Действующий токен; если обновить заранее не вышло, служит прежний."""
+        self._access()
+        now, renew_at = time.time(), self._grant["renew_at"]
+        if renew_at and now >= max(renew_at, self._retry_at) and await self._renew() == "login":
+            raise UpstreamError("down", "sign-in required")
+        return self._access()
+
     async def replace(self, rejected: str) -> str:
         """Токен вместо отвергнутого сервером (401)."""
-        if self._grant["access"] == rejected:
+        if self._access() == rejected:
             if time.time() - self._grant["issued_at"] < FRESH_S:
                 raise UpstreamError("down", "upstream refused credentials (401)")
             outcome = "later" if time.time() < self._retry_at else await self._renew()
@@ -44,7 +52,7 @@ class OAuthToken:
                 raise UpstreamError("down", "sign-in required")
             if outcome == "later":
                 raise UpstreamError("down", "sign-in could not be renewed, retry later")
-        return self._grant["access"]
+        return self._access()
 
     async def _renew(self) -> str:
         # Обмен идёт отдельной задачей: таймаут вызова не должен оборвать его между сменой

@@ -147,6 +147,53 @@ async def test_meta_refresh_declines_extra_scopes_without_replacing_the_grant(fa
             assert (await _row()).secret_enc == sealed
 
 
+@pytest.mark.parametrize(("scope", "expired", "allowed"), [
+    ("ads_mcp_management ads_read ads_management", False, False),
+    ("ads_mcp_management ads_read ads_management", True, False),
+    ("ads_read unknown_scope", False, False),
+    (None, False, False),
+    ("ads_mcp_management ads_read", False, True),
+    ("ads_mcp_management ads_read", True, True),
+])
+async def test_meta_runtime_never_sends_unverified_access(fake, scope, expired, allowed):
+    url = oauth.META_ADS_URL
+    endpoint = "https://graph.facebook.com/v27.0/oauth/access_token"
+    uid = await save_upstream(UpstreamSpec(**(SPEC | {"url": url})))
+    grant = fake.grant(resource=url, token_endpoint=endpoint, scope=scope,
+                       renew_at=1 if expired else int(time.time()) + 3600,
+                       client={"id": "12345", "secret": "", "method": "none"})
+    if scope is None:
+        grant.pop("scope")
+    assert await save_grant(uid, url, grant)
+    sealed = (await _row()).secret_enc
+    refresh = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == endpoint:
+            refresh.append(request)
+            return httpx.Response(200, json=fake.issue() | {"scope": "ads_management"})
+        assert str(request.url) == url and request.headers["authorization"] == "Bearer " + grant["access"]
+        return await fake.mcp(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        registry = Registry(http=http)
+        try:
+            if allowed:
+                assert await _call(registry)
+                assert len(refresh) == int(expired)
+                assert fake.mcp.calls() == ["execute"]
+            else:
+                with pytest.raises(UpstreamError, match="sign-in required"):
+                    await _call(registry)
+                await check_all(registry, Catalog(registry))
+                card = connector_view(await _row())
+                assert card["state"] == "no_secret" and card["error"] == "нужно войти заново"
+                assert refresh == [] and fake.mcp.requests == []
+            assert (await _row()).secret_enc == sealed
+        finally:
+            await registry.close()
+
+
 async def test_valid_token_is_sent_without_touching_the_token_endpoint(fake):
     reg, _ = await _signed_in(fake, renew_at=int(time.time()) + 3000)
     assert (await _call(reg))["content"]

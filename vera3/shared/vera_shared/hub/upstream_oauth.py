@@ -145,6 +145,10 @@ def is_meta_ads(url: str) -> bool:
     return url in (META_ADS_URL, META_ADS_URL + "/")
 
 
+def meta_read_scope(scope: object) -> bool:
+    return isinstance(scope, str) and bool(granted := set(scope.split())) and granted.issubset(META_ADS_READ_SCOPES)
+
+
 def meta_public_client(server: AuthServer, app_id: str, redirect_uri: str) -> dict[str, Any]:
     """A Meta developer app is a public PKCE client; no DCR or app secret."""
     if (not is_meta_ads(server.resource) or server.issuer.rstrip("/") != META_ADS_ISSUER
@@ -245,7 +249,7 @@ def _granted(body: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     scope = body.get("scope") or old.get("scope", "")
     if is_meta_ads(old["resource"]):
         scope = body.get("scope", old.get("scope"))
-        if not isinstance(scope, str) or not (granted := set(scope.split())) or not granted.issubset(META_ADS_READ_SCOPES):
+        if not meta_read_scope(scope):
             raise OAuthError("scope", stage="token")
     return {**old, "access": body["access_token"],
             "refresh": body.get("refresh_token") or old.get("refresh", ""),
