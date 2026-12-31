@@ -20,6 +20,7 @@ from dashboard.console import (
     broker_queues,
     broker_resources,
     cf_routes,
+    cloud_launchers_routes,
     connectors,
     direct_login,
     duet_wake_routes,
@@ -91,7 +92,7 @@ def mount_console(app: FastAPI) -> None:
     """Маршруты Пульта. Заголовки защиты ставит `headers.SecurityHeaders`, её подключает `app.py` на всё приложение."""
     app.include_router(moved)
     for router in (auth_routes.router, direct_login.router, routes.router, routes.api, actions.router,
-                   cf_routes.router, duet_wake_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,
+                   cf_routes.router, duet_wake_routes.router, cloud_launchers_routes.router, studio.api, studio_team.router, studio_tasks.router, broker_management.router, broker_queues.router,
                    broker_models.router,
                    broker_observability.router, broker_projects.router, broker_resources.router,
                    # Match the specific Instagram path before /connectors/{key}/disconnect.
