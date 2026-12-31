@@ -15,7 +15,7 @@ from vera_shared.db.models_department import DepartmentRunRow as Run
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import block_rules, delivered, pm_engine
+from vera_shared.office import block_rules, delivered, pm_acceptance, pm_engine
 from vera_shared.office.block_rules import Rule
 from vera_shared.office.full_brief import whole_step
 from vera_shared.office.intake_common import office_room
@@ -79,10 +79,13 @@ async def _find(db: AsyncSession, key: str, block: int, *, lock: bool = False) -
     """The card while its block is the same one and nothing but the reason keeps it from the queue."""
     now = utc_naive_now()
     task = await (_locked(db, office_room(), key) if lock else db.get(Task, (office_room(), key), populate_existing=True))
-    if (not task or task.status != "blocked" or not task.auto_pickup or task.pending_handoff_to or jira_only(task)
+    if (not task or task.status != "blocked" or task.pending_handoff_to or jira_only(task)
             or task.waiting_decision_owner or task.waiting_until and task.waiting_until > now):
         return None
     event = await _last_block(db, task)
+    if not task.auto_pickup and not (event and event.agent == pm_engine.PM and event.source_kind == SERVICE
+                                     and (event.data or {}).get("action") == pm_acceptance.ACTION):
+        return None
     if not event or event.id != block or not (event.text or "").strip() or await _dependency_block(db, task):
         return None
     if await db.scalar(select(Question.qid).where(
@@ -128,7 +131,9 @@ async def intake() -> None:
     async with st._use() as db:
         rows = list(await db.execute(select(Task.task_id, Event.id, Task.priority).join(Event, (
             Event.room == Task.room) & (Event.task_id == Task.task_id)).where(
-            Task.room == office_room(), Task.status == "blocked", Task.auto_pickup.is_(True),
+            Task.room == office_room(), Task.status == "blocked", or_(
+                Task.auto_pickup.is_(True), (Event.agent == pm_engine.PM) & (Event.source_kind == SERVICE)
+                & (Event.data["action"].as_string() == pm_acceptance.ACTION)),
             Task.pending_handoff_to.is_(None), Task.waiting_decision_owner.is_(None),
             or_(Task.lease_holder.is_(None), Task.lease_until <= now),
             stopped(Event), ~exists().where(
@@ -247,6 +252,9 @@ def _finished(key: str, block: int, result: str) -> roles.Done:
     async def effect() -> None:
         async with st._use() as db:
             if found := await _locked_find(db, key, block):
+                if ((found.block.data or {}).get("action") == pm_acceptance.ACTION
+                        and not await pm_acceptance.current(db, found.task, found.block)):
+                    return
                 await pm_finished.complete(db, found.task, block, redact_view(result), found.reason)
 
     return roles.Done("Работа по заданию закончена, карточка закрыта сервером", effect)

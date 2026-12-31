@@ -14,6 +14,7 @@ from vera_shared.room.task_events import record_event
 
 
 async def ready(db: AsyncSession, row: Task, now: datetime) -> bool:
+    from vera_shared.office import pm_acceptance, pm_engine
     from vera_shared.office.pm_recovery import stopped
 
     blocks = list(await db.scalars(select(Event).where(
@@ -23,6 +24,9 @@ async def ready(db: AsyncSession, row: Task, now: datetime) -> bool:
     if not blocks or blocks[0].kind in ("done", "cancelled"):
         return True
     latest = blocks[0]
+    if (pm_engine.takes_new() and latest.at + timedelta(minutes=15) > now
+            and await pm_acceptance.current(db, row, latest)):
+        return False
     reason = " ".join((latest.text or "").split())
     # recover() has already verified that all dependencies are done. Their
     # completion resolves this specific block, unlike another failed attempt.
