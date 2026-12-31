@@ -12,7 +12,13 @@ from vera_shared.inbox import event_repo as repo
 from vera_shared.inbox.read_policy import Row
 from vera_shared.inbox.runtime_rapid.ci import ci_notice
 from vera_shared.inbox.runtime_rapid.mark_read_ci import admitted
-from vera_shared.inbox.runtime_rapid.mark_read_timing import TRIAGE_WAITS, WINDOW, fresh, stamp
+from vera_shared.inbox.runtime_rapid.mark_read_timing import (
+    ORDINARY_TRIAGE_WAITS,
+    TRIAGE_WAITS,
+    WINDOW,
+    fresh,
+    stamp,
+)
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import message_id
 from vera_shared.office.mail_intake import ci_service
@@ -28,12 +34,29 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=15, trust_env=False)
 
 
+async def _ordinary_triage(ident: int) -> Row | None:
+    for pause in ORDINARY_TRIAGE_WAITS:
+        await asyncio.sleep(pause)
+        status = await repo.triage_status(ident)
+        if status == "done":
+            rows = await repo.events(ident=ident, detail=True)
+            row = rows[0] if rows else None
+            if row and row["status"] == "done":
+                return row
+            status = row["status"] if row else None
+        if status not in _WAITING:
+            return None
+    return None
+
+
 async def _triaged(ident: int) -> Row | None:
     for pause in TRIAGE_WAITS:
         await asyncio.sleep(pause)
         rows = await repo.events(ident=ident, detail=True)
         if not rows or rows[0]["status"] not in _WAITING:
             return rows[0] if rows else None
+        if not ci_notice(rows[0]):
+            return await _ordinary_triage(ident)
     return None
 
 

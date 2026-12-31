@@ -1,13 +1,16 @@
 """The admission rule and the call made after a saved decision."""
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import yaml
+from ci_mail_kit import ci_letter
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import SECRET, WORK, Gmail, letter, seed_letter, wire
 from test_inbox_recovery import lease
@@ -332,26 +335,66 @@ async def test_failed_call_keeps_the_decision(sqlite_db, monkeypatch):
     assert (await st.find(repo.RECEIPT, "1"))["decision"] == "noise"
 
 
-@pytest.mark.parametrize("final,writes", [("done", 1), ("processing", 0), ("error", 0)])
+@pytest.mark.parametrize("final,writes", [("done", 1), ("processing", 0), ("error", 0), ("hidden", 0)])
 async def test_letter_decided_before_triage_waits_for_it(sqlite_db, monkeypatch, final, writes):
     google = Gmail()
     spy(monkeypatch, await wire(monkeypatch, google, "on"))
-    monkeypatch.setattr(caller, "TRIAGE_WAITS", (0, 0, 0))
     await seed_letter(sqlite_db, status="pending")
-    reads = []
-    events = repo.events
+    waits, statuses, details = [], [], []
+    events, status = repo.events, repo.triage_status
 
-    async def triage_ends_between_reads(**kwargs):
-        rows = await events(**kwargs)
-        if kwargs.get("detail") and caller._running:
-            reads.append(rows[0]["status"])
+    async def sleep(seconds):
+        waits.append(seconds)
+        if seconds:
+            assert (await st.find(repo.RECEIPT, "1"))["decision"] == "noise"
+            assert not google.requests
             async with get_session() as db:
                 (await db.get(EventRow, 1)).triage_status = final
+
+    async def inspect_status(ident):
+        statuses.append(await status(ident))
+        return statuses[-1]
+
+    async def inspect_events(**kwargs):
+        rows = await events(**kwargs)
+        if kwargs.get("detail") and caller._running and rows:
+            details.append(rows[0]["status"])
         return rows
 
-    monkeypatch.setattr(repo, "events", triage_ends_between_reads)
+    monkeypatch.setattr(caller, "asyncio", SimpleNamespace(sleep=sleep, create_task=asyncio.create_task))
+    monkeypatch.setattr(repo, "triage_status", inspect_status)
+    monkeypatch.setattr(repo, "events", inspect_events)
     await decide_and_wait()
-    assert reads[:2] == ["pending", final] and len(google.writes) == writes
+    assert waits[:2] == [0, 5] and statuses == [final] * (len(waits) - 1)
+    assert details[0] == "pending" and len(google.writes) == writes
+    if final == "done":
+        assert waits == [0, 5] and details[1] == "done" and "UNREAD" not in google.labels
+    else:
+        assert details == ["pending"] and not google.requests
+
+
+async def test_ci_keeps_its_initial_deferred_check(monkeypatch):
+    row, _ = ci_letter()
+    pending = {**row, "status": "pending"}
+    done = {**row, "status": "done"}
+    events = AsyncMock(side_effect=[[pending], [done]])
+    status = AsyncMock()
+    sleep = AsyncMock()
+    monkeypatch.setattr(repo, "events", events)
+    monkeypatch.setattr(repo, "triage_status", status)
+    monkeypatch.setattr(caller, "asyncio", SimpleNamespace(sleep=sleep))
+    assert await caller._triaged(1) == done
+    assert [call.args[0] for call in sleep.await_args_list] == [0, 20]
+    status.assert_not_awaited()
+
+
+async def test_duplicate_mark_read_callback_shares_the_existing_task(monkeypatch):
+    worker = AsyncMock()
+    monkeypatch.setattr(caller, "_mark", worker)
+    first = caller._start(1)
+    assert caller._start(1) is first
+    await first
+    worker.assert_awaited_once_with(1)
 
 
 async def test_every_service_of_the_path_gets_the_switch():

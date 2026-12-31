@@ -24,6 +24,7 @@ from gmail_mark_read_kit import (
 from ingestor_gmail import hub_http, mark_read
 from ingestor_gmail.message_parse import bulk_markers
 from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow, ProjectMembershipRow
 from vera_shared.db.models_inbox import InboxItemRow
 from vera_shared.inbox import event_repo as repo
 from vera_shared.ingest import gmail_mark_read
@@ -72,6 +73,35 @@ async def test_on_removes_only_unread_once_and_audits_without_mail(sqlite_db, mo
     assert (first.before, first.after) == ({"unread": True}, {"unread": False})
     assert (second.before, second.after) == ({"unread": False}, {"unread": False})
     assert MAILBOX not in json.dumps([first.args, first.before, first.after, first.client])
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_work_membership_refuses_before_the_event_project_is_overridden(sqlite_db, monkeypatch, late):
+    google = Gmail()
+    transport = await ready(sqlite_db, monkeypatch, google)
+    pattern = "%@" + MAILBOX.split("@", 1)[1].upper()
+
+    async def set_membership():
+        async with get_session() as db:
+            event = await db.get(EventRow, 1)
+            assert event.project == "news" and event.triage_status == "done"
+            db.add(ProjectMembershipRow(project="itstep", kind="account", key=pattern, source="test"))
+
+    if late:
+        read = hub_http._get
+
+        async def get_with_new_membership(*args, **kwargs):
+            message = await read(*args, **kwargs)
+            await set_membership()
+            return message
+
+        monkeypatch.setattr(hub_http, "_get", get_with_new_membership)
+    else:
+        await set_membership()
+
+    response = await post(transport)
+    assert (response.status_code, response.json()["detail"]) == (409, "work_account")
+    assert bool(google.requests) is late and not google.writes and "UNREAD" in google.labels
 
 
 @pytest.mark.parametrize("subject", [

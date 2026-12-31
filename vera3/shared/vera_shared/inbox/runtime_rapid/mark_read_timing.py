@@ -9,8 +9,9 @@ from vera_shared.inbox.contracts import Row
 from vera_shared.timeutil import utc_naive_now
 
 NEW = timedelta(hours=1)
-# The decision is usually saved before triage ends; the letter is looked at again after these pauses.
+# CI keeps its deferred checks; ordinary Gmail waits on a cheap status probe.
 TRIAGE_WAITS = (0, 20, 60, 180, 600)
+ORDINARY_TRIAGE_WAITS = (5,) * 24 + (15,) * 12 + (60,) * 9 + (20,)
 # A failed run can wait hours for its incident card to be handled.
 WINDOW = timedelta(hours=24)
 
