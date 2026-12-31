@@ -108,6 +108,8 @@ async def test_active_board_finishes_before_background_reads_and_preloads_only_s
     try:
         await page.goto(f"{served}/console/#tasks", wait_until="domcontentloaded")
         await asyncio.wait_for(opened.wait(), timeout=10)
+        reload_button = browser.window(page, "office").get_by_role("button", name="Обновить раздел")
+        await browser.playwright.expect(reload_button).to_have_attribute("aria-busy", "true")
         assert {path for path in requested if "/api/" in path} <= {
             "/console/api/names", "/console/api/prefs", "/console/api/queue/board", "/console/api/stream",
         }
@@ -117,6 +119,7 @@ async def test_active_board_finishes_before_background_reads_and_preloads_only_s
         await page.wait_for_function("() => window.firstCard !== null")
         await page.locator('.win [data-section="connectors"]').focus()
         await page.wait_for_function("() => warm.files.length === 3 && warm.active === 0")
+        assert await reload_button.get_attribute("aria-busy") is None
         assert await page.evaluate("warm.max") == 1
         assert await page.evaluate("warm.files.map(url => url.split('/').at(-1))") == [
             "connections.js", "connectors.css", "vera.css",
@@ -125,6 +128,53 @@ async def test_active_board_finishes_before_background_reads_and_preloads_only_s
         assert not problems
     finally:
         release.set()
+        await context.close()
+
+
+async def test_window_refresh_waits_for_both_live_and_manual_reads(served, chromium):
+    context, page, problems = await new_page(chromium, served, 1280)
+    waiting_delta, finish_delta = asyncio.Event(), asyncio.Event()
+    waiting_manual, finish_manual = asyncio.Event(), asyncio.Event()
+    reads = 0
+
+    async def queue(route):
+        nonlocal reads
+        reads += 1
+        if reads > 1:
+            waiting_manual.set()
+            await finish_manual.wait()
+        await route.fulfill(json={"items": [task(5)], "cursor": 10, "completed_count": 0})
+
+    async def changes(route):
+        waiting_delta.set()
+        await finish_delta.wait()
+        await route.abort()
+
+    await context.route("**/api/queue/board", queue)
+    await context.route(re.compile(r"/console/api/queue/changes\?"), changes)
+    try:
+        await page.goto(f"{served}/console/#tasks")
+        await browser.view(page, "tasks").locator(".kcard").wait_for()
+        button = browser.window(page, "office").get_by_role("button", name="Обновить раздел")
+        busy = browser.window(page, "office").locator('[data-action="refresh"][aria-busy="true"]')
+        await busy.wait_for(state="hidden")
+        await page.evaluate("emit('hello', {cursor: 10, topics: {tasks: '10'}}, 10)")
+        await page.evaluate("emit('change', {topic: 'tasks', cursor: '11'}, 11)")
+        await asyncio.wait_for(waiting_delta.wait(), timeout=10)
+        await busy.wait_for()
+        assert await button.locator("svg").evaluate("icon => getComputedStyle(icon).animationName") == "none"
+        await button.click()
+        await asyncio.wait_for(waiting_manual.wait(), timeout=10)
+        async with page.expect_response("**/api/queue/board"):
+            finish_manual.set()
+        await browser.playwright.expect(button).to_have_attribute("aria-busy", "true")
+        finish_delta.set()
+        await busy.wait_for(state="hidden")
+        assert reads == 2
+        assert not problems
+    finally:
+        finish_manual.set()
+        finish_delta.set()
         await context.close()
 
 
