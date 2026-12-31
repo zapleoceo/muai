@@ -8,7 +8,7 @@ import zlib
 import pytest
 import test_console_browser as browser
 from dashboard.console import zalo_personal
-from test_console_browser import open_connector, open_console, shot, view, window
+from test_console_browser import open_connector, open_console, shot, view
 
 served = browser.served
 chromium = browser.chromium
@@ -59,10 +59,6 @@ async def test_link_replace_and_disconnect(served, chromium, monkeypatch, width)
     async def press(where, text):
         await where.get_by_role("button", name=text, exact=True).click()
 
-    panel = await open_connector(page, "zalo")
-    await panel.get_by_text("в строке «Личный Zalo»", exact=False).wait_for()
-    if width == 375:
-        await window(page, "office").get_by_role("button", name="Закрыть карточку").click()
     panel = await open_connector(page, "zalo_personal")
     status = panel.locator(".cn-status")
     await status.get_by_text("Выключен", exact=True).wait_for()

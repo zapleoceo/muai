@@ -2,11 +2,10 @@
 import { api } from "../api.js";
 import { deviceForm } from "./connectorDevices.js";
 import { whatsappForm } from "./connectorWhatsApp.js";
-import { zaloForm } from "./connectorZalo.js";
 import { PERSONAL_ZALO, personalZaloForm } from "./connectorZaloPersonal.js";
 
-const formOf = ({mode, row}) => mode === "whatsapp" ? whatsappForm : mode === PERSONAL_ZALO ? personalZaloForm
-  : row?.key === "zalo" ? zaloForm : deviceForm;
+const formOf = ({mode}) => mode === "whatsapp" ? whatsappForm : mode === PERSONAL_ZALO ? personalZaloForm
+  : deviceForm;
 
 export function connectorOwnerActions(view) {
   return {

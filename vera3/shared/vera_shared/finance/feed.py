@@ -139,12 +139,29 @@ async def named(refs: set[str], ids: set[int]) -> dict[int, dict[str, Any]]:
     return {r.id: _view(r, {}, rules) for r in rows}
 
 
-async def everything(refs: set[str]) -> list[dict[str, Any]]:
+async def review_mark(refs: set[str]) -> list[tuple]:
+    """Only identifiers and decision status for invalidating the review queue."""
+    if not refs:
+        return []
+    async with get_session() as s:
+        f5 = await _f5_available(s)
+        status = explain_view.explanation_field("status", f5)
+        stmt = text(f"SELECT t.id, t.account_id, t.external_hash, {status} AS state"
+                    f"{_POSTINGS}{explain_view.explanation_join(f5)}"
+                    f" WHERE {_CONTOUR} AND {_open(status)} ORDER BY t.id").bindparams(bindparam("refs", expanding=True))
+        return [tuple(row) for row in await s.execute(stmt, {"refs": sorted(refs)})]
+
+
+async def everything(refs: set[str], *, review_only: bool = False) -> list[dict[str, Any]]:
     """Все операции личного контура, новые сверху, с ключом операции и ссылкой счёта: для общей истории и календаря."""
     if not refs:
         return []
     async with get_session() as s:
-        stmt = _rows(await _f5_available(s), [_CONTOUR], extra=", t.external_hash, t.day, a.provider_ref").bindparams(
+        f5 = await _f5_available(s)
+        where = [_CONTOUR]
+        if review_only:
+            where.append(_open(explain_view.explanation_field("status", f5)))
+        stmt = _rows(f5, where, extra=", t.external_hash, t.day, a.provider_ref").bindparams(
             bindparam("refs", expanding=True))
         rows = (await s.execute(stmt, {"refs": sorted(refs)})).all()
         links, rules = await _links(s, [r.id for r in rows]), await _rules(s, rows)

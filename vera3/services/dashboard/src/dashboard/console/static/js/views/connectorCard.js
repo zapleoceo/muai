@@ -6,16 +6,14 @@ import { gmailMailboxes } from "./connectorGmail.js";
 import { more, note, question, statusMark } from "./connectorRow.js";
 import { telegramAccounts } from "./connectorTelegram.js";
 import { refusedNote, whatsappAccounts } from "./connectorWhatsApp.js";
-import { zaloDetails } from "./connectorZalo.js";
 import { PERSONAL_ZALO, personalZaloDetails } from "./connectorZaloPersonal.js";
 
 /** Источники экрана и их суть одной строкой. */
 export const PURPOSE = {
   listener:"Голос с ноутбука", whatsapp:"Личные и групповые чаты", telegram:"Личные диалоги",
-  gmail:"Почта Google", slack:"Каналы и обсуждения", zalo:"Официальный аккаунт", [PERSONAL_ZALO]:"Личные и групповые чаты",
+  gmail:"Почта Google", slack:"Каналы и обсуждения", [PERSONAL_ZALO]:"Личные и групповые чаты",
 };
-/** Проверку OA запускает владелец, поэтому давняя проверка не сбой. */
-export const statusOf = s => s.key === "zalo" && s.state === "stale" ? "ok" : connectorStatus(s.state);
+export const statusOf = s => connectorStatus(s.state);
 const guides = {
   listener:"Для старых установок без кода статус устройства неизвестен. Голосовой сервис работает отдельно.",
   whatsapp:"Подключите WhatsApp с телефона через QR-код. Приём идёт на сервере, даже когда ноутбук выключен.",
@@ -94,7 +92,6 @@ function catalogDetails(s, view) {
 }
 
 function detailsOf(s, view) {
-  if (s.key === "zalo") return zaloDetails(s, view);
   if (s.key === PERSONAL_ZALO) return personalZaloDetails(s, view);
   if (s.key === "telegram" && s.accounts?.length) return telegramAccounts(s, view);
   if (s.key === "whatsapp" && s.accounts?.length) return whatsappAccounts(s, view);
@@ -109,7 +106,7 @@ export function connectorDetails(s, view, server) {
   const {body, details = [], actions = [], danger} = detailsOf(s, view);
   const key = s.id ? s.key + "-" + s.id : s.key, pending = view.pending === key;
   const off = {disabled:view.busy}, status = statusOf(s), risky = actions.filter(node => node?.classList?.contains("danger"));
-  const label = connectorLabel(s.state), plain = status === "unknown" || status === "ok" && s.state !== "online" || status === "off" && s.state !== "unlisted" && s.state !== "unsupported";
+  const label = connectorLabel(s.state), plain = status === "unknown" || status === "ok" && s.state !== "online" || status === "off" && s.state !== "unlisted";
   return [statusMark(server?.status ?? status), server?.fault, !plain && h("p", {}, label + "."),
     view.message && h("p", {role:"status", class:"connector-notice"}, view.message), ...body,
     pending && note("Завершите вход в открытой вкладке. Если отказались или срок истёк, начните заново. Существующий доступ сохранится."),

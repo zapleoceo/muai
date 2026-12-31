@@ -127,6 +127,14 @@ def test_release_pulls_ready_images_and_leaves_no_registry_access(stack):
     assert not list((stack.state / "pulled").iterdir())
 
 
+def test_a_broken_connection_does_not_stop_the_download(stack):
+    stack.set("fail_pull_once", "")
+    done = stack.deploy(stack.commit("v2"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len([call for call in stack.get("calls") if call.startswith("pull ")]) == 2
+    assert stack.running() == {"img-v2"}
+
+
 def test_low_disk_stops_before_the_build(stack):
     stack.set("free", str(3 * 1024**3))
     done = stack.deploy(stack.commit("v2", {"002_a": "SELECT 2;"}))

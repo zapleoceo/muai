@@ -125,7 +125,13 @@ download_images() (
         }
     fi
     while read -r image; do
-        docker pull --quiet "$IMAGE:$image-$1" </dev/null || exit $?
+        # Связь сервера с хранилищем GitHub по IPv6 рвётся; скачанные слои повтор не качает.
+        for attempt in 1 2 3 4 5; do
+            docker pull --quiet "$IMAGE:$image-$1" </dev/null && continue 2
+            sleep "${PULL_RETRY_S:-3}"
+        done
+        echo "ПЛОХО: образ $image не скачался за $attempt попыток"
+        exit 1
     done <<< "$2"
 )
 

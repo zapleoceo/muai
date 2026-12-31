@@ -25,8 +25,9 @@ from dashboard.console.finance import (
     receipt,
     review_queue_repo,
     same_purchase,
+    scope,
 )
-from dashboard.console.financier import owner_queue
+from dashboard.console.financier import owner_queue, pair_review
 from dashboard.console.studio_team import state as st
 from dashboard.shared_read import SharedRead
 
@@ -59,7 +60,7 @@ def waiting(row: dict) -> bool:
 
 
 async def _collect(month: str) -> list[dict]:
-    page, book = await asyncio.gather(bybit_sync.review(month, size=None), overview.read(limit=None))
+    page, book = await asyncio.gather(bybit_sync.review(month, size=None), overview.read(limit=None, review_only=True))
     found = {r["id"]: r for r in page["items"]}
     attached = page.get("attached", {})
     rows = {}
@@ -67,7 +68,16 @@ async def _collect(month: str) -> list[dict]:
         rows.setdefault(row["id"], {**found.get(row["id"], {}), **row, **attached.get(row["id"], {})})
     for key, row in found.items():
         rows.setdefault(key, {**row, "origin": "candidate", "movement_day": row["day"]})
-    kept = [{**r, "open": waiting(r)} for r in rows.values() if waiting(r) or settled(r)]
+    kept = []
+    for row in rows.values():
+        # An unanswered explanation needs attention but never changes the calendar's posting state.
+        pending = waiting(row) or any(tx["status"] in ("unknown", "needs_owner") for tx in row.get("txs", ()))
+        if pending or settled(row):
+            kept.append({**row, "open": pending})
+    assessments = pair_review.assess(book["items"])
+    for item in kept:
+        if item.get("asks") == "pair" and (assessment := assessments.get(ledger.ref(item))):
+            item["pair_review"] = assessment
     return sorted(kept, key=lambda r: r["movement_day"], reverse=True)
 
 
@@ -104,6 +114,9 @@ async def _mark(month: str) -> str:
     """Дешёвый отпечаток всего, от чего зависят строки. Не изменился — очередь не пересобирается."""
     start, end = ledger.period(month)
     parts = await asyncio.gather(review_queue_repo.documents_mark(KINDS), _connections(), _letters(start, end), _answers(), _cafe())
+    if feed.shown():
+        refs = await scope.confirmed_refs()
+        parts.extend([sorted(refs), await feed.review_mark(refs)])
     return hashlib.sha256(repr([str(start), str(ledger.today()), bybit.account_scope(), *parts]).encode()).hexdigest()
 
 

@@ -10,6 +10,10 @@
 .chart .hit { fill: transparent; cursor: default; }
 .chart .hit:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .chart .hit:hover + .mark, .chart g.hovered .mark { opacity: .8; }
+.chart-lines { touch-action: pan-y; border-radius: var(--radius-xs); }
+.chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .area { opacity: .1; }
+.chart .cursor { stroke: var(--line-strong); stroke-width: 1; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 8px; color: var(--text-2); font-size: var(--fs-m); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }

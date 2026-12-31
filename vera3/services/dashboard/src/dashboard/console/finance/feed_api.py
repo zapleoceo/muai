@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from vera_shared.finance import feed
 
 from dashboard.console import actions
-from dashboard.console.finance import scope
+from dashboard.console.finance import bybit_setup, review_queue, scope
 
 router = APIRouter(prefix="/feed")
 
@@ -27,8 +27,8 @@ class Classify(BaseModel):
 async def state() -> dict:
     if not feed.shown():
         return {"enabled": False}
-    return {"enabled": True, "review": await feed.review_count(await scope.confirmed_refs()),
-            "presets": list(feed.PRESETS)}
+    async with bybit_setup.active(optional=True):
+        return {"enabled": True, "review": (await review_queue.read())["count"], "presets": list(feed.PRESETS)}
 
 
 @router.get("", dependencies=[Depends(_on)])
@@ -38,7 +38,8 @@ async def get_feed(account: Annotated[int, Query(ge=0)] = 0, sign: Annotated[str
                    limit: Annotated[int, Query(ge=1, le=feed.MAX_LIMIT)] = 50) -> dict:
     refs = await scope.confirmed_refs()
     data = await feed.page(refs, account_id=account or None, sign=sign, status=status, before=before, limit=limit)
-    return {**data, "accounts": await feed.accounts(refs), "review": await feed.review_count(refs)}
+    async with bybit_setup.active(optional=True):
+        return {**data, "accounts": await feed.accounts(refs), "review": (await review_queue.read())["count"]}
 
 
 @router.post("/{tx_id}/classify", dependencies=[Depends(_on), Depends(actions.require_same_origin)])

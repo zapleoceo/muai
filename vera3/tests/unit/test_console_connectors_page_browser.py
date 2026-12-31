@@ -28,8 +28,6 @@ SOURCES = [
         {"id": "primary", "name": "Основной", "state": "connected", "linked": True, "revision": "a" * 24, "server": True,
          "delivered": 120, "pending": 0}]},
     {"key": "zalo_personal", "title": "Личный Zalo", "server": True, "state": "replaced", "linked": True, "delivered": 9, "pending": 0},
-    {"key": "zalo", "title": "Zalo", "state": "stale", "version": 1, "ready": True, "stored": True, "personal": "separate",
-     "last_seen": SEEN},
 ]
 
 
@@ -95,7 +93,7 @@ async def test_rows_share_one_look_and_trouble_comes_first(served, chromium, mon
     theme = "dark" if dark else "light"
     try:
         accounts = screen.get_by_role("list", name="Мои аккаунты").locator(".cn-row")
-        await expect(accounts).to_have_count(10)
+        await expect(accounts).to_have_count(9)
         await expect(screen.locator("[data-key='work/github']")).to_be_visible()
         assert set((await keys(accounts))[:2]) == {"instagram", "gmail"}
         tools = await keys(screen.locator(".cn-tools .cn-row"))
@@ -125,7 +123,7 @@ async def test_rows_share_one_look_and_trouble_comes_first(served, chromium, mon
         await service.scroll_into_view_if_needed()
         await browser.shot(page, f"service-{width}-{theme}")
 
-        for key in ("gmail", "listener-a1", "telegram", "whatsapp", "zalo", "zalo_personal", "work/tracker", "sites", "clients"):
+        for key in ("gmail", "listener-a1", "telegram", "whatsapp", "zalo_personal", "work/tracker", "sites", "clients"):
             if width < 1000 and await panel.is_visible():
                 await panel.get_by_role("button", name="Закрыть карточку").click()
             await screen.locator(f"[data-key='{key}'] .cn-open").click()

@@ -4,7 +4,6 @@ export const CONNECTOR_STATES = {
   new: "Не подключён", inactive: "Отключён", connected: "Подключён", partial: "Часть аккаунтов недоступна",
   expired: "Нужен повторный вход", error: "Сбой связи", unknown: "Статус недоступен",
   disconnected: "Нет связи", stale: "Нет свежего сигнала", pairing: "Ждёт привязки", connecting: "Идёт проверка",
-  unsupported: "Пока недоступен",
   replaced: "Уступает Zalo в браузере",
 };
 const ATTENTION = ["expired", "error", "partial", "unknown", "stale", "disconnected", "pairing"];
@@ -22,7 +21,7 @@ export const STATUS = {
 };
 const WORD = {
   partial: "login", expired: "login", pairing: "login", connecting: "checking", unverified: "checking",
-  connected: "ok", online: "ok", new: "off", inactive: "off", unlisted: "off", unsupported: "off", replaced: "paused",
+  connected: "ok", online: "ok", new: "off", inactive: "off", unlisted: "off", replaced: "paused",
   // Вера не успела прочитать состояние. О самом подключении это ничего не говорит.
   unknown: "unknown",
 };

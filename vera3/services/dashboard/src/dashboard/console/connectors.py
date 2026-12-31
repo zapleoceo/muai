@@ -28,7 +28,6 @@ from dashboard.console import (
     outbound,
     session,
     whatsapp,
-    zalo,
     zalo_personal,
 )
 from dashboard.console.cf_routes import require_console_origin
@@ -39,7 +38,6 @@ from dashboard.source_registry import BY_KEY, CATALOG
 from dashboard.source_state import can_disconnect, disconnect
 
 router = APIRouter(prefix="/console/api/connectors", dependencies=[Depends(session.require_console)])
-router.include_router(zalo.router)
 router.include_router(zalo_personal.router)
 _MODELS = connectors_repo.MODELS
 #: Общий срок всех чтений базы. Пул ждёт соединения до 30 с, а nginx ответа — 120 с.
@@ -125,8 +123,6 @@ async def _read_all(got: dict[str, Any], catalog: list, live_whatsapp: bool) -> 
     if not live_whatsapp:
         await guard.read(got, "whatsapp", _stored_whatsapp)
     await guard.read(got, "shared", partial(_shared_session, got, catalog), "database")
-    # Последним: отказ в соединении zalo_summary обрабатывает сам, и после него читать нечего.
-    await guard.read(got, "zalo", zalo.zalo_summary)
 
 
 async def _database(catalog: list, live_whatsapp: bool) -> dict[str, Any]:
@@ -163,11 +159,7 @@ async def connector_list() -> list[dict]:
     stored = {"state": "unknown", "last_seen": None}
     wa = {"key": "whatsapp", "title": "WhatsApp",
           **(live_task.result() if live_task else got.get("whatsapp", stored))}
-    zalo_row = got.get("zalo") or {"key": "zalo", "title": "Zalo", "state": "unknown", "personal": "unsupported"}
-    personal = personal_task.result()
-    if personal:
-        zalo_row = {**zalo_row, "personal": "separate"}
-    return _listener_rows(got) + [*rows, wa, *personal, zalo_row]
+    return _listener_rows(got) + [*rows, wa, *personal_task.result()]
 
 
 class TelegramDisconnect(BaseModel):
