@@ -107,6 +107,9 @@ export function widgets(ctx) {
   let statsTimer = null;
   let rosterVersion = 0;
   let home;
+  // При открытии плитки, график и нагрузка ниже сцены: читаются, когда она получила свои данные.
+  let below = false;
+  officeMap.first.then(() => { below = true; if (visible()) showBelow(); });
   function visible() { return !document.hidden && !root.hidden && !root.hasAttribute("data-covered"); }
   let serviceVersion = 0;
   let connectorGroups = [];
@@ -190,7 +193,7 @@ export function widgets(ctx) {
   }
   /** Первый раз сразу, дальше не чаще STATS_MS. Событие внутри паузы не теряется: чтение будет в её конце. */
   function statsSoon() {
-    if (statsTimer !== null) return;
+    if (!below || statsTimer !== null) return;
     const wait = lastStats + STATS_MS - Date.now();
     if (wait > 0) {
       statsTimer = setTimeout(() => { statsTimer = null; if (visible()) statsSoon(); }, wait);
@@ -223,8 +226,11 @@ export function widgets(ctx) {
       }
     }).catch(() => { if (lastStats === id) { inboxSla.fail(); devSla.fail(); } });
   }
+  function showBelow() { load.refresh(); services(); statsSoon(); }
   function show() {
-    if (visible()) { load.refresh(); services(); changed(); }
+    if (!visible()) return;
+    changed();
+    if (below) showBelow();
   }
   document.addEventListener("visibilitychange", show);
   setInterval(show, 60000);
@@ -236,7 +242,7 @@ export function widgets(ctx) {
   /** Пришли недостающие имена: график берёт прежние данные из кэша. */
   function renamed() {
     if (!visible()) return;
-    schedule.refresh();
+    if (below) schedule.refresh();
     return changed({reloadFeed: false});
   }
   return {show,changed,renamed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};

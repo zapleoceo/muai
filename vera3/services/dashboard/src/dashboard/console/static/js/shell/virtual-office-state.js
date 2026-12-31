@@ -17,7 +17,9 @@ export function officeState() {
     settled:new Set(),
     data:{}, state:undefined, requestRun:0, busy:false, last:-Infinity, activeRequest:null, inboxRequest:null, unsub:null, retry:null,
     // Когда доска прочитана целиком. Правки соседних карточек это время не сдвигают.
-    boardRead:-Infinity};
+    boardRead:-Infinity, first:null, opened:null};
+  // Сцена впервые получила свои данные: чтения ниже неё ждут `first`.
+  s.first=new Promise(done=>{s.opened=done;});
 
   s.pending=(...keys)=>keys.some(key=>!s.settled.has(key)&&!s.data[key]);
   s.sourceState=(key,now=Date.now())=>s.pending(key)?"loading":dataState(key,s.data[key],now);
