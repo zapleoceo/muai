@@ -14,7 +14,7 @@ from vera_shared.instagram import client, transport
 log = logging.getLogger(__name__)
 
 HINTS = {
-    "challenge": "Instagram просит проверку. Пройдите её на instagram.com и вставьте cookies заново.",
+    "challenge": "Instagram просит проверку. Пройдите её на instagram.com и вставьте cookies снова.",
     "expired": "Instagram закрыл этот вход. Вставьте свежие cookies.",
     "refused": "Instagram не принял cookies. Скопируйте sessionid заново и повторите.",
     "error": "Instagram не подтвердил операцию. Проверьте результат перед повтором.",
@@ -23,7 +23,7 @@ _SESSION = re.compile(r"(?:sessionid.*?|^\W*)(\d+(?:%3A|:)[\w%:.-]{20,})", re.DO
 
 
 def session_id(text: str) -> str:
-    """Значение `sessionid` из вставленного: оно само, строка cookies или выгрузка расширения браузера."""
+    """Найти `sessionid`: вставляют его само, строку cookies или выгрузку расширения."""
     with suppress(ValueError, TypeError, AttributeError):
         rows = json.loads(text)
         if isinstance(rows, list):
@@ -71,7 +71,7 @@ def _run(action: str, args: dict[str, Any], data: dict) -> tuple[dict, dict | No
         if action == "login":
             cl.login_by_sessionid(args["sessionid"])
             fresh = {"state": "connected", "settings": cl.get_settings()}
-            # Имя профиля Instagram отдаёт и по чужой сессии: вход подтверждает только чтение постов.
+            # Имя профиля читается и без полного входа: вход подтверждает чтение постов.
             transport.execute(cl, fresh["settings"], "posts", {"amount": 1})
             return public(fresh), fresh
         result = transport.execute(cl, data["settings"], action, args)
