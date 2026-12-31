@@ -243,7 +243,8 @@ export function agentsView(root, ctx) {
           current && controls(current),
           h("header",{class:"am-header"},h("h2",{},current?"Активность":"Последние события"),
             (!current||current.kind==="dispatcher") && h("button",{type:"button",class:"plain",onclick:()=>open("agent-usage")},"Расходы агентов")),
-          journal(items,actors,current,data,open),templates)),
+          journal(items,actors,current,data,open))),
+      mode==="people" && templates,
       h("section",{"data-key":"rights",hidden:mode!=="access"},h("div",{class:"ag-access-matrices","data-draft":""})))];
   }
   const presenceChanged = () => {

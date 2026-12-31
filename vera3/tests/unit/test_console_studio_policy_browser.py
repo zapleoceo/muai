@@ -172,7 +172,7 @@ async def test_templates_stay_in_people_catalog_without_separate_tab(served, chr
         await expect(tabs.get_by_role("button", name="Шаблоны", exact=True)).to_have_count(0)
         catalog = content.locator('[data-key="studio-templates"]')
         await expect(catalog).to_be_visible()
-        counts = await content.locator(".ag-counters").inner_text()
+        counts = await content.locator(".ag-counters").text_content()
         await tabs.get_by_role("button", name="Доступы", exact=True).click()
         await expect(content.locator(".ag-screen")).to_have_attribute("data-mode", "access")
         await expect(catalog).to_be_hidden()
