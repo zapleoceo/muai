@@ -10,10 +10,10 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batch_claims import keep_waiting, not_its_turn
 from vera_shared.office.pm_estimates import pm_rows, shown_estimate
-from vera_shared.room import estimate
+from vera_shared.room import agent_pause, estimate
 from vera_shared.room.owner_block import BY_HOLDER, PAUSE_KINDS, OwnerBlock, owner_block
 from vera_shared.room.release_wait import release_ref
-from vera_shared.room.task_errors import TaskBusy
+from vera_shared.room.task_errors import StaleLease, TaskBusy
 from vera_shared.room.task_events import list_events, record_event
 from vera_shared.room.task_lease import ended_wait, held_row
 from vera_shared.room.task_status import BLOCKED, IN_PROGRESS
@@ -108,9 +108,17 @@ def check_state(state: str) -> None:
 async def set_state(*, room: str, task_id: str, agent: str, fencing_token: int, state: str,
                     reason: str, instance: str | None = None) -> dict[str, Any]:
     check_state(state)
-    async with get_session() as s:
-        row = await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
-        return await set_state_held(s, row, state=state, reason=reason)
+    try:
+        async with get_session() as s:
+            row = await held_row(s, room, task_id, agent, fencing_token, instance, text=reason)
+            return await set_state_held(s, row, state=state, reason=reason)
+    except StaleLease:
+        # Аренды нет: паузу исполнителя снимает её автор или постоянная учётка Студии.
+        lifted = await agent_pause.lift(room=room, task_id=task_id, agent=agent,
+                                        reason=reason) if state == "resumed" else None
+        if lifted is None:
+            raise
+        return lifted
 
 
 async def set_state_held(s: AsyncSession, row: RoomTaskRow, *, state: str, reason: str) -> dict[str, Any]:
