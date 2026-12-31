@@ -17,7 +17,7 @@ from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.read_policy import NAMES, Row, channel
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
 from vera_shared.inbox.routing import PRIVATE_PROJECT as PRIVATE
-from vera_shared.inbox.runtime_rapid import context
+from vera_shared.inbox.runtime_rapid import context, owner_question
 from vera_shared.inbox.runtime_rapid.alarm_context import describe_alarm, describe_urgent
 from vera_shared.inbox.runtime_rapid.alarm_facts import alarm_facts
 from vera_shared.inbox.runtime_rapid.mark_read_gate import _PROVIDER_DONE, _receipt
@@ -178,6 +178,8 @@ async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: s
         return None
     if result.get("_verify_answer") and chat_answer.target(row["source"], row.get("meta")):
         return VERIFY
+    if await owner_question.enqueue(db, row, result):
+        return None
     choice = row.get("_project_choice")
     unknown = (row.get("_unplaced") or (result.get("_dispatcher") or {}).get("by") == _NO_PROJECT
                or bool(choice) and choice.reason == "unknown_project")
@@ -240,6 +242,8 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str) -> str:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
                            source_kind="service", text=_TITLES[kind], data=facts(kind))
         await keep_request(db, room, key, ident)
+        if result.get("_owner_question_unavailable"):
+            await owner_question.escalate(db, key)
         if kind == VERIFY:
             await chat_answer.note_preview(db, key, row["meta"])
     elif not any(ref.get("kind") == "event" and ref.get("ref") == str(ident) for ref in card.get("refs") or []):
@@ -263,6 +267,8 @@ def reason(kind: str) -> str:
 
 async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) -> bool:
     """Queue the one Telegram notice. Old or repeated inputs never raise it again."""
+    if result.get("_owner_question_queued"):
+        return False
     alarm = is_alarm(result)
     if (not (alarm or is_urgent(row, result)) or public_news_alarm(row, result) or _photo_alarm_needs_review(row, result)
             or row["received_at"] < utc_naive_now() - ALARM_WINDOW):

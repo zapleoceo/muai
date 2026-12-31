@@ -11,12 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
+from vera_shared.db.tx_retry import run_transaction
 from vera_shared.inbox.clarification import KIND as INBOX
 from vera_shared.inbox.clarification import (
     UNASKED,
     decision_context,
     telegram_allowed,
 )
+from vera_shared.inbox.runtime_rapid import owner_question
 from vera_shared.inbox.source_link import source_link, visible_source
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_engine import DELIVERY
@@ -119,7 +121,8 @@ async def _link(db: AsyncSession, item: Item, key: str, mid: int) -> None:
 
 async def settle(kind: str, ident: str, owner: int, bot: int, mid: int | None, error: Exception | None) -> None:
     field = _field(kind)
-    async with get_session() as db:
+
+    async def write(db: AsyncSession) -> None:
         claim = await db.get(Item, (kind, ident), with_for_update=True)
         received = type(mid) is int and mid > 0
         # A receipt that came after the claim was given up is still a receipt.
@@ -128,12 +131,17 @@ async def settle(kind: str, ident: str, owner: int, bot: int, mid: int | None, e
         if received:
             await _link(db, claim, f"{owner}:{bot}:{mid}", mid)
         elif error is not None and classify_send_error(error) == "error":
+            if kind == INBOX and await owner_question.rejected(db, claim):
+                return
             delay = max(getattr(error, "retry_after", 0), 30 * 2 ** min(5, claim.body["attempts"] - 1))
             retry = utc_naive_now() + timedelta(seconds=delay)
             claim.body = {**claim.body, field: "rejected", "retry_at": retry.isoformat()}
         else:
             _unknown(claim, utc_naive_now() + REPEAT_AFTER)
 
+
+    # Inbox answers and dispatch hold these rows in a different order. No send is retried here.
+    await run_transaction(write)
 
 def _unknown(claim: Item, repeat_at: datetime | None) -> None:
     """A reminder is never repeated: the question itself is already in the chat."""
@@ -176,9 +184,10 @@ async def recover(key: str, original: str) -> None:
     if not match:
         return
     kind, field = (KIND, "state") if match[1] == HEADER else (INBOX, "delivery")
+    recoverable = {"sending", "unknown", "sent"} | ({"manual"} if kind == INBOX else set())
     async with get_session() as db:
         claim = await db.get(Item, (kind, match[2]), with_for_update=True)
-        if (not claim or claim.body.get(field) not in {"sending", "unknown", "sent"}
+        if (not claim or claim.body.get(field) not in recoverable
                 or claim.body.get("room") != office_room() or _digest(original) not in (
                     claim.body.get("digest"), claim.body.get("visible_digest"), *claim.body.get(EARLIER, []))):
             return
