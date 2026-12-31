@@ -114,7 +114,6 @@
 "tests/unit/test_console_vera_people.py": 5.8,
 "tests/unit/test_console_vera_section.py": 0.8,
 "tests/unit/test_console_writer_kind.py": 2.0,
-"tests/unit/test_console_zalo.py": 0.5,
 "tests/unit/test_context_boundaries.py": 3.0,
 "tests/unit/test_context_cache.py": 1.9,
 "tests/unit/test_context_event.py": 0.2,

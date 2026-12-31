@@ -5,7 +5,6 @@ from typing import Any
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_headers
-from official_sources import OFFICIAL_SOURCES
 from search_sources import find_sources
 from torrent_policy import search
 from torrent_search.wrapper.api_client import SOURCES, display_source
@@ -17,7 +16,7 @@ INDEX_KEYS = {display_source(key): key for key in SOURCES
 
 
 def _enabled() -> tuple[str, ...]:
-    supported = (*OFFICIAL_SOURCES, *INDEX_KEYS)
+    supported = tuple(INDEX_KEYS)
     value = get_http_headers().get("x-vera-torrent-sources")
     if value is None:
         return supported
@@ -44,9 +43,9 @@ async def _find(query: str, limit: int) -> tuple[list[Any], list[Any]]:
 async def search_torrents(query: str, limit: int = 20) -> dict[str, Any]:
     """Search torrent indexes by name. Returns name, source, category, size, seeders, leechers and date.
 
-    Returns a torrent_url for official publisher listings. Index download links are withheld.
+    Returns source-provided torrent_url and magnet_uri when available.
     Missing references are marked unavailable. No content is downloaded. Licenses remain unknown;
-    official_distribution identifies publisher provenance, not a license. Use legal material.
+    Index metadata does not verify provenance. Use legal material.
     `sources` distinguishes empty, timeout and error responses.
     """
     return await search(_find, query, limit)
@@ -54,7 +53,7 @@ async def search_torrents(query: str, limit: int = 20) -> dict[str, Any]:
 
 @server.tool
 async def available_sources() -> list[str]:
-    """List search indexes and official distribution catalogs."""
+    """List enabled torrent indexes."""
     return list(_enabled())
 
 

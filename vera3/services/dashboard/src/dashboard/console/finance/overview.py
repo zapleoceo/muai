@@ -77,7 +77,8 @@ def verified_by(records: list[dict], key: str, account: dict, tx: dict, own: boo
     return same[0] if same else None
 
 
-async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500, named: bool = False) -> dict:
+async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500, named: bool = False,
+               review_only: bool = False) -> dict:
     """`named`: дописать строкам получателя и разбор из ленты операций и добавить операции, которых нет в журнале."""
     rows = [row for row in await fr.rows(ledger.STORE) if row.get("kind")]
     settings = await st.rows(balances.STORE)
@@ -204,6 +205,9 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     groups = same_purchase.Groups(operations, given)
     same_purchase.show(groups)
     statement_twins.mark(groups, given.days)
+    # Match exactly the same pairs as the ledger before attaching unanswered feed operations.
+    if review_only:
+        await feed_rows.attach(operations, account_id, review_only=True)
     skip = groups.silent() | {ledger.ref(row) for row in operations if row.get("copy")}
     chart = balances.timeline(rows, settings, "", uncounted=skip, bounds=(initial, today + timedelta(days=1)), confirmed=True)
     for row in operations:

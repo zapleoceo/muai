@@ -12,6 +12,7 @@ from typing import Any
 from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 
+from dashboard.console.finance import bybit_setup, review_queue
 from dashboard.console.financier import (
     backlog_state,
     deps_io,
@@ -38,6 +39,9 @@ class FinancierCard(BaseModel):
     alive: bool | None = None
     model: str | None = None
     queue: int = 0
+    inbox_count: int = 0
+    pair_groups: int = 0
+    pair_review: list[dict[str, Any]] = []
     open_suggestions: int = 0
     last_daily_at: datetime | None = None
     last_nightly_at: datetime | None = None
@@ -47,7 +51,11 @@ class FinancierCard(BaseModel):
 
 
 async def financier_card(now: datetime) -> FinancierCard:
-    card = FinancierCard(enabled=flag.enabled(), queue=await deps_io.inbox_count(),
+    async with bybit_setup.active(optional=True):
+        review = await review_queue.read()
+    groups = [row["pair_review"] for row in review["items"] if row["open"] and row.get("pair_review")]
+    card = FinancierCard(enabled=flag.enabled(), queue=review["count"], inbox_count=await deps_io.inbox_count(),
+                         pair_groups=len(groups), pair_review=groups,
                          open_suggestions=await suggestions.count(), backlog=await backlog_state.state())
     try:
         found = await runs.recent(limit=50)

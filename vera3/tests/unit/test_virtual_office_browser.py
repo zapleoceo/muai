@@ -177,13 +177,15 @@ async def test_virtual_office_desktop_navigation_and_empty_queue(served, chromiu
         await page.evaluate("""() => {
           const scroll = Element.prototype.scrollIntoView;
           Element.prototype.scrollIntoView = function (options) {
-            if (this.matches(".board > .kcol")) window.stationColumn = this.dataset.column;
+            if (this.matches(".board > .kcol")) {
+              document.documentElement.dataset.stationColumn = this.dataset.column;
+            }
             return scroll.call(this, options);
           };
         }""")
         await _station(office, "check").click()
         await office.locator("[data-vo-dept-window=check]").click()
-        await page.wait_for_function("window.stationColumn === 'check'")
+        await expect(page.locator("html")).to_have_attribute("data-station-column", "check")
         assert not errors
     finally:
         release.set()

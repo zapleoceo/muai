@@ -72,41 +72,19 @@ async def test_listing_only_reads_bounded_directory(monkeypatch: pytest.MonkeyPa
     assert len(asked) == 1 and asked[0].endswith("/bt-cd/")
 
 
-async def test_official_survives_failed_indexes_and_respects_limit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_index_failure_never_falls_back_to_publishers(monkeypatch) -> None:
     from types import SimpleNamespace
 
     from search_sources import find_sources
-    from torrent_policy import search
 
-    async def listing(url: str) -> str:
-        return '<a href="debian-13.8.0-amd64-netinst.iso.torrent">Debian</a>'
-    async def indexes(query: str, limit: int) -> Any:
+    listing = pytest.fail
+    monkeypatch.setattr(official_sources, "_listing", listing)
+
+    async def indexes(query, limit):
         return [], [SimpleNamespace(source="index", status="error")]
-    async def find(query: str, limit: int) -> Any:
-        return await find_sources(indexes, query, limit)
-    monkeypatch.setattr(official_sources, "_listing", listing)
-    reply = await search(find, "Debian netinst", 1)
-    assert len(reply["results"]) == 1
-    assert reply["results"][0]["provenance"] == "official_distribution"
-    assert {"source": "index", "status": "error"} in reply["sources"]
 
-
-async def test_catalog_failure_keeps_index_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-
-    from search_sources import find_sources
-
-    async def listing(url: str) -> str:
-        raise httpx.ConnectError("offline")
-    row = SimpleNamespace(filename="debian netinst", magnet_link="source magnet")
-    async def indexes(query: str, limit: int) -> Any:
-        return [row], [SimpleNamespace(source="index", status="ok")]
-    monkeypatch.setattr(official_sources, "_listing", listing)
     rows, outcomes = await find_sources(indexes, "Debian netinst", 1)
-    assert rows == [row] and rows[0].magnet_link == "source magnet"
-    assert outcomes[-1].status == "error"
+    assert rows == [] and outcomes[0].status == "error"
 
 
 async def test_exact_release_and_iso_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,34 +109,15 @@ async def test_exact_release_and_iso_metadata(monkeypatch: pytest.MonkeyPatch) -
     assert await search_official("Ubuntu 24.04.5 Server", ()) == ([], [])
 
 
-async def test_exact_release_rejects_nearby_index_versions() -> None:
+async def test_index_query_and_priority_are_preserved() -> None:
     from types import SimpleNamespace
 
     from search_sources import find_sources
 
-    async def indexes(query: str, limit: int) -> Any:
-        return [SimpleNamespace(filename=f"ubuntu-{v}-server.iso", source="index")
-                for v in ("24.04.4", "24.04.50", "24.04.5.1", "24.04.5")], []
+    async def indexes(query, limit):
+        assert query == "Русские сказки RU"
+        return [SimpleNamespace(filename="one", source="first"),
+                SimpleNamespace(filename="two", source="second")], []
 
-    rows, _ = await find_sources(indexes, "Ubuntu 24.04.5 Server", 20, ("index",))
-    assert [r.filename for r in rows] == ["ubuntu-24.04.5-server.iso"]
-
-
-async def test_priority_applies_before_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-
-    from search_sources import find_sources
-    from torrent_policy import search
-
-    async def listing(url: str) -> str:
-        return '<a href="debian-13.8.0-amd64-netinst.iso.torrent">Debian</a>'
-
-    async def indexes(query: str, limit: int) -> Any:
-        return [SimpleNamespace(filename="Debian netinst", source="index")], []
-
-    async def find(query: str, limit: int) -> Any:
-        return await find_sources(indexes, query, limit, ("index", "cdimage.debian.org"))
-
-    monkeypatch.setattr(official_sources, "_listing", listing)
-    reply = await search(find, "Debian netinst", 1)
-    assert [row["source"] for row in reply["results"]] == ["index"]
+    rows, _ = await find_sources(indexes, "Русские сказки RU", 20, ("second", "first"))
+    assert [r.filename for r in rows] == ["two", "one"]

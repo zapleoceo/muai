@@ -18,9 +18,13 @@ def _row(tx: dict, account_id: Callable[[str, str], str]) -> dict:
             "account_source": tx["account"]["label"], "account_owner": "self", "txs": [tx]}
 
 
-async def attach(operations: list[dict], account_id: Callable[[str, str], str]) -> None:
+async def attach(operations: list[dict], account_id: Callable[[str, str], str], *, review_only: bool = False) -> None:
     """Дописывает строкам `txs`; операции ленты без своей строки добавляет в конец списка."""
-    found = {tx["key"]: tx for tx in await feed.everything(await scope.confirmed_refs())} if feed.shown() else {}
+    if not feed.shown():
+        return
+    refs = await scope.confirmed_refs()
+    transactions = await feed.everything(refs, review_only=True) if review_only else await feed.everything(refs)
+    found = {tx["key"]: tx for tx in transactions}
     for row in operations:
         if txs := [found.pop(key) for key in row.get("keys", []) if key in found]:
             row["txs"] = txs

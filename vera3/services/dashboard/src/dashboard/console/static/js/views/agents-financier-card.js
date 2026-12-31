@@ -20,7 +20,9 @@ export function financierCard(financier, open, saved, inline = false) {
   const content = h("div", { class: "ag-node-body" }, facts([
       ["Статус", state],
       ["Модель", financier.model || "Нет отчёта"],
-      ["Входящих в очереди", String(financier.queue)],
+      ["На разбор", String(financier.queue)],
+      ["Из них возможных повторов", String(financier.pair_groups ?? "—")],
+      ["Входящих в очереди", String(financier.inbox_count ?? "—")],
       ["Открытых предложений", String(financier.open_suggestions)],
       ...backlogFacts(financier.backlog),
       ...(financier.last_daily_at ? [["Последний разбор", when(financier.last_daily_at)]] : []),
