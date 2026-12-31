@@ -87,16 +87,6 @@
 .vo-office .vo-legend i { margin:0 4px 0 0; vertical-align:-3px; }
 .vo-office .vo-legend span[title] { margin-right:8px; }
 
-/* Передачи — простой список без карточек. */
-.vo-office .vo-side { min-width:0; margin-top:8px; }
-.vo-office .vo-side h3 { font-size:var(--fs-s); font-weight:var(--fw-semibold); color:var(--muted); }
-.vo-office .vo-feed { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr)); gap:4px 18px; padding:0; margin:4px 0; list-style:none; }
-.vo-office .vo-feed button {
-  width:100%; text-align:left; padding:3px 0; display:grid; border:0; background:transparent;
-  font-size:var(--fs-xs); overflow-wrap:anywhere;
-}
-.vo-office .vo-feed button:hover span { text-decoration:underline; }
-.vo-office .vo-feed time,.vo-office .vo-feed-info  { color:var(--muted); font-size:var(--fs-xs); }
 .vo-office .vo-times { padding-top:8px; overflow-wrap:anywhere; font-size:var(--fs-xs); }
 
 /* Одна правая панель: подробности отдела, участника или списка за числом сводки. */
