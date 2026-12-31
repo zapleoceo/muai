@@ -46,10 +46,18 @@ def _offer(extra: dict, keep: dict, only: bool, days: fx_days.Days) -> dict:
 async def get_pairs() -> dict:
     """Похожие пары для сверки (`only` — вариант единственный), действующие связи и пары, признанные разными."""
     given = await same_purchase.known()
-    groups = same_purchase.Groups((await overview.read(limit=None))["items"], given)
+    operations = (await overview.read(limit=None))["items"]
+    groups = same_purchase.Groups(operations, given)
+    links = {same_purchase.key(link["one"], link["two"]): {
+        **link, "counted": same_purchase.ref(groups.main(link["one"]))} for link in groups.links}
+    for row in operations:
+        for link in row.get("pair", {}).get("links", []):
+            one, two = same_purchase.ref(row), link["ref"]
+            links.setdefault(same_purchase.key(one, two), {
+                "one": one, "two": two, "by": link["by"], "basis": link["basis"], "counted": one})
     offers = [_offer(*pair, given.days) for pair in statement_twins.suggested(groups, given.days).values()]
     return {"suggested": sorted(offers, key=lambda p: (p["one"]["day"], p["one"]["ref"], p["two"]["day"], p["two"]["ref"])),
-            "linked": [{**link, "counted": same_purchase.ref(groups.main(link["one"]))} for link in groups.links],
+            "linked": list(links.values()),
             "different": [doc for doc in given.docs if doc["same"] is False]}
 
 

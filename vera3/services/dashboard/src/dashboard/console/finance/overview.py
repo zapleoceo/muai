@@ -14,6 +14,7 @@ from dashboard.console.finance import (
     balances_usd,
     bybit,
     bybit_sync,
+    evidence_links,
     feed_rows,
     ledger,
     mono_sync,
@@ -203,6 +204,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     own_accounts.mark(operations, own_accounts.read(rows))
     groups = same_purchase.Groups(operations, given)
     same_purchase.show(groups)
+    await evidence_links.show(operations, rows, given.docs)
     statement_twins.mark(groups, given.days)
     # Match exactly the same pairs as the ledger before attaching unanswered feed operations.
     if review_only:
