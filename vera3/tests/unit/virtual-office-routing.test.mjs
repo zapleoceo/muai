@@ -101,3 +101,19 @@ test('DOM corridors cross decorative empty halls while preserving seats and head
   const blocked={querySelectorAll:()=>[...seats,heading]};
   assert.equal(sceneCorridor(blocked,box,[261.33,90],[378.67,270],seats[0],seats[3]),null);
 });
+
+
+test('presence headings are corridor obstacles, not decorative empty floor',()=>{
+  const box={left:0,top:0,width:360,height:200};
+  function seat(left,top,width,height) {
+    const n={contains:()=>false,getBoundingClientRect:()=>({left,top,width,height,right:left+width,bottom:top+height})};
+    n.closest=()=>n;
+    return n;
+  }
+  const a=seat(20,40,40,60),b=seat(280,40,40,60),heading=seat(130,20,40,90);
+  const scene={querySelectorAll:selector=>selector.includes('.vo-group-title')?[a,b,heading]:[a,b]};
+  const path=sceneCorridor(scene,box,[40,70],[300,70],a,b);
+  assert.ok(path.distance>260);
+  const padded=rect(122,12,178,118);
+  for(let i=1;i<path.points.length;i++)assert.equal(crosses(path.points[i-1],path.points[i],padded),false);
+});

@@ -136,3 +136,64 @@ test("board flights follow corridors in both directions and suppress blocked pat
     assert.equal(to.dataset.arrived,"");
   } finally {delete Element.prototype.animate;}
 });
+
+
+test("development groups require confirmed presence and keep cards and seat actions",()=>{
+  const stations=Object.fromEntries(["in","dispatch","pm","queue","check","release","finance","vera","watch"]
+    .map(id=>[id,{id,count:0,state:"free",word:"на связи"}]));
+  const people=Array.from({length:5},(_,i)=>person(i));
+  people[2].cards=[card("main","42")];
+  people[3].busy=true;
+  const sessions=[
+    {id:people[0].id,live:true,state:"free",sleeping:true},
+    {id:people[1].id,live:false,state:"unknown",sleeping:false},
+    {id:people[2].id,live:true,state:"work",sleeping:true},
+    {id:people[3].id,live:true,state:"work",sleeping:true},
+    {id:people[4].id,live:true,state:"unknown",sleeping:true},
+  ];
+  const clicked=[], on={now:Date.now(),nameOf:()=>"",open:()=>{},
+    openPerson:(id,node)=>clicked.push([id,node]),openTask:()=>{},routes:[{room:"main",task_id:"42"}]};
+  const draw=rows=>sceneView({stations,people,sessions:rows,known:true,loading:false,empty:null},on)
+    .find(node=>node.className==="vo-hall");
+  const before=JSON.stringify({people,sessions});
+  const hall=draw(sessions), list=walk(hall).find(node=>node.className==="vo-desks");
+  const seats=list.children.filter(node=>node.attributes["data-seat"]);
+  assert.equal(seats.length,5);
+  assert.deepEqual(seats.map(node=>[node.attributes["data-key"],node.attributes["data-presence"]]),[
+    [people[2].id,"awake"],[people[3].id,"awake"],[people[0].id,"sleep"],
+    [people[1].id,"unknown"],[people[4].id,"unknown"],
+  ]);
+  const button=walk(seats[2]).find(node=>node.className==="vo-person");
+  button.onclick({currentTarget:button});
+  assert.deepEqual(clicked,[[people[0].id,button]]);
+  assert.equal(walk(hall).filter(node=>node.attributes["data-vo-card"]==="42").length,1);
+  assert.equal(JSON.stringify({people,sessions}),before);
+  const lost=walk(draw([])).filter(node=>node.attributes["data-presence"]);
+  assert.ok(lost.every(node=>node.attributes["data-presence"]==="unknown"));
+  const waking=walk(draw(sessions.map(row=>({...row,sleeping:false,state:"work"}))))
+    .find(node=>node.attributes["data-key"]===people[0].id);
+  assert.equal(waking.attributes["data-presence"],"awake");
+  assert.equal(waking.attributes["data-seat"],seats[2].attributes["data-seat"]);
+});
+
+
+test("an unknown presence group preserves the last trace instead of replacing participant facts",()=>{
+  const now=Date.now();
+  const member={...person(0),known:{board:true,agents:true,overview:true},seenAt:now-60000};
+  const stations=Object.fromEntries(["in","dispatch","pm","queue","check","release","finance","vera","watch"]
+    .map(id=>[id,{id,count:0,state:"free",word:"на связи"}]));
+  const on={now,nameOf:()=>"",open:()=>{},openPerson:()=>{},openTask:()=>{}};
+  const draw=loading=>sceneView({stations,people:[member],known:true,loading,empty:null},on)
+    .find(node=>node.className==="vo-hall");
+  const hall=draw(false);
+  assert.match(walk(hall).find(node=>node.className==="vo-group-title").textContent,/Состояние неизвестно/);
+  const seat=walk(hall).find(node=>node.attributes["data-seat"]);
+  assert.equal(seat.attributes["data-presence"],"unknown");
+  const state=walk(seat).find(node=>node.className==="vo-current-state");
+  assert.match(state.textContent,/был на связи/);
+  assert.doesNotMatch(state.textContent,/неизвестно/i);
+  const button=walk(seat).find(node=>node.className==="vo-person");
+  assert.equal(button.attributes["data-state"],"unknown");
+  assert.doesNotMatch(button.textContent,/неизвестно/i);
+  assert.equal(walk(draw(true)).filter(node=>node.className==="vo-group-title").length,0);
+});
