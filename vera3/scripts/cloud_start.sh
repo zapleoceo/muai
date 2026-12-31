@@ -13,7 +13,7 @@ sql() { (cd / && runuser -u postgres -- psql -qtAX "$@"); }
 [ "$(sql -c "SELECT 1 FROM pg_roles WHERE rolname='vera'")" = 1 ] \
   || sql -c "CREATE ROLE vera SUPERUSER LOGIN PASSWORD 'test'"
 [ "$(sql -c "SELECT 1 FROM pg_database WHERE datname='vera_test'")" = 1 ] \
-  || sql -c "CREATE DATABASE vera_test OWNER vera"
+  || sql -c "CREATE DATABASE vera_test OWNER vera TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C.UTF-8' LC_CTYPE 'C.UTF-8'"
 sql -d vera_test -c "CREATE EXTENSION IF NOT EXISTS vector" 2>/dev/null
 
 # Пакеты установлены из копии, взятой при создании среды: переключаем на текущую.

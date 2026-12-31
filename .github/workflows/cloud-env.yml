@@ -12,6 +12,8 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      HOME: /root
     container: mirror.gcr.io/library/ubuntu:24.04
     steps:
       - uses: actions/checkout@v7

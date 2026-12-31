@@ -10,7 +10,7 @@ export DEBIAN_FRONTEND=noninteractive PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_U
 
 system() {
   apt-get update -qq || true  # чужой недоступный источник в образе не должен ронять установку
-  apt-get install -y -qq --no-install-recommends ca-certificates curl git python3.12 python3.12-venv >/dev/null
+  apt-get install -y -qq --no-install-recommends ca-certificates curl git libatomic1 python3.12 python3.12-venv >/dev/null
   # В Ubuntu 24.04 pgvector 0.6, а halfvec нужен 0.7+: берём из репозитория PostgreSQL.
   curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/keyrings/pgdg.asc
   echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" \
