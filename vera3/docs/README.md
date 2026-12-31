@@ -113,6 +113,7 @@
 |---|---|
 | [mcp-claude.md](./mcp-claude.md) | Remote MCP: агенты ↔ мозг Веры |
 | [mcp-hub.md](./mcp-hub.md) | MCP-хаб: один вход `/hub/mcp`, токены и права, журнал |
+| [server-hub.md](./server-hub.md) | Доступ агентов-разработчиков к серверу через хаб: `vera/server`, роль `@developer`, новый исполнитель |
 | [Обнаружение новых инструментов Hub](./mcp-hub-catalog-discovery.md) | Обновление каталога в ChatGPT, диагностика и приёмка в DOT |
 | [mcp-events.md](./mcp-events.md) | MCP Events комнаты агентов |
 | [agent-room.md](./agent-room.md) | Комната агентов: переписка и задачи (аренда + fencing) |
@@ -175,7 +176,9 @@
 | [office-lease-identity.md](./office-lease-identity.md) | Аренда по экземплярам: principal × instance × epoch |
 | [room-task-queue.md](./room-task-queue.md) | Очередь карточек комнаты: модули подбора, допуска, адресности и списков (`vera_shared/room/task_queue.py` и `queue_*.py`) |
 | [office-self-pickup.md](./office-self-pickup.md) | Исполнители берут карточки сами |
-| [office-cloud-pickup.md](./office-cloud-pickup.md) | Облачный запуск Claude, когда карточку на сервере взять некому |
+| [office-cloud-pickup.md](./office-cloud-pickup.md) | Облачный запуск, когда карточку на сервере взять некому |
+| [cloud-environment.md](./cloud-environment.md) | Облачная среда для любого агента: установка, правила, поставщики |
+| [cloud-task-prompt.md](./cloud-task-prompt.md) | Текст задания облачной сессии |
 | [office-reliable-pickup.md](./office-reliable-pickup.md) | Возврат в очередь и приём задачи |
 | [office-batches.md](./office-batches.md) | Смежные карточки берутся пачкой |
 | [office-broker-executors.md](./office-broker-executors.md) | Исполнители брокера на сервере (вариант D) |
