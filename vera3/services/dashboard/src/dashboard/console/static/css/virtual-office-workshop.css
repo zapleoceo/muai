@@ -108,22 +108,21 @@
 
 .vo-office .vo-scene {
  grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:auto;
- grid-template-areas:"in dispatch pm queue check release" "hall hall hall service service service" "atelier atelier atelier atelier atelier atelier" "bus bus bus bus bus bus";
+ grid-template-areas:"in dispatch pm queue check release" "hall hall hall service service service" "atelier atelier atelier atelier atelier atelier";
  --vo-corridor:32px; --vo-corridor-row:48px; gap:var(--vo-corridor-row) var(--vo-corridor); padding:20px;
 }
 .vo-office .vo-scene .vo-hall {width:100%; justify-self:center; align-self:stretch; padding:20px}
 .vo-office .vo-scene .vo-hall h3 {margin-bottom:20px}
 .vo-office .vo-scene .vo-service {gap:var(--vo-corridor-row) var(--vo-corridor); padding:20px; border-top:1px solid var(--line); }
 .vo-office .vo-way,.vo-office .vo-plant {display:none}
-.vo-office .vo-bus {border-top:1px solid var(--line)}
 .vo-office .vo-card-numbers {justify-content:center}
 .vo-office .vo-activity-label {min-height:1.4em;}
 .vo-office .vo-scene .vo-equipped {align-content:start}
 @media(max-width:940px) {
- .vo-office .vo-scene {grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier" "bus bus bus"; }
+ .vo-office .vo-scene {grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier"; }
 }
 @media(max-width:620px) {
- .vo-office .vo-scene {grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier" "bus bus";}
+ .vo-office .vo-scene {grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier";}
  .vo-office .vo-scene .vo-place .vo-station {display:flex; flex-direction:column; align-items:center;text-align:center;}
  .vo-office .vo-scene .vo-place .vo-plaque {margin:0;}
  .vo-office .vo-scene .vo-service {grid-template-columns:repeat(2,minmax(0,1fr));}
@@ -140,12 +139,12 @@
 .vo-office .vo-scene .vo-service {align-content:center; border-radius:10px; background:linear-gradient(130deg,#c49b6220,#ab864d09)}
 .vo-office .vo-equipped .vo-table {max-width:100%}
 .vo-office .vo-hall:has(.vo-desks li:nth-child(4)) {grid-column:1/-1}
-.vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm queue check release" "hall hall hall hall hall hall" "service service service service service service" "atelier atelier atelier atelier atelier atelier" "bus bus bus bus bus bus"}
+.vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm queue check release" "hall hall hall hall hall hall" "service service service service service service" "atelier atelier atelier atelier atelier atelier"}
 @media(max-width:940px) {
- .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier" "bus bus bus"}
+ .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier"}
 }
 @media(max-width:620px) {
- .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier" "bus bus"}
+ .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier"}
  .vo-office .vo-person.vo-equipped {grid-template-columns:1fr; justify-items:center; text-align:center}
  .vo-office .vo-scene .vo-service [data-place=watch] {grid-column:1/-1}
 }
