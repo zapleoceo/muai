@@ -74,10 +74,13 @@ def test_stale_merge_rebuilt_on_fresh_master():
     assert git.calls[-1] == ("checkout", "--detach", MERGE)
 
 
-@pytest.mark.parametrize(("options", "pinned"), [({"moved": True}, ""), ({}, OLD)])
-def test_moved_head_or_pinned_base_stops(options, pinned):
+@pytest.mark.parametrize(("options", "pinned", "reason"), [
+    ({"moved": True}, "", f"PR head moved from {TOPIC} to {OLD}"),
+    ({}, OLD, f"master moved from {OLD} to {BASE}"),
+])
+def test_moved_head_or_pinned_base_stops(options, pinned, reason):
     git = Git(**options)
-    with pytest.raises(ValueError, match="moved"):
+    with pytest.raises(ValueError, match=reason):
         checkout("42", TOPIC, pinned, git)
     assert not any(call[0] == "merge-tree" for call in git.calls)
 

@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from telethon import TelegramClient, types
+from telethon.tl.functions.messages import GetScheduledHistoryRequest
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_media, duet_pending
 from vera_shared.db.duet_grants import DuetGrant
@@ -58,6 +59,21 @@ def _message(message: Any) -> dict[str, Any]:
     return {"id": message.id, "chat_id": message.chat_id, "sender_id": message.sender_id,
             "from_self": bool(message.out), "text": message.raw_text or "",
             "has_media": bool(message.media), "date": message.date.isoformat()}
+
+
+async def scheduled(client: TelegramClient, chat_id: int) -> dict[str, Any]:
+    dialog = await _dialog(client, chat_id)
+    rows = []
+    history = await client(GetScheduledHistoryRequest(dialog.input_entity, hash=0))
+    for message in history.messages:
+        reply = message.reply_to
+        rows.append({
+            "id": message.id, "text": message.message, "scheduled_utc": message.date.isoformat(),
+            "reply_to": getattr(reply, "reply_to_msg_id", None),
+            "topic_id": (reply.reply_to_top_id or reply.reply_to_msg_id)
+            if getattr(reply, "forum_topic", False) else None,
+        })
+    return {"chat_id": chat_id, "source": "telegram_scheduled_history", "messages": rows}
 
 
 async def history(client: TelegramClient, chat_id: int, limit: int, before: int) -> dict[str, Any]:

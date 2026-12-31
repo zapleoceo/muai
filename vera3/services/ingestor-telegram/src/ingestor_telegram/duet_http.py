@@ -140,7 +140,7 @@ def router(client: TelegramClient) -> APIRouter:
         return await serve(operation, token, request)
 
     @routes.post("/hub/{operation}", include_in_schema=False)
-    async def perform_for_hub(operation: Operation | Literal["upload_part"], request: Request) -> dict[str, Any]:
+    async def perform_for_hub(operation: Operation | Literal["upload_part", "scheduled"], request: Request) -> dict[str, Any]:
         """Internal path of the MCP hub: the mcp service vouches for the agent with INTERNAL_SECRET;
         rights are re-read from the hub's own tables on every call."""
         if not internal_secret_ok(request.headers.get("x-internal-secret"),

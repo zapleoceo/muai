@@ -416,7 +416,7 @@ SELECT place, count(*) FROM (
   следующего вызова; кэша нет. Остальные агенты — 403, OAuth-грант и токен комнаты — 401.
 - Инструменты (`register_telegram_hub_tools`, отдельный сервер, не общий с OAuth-коннектором) —
   `telegram_chats`, `telegram_history`, `telegram_search`, `telegram_upload_part`, `telegram_send_prepare`,
-  `telegram_send_check`, `telegram_send_status`, `telegram_file`. Прямой отправки (`telegram_send`) и правил (`telegram_rule_*`) нет.
+  `telegram_send_check`, `telegram_send_status`, `telegram_file`, `telegram_scheduled` (чтение нативной очереди диалога). Прямой отправки (`telegram_send`) и правил (`telegram_rule_*`) нет.
 - Внутренний путь `ingestor-telegram` `POST /hub/{operation}`: `X-Internal-Secret` и агент
   хаба; права читает `hub_grant` из тех же таблиц на каждой операции (`HubCaller` в `duet_usage`
   заменяет OAuth-токен, квоты и журнал те же, в `args` лишь имя агента, без текста).
