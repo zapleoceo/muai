@@ -154,10 +154,11 @@ PR последовательно. Первый PR сливается до сд�
 
 Отдельная запись `broker-opencode-kimi=opencode:kimi-k3.1-pro@owner/1` в
 `OFFICE_BROKER_EXECUTORS` по умолчанию отсутствует. Только при
-`OFFICE_BROKER_AUTOSCALE=on` и `OFFICE_BROKER_PROJECT_ACCESS=attested` она
+`OFFICE_BROKER_AUTOSCALE=shadow` или `on` и `OFFICE_BROKER_PROJECT_ACCESS=attested` она
 регистрируется; другой principal, аккаунт, модель или число слотов отклоняются.
-Студия не меняет модель и предел одного слота. Существующие Claude/Codex и общий
-предел сервера не меняются.
+Студия не меняет модель и предел одного слота. В режиме `shadow` только Kimi
+всегда использует расчёт наличия ресурсов и блокировку резерва; Claude/Codex по-прежнему
+используют свои статические пределы. Общий предел сервера для допуска Kimi сохраняется.
 
 До включения проверяется ответ **agent-executor** AIbroker:
 `opencode_developer_ready=true` и account owner означают подтверждённую

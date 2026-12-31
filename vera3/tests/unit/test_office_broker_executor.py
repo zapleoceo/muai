@@ -130,7 +130,7 @@ def test_old_broker_cannot_admit_kimi_even_with_capacity() -> None:
     from vera_shared.office.executors.broker_port import BrokerAccount, BrokerCapacity
 
     w, = parse_workers("broker-opencode-kimi=opencode:kimi-k3.1-pro@owner/1")
-    executor = BrokerExecutor(w, FakeBroker(), board=SimpleNamespace(gated=True))
+    executor = BrokerExecutor(w, FakeBroker(), board=SimpleNamespace(gated_for=lambda member: True))
     cap = BrokerCapacity("agent:opencode", True, 3, 0, 0, 3, frozenset({"muai"}),
                          BrokerAccount("owner"))
     seen = executor._seen(cap)

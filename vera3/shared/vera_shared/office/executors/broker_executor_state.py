@@ -69,7 +69,7 @@ class ExecutorState:
         отмечены в Студии, для исполнителя заняты: ни оферов, ни самоподбора."""
         if self.worker.capability == "agent:opencode":
             # Fail closed until the Broker explicitly proves this developer lane, not chat capacity.
-            if (self._board is None or not self._board.gated
+            if (self._board is None or not self._board.gated_for(self)
                     or not cap.opencode_developer_ready or cap.account is None
                     or cap.account.account_id != self.worker.account_id):
                 cap = replace(cap, enabled=False, free=0, projects=frozenset())
