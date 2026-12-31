@@ -35,8 +35,10 @@ async def test_gantt_uses_intervals_and_plan(sqlite_db):
                 db.add(Event(room="main", task_id=key, kind=kind, at=now - timedelta(minutes=minutes),
                              agent="codex", session="Acer", text="private body"))
     view = await desktop_gantt()
-    lane, = view.items
+    lane, empty = view.items
     assert lane.task_id == "personal-task"
+    assert lane.task_number and empty.task_id == "without-history"
+    assert not empty.bars and not empty.marks and empty.task_number is None
     assert [(bar.kind, bar.end - bar.start) for bar in lane.bars] == [
         ("held", timedelta(minutes=15)), ("review", timedelta(minutes=15)), ("plan", timedelta(hours=1))]
     assert [(bar.label, bar.agent, bar.session) for bar in lane.bars[:2]] == [
@@ -67,6 +69,29 @@ async def test_gantt_uses_intervals_and_plan(sqlite_db):
         ("held", "держит задачу, время работы не измерено", start, active.now)]
     assert [(mark.kind, mark.label) for mark in lane.marks] == [
         ("take", "взял задачу"), ("note", "написал о ходе работы")]
+
+
+@pytest.mark.asyncio
+async def test_active_wait_reason_and_public_number_are_kept(sqlite_db):
+    now = utc_naive_now()
+    began = now - timedelta(hours=2)
+    until = now + timedelta(hours=1)
+    reason = "Ждём окно оператора"
+    async with sqlite_db() as db:
+        db.add(Task(room="main", task_id="waiting-card", title="Выкладка", created_by="codex",
+                    status="in_progress", created_at=began, updated_at=began,
+                    lease_until=until, waiting_until=until, waiting_reason=reason))
+        await db.flush()
+        started = Event(room="main", task_id="waiting-card", kind="claimed", at=began, agent="codex")
+        db.add(started)
+        await db.flush()
+        number = started.id
+        db.add(Event(room="main", task_id="waiting-card", kind="waiting", at=began + timedelta(minutes=5),
+                     agent="codex", text=reason, data={"until_seconds": 10800}))
+    lane, = (await desktop_gantt("hour")).items
+    wait, = lane.bars
+    assert (lane.task_number, lane.waiting_until, lane.reason) == (number, until, reason)
+    assert (wait.kind, wait.reason) == ("waiting", reason)
 
 
 @pytest.mark.asyncio
@@ -111,7 +136,7 @@ async def test_gantt_layout_period_and_card(served, chromium):
         await work.hover()
         await expect(tip).to_contain_text("Claude, Acer: Финансы: делал, с")
         await browser.shot(page, "gantt-tip-375")
-        await panel.get_by_role("heading", name="Задачи и события").hover()
+        await panel.get_by_role("heading", name="Журнал Офиса").hover()
         await expect(tip).to_have_count(0)
         await lane.locator(".gantt-track").focus()
         await page.keyboard.press("ArrowLeft")
@@ -148,6 +173,46 @@ async def test_gantt_layout_period_and_card(served, chromium):
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+async def test_visual_journal_shows_blocked_completed_and_unrecorded_cards(served, chromium, width):
+    async with await chromium.new_context(viewport={"width": width, "height": 820}, has_touch=width == 375) as context:
+        await context.add_cookies([{"name": browser.session.CONSOLE_COOKIE, "value": browser.console_token(), "url": served}])
+        page = await context.new_page()
+        errors = browser.errors_of(page)
+        start, middle, now = "2026-12-15T00:00:00Z", "2026-12-15T08:00:00Z", "2026-12-15T12:00:00Z"
+        bar = {"start": middle, "end": now, "kind": "blocked", "label": "ждёт ответа или помощи",
+               "agent": "codex", "reason": "Нужно окно оператора"}
+        sample = {"start": start, "now": now, "end": now, "items": [], "loose": []}
+        cards = [{"room": "main", "task_id": key, "task_number": number, "title": title, "status": status,
+                  "bars": bars, "marks": []} for key, number, title, status, bars in [
+                      ("stuck", 291, "Выкладка", "blocked", [bar]),
+                      ("finished", 292, "Отчёт", "done", [{**bar, "kind": "work", "label": "делал", "reason": None}]),
+                      ("new", 293, "Новая задача", "open", []),
+                  ]]
+        await page.route("**/api/desktop/gantt?period=day", lambda route: route.fulfill(json=sample))
+        await page.route("**/api/desktop/gantt?period=week", lambda route: route.fulfill(json={**sample, "items": cards}))
+        await page.goto(f"{served}/console/#summary")
+        widget = page.get_by_role("region", name="Диаграмма Ганта")
+        await expect(widget.get_by_text("За этот период ничего не записано.")).to_be_visible()
+        await widget.get_by_role("button", name="7 дней").click()
+        stuck = widget.locator(".gantt-lane", has_text="№291")
+        await expect(stuck.locator('[data-state="blocked"]')).to_have_text("Нужна помощь · 4\u00a0ч")
+        await expect(widget.locator(".gantt-lane", has_text="№292").locator('[data-state="work"]')).to_have_text("Завершена")
+        await expect(widget.locator(".gantt-lane", has_text="№293").get_by_text("Нет отметок за период")).to_be_visible()
+        assert await stuck.locator(".gantt-now").count() == 1
+        marker = stuck.locator(".gantt-bar")
+        if width == 375:
+            await marker.tap()
+        else:
+            await marker.hover()
+        tip = page.locator(".gantt-tip")
+        await expect(tip).to_contain_text("№291 · Выкладка")
+        await expect(tip).to_contain_text("Нужно окно оператора")
+        await expect(tip).to_contain_text("ждёт ответа или помощи")
+        assert not errors
 
 
 @pytest.mark.asyncio
