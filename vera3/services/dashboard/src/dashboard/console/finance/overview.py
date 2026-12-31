@@ -78,7 +78,7 @@ def verified_by(records: list[dict], key: str, account: dict, tx: dict, own: boo
 
 
 async def read(before_day: str = "", before_id: str = "", *, limit: int | None = 500, named: bool = False,
-               review_only: bool = False) -> dict:
+               review_only: bool = False, balance_days: int | None = None) -> dict:
     """`named`: дописать строкам получателя и разбор из ленты операций и добавить операции, которых нет в журнале."""
     rows = [row for row in await fr.rows(ledger.STORE) if row.get("kind")]
     settings = await st.rows(balances.STORE)
@@ -209,7 +209,8 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     if review_only:
         await feed_rows.attach(operations, account_id, review_only=True)
     skip = groups.silent() | {ledger.ref(row) for row in operations if row.get("copy")}
-    chart = balances.timeline(rows, settings, "", uncounted=skip, bounds=(initial, today + timedelta(days=1)), confirmed=True)
+    chart_start = today - timedelta(days=balance_days) if balance_days is not None else initial
+    chart = balances.timeline(rows, settings, "", uncounted=skip, bounds=(chart_start, today + timedelta(days=1)), confirmed=True)
     for row in operations:
         row.pop("keys", None)
     for group in chart["currencies"].values():

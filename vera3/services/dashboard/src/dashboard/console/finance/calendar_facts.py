@@ -126,5 +126,6 @@ def moves(book: list[dict], paid: dict[int, Link]) -> list[Move]:
         said = " ".join(tx[field] or "" for tx in row.get("txs", []) for field in ("explanation", "description"))
         topic = f"{row['title']} {row.get('category') or ''} {said}"
         found.append(Move(date.fromisoformat(row["movement_day"]), Decimal(row["amount"]), row["currency"], side, _name(row),
-                          row.get("account") or "", topic, _link(row, paid), row["origin"] == "statement" or bool(row.get("txs"))))
+                          row.get("account") or "", topic, _link(row, paid), row["origin"] == "statement" or bool(row.get("txs")),
+                          row.get("account_id") or "", row.get("account_source") or ""))
     return found
