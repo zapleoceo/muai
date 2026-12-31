@@ -52,8 +52,8 @@
 .tag.tone-accent{background:var(--tint)}.tag.tone-good{background:var(--green-soft)}
 .tag:is(.tone-warning,.tone-serious){background:var(--warn-soft)}.tag.tone-critical{background:var(--red-soft)}
 .tag.ok{color:var(--green);background:var(--green-soft)}.tag.ok:before,.bullet{content:"";height:6px;width:6px;flex:none;border-radius:50%;background:var(--green)}
-.kit-scroll{max-width:100%;min-width:0;overflow-x:auto}.kit-table{width:100%;border-collapse:collapse;text-align:left}
-.kit-table :is(th,td){padding:4px var(--space-3);white-space:nowrap}
+.kit-scroll{max-width:100%;min-width:0;overflow-x:auto}.kit-table{width:100%;border-collapse:collapse;text-align:left;font-size:var(--fs-s)}
+.kit-table :is(th,td){padding:4px var(--space-4);white-space:nowrap;line-height:20px}
 /* One look for every table: quiet header, line separators, a soft hover. */
 :where(.kit-table,.bp-table,.breq-table,.od-table,.counts,.sn-overflow>table){font-size:var(--fs-m)}
 :where(.kit-table,.bp-table,.breq-table,.od-table,.counts,.sn-overflow>table)>thead th{height:28px;color:var(--muted);font-size:var(--fs-s);font-weight:var(--fw-medium);border-bottom:var(--border-w) solid var(--line)}
@@ -65,13 +65,17 @@
   display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:var(--target);padding:1px 12px;line-height:20px;
   border:var(--border-w) solid var(--control-line);border-radius:var(--radius-control);font-size:var(--fs-m);font-weight:var(--fw-medium)}
 :is(.oj-filters,.bq-bar)>button:is([class=""],:not([class]),.bq-new):hover{background:var(--hover)}
-.kit-table .kit-note{color:var(--muted);text-align:center}
+.kit-table>thead th{height:33px;font-size:var(--fs-xs)}
+.kit-table .kit-note{color:var(--muted);text-align:center;white-space:normal}
+.kit-table>tbody>tr>.kit-note-empty{height:60px}
 .bullet{background:var(--accent)}.bullet.warn{background:var(--serious)}.bullet.good{background:var(--green)}
 .modelname{font-size:var(--fs-s);max-width:28%;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
 .tabs{gap:2px;padding:2px;border-radius:var(--radius-pill);
   background:var(--glass-track);max-width:100%;overflow:auto;scrollbar-width:thin}
-.tabs button{white-space:nowrap;flex:1;padding:0 12px;line-height:20px;min-height:var(--target);
-  text-align:center;font-size:var(--fs-m);color:var(--muted);font-weight:var(--fw-medium);border-radius:var(--radius-pill)}
+.tabs button,.subtab{white-space:nowrap;padding:0 12px;line-height:20px;min-height:20px;
+  font-size:var(--fs-m);color:var(--muted);font-weight:var(--fw-medium);border-radius:10px}
+.tabs button{flex:1;text-align:center}
+@media(pointer:coarse){.tabs button,.subtab{min-height:var(--target)}}
 .tabs button:hover{color:var(--ink)}
 .tabs button[aria-pressed=true]{background:var(--thumb);color:var(--ink);box-shadow:var(--shadow-control)}
 .tabs button:focus-visible{outline-offset:-2px}
@@ -106,7 +110,21 @@ input::placeholder,textarea::placeholder{color:var(--text-3);opacity:1}
 :is(input,select,textarea):disabled{opacity:.64}
 input:is([type=checkbox],[type=radio]){accent-color:var(--accent-fill);width:17px;height:17px;margin:0}
 input[type=range]{accent-color:var(--accent-fill)}
-textarea{resize:vertical;min-height:72px;padding-block:5px}.check{cursor:pointer}
+textarea{resize:vertical;min-height:72px;padding-block:5px}
+label.check{cursor:pointer;min-width:32px;min-height:32px}
+label.check>input[type=checkbox]{appearance:none;display:grid;place-items:center;flex:none;width:16px;height:16px;
+  border:var(--border-w) solid var(--line-strong);border-radius:var(--radius-control);background:var(--field);cursor:inherit}
+label.check>input[type=checkbox]:focus-visible{outline-offset:2px}
+label.check>input[type=checkbox]:is(:checked,:indeterminate){color:white;border-color:transparent;background:#0069d9}
+body.dark label.check>input[type=checkbox]:is(:checked,:indeterminate){color:#000;background:#409cff}
+label.check>input[type=checkbox]:checked::after{content:"";width:8px;height:4px;
+  border:solid currentColor;border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg)}
+label.check>input[type=checkbox]:indeterminate::after{content:"";width:8px;height:0;border:0;border-bottom:2px solid currentColor;transform:none}
+@media(pointer:coarse){label.check{min-width:var(--target);min-height:var(--target)}}
+@media(forced-colors:active){
+  label.check>input[type=checkbox]{appearance:auto;display:inline-block}
+  label.check>input[type=checkbox]:is(:checked,:indeterminate)::after{content:none}
+}
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 dialog .body,dialog h2,.item{overflow-wrap:anywhere}dialog details{padding:10px 0}
 @container(max-width:530px){

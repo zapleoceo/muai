@@ -62,7 +62,7 @@ export function automationView(root, ctx) {
       status.textContent = data.scheduler_enabled ? "Время запусков · Хошимин, UTC+7"
         : "Планировщик выключен: запуск по времени не идёт, правила сохраняются.";
       paint();
-    } catch (err) { listing.replaceChildren(empty(err.message)); }
+    } catch (err) { listing.replaceChildren(box("empty auto-list-error", err.message)); }
   }
 
   function visible() {

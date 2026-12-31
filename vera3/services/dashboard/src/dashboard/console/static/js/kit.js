@@ -68,8 +68,9 @@ export const tag=(text,tone="neutral")=>span(text,"tag tone-"+(TONES.includes(to
 export const card=(title,...kids)=>box("tile",title&&h("h3",{},title),...kids);
 /** Таблица со своей горизонтальной прокруткой. rows=null — ещё загружается, [] — пусто. */
 export function table(name,heads,rows,emptyText="Нет данных"){
-  const note=text=>h("tr",{},h("td",{class:"kit-note",colSpan:heads.length},text));
-  const body=rows==null?[note("Загрузка…")]:rows.length?rows.map(cells=>h("tr",{},...cells.map(c=>h("td",{},c)))):[note(emptyText)];
+  const note=(text,cls="kit-note")=>h("tr",{},h("td",{class:cls,colSpan:heads.length},text));
+  const body=rows==null?[note("Загрузка…")]:rows.length?rows.map(cells=>h("tr",{},...cells.map(c=>h("td",{},c))))
+    :[note(emptyText,"kit-note kit-note-empty")];
   return box("kit-scroll",h("table",{class:"kit-table","aria-label":name},
     h("thead",{},h("tr",{},...heads.map(t=>h("th",{scope:"col"},t)))),h("tbody",{},...body)));
 }
