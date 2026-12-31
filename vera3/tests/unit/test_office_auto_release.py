@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from dashboard.console import pm_finished
 from sqlalchemy import select, update
 from test_office_broker_ci import (  # noqa: F401
     PRINCIPAL,
@@ -44,6 +45,7 @@ from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
 from vera_shared.room import qa_submit, questions, task_lifecycle
+from vera_shared.room.source_kind import AGENT, HUMAN
 from vera_shared.room.task_errors import StaleLease, TaskBusy
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_refs import validate_refs
@@ -1057,6 +1059,65 @@ async def test_what_is_not_brought_back(sqlite_db, quick, case) -> None:
               "no reason": {"note": None}, "done": {"status": "done"}}.get(case, {})
     with pytest.raises(StaleLease):
         await task_lifecycle.release(room="main", task_id="t1", **asked)
+    assert (await _card(sqlite_db)).status == "done"
+
+
+async def _closed_by_pm_after_partial_release(db, quick: Hub) -> dict[str, RoomTaskEventRow]:
+    quick.pr["body"] = "Не закрывать: нужен замер эталона"
+    (await _waits_for_deploy(db, quick)).update(status="completed", conclusion="success")
+    await quick.tick()
+    (block,) = await _events(db, "released")
+    assert (block.agent, block.data["status"]) == (NAME, "blocked")
+    async with db() as s:
+        row = await s.get(RoomTaskRow, ("main", "t1"))
+        await pm_finished.complete(s, row, block.id, "Старое подтверждение пути", row.note)
+        await s.commit()
+    (done,) = await _events(db, "done")
+    deployed, decision = (await _events(db, "metadata_updated"))[-2:]
+    return {"deployed": deployed, "block": block, "decision": decision, "done": done}
+
+
+@pytest.mark.parametrize(("agent", "fence"), [("claude", 1), ("claude-duet", 2)])
+async def test_reopen_the_exact_pm_closure_of_a_partial_release(sqlite_db, quick, agent, fence) -> None:
+    await _closed_by_pm_after_partial_release(sqlite_db, quick)
+    assert (await _card(sqlite_db)).status == "done"
+    back = await task_lifecycle.release(room="main", task_id="t1", agent=agent, fencing_token=fence,
+                                        status="open", note="Нужен замер эталона")
+    assert back["status"] == "open" and back["lease_holder"] is None
+    assert back["note"] == "Нужен замер эталона"
+    await quick.tick()
+    assert quick.calls == ["merge"]
+
+
+@pytest.mark.parametrize(("event", "changes"), [
+    pytest.param("done", {"agent": "claude", "source_kind": AGENT}, id="manual-done"),
+    pytest.param("done", {"source_kind": HUMAN}, id="owner-done"),
+    pytest.param("done", {"fencing_token": 1}, id="older-close"),
+    pytest.param("decision", {"source_kind": AGENT}, id="not-a-pm-service-event"),
+    pytest.param("decision", {"data": {"action": "pm_finished", "block": 9999}}, id="different-block"),
+    pytest.param("block", {"fencing_token": 1}, id="older-block"),
+    pytest.param("deployed", {"fencing_token": 1}, id="older-deploy"),
+    pytest.param("deployed", {"data": {"deploy": None}}, id="no-deploy-receipt"),
+])
+async def test_other_closures_cannot_reopen_as_pm_release(sqlite_db, quick, event, changes) -> None:
+    events = await _closed_by_pm_after_partial_release(sqlite_db, quick)
+    async with sqlite_db() as s:
+        row = await s.get(RoomTaskEventRow, events[event].id)
+        for key, value in changes.items():
+            setattr(row, key, row.data | value if key == "data" else value)
+        await s.commit()
+    with pytest.raises(StaleLease):
+        await task_lifecycle.release(room="main", task_id="t1", agent="claude", fencing_token=1,
+                                     status="open", note="Нужен замер эталона")
+    assert (await _card(sqlite_db)).status == "done"
+
+
+@pytest.mark.parametrize(("agent", "fence"), [("codex", 1), ("claude", 2), ("claude-duet", 1)])
+async def test_pm_release_does_not_grant_more_authority(sqlite_db, quick, agent, fence) -> None:
+    await _closed_by_pm_after_partial_release(sqlite_db, quick)
+    with pytest.raises(StaleLease):
+        await task_lifecycle.release(room="main", task_id="t1", agent=agent, fencing_token=fence,
+                                     status="open", note="Нужен замер эталона")
     assert (await _card(sqlite_db)).status == "done"
 
 
