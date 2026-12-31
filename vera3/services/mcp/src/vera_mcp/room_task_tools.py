@@ -161,7 +161,7 @@ async def room_task_state(
     reason: Annotated[str, Field(min_length=1, max_length=MAX_TEXT_CHARS)], room: Room = "main",
     instance: Instance = None,
 ) -> dict[str, Any]:
-    """Сменить состояние: paused/review — только событие журнала, blocked/unblocked/resumed меняют статус (blocked/in_progress). Вопросы владельцу — отдельно. Record a task state change."""
+    """Сменить состояние: paused/review — только событие журнала, blocked/unblocked/resumed меняют статус (blocked/in_progress). Вопросы владельцу — отдельно. resumed без аренды снимает паузу исполнителя на карточке без живой аренды: её автор, DOT или Дуэт, fencing_token — последний известный. Record a task state change."""
     task = await task_progress.set_state(
         room=_room(room), task_id=task_id, agent=client_of(ctx), fencing_token=fencing_token, instance=instance,
         state=state, reason=reason)
