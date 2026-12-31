@@ -6,6 +6,7 @@ import hashlib
 import time as clock
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
+from functools import partial
 from weakref import WeakKeyDictionary
 
 from vera_shared.finance import deposit_repo, feed
@@ -27,6 +28,7 @@ from dashboard.console.finance import (
 )
 from dashboard.console.financier import owner_queue
 from dashboard.console.studio_team import state as st
+from dashboard.shared_read import SharedRead
 
 KINDS = (ledger.STORE, "finance_review", bybit_sync.STORE, mono_sync.CACHE, poster_review.STORE, same_purchase.STORE)
 # Mono отмечает в подключении каждое чтение банка. На строки очереди эти часы не влияют.
@@ -108,28 +110,35 @@ async def _mark(month: str) -> str:
 @dataclass
 class _Shelf:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    building: SharedRead[dict] = field(default_factory=SharedRead)
     months: dict[str, tuple[float, dict]] = field(default_factory=dict)
 
 
 _shelves: WeakKeyDictionary[asyncio.AbstractEventLoop, _Shelf] = WeakKeyDictionary()
 
 
+async def _build(shelf: _Shelf, month: str, mark: str) -> dict:
+    items = await _collect(month)
+    built = {"month": month, "cursor": mark, "count": sum(r["open"] for r in items), "items": items}
+    shelf.months.pop(month, None)
+    shelf.months[month] = (clock.monotonic(), built)
+    while len(shelf.months) > KEEP_MONTHS:
+        del shelf.months[next(iter(shelf.months))]
+    return built
+
+
 async def read(month: str = "") -> dict:
-    """Строки очереди и `count` ждущих. Одновременные запросы ждут одну сборку."""
+    """Строки очереди и `count` ждущих. Одновременные запросы по тем же данным ждут одну сборку.
+
+    Не дождался счётчик меню или закрылась вкладка — сборка доходит до конца и достаётся следующему."""
     month = f"{ledger.period(month)[0]:%Y-%m}"
     shelf = _shelves.setdefault(asyncio.get_running_loop(), _Shelf())
     async with shelf.lock:
         mark = await _mark(month)
-        at, known = shelf.months.get(month, (0.0, {}))
-        if known.get("cursor") == mark and clock.monotonic() - at < MAX_AGE_S:
-            return known
-        items = await _collect(month)
-        built = {"month": month, "cursor": mark, "count": sum(r["open"] for r in items), "items": items}
-        shelf.months.pop(month, None)
-        shelf.months[month] = (clock.monotonic(), built)
-        while len(shelf.months) > KEEP_MONTHS:
-            del shelf.months[next(iter(shelf.months))]
-        return built
+    at, known = shelf.months.get(month, (0.0, {}))
+    if known.get("cursor") == mark and clock.monotonic() - at < MAX_AGE_S:
+        return known
+    return await shelf.building.get((month, mark), partial(_build, shelf, month, mark))
 
 
 async def counts(month: str = "") -> dict:
