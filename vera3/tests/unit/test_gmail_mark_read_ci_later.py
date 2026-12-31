@@ -13,7 +13,7 @@ from dashboard.pm_supervision import reconcile_office
 from fastapi import HTTPException
 from gmail_mark_read_kit import audit
 from ingestor_gmail import hub_http
-from office_mail_fake import mail_meta, release_run, run_body
+from office_mail_fake import SHA, mail_meta, release_run, run_body
 from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
@@ -89,14 +89,14 @@ async def test_settled_letter_does_not_hide_a_later_failure(sqlite_db, monkeypat
     await arrive()
     await settle()
     old = await st.find(repo.RECEIPT, "1")
-    assert (old["decision"], old["ci_key"]) == ("memory", KEY) and await results() == ["would_mark"]
+    assert (old["decision"], old["ci_key"]) == ("memory", f"{KEY}:{SHA}") and await results() == ["would_mark"]
 
     github.runs[run] = github.newest = release_run(run, attempt=attempt)
     await arrive(2, "def456")
     await change(EventRow, 2, content_text=mail_meta(run)[1])
     await settle()
     new = await st.find(repo.RECEIPT, "2")
-    assert (new["decision"], new["ci_key"]) == ("action", f"ci:zapleoceo/muai:{run}:{attempt}")
+    assert (new["decision"], new["ci_key"]) == ("action", f"ci:zapleoceo/muai:{run}:{attempt}:{SHA}")
     task_id, = new["task_ids"]
     assert len(calls) == 1  # its card is nobody's yet
     await change(RoomTaskRow, ("main", task_id), **HELD)

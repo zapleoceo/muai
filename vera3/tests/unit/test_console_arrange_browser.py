@@ -16,6 +16,52 @@ DOCK = "() => [...document.querySelectorAll('#dock > button[data-id]')]" \
        ".sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x).map(e => e.dataset.id)"
 
 
+@pytest.mark.parametrize(("width", "height", "touch"), [(375, 812, True), (768, 1024, False)])
+async def test_compact_dock_geometry_and_labels(served, chromium, monkeypatch, width, height, touch):
+    from test_console_browser import WIDTHS
+
+    monkeypatch.setitem(WIDTHS, width, height)
+    original = chromium.new_context
+
+    async def context(**opts):
+        return await original(**opts, has_touch=touch, is_mobile=touch)
+
+    monkeypatch.setattr(chromium, "new_context", context)
+    page, errors = await open_console(chromium, served, width, "")
+    try:
+        dock = page.locator("#dock")
+        office = dock.get_by_role("button", name="Офис", exact=True)
+        await office.wait_for()
+        label = office.locator(".dock-label")
+        assert await label.evaluate("el => getComputedStyle(el).opacity") == "0"
+        metrics = await dock.evaluate("""el => {
+          const css = getComputedStyle(el);
+          return [css.padding, css.gap, css.borderRadius,
+            [...el.querySelectorAll('button')].map(b => [b.offsetWidth, b.offsetHeight])];
+        }""")
+        assert metrics[:3] == ["6px 8px", "4px", "22px"]
+        assert metrics[3] and all(size == [44, 44] for size in metrics[3])
+        if touch:
+            await office.tap()
+        else:
+            await office.hover()
+            assert await label.evaluate("el => getComputedStyle(el).opacity") == "1"
+            await page.mouse.move(1, 100)
+            assert await label.evaluate("el => getComputedStyle(el).opacity") == "0"
+            await office.focus()
+            await page.keyboard.press("Shift+Tab")
+            await page.keyboard.press("Tab")
+            assert await office.evaluate("el => el.matches(':focus-visible')")
+            assert await label.evaluate("el => getComputedStyle(el).opacity") == "1"
+            await page.keyboard.press("Enter")
+        await page.locator(".win.front[data-win=office]").wait_for()
+        assert await office.get_attribute("aria-pressed") == "true"
+        assert await label.evaluate("el => getComputedStyle(el).opacity") == "1"
+        assert not errors
+    finally:
+        await page.context.close()
+
+
 async def centre(locator):
     box = await locator.bounding_box()
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2

@@ -72,6 +72,26 @@ def test_source_and_account_intersection_reaggregates_without_using_another_acco
     assert result["forecast"][-1]["items"] == [{"kind": "План", "title": "Только B"}]
 
 
+def test_partial_balance_uses_a_fixed_group_without_counting_unanchored_plans():
+    known = account("a", "Счёт A", values=(None, "12", "20"))
+    unknown = account("b", "Счёт B", values=("50", None, None))
+    data = overview(known, unknown)
+    entries = [payment("План A"), payment("План B", account_id="b", amount="100")]
+    result = chart(data, entries)
+    assert result["actual"] == [None, None, None]
+    assert [point["center"] for point in result["forecast"]] == [None, None]
+    assert [a["id"] for a in result["accounts"]] == ["a", "b"]
+    part = result["partial"]
+    assert part["count"] == 1
+    assert part["actual"] == [None, "12", "20"]
+    assert [point["center"] for point in part["forecast"]] == ["20", "14"]
+    assert part["forecast"][-1]["items"] == [{"kind": "План", "title": "План A"}]
+
+    selected = chart(data, entries, account_ids=frozenset({"a"}))
+    assert selected["actual"] == part["actual"]
+    assert selected["forecast"] == part["forecast"] and selected["partial"] is None
+
+
 def test_no_balance_or_missing_fx_cannot_turn_into_zero_and_same_name_accounts_are_not_merged():
     a, pa = account("a", "Счёт", "Mono")
     b, pb = account("b", "Счёт", "Журнал")
@@ -81,6 +101,7 @@ def test_no_balance_or_missing_fx_cannot_turn_into_zero_and_same_name_accounts_a
     assert result["coverage"]["anchored"] == 1
     assert result["coverage"]["ambiguous"] == 2
     assert result["coverage"]["missing_rates"] == ["EUR"]
+    assert result["partial"] is None
     assert result["forecast"][-1]["center"] is None
     assert chart(overview((c, pc)), currency="EUR")["actual"][-1] == "20"
 
@@ -100,6 +121,7 @@ def test_unconfirmed_peg_is_a_gap_and_a_stale_real_quote_is_named():
     coverage = result["coverage"]
     assert result["actual"][-1] is None
     assert coverage["approximate_rates"] == ["USDT"] and coverage["missing_rates"] == []
+    assert result["partial"]["actual"][-1] == "40" and result["partial"]["count"] == 1
     assert coverage["stale_rates"] == [{"currency": "EUR", "quoted_at": "2026-12-29T12:00:00Z"}]
     assert chart(data, account_ids=frozenset({"e"}), rate_details=rates)["actual"][-1] == "40"
     assert chart(data, currency="USDT", rate_details=rates)["actual"][-1] == "20"
@@ -296,12 +318,20 @@ class Element {
 globalThis.document = {createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)};
 const {financeCentered} = await import(process.argv[1]);
 const calls=[];
+let usePartial=false;
 const root=financeCentered(async url=>{
   calls.push(url);
-  return {today:'2026-12-31',radius:1,dates:['2026-12-30','2026-12-31','2027-01-01'],
+  const payload={today:'2026-12-31',radius:1,dates:['2026-12-30','2026-12-31','2027-01-01'],
     actual:['90','100'],actual_coverage:[1,1],forecast:[{low:'92',center:'94',high:'97',items:[{kind:'План',title:'Тест'}],item_count:1}],
     accounts:[{id:'a',name:'Счёт A',source:'Журнал',currency:'USD'}],
     coverage:{selected:1,anchored:1,planned:1,estimated:0,unmodelled:0,unassigned:0,missing_rates:[]}};
+  if (usePartial) {
+    payload.partial={count:1,actual:payload.actual,forecast:payload.forecast};
+    payload.actual=[null,null];
+    payload.forecast=[{low:null,center:null,high:null,items:[{kind:'План',title:'Другой счёт'}],item_count:1}];
+    payload.coverage.selected=2;
+  }
+  return payload;
 });
 await new Promise(resolve=>setImmediate(resolve));
 const nodes=n=>n instanceof Element?[n,...n.children.flatMap(nodes)]:[];
@@ -320,6 +350,13 @@ assert.match(detail.textContent,/Факт.*90/);
 slider.value=2;
 slider.oninput();
 assert.match(slider.attrs['aria-valuetext'],/Прогноз.*94/);
+assert.equal(by(n=>n.attrs['aria-label']==='Позиции прогноза на день').children[0].children[0],'План · Тест');
+usePartial=true;
+await root.reload();
+assert.ok(by(n=>n.attrs.class==='fin-centered-actual fin-centered-partial'));
+assert.ok(by(n=>n.attrs.class==='fin-centered-future fin-centered-partial'));
+const partialDetail=by(n=>n.id==='fin-centered-detail');
+assert.match(partialDetail.textContent,/Известная часть · 1 из 2 счетов.*Прогноз.*94/);
 assert.equal(by(n=>n.attrs['aria-label']==='Позиции прогноза на день').children[0].children[0],'План · Тест');
 """
     subprocess.run([node, "--input-type=module", "-e", script, component], check=True,

@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 from ci_mail_kit import KEY, RUN, arrive, ci_env
 from ci_path_kit import change, settle, world
+from office_mail_fake import SHA
 from test_gmail_mark_read_exact import proven
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_mail import OfficeMailItemRow
@@ -11,6 +12,7 @@ from vera_shared.office.mail_intake import ci_mark_proof, ci_pending_green
 from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
+EXACT_KEY = f"{KEY}:{SHA}"
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +28,7 @@ async def pending(monkeypatch, **source):
     await arrive()
     await settle()
     assert "UNREAD" in google.labels and not calls
-    await change(OfficeMailItemRow, KEY,
+    await change(OfficeMailItemRow, EXACT_KEY,
                  created_at=utc_naive_now() - ci_pending_green.INTERVAL - timedelta(seconds=1))
     return google, github, calls
 
@@ -36,9 +38,9 @@ async def test_exact_pending_attempt_turns_green_and_read(sqlite_db, monkeypatch
     github.runs[RUN] = proven(RUN, "success")
     await settle()
     async with get_session() as db:
-        item = await db.get(OfficeMailItemRow, KEY)
+        item = await db.get(OfficeMailItemRow, EXACT_KEY)
         assert item.reason == "succeeded"
-        assert ci_mark_proof.valid(item.data, KEY, item.reason)
+        assert ci_mark_proof.valid(item.data, EXACT_KEY, item.reason)
     assert calls and "UNREAD" not in google.labels
     count = len(calls)
     await settle()
@@ -54,7 +56,7 @@ async def test_other_results_keep_pending_unread(sqlite_db, monkeypatch, change_
     github.runs[RUN] = {**proven(RUN, "success"), **change_}
     await settle()
     async with get_session() as db:
-        assert (await db.get(OfficeMailItemRow, KEY)).reason == "pending"
+        assert (await db.get(OfficeMailItemRow, EXACT_KEY)).reason == "pending"
     assert "UNREAD" in google.labels and not calls
 
 
@@ -74,7 +76,7 @@ async def test_real_failure_letter_after_pending_is_not_swallowed(sqlite_db, mon
     await arrive(2, letter_id="def456")
     await settle()
     async with get_session() as db:
-        item = await db.get(OfficeMailItemRow, KEY)
+        item = await db.get(OfficeMailItemRow, EXACT_KEY)
         assert item.decision in ("notified", "card_opened")
         assert item.task_ids
     assert "UNREAD" in google.labels and not calls

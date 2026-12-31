@@ -17,7 +17,7 @@ async def fields(rows: list[dict]) -> dict[str, dict[str, str]]:
            and r.get("kind") in ("expense", "refund") and r["id"].startswith("evt-")}
     if not old or not _scope():
         return {}
-    label = r"(?i)merchant[ \t]+reference"
+    label = merchant_payment.EVIDENCE_LABEL
     exact_source = or_(E.content_text.regexp_match(label), cast(E.content_extra["attachments"], String).regexp_match(label))
     stmt = query().where(E.id.in_({int(key.split("-")[1]) for key in old}), exact_source)
     async with get_session() as db:

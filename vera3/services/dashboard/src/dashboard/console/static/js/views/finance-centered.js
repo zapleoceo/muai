@@ -19,9 +19,10 @@ function segments(points, isKnown) {
 const path = points => points.map(([x,y], i) => `${i ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)}`).join(" ");
 
 function plotted(data, index, move) {
-  const {dates, actual, forecast, radius} = data;
-  const predicted = [{center:actual.at(-1), low:actual.at(-1), high:actual.at(-1)}, ...forecast];
-  const amounts = [...actual, ...forecast.flatMap(p => [p.low, p.high])].filter(v => v != null).map(Number);
+  const {dates, radius} = data;
+  const series = data.partial ? [[data.partial, " fin-centered-partial"], [data, ""]] : [[data, ""]];
+  const amounts = series.flatMap(([s]) => [...s.actual, ...s.forecast.flatMap(p => [p.low, p.high])])
+    .filter(v => v != null).map(Number);
   let low = amounts.length ? Math.min(...amounts) : 0, high = amounts.length ? Math.max(...amounts) : 0;
   if (low === high) { const margin = Math.abs(low)*.1 || 1; low -= margin; high += margin; }
   const ticks = niceTicks(low, high);
@@ -30,15 +31,19 @@ function plotted(data, index, move) {
   const graph = svg("svg", {viewBox:`0 0 ${W} ${H}`, preserveAspectRatio:"none", "aria-hidden":"true"});
   for (const tick of ticks) graph.append(svg("line", {x1:0,x2:W,y1:y(tick),y2:y(tick),class:tick===0?"zero":"grid"}));
   graph.append(svg("line", {x1:x(radius),x2:x(radius),y1:0,y2:H,class:"fin-centered-today"}));
-  for (const s of segments(actual, point => point != null)) {
-    if (s.length === 1) graph.append(svg("circle", {cx:x(s[0][0]),cy:y(s[0][1]),r:2.8,class:"fin-centered-point"}));
-    else graph.append(svg("path", {d:path(s.map(([i,v]) => [x(i),y(v)])),class:"fin-centered-actual"}));
-  }
-  if (forecast.some(p => p.center != null)) for (const s of segments(predicted, point => point.center != null)) {
-    const upper = s.map(([i,p]) => [x(radius+i),y(p.high)]);
-    const lower = s.slice().reverse().map(([i,p]) => [x(radius+i),y(p.low)]);
-    graph.append(svg("path", {d:path([...upper,...lower])+" Z",class:"fin-centered-band"}));
-    graph.append(svg("path", {d:path(s.map(([i,p]) => [x(radius+i),y(p.center)])),class:"fin-centered-future"}));
+  for (const [{actual, forecast}, variant] of series) {
+    const anchor = actual.at(-1);
+    const predicted = [{center:anchor, low:anchor, high:anchor}, ...forecast];
+    for (const s of segments(actual, point => point != null)) {
+      if (s.length === 1) graph.append(svg("circle", {cx:x(s[0][0]),cy:y(s[0][1]),r:2.8,class:"fin-centered-point"+variant}));
+      else graph.append(svg("path", {d:path(s.map(([i,v]) => [x(i),y(v)])),class:"fin-centered-actual"+variant}));
+    }
+    if (forecast.some(p => p.center != null)) for (const s of segments(predicted, point => point.center != null)) {
+      const upper = s.map(([i,p]) => [x(radius+i),y(p.high)]);
+      const lower = s.slice().reverse().map(([i,p]) => [x(radius+i),y(p.low)]);
+      graph.append(svg("path", {d:path([...upper,...lower])+" Z",class:"fin-centered-band"+variant}));
+      graph.append(svg("path", {d:path(s.map(([i,p]) => [x(radius+i),y(p.center)])),class:"fin-centered-future"+variant}));
+    }
   }
   const cursor = svg("line", {x1:x(index),x2:x(index),y1:0,y2:H,class:"cursor"});
   graph.append(cursor);
@@ -112,13 +117,23 @@ export function financeCentered(finance) {
       previousDay = data.dates[i];
       dateControl.value = i;
       chart.cursor(i);
-      const p = data.forecast[i-data.radius-1];
+      const forecastIndex = i-data.radius-1;
+      const full = data.forecast[forecastIndex];
+      const part = data.partial;
+      const partial = full
+        ? full.center == null && part?.forecast[forecastIndex].center != null
+        : data.actual[i] == null && part?.actual[i] != null;
+      const p = partial && full ? part.forecast[forecastIndex] : full;
+      const amount = partial ? part.actual[i] : data.actual[i];
       const now = i === data.radius ? " · сегодня" : "";
       const text = p ? (p.center == null ? "Прогноз недоступен" :
-        `${value(p.center,unit)} · диапазон ${value(p.low,unit)} — ${value(p.high,unit)}`) : value(data.actual[i],unit);
+        `${value(p.center,unit)} · диапазон ${value(p.low,unit)} — ${value(p.high,unit)}`) : value(amount,unit);
+      const coverage = partial
+        ? `Известная часть · ${part.count} из ${data.coverage.selected} счетов · `
+        : "";
       const covered = p ? data.coverage.anchored : data.actual_coverage[i];
-      detail.textContent = day(previousDay)+now+" · "+(p ? "Прогноз · " : "Факт · ")+text+
-        ` · известен баланс ${covered} из ${data.coverage.selected} счетов`;
+      detail.textContent = day(previousDay)+now+" · "+coverage+(p ? "Прогноз · " : "Факт · ")+text+
+        (partial ? "" : ` · известен баланс ${covered} из ${data.coverage.selected} счетов`);
       events.replaceChildren(...(p?.items || []).map(item => h("li",{},`${item.kind} · ${item.title}`)),
         ...(p?.item_count > p?.items.length ? [h("li",{},`Ещё ${p.item_count-p.items.length}`)] : []));
       events.hidden = !p?.item_count;
@@ -138,7 +153,9 @@ export function financeCentered(finance) {
         q.currency+(q.quoted_at ? " от "+shortDay(q.quoted_at.slice(0,10)) : "")).join(", ") : "",
     ].filter(Boolean).join(" · ");
     content.replaceChildren(chart.node,dateControl,detail,events,
-      h("div", {class:"fin-centered-key"},h("span",{},"Факт"),h("span",{},"Оценка и её диапазон")),
+      h("div", {class:"fin-centered-key"},h("span",{},"Факт"),
+        h("span",{class:"forecast"},"Оценка и её диапазон"),
+        data.partial ? h("span",{class:"partial"},`Известная часть · ${data.partial.count} из ${c.selected} счетов`) : null),
       h("p",{class:"fin-note"},coverage+"."),
       h("p",{class:"fin-note"},
         (selected.currency==="ALL" ? "Общий график пересчитан по последним сохранённым курсам. " : "")+

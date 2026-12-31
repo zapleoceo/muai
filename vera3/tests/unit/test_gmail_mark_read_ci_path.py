@@ -11,7 +11,7 @@ from dashboard.console.inbox import mark_read_permit
 from dashboard.console.inbox.mark_read_later import ask_later
 from dashboard.console.studio_team import state as st
 from gmail_mark_read_kit import Gmail, audit
-from office_mail_fake import MAILBOX, run_body
+from office_mail_fake import MAILBOX, SHA, run_body
 from test_inbox_recovery import lease
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_inbox import InboxItemRow
@@ -44,7 +44,7 @@ async def test_letter_is_marked_after_the_check(sqlite_db, monkeypatch, mode, re
         assert not caller._running and not calls
     await settle()
     receipt = await st.find(repo.RECEIPT, "1")
-    assert (receipt["ci_key"], receipt["task_ids"]) == (KEY, ["active-pr"])
+    assert (receipt["ci_key"], receipt["task_ids"]) == (f"{KEY}:{SHA}", ["active-pr"])
     assert [row.args["result"] for row in await audit()] == ([result] if result else [])
     assert len(google.writes) == (mode == "on") and len(calls) == (mode != "off")
     assert ("UNREAD" in google.labels) == (mode != "on")
@@ -94,7 +94,7 @@ async def test_old_letter_is_not_marked(sqlite_db, monkeypatch, field):
     await pr_card()
     await arrive(**{field: utc_naive_now() - timedelta(hours=25)})
     await settle()
-    assert (await st.find(repo.RECEIPT, "1"))["ci_key"] == KEY and not calls
+    assert (await st.find(repo.RECEIPT, "1"))["ci_key"] == f"{KEY}:{SHA}" and not calls
 
 
 async def test_off_reads_nothing(monkeypatch):  # there is no database here

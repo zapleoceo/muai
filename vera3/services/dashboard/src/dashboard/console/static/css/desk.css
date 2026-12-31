@@ -135,20 +135,18 @@ dialog>header h2{font-size:var(--fs-l)}dialog>.body{padding:var(--space-4)}
   background:var(--glass-dialog);box-shadow:var(--shadow-menu);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur)}
 #session-lost a{flex:none;font-weight:var(--fw-semibold)}
 @media(pointer:coarse){#popover .item,.item{min-height:44px}}
-/* Labels of the dock: a pill above the tile for a mouse, a caption under the tile on a narrow screen. */
-@media(min-width:851px){
- #dock button>span:nth-child(2){position:absolute;bottom:calc(100% + 16px);left:50%;transform:translateX(-50%);
+#dock .dock-label{position:absolute;bottom:calc(100% + 16px);left:50%;transform:translateX(-50%);
   padding:4px 10px;border-radius:var(--radius-pill);background:#000000b3;color:var(--shell-ink);white-space:nowrap;pointer-events:none;opacity:0}
- #dock button:is(:hover,:focus-visible)>span:nth-child(2){opacity:1}
-}
+#dock button:focus-visible>.dock-label{opacity:1}
+@media(hover:hover){#dock button:hover>.dock-label{opacity:1}}
+@media(pointer:coarse){#dock button:focus>.dock-label{opacity:1}}
 @media(max-width:850px){
  #bar{padding-inline:max(6px,env(safe-area-inset-left)) max(6px,env(safe-area-inset-right));gap:0}
  #bar .wide{display:none}#bar button{padding:0 6px}#clock{margin:0 4px}
  #stage{inset:var(--desk-top) max(4px,env(safe-area-inset-right)) calc(var(--dock-space) + env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left))}
  #stage,#dock{--dock-space:76px}
- #dock{bottom:calc(4px + env(safe-area-inset-bottom));gap:2px;padding:6px;
-  width:min(380px,calc(100% - 12px - env(safe-area-inset-left) - env(safe-area-inset-right)))}
- #dock button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;flex:1;min-width:0;height:54px;font-size:var(--fs-xs)}
+ #dock{bottom:calc(4px + env(safe-area-inset-bottom));gap:4px;padding:6px 8px;width:max-content}
+ #dock button{display:grid;place-items:center;width:44px;height:44px}
  #dock .open::after{bottom:-4px}
  #dock .attn{top:-4px;right:2px}
  .grip,.titlebar .window-controls button[data-action=max]{display:none}

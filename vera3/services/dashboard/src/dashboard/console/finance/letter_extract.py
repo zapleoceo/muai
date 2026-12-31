@@ -44,7 +44,8 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             return []
         pair = letter is None and lp._transfer_pair(body, subject, matches)
         quoted, later = lp._quoted(body, matches) if row["source"] == "gmail" and not attachment and not letter else (set(), set())
-        slip = None if letter or public else lp._document(body, subject, matches, quoted, later)
+        meta_form = merchant_payment.meta_paid_form(body, seller)
+        slip = None if letter or public else lp._document(body, subject, matches, quoted, later, meta_form=meta_form)
         base = group = pos + 1
         total = parse_money(matches[slip.index]) if slip and slip.index is not None else None
         if total:
@@ -170,13 +171,12 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             quote = receipt.quote(body, match.start()) if cited else ("", 0)
             text = quote[0] if cited else subject + "\n" + (body[:matches[min(quoted)].start()] if quoted else body)
             paid = receipt.paid_on(text) if cited else named
-            numbers = {k: receipt.numbers(k, text) for k in receipt.NUMBERS}
-            if ref:
-                numbers["payment"] = {re.sub(r"[^a-z0-9]", "", ref[1].casefold())}
-            number = re.sub(r"[^a-z0-9]", "", (ref[1] if ref else slip.known if slip and not cited else number).casefold())
+            numbers, number = lp._receipt_numbers(text, ref, slip, cited, number)
             merchant = lp._merchant({**row, "meta": {}} if cited else row)
             payment = merchant_payment.from_letter(body, bank.card if bank else None, not (inner or cited)
-                                                   and status in ("receipt", "refund") and bool(bank or document and document.paid or told))
+                                                   and status in ("receipt", "refund") and bool(bank or document and document.paid or told),
+                                                   meta_paid=bool(meta_form and document and document.paid),
+                                                   bidv_card=bool(bank and bank.kind == "expense" and not bank.cash))
             if bank:
                 merchant["name"] = merchant["name"] or lp._shown(bank.party)[:80]
                 fee = parse_money(matches[bank.fee]) if bank.fee is not None else None

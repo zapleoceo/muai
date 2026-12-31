@@ -15,6 +15,8 @@ pytestmark = [
     pytest.mark.asyncio,
 ]
 RUN = 52_153_367_430
+REPO = "zapleoceo/muai"
+SHA = "ab" * 20
 
 
 async def test_a_real_run_number_finds_its_own_attempt(monkeypatch, pg_schema_reset):
@@ -28,10 +30,11 @@ async def test_a_real_run_number_finds_its_own_attempt(monkeypatch, pg_schema_re
         async with get_session() as s:
             await record_event(s, room="main", task_id="card-1", kind="ci_failed", agent="intake",
                                source_kind=SERVICE, text="red",
-                               data={"repo": "muai", "run_id": RUN, "run_attempt": 1})
+                               data={"repo": REPO, "run_id": RUN, "run_attempt": 1, "head_sha": SHA})
             await s.commit()
-            assert (await s.scalar(_incident("card-1", f"ci:muai:{RUN}:1"))).data["run_id"] == RUN
-            assert await s.scalar(_incident("card-1", f"ci:muai:{RUN}:2")) is None
-            assert await s.scalar(_incident("card-1", f"ci:muai:{RUN + 1}:1")) is None
+            assert (await s.scalar(_incident("card-1", f"ci:{REPO}:{RUN}:1:{SHA}"))).data["run_id"] == RUN
+            assert await s.scalar(_incident("card-1", f"ci:{REPO}:{RUN}:2:{SHA}")) is None
+            assert await s.scalar(_incident("card-1", f"ci:{REPO}:{RUN + 1}:1:{SHA}")) is None
+            assert await s.scalar(_incident("card-1", f"ci:{REPO}:{RUN}:1:{'cd' * 20}")) is None
     finally:
         await close_engine()
