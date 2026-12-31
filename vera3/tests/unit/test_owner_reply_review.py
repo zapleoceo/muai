@@ -108,3 +108,4 @@ async def test_owner_can_answer_after_delegation_but_agent_cannot(sqlite_db):
         assert question.body["owner_reply_event"] == 2
         assert is_answered(question.body, 1)
         assert (await db.get(Item, ("inbox_job", "1"))).body["state"] == "queued"
+

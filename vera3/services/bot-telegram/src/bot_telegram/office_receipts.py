@@ -83,6 +83,7 @@ def reserve(item: Item, message: str, *, html: str | None = None, visible: str |
 
 
 async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
+    await owner_reply_review.review_delivered(db, now)
     body = Item.body
     query = (select(Item).where(
         Item.kind == INBOX, body["room"].as_string() == office_room(),
