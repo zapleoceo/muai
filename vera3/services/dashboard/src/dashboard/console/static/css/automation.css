@@ -7,6 +7,8 @@
 .auto-tile strong { font-size:var(--fs-xl); font-weight:var(--fw-semibold); font-variant-numeric:tabular-nums }
 .auto-controls { display:flex; flex-wrap:wrap; gap:var(--space-2); align-items:center }
 .auto-controls input[type=search], .auto-controls select { min-width:0; flex:1 1 150px }
+.content .auto-list > .empty { display:grid; align-content:center; min-height:240px; padding:40px var(--space-4) }
+.content .auto-list > .auto-list-error { min-height:104px }
 .auto-table td { vertical-align:top; white-space:normal }
 .auto-row { cursor:pointer }
 .auto-row.selected { background:var(--tint) }
