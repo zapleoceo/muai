@@ -95,6 +95,17 @@ async def known_names(s: AsyncSession) -> dict[str, str]:
     actors = {(agent, session or None) for agent, session in await s.execute(union(
         select(Event.agent, Event.session), select(Message.from_agent, Message.from_session),
         select(Task.lease_holder, Task.holder_session), select(Instance.principal, Instance.label))) if agent}
+    names = await actor_names(book, actors)
+    for key, fact in book.items():
+        if key in names:
+            continue
+        agent, _, session = key.removeprefix("hub/").partition("/")
+        names[key] = agent_name(agent, session, fact.get("label"), fact.get("place"))
+    return names
+
+
+async def actor_names(book: dict[str, Facts], actors: set[tuple[str, str | None]]) -> dict[str, str]:
+    """Отображение известных пар учётки и сессии без повторного обхода журнала."""
     names = {key: agent_name(key) for key in PRINCIPALS}
     for n, (agent, session) in enumerate(sorted(actors, key=lambda pair: (pair[0], pair[1] or "")), 1):
         if n % YIELD_EVERY == 0:
@@ -103,11 +114,6 @@ async def known_names(s: AsyncSession) -> dict[str, str]:
         names[name_key(agent, session)] = agent_name(agent, session, fact.get("label"), fact.get("place"))
         if (alone := name_key(agent)) not in names:
             names[alone] = agent_name(agent)
-    for key, fact in book.items():
-        if key in names:
-            continue
-        agent, _, session = key.removeprefix("hub/").partition("/")
-        names[key] = agent_name(agent, session, fact.get("label"), fact.get("place"))
     return names
 
 
@@ -127,14 +133,23 @@ def _one(found: set[str]) -> str:
     return found.pop() if len(found) == 1 else UNKNOWN
 
 
-async def executor_names(s: AsyncSession, now: datetime) -> dict[str, str]:
-    """Книга имён для экранов: ключи `name_key`, метка сессии и свободная подпись."""
-    names = await known_names(s)
+async def _busy(s: AsyncSession, now: datetime) -> list[tuple[str, str]]:
     holders = await s.execute(select(Task.lease_holder, Task.holder_session, Task.title, Task.project, Task.personal).where(
         Task.lease_until > now, Task.lease_holder.is_not(None), Task.holder_session.is_not(None))
         .order_by(Task.updated_at))
-    names = _by_text(tell_apart(names, [(name_key(row.lease_holder, row.holder_session),
-                                         "" if is_personal(row) else redact_view(row.title or "")) for row in holders]))
+    return [(name_key(row.lease_holder, row.holder_session),
+             "" if is_personal(row) else redact_view(row.title or "")) for row in holders]
+
+
+async def overview_name_data(s: AsyncSession, now: datetime) -> tuple[dict[str, Facts], list[tuple[str, str]]]:
+    """В сводке уже есть все исполнители. Нужны только подписи и различия текущих назначений."""
+    return await _facts(s), await _busy(s, now)
+
+
+async def executor_names(s: AsyncSession, now: datetime) -> dict[str, str]:
+    """Книга имён для экранов: ключи `name_key`, метка сессии и свободная подпись."""
+    names = await known_names(s)
+    names = _by_text(tell_apart(names, await _busy(s, now)))
     for text in await s.scalars(union(select(Task.responsible), select(Task.created_by), select(Task.owner))):
         if text and text.casefold() not in names:
             names[text.casefold()] = agent_name("", text)
