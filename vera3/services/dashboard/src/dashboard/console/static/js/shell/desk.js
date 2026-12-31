@@ -20,6 +20,7 @@ export function desktop({ render, mount, onChange, layout }) {
   const dock = document.getElementById("dock");
   const stage = document.getElementById("stage");
   const compact = matchMedia("(max-width: 850px)");
+  const touch = matchMedia("(pointer: coarse)");
   // Один источник изменяемого состояния для всех модулей стола.
   const desk = { wins, attention, dock, stage, compact, render, mount, onChange, layout,
     active: null, order: [], studioEnabled: false, open };
@@ -75,8 +76,11 @@ export function desktop({ render, mount, onChange, layout }) {
   launcher.style.zIndex = "0";
   stage.append(launcher);
   for (const [id, app] of Object.entries(APPS)) {
-    dock.append(h("button", { type: "button", "data-id": id, "aria-label": app.title, onclick: () => open(id) },
-      span(icon(app.symbol, 50, `app:${id}`), `app-symbol ${id}`), span(app.title)));
+    dock.append(h("button", { type: "button", "data-id": id, "aria-label": app.title, onclick: (event) => {
+      if (touch.matches) event.currentTarget.focus({preventScroll: true});
+      open(id);
+    } }, span(icon(app.symbol, 50, `app:${id}`), `app-symbol ${id}`),
+    h("span", {class: "dock-label", "aria-hidden": "true"}, app.title)));
   }
   return state;
 }
