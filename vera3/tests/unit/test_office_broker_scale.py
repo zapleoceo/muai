@@ -113,6 +113,17 @@ def _plan(me, everyone=(), host=None, settings=ON, load=EMPTY, own=None):
                        settings, NOW, own=own)
 
 
+def test_kimi_never_scales_to_two_cards_even_with_large_host_and_capacity() -> None:
+    me = _member(principal="broker-opencode-kimi", login=("opencode", "owner"))
+    assert _plan(me, host=_calm(**BIG)).new == 1
+    held = Load(held=(me.principal,), cards={("main", "x"): me.principal})
+    assert _plan(me, host=_calm(**BIG), load=held).new == 0
+    # Existing reservation can be resumed, not supplemented with a second card.
+    assert _plan(me, host=_calm(**BIG), load=held, own=me.principal).new == 1
+    me.active = 1
+    assert _plan(me, host=_calm(**BIG)).new == 0
+
+
 # --- настройки ------------------------------------------------------------------------------
 
 def test_settings_default_to_off_and_reject_nonsense(monkeypatch) -> None:

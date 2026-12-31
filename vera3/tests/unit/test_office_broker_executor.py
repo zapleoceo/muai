@@ -96,6 +96,50 @@ async def test_principal_must_be_a_separate_broker_principal() -> None:
     assert parse_workers("") == ()
 
 
+def test_kimi_worker_is_exactly_one_and_disabled_by_default(monkeypatch) -> None:
+    from vera_shared.office.executors import broker_config as cfg
+    from vera_shared.office.executors.developer_settings import DeveloperSettings
+
+    old = "broker-codex=codex:gpt-6.1-sol@owner/2"
+    kimi = "broker-opencode-kimi=opencode:kimi-k3.1-pro@owner/1"
+    workers = parse_workers(f"{old},{kimi}")
+    w = workers[-1]
+    assert (w.capability, w.max_parallel, w.account_id) == ("agent:opencode", 1, "owner")
+    assert w.may_run("kimi-k3.1-pro") and not w.may_run("glm-5.4")
+    with pytest.raises(ValueError):
+        parse_workers(kimi.replace("/1", "/2"))
+    with pytest.raises(ValueError):
+        parse_workers(kimi.replace("kimi-k3.1-pro", "glm-5.4"))
+    with pytest.raises(ValueError):
+        parse_workers(kimi.replace("@owner", "@other"))
+    with pytest.raises(ValueError):
+        parse_workers(kimi.replace("broker-opencode-kimi", "broker-other"))
+    overridden = DeveloperSettings("glm-5.4", None, 16).over(w)
+    assert (overridden.model, overridden.max_parallel) == (w.model, 1)
+    monkeypatch.setenv(cfg.ENV, f"{old},{kimi}")
+    assert cfg.configured_workers() == workers
+    monkeypatch.setenv(cfg.ENV, old)
+    assert cfg.configured_workers() == (workers[0],)
+
+
+def test_old_broker_cannot_admit_kimi_even_with_capacity() -> None:
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from vera_shared.office.executors.broker_adapter import BrokerExecutor
+    from vera_shared.office.executors.broker_port import BrokerAccount, BrokerCapacity
+
+    w, = parse_workers("broker-opencode-kimi=opencode:kimi-k3.1-pro@owner/1")
+    executor = BrokerExecutor(w, FakeBroker(), board=SimpleNamespace(gated=True))
+    cap = BrokerCapacity("agent:opencode", True, 3, 0, 0, 3, frozenset({"muai"}),
+                         BrokerAccount("owner"))
+    seen = executor._seen(cap)
+    assert not seen.enabled and not seen.projects and seen.free == 0
+    seen = executor._seen(replace(cap, opencode_developer_ready=True))
+    assert seen.enabled and seen.slots == seen.free == 1
+    seen = executor._seen(replace(cap, opencode_developer_ready=True, in_flight=1))
+    assert seen.free == 0
+
+
 async def test_sixteen_slots_are_available_to_both_worker_kinds() -> None:
     workers = parse_workers(
         "broker-codex=codex:gpt-6.1-sol@one/5,broker-capped=codex:gpt-6.1-sol@two/9,"

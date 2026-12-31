@@ -60,6 +60,8 @@ class HelloCycle(AccountReports):
     def _hello_parallel(self) -> int:
         """Диспетчер сверяет живые аренды с этим числом; в базе оно от 1 до 16. Ноль не
         объявляется: без места заявка и так пустая, оферов нет. Свой незакрытый прогон доводится и без места."""
+        if self.worker.capability == "agent:opencode":
+            return 1
         return max(1, min(HELLO_PARALLEL_MAX, self.parallel() + self._resumes()))
 
     async def _free(self) -> frozenset[str]:

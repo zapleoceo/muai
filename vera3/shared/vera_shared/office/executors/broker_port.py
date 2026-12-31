@@ -71,6 +71,9 @@ class BrokerCapacity:
     projects: frozenset[str]
     #: None — брокер поля не прислал (старая версия), прислал null или неверный вид
     account: BrokerAccount | None = None
+    # Explicit Broker evidence: scoped developer tools/workspace, fresh Go limit, balance off.
+    # Older or unconfigured Brokers never set it; ordinary OpenCode remains independent.
+    opencode_developer_ready: bool = False
 
 
 @dataclass(frozen=True)

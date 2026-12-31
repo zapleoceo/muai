@@ -42,7 +42,10 @@ class BrokerExecutors:
         self.board = board if board is not None else ScaleBoard()
 
     async def reconcile(self) -> dict[str, BrokerExecutor]:
-        workers = {w.principal: w for w in await current_workers()}
+        # The optional Kimi entry never starts without the shared reservation lock and real
+        # attested repository access; older/unconfigured Brokers also fail the capacity gate.
+        workers = {w.principal: w for w in await current_workers()
+                   if w.capability != "agent:opencode" or (self.board.gated and self._prove)}
         for principal in [p for p, ex in self.executors.items()
                           if workers.get(p) != ex.worker]:
             self.board.leave(principal)
