@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import date
+from decimal import Decimal
+from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -25,6 +27,8 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(max_length=64)
     seen: str = Field(max_length=129)
+    purpose: Literal["own_transfer", "external_reimbursement"] = Field(
+        default="own_transfer", description="own_transfer — свои деньги; external_reimbursement — внешнее возмещение на свой депозит")
     mine: bool | None = Field(description="true — операция владельца, false — не его, null — вернуть на проверку")
 
 
@@ -58,14 +62,18 @@ async def decide(scope: str, change: Decision) -> dict:
         source, name = fingerprint(row), key(row["op"], row["number"])
         if change.seen.partition(":")[0] != source or VIA_MCP.get() and row["state"] != CHARGED:
             raise HTTPException(409, "Операция изменилась в Poster. Обновите страницу и проверьте её ещё раз")
+        if change.purpose == "external_reimbursement" and (
+                change.mine is not True or row["op"] != TOPUP
+                or row["state"] != CHARGED or Decimal(str(row["amount"])) <= 0):
+            raise HTTPException(422, "Внешнее возмещение доступно только для подтверждённого прихода на свой депозит")
         decisions = dict(doc.get("decisions", {}))
         old = decisions.pop(name, None)
-        repeated = old is None if change.mine is None else old and (old["mine"], old["seen"]) == (change.mine, source)
+        repeated = old is None if change.mine is None else old and (old["mine"], old["seen"], old.get("purpose", "own_transfer")) == (change.mine, source, change.purpose)
         if not repeated and change.seen != token(row, doc):
             raise HTTPException(409, "По операции уже есть другое решение. Прочитайте её ещё раз")
         if change.mine is not None:
             decisions[name] = {
-                "mine": change.mine, "seen": source, "comment": row["comment"], "at": st.clock(),
+                "mine": change.mine, "purpose": change.purpose, "seen": source, "comment": row["comment"], "at": st.clock(),
                 "by": f"agent:{ACTOR.get() or 'mcp'}" if VIA_MCP.get() else OWNER}
         if not repeated:
             turns = doc.get("turns", {})
@@ -78,7 +86,8 @@ def answer(row: Mapping, doc: Mapping) -> dict | None:
     if decided(row, doc.get("decisions", {})) is None:
         return None
     saved = doc["decisions"][key(row["op"], row["number"])]
-    return {"mine": saved["mine"], "at": saved["at"], "by": saved.get("by", OWNER)}
+    return {"mine": saved["mine"], "at": saved["at"], "by": saved.get("by", OWNER),
+            "purpose": saved.get("purpose", "own_transfer")}
 
 
 async def remember(scope: str, skipped: Mapping[str, Span], clear: Iterable[str] = (), asked: Iterable[str] = ()) -> int:

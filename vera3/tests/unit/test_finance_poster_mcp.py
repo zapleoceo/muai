@@ -69,7 +69,9 @@ async def test_catalog_describes_both_operations(agent):
     found = await agent.call(name="pult_catalog", search="poster")
     assert found["operations"] == [READ, DECIDE]
     body = (await agent.call(DECIDE, name="pult_catalog"))["body"]
-    assert set(body["properties"]) == {"id", "seen", "mine"}
+    assert set(body["properties"]) == {"id", "seen", "mine", "purpose"}
+    assert body["properties"]["purpose"]["enum"] == ["own_transfer", "external_reimbursement"]
+    assert body["properties"]["purpose"]["default"] == "own_transfer"
 
 
 async def test_yes_no_and_reopen_are_read_back_and_touch_nothing_else(agent, cafe):
@@ -198,6 +200,10 @@ async def test_decision_of_the_owner_is_told_from_an_agent(sqlite_db, cafe):
     row = await kit.decide(kit.TOPUP, "3", True)
     assert row["decision"]["by"] == "owner"
     doc = await saved()
-    doc["decisions"] = {k: {f: v for f, v in d.items() if f != "by"} for k, d in doc["decisions"].items()}
+    doc["decisions"] = {k: {f: v for f, v in d.items() if f not in ("by", "purpose")} for k, d in doc["decisions"].items()}
     await st.edit(poster_review.STORE, poster.account_scope(), doc["rev"], doc)  # так записаны прежние решения
-    assert (await kit.poster_overview.one(row["id"]))["decision"]["by"] == "owner"
+    old = await saved()
+    answer = (await kit.poster_overview.one(row["id"]))["decision"]
+    assert (answer["by"], answer["purpose"]) == ("owner", "own_transfer")
+    await kit.decide(kit.TOPUP, "3", True)
+    assert await saved() == old

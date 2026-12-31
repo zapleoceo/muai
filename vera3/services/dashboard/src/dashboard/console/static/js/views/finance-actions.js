@@ -11,15 +11,16 @@ export function rowActions(s, act) {
   return {
     edit:row=>act.edit(row),review:row=>act.edit({...s.drafts?.find(item=>item.id===row.id),...row,
       kind:row.classification==="unverified"?"unknown":row.kind},true),redraw:()=>preserve(s.page,act.draw),
-    async decide(row,mine) {
+    async decide(row,mine,purpose="own_transfer") {
       if(row.asks==="account" || row.owner_answer) {
         await finance("/accounts/answer",{id:row.id,rev:row.rev,mine});
         s.queue=null;act.recount(s.month);
         return act.reload();
       }
-      const saved=await finance("/poster/review",{id:row.id,seen:row.seen,mine});
-      s.unified={...s.unified,items:s.unified.items.map(r=>r.id===saved.id?{...r,...saved}:r)};
-      if(s.primary==="unresolved") await act.loadQueue();else {s.queue=null;act.recount(s.month);preserve(s.page,act.draw);}
+      await finance("/poster/review",{id:row.id,seen:row.seen,mine,purpose});
+      s.queue=null;act.recount(s.month);
+      await act.reload();
+      if(s.primary==="unresolved") await act.loadQueue();
     },
     async classify(row,text,future) {
       await classify(finance,row,text,future);

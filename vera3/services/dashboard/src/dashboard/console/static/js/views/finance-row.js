@@ -156,9 +156,9 @@ export function historyRow(row, actions, state) {
     line("− "+sum(row.amount,row.currency),h("strong",{},row.title),sub(names[0])),
     line("+ "+sum(row.target_amount||row.amount,row.target_currency||row.currency),h("small",{},names[1]),warning)) :
     line(amountOf(row,type),h("strong",{},row.title),sub(names.join(" → ")),warning);
-  const verdict=(text,mine)=>h("button",{type:"button",class:"plain",onclick:async event=>{
+  const verdict=(text,mine,purpose)=>h("button",{type:"button",class:"plain",onclick:async event=>{
     event.target.disabled=true;
-    try { await decide(row,mine); }
+    try { await decide(row,mine,purpose); }
     catch(err) { event.target.disabled=false;event.target.parentElement.append(h("small",{class:"fin-row-warning"},err.message)); }
   }},text);
   const key=row.id+"/"+row.movement_day, open=state.open===key;
@@ -167,9 +167,11 @@ export function historyRow(row, actions, state) {
       onclick:()=>{state.open=open?"":key;redraw();}},unclear(row)?"Разобрать":"Объяснить"),
     open?chooser((text,future)=>classify(row,text,future),row):null) : null;
   const twins=twinPanel(row,state,actions);
+  const depositAnswers=row.reimbursement_available ? (CHOICES[row.review] || []).filter(([,mine])=>mine!==true).concat(
+    [["Из своих денег",true,"own_transfer"],["Внешнее возмещение расходов",true,"external_reimbursement"]]) : CHOICES[row.review];
   const answers=row.asks==="account" ? ACCOUNT : row.owner_answer ? [["Отменить ответ о счёте",null]] :
-    row.origin==="deposit" ? CHOICES[row.review] : null;
-  const choices=answers ? h("div",{class:"fin-feed-choose"},...answers.map(([text,mine])=>verdict(text,mine))) : null;
+    row.origin==="deposit" ? depositAnswers : null;
+  const choices=answers ? h("div",{class:"fin-feed-choose"},...answers.map(([text,mine,purpose])=>verdict(text,mine,purpose))) : null;
   const form=row.origin==="ledger" ? h("button",{type:"button",class:"ghost",onclick:()=>edit(row)},"Изменить запись") :
     row.origin==="candidate" ? h("button",{type:"button",class:"ghost",onclick:()=>review(row)},"Подтвердить или исправить") : null;
   // На виду остаётся только то, что ждёт ответа; остальное лежит в подробностях.

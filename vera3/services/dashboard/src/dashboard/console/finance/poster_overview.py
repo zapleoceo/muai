@@ -107,7 +107,7 @@ async def overview(through: str) -> tuple[list[dict], list[dict], dict]:
         f"Списания по чекам и заказы: {poster_status.read_status(state.get(poster_names.CHECKS), rows, OP_TYPE, ORDER)}. "
         f"Пополнения: {poster_status.flow_status(TOPUP, flow, rows, owners)}. "
         f"Дивиденды: {poster_status.flow_status(DIVIDEND, flow, rows, owners)}. "
-        "Оплата с депозита входит в расходы. Пополнение — перевод между своими деньгами. "
+        "Оплата с депозита входит в расходы. Пополнение из своих денег — перевод; подтверждённое внешнее возмещение — возврат расходов на депозит. "
         "Заказ, оплаченный наличными, — расход со счёта «Наличные». Остальные заказы и дивиденды показаны справочно."
         + await _reconciled(rows, doc, owners, state, through))}
     active = await ledger.active_day()
