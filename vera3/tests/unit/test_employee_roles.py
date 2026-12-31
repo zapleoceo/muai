@@ -68,9 +68,10 @@ async def test_literal_role_prompt_and_dynamic_tool_rendering_are_separate(sqlit
         "labels": {"employee": "pm", "employee_version": "42", "custom": "keep"},
         "messages": [{"role": "user", "content": original}]}, template_vars={"n": 5})
     assert result["messages"][0]["content"] == role_prompt + "\n\nПолучено 5 событий"
-    assert result["labels"] == {"agent": "triage-batch", "employee": "secretary", "employee_version": "1",
-                                "tool_version": "1", "prompt_version": str(2**32 + 1), "custom": "keep",
+    assert result["labels"] == {"office_runtime": "vera", "agent": "triage-batch", "employee": "secretary", "employee_version": "1",
+                                "prompt_version": str(2**32 + 1), "custom": "keep",
                                 "operation_owner": "dispatcher", "operation": "triage-batch"}
+    assert divmod(int(result["labels"]["prompt_version"]), 2**32) == (1, 1)
     for tool in ("choose-tool", "draft", "dispatcher"):
         runtime = await registry.get_agent(tool, runtime=True)
         suffix = "\n\n" + READER_RULES if tool == "draft" else ""

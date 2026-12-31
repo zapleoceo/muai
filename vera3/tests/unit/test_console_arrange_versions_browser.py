@@ -43,7 +43,8 @@ async def open_tab(context: BrowserContext, served: str) -> Page:
     page = await context.new_page()
     await page.goto(f"{served}/console/#summary", wait_until="domcontentloaded")
     await page.locator("#dock [data-id='vera']").wait_for()
-    # Observe hydrated preferences before exercising writes unrelated to page startup.
+    # Wait until the lazy desktop has registered its group and started its final preferences read.
+    await page.locator(".desk-grid > .desk-metrics").wait_for(state="attached")
     # The address with the build number is the module the page itself runs; without it this would be a second copy.
     module = f"/console/static/{STATIC_VERSION}/js/shell/arrange.js"
     await page.evaluate("async module => (await import(module)).reloadArrangement()", module)

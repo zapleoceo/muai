@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow as Client
+from vera_shared.office.machine_leads import expire_before_contact
 from vera_shared.office.pm_presence import (
     LISTENER,
     MAX_POLL_S,
@@ -98,7 +99,8 @@ async def listener_pulse(principal: str, instance: str, room: str, session: str,
                 and bool(info[LISTENER].get("pool")) == pool
                 and declared_poll(info, row.epoch, room) == poll):
             return
-        row.client_info = {**info, LISTENER: {
+        await expire_before_contact(db, row, now)
+        row.client_info = {**(row.client_info or {}), LISTENER: {
             "epoch": row.epoch, "session": session, "room": room, "at": now.isoformat(),
             "pool": pool, **({"poll_s": poll} if poll else {})}}
         await db.commit()
@@ -116,6 +118,7 @@ async def request_due(principal: str, instance: str | None) -> dict[str, Any]:
                or info.get("pending") or info["due"] <= now.isoformat())
         startup = (client_info.get("rules_epoch") == row.epoch
                    and (not isinstance(info, dict) or info.get("epoch") != row.epoch or not info.get("reported")))
+        await expire_before_contact(db, row, now)
         if due:
             schedule(row, now)
         if due or row.last_seen_at <= now - timedelta(seconds=PULSE_INTERVAL_S):
@@ -137,7 +140,9 @@ async def touch(principal: str, instance: str | None) -> None:
                 handle_owner(principal, instance), Client.last_seen_at <= utc_naive_now() - TOUCH_EVERY)
                 .with_for_update())
             if row is not None:
-                row.last_seen_at = utc_naive_now()  # After the lock: later than anything written while we waited.
+                now = utc_naive_now()  # After the lock: later than anything written while we waited.
+                await expire_before_contact(db, row, now)
+                row.last_seen_at = now
     except (SQLAlchemyError, TimeoutError):  # the mark must not fail the call itself
         log.warning("last contact of an instance was not saved")
 

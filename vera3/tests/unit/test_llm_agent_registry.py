@@ -65,7 +65,7 @@ async def test_registry_renders_dynamic_data_once(sqlite_db):
         payload = {"messages": [{"role": "user", "content": old}, {"role": "user", "content": old}]}
         result = await ar.prepare_payload(agent, payload, template_vars=values)
         identity = {"operation_owner": "dispatcher", "operation": "triage-batch"} if agent == "triage-batch" else {}
-        assert result["labels"] == {"agent": agent, "prompt_version": "1", "employee": ROLE_BY_TOOL[agent],
+        assert result["labels"] == {"office_runtime": "vera", "agent": agent, "prompt_version": "1", "employee": ROLE_BY_TOOL[agent],
                                     "employee_version": "0", "tool_version": "1", **identity}
         assert result["messages"][0]["content"] == ROLES[ROLE_BY_TOOL[agent]][1] + "\n\nEdited " + old
         assert result["messages"][1] == payload["messages"][0] == payload["messages"][1]
@@ -121,7 +121,7 @@ async def test_multimodal_and_studio_context(sqlite_db):
     assert old["text"] == ar.TEMPLATES[vision]
     messages = [{"role": "system", "content": "Persona"}, {"role": "user", "content": "Task"}]
     result = await ar.prepare_payload("studio", {"labels": {"agent": "staff-x"}, "messages": messages})
-    assert result["labels"] == {"agent": "staff-x", "registry_agent": "studio", "prompt_version": "0",
+    assert result["labels"] == {"office_runtime": "vera", "agent": "staff-x", "registry_agent": "studio", "prompt_version": "0",
                                 "employee": "analyst", "employee_version": "0", "tool_version": "0"}
     assert result["messages"][1:] == messages
     for invalid in ([], messages[:1], messages):
@@ -158,7 +158,7 @@ async def test_registry_revision_is_visible_on_next_job(sqlite_db, monkeypatch):
         for version in range(2):
             await bc.chat_async_via_broker(agent="finance", messages=messages, workflow="financier",
                                            queue="agent.office", require_queue=True, redact_input=True)
-            assert sent[-1]["labels"] == {"agent": "finance", "prompt_version": str(version), "employee": "finance",
+            assert sent[-1]["labels"] == {"office_runtime": "vera", "agent": "finance", "prompt_version": str(version), "employee": "finance",
                                            "employee_version": "0", "tool_version": str(version)}
             if version == 0:
                 await ar.save_prompt("finance", "Проверить основание", 0)

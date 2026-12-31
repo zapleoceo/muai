@@ -29,6 +29,7 @@ from vera_shared.llm.broker_errors import (
 )
 from vera_shared.llm.broker_jobs import poll_job
 from vera_shared.llm.queue_route import is_queue_absent
+from vera_shared.llm.runtime_activity import runtime_stamp
 from vera_shared.llm.usage_receipts import cache_fields, usage_fields
 
 DEFAULT_QUEUE = "agent.office"
@@ -175,9 +176,11 @@ class QueueClient:
         if chosen:
             route["chosen"] = chosen
         text = data.get("text") or data.get("result_text") or ""
+        tracked = runtime_stamp(data.get("labels")) == "dispatcher"
         return QueueResult("ok", ms, text=text if isinstance(text, str) else "",
                            route=route, served_model=_reported_label(data.get("model_served"), 128),
                            usage={**usage_fields(data), **cache_fields(data),
+                                  **({"runtime": "dispatcher"} if tracked else {}),
                                   "provider": _reported_label(data.get("provider"), 50), "job_id": data.get("job_id") or job_id})
 
 

@@ -20,7 +20,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow, OfficeProbe
 from vera_shared.office.dispatch.delivery import deliverable_offers
 from vera_shared.office.ports.executor import ExecutorStatus, ProbeVerdict
 from vera_shared.office.registry import registry_repo as repo
-from vera_shared.office.registry.enrollment import READY_TTL_S
+from vera_shared.office.registry.enrollment import READY_TTL_S, before_pulse
 from vera_shared.office.registry.passport import passport_missing
 from vera_shared.office.registry.readiness import (
     answer_probe,
@@ -35,7 +35,7 @@ from vera_shared.office.registry.rows import (
     record_of,
     store_readiness,
 )
-from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
+from vera_shared.room.lease_check import LeaseIdentity
 
 PROBE_TTL = timedelta(seconds=60)
 PROBE_RETRY_PAUSE = timedelta(seconds=10)
@@ -45,7 +45,7 @@ _PROBED_STATES = frozenset({"enrolling", "offline"})
 
 
 async def _locked(s: Any, principal: str, instance: str) -> tuple[LeaseIdentity, OfficeExecutorRow]:
-    ident = await resolve_instance(s, principal, instance)
+    ident = await before_pulse(s, principal, instance)
     if ident is None:
         raise ValueError("pass the instance handle from room_instance_hello")
     row = await repo.executor_for_update(s, ident.instance_id)

@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import UsageLogRow
+from vera_shared.llm.runtime_activity import runtime_stamp
 
 log = logging.getLogger(__name__)
 
@@ -99,7 +100,9 @@ def usage_meter(
     room: str | None = None,
 ) -> dict[str, Any]:
     values, cache = usage_fields(data), cache_fields(data)
+    runtime = runtime_stamp(data.get("labels"))
     return {
+        **({"runtime": runtime} if runtime else {}),
         **({"room": _name(room, 64)} if room else {}),
         "agent": _name(agent, 128),
         "task": _name(task_id, 128),

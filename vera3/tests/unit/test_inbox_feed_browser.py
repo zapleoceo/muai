@@ -1,12 +1,13 @@
-"""K4 в браузере: лента входящих дашборда — шаги меняются на месте, новая строка ≤2 с, пустая лента честная."""
+"""K4 в браузере: лента внутри стойки входящих — шаги меняются на месте, новая строка ≤2 с, пустая лента честная."""
 from __future__ import annotations
 
 import re
 
 import pytest
 import test_console_browser as browser
-from playwright.async_api import expect
 from test_console_live_store_browser import new_page
+
+expect = browser.playwright.expect
 
 served = browser.served
 chromium = browser.chromium
@@ -41,7 +42,8 @@ async def test_feed_steps_move_in_place_and_new_row_appears(served, chromium, wi
               "etag": "a"}]
     await serve_feed(context, pages)
     await page.goto(f"{served}/console/")
-    feed = page.locator(".inbox-feed")
+    await page.locator(".vo-scene [data-vo-station=in]").click()
+    feed = page.locator(".vo-arrivals")
     await feed.locator(".feed-row").nth(1).wait_for()
     first = feed.locator(".feed-row[data-key='2']")
     await expect(first.locator(".feed-steps")).to_be_hidden()
@@ -65,7 +67,7 @@ async def test_feed_steps_move_in_place_and_new_row_appears(served, chromium, wi
     assert await feed.locator(".feed-row").count() == 3
     await page.evaluate("emit('change', {topic: 'tasks', cursor: '2'}, 2)")
     await page.wait_for_load_state("networkidle")
-    assert await page.locator(".inbox-feed").count() == 1
+    assert await page.locator(".vo-arrivals").count() == 1
     assert not problems
     await context.close()
 
@@ -83,7 +85,8 @@ async def test_feed_summary_shows_real_outcomes_in_action_order(served, chromium
     waiting["title"] = "Содержание недоступно"
     await serve_feed(context, [{"items": [created, dismissed, waiting], "etag": "ok"}])
     await page.goto(f"{served}/console/")
-    feed = page.locator(".inbox-feed")
+    await page.locator(".vo-scene [data-vo-station=in]").click()
+    feed = page.locator(".vo-arrivals")
     first = feed.locator(".feed-row[data-key='1']")
     summary = first.locator("summary")
     moment = await page.evaluate("""() => new Date('2026-12-19T08:06:00Z').toLocaleTimeString(
@@ -96,8 +99,11 @@ async def test_feed_summary_shows_real_outcomes_in_action_order(served, chromium
     pending = feed.locator(".feed-row[data-key='3'] summary")
     await expect(pending).to_contain_text("Содержание недоступно")
     assert await pending.locator("time, .feed-author").count() == 0
-    await browser.shot(page, f"{width}-inbox-outcomes")
+    await feed.get_by_role("searchbox").fill("импорт")
+    await expect(feed.locator(".feed-row")).to_have_count(1)
+    await feed.get_by_role("searchbox").clear()
     await summary.click()
+    await browser.shot(page, f"{width}-inbox-outcomes")
     await expect(first.get_by_text("2,4 с", exact=True)).to_be_visible()
     await expect(first.get_by_role("link", name="Открыть карточку")).to_have_attribute("href", "#task:main:vera-inbox-123")
     await expect(first.get_by_text("Ещё не взяли")).to_be_visible()
@@ -110,8 +116,9 @@ async def test_empty_feed_shows_honest_empty_state(served, chromium):
     context, page, problems = await new_page(chromium, served, 1280)
     await serve_feed(context, [{"items": [], "etag": "e"}])
     await page.goto(f"{served}/console/")
-    await page.locator(".inbox-feed .feed-empty", has_text="Входящих пока нет").wait_for()
-    assert await page.locator(".inbox-feed .feed-row").count() == 0
+    await page.locator(".vo-scene [data-vo-station=in]").click()
+    await page.locator(".vo-arrivals .feed-empty", has_text="Входящих пока нет").wait_for()
+    assert await page.locator(".vo-arrivals .feed-row").count() == 0
     assert not problems
     await context.close()
 
@@ -122,6 +129,7 @@ async def test_new_rows_wait_under_counter_while_scrolled(served, chromium):
     pages = [{"items": old, "etag": "a"}]
     await serve_feed(context, pages)
     await page.goto(f"{served}/console/")
+    await page.locator(".vo-scene [data-vo-station=in]").click()
     await page.locator(".feed-row[data-key='1']").wait_for()
     await page.evaluate("document.querySelector('.feed-list').scrollTop = 300")
     await page.evaluate("emit('hello', {cursor: 1, topics: {tasks: '1', inbox_feed: 'a'}}, 1)")
