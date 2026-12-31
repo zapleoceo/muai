@@ -96,11 +96,15 @@
 .am-orbit .am-return-search { display:block; justify-self:start; font-size:var(--fs-s) }
 
 .sd-panel { padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid var(--line) }
-.sd-developer { padding-top:8px }
-.sd-developer input[type=number] { width:7em }
-.sd-ticks { display:grid; gap:2px; margin:0; padding:0; border:0; min-width:0 }
-.sd-ticks legend { padding:0; font-weight:var(--fw-semibold) }
-.sd-ticks label { display:flex; gap:9px; align-items:center; min-height:var(--target); overflow-wrap:anywhere }
-.sd-group summary { min-height:var(--target); overflow-wrap:anywhere }
-.sd-group ul { margin:0 0 8px; padding-left:20px; overflow-wrap:anywhere }
-.sd-group li { padding:3px 0 }
+.sd-panel input[type=number] { width:4.5em; text-align:right }
+.sd-panel h3 { margin:0; font-size:var(--fs-base); font-weight:var(--fw-semibold) }
+.sd-head { display:flex; justify-content:space-between; align-items:baseline; gap:12px }
+.sd-models { margin:0; padding:0; border:0; min-width:0 }
+.sd-models legend { padding:8px 0 2px; color:var(--muted); font-size:var(--fs-s) }
+.sd-model { display:flex; gap:12px; align-items:center; min-height:calc(var(--target) + 8px); border-top:1px solid var(--line) }
+.sd-model label { display:flex; flex:1; gap:9px; align-items:center; min-width:0; min-height:var(--target); overflow-wrap:anywhere }
+.sd-model input[type=checkbox] { flex:none }
+.sd-model input[type=number]:disabled { opacity:.45 }
+.sd-time { display:flex; justify-content:space-between; align-items:center; gap:12px }
+.sd-rule > summary { cursor:pointer; min-height:var(--target); align-content:center }
+.sd-rule textarea { width:100%; box-sizing:border-box }

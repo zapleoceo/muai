@@ -18,6 +18,8 @@ from vera_shared.office.dispatch.canary import executor_projects
 from vera_shared.office.executors.broker_decline import capacity_decline, refusal_decline
 from vera_shared.office.executors.broker_executor_state import LOGGER, ExecutorState
 from vera_shared.office.executors.broker_faults import WHOLE, note_refusal
+from vera_shared.office.executors.broker_model import AstraUnavailable, ModelsBusy
+from vera_shared.office.executors.broker_model_gate import model_gate
 from vera_shared.office.executors.broker_pickup import pick_task, still_allowed
 from vera_shared.office.executors.broker_port import BrokerRefused
 from vera_shared.office.executors.broker_repo import (
@@ -72,14 +74,21 @@ class TaskIntake(ExecutorState):
         if reason is not None:
             self._claim_at = 0.0
             return await self._decline(offer_id, epoch, reason)
+        gate = await model_gate(w, self._broker)
+        try:
+            if gate is not None:
+                await gate.check_offer(h.instance_id, offer_id)
+        except (ModelsBusy, AstraUnavailable) as exc:
+            log.info("%s: offer %s declined: %s", w.principal, offer_id, exc)
+            return await self._decline(offer_id, epoch, "busy")
         async with self._admission() as room:
             if room != UNGATED and not room.admits(await offered_mark(h.instance_id, offer_id)):
                 self._claim_at = 0.0
                 return await self._decline(offer_id, epoch, "busy")
             try:
                 acc = await office_accept(w.principal, h.instance, offer_id, epoch,
-                                          access=self._access)
-            except (OfferLost, NotAllowed) as exc:
+                                          access=self._access, gate=gate)
+            except (OfferLost, NotAllowed, ModelsBusy, AstraUnavailable) as exc:
                 log.info("%s: offer %s not taken: %s", w.principal, offer_id, type(exc).__name__)
                 return "lost"
         async with get_session() as s:  # задачу читаем только после подтверждённого accept
@@ -114,8 +123,9 @@ class TaskIntake(ExecutorState):
             return None
         if not cap.enabled or cap.free <= 0 or self._full():  # расчёт по свежей ёмкости
             return None
+        gate = await model_gate(w, self._broker)
         async with self._admission() as room:
-            picked = await pick_task(h, cap.projects - held, self._access, admission=room)
+            picked = await pick_task(h, cap.projects - held, self._access, admission=room, gate=gate)
         if picked is None:
             return None
         result = await self._submit(picked.task, picked.fencing, picked.prior, room)

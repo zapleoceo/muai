@@ -6,10 +6,15 @@ from unittest.mock import AsyncMock
 import pytest
 from console_kit import client, console_app
 from dashboard.console import broker_models, broker_resources
-from dashboard.console.server_developer_models import GONE, OFF, UNTESTED
+from dashboard.console.server_developer_models import AWAY
 from fastapi import HTTPException
 from vera_shared.llm.templates_executor import RULES
 from vera_shared.office.executors.broker_prompt import WORKSPACE_RULES
+from vera_shared.office.executors.developer_settings import (
+    DeveloperSettings,
+    save_developer,
+    saved_developers,
+)
 
 pytestmark = pytest.mark.asyncio
 PATH = "/console/api/agents/developers"
@@ -41,7 +46,7 @@ def broker(monkeypatch, sqlite_db):
 
 def _body(**changes):
     return {"principal": "broker-codex", "model": "gpt-6.2-astra", "models": ["gpt-6.2-astra", "gpt-6.1-sol"],
-            "max_parallel": 7, "projects": ["muai"], "wall_timeout_s": 5400, "idle_timeout_s": 900, "effort": "high",
+            "model_limits": {"gpt-6.2-astra": 1, "gpt-6.1-sol": 7}, "wall_timeout_s": 5400,
             "expected_version": 0, **changes}
 
 
@@ -53,24 +58,29 @@ async def test_the_owner_reads_and_saves(broker):
     async with client(app) as api:
         page = (await api.get(PATH)).json()
         assert page["items"] == [{"principal": "broker-codex", "name": "Codex", "provider": "codex-sub",
-                                  "model": "gpt-6.1-sol", "models": None, "max_parallel": 3, "version": 0,
-                                  "projects": None, "wall_timeout_s": 10_800, "idle_timeout_s": 10_800, "effort": None, "account": "owner"}]
-        assert page["projects"] == ["aibroker", "muai"] and "office-proposed/*.patch" in page["workspace_rules"]
+                                  "model": "gpt-6.1-sol", "models": None, "version": 0, "wall_timeout_s": 10_800,
+                                  "limit_max": 16, "choices": [
+                                      {"name": "gpt-6.1-sol", "on": True, "limit": 3, "why": None},
+                                      {"name": "gpt-6.2-astra", "on": True, "limit": 3, "why": None}]}]
+        assert page["projects"] == ["aibroker", "muai"] and page["models_known"]
         assert [rule["id"] for rule in page["rules"]] == list(RULES)
-        assert [(g["provider"], g["account_id"], g["subscription"]) for g in page["catalog"]] == [
-            ("claude-sub", "claude-2", True), ("claude-sub", "owner", True), ("codex-sub", "owner", True),
-            ("gemini", None, False), ("openrouter", None, False)]
-        assert [{m["name"]: m["why"] for m in g["models"]} for g in page["catalog"]] == [
-            {"claude-opus-5-6": None}, {"claude-opus-5-6": GONE},
-            {"gpt-6.1-sol": None, "gpt-6.2-astra": None, "gpt-gone": GONE, "gpt-new": UNTESTED, "gpt-off": OFF},
-            {"other": None}, {"vendor/small": None}]
         assert (await api.post(PATH, json=_body(), headers={"origin": "https://invalid.example"})).status_code == 403
-        assert (await api.post(PATH, json=_body())).json()["item"]["version"] == 1
+        assert (await api.post(PATH, json=_body())).json() == {"version": 1}
         assert (await api.post(PATH, json=_body())).status_code == 409
         row = (await api.get(PATH)).json()["items"][0]
-        assert (row["model"], row["max_parallel"], row["version"]) == ("gpt-6.2-astra", 7, 1)
-        assert (row["projects"], row["wall_timeout_s"], row["idle_timeout_s"], row["effort"]) == (
-            ["muai"], 5400, 900, "high")
+        assert (row["model"], row["wall_timeout_s"], row["version"]) == ("gpt-6.2-astra", 5400, 1)
+        assert [(one["name"], one["limit"]) for one in row["choices"]] == [("gpt-6.2-astra", 1), ("gpt-6.1-sol", 7)]
+    saved = (await saved_developers())["broker-codex"].settings
+    assert saved.max_parallel == 7  # скрытый общий предел не режет число у модели
+
+
+async def test_a_ticked_model_that_is_gone_stays_with_a_note(broker):
+    models = ("gpt-6.1-sol", "gpt-gone")
+    await save_developer("broker-codex", DeveloperSettings("gpt-6.1-sol", models, 2), 0)
+    async with client(console_app()) as api:
+        row = (await api.get(PATH)).json()["items"][0]
+        assert {one["name"]: (one["on"], one["why"]) for one in row["choices"]} == {
+            "gpt-6.1-sol": (True, None), "gpt-gone": (True, AWAY), "gpt-6.2-astra": (False, None)}
 
 
 async def test_the_sample_is_what_the_model_gets_and_follows_the_saved_rules(broker):
@@ -92,9 +102,8 @@ async def test_the_sample_is_what_the_model_gets_and_follows_the_saved_rules(bro
 
 
 @pytest.mark.parametrize(("changes", "status"), [
-    ({"principal": "broker-other"}, 404), ({"models": ["gpt-6.1-sol"]}, 422), ({"max_parallel": 0}, 422),
-    ({"max_parallel": 17}, 422), ({"projects": []}, 422), ({"projects": ["family"]}, 422),
-    ({"wall_timeout_s": 10801}, 422), ({"idle_timeout_s": 1}, 422), ({"effort": "ultra"}, 422), ({"models": []}, 422), ({"extra": 1}, 422),
+    ({"principal": "broker-other"}, 404), ({"models": ["gpt-6.1-sol"]}, 422), ({"model_limits": {"gpt-6.1-sol": 0}}, 422),
+    ({"model_limits": {"gpt-6.1-sol": 17}}, 422), ({"wall_timeout_s": 10801}, 422), ({"projects": ["muai"]}, 422), ({"models": []}, 422), ({"extra": 1}, 422),
     ({"model": "claude-opus-5-6", "models": None}, 422), ({"model": "gpt-gone", "models": None}, 422)])
 async def test_wrong_values_change_nothing(broker, changes, status):
     async with client(console_app()) as api:
@@ -105,16 +114,16 @@ async def test_wrong_values_change_nothing(broker, changes, status):
 async def test_a_silent_broker_still_lets_the_count_change(broker):
     broker.side_effect = HTTPException(503, "offline")
     async with client(console_app()) as api:
-        assert (await api.get(PATH)).json()["catalog"] is None
-        same = _body(model="gpt-6.1-sol", models=None, max_parallel=5)
-        assert (await api.post(PATH, json=same)).json()["item"]["max_parallel"] == 5
+        assert not (await api.get(PATH)).json()["models_known"]
+        same = _body(model="gpt-6.1-sol", models=None, model_limits={"gpt-6.1-sol": 5})
+        assert (await api.post(PATH, json=same)).json() == {"version": 1}
+        assert (await api.get(PATH)).json()["items"][0]["choices"][0]["limit"] == 5
         assert (await api.post(PATH, json=_body(expected_version=1))).status_code == 503
 
 
-async def test_unknown_accounts_leave_one_group_per_subscription(broker, monkeypatch):
+async def test_unknown_accounts_leave_the_models_of_the_provider(broker, monkeypatch):
     monkeypatch.setattr(broker_resources, "subscriptions", AsyncMock(side_effect=HTTPException(503, "offline")))
     async with client(console_app()) as api:
-        groups = (await api.get(PATH)).json()["catalog"]
-        assert [(g["provider"], g["account_id"]) for g in groups] == [
-            (name, None) for name in ("claude-sub", "codex-sub", "gemini", "openrouter")]
+        choices = (await api.get(PATH)).json()["items"][0]["choices"]
+        assert [one["name"] for one in choices] == ["gpt-6.1-sol", "gpt-6.2-astra"]
         assert (await api.post(PATH, json=_body())).status_code == 200

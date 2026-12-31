@@ -15,15 +15,12 @@ from vera_shared.office.executors.broker_config import (
     configured_workers,
 )
 from vera_shared.office.executors.broker_prompt import (
-    WORKSPACE_RULES,
     current_rules,
     run_text,
     task_prompt,
 )
 from vera_shared.office.executors.broker_repo import OfferedTask
 from vera_shared.office.executors.developer_settings import (
-    EFFORTS,
-    IDLE_RANGE,
     PARALLEL_MAX,
     WALL_RANGE,
     DeveloperSettings,
@@ -37,7 +34,7 @@ from dashboard.console import agent_prompts, server_developer_models
 from dashboard.console.actions import require_same_origin
 
 log = logging.getLogger(__name__)
-_NAMES = {"agent:codex": "Codex", "agent:claude": "Claude"}
+_NAMES = {"agent:codex": "Codex", "agent:claude": "Claude", "agent:opencode": "OpenCode"}
 _Model = Annotated[str, Field(min_length=1, max_length=128)]
 _Key = Annotated[str, Query(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$")]
 
@@ -47,11 +44,9 @@ class DeveloperUpdate(BaseModel):
     principal: str = Field(min_length=1, max_length=64)
     model: _Model
     models: list[_Model] | None = Field(max_length=100, description="Отмеченные модели; null — все модели подписки.")
-    max_parallel: int = Field(ge=1, le=PARALLEL_MAX)
-    projects: list[_Model] | None = Field(min_length=1, max_length=100, description="null — все проекты исполнителей.")
+    model_limits: dict[_Model, Annotated[int, Field(ge=1, le=PARALLEL_MAX)]] = Field(
+        max_length=100, description="Сколько прогонов каждой модели идёт сразу.")
     wall_timeout_s: int = Field(ge=WALL_RANGE[0], le=WALL_RANGE[1])
-    idle_timeout_s: int = Field(ge=IDLE_RANGE[0], le=IDLE_RANGE[1])
-    effort: _Model | None = Field(description="null — как решит сама модель.")
     expected_version: int = Field(ge=0, le=2**53 - 1)
 
 
@@ -74,14 +69,18 @@ def _worker(principal: str) -> BrokerWorker:
     return worker
 
 
-def _row(worker: BrokerWorker, saved: SavedDeveloper | None) -> dict[str, Any]:
+def _row(worker: BrokerWorker, saved: SavedDeveloper | None,
+         catalog: list[dict[str, Any]] | None) -> dict[str, Any]:
     now = saved.settings.over(worker) if saved else worker
+    ready = None if catalog is None else {
+        name for name in server_developer_models.runnable(catalog, PROVIDERS[worker.capability], worker.account_id)
+        if worker.may_run(name)}
     return {"principal": worker.principal, "name": _NAMES[worker.capability],
             "provider": PROVIDERS[worker.capability], "model": now.model,
             "models": None if now.models is None else list(now.models),
-            "projects": None if now.projects is None else sorted(now.projects), "account": worker.account_id,
-            "wall_timeout_s": now.wall_timeout_s, "idle_timeout_s": now.idle_timeout_s, "effort": now.effort,
-            "max_parallel": now.max_parallel, "version": saved.version if saved else 0}
+            "choices": server_developer_models.choices(now, ready), "wall_timeout_s": now.wall_timeout_s,
+            "limit_max": 1 if worker.capability not in ("agent:codex", "agent:claude") else PARALLEL_MAX,
+            "version": saved.version if saved else 0}
 
 
 async def developers(response: Response) -> dict[str, Any]:
@@ -91,12 +90,10 @@ async def developers(response: Response) -> dict[str, Any]:
     try:
         catalog: list[dict[str, Any]] | None = await server_developer_models.catalog() if workers else []
     except HTTPException:
-        catalog = None  # Брокер молчит: число карточек всё равно можно поменять
-    return {"items": [_row(w, saved.get(w.principal)) for w in workers],
-            "projects": sorted(executor_projects()), "workspace_rules": WORKSPACE_RULES,
-            "rules": [agent_prompts.entry("vera", row) for row in await list_rules()],
-            "catalog": catalog, "parallel_max": PARALLEL_MAX, "wall_range": WALL_RANGE, "idle_range": IDLE_RANGE,
-            "efforts": EFFORTS}
+        catalog = None  # Брокер молчит: числа и срок всё равно можно поменять
+    return {"items": [_row(w, saved.get(w.principal), catalog) for w in workers],
+            "projects": sorted(executor_projects()), "models_known": catalog is not None, "wall_range": WALL_RANGE,
+            "rules": [agent_prompts.entry("vera", row) for row in await list_rules()]}
 
 
 async def sample(principal: _Key, project: _Key, response: Response) -> dict[str, str]:
@@ -111,7 +108,7 @@ async def sample(principal: _Key, project: _Key, response: Response) -> dict[str
     return {"text": run_text(instruction, project, task.task_id, "\n\n".join(p for p in parts if p))}
 
 
-async def save(body: DeveloperUpdate, response: Response) -> dict[str, Any]:
+async def save(body: DeveloperUpdate, response: Response) -> dict[str, int]:
     response.headers["Cache-Control"] = "no-store"
     worker = _worker(body.principal)
     if body.models is not None and body.model not in body.models:
@@ -122,20 +119,19 @@ async def save(body: DeveloperUpdate, response: Response) -> dict[str, Any]:
     if added and added - server_developer_models.runnable(
             await server_developer_models.catalog(), PROVIDERS[worker.capability], worker.account_id):
         raise HTTPException(422, "Этот разработчик не может запустить одну из моделей. Обновите список.")
-    if set(body.projects or ()) - executor_projects() - set((before and before.settings.projects) or ()):
-        raise HTTPException(422, "Серверные разработчики не работают с одним из проектов. Обновите список.")
+    shared = before.settings.max_parallel if before else worker.max_parallel
     try:
         settings = DeveloperSettings(
-            model=body.model, max_parallel=body.max_parallel, models=_unique(body.models),
-            projects=_unique(body.projects), wall_timeout_s=body.wall_timeout_s, idle_timeout_s=body.idle_timeout_s,
-            effort=body.effort)
+            model=body.model, models=_unique(body.models), model_limits=body.model_limits,
+            # общий предел не показан, поэтому он не должен молча урезать число у модели
+            max_parallel=max(shared, *body.model_limits.values()), wall_timeout_s=body.wall_timeout_s)
         saved = await save_developer(worker.principal, settings, body.expected_version)
     except SettingsChanged:
         raise HTTPException(409, "Настройки уже изменились. Обновите их и повторите.") from None
     except ValueError:
-        raise HTTPException(422, "Проверьте модели и число карточек.") from None
+        raise HTTPException(422, "Проверьте модели, число запусков и срок.") from None
     log.info("server developer settings saved: %s version %s", worker.principal, saved.version)
-    return {"item": _row(worker, saved)}
+    return {"version": saved.version}
 
 
 WRITE = [Depends(require_same_origin)]
