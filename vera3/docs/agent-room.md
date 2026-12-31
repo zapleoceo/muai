@@ -1145,6 +1145,7 @@ pause / resume / wait-resolve / question close с причиной. Без ми�
 | `paused` (держатель) | последнее `paused{by:holder}` | нет | отказ | отказ |
 | `owner_question` | вопрос в `open`, ожидание которого ещё не завершено возвратом PM | отказ | отказ | отказ |
 | `owner_wait` | `waiting_decision_owner` из `OWNER_LABELS` | отказ | отказ | отказ |
+| `cloud_launch_late` | облачную сессию запустили под карточку больше 10 минут назад, и её никто не взял; только `claude-cloud` | отказ | отказ | отказ |
 | `broker_run_open` | прежний прогон брокера не закрыт (`broker_marks.open_mark`) | отказ | отказ (офер диспетчера, `broker_offer=True`, проходит) | отказ |
 | `attested`, `voice_hold` | как раньше | как раньше | как раньше | как раньше |
 
