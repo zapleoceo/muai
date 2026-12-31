@@ -1,6 +1,9 @@
 """Remember exact evidence candidates across daily passes and month boundaries."""
 from __future__ import annotations
 
+from collections import Counter
+from uuid import uuid4
+
 from dashboard.console.finance import budget_agent
 from dashboard.console.financier import flag, pair_agent
 from dashboard.console.financier import pair_sources as src
@@ -23,12 +26,35 @@ async def discover(month: str, book: list[dict]) -> set[str]:
     return remembered
 
 
+async def retries() -> dict[str, str]:
+    """The mark of the last addressed repeat of each remembered purchase."""
+    return {row["id"]: row["retry"] for row in await st.rows(EXACT_PENDING) if row.get("retry")}
+
+
 async def remember_historical(ref: str) -> bool:
-    """Check one private receipt and its nearby bank notices before queuing a retry."""
+    """Check one private receipt and its nearby bank notices before queuing a retry.
+
+    Each accepted call asks for one new investigation, also after a finished one over the same sources.
+    A repeat before the daily pass took the previous mark changes nothing.
+    """
     if not flag.enabled() or src.event_id(ref) is None:
         return False
     bundle = await pair_agent.load(ref, [])
     if bundle is None:
         return False
-    await st.put(EXACT_PENDING, ref, {})
+    mark = (await st.find(EXACT_PENDING, ref) or {}).get("retry")
+    state = await st.find(pair_agent.STATE, pair_agent.state_key(ref)) or {}
+    if not mark or state.get("retry") == mark:
+        mark = uuid4().hex[:12]
+    await st.put(EXACT_PENDING, ref, {"retry": mark})
     return True
+
+
+async def progress() -> dict[str, int | dict[str, int]]:
+    """Сколько запомненных покупок на каком шаге сверки. Только коды шагов и количества."""
+    rows = await st.rows(EXACT_PENDING)
+    stages: Counter[str] = Counter()
+    for row in rows:
+        state = await st.find(pair_agent.STATE, pair_agent.state_key(row["id"]))
+        stages[pair_agent.stage_of(state, row.get("retry"))] += 1
+    return {"remembered": len(rows), "stages": dict(sorted(stages.items()))}
