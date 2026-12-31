@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.inbox.clarification import KIND
-from vera_shared.inbox.runtime_rapid import handover, handover_card, owner_reply
+from vera_shared.inbox.runtime_rapid import handover_card, handover_repeat, owner_reply
 from vera_shared.office.intake_common import office_room
 from vera_shared.room.task_events import record_event
 from vera_shared.timeutil import utc_naive_now
@@ -28,7 +28,7 @@ async def hand_over(db: AsyncSession, question: Item, event: EventRow) -> bool:
         return False
     result = {"importance": event.importance or 0, "question": body.get("question"),
               "project": body.get("project"), "_owner_reply_event": reply}
-    repeat = await handover.open_repeat(db, row)
+    repeat = await handover_repeat.open_repeat(db, row)
     task = (repeat.task_id if repeat is not None else
             await handover_card.open_card(db, row, result, handover_card.OWNER))
     if repeat is not None:
