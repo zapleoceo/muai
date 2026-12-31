@@ -17,6 +17,7 @@ import { officePanel } from "./virtual-office-panel.js";
 import { officeReads } from "./virtual-office-reads.js";
 import { officeState, PERSON, short, SOURCE, STATUS, UNKNOWN, when } from "./virtual-office-state.js";
 import { officeStations } from "./virtual-office-stations.js";
+import { arrangeStudio, workshop } from "./virtual-office-workshop.js";
 
 const INTERVAL = 30_000;
 const METRICS = ["total","wait","problems"], QUIET_AT_ZERO = new Set(["wait","problems"]);
@@ -42,13 +43,15 @@ export function virtualOffice(ctx,visible) {
   const closed=closedCards(()=>renderPanel(Date.now()));
   const cells={};
   const shown=()=>root.isConnected&&!content.hidden&&visible();
-  const {select,renderPanel}=officePanel(s,{ctx,panel,closed,cells,floor,media});
+  const {select,renderPanel,arrivals}=officePanel(s,{ctx,panel,closed,cells,floor,media});
+  const studio=workshop(floor,{shown,news,media});
   const {animate,showLinks}=officeMotion(s,{floor,news,air,moved,talked,links});
   const {stationsAt}=officeStations(s);
   const {refresh,presenceChanged}=officeReads(s,{shown,draw,settle,talked});
 
   const collapse=control("Свернуть","collapse",()=>{
     content.hidden=!content.hidden;
+    events.hidden=content.hidden;
     collapse.setAttribute("aria-expanded",String(!content.hidden));
     collapse.textContent=content.hidden?"Развернуть":"Свернуть";
     if (content.hidden) {settle();select(null);}
@@ -56,19 +59,23 @@ export function virtualOffice(ctx,visible) {
   });
   collapse.setAttribute("aria-controls",content.id);
   collapse.setAttribute("aria-expanded","true");
-  const reread=control("Обновить","refresh",()=>refresh(true));
+  const events=control("События","events",()=>select("events",events));
+  events.setAttribute("aria-controls",panel.root.id);
+  events.setAttribute("aria-expanded","false");
+  const reread=control("Обновить","refresh",()=>{arrivals.refresh(true);refresh(true);});
   for (const key of METRICS) {
     const strong=h("strong",{},"—"), el=h("button",{type:"button","data-vo-metric":key,"data-state":"unknown",
       "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key,el)},strong," ",FLOW[key].label);
     cells[key]={strong,el}; metrics.append(el);
   }
-  content.append(h("div",{class:"vo-stage"},metrics,h("div",{class:"vo-map"},floor,links.layer,air.layer),news,legend,status),panel.root);
-  root.append(h("header",{class:"vo-head"},h("h2",{},"Виртуальный офис"),h("div",{class:"vo-controls"},reread,collapse)),content);
-  const motionChanged=()=>{if(media.matches){air.stop();floor.getAnimations({subtree:true}).forEach(a=>a.cancel());}};
+  content.append(h("div",{class:"vo-stage"},metrics,h("div",{class:"vo-map"},floor,links.layer,air.layer,studio.layer),news,legend,status),panel.root);
+  root.append(h("header",{class:"vo-head"},h("h2",{},"Виртуальный офис"),h("div",{class:"vo-controls"},events,reread,collapse)),content);
+  const motionChanged=()=>{if(media.matches||document.hidden)settle();};
   media.addEventListener("change",motionChanged);
+  document.addEventListener("visibilitychange",motionChanged);
 
   /** Сцену не видно: накопленное за это время потом не проигрывается. */
-  function settle() {moved.reset();talked.reset();air.stop();floor.getAnimations({subtree:true}).forEach(a=>a.cancel());}
+  function settle() {moved.reset();talked.reset();air.stop();studio.stop();floor.getAnimations().forEach(a=>a.cancel());}
 
   function draw() {
     const priorHall=floor.querySelector(".vo-hall"), priorCount=s.people.length, priorHeight=priorHall?.getBoundingClientRect().height;
@@ -93,9 +100,10 @@ export function virtualOffice(ctx,visible) {
     }
     s.stations=stationsAt(now);
     floor.style.setProperty("--vo-room-width",(24+180*Math.max(1,Math.min(3,Math.ceil(Math.sqrt(s.people.length)))))+"px");
-    patchChildren(floor,sceneView({stations:s.stations,people:s.people,
+    const snapshot=studio.snapshot(s,now);
+    patchChildren(floor,arrangeStudio(sceneView({stations:s.stations,people:s.people,
       inbox:safeData("inbox"),known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":s.people.length?null:"Сейчас никого нет на связи."},
-    {open:select,routes:(safeData("board")?.items??[]).flatMap(i=>i.public_route?[i.public_route]:[]),openTask:(room,id)=>ctx.task(room,id),openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}).concat(bus),true);
+    {open:select,routes:(safeData("board")?.items??[]).flatMap(i=>i.public_route?[i.public_route]:[]),openTask:(room,id)=>ctx.task(room,id),openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}),snapshot).concat(bus),true);
     const hall=floor.querySelector(".vo-hall");
     if(priorHeight && priorCount!==s.people.length && !media.matches && shown()) {
       const height=hall.getBoundingClientRect().height;
@@ -115,15 +123,19 @@ export function virtualOffice(ctx,visible) {
     status.textContent=doubtful.join(" · ");
     status.hidden=!doubtful.length;
     renderPanel(now);
-    animate(now);
+    // При отставании часов браузера события первого ответа ещё в будущем. Ждём пригодного снимка.
+    const journalAt=utcMs(safeData("activity")?.generated_at);
+    studio.update(s.events && (journalAt===null || journalAt<=now) ? snapshot : {...snapshot,events:null},now);
+    animate(now,media.matches ? [] : snapshot.events);
   }
 
   // Экран закрыт: таймер, отложенный повтор, запросы в пути, полёты, подписка на доску и слушатель движения снимаются.
   const timer=setInterval(()=>{
     if(!root.isConnected){
+      arrivals.destroy();studio.destroy();document.removeEventListener("visibilitychange",motionChanged);
       clearInterval(timer);clearTimeout(s.retry);s.activeRequest?.abort();s.inboxRequest?.abort();air.stop();s.unsub?.();media.removeEventListener("change",motionChanged);
     }else if(shown())refresh();
     else settle();
   },INTERVAL);
-  return {root,refresh,presenceChanged};
+  return {root,refresh,presenceChanged,arrivals};
 }

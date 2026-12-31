@@ -218,11 +218,13 @@ async def test_dashboard_stays_visible_and_updates_under_several_open_windows(se
         await page.mouse.up()
     await browser.window(page, "office").locator(".titlebar").click(position={"x": 1000, "y": 20})
     assert await page.evaluate("document.querySelector('.win.front').dataset.win") == "office"
-    # дашборд под окнами по-прежнему перерисовывается живым событием
-    hint = page.locator("#launcher .now header small")
-    stamp = await hint.inner_text()
+    # Плитки остаются на рабочем столе. Под окнами скрытый журнал не запрашивается.
+    background = []
+    page.on("request", lambda r: background.append(r.url) if "/api/inbox/feed" in r.url or r.url.endswith("/api/activity") else None)
     await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    assert await hint.is_visible() and stamp
+    await page.wait_for_load_state("networkidle")
+    assert await page.locator("#launcher .desk-metrics").is_visible()
+    assert not background
     assert problems == []
 
 

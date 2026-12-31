@@ -28,6 +28,7 @@ async def test_live_events_do_not_start_a_second_read_of_one_kind(served, chromi
     page = await context.new_page()
     await page.goto(f"{served}/console/#summary")
     await browser.view(page, "summary").locator(".ask label").filter(has_text="Выкатить пульт").wait_for()
+    await page.locator(".vo-office [data-vo-control=events]").click()
     cursor = await page.evaluate("""async () => {
       const {store} = await import(new URL('store.js', document.querySelector('script[type=module]').src));
       return (await store.current('tasks')).cursor;

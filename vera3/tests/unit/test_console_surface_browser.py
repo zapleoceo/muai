@@ -22,7 +22,7 @@ async def test_surface_controls(served, chromium, width):
         await ctx.route(re.compile(r"/console/api/studio/"), browser.studio_api)
         page = await ctx.new_page()
         await page.goto(served + "/console/#summary", wait_until="domcontentloaded")
-        await page.locator("#launcher .inbox-feed").wait_for()
+        await page.locator("#launcher .vo-office").wait_for()
         assert await page.evaluate("""() => ['#dock', '#bar', '.desktop', '.desk-grid'].every(selector => {
           const node = document.querySelector(selector);
           return node.scrollWidth <= node.clientWidth;

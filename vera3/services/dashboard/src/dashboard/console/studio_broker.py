@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 import httpx
 from fastapi import HTTPException, Query
 from vera_shared.llm.agent_registry import prepare_payload
+from vera_shared.llm.runtime_activity import runtime_stamp
 from vera_shared.llm.subscription_route import TIER, only_these
 from vera_shared.office.ports.model_gateway import ModelInfo
 from vera_shared.redact_view import redact_view
@@ -268,7 +269,9 @@ async def job_detail(job_id: int, *, cancel: bool = False) -> dict[str, Any]:
     row = await job(job_id)
     if cancel:
         return fields(await request(f"jobs/{job_id}/cancel", post={}), JOB_FIELDS)
-    return {**brief(row), **fields(row, ("provider", "model", "model_served", "tokens_in", "tokens_out", "latency_ms", "run_ms",
+    runtime = runtime_stamp(row.get("labels"))
+    return {**brief(row), **({"runtime": runtime} if runtime else {}),
+            **fields(row, ("provider", "model", "model_served", "tokens_in", "tokens_out", "latency_ms", "run_ms",
                                         "cache_read_tokens", "cache_write_tokens", "cache_in_input", "reasoning_tokens",
                                         "billing_type", "key_tier", "billed_usd", "cost_usd", "error_code")),
             "text": redact_view(row["text"]) if row.get("text") else None}

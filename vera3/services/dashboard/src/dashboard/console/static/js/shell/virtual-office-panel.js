@@ -1,4 +1,5 @@
 /** Панель под сценой: что выбрано, подробности участка, участника или числа и возврат фокуса. */
+import { officeArrivals } from "./virtual-office-arrivals.js";
 import { avatar } from "../portraits.js";
 import { chart, personFacts, stationAvatar, stationFacts, stationName, wordOf } from "./virtual-office-details.js";
 import { pulse as activityOf, linkOf, stateOf } from "./virtual-office-people.js";
@@ -16,7 +17,9 @@ const NO_BOARD = "Неизвестно: доска задач сейчас не�
 export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
   const {safeData,sourceState,nameOf,peopleSources}=s;
 
+  const arrivals = officeArrivals(ctx, panel);
   function mark(id) {
+    panel.root.closest(".vo-office")?.querySelector("[data-vo-control=events]")?.setAttribute("aria-expanded",String(id==="events"));
     for (const [key,{el}] of Object.entries(cells)) el.setAttribute("aria-expanded",String(key===id));
     for (const el of floor.querySelectorAll("[data-vo-station]")) el.setAttribute("aria-expanded",String(el.dataset.voStation===id));
     for (const el of floor.querySelectorAll(".vo-person")) el.setAttribute("aria-expanded",String(PERSON+el.dataset.voPerson===id));
@@ -26,17 +29,20 @@ export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
     s.selected=id;
     if(trigger)s.returnTo=trigger;
     mark(id);
-    closed.reset(); panel.hide(); s.lastSeen=null;
+    closed.reset(); panel.hide(); arrivals.select(id); s.lastSeen=null;
     if(!id){s.returnTo?.focus();return;}
     if(id==="release")closed.load();
     renderPanel(Date.now());
     panel.focus();
-    panel.root.scrollIntoView({block:innerWidth<=1080?"start":"nearest",behavior:media.matches?"instant":"smooth"});
+    // Журнал и шаги обработки приходят после фокуса, под заголовком нужно место для списка.
+    const start = innerWidth <= 1080 || id === "in" || id === "events";
+    panel.root.scrollIntoView({block:start?"start":"nearest",behavior:media.matches?"instant":"smooth"});
   }
 
   const sourceLine=(from,now)=>SOURCE[from]+" · "+(s.data[from]?when(s.data[from].at??s.data[from].readAt):"время неизвестно")+" · "+STATUS[sourceState(from,now)];
   function renderPanel(now) {
     if(!s.selected)return;
+    if(s.selected==="events") return arrivals.events();
     if(FLOW[s.selected])renderFlow(s.selected,now);
     else if(s.selected.startsWith(PERSON))renderPerson(now);
     else renderStation(s.selected,now);
@@ -84,5 +90,5 @@ export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
       title,search:true,jump:()=>ctx.open("office","tasks",group&&{group})});
   }
 
-  return {select,renderPanel};
+  return {select,renderPanel,arrivals};
 }

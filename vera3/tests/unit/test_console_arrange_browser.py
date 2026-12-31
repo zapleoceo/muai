@@ -1,5 +1,5 @@
 # ruff: noqa: F811 - фикстуры браузера берутся из соседнего файла
-"""Значки дока и блоки рабочего стола переставляются мышью и долгим касанием, место запоминается."""
+"""Значки дока переставляются мышью и долгим касанием, место запоминается."""
 from __future__ import annotations
 
 import pytest
@@ -7,7 +7,6 @@ from dashboard.console.pages import STATIC_VERSION
 from test_console_browser import (  # noqa: F401
     chromium,
     open_console,
-    playwright,
     served,
     shot,
 )
@@ -15,7 +14,6 @@ from test_console_browser import (  # noqa: F401
 pytestmark = pytest.mark.asyncio
 DOCK = "() => [...document.querySelectorAll('#dock > button[data-id]')]" \
        ".sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x).map(e => e.dataset.id)"
-TOP = "([a, b]) => document.querySelector(a).getBoundingClientRect().top < document.querySelector(b).getBoundingClientRect().top"
 
 
 async def centre(locator):
@@ -72,47 +70,21 @@ async def test_dock_icons_are_reordered_and_stay(served, chromium, sqlite_db, wi
     await page.context.close()
 
 
-async def test_desktop_blocks_are_reordered_and_stay(served, chromium, sqlite_db):
+async def test_legacy_desktop_order_cannot_revive_widgets_or_reset_the_dock(served, chromium, sqlite_db):
     page, errors = await open_console(chromium, served, 1280)
-    metrics, inbox, now = page.locator(".desk-metrics"), page.locator(".inbox-feed"), page.locator(".now")
-    await inbox.wait_for()
-    pair = [".inbox-feed", ".desk-metrics"]
-    assert not await page.evaluate(TOP, pair)
-    # за текст блока он не тянется: текст выделяется
-    empty = inbox.locator(".feed-empty")
-    await empty.evaluate("el => el.scrollIntoView({block: 'center'})")
-    # Сцена и вопросы над блоком догружаются и сдвигают его: жать можно, когда место перестало меняться. По центру его не закрывает док.
-    await playwright.expect(page.locator(".vo-hall:not([aria-busy])")).to_have_count(1, timeout=15000)
-    box, before = await empty.bounding_box(), None
-    while box != before:
-        await page.wait_for_timeout(400)
-        await empty.evaluate("el => el.scrollIntoView({block: 'center'})")
-        box, before = await empty.bounding_box(), box
-    await page.mouse.move(box["x"] + 20, box["y"] + box["height"] / 2)
-    await page.mouse.down()
-    await page.mouse.move(box["x"] + 200, box["y"] + box["height"] / 2, steps=6)
-    assert not await page.locator(".lifted").count()
-    await page.mouse.up()
-    assert await page.evaluate("getSelection().toString()")
-    await page.evaluate("getSelection().removeAllRanges()")
-    await inbox.locator("header").scroll_into_view_if_needed()
-    await drag(page, inbox.locator("header h2"), metrics, "desk")
-    lifted = await page.locator(".desk-grid .lifted").evaluate(
-        "e => [getComputedStyle(e).zIndex, getComputedStyle(e).backdropFilter]")
-    assert lifted[0] == "20" and "blur" in lifted[1]  # поверх соседей и со стеклом
-    async with page.expect_response("**/api/prefs/desk"):
-        await page.mouse.up()
-    assert await page.evaluate(TOP, pair)
+    await page.wait_for_load_state("networkidle")
+    dock = list(reversed(await page.evaluate(DOCK)))
+    saved = {"desk": {"order": ["inbox-feed", "desk-metrics", "now"]}, "dock": {"order": dock}}
+    writes = []
+    await page.route("**/api/prefs", lambda route: route.fulfill(json={"prefs": saved}))
+    page.on("request", lambda r: writes.append(r.url) if "/api/prefs/" in r.url and r.method != "GET" else None)
     await page.reload()
-    await page.locator(".desk-grid.arranged .inbox-feed.alone").wait_for()
-    await page.locator(".desk-grid.arranged .now.alone").wait_for()
-    assert await page.evaluate(TOP, pair)
-    full = (await metrics.bounding_box())["width"]
-    for block in (inbox, now):  # без пары половинный блок занимает всю ширину
-        assert abs((await block.bounding_box())["width"] - full) < 2
-    await inbox.scroll_into_view_if_needed()
-    await shot(page, "desk-filled")
-    assert not errors
+    await page.locator(f"#dock [data-id='{dock[0]}'][style*='order: 1']").wait_for()
+    assert await page.evaluate(DOCK) == dock
+    assert not await page.locator("#launcher .now, #launcher .inbox-feed, .desk-grid.arranged").count()
+    assert await page.locator(".desk-grid > .desk-metrics").count() == 1
+    assert await page.locator(".desk-grid > .desk-gantt").count() == 1
+    assert not writes and not errors
     await page.context.close()
 
 
@@ -131,11 +103,6 @@ async def test_keyboard_moves_icons_and_tab_follows_the_screen(served, chromium,
         await page.keyboard.press("Tab")
         seen.append(await page.evaluate("document.activeElement.dataset.id"))
     assert seen == after  # обход как на экране
-    header = page.locator(".inbox-feed header")
-    await header.focus()
-    async with page.expect_response("**/api/prefs/desk"):
-        await page.keyboard.press("Control+Shift+ArrowUp")
-    await page.locator(".desk-grid.arranged").wait_for()
     assert not errors
     await page.context.close()
 

@@ -1,0 +1,108 @@
+/* В одном плане. Кадры поз — проекции одной и той же сцены с неподвижной камерой. */
+.vo-office .vo-stage { isolation:isolate }
+.vo-office .vo-scene {
+  --studio-grout:color-mix(in srgb,var(--ink) 6%,transparent);
+  --studio-floor:color-mix(in srgb,#b2aa99 29%,var(--elevated));
+  --studio-well:color-mix(in srgb,#789689 24%,var(--elevated));
+  background:
+    linear-gradient(119deg,#fff1,transparent 35%,#42260407),
+    repeating-linear-gradient(90deg,transparent 0 65px,var(--studio-grout) 65px 66px),
+    repeating-linear-gradient(0deg,transparent 0 65px,var(--studio-grout) 65px 66px),
+    var(--studio-floor);
+  box-shadow:inset 0 0 0 1px var(--line),inset 0 5px 14px #29201312;
+}
+.vo-office .vo-hall { background:var(--studio-well); box-shadow:inset 0 2px 6px #231b0f19; }
+.vo-bench {
+  display:block; position:relative; width:100%; max-width:174px; aspect-ratio:22/19;
+  pointer-events:none; flex:none; margin:auto; isolation:isolate;
+}
+.vo-bench::before { content:""; position:absolute; inset:28% 12% 16%; border-radius:13%; background:#3524132b; filter:blur(5px); }
+.vo-rig { position:absolute; inset:0; background-size:800% 100%; background-position:0 0; background-repeat:no-repeat; }
+.vo-bench[data-actor="0"] .vo-rig { background-image:url("../img/studio-0.webp") }
+.vo-bench[data-actor="1"] .vo-rig { background-image:url("../img/studio-1.webp") }
+.vo-bench[data-actor="2"] .vo-rig { background-image:url("../img/studio-2.webp") }
+.vo-bench[data-actor="3"] .vo-rig { background-image:url("../img/studio-3.webp") }
+.vo-bench[data-mode=work] .vo-rig { background-position-x:14.285714%; }
+.vo-bench[data-mode=free] .vo-rig { filter:saturate(.66) brightness(.9) }
+.vo-bench[data-mode=unknown] .vo-rig { filter:saturate(.32); opacity:.77; }
+.vo-bench[data-mode=work]::after {
+  content:""; position:absolute; left:35%; width:30%; top:20%; height:13%;
+  background:#8ef6ff18; box-shadow:0 3px 12px #74def966; pointer-events:none;
+}
+.vo-scene [data-tray] { position:absolute; display:block; z-index:1; width:12%; height:12%; top:41%; left:13.2%; pointer-events:none; }
+.vo-scene [data-tray=out] { left:74.8% }
+.vo-scene [data-tray=work] { left:30%; top:40%; }
+.vo-scene [data-folder] {
+  position:absolute; border-radius:1px; display:block; inset:3% -2%; background:linear-gradient(#d6ae6a 15%,#f9efd8 16% 95%,#bba381 96%);
+  box-shadow:0 1px 2px #41270966; color:#443824; font:600 8px/1.5 system-ui; text-align:center;
+  font-variant-numeric:tabular-nums; pointer-events:none; width:max-content; min-width:100%;
+}
+.vo-scene [data-folder][data-depth="2"],.vo-scene [data-folder][data-depth="3"] { box-shadow:0 1px #ad996b,0 3px #eee3c7,0 4px 3px #4930006b }
+.vo-scene [data-tray=work] [data-folder] { rotate:-7deg; background-color:#fff; }
+.vo-atelier {
+  grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,137px),1fr));
+  align-items:start; gap:12px 5px; padding:12px 6px 8px; border-top:1px solid var(--line-strong);
+  background:linear-gradient(#38280f05,transparent 14px);
+}
+.vo-role { position:relative; min-width:0; max-width:100%; }
+.vo-role summary { cursor:pointer; display:grid; grid-template-rows:auto auto 1fr; text-align:center; list-style:none; border-radius:10px; padding:3px; }
+.vo-role summary::-webkit-details-marker {display:none}
+.vo-role summary:hover,.vo-role[open] summary {background:color-mix(in srgb,var(--elevated) 65%,transparent)}
+.vo-role summary:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.vo-role b {font-size:var(--fs-s); overflow-wrap:anywhere; color:var(--ink); line-height:1.35}
+.vo-doing, .vo-activity-label {font-size:var(--fs-xs); line-height:1.4; color:var(--ink); opacity:.82; min-width:0; overflow-wrap:anywhere}
+.vo-doing {text-overflow:ellipsis; white-space:nowrap; overflow:hidden}
+.vo-doing::before {content:""; display:inline-block; vertical-align:.07em; width:6px; height:6px; margin-inline-end:5px; border-radius:50%; background:#929897}
+.vo-role[data-state=work] .vo-doing::before {background:#0c9a75; box-shadow:0 0 0 3px #10a07d23}
+.vo-role[data-state=waiting] .vo-doing::before {background:#da9030}
+.vo-job-info {padding:9px; border-radius:8px; background:var(--elevated); font-size:var(--fs-s); overflow-wrap:anywhere; box-shadow:0 2px 8px #0001}
+.vo-role .vo-bench { margin-top:-4%; }
+.vo-office .vo-equipped .vo-furniture { display:block; width:100%; max-width:146px; height:auto; position:relative; margin:auto; }
+.vo-equipped .vo-furniture > .vo-art,.vo-equipped .vo-table>.vo-laptop { display:none; }
+.vo-equipped .vo-furniture .portrait {position:absolute; top:2px; left:0; --portrait:24px;}
+.vo-equipped .vo-furniture .vo-stack {right:3%; bottom:5%; transform-origin:bottom right; scale:.58}
+.vo-office .vo-person.vo-equipped .vo-table {display:grid; grid-template-columns:minmax(0,1fr); gap:0; padding:0; margin:0; min-height:0; width:100%; background:none; box-shadow:none;}
+.vo-equipped .vo-table::before,.vo-equipped .vo-table::after {display:none}
+.vo-equipped .vo-table .vo-stack { position:absolute; left:1%; bottom:15%; transform-origin:bottom left; scale:.58 }
+.vo-office .vo-equipped .vo-plate {position:static; text-align:center; width:100%; font-size:var(--fs-xs);color:var(--ink); background:none;}
+.vo-person .vo-activity-label {grid-column:1/-1;text-align:center;}
+@media(max-width:620px){
+  .vo-atelier {grid-template-columns:repeat(2,minmax(0,1fr)); padding-inline:0}
+  .vo-atelier .vo-bench {max-width:160px}
+}
+.vo-office .vo-controls {flex-wrap:wrap; max-width:100%}
+.vo-office .vo-equipped .vo-plate {translate:none; left:auto; max-width:100%; justify-self:center}
+.vo-office .vo-scene .vo-station.vo-equipped {
+  background:none; border-color:transparent; box-shadow:none;
+  justify-content:flex-start; padding-inline:2px;
+}
+.vo-office .vo-equipped .vo-furniture {margin:0 auto; flex:none;}
+.vo-office .vo-scene .vo-station.vo-equipped:hover {background:var(--surface)}
+.vo-office .vo-scene .vo-station.vo-equipped[aria-expanded=true] {outline:2px solid var(--accent); outline-offset:-2px;}
+.vo-office .vo-hall {border:0; border-radius:0; padding:10px 8px; box-shadow:inset 0 3px 10px #18130915}
+.vo-office .vo-desks {justify-content:center; gap:12px; margin:0 auto}
+.vo-office .vo-desks li {width:100%; justify-self:center}
+.vo-bench[data-depot] {background-size:contain; background-repeat:no-repeat;}
+.vo-bench[data-depot="in"] {background-image:url("../img/depot-in.webp")}
+.vo-bench[data-depot="queue"] {background-image:url("../img/depot-queue.webp")}
+.vo-bench[data-depot="release"] {background-image:url("../img/depot-release.webp")}
+.vo-office .vo-equipped .vo-furniture .vo-stack {display:none}
+.vo-bench[data-depot]::before {z-index:-1}
+.vo-office .vo-rig.vo-enter {background-size:1300% 100%; animation:none}
+.vo-bench[data-actor="0"] .vo-rig.vo-enter {background-image:url("../img/arrival-0.webp")}
+.vo-bench[data-actor="1"] .vo-rig.vo-enter {background-image:url("../img/arrival-1.webp")}
+.vo-bench[data-actor="2"] .vo-rig.vo-enter {background-image:url("../img/arrival-2.webp")}
+.vo-bench[data-actor="3"] .vo-rig.vo-enter {background-image:url("../img/arrival-3.webp")}
+@media(prefers-reduced-motion:no-preference) {
+ .vo-office:has(.vo-content:not([hidden])) .vo-bench[data-mode=work] .vo-rig:not(.vo-enter) {
+   animation:vo-typing 8s steps(1,end) infinite;
+ }
+ .vo-office .vo-bench[data-actor="0"] .vo-rig {animation-delay:-2s}
+ .vo-office .vo-bench[data-actor="1"] .vo-rig {animation-delay:-5s}
+ .vo-office .vo-bench[data-actor="2"] .vo-rig {animation-delay:-3s}
+}
+@keyframes vo-typing {
+  0%,6%,11%,16%,43%,49%,63%,70%,100% {background-position-x:14.285714%}
+  4%,9%,41%,46%,60%,66% {background-position-x:28.571429%}
+  7%,13%,48%,62%,68% {background-position-x:42.857143%}
+}

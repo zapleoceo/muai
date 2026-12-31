@@ -12,13 +12,13 @@ body {
   backdrop-filter:var(--glass-blur);
 }
 .win, #popover, #toast, .signin main, body>dialog,
-.desktop :is(.vo-office,.server-load,.desk-metrics,.now,.desk-gantt,.desk-actions,.inbox-feed) {
+.desktop :is(.vo-office,.server-load,.desk-metrics,.desk-gantt,.desk-actions) {
   background:var(--glass);
   border-color:var(--line);
   box-shadow:var(--glass-shine),var(--shadow);
 }
 /* Widgets have only the smooth wallpaper behind them: a blur would not show, but it halves the frame rate of the scroll. */
-.desktop :is(.vo-office,.server-load,.desk-metrics,.now,.desk-gantt,.desk-actions,.inbox-feed) {
+.desktop :is(.vo-office,.server-load,.desk-metrics,.desk-gantt,.desk-actions) {
   border-radius:var(--radius-widget);
 }
 /* The bar and the dock keep one look in both themes: they lie on the wallpaper. */
@@ -58,7 +58,6 @@ h1,h2,h3 { text-wrap:pretty; }
   padding-inline:0;
   border:0;
 }
-.desk-side .tile:where(div,section) { background:transparent; border:0; box-shadow:none; }
 @media (hover:hover) and (prefers-reduced-motion:no-preference) {
   :is(.item,.plain,.primary,.tool,.tabs button,#bar button,.kit-table tr,input,select,textarea) {
     transition:background-color var(--dur-fast) ease,color var(--dur-fast) ease,box-shadow var(--dur-fast) ease,border-color var(--dur-fast) ease;

@@ -920,24 +920,20 @@ async def test_desktop_has_no_task_board_and_ignores_the_saved_area(served, chro
     assert not await page.locator("#launcher").get_by_role("group", name="Область").count()
     assert not [url for url in asked if url.endswith("/api/stuck")]
     # The dashboard can refresh between Playwright calls. Compare positions in a single layout.
-    widgets = [".inbox-feed", ".now", ".desk-actions", ".vo-office", ".desk-gantt"]
+    assert not await page.locator("#launcher .inbox-feed, #launcher .now, #launcher .vo-arrivals").count()
+    assert not [url for url in asked if "/api/inbox/feed" in url or url.endswith(("/api/activity", "/views/inbox-feed.js"))]
+    widgets = [".desk-actions", ".vo-office", ".desk-metrics", ".desk-gantt"]
     for selector in widgets:
         await page.locator(f"#launcher {selector}").wait_for(state="visible")
-    inbox, events, asks, office, gantt = await page.locator("#launcher").evaluate(
+    asks, office, metrics, gantt = await page.locator("#launcher").evaluate(
         """(root, selectors) => selectors.map(s => root.querySelector(s).getBoundingClientRect().toJSON())""",
         widgets,
     )
-    assert all(box["width"] > 0 and box["height"] > 0 for box in (inbox, events, asks, office, gantt))
+    assert all(box["width"] > 0 and box["height"] > 0 for box in (asks, office, metrics, gantt))
     # Вопрос владельцу стоит выше всего остального на столе.
     assert asks["y"] + asks["height"] <= office["y"]
-    if width > 850:
-        assert abs(inbox["y"] - events["y"]) <= 1
-        assert inbox["x"] >= events["x"] + events["width"]
-        # На месте убранного виджета не остаётся пустой строки.
-        assert 0 <= events["y"] - (gantt["y"] + gantt["height"]) <= 20
-    else:
-        assert inbox["y"] >= events["y"] + events["height"]
-        assert inbox["x"] + inbox["width"] <= width
+    assert office["y"] + office["height"] <= metrics["y"]
+    assert 0 <= gantt["y"] - (metrics["y"] + metrics["height"]) <= 20
     assert await no_sideways_scroll(page)
     await shot(page, f"desktop-{width}")
     await go(page, "office", "tasks")
@@ -997,7 +993,7 @@ async def test_answer_in_the_summary_clears_the_question(served, chromium):
     await summary.get_by_label("Ответ").fill("my.zapleo.com")
     await summary.get_by_role("button", name="Ответить").click()
     await summary.locator(".desk-actions").wait_for(state="detached")
-    assert await page.locator("#launcher .inbox-feed").is_visible()
+    assert await page.locator("#launcher .vo-office").is_visible()
     assert problems == []
 
 

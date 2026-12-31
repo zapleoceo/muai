@@ -49,14 +49,15 @@ async def due() -> None:
 
 async def poll(row: st.Row) -> None:
     result = await studio_broker.job_detail(row["jobs"][-1])
+    note = {"runtime": result["runtime"]} if result.get("runtime") else None
     if result.get("status") == "done":
-        await save_receipt("vera-studio", row["jobs"][-1], result, agent=result.get("agent"))
+        await save_receipt("vera-studio", row["jobs"][-1], result, agent=result.get("agent"), note=note)
         if row.get("plan") == "architect-review":
             await engine.finish_review(row, result.get("text") or "", row["jobs"])
         else:
             await engine.advance(row)
     elif result.get("status") in ("cancelled", "failed", "error"):
-        await save_receipt("vera-studio", row["jobs"][-1], result, agent=result.get("agent"), success=False)
+        await save_receipt("vera-studio", row["jobs"][-1], result, agent=result.get("agent"), success=False, note=note)
         if (result.get("status") != "cancelled" and result.get("error_code") == "quota_exhausted"):
             if not row.get("model_retry"):
                 message, seconds = role_worker.quota_wait(result)

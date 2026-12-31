@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import pytest
+import test_console_browser as browser
 from test_console_live_store_browser import chromium, new_page, served  # noqa: F401
 
+expect = browser.playwright.expect
 pytestmark = pytest.mark.asyncio
 
 
@@ -20,7 +22,8 @@ async def test_events_inside_the_pause_give_one_read_at_its_end(served, chromium
         await page.wait_for_load_state("networkidle")
 
     await page.goto(f"{served}/console/")
-    await expect(page.locator("#launcher .desk-timeline li").first).to_be_visible()
+    await page.locator(".vo-office [data-vo-control=events]").click()
+    await expect(page.locator("#launcher [data-vo-department-detail=events] .vo-dept-leases li").first).to_be_visible()
     await page.wait_for_load_state("networkidle")
     assert asked.count("desktop/gantt") == asked.count("sla") == 1
 
