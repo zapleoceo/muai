@@ -65,6 +65,7 @@ function detail(key, section, title, mount, task = null) {
   root.classList.add("ov");
   root.dataset.card = key;
   const view = mount(root);
+  w.trackLoading(view.ready);
   cards.set(root, {key, view, task});
   if (task && !w.ready) loadRelatedBoard(w, root, view);
   mark();
@@ -97,15 +98,17 @@ async function refreshCard() {
   const covered = front?.max || matchMedia("(max-width: 850px)").matches;
   const visible = [front, ...[...desk.windows.values()].filter(w => !covered && w !== front)]
     .filter(w => w && !w.el.hidden);
-  const opened = visible.map(w => shownCard(w.panel)).filter(Boolean);
+  const opened = visible.map(w => [w, shownCard(w.panel)]).filter(([, card]) => card);
   // The stream carries no card key. Read displayed cards now, not after a
   // potentially slow queue response; other cached cards remain untouched.
   // Invalidate before starting the reads so two inspectors can coalesce.
-  for (const card of opened) {
+  for (const [, card] of opened) {
     if (card.task) invalidateTask(card.task.room, card.task.taskId);
   }
   let ok = true;
-  for (const card of opened) if ((await card.view.refresh({ keepInput: true })) === false) ok = false;
+  for (const [w, card] of opened) {
+    if ((await w.trackLoading(card.view.refresh({ keepInput: true }))) === false) ok = false;
+  }
   return ok;
 }
 
