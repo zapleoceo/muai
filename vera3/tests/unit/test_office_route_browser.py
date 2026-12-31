@@ -6,12 +6,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 import test_console_browser as browser
-from playwright.async_api import expect
 from test_virtual_office_browser import _open
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
 
+expect = browser.playwright.expect
 served = browser.served
 chromium = browser.chromium
 
@@ -19,33 +19,55 @@ chromium = browser.chromium
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [390, 1280])
 async def test_routes_in_both_windows(served, chromium, width):
-    page, errors = await _open(chromium, served, width, {"inbox_error": False, "undecided": 14, "pending_undecided": 3, "waiting_decision": 11, "scope_board": True,
-                                                       "new_event": {"id": "w", "task_id": "FIXTURE-SAME"}})
+    page, errors = await _open(chromium, served, width, {
+        "inbox_error": False, "undecided": 14, "pending_undecided": 3, "waiting_decision": 11, "scope_board": True,
+        "new_event": {"id": "w", "task_id": "FIXTURE-SAME", "title": "WORK_ROW_SENTINEL"},
+    })
     try:
-        for selector in ("#launcher", ".ag-routes"):
-            if selector == ".ag-routes":
-                await page.evaluate("location.hash='agents-live'")
-            route = page.locator(selector + " .or-live")
-            await expect(route.locator(".or-in strong")).to_have_text("3")
-            await expect(route.locator(".or-in")).to_contain_text("Ждут решения: 11")
-            await expect(route.locator(".or-finance .or-title strong")).to_have_text("1")
-            await expect(route.locator(".or-development strong")).to_have_text("2")
-            await expect(route.locator(".or-last")).to_contain_text("передал")
-            await route.locator(".or-dev").click()
-            await expect(route.locator(".or-list")).to_contain_text("WORK_ROW_SENTINEL")
-            await expect(route.locator(".or-list")).not_to_contain_text("PERSONAL_ROW_SENTINEL")
-            await route.locator(".or-finance").click()
-            await expect(route.locator(".or-list")).to_contain_text("Нет открытых карточек для общей карты")
-            await expect(route).not_to_contain_text("PERSONAL_ROW_SENTINEL")
-            await expect(route).not_to_contain_text("other-fixture")
-            await route.locator(".or-list").get_by_text("Закрыть", exact=True).click()
-            await route.locator(".or-worker0").click()
-            await expect(route.locator(".or-list")).to_contain_text("WORK_ROW_SENTINEL")
-            await route.locator(".or-send").click()
-            await expect(route.locator(".or-list")).to_contain_text("нет назначенных исходящих")
-            await route.locator(".or-send").click()
-            assert await browser.no_sideways_scroll(page)
-            await browser.shot(page, f"office-route-{width}-{selector[1:]}")
+        office = page.locator("#launcher .vo-office")
+        await expect(office).to_have_count(1)
+        await expect(page.locator("#launcher .or-live")).to_have_count(0)
+        entry = office.locator("[data-vo-station=in]")
+        await expect(entry.locator(".vo-plaque strong")).to_have_text("3")
+        await expect(entry).to_contain_text("Ждут решения: 11")
+        await expect(office.locator(".vo-hall h3 strong")).to_have_text("2")
+        await expect(office.locator("[data-vo-station=finance]")).to_be_visible()
+        await expect(office.locator(".vo-bus .vo-feed button").first).to_contain_text("передал")
+        await expect(office.locator(".vo-bus .vo-feed button").first).to_contain_text("WORK_ROW_SENTINEL")
+        # Одинаковый номер в двух комнатах не даёт доступа ко второй карточке.
+        shared = office.locator('[data-vo-card="FIXTURE-SAME"]')
+        await expect(shared).to_have_count(1)
+        await expect(shared).to_have_attribute("title", re.compile(r"^main .*WORK_ROW_SENTINEL"))
+        await expect(office.locator("[data-place=finance] [data-vo-card]")).to_have_count(0)
+        await expect(office.locator('[data-vo-card="FIXTURE-DUET"]')).to_have_count(0)
+        await office.locator(".vo-person", has_text="WORK_ROW_SENTINEL").click()
+        await expect(office.locator("#vo-dept-detail .vo-card")).to_contain_text("WORK_ROW_SENTINEL")
+        await office.locator("[data-vo-control=department-close]").click()
+        assert await browser.no_sideways_scroll(page)
+        await browser.shot(page, f"office-route-{width}-launcher")
+
+        await page.evaluate("location.hash='agents-live'")
+        route = browser.window(page, "team").locator(".ag-routes .or-live")
+        await expect(route.locator(".or-in strong")).to_have_text("3")
+        await expect(route.locator(".or-in")).to_contain_text("Ждут решения: 11")
+        await expect(route.locator(".or-finance .or-title strong")).to_have_text("1")
+        await expect(route.locator(".or-development strong")).to_have_text("2")
+        await expect(route.locator(".or-last")).to_contain_text("передал")
+        await route.locator(".or-dev .or-title").click()
+        await expect(route.locator(".or-list")).to_contain_text("WORK_ROW_SENTINEL")
+        await expect(route.locator(".or-list")).not_to_contain_text("PERSONAL_ROW_SENTINEL")
+        await route.locator(".or-finance").click()
+        await expect(route.locator(".or-list")).to_contain_text("Нет открытых карточек для общей карты")
+        await expect(route).not_to_contain_text("PERSONAL_ROW_SENTINEL")
+        await expect(route).not_to_contain_text("other-fixture")
+        await route.locator(".or-list").get_by_text("Закрыть", exact=True).click()
+        await route.locator(".or-worker0").click()
+        await expect(route.locator(".or-list")).to_contain_text("WORK_ROW_SENTINEL")
+        await route.locator(".or-send").click()
+        await expect(route.locator(".or-list")).to_contain_text("нет назначенных исходящих")
+        await route.locator(".or-send").click()
+        assert await browser.no_sideways_scroll(page)
+        await browser.shot(page, f"office-route-{width}-ag-routes")
         assert not errors
     finally:
         await page.context.close()
@@ -158,22 +180,20 @@ async def test_waiting_matches_both_widget_counts_and_lists(served, chromium):
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "scope_board": True,
                                                        "routes": {"**/console/api/queue/board": board}})
     try:
-        route = page.locator("#launcher .or-live")
         office = page.locator("#launcher .vo-office")
-        upper = route.locator(".or-waiting")
-        lower = office.locator("[data-vo-metric=wait]")
-        await expect(upper).to_have_text("Ждут · 6")
-        await expect(lower.locator("strong")).to_have_text("6")
+        waiting = office.locator("[data-vo-metric=wait]")
+        await expect(waiting.locator("strong")).to_have_text("6")
         await expect(office.locator("[data-vo-metric=problems] strong")).to_have_text("2")
-        await upper.click()
-        assert await route.locator(".or-list .or-subject").all_text_contents() == [i["title"] for i in wanted]
-        await expect(route).not_to_contain_text("WAIT_PRIVATE")
-        await lower.click()
-        lower_list = office.locator(".vo-card")
-        await expect(lower_list).to_have_count(6)
-        for item in wanted:
-            await expect(lower_list.filter(has_text=item["title"])).not_to_have_count(0)
-        await expect(lower_list.filter(has_text="NOT_")).to_have_count(0)
+        await waiting.click()
+        # Владелец видит все шесть, в том числе личную. Общая карта получает лишь её вклад в счётчик.
+        await expect(office.locator(".vo-card > span")).to_have_text([item["title"] for item in [*wanted, private]])
+        await expect(office.locator('[data-vo-card="WAIT_PRIVATE"]')).to_have_count(0)
+        await page.evaluate("location.hash='agents-live'")
+        route = browser.window(page, "team").locator(".ag-routes .or-live")
+        await expect(route.locator(".or-waiting")).to_have_text("Ждут · 6")
+        await route.locator(".or-waiting").click()
+        await expect(route.locator(".or-list .or-subject")).to_have_text([i["title"] for i in wanted])
+        assert "WAIT_PRIVATE" not in await route.inner_html()
         assert not errors
     finally:
         await page.context.close()
@@ -209,24 +229,33 @@ async def test_shared_route_uses_privacy_mark_in_server_projection(served, chrom
         assert cards[private]["public_route"] is None and transfers[private]["public_route"] is None
         projected = {"room": "main", "task_id": public, "title": "PUBLIC_ROUTE_SENTINEL"}
         assert cards[public]["public_route"] == projected == transfers[public]["public_route"]
-        route = page.locator("#launcher .or-live")
+        office = page.locator("#launcher .vo-office")
+        public_link = office.locator(f'[data-vo-card="{public}"]')
+        await expect(public_link).to_have_attribute("aria-label", re.compile("PUBLIC_ROUTE_SENTINEL"))
+        await expect(office.locator(f'[data-vo-card="{private}"]')).to_have_count(0)
+        bus = office.locator(".vo-bus")
+        public_transfer = bus.get_by_role("button").filter(has_text="PUBLIC_ROUTE_SENTINEL")
+        await expect(public_transfer).to_have_count(1)
+        projection = await office.locator(".vo-bus, .vo-card-numbers").evaluate_all(
+            "nodes => nodes.map(node => node.outerHTML).join('')")
+        for hidden in ("PRIVATE_ROUTE_SENTINEL", private, "private-seat"):
+            assert hidden not in projection
+        for link in (public_link, public_transfer):
+            await link.click()
+            await expect(page.locator(f"[data-card='task:main:{public}']")).to_be_visible()
+            await page.locator(".inspector[open]").get_by_label("Закрыть карточку").click()
+            await page.evaluate("location.hash='summary'")
+            await browser.window(page, "office").wait_for(state="hidden")
+
+        # The shared route lives on the Agents page and uses officeOpen(section, params).
+        await page.evaluate("location.hash='agents-live'")
+        agents = browser.window(page, "team")
+        route = agents.locator(".ag-routes .or-live")
         await expect(route.locator(".or-last")).to_contain_text("PUBLIC_ROUTE_SENTINEL")
         await route.locator(".or-dev .or-title").click()
         await expect(route.locator(".or-list")).to_contain_text("PUBLIC_ROUTE_SENTINEL")
         for hidden in ("PRIVATE_ROUTE_SENTINEL", private, "private-seat"):
             assert hidden not in await route.inner_html()
-        await route.locator(".or-list").get_by_text("PUBLIC_ROUTE_SENTINEL", exact=True).click()
-        await expect(page.locator(f"[data-card='task:main:{public}']")).to_be_visible()
-        await page.locator(".inspector[open]").get_by_label("Закрыть карточку").click()
-
-        # The embedded route is the primary route on the Agents page. Its mount
-        # receives officeOpen(section, params), not the desktop widget context.
-        await page.evaluate("location.hash='agents-live'")
-        agents = browser.window(page, "team")
-        route = agents.locator(".ag-routes .or-live")
-        # The center contains the separate worker buttons; use the actual
-        # Development title, just as on the desktop route above.
-        await route.locator(".or-dev .or-title").click()
         await route.locator(".or-list").get_by_text("PUBLIC_ROUTE_SENTINEL", exact=True).click()
         await expect(agents.locator(f"[data-card='task:main:{public}']")).to_be_visible()
         await page.wait_for_url(f"**/#task:main:{public}")

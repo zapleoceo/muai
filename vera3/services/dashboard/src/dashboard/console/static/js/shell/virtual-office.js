@@ -3,7 +3,7 @@ import { h } from "../dom.js";
 import { utcMs } from "../format.js";
 import { patchChildren } from "../patch.js";
 import { learnModels } from "../portraits.js";
-import { mapData, moveTracker, stationOf, talkTracker } from "./virtual-office-model.js";
+import { cardKey, mapData, moveTracker, stationOf, talkTracker } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
 import { LOAD, loadMark } from "./virtual-office-details.js";
 import { officePeople, roleCalls } from "./virtual-office-people.js";
@@ -110,12 +110,16 @@ export function virtualOffice(ctx,visible) {
       if(height!==priorHeight)hall.animate([{height:priorHeight+"px"},{height:height+"px"}],{duration:320,easing:"ease-out"});
     }
     showLinks();
-    const recent=s.transfers.slice(0,NEWS);
+    const rows=new Map((safeData("board")?.items??[]).map(i=>[cardKey(i.room,i.task_id),i]));
+    const recent=s.transfers.filter(e=>{
+      const r=e.public_route, row=rows.get(cardKey(e.room,e.task_id));
+      return r && r.room===e.room && r.task_id===e.task_id && (!row||row.public_route);
+    }).slice(0,NEWS);
     feedInfo.textContent=pending("activity")?"":!s.events?"Передачи: "+UNKNOWN+".":recent.length?"":"За неделю передач не было.";
     air.keep();
     patchChildren(feed,recent.map(e=>h("li",{"data-key":e.id},h("button",{type:"button",onclick:()=>ctx.task(e.room,e.task_id)},
       h("span",{},sayEvent(e,nameOf)),
-      h("small",{},e.task_id),
+      h("small",{},e.public_route.title || e.task_id),
       h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},short.format(utcMs(e.at)))))),true);
     const doubtful=["board","inbox","agents"].filter(k=>!["fresh","loading"].includes(sourceState(k,now))).map(k=>`${SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);
     const boardAt=s.data.board?.at??s.data.board?.readAt;

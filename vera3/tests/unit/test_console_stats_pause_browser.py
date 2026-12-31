@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import pytest
-import test_console_browser as browser
 from test_console_live_store_browser import chromium, new_page, served  # noqa: F401
 
-expect = browser.playwright.expect
 pytestmark = pytest.mark.asyncio
 
 

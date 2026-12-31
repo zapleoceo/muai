@@ -17,7 +17,7 @@ article { height:140px; display:flex; align-items:center; justify-content:space-
 aside { width:44px; height:28px; background:#b99469; }
 aside span { display:block; width:100%; height:100%; background:#f3e4c9; }
 </style>
-<main><section></section></main>
+<main><section><div class="vo-hall" style="position:absolute;inset:172px 0 auto;height:16px"></div></section></main>
 """
 START = """
 async () => {
@@ -87,6 +87,13 @@ async def test_courier_stops_at_inbox_until_acceptance(studio):
     assert await studio.evaluate("folder().textContent") == "№47"
     assert await studio.evaluate("poses") == [["a", "out"]]
     assert await studio.locator("[data-courier-held]").count() == 2
+    # Рельс пересекает пустой зал поперёк, не идёт вдоль надписи о свободных местах.
+    assert await studio.evaluate("""() => {
+      const rail=document.querySelector(".vo-mail-track path");
+      const points=Array.from({length:Math.floor(rail.getTotalLength())},(_,i)=>rail.getPointAtLength(i));
+      const xs=points.filter(p=>Math.abs(p.y-180)<2).map(p=>p.x);
+      return xs.length>0 && Math.max(...xs)-Math.min(...xs)<8;
+    }""")
     assert await studio.evaluate("seek(.5)") != await center(studio, "d", "in")
     assert await studio.evaluate("seek(1)") == await center(studio, "d", "in")
     await studio.evaluate("finish()")

@@ -1,9 +1,9 @@
 /* В одном плане. Кадры поз — проекции одной и той же сцены с неподвижной камерой. */
 .vo-office .vo-stage { isolation:isolate }
 .vo-office .vo-scene {
-  --studio-grout:color-mix(in srgb,var(--ink) 6%,transparent);
-  --studio-floor:color-mix(in srgb,#b2aa99 29%,var(--elevated));
-  --studio-well:color-mix(in srgb,#789689 24%,var(--elevated));
+  --studio-grout:color-mix(in srgb,var(--ink) 3%,transparent);
+  --studio-floor:color-mix(in srgb,#807563 17%,var(--elevated));
+  --studio-well:color-mix(in srgb,#7296a9 17%,var(--elevated));
   background:
     linear-gradient(119deg,#fff1,transparent 35%,#42260407),
     repeating-linear-gradient(90deg,transparent 0 65px,var(--studio-grout) 65px 66px),
@@ -40,8 +40,8 @@
 .vo-scene [data-folder][data-depth="2"],.vo-scene [data-folder][data-depth="3"] { box-shadow:0 1px #ad996b,0 3px #eee3c7,0 4px 3px #4930006b }
 .vo-scene [data-tray=work] [data-folder] { rotate:-7deg; background-color:#fff; }
 .vo-atelier {
-  grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,137px),1fr));
-  align-items:start; gap:12px 5px; padding:12px 6px 8px; border-top:1px solid var(--line-strong);
+  grid-area:atelier; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,137px),1fr));
+  align-items:start; gap:12px 5px; padding:12px 6px 8px; border-top:1px solid var(--line);
   background:linear-gradient(#38280f05,transparent 14px);
 }
 .vo-role { position:relative; min-width:0; max-width:100%; }
@@ -74,7 +74,7 @@
 .vo-office .vo-equipped .vo-plate {translate:none; left:auto; max-width:100%; justify-self:center}
 .vo-office .vo-scene .vo-station.vo-equipped {
   background:none; border-color:transparent; box-shadow:none;
-  justify-content:flex-start; padding-inline:2px;
+  grid-template-columns:minmax(0,1fr); justify-content:flex-start; padding-inline:2px;
 }
 .vo-office .vo-equipped .vo-furniture {margin:0 auto; flex:none;}
 .vo-office .vo-scene .vo-station.vo-equipped:hover {background:var(--surface)}
@@ -88,21 +88,74 @@
 .vo-bench[data-depot="release"] {background-image:url("../img/depot-release.webp")}
 .vo-office .vo-equipped .vo-furniture .vo-stack {display:none}
 .vo-bench[data-depot]::before {z-index:-1}
-.vo-office .vo-rig.vo-enter {background-size:1300% 100%; animation:none}
-.vo-bench[data-actor="0"] .vo-rig.vo-enter {background-image:url("../img/arrival-0.webp")}
-.vo-bench[data-actor="1"] .vo-rig.vo-enter {background-image:url("../img/arrival-1.webp")}
-.vo-bench[data-actor="2"] .vo-rig.vo-enter {background-image:url("../img/arrival-2.webp")}
-.vo-bench[data-actor="3"] .vo-rig.vo-enter {background-image:url("../img/arrival-3.webp")}
+.vo-bench[data-actor="0"] .vo-rig {--vo-arrival:url("../img/arrival-0.webp")}
+.vo-bench[data-actor="1"] .vo-rig {--vo-arrival:url("../img/arrival-1.webp")}
+.vo-bench[data-actor="2"] .vo-rig {--vo-arrival:url("../img/arrival-2.webp")}
+.vo-bench[data-actor="3"] .vo-rig {--vo-arrival:url("../img/arrival-3.webp")}
 @media(prefers-reduced-motion:no-preference) {
- .vo-office:has(.vo-content:not([hidden])) .vo-bench[data-mode=work] .vo-rig:not(.vo-enter) {
-   animation:vo-typing 8s steps(1,end) infinite;
+ .vo-office:has(.vo-content:not([hidden])) .vo-bench[data-mode=work] .vo-rig {
+   animation:vo-typing 8s steps(1,end) var(--offset,0s) infinite;
  }
- .vo-office .vo-bench[data-actor="0"] .vo-rig {animation-delay:-2s}
- .vo-office .vo-bench[data-actor="1"] .vo-rig {animation-delay:-5s}
- .vo-office .vo-bench[data-actor="2"] .vo-rig {animation-delay:-3s}
+ .vo-office .vo-bench[data-actor="0"] .vo-rig {--offset:-2s}
+ .vo-office .vo-bench[data-actor="1"] .vo-rig {--offset:-5s}
+ .vo-office .vo-bench[data-actor="2"] .vo-rig {--offset:-3s}
 }
 @keyframes vo-typing {
   0%,6%,11%,16%,43%,49%,63%,70%,100% {background-position-x:14.285714%}
   4%,9%,41%,46%,60%,66% {background-position-x:28.571429%}
   7%,13%,48%,62%,68% {background-position-x:42.857143%}
+}
+
+.vo-office .vo-scene {
+ grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:auto;
+ grid-template-areas:"in dispatch pm queue check release" "hall hall hall service service service" "atelier atelier atelier atelier atelier atelier" "bus bus bus bus bus bus";
+ gap:12px; padding:10px;
+}
+.vo-office .vo-scene .vo-hall {width:100%; justify-self:center; align-self:stretch}
+.vo-office .vo-scene .vo-service {padding:10px 0; border-top:1px solid var(--line); }
+.vo-office .vo-way,.vo-office .vo-plant {display:none}
+.vo-office .vo-bus {border-top:1px solid var(--line)}
+.vo-office .vo-card-numbers {justify-content:center}
+.vo-office .vo-activity-label {min-height:1.4em;}
+.vo-office .vo-scene .vo-equipped {align-content:start}
+@media(max-width:940px) {
+ .vo-office .vo-scene {grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier" "bus bus bus"; }
+}
+@media(max-width:620px) {
+ .vo-office .vo-scene {grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier" "bus bus"; gap:8px; padding:6px;}
+ .vo-office .vo-scene .vo-place .vo-station {display:flex; flex-direction:column; align-items:center;text-align:center;}
+ .vo-office .vo-scene .vo-place .vo-plaque {margin:0;}
+ .vo-office .vo-scene .vo-service {grid-template-columns:repeat(2,minmax(0,1fr));}
+ .vo-office .vo-scene .vo-desks {grid-template-columns:repeat(auto-fit,minmax(min(134px,100%),1fr)); }
+}
+
+.vo-office .vo-scene .vo-station .vo-furniture {width:100%;max-width:164px}
+.vo-office .vo-person.vo-equipped .vo-table .vo-stack {display:none}
+.vo-office .vo-current {justify-items:center; min-height:40px; align-content:start; color:var(--muted)}
+.vo-office .vo-hall {border-radius:10px}
+.vo-office .vo-person.vo-equipped {grid-template-columns:48px minmax(0,1fr); gap:2px; align-content:start; --portrait:32px}
+.vo-office .vo-person.vo-equipped .vo-person-text {min-width:0; overflow-wrap:anywhere}
+.vo-office .vo-person.vo-equipped .vo-person-doing {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.vo-office .vo-scene .vo-service {align-content:center; border-radius:10px; background:linear-gradient(130deg,#c49b6220,#ab864d09)}
+.vo-office .vo-equipped .vo-table {max-width:100%}
+.vo-office .vo-hall:has(.vo-desks li:nth-child(4)) {grid-column:1/-1}
+.vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm queue check release" "hall hall hall hall hall hall" "service service service service service service" "atelier atelier atelier atelier atelier atelier" "bus bus bus bus bus bus"}
+@media(max-width:940px) {
+ .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch pm" "queue check release" "hall hall hall" "service service service" "atelier atelier atelier" "bus bus bus"}
+}
+@media(max-width:620px) {
+ .vo-office .vo-scene:has(.vo-desks li:nth-child(4)) {grid-template-areas:"in dispatch" "pm queue" "check release" "hall hall" "service service" "atelier atelier" "bus bus"}
+ .vo-office .vo-person.vo-equipped {grid-template-columns:1fr; justify-items:center; text-align:center}
+ .vo-office .vo-scene .vo-service [data-place=watch] {grid-column:1/-1}
+}
+.vo-office .vo-scene .vo-place > .vo-card-numbers {display:flex;min-height:24px}
+.vo-office .vo-scene .vo-place > .vo-station {min-height:0}
+.vo-office .vo-service {align-self:stretch}
+.vo-office .vo-person-face .vo-tasks {display:flex; flex-wrap:wrap; max-width:100%; justify-content:center}
+.vo-office .vo-person-face {min-width:0; max-width:100%; align-items:center; justify-items:center}
+.vo-office .vo-scene .vo-station .vo-tasks {min-height:14px}
+.vo-office .vo-scene .vo-station .vo-activity-label {min-height:16px}
+.vo-scene [data-tray=out] [data-folder] {
+  inset:auto 0 0; border-left:3px solid #cb9951; background:#f4e9d6; font-size:7px; line-height:1.2;
+  box-shadow:0 1px 1px #39281244; padding-inline:2px;
 }

@@ -27,7 +27,7 @@ function furniture(seat, mode, stack, actor) {
 function specialty(role, trays) {
   const action = role.action || states[role.state];
   const status = role.last?.status;
-  const time = role.last?.at && when(new Date(role.last.at).toISOString());
+  const time = role.last?.at && when(role.last.at);
   const label = role.running.length > 1 ? " ×" + role.running.length : "";
   const details = h("details", {class:"vo-role", "data-key":role.seat,"data-seat":role.seat,"data-state":role.state},
     h("summary",{"aria-label":role.name + ", " + action},h("b",{},role.name),
@@ -60,6 +60,8 @@ export function arrangeStudio(nodes, desks) {
         continue;
       }
       const active=!!stack?.opened.length||ACTIVE.has(state)||ACTIVE.has(role?.state)||ACTIVE.has(session?.state);
+      const words=[...node.querySelectorAll(".vo-word")];
+      for(const word of words)if(word.textContent==="пока без работы")word.remove();
       const asleep=!active && (session ? session.sleeping : role ? role.sleeping && state==="free" : state==="free");
       const mode=active?"work":asleep?"free":role?.state==="waiting"?"waiting":"unknown";
       const face=furniture(seat,mode,stack);
@@ -72,7 +74,8 @@ export function arrangeStudio(nodes, desks) {
         const anchor=cell.querySelector(".vo-furniture")??node;
         anchor.prepend(face);
       }
-      if(asleep || role?.action) node.append(h("span",{class:"vo-activity-label"},asleep?"Спит":role.action));
+      const caption=role?.action || (asleep ? "Спит" : active && !session ? "Работает" : "");
+      if(caption)node.append(h("span",{class:"vo-activity-label"},caption));
     }
   }
   const extra=desks.roles.filter(r=>!seen.has(keyOf(r.id)) && (r.id!=="developer"||r.running.length||r.queued.length));
@@ -94,17 +97,16 @@ export function workshop(floor,{shown,news,media}) {
     const frames=action==="in"?[1,4,5,5,4,1]:action==="out"?[1,6,7,7,6,1]:
       action==="done"?[2,1,1,0]:[0,1,2,1,3,1,2,1];
     const arriving=action==="arrive";
-    if(arriving)rig.classList.add("vo-enter");
-    else rig.classList.remove("vo-enter");
-    const run=arriving?rig.animate([{backgroundPositionX:"0%"},{backgroundPositionX:"100%"}],
+    const entry={backgroundImage:"var(--vo-arrival)",backgroundSize:"1300% 100%"};
+    const run=arriving?rig.animate([{...entry,backgroundPositionX:"0%"},{...entry,backgroundPositionX:"100%"}],
       {duration:1560,easing:"steps(12,end)"}):rig.animate(frames.map(position), {duration:action==="work"?1080:740});
     playing.set(rig,run);
-    run.oncancel=run.onfinish=()=>{if(playing.get(rig)===run){rig.classList.remove("vo-enter");playing.delete(rig);}};
+    run.oncancel=run.onfinish=()=>{if(playing.get(rig)===run)playing.delete(rig);};
   }
   const mail=officeCourier(floor,{shown,news:line=>{news.textContent=line;},onPose:pose});
   function stop() {
     mail.stop();tracker.reset();
-    for(const [rig,a] of playing){rig.classList.remove("vo-enter"); a.cancel();}
+    for(const a of playing.values())a.cancel();
     playing.clear();
   }
   return {
@@ -121,4 +123,3 @@ export function workshop(floor,{shown,news,media}) {
     destroy(){stop();mail.destroy();},
   };
 }
-

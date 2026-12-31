@@ -41,13 +41,16 @@ function aisle(bands, goal, size, clearance) {
 
 function route(scene, box, a, b, local) {
   if (local) return track([a, b]);
-  const seats = [...scene.querySelectorAll("[data-seat]")].map(n => n.getBoundingClientRect()).filter(r => r.width);
-  const rows = seats.map(r => [r.top - box.top, r.bottom - box.top]);
+  const bounds = sel => [...scene.querySelectorAll(sel)].map(n => n.getBoundingClientRect()).filter(r => r.width);
+  const rows = bounds(".vo-place, [data-seat], .vo-hall > h3, .vo-hall:not(:has([data-seat]))")
+    .map(r => [r.top - box.top, r.bottom - box.top]);
   const y = pos => aisle(rows, pos, box.height, 23);
   const exit = y(a[1]), entry = y(b[1]);
   const path = [a, [a[0], exit]];
   if (exit !== entry) {
-    const x = aisle(seats.map(r => [r.left - box.left, r.right - box.left]), (a[0] + b[0]) / 2, box.width, 30);
+    const desks = bounds(".vo-bench");
+    const cols = (desks.length ? desks : bounds("[data-seat]")).map(r => [r.left - box.left, r.right - box.left]);
+    const x = aisle(cols, (a[0] + b[0]) / 2, box.width, 30);
     path.push([x, exit], [x, entry]);
   }
   return track([...path, [b[0], entry], b]);
