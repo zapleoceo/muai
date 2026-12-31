@@ -95,7 +95,7 @@ def _routes(count=len(NAMES), down=(), moves=None, twin=False):
 
     async def board(route):
         for card in cards:
-            if card["task_id"] == "T-1":
+            if card["task_id"] in {"T-1", "T-2"}:
                 card["public_route"] = {key: card[key] for key in ("room", "task_id", "title")}
         await route.fulfill(json={"generated_at": _iso(), "items": cards, "cursor": 0, "completed_count": 0,
                                   "done_day": {"all": 0}, "done_projects": {}})
@@ -430,7 +430,9 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         assert set(await office.locator(".vo-links path").evaluate_all("paths => paths.map(p => p.dataset.link)")) == {
             'person:["claude","Claude-A"] person:["claude-duet","Duet-1"]', 'check person:["dot","DOT"]'}
         await expect(office.locator(".vo-feed li")).to_have_count(3)
-        assert await office.locator(".vo-stage").evaluate("el => el.getAnimations({subtree:true}).filter(a => a.animationName !== 'vo-typing').length") == 0
+        assert await office.locator(".vo-stage").evaluate("""el => el.getAnimations({subtree:true})
+          .filter(a => a.animationName !== 'vo-typing')
+          .map(a => [a.animationName, a.effect.target.className, a.transitionProperty])""") == []
         await browser.shot(page, "virtual-office-links-1280")
         await person("Claude-A").click()
         await expect(office.locator("#vo-dept-detail dt:text-is('Задачу передал') + dd")).to_contain_text("Duet-1")

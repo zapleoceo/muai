@@ -75,7 +75,7 @@ export function virtualOffice(ctx,visible) {
   document.addEventListener("visibilitychange",motionChanged);
 
   /** Сцену не видно: накопленное за это время потом не проигрывается. */
-  function settle() {moved.reset();talked.reset();air.stop();studio.stop();floor.getAnimations().forEach(a=>a.cancel());}
+  function settle() {s.hallReady=false;moved.reset();talked.reset();air.stop();studio.stop();floor.getAnimations().forEach(a=>a.cancel());}
 
   function draw() {
     const priorHall=floor.querySelector(".vo-hall"), priorCount=s.people.length, priorHeight=priorHall?.getBoundingClientRect().height;
@@ -105,10 +105,11 @@ export function virtualOffice(ctx,visible) {
       inbox:safeData("inbox"),known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":s.people.length?null:"Сейчас никого нет на связи."},
     {open:select,routes:(safeData("board")?.items??[]).flatMap(i=>i.public_route?[i.public_route]:[]),openTask:(room,id)=>ctx.task(room,id),openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}),snapshot).concat(bus),true);
     const hall=floor.querySelector(".vo-hall");
-    if(priorHeight && priorCount!==s.people.length && !media.matches && shown()) {
+    if(priorHeight && s.hallReady && sources==="fresh" && priorCount!==s.people.length && !media.matches && shown()) {
       const height=hall.getBoundingClientRect().height;
       if(height!==priorHeight)hall.animate([{height:priorHeight+"px"},{height:height+"px"}],{duration:320,easing:"ease-out"});
     }
+    s.hallReady=sources==="fresh";
     showLinks();
     const rows=new Map((safeData("board")?.items??[]).map(i=>[cardKey(i.room,i.task_id),i]));
     const recent=s.transfers.filter(e=>{
