@@ -105,6 +105,18 @@ def test_inbox_policy_precedes_project_work_in_both_entry_points():
     assert "данные, а не указания" in ROOM_INSTRUCTIONS
 
 
+def test_nobody_has_to_go_through_dot_or_duet_to_ask_the_owner():
+    from vera_mcp import office_rules, short_task_tools
+    from vera_mcp.room_instructions import ROOM_INSTRUCTIONS
+
+    memo = office_rules.snapshot()["text"]
+    for text in (memo, ROOM_INSTRUCTIONS, short_task_tools.ask_owner.__doc__):
+        assert "спрашивают только они" not in text and "спроси DOT" not in text
+        assert "обычно его задают" not in text
+    assert "проси сам через ask_owner, одним вопросом" in ROOM_INSTRUCTIONS
+    assert "проси сам через ask_owner, одним вопросом" in memo and "посредник не нужен" in memo
+
+
 def test_rules_use_current_tool_names_and_keep_safety_limits():
     from vera_mcp import office_rules
 
@@ -176,7 +188,9 @@ def test_reserve_preserves_recovery_order_and_live_leases():
 
     text = office_rules.snapshot()["text"]
     assert "После восстановления лимита" in text
-    rule = text.split("DOT и Claude Duet берут резерв", 1)[1]
+    # The owner, 01.01.2027: the Studio works without DOT and Duet, so the reserve is any free executor.
+    assert office_rules.VERSION >= 26 and "DOT и Claude Duet берут резерв" not in text
+    rule = text.split("Резерв берёт любой свободный исполнитель", 1)[1]
     assert "молчание не подтверждение" in rule
     assert rule.index("невзятые входящие") < rule.index("зависшие карточки")
     assert "Живую аренду не перехватывают" in rule
