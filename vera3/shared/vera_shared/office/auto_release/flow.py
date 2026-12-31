@@ -56,7 +56,7 @@ async def step(gh: GitHub, release: Release) -> None:
     elif pull["draft"] and not release.step(CI):
         await back(release, "переведён в черновик. Сдайте его, когда он будет готов.")
     elif pull.get("mergeable") is False:
-        await back(release, f"конфликтует с {rule.branch}, влей её и сдай снова")
+        await back(release, f"конфликтует с {rule.branch}, влей её и сдай снова", prefer_author=True)
     elif await ci_ready(gh, release, pull, CI) and pull.get("mergeable"):
         await _merge(gh, release, pull)
 
@@ -76,7 +76,8 @@ async def _merge(gh: GitHub, release: Release, pull: Row) -> None:
     else:
         current = await gh.pull(rule, release.pr)
         if current["state"] == "open" and current.get("mergeable") is False:
-            await back(release, f"конфликтует с {current['base']['ref']}, влей её и сдай снова")
+            await back(release, f"конфликтует с {current['base']['ref']}, влей её и сдай снова",
+                       prefer_author=True)
             return
         await note(release.ours, REFUSED, f"GitHub не слил PR #{release.pr}: {done.why}")
         if release.count(REFUSED) + 1 >= MAX_REFUSED:

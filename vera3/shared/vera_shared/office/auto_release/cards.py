@@ -15,7 +15,14 @@ from sqlalchemy.orm import aliased
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office.auto_release import ACTION, DEPLOYED, HAND_IN, HAND_IN_ENDS, NAME
+from vera_shared.office.auto_release import (
+    ACTION,
+    DEPLOYED,
+    HAND_IN,
+    HAND_IN_ENDS,
+    NAME,
+    RETURN_AUTHOR,
+)
 from vera_shared.office.auto_release.config import Pull, Rule, rule_for
 from vera_shared.office.auto_release.pulls import pulls_of, submitted_pull
 from vera_shared.office.auto_release.words import (
@@ -103,6 +110,7 @@ class Taken:
     row: Task
     pulls: dict[Pull, list[Step]] = field(default_factory=dict)
     dropped: dict[Pull, str] = field(default_factory=dict)
+    drop_routes: dict[Pull, str] = field(default_factory=dict)
     out: dict[Pull, str | None] = field(default_factory=dict)
 
     @property
@@ -111,6 +119,10 @@ class Taken:
 
     def reasons(self) -> list[str]:
         return [*self.dropped.values(), *(f"Осталось: {rest}" for rest in self.rests)]
+
+    def prefers_author(self, *, prefer_author: bool = False, urgent: bool = False) -> bool:
+        routes = self.drop_routes.values()
+        return (prefer_author or "author" in routes) and not (urgent or "urgent" in routes)
 
 
 async def _taken(s: AsyncSession, room: str, *only: Any) -> dict[str, Taken]:
@@ -128,18 +140,21 @@ async def _taken(s: AsyncSession, room: str, *only: Any) -> dict[str, Taken]:
         elif data.get("action") == HAND_IN and (pull := submitted_pull(row, data)) and pull not in card.out:
             card.pulls.setdefault(pull, [])
             card.dropped.pop(pull, None)
+            card.drop_routes.pop(pull, None)
         elif data.get("action") == ACTION and (pull := (data["repo"], data["pr"])) in card.pulls:
             card.pulls[pull].append(Step(data["step"], event.at, data))
             if data["step"] in (DEPLOYED, DROPPED):
                 del card.pulls[pull]
             if data["step"] == DROPPED:
                 card.dropped[pull] = event.text or ""
+                if route := data.get("return_route"):
+                    card.drop_routes[pull] = route
             elif data["step"] == DEPLOYED:
                 card.out[pull] = data.get("rest")
     return found
 
 
-async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pull]]:
+async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pull, Event]]:
     """Сданные карточки и их PR, решает последняя сдача. Сдача: вызов room_task_qa_submit или state=review,
     тогда PR это последняя ссылка в refs."""
     end = aliased(Event)
@@ -152,7 +167,7 @@ async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pu
         or_(and_(Task.status.in_(HELD_STATUSES), Task.lease_holder.is_not(None), Task.lease_holder != NAME),
             and_(Task.status == OPEN, Task.lease_holder.is_(None))),  # аренда кончилась, сдача осталась
         *only).order_by(Event.id))
-    found: dict[str, tuple[Task, Pull]] = {}
+    found: dict[str, tuple[Task, Pull, Event]] = {}
     before: dict[str, list[Pull]] = {}
     for row, event in rows:
         if event.kind == "review":
@@ -161,7 +176,7 @@ async def _handed(s: AsyncSession, room: str, *only: Any) -> list[tuple[Task, Pu
         elif pull := submitted_pull(row, event.data):
             before[row.task_id] = pulls_of(event.data.get("refs"))
         if pull and not is_personal(row):
-            found[row.task_id] = row, pull
+            found[row.task_id] = row, pull, event
     return list(found.values())
 
 
@@ -170,7 +185,7 @@ async def releases() -> list[Release]:
     async with get_session() as s:
         found = [(card.row, pull, tuple(steps)) for card in (await _taken(s, ACCESS_ROOM)).values()
                  for pull, steps in card.pulls.items()]
-        found += [(row, pull, ()) for row, pull in await _handed(s, ACCESS_ROOM)]
+        found += [(row, pull, ()) for row, pull, _ in await _handed(s, ACCESS_ROOM)]
         groups: dict[Pull, list[Card]] = {}
         for row, pull, steps in found:
             groups.setdefault(pull, []).append(Card(
@@ -205,7 +220,7 @@ def _report(row: Task, text: str, now: datetime) -> None:
     row.next_checkpoint_at, row.updated_at = now + CHECKPOINT, now
 
 
-async def lease(s: AsyncSession, row: Task, pull: Pull, text: str) -> None:
+async def lease(s: AsyncSession, row: Task, pull: Pull, text: str, *, submitted_by: str | None = None) -> None:
     """Аренда переходит серверу: ноутбук прежнего держателя больше не нужен. Строку заблокировал вызывающий."""
     now, before = utc_naive_now(), (row.lease_holder, row.holder_instance)
     clear_holder_wait(row)
@@ -215,17 +230,19 @@ async def lease(s: AsyncSession, row: Task, pull: Pull, text: str) -> None:
     await record_event(s, room=row.room, task_id=row.task_id, kind="claimed", agent=NAME, source_kind=SERVICE,
                        fencing_token=row.fencing_token, text=text,
                        data={"via": ACTION, "repo": pull[0], "pr": pull[1], "from": before[0],
-                             "from_instance": before[1]})
+                             "from_instance": before[1], "return_to": before[0] or submitted_by})
 
 
 async def take(card: Card) -> bool:
     try:
         async with held(card) as (s, row):
-            if (row, (card.repo, card.pr)) not in await _handed(s, row.room, Task.task_id == row.task_id):
+            submission = next((event for _, pull, event in await _handed(s, row.room, Task.task_id == row.task_id)
+                               if pull == (card.repo, card.pr)), None)
+            if submission is None:
                 raise TaskBusy("сдачу отменили")
             holder = row.lease_holder
             text = f"Выпуск PR #{card.pr} ведёт сервер"
-            await lease(s, row, (card.repo, card.pr), text)
+            await lease(s, row, (card.repo, card.pr), text, submitted_by=submission.agent)
             if holder:
                 await add_message(s, room=row.room, task_id=row.task_id,
                                   message_id=f"auto-release-{row.task_id[:80]}-{row.fencing_token}",
@@ -284,7 +301,8 @@ async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, de
                 _report(row, f"{text}. Жду {_names(card_now.pulls)}", utc_naive_now())
                 return True
             if card_now.dropped:
-                await _return(s, row, "\n".join((*card_now.reasons(), text)))
+                await _return(s, row, "\n".join((*card_now.reasons(), text)),
+                              prefer_author=card_now.prefers_author())
                 return True
             result, rest = await owner_text(s, row, pull_body, card_now.rests)
             if rest:
@@ -302,7 +320,7 @@ async def finish(card: Card, *, merge: str, said: str, pull_body: str | None, de
         return False
 
 
-async def give_back(card: Card, reason: str, *, urgent: bool = False) -> bool:
+async def give_back(card: Card, reason: str, *, urgent: bool = False, prefer_author: bool = False) -> bool:
     """Карточка снова в очереди с причиной. Тот же PR можно сдать ещё раз. urgent: первой и любому исполнителю.
     Другой её PR ещё в работе: причину узнаёт прежний держатель, а карточка вернётся после этого PR."""
     try:
@@ -315,27 +333,36 @@ async def give_back(card: Card, reason: str, *, urgent: bool = False) -> bool:
             text = f"{RETURN} {reason}"
             if others := [pull for pull in card_now.pulls if pull != (card.repo, card.pr)]:
                 now = utc_naive_now()
-                event = await _journal(s, row, card, DROPPED, text, now, {})
+                route = "urgent" if urgent else "author" if prefer_author else None
+                event = await _journal(s, row, card, DROPPED, text, now, {"return_route": route} if route else {})
                 _report(row, text, now)
                 await _tell(s, row, f"{text}\nКарточку пока держит сервер: ждёт {_names(others)}. Исправленный PR "
                                     "сдай через room_task_qa_submit с прежним fencing_token.", f"drop-{event.id}")
                 return True
-            await _return(s, row, "\n".join((text, *card_now.reasons())))
+            await _return(s, row, "\n".join((text, *card_now.reasons())),
+                          prefer_author=card_now.prefers_author(prefer_author=prefer_author, urgent=urgent))
             return True
     except TaskBusy as exc:
         log.warning("card %s is not returned: %s", card.task_id, exc)
         return False
 
 
-async def _tell(s: AsyncSession, row: Task, text: str, mark: str) -> None:
+async def _tell(s: AsyncSession, row: Task, text: str, mark: str) -> str | None:
     """Сообщение тому, кто карточку вёл. Серверный исполнитель берёт её из очереди сам."""
     taken = await taken_by_server(s, row)
-    before = (taken.data or {}).get("from") if taken else None
+    data = (taken.data or {}) if taken else {}
+    before = data.get("return_to") or data.get("from")
     if before and not before.startswith(BROKER_PREFIX):
         await add_message(s, room=row.room, task_id=row.task_id, message_id=f"auto-release-back-{row.task_id[:80]}-{mark}",
                           from_agent=NAME, to_agent=before, status="request", body=text)
+        return before
+    return None
 
 
-async def _return(s: AsyncSession, row: Task, text: str) -> None:
-    await _tell(s, row, text, str(row.fencing_token))
+async def _return(s: AsyncSession, row: Task, text: str, *, prefer_author: bool) -> None:
+    author = await _tell(s, row, text, str(row.fencing_token))
     await release_held(s, row, status="open", note=text, keep_wait=False)
+    if author and prefer_author:
+        await record_event(s, room=row.room, task_id=row.task_id, kind="metadata_updated", agent=NAME,
+                           source_kind=SERVICE, fencing_token=row.fencing_token,
+                           data={"action": RETURN_AUTHOR, "author": author})
