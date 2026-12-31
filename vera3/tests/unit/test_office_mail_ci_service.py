@@ -133,6 +133,58 @@ async def test_old_red_after_newer_green_does_not_wake(sqlite_db, github):
     assert await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.kind == "office_pm") == []
 
 
+@pytest.mark.parametrize("case", ["skipped_hidden_job", "incomplete_count", "second_page_timeout"])
+async def test_coverage_includes_hidden_failed_jobs_and_rejects_incomplete_pages(sqlite_db, github, case):
+    await start(sqlite_db, github)
+    github.runs[13] = run_body(13)
+    github.newest = {**run_body(14, "success"), "head_sha": "cd" * 20}
+    regular = github.transport()
+
+    def handle(request):
+        path = request.url.path
+        if not path.endswith("/jobs"):
+            return regular.handler(request)
+        source = "/runs/13/" in path
+        run = github.runs[13] if source else github.newest
+        paged = case == "second_page_timeout"
+        if paged and request.url.params.get("page") == "2":
+            raise httpx.ReadTimeout("synthetic second-page timeout", request=request)
+        jobs = [{"id": i + 1, "name": f"job-{i}", "run_id": run["id"], "run_attempt": 1,
+                 "head_sha": run["head_sha"], "status": "completed",
+                 "conclusion": "failure" if source else "skipped" if i == 50 else "success"}
+                for i in range(100 if paged else 51)]
+        count = {"skipped_hidden_job": 51, "incomplete_count": 52, "second_page_timeout": 101}[case]
+        return httpx.Response(200, json={"total_count": count, "jobs": jobs})
+
+    await add_mail(sqlite_db, 13, "wide-old-failure")
+    callbacks = []
+    assert (await ci_service.run_once(httpx.MockTransport(handle), on_bound=callbacks.append))["ignored"] == 1
+    item, = await rows(sqlite_db, OfficeMailItemRow)
+    assert item.reason == "branch_without_card" and len(item.data["ci_facts"]["jobs"]) == 50
+    assert "mark_read_proof" not in item.data and callbacks == []
+
+
+@pytest.mark.parametrize("decision", ["notified", "card_opened"])
+async def test_unproven_legacy_link_stays_unread_without_repeating_the_assignment(sqlite_db, github, decision):
+    await start(sqlite_db, github)
+    await card("fix-191", holder="claude")
+    old_key = f"ci:{REPO}:13:1"
+    async with sqlite_db() as db:
+        db.add(OfficeMailItemRow(key=old_key, kind="ci", decision=decision, task_ids=["fix-191"]))
+    github.runs[13] = run_body(13)
+    copy = await add_mail(sqlite_db, 13, "copy-of-legacy")
+    callbacks = []
+    assert (await ci_service.run_once(github.transport(), on_bound=callbacks.append))["duplicate"] == 1
+    items = {item.key: item for item in await rows(sqlite_db, OfficeMailItemRow)}
+    assert items[old_key].decision == decision and items[old_key].data is None
+    key = f"{old_key}:{SHA}"
+    assert items[key].reason == "legacy_attempt_unproven" and items[key].source_key == old_key
+    receipts = await rows(sqlite_db, ConsoleStudioItemRow, ConsoleStudioItemRow.id == str(copy))
+    assert receipts[0].body["ci_key"] == key and receipts[0].body["decision"] == "memory"
+    assert receipts[0].body["task_ids"] == [] and callbacks == []
+    assert await rows(sqlite_db, RoomMessageRow, RoomMessageRow.from_agent == "intake") == []
+
+
 @pytest.mark.parametrize("new_status,new_conclusion", [("in_progress", None), ("completed", "failure")])
 async def test_new_pending_or_failed_head_does_not_supersede_red(sqlite_db, github, new_status, new_conclusion):
     await start(sqlite_db, github)

@@ -8,6 +8,7 @@ from vera_shared.office.mail_intake.ci_github import RunFacts
 FACTS = "ci_facts"
 LINKED = ("notified", "card_opened")
 UNCONFIRMED_COPY = "copy_not_confirmed"
+UNPROVEN_LEGACY = "legacy_attempt_unproven"
 REASONS = {
     "dispatched": "Поручение записано в Офисе. Приём исполнителем подтверждается отдельно",
     "linked_existing": "Сбой связан с существующей карточкой. Доставка поручения не подтверждена",
@@ -19,6 +20,7 @@ REASONS = {
     "already_resolved": "Исходный PR уже закрыт или выпущен, повторное поручение не нужно",
     "run_unavailable": "Не удалось подтвердить попытку в GitHub",
     UNCONFIRMED_COPY: "Свежая сверка не подтвердила прежнее безопасное решение",
+    UNPROVEN_LEGACY: "Старая выдача найдена, но её SHA не подтверждён. Повторная выдача остановлена",
     "branch_without_card": "Сбой подтверждён. Для ветки не найдена исходная карточка",
     "jira_only": "В этом проекте поручения ведутся в Jira",
     "would_notify": "Пробная сверка нашла исходную карточку",

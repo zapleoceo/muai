@@ -66,10 +66,12 @@ class FakeGithub:
                 number = int(re.search(r"/runs/(\d+)", path)[1])
                 attempt = int(re.search(r"/attempts/(\d+)", path)[1])
                 run = self.attempts.get((number, attempt)) or self.runs.get(number) or self.newest or {}
-                return httpx.Response(200, json={"jobs": [
-                    {"name": "test", "conclusion": "success" if run.get("conclusion") == "success" else "failure",
-                     "run_id": number, "run_attempt": attempt, "head_sha": run.get("head_sha")},
-                    {"name": "docs", "conclusion": "success"}]})
+                identity = {"run_id": number, "run_attempt": attempt, "head_sha": run.get("head_sha"),
+                            "status": "completed"}
+                result = "success" if run.get("conclusion") == "success" else "failure"
+                return httpx.Response(200, json={"total_count": 2, "jobs": [
+                    {"id": 1, "name": "test", "conclusion": result, **identity},
+                    {"id": 2, "name": "docs", "conclusion": "success", **identity}]})
             run_id = int(re.search(r"/runs/(\d+)", path)[1])
             if run_id in self.broken:
                 return httpx.Response(404, json={"message": "Not Found"})
