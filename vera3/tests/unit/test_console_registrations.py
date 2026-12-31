@@ -50,6 +50,26 @@ async def test_all_instances_even_without_activity_and_no_handles(sqlite_db):
         assert item["instance_id"] not in response.text and item["instance"] not in response.text
 
 
+async def test_repeated_labels_cleaned_once_per_snapshot(sqlite_db, monkeypatch):
+    from dashboard.console import registrations as registry
+
+    await _enroll("same")
+    await _enroll("same")
+    original = registry.display_text
+    calls = []
+
+    def counted(value):
+        calls.append(value)
+        return original(value)
+
+    monkeypatch.setattr(registry, "display_text", counted)
+    async with sqlite_db() as s:
+        for expected in (1, 2):
+            rows = await registrations(s, utc_naive_now())
+            assert [row.raw_label for row in rows] == ["same", "same"]
+            assert calls.count("same") == calls.count("device") == expected
+
+
 async def test_report_only_from_current_epoch(sqlite_db):
     a = await _enroll("A")
     await enrollment.office_state("fixture", a["instance"], "busy", "low", None)
