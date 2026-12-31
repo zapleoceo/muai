@@ -57,7 +57,7 @@ export function agentsView(root, ctx) {
   const developers=serverDevelopers();
   let rights, sources;
   function showMode(next) {
-    mode=next;
+    mode=next === "access" ? "access" : "people";
     redraw();
   }
   function modeButton(key,title) {
@@ -77,6 +77,12 @@ export function agentsView(root, ctx) {
   function go(params) {
     pending = params;
     if (!pending) return;
+    if (pending.templates || pending.mode === "templates" || pending.catalog === "templates") {
+      pending = null;
+      selection = null;
+      showMode("people");
+      return;
+    }
     if (pending.access) {
       pending=null;
       showMode("access");
@@ -219,7 +225,7 @@ export function agentsView(root, ctx) {
     return [h("div", {class:"page ag-screen ag-catalog","data-mode":mode},
       h("header",{class:"role-heading"},h("h1", {}, "Работа агентов"),counters(present),
         h("div",{class:"ag-tabs", role:"group","aria-label":"Разделы агентов"},
-          modeButton("people","Сотрудники"),modeButton("access","Доступы"),templates && modeButton("templates","Шаблоны")),
+          modeButton("people","Сотрудники"),modeButton("access","Доступы")),
         mode==="people" && createActions(data, ctx, refreshAgents),
         mode==="people" && staff.actions(current?.role)),
       extras.notes(() => view.refresh({keepInput:true})),
@@ -237,9 +243,8 @@ export function agentsView(root, ctx) {
           current && controls(current),
           h("header",{class:"am-header"},h("h2",{},current?"Активность":"Последние события"),
             (!current||current.kind==="dispatcher") && h("button",{type:"button",class:"plain",onclick:()=>open("agent-usage")},"Расходы агентов")),
-          journal(items,actors,current,data,open))),
-      h("section",{"data-key":"rights",hidden:mode!=="access"},h("div",{class:"ag-access-matrices","data-draft":""})),
-      mode==="templates" && templates)];
+          journal(items,actors,current,data,open),templates)),
+      h("section",{"data-key":"rights",hidden:mode!=="access"},h("div",{class:"ag-access-matrices","data-draft":""})))];
   }
   const presenceChanged = () => {
     if (!root.isConnected) removeEventListener(PRESENCE_EVENT, presenceChanged);
