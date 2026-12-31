@@ -9,7 +9,12 @@ from decimal import Decimal
 from hashlib import sha256
 from typing import Any
 
-from dashboard.console.finance import fx_days, ledger, letter_read, merchant_payment
+from dashboard.console.finance import (
+    fx_days,
+    ledger,
+    merchant_evidence,
+    merchant_payment,
+)
 from dashboard.console.finance.ledger import moved_on, ref
 from dashboard.console.studio_team import state as st
 
@@ -34,7 +39,7 @@ class Known:
 
 async def known(book: list[Row] | None = None) -> Known:
     return Known(await st.rows(STORE), await fx_days.load(), await ledger.active_day(),
-                 await letter_read.merchant_fields(book) if book else {})
+                 await merchant_evidence.fields(book) if book else {})
 
 
 def key(one: str, two: str) -> str:
@@ -246,7 +251,7 @@ async def for_evidence(book: list[Row], candidates: list[Row]) -> dict[str, str]
     if not any(item.get("merchant_ref") for item in candidates):
         return {}
     return attached_evidence(book, candidates, Known(await st.rows(STORE),
-                             evidence=await letter_read.merchant_fields(book)))
+                             evidence=await merchant_evidence.fields(book)))
 
 
 def brief(row: Row) -> Row:

@@ -7,6 +7,8 @@ from collections.abc import Iterable
 from decimal import Decimal
 from hashlib import sha256
 
+from dashboard.console.finance import receipt
+
 REFERENCE = re.compile(r"\bmerchant[ \t]+reference(?:[ \t]+(?:number|id))?[ \t]*[:#]?[ \t]*"
                        r"([a-z0-9][a-z0-9_-]{5,63})(?![\w-])", re.I)
 CARD = re.compile(r"(?:\bcard[ \t]+number[ \t]*:[ \t]*"
@@ -26,6 +28,14 @@ def extract(text: str, side: str, card: str = "") -> dict[str, str]:
         return {}
     return {"merchant_ref": sha256(next(iter(refs)).encode()).hexdigest(),
             "merchant_side": side, "card": next(iter(cards))}
+
+
+def from_letter(body: str, bank_card: str | None, confirmed: bool) -> dict[str, str]:
+    if not confirmed or bank_card == "":
+        return {}
+    if bank_card is not None:
+        return extract(body, BANK, bank_card)
+    return extract(re.split(receipt.QUOTED, body, maxsplit=1)[0], RECEIPT)
 
 
 def fields(row: Row) -> dict[str, str]:

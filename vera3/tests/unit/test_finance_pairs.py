@@ -304,6 +304,7 @@ async def test_existing_receipt_absorbs_numbered_bank_evidence_without_second_ex
                             CARD, datetime(2026, 12, 12, 4))
     bank_key = f"evt-{bank_id}-0"
     await post(saved_key, amount="25", day="2026-12-03")
+    await post("equal-amount", amount="25", day="2026-12-04")
     before = await st.rows(ledger.STORE)
     evidence = await letter_read.proposal(bank_key)
     assert evidence["merchant_ref"] == (await letter_read.proposal(saved_key))["merchant_ref"]

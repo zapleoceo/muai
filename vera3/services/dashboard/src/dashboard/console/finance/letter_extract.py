@@ -181,12 +181,8 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                 if not dated and status in ("receipt", "refund", "transfer"):
                     status = "unverified"
                 reason += lp._bank_notes(bank, dated, cur, fee)
-            payment = {}
-            if not (inner or cited) and status in ("receipt", "refund"):
-                if bank and bank.card:
-                    payment = merchant_payment.extract(body, merchant_payment.BANK, bank.card)
-                elif not bank and (document and document.paid or told):
-                    payment = merchant_payment.extract(re.split(receipt.QUOTED, body, maxsplit=1)[0], merchant_payment.RECEIPT)
+            payment = merchant_payment.from_letter(body, bank.card if bank else None, not (inner or cited)
+                                                   and status in ("receipt", "refund") and bool(bank or document and document.paid or told))
             found.append({"id": key, "rev": 0, "source": src, "merchant": merchant, "day": day,
                           "amount": str(amount), "currency": cur, "kind": kind, "title": f"{lw.TITLES[kind]} · {src}",
                           "payer": payer, "account_owner": owner, "classification": status,
