@@ -16,15 +16,18 @@ export function deskContent(desk) {
     // Сначала наверх: экран может сразу прокрутить себя к месту из адреса.
     if (!quiet) w.body.scrollTop = 0;
     const slot = w.mounted.get(w.section);
+    w.updated = Date.now();
     if (slot) {
-      if ((params?.group || params?.area || params?.search !== undefined || params?.key || params?.routeKey || params?.name) && slot.view.aim) slot.view.aim(params);
-      else slot.view.refresh({ keepInput: !force });
+      if ((params?.group || params?.area || params?.search !== undefined || params?.key || params?.routeKey || params?.name) && slot.view.aim)
+        return slot.view.aim(params);
+      return slot.view.refresh({ keepInput: !force });
     } else {
       const node = h("div", { class: "ov", "data-view": w.section });
       w.body.append(node);
-      w.mounted.set(w.section, { node, view: mount(w.section, view, node, params) });
+      const mounted = mount(w.section, view, node, params);
+      w.mounted.set(w.section, { node, view: mounted });
+      return mounted.ready;
     }
-    w.updated = Date.now();
   }
 
   function updateStudio(w, current, next) {
@@ -73,8 +76,9 @@ export function deskContent(desk) {
     const scroll = w.body.scrollTop;
     const timer = setTimeout(() => { if (version === w.version && !quiet) w.rendered.replaceChildren(empty("Загрузка…")); }, 180);
     try {
-      const node = await render(id, section);
-      if (version !== w.version) return;
+      const visible = () => version === w.version && !w.min && w.el.isConnected;
+      const node = await render(id, section, visible);
+      if (!node || !visible()) return;
       node.dataset.studioSection = section;
       if (background) updateStudio(w, current, node);
       else {
@@ -97,10 +101,17 @@ export function deskContent(desk) {
   }
 
   /** Живое событие очереди: экраны Офиса во всех видимых окнах, без потери набранного. `all` — и остальные экраны. */
-  function refreshVisible({ all = false } = {}) {
-    const jobs = [...wins.values()].filter((w) => !w.min && (all || ["inbox", "tasks", "sla", "finance"].includes(w.section)))
-      .map((w) => w.mounted.get(w.section)?.view.refresh({ keepInput: true }));
-    return Promise.all(jobs).then((results) => !results.includes(false));
+  async function refreshVisible({ all = false } = {}) {
+    const order = [desk.active, ...[...wins.keys()].filter(id => id !== desk.active)];
+    let ok = true;
+    for (const id of order) {
+      const w = wins.get(id);
+      if (!w || w.min || (id !== desk.active && (desk.compact.matches || wins.get(desk.active)?.max))
+          || (!all && !["inbox", "tasks", "sla", "finance"].includes(w.section))) continue;
+      const result = await w.mounted.get(w.section)?.view.refresh({keepInput: true, repaint: all});
+      if (result === false) ok = false;
+    }
+    return ok;
   }
 
   return {refresh, views, refreshVisible};

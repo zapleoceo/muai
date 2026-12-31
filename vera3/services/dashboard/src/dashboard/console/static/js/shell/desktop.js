@@ -180,13 +180,13 @@ export function widgets(ctx) {
     const nodes = executorGroups(entries, rosterData.generated_at, ctx.openExecutor, rosterData.executors);
     patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Сейчас никто не на связи")], true);
   }
-  async function changed() {
+  async function changed({reloadFeed = true} = {}) {
     if (!visible()) return;
     officeMap.refresh();
     if (!home) home = homeView(asks);
     else home.refresh({ keepInput: true });
     statsSoon();
-    return officeMap.arrivals?.refresh();
+    if (reloadFeed) return officeMap.arrivals?.refresh();
   }
   /** Первый раз сразу, дальше не чаще STATS_MS. Событие внутри паузы не теряется: чтение будет в её конце. */
   function statsSoon() {
@@ -237,7 +237,7 @@ export function widgets(ctx) {
   function renamed() {
     if (!visible()) return;
     schedule.refresh();
-    return changed();
+    return changed({reloadFeed: false});
   }
   return {show,changed,renamed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
 }

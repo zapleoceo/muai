@@ -10,7 +10,7 @@ import { deskContent } from "./desk-content.js";
 import { createWindow } from "./desk-window.js";
 
 /**
- * @param {{render: (id: string, section: string) => Promise<Node>,
+ * @param {{render: (id: string, section: string, visible: () => boolean) => Promise<Node>,
  *          mount: (section: string, view: Function, root: HTMLElement, params?: object) => {refresh: Function, aim?: Function, dispose?: Function},
  *          onChange: () => void, layout: ReturnType<typeof import("./layout.js").createLayout>}} hooks render — разделы Vera Studio, mount — наши экраны Офиса
  */
@@ -32,7 +32,7 @@ export function desktop({ render, mount, onChange, layout }) {
   desk.state = state;
 
   /** `open("office", "tasks")`, `open("tasks")` — то же по ключу раздела; params уходят экрану Офиса. */
-  function open(id, section, params) {
+  function open(id, section, params, {shellOnly = false} = {}) {
     id = MOVED.get(id) ?? id;
     section = MOVED.get(section) ?? section;
     if (!APPS[id]) {
@@ -52,8 +52,15 @@ export function desktop({ render, mount, onChange, layout }) {
       w.routeKey = params?.routeKey ?? null;
       w.sections.toggleAttribute("data-reselect", section === "vera-wiki");
     }
-    if (isNew || chosen || w.mounted.has(w.section)) desk.refresh(id, !chosen && !isNew, params);
-    else if (!w.panel.open && Date.now() - w.updated > 30000) desk.refresh(id, true);
+    if (shellOnly && isNew) {
+      w.panel.addEventListener("close", () => {
+        if (wins.get(id) === w && !w.ready) w.ready = desk.refresh(id);
+      }, {once: true});
+    } else if (isNew || chosen || w.mounted.has(w.section)) {
+      w.ready = desk.refresh(id, !chosen && !isNew, params);
+    } else if (!w.panel.open && Date.now() - w.updated > 30000) {
+      w.ready = desk.refresh(id, true);
+    }
     onChange();
   }
 

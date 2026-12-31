@@ -118,7 +118,7 @@ def test_compose_alias_points_to_dashboard_dockerfile():
     assert (
         same - {"dashboard"}
         == set(runpy.run_path(str(PLANNER))["COMPOSE_ALIASES"]["dashboard"])
-        == {"finance", "pult-worker"}
+        == {"finance", "pult-worker", "dashboard-reader"}
     )
 
 

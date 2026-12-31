@@ -79,6 +79,55 @@ async def new_page(chromium, served, width: int):
     return context, page, problems
 
 
+async def test_active_board_finishes_before_background_reads_and_preloads_only_static(served, chromium):
+    context, page, problems = await new_page(chromium, served, 1280)
+    opened = asyncio.Event()
+    release = asyncio.Event()
+    requested: list[str] = []
+
+    async def queue(route):
+        opened.set()
+        await release.wait()
+        await route.fulfill(json={"generated_at": AT, "tab": "active", "counts": {}, "cursor": 10,
+                                  "items": [task(5)], "done_day": {"all": 0}, "completed_count": 0})
+
+    await context.route("**/api/queue/board", queue)
+    page.on("request", lambda req: requested.append(urlsplit(req.url).path))
+    await page.add_init_script("""{
+      const fetchOriginal = window.fetch.bind(window);
+      window.warm = {files: [], active: 0, max: 0};
+      window.fetch = async (url, options) => {
+        if (options?.priority !== "low") return fetchOriginal(url, options);
+        const state = window.warm;
+        state.files.push(new URL(url).pathname);
+        state.max = Math.max(state.max, ++state.active);
+        try { return await fetchOriginal(url, options); }
+        finally { state.active--; }
+      };
+    }""")
+    try:
+        await page.goto(f"{served}/console/#tasks", wait_until="domcontentloaded")
+        await asyncio.wait_for(opened.wait(), timeout=10)
+        assert {path for path in requested if "/api/" in path} <= {
+            "/console/api/names", "/console/api/prefs", "/console/api/queue/board", "/console/api/stream",
+        }
+        assert not any(path.endswith("/shell/desktop.js") for path in requested)
+        release.set()
+        await browser.view(page, "tasks").locator(".kcard").wait_for()
+        await page.wait_for_function("() => window.firstCard !== null")
+        await page.locator('.win [data-section="connectors"]').focus()
+        await page.wait_for_function("() => warm.files.length === 3 && warm.active === 0")
+        assert await page.evaluate("warm.max") == 1
+        assert await page.evaluate("warm.files.map(url => url.split('/').at(-1))") == [
+            "connections.js", "connectors.css", "vera.css",
+        ]
+        assert "/console/api/connectors" not in requested
+        assert not problems
+    finally:
+        release.set()
+        await context.close()
+
+
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_board_first_paint_delta_focus_scroll_and_no_shift(served, chromium, width):
     context, page, problems = await new_page(chromium, served, width)
