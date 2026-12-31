@@ -100,11 +100,11 @@ export function financeCalendar(ctx) {
   }
 
   function expectedLine(e) {
-    const late = e.status !== "expected";
+    const late = e.status !== "expected", daily = Boolean(e.window_day);
     const status = e.status === "overdue" ? "срок прошёл, оплата не отмечена" : e.status === "missed" ? "ждали к этому дню, операции пока не видно" : "";
     return h("li", {class:"fin-ahead" + (late ? " late" : "") + (e.estimate ? " guess" : ""), "data-key":e.key},
-      h("time", {dateTime:e.day}, e.window_end ? date(e.day).slice(0, 5) + "–" + date(e.window_end).slice(0, 5) : date(e.day).slice(0, 5)),
-      h("div", {class:"fin-label"}, h("strong", {}, e.title), h("small", {}, e.kind + (status ? " · " + status : "")), h("small", {}, e.basis),
+      h("time", {dateTime:e.day}, !daily && e.window_end ? date(e.window_start || e.day).slice(0, 5) + "–" + date(e.window_end).slice(0, 5) : date(e.day).slice(0, 5)),
+      h("div", {class:"fin-label"}, h("strong", {}, e.title), h("small", {}, e.kind + (daily ? " · доля окна за день" : "") + (status ? " · " + status : "")), h("small", {}, e.basis + (daily ? " Окно " + date(e.window_start) + "–" + date(e.window_end) + ". Показана доля выбранного дня." : "")),
         e.record ? button("Открыть запись", () => ctx.edit(e.record), "ghost", {"aria-label":"Открыть: " + e.title}) :
           e.kind === "Регулярный платёж" ? button("Создать ежемесячный план", () => ctx.plan(e), "ghost", {"aria-label":"Создать ежемесячный план: " + e.title}) : null),
       h("strong", {class:"fin-value " + (e.amount == null ? "" : TONE[e.direction])}, amountOf(e)));
@@ -114,7 +114,7 @@ export function financeCalendar(ctx) {
 
   function dayPanel() {
     const rows = data.rows.filter(r => r.movement_day === state.day), d = data.days.find(x => x.day === state.day);
-    const entries = data.expected.filter(e => e.day === state.day), sure = entries.filter(e => !e.unconfirmed);
+    const entries = d.entries || data.expected.filter(e => e.day === state.day), sure = entries.filter(e => !e.unconfirmed);
     const part = (name, wanted, hint, include = () => true) => {
       const found = rows.filter(r => r.state === wanted && include(r));
       return found.length ? h("div", {class:"fin-day-part", "data-state":wanted}, h("h3", {}, name + " · " + found.length), hint ? note(hint) : null,
@@ -145,7 +145,7 @@ export function financeCalendar(ctx) {
           button("Я должен", () => ctx.add("payable"), "plain"), button("Мне должны", () => ctx.add("receivable"), "plain"))),
       ahead("Просрочено", late), ahead("В этом месяце", here), ahead("В следующем месяце", next),
       ahead(DOUBT, data.expected.filter(e => e.unconfirmed)),
-      data.expected.length ? note("Прогноз ничего не списывает и не попадает в журнал. Недельные суммы относятся ко всему указанному окну, а не к первому дню.") :
+      data.expected.length ? note("Прогноз ничего не списывает и не попадает в журнал. В списке «Впереди» сумма относится ко всему указанному окну. В днях — доля за выбранный день.") :
         note(data.month < data.today.slice(0, 7) ? "За прошедший месяц неоплаченных планов нет." : "Регулярных платежей, планов и долгов со сроком не найдено."));
   }
 

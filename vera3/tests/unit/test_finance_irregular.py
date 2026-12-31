@@ -6,8 +6,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
-from dashboard.console.finance import calendar_facts, irregular
-from dashboard.console.finance.recurring import Link, Move
+from dashboard.console.finance import irregular
+from dashboard.console.finance.recurring import Link
 
 TODAY = date(2026, 12, 31)
 MONDAY = date(2026, 12, 28)
@@ -21,10 +21,10 @@ def history(weeks: int = 14) -> list[dict]:
 
 
 def forecast(rows: list[dict], expected: list[dict] | None = None, month: str = "2027-01") -> list[dict]:
-    return irregular.read(rows, calendar_facts.moves(rows, {}), expected or [], month, TODAY)
+    return irregular.read(rows, expected or [], month, TODAY)
 
 
-def test_weekly_windows_reconcile_with_month_without_mutation():
+def test_weekly_windows_reconcile_with_month_without_mutation() -> None:
     rows = history()
     before = deepcopy(rows)
     result = forecast(rows)
@@ -40,15 +40,15 @@ def test_weekly_windows_reconcile_with_month_without_mutation():
     assert forecast(rows, month="2026-12") == []
 
 
-def test_current_month_starts_after_today_and_clips_week():
+def test_current_month_starts_after_today_and_clips_week() -> None:
     today = date(2026, 12, 29)
     rows = history()
-    result = irregular.read(rows, [], [], "2026-12", today)
+    result = irregular.read(rows, [], "2026-12", today)
     assert [(e["window_start"], e["window_end"], e["amount"]) for e in result] == [
         ("2026-12-30", "2026-12-31", "20.00")]
 
 
-def test_single_large_purchase_is_excluded_from_the_weekly_baseline():
+def test_single_large_purchase_is_excluded_from_the_weekly_baseline() -> None:
     rows = history()
     rows.append({**rows[0], "id": "one-off", "amount": "10000"})
     result = forecast(rows)
@@ -56,7 +56,7 @@ def test_single_large_purchase_is_excluded_from_the_weekly_baseline():
     assert all(e["excluded_outliers"] == 1 for e in result)
 
 
-def test_zero_weeks_contribute_to_median_and_range():
+def test_zero_weeks_contribute_to_median_and_range() -> None:
     rows = history()
     rows = [r for n, r in enumerate(rows) if n % 2 == 0]
     result = forecast(rows)
@@ -73,16 +73,16 @@ def test_zero_weeks_contribute_to_median_and_range():
     {"review": "pending"}, {"classification": "hold"},
     {"status": "own_transfer"}, {"repeat": "monthly"},
 ])
-def test_ineligible_history_does_not_make_a_forecast(fields: dict):
+def test_ineligible_history_does_not_make_a_forecast(fields: dict) -> None:
     assert forecast([{**r, **fields} for r in history()]) == []
 
 
-def test_short_or_rare_history_is_unknown():
+def test_short_or_rare_history_is_unknown() -> None:
     assert forecast(history(4)) == []
     assert forecast(history(14)[::5]) == []
 
 
-def test_accounts_and_currencies_do_not_get_mixed():
+def test_accounts_and_currencies_do_not_get_mixed() -> None:
     rows = history()
     rows += [{**r, "id": "eur-" + r["id"], "currency": "EUR", "amount": "140"} for r in history()]
     rows += [{**r, "id": "cash-" + r["id"], "account": "Наличные", "amount": "35"} for r in history()]
@@ -95,7 +95,7 @@ def test_accounts_and_currencies_do_not_get_mixed():
                       ("Наличные", "USD"): Decimal(155)}
 
 
-def test_already_planned_category_and_recurring_series_are_excluded():
+def test_already_planned_category_and_recurring_series_are_excluded() -> None:
     rows = history()
     plan = {"day": "2027-01-15", "direction": "out", "currency": "USD", "outside": False, "unconfirmed": False,
             "title": "Покупки", "record": {"account": "Карта", "category": "Продукты"}}
@@ -111,8 +111,10 @@ def test_already_planned_category_and_recurring_series_are_excluded():
     assert forecast(rows) == []
 
 
-def test_linked_obligation_payments_are_excluded():
+def test_linked_obligation_payments_are_excluded() -> None:
     rows = history()
-    moves = [Move(date.fromisoformat(r["movement_day"]), Decimal(r["amount"]), "USD", "out", r["title"],
-                  "Карта", link=Link("owed:fixture")) for r in rows]
-    assert irregular.read(rows, moves, [], "2027-01", TODAY) == []
+    paid = {}
+    for ident, row in enumerate(rows, start=700):
+        row["txs"] = [{"id": ident, "counterparty": row["title"], "description": "", "explanation": ""}]
+        paid[ident] = Link("owed:fixture")
+    assert irregular.read(rows, [], "2027-01", TODAY, paid=paid) == []

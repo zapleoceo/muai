@@ -53,6 +53,7 @@ class Held(RuntimeError):
 
 class Found(NamedTuple):
     task: Task
+    block: Event
     reason: str
     used: set[str]  # rules that have already returned this card and did not help
     cancelled_improvement: bool
@@ -96,7 +97,7 @@ async def _find(db: AsyncSession, key: str, block: int, *, lock: bool = False) -
         Event.data["rule"].as_string().is_not(None))))
     cancelled_improvement = (event.agent == pm_engine.PM and event.source_kind == SERVICE
                              and (event.data or {}).get("action") == pm_improvements.CANCELLED_RECHECK)
-    return Found(task, _reason(task, event), used, cancelled_improvement)
+    return Found(task, event, _reason(task, event), used, cancelled_improvement)
 
 
 async def _same_block(db: AsyncSession, key: str, block: int) -> bool:
@@ -214,14 +215,16 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again | 
     async with st._use() as db:
         if not (found := await _find(db, key, block)):
             return await _not_now(db, key, block)
+        verdict = pm_role.block_verdict(answer.text)
+        if verdict is None:
+            return roles.Again("Ответ не по форме")
+        if verdict.kind == "finished":
+            if await pm_finished.has_release_remainder(db, found.block):
+                return roles.Done("После выпуска сохранился явно указанный остаток работы")
+            return _finished(key, block, verdict.text)
         policy = await office_pm._policy(found.task.project, db)
         rules, open_ = await _rules(db, found, policy.project_rules), await _asked(db, found.task.project)
         improvements = await pm_improvements.open_ones(db, found.task.project) if found.may_improve() else {}
-    verdict = pm_role.block_verdict(answer.text)
-    if verdict is None:
-        return roles.Again("Ответ не по форме")
-    if verdict.kind == "finished":
-        return _finished(key, block, verdict.text)
     if verdict.kind == "rule":
         if not (rule := rules.get(verdict.ref)):
             return roles.Again("Такого правила нет в списке")

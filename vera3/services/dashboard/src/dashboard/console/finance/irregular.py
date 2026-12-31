@@ -7,7 +7,7 @@ from decimal import Decimal
 from statistics import median
 
 from dashboard.console.finance import calendar_facts, ledger, recurring
-from dashboard.console.finance.recurring import Move
+from dashboard.console.finance.recurring import Link, Series
 
 WEEKS = 12
 MIN_WEEKS = 8
@@ -19,14 +19,25 @@ def _monday(day: date) -> date:
     return day - timedelta(days=day.weekday())
 
 
+def _account(row: dict) -> str:
+    return "id:" + str(row["account_id"]) if row.get("account_id") else "name:" + (row.get("account") or "")
+
+
 def _group(row: dict) -> tuple[str, str, str]:
-    return row.get("account") or "", row.get("currency") or "", row.get("category") or ""
+    return _account(row), row.get("currency") or "", row.get("category") or ""
 
 
-def _regular(row: dict, series: list[recurring.Series]) -> bool:
+def _series(book: list[dict], paid: dict[int, Link], today: date) -> dict[str, list[Series]]:
+    accounts: dict[str, list[dict]] = defaultdict(list)
+    for row in book:
+        accounts[_account(row)].append(row)
+    return {account: recurring.find(calendar_facts.moves(rows, paid), today) for account, rows in accounts.items()}
+
+
+def _regular(row: dict, series: dict[str, list[Series]]) -> bool:
     names = {recurring.key(calendar_facts._name(row)), recurring.key(row["title"])}
     return any(s.last.currency == row["currency"] and s.last.direction == "out"
-               and s.last.group in names for s in series)
+               and s.last.group in names for s in series.get(_account(row), []))
 
 
 def _planned(row: dict, entries: list[dict]) -> bool:
@@ -36,11 +47,10 @@ def _planned(row: dict, entries: list[dict]) -> bool:
         if entry["direction"] != "out" or entry["outside"] or entry["unconfirmed"]:
             continue
         record = entry.get("record") or {}
-        if entry["currency"] != currency:
+        identity = {**record, **{k: entry[k] for k in ("account_id", "account") if entry.get(k)}}
+        if entry["currency"] != currency or _account(identity) != account:
             continue
-        if record.get("category") == category and (record.get("account") or "") == account:
-            return True
-        if name and name == recurring.key(entry["title"]):
+        if record.get("category") == category or name and name == recurring.key(entry["title"]):
             return True
     return False
 
@@ -49,16 +59,16 @@ def _plain(amount: Decimal, share: Decimal) -> str:
     return format((amount * share).quantize(Decimal("0.01")), "f")
 
 
-def read(book: list[dict], moves: list[Move], expected: list[dict], month: str, today: date) -> list[dict]:
+def read(book: list[dict], expected: list[dict], month: str, today: date, *, paid: dict[int, Link] | None = None) -> list[dict]:
     """Только будущие недельные окна; редкие категории и короткая история остаются неизвестными."""
     start, end = ledger.period(month)
     if end <= today:
         return []
+    paid = paid or {}
     until = _monday(today)
     since = until - timedelta(weeks=WEEKS)
     expected = [e for e in expected if start.isoformat() <= e["day"] < end.isoformat()]
-    series = recurring.find(moves, today)
-    linked = {(m.day.isoformat(), m.account, m.currency, m.amount) for m in moves if m.link}
+    series = _series(book, paid, today)
     groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     coverage: dict[tuple[str, str], date] = {}
     for row in book:
@@ -67,13 +77,12 @@ def read(book: list[dict], moves: list[Move], expected: list[dict], month: str, 
                 or calendar_facts.state(row) != calendar_facts.FACT):
             continue
         account, currency, category = _group(row)
-        if not account or not currency:
+        if not (row.get("account_id") or row.get("account")) or not currency:
             continue
         place = account, currency
         coverage[place] = min(coverage.get(place, day), day)
         if (day < since or row.get("kind") != "expense" or not category
-                or row.get("repeat") == "monthly"
-                or (row["movement_day"], account, currency, Decimal(row.get("amount") or "0")) in linked
+                or row.get("repeat") == "monthly" or calendar_facts._link(row, paid)
                 or row.get("status") in ("transfer_hint", "own_transfer")
                 or row.get("classification") in ("hold", "declined", "offer", "bill")
                 or _regular(row, series) or _planned(row, expected)):
@@ -89,6 +98,7 @@ def read(book: list[dict], moves: list[Move], expected: list[dict], month: str, 
         rows = [r for r in rows if date.fromisoformat(r["movement_day"]) >= first]
         if not rows:
             continue
+        label = max(rows, key=lambda row: row["movement_day"])
         typical = median(Decimal(r["amount"]) for r in rows)
         clean = [r for r in rows if Decimal(r["amount"]) <= typical * 3]
         sums: dict[date, Decimal] = defaultdict(Decimal)
@@ -111,8 +121,8 @@ def read(book: list[dict], moves: list[Move], expected: list[dict], month: str, 
                 "day": cursor.isoformat(), "window_start": cursor.isoformat(), "window_end": through.isoformat(),
                 "title": category, "kind": "Нерегулярные расходы", "classification": "irregular",
                 "direction": "out", "amount": _plain(center, share), "min": _plain(low, share), "max": _plain(high, share),
-                "currency": currency, "account": account, "estimate": True, "outside": False,
-                "unconfirmed": False, "status": "expected", "sample_weeks": weeks,
+                "currency": currency, "account": label.get("account") or "", "account_id": str(label.get("account_id") or ""),
+                "estimate": True, "outside": False, "unconfirmed": False, "status": "expected", "sample_weeks": weeks,
                 "excluded_outliers": len(rows) - len(clean),
                 "basis": f"Недельная оценка по категории и счёту за {weeks} полных недель: медиана и медианное "
                          "отклонение, включая недели без расходов. Диапазон описывает историю, не гарантию. "

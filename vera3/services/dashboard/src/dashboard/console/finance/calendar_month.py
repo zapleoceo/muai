@@ -14,6 +14,7 @@ from dashboard.console.finance import (
     calendar_expected,
     calendar_facts,
     calendar_links,
+    calendar_windows,
     fx_repo,
     irregular,
     ledger,
@@ -58,27 +59,34 @@ async def _rates(currencies: set[str]) -> dict[str, Decimal | None]:
 
 async def read(month: str = "") -> dict:
     start, end = ledger.period(month)
-    month, today = f"{start:%Y-%m}", ledger.today().isoformat()
+    as_of = ledger.today()
+    month, today = f"{start:%Y-%m}", as_of.isoformat()
     records = await fr.rows(ledger.STORE)
     book = (await overview.read(limit=None, named=True))["items"]
     rows = calendar_facts.month_rows(book, (await review_queue.read(month))["items"], month)
-    moves = calendar_facts.moves(book, await calendar_links.paid_links())
+    paid = await calendar_links.paid_links()
+    moves = calendar_facts.moves(book, paid)
     expected = await calendar_expected.read(records, moves, month)
+    for entry in expected:
+        if record := entry.get("record"):
+            identity = dict(record)
+            overview.account_options([identity])
+            entry["account_id"] = identity.get("account_id", "")
     months = [month]
     if month == today[:7]:
         months.append(end.isoformat()[:7])
-    expected += [e for value in months for e in irregular.read(book, moves, expected, value, ledger.today())]
+    expected += [e for value in months for e in irregular.read(book, expected, value, as_of, paid=paid)]
     expected.sort(key=lambda e: (e["day"], e["title"]))
     rates = await _rates({r["currency"] for r in [*rows, *expected] if r.get("currency")})
     grouped = calendar_facts.by_day(rows)
     days = []
     for number in range((end - start).days):
         day = (start + timedelta(days=number)).isoformat()
-        here, ahead = grouped.get(day, []), [e for e in expected if e["day"] == day]
+        here, ahead = grouped.get(day, []), calendar_windows.on(expected, day)
         days.append({"day": day, "fact": _sides(calendar_facts.totals(here, calendar_facts.FACT), rates),
                      "activity": _activity(here, rates),
                      "review": calendar_facts.counts(here)[calendar_facts.REVIEW], "count": len(here),
-                     "expected": _sides(_awaited(ahead), rates), "awaited": len(ahead)})
+                     "expected": _sides(_awaited(ahead), rates), "awaited": len(ahead), "entries": ahead})
     coming = [e for e in expected if e["day"].startswith(month) and e["day"] >= today]
     return {"month": month, "today": today, "days": days, "rows": rows, "expected": expected,
             "totals": {"activity": _activity(rows, rates),

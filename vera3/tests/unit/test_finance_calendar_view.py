@@ -36,9 +36,12 @@ const rows = ["income","expense","refund","receivable","payable"].map(kind =>
 const data = {month:"2026-12",today:"2026-12-20",rows,expected:[],
   days:[{day:"2026-12-01",fact,activity,expected,review:7,awaited:9}],
   totals:{fact,activity,expected,review:{count:7,in:empty,out:empty}}};
-data.expected.push({key:"variable:fixture",day:"2026-12-21",window_end:"2026-12-27",
+data.expected.push({key:"variable:fixture",day:"2026-12-21",window_start:"2026-12-21",window_end:"2026-12-27",
   title:"Продукты",kind:"Нерегулярные расходы",direction:"out",amount:"70",min:"50",max:"90",
   currency:"USD",estimate:true,status:"expected",basis:"Недельная оценка"});
+const daily = {...data.expected[0],day:"2026-12-22",window_day:true,amount:"10",min:"7.15",max:"12.86"};
+data.days.push({day:daily.day,fact:{in:empty,out:empty},activity,expected:{in:empty,out:sum({USD:"10"})},
+  review:0,awaited:1,entries:[daily]});
 const root = financeCalendar({today:data.today,finance:async()=>data,rowActions:{}});
 await new Promise(resolve => setTimeout(resolve, 0));
 const text = n => n == null ? "" : typeof n === "object" ? n.children.map(text).join(" ") : String(n);
@@ -65,6 +68,15 @@ day.attrs.onclick();
 assert.match(text(root), /Доходы и расходы · 2/);
 assert.match(text(root), /Возвраты покупок · 1/);
 assert.match(text(root), /Расчёты по долгам · 2/);
+const variableDay = nodes(root).find(n=>n.attrs["data-key"]==="day:2026-12-22");
+assert.match(text(variableDay), /10/);
+assert.doesNotMatch(text(variableDay), /70/);
+variableDay.attrs.onclick();
+const panel = nodes(root).find(n=>n.attrs["aria-label"]==="Выбранный день");
+assert.match(text(panel), /доля окна за день/);
+assert.match(text(panel), /Показана доля выбранного дня/);
+assert.match(text(panel), /7,15/);
+assert.doesNotMatch(text(panel), /от −50 до −90/);
 '''.replace("SOURCE", source)
     subprocess.run([node, "--input-type=module", "-e", script], check=True,
                    capture_output=True, text=True, timeout=10)

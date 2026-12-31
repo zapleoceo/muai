@@ -625,7 +625,7 @@ async def test_cashflow_breakdown_separates_debts_refunds_and_income_without_wri
     assert await dump() == before
 
 
-async def test_irregular_weekly_windows_are_estimates_and_leave_actuals_unchanged(sqlite_db):
+async def test_irregular_weekly_windows_are_estimates_and_leave_actuals_unchanged(sqlite_db) -> None:
     monday = TODAY - timedelta(days=TODAY.weekday())
     for number in range(1, 15):
         await journal(f"variable-{number}", kind="expense", title=f"Лавка {number}",
@@ -641,7 +641,28 @@ async def test_irregular_weekly_windows_are_estimates_and_leave_actuals_unchange
     assert january["totals"]["expected"]["out"]["by"] == {"USD": "310.00"}
     assert january["totals"]["fact"]["out"]["by"] == {}
     assert all(d["fact"]["out"]["by"] == {} for d in january["days"])
+    assert all(d["expected"]["out"]["by"] == {"USD": "10.00"} for d in january["days"])
+    assert all(len(d["entries"]) == d["awaited"] == 1 for d in january["days"])
+    assert all(d["entries"][0]["window_day"] for d in january["days"])
+    assert sum(Decimal(d["expected"]["out"]["by"]["USD"]) for d in january["days"]) == Decimal("310.00")
     past = await calendar_month.read("2026-11")
     assert past["expected"] == []
     assert past["totals"]["fact"]["out"]["by"] == {"USD": "350"}
+    assert await dump() == before
+
+
+async def test_irregular_journal_plan_uses_the_same_account_identity(sqlite_db) -> None:
+    monday = TODAY - timedelta(days=TODAY.weekday())
+    for number in range(1, 15):
+        await journal(f"variable-{number}", kind="expense", title=f"Лавка {number}",
+                      category="Продукты", account="Карта", amount="70",
+                      day=(monday - timedelta(weeks=number)).isoformat())
+    await journal("food-plan", kind="bill", title="Закупки", category="Продукты",
+                  account="Карта", amount="100", day="2027-01-15")
+    before = await dump()
+    data = await calendar_month.read("2027-01")
+    [plan] = data["expected"]
+    assert plan["record"]["id"] == "food-plan" and plan["account_id"]
+    assert "account_id" not in plan["record"]
+    assert data["totals"]["expected"]["out"]["by"] == {"USD": "100"}
     assert await dump() == before

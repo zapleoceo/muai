@@ -64,9 +64,14 @@ or create a bank transaction. The existing finance readers handle pairing.
 
 The month calendar also reads confirmed expense history to estimate variable spending
 by category, account, and original currency. These are weekly windows, labelled
-«Нерегулярные расходы», rather than synthetic transactions. The list shows both ends
-of each window. Its first day locates the window in the calendar; the amount belongs
-to the entire window. Actual balances, historical rows and their totals are unchanged.
+«Нерегулярные расходы», rather than synthetic transactions. The upcoming list shows both ends
+of each window and its full amount. Calendar cells and selected-day details receive
+only that day’s share, labelled «доля окна за день». Rounding remainders go to the
+earliest days of the window, so daily center, lower and upper amounts each sum
+exactly to the corresponding window total. Point plans retain their original date
+and full amount. The month response keeps full windows in `expected` and exposes
+per-day projections in `days[].entries`; `window_day` marks a daily window share.
+Actual balances, historical rows and their totals are unchanged.
 
 The baseline uses at most twelve complete Monday–Sunday weeks before the current
 owner-local week. At least eight complete weeks of account history and four active
@@ -81,7 +86,15 @@ Only confirmed expenses with a named category and account qualify. Existing dupl
 foreign-account and matched-transfer exclusions apply. Unmatched transfer hints,
 linked obligation payments, monthly plans and detected recurring series are excluded.
 An explicit outgoing plan in the same category, account and currency suppresses that
-category baseline conservatively; a matching planned recipient is also excluded.
+category baseline conservatively; a matching planned recipient on that same account
+is also excluded. Account identity uses `account_id`, not the display name. Legacy
+names match only when neither side has an identifier; an unidentified plan cannot
+suppress an identified account. Journal plan identities use the existing journal
+account identity convention. Regular detection for variable-spending exclusions is
+partitioned by account identity. Linked repayments are excluded only by the recorded
+transaction identifier on that row. Another purchase with the same date, account,
+currency and amount remains independent, including when the linked repayment is
+incoming.
 Estimates remain in their original currency; the existing calendar conversion names
 missing rates. No plan, ledger record or transaction is created by this reader.
 
