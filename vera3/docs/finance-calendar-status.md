@@ -6,6 +6,15 @@ the owner calendar endpoint returns `nightly_as_of_day` for the selected month. 
 forecast with `as_of_day` alone is not evidence that the worker ran. Rendering this
 status does not run a job or write any finance entries.
 
+## Partial balance chart
+
+The calendar keeps the complete total unknown when a selected account has
+no confirmed balance or cannot be converted at a supported rate. A dotted
+«Известная часть» series shows the fixed subset with balances confirmed today
+and usable rates, labeled with the number of included accounts. Historical
+gaps in that subset stay blank. Its forecast includes plans for those accounts
+only. The Balance page and the journal keep their existing behavior.
+
 ## Cash flow and monthly activity
 
 The month calendar keeps cash flow (`fact.in` and `fact.out`) separate from its
