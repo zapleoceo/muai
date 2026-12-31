@@ -142,5 +142,5 @@ export function virtualOffice(ctx,visible) {
     }else if(shown())refresh();
     else settle();
   },INTERVAL);
-  return {root,refresh,presenceChanged,arrivals};
+  return {root,refresh,presenceChanged,arrivals,first:s.first};
 }
