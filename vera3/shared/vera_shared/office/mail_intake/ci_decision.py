@@ -9,6 +9,9 @@ FACTS = "ci_facts"
 LINKED = ("notified", "card_opened")
 UNCONFIRMED_COPY = "copy_not_confirmed"
 UNPROVEN_LEGACY = "legacy_attempt_unproven"
+# Checked attempts with no failure to hand over and nothing for the owner: the run is still going,
+# it gave no failure, its PR is already closed or shipped, or it is a working branch without a card.
+NO_OWNER_ACTION = ("pending", "not_failure", "already_resolved", "branch_without_card")
 REASONS = {
     "dispatched": "Поручение записано в Офисе. Приём исполнителем подтверждается отдельно",
     "linked_existing": "Сбой связан с существующей карточкой. Доставка поручения не подтверждена",

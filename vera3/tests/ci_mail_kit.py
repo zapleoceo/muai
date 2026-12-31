@@ -39,10 +39,10 @@ def ci_letter(**changes):
     return row, receipt
 
 
-async def journal(decision="notified", reason=None, tasks=(CARD,), key=KEY):
+async def journal(decision="notified", reason=None, tasks=(CARD,), key=KEY, data=None):
     async with get_session() as db:
         db.add(OfficeMailItemRow(key=key, kind="ci", decision=decision, reason=reason,
-                                 task_ids=list(tasks)))
+                                 task_ids=list(tasks), data=data))
 
 
 async def card(task_id=CARD, **changes):
