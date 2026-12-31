@@ -137,6 +137,14 @@ def _message_kind(sub: RoomEventSubscriptionRow, status: str) -> str | None:
     return MESSAGE_EVENT if MESSAGE_EVENT in sub.kinds else None
 
 
+async def accepts_account_notice(db: AsyncSession, room: str, principal: str, status: str) -> bool:
+    """Whether an active subscriber can receive a neutral room message without a task."""
+    query = _active(room, MESSAGE_EVENT, MESSAGE_CARRIER).where(
+        RoomEventSubscriptionRow.principal == principal, RoomEventSubscriptionRow.task_id.is_(None))
+    return any((kind := _message_kind(sub, status)) is not None and _matches(sub, "", kind)
+               for sub in await db.scalars(query))
+
+
 async def enqueue_message_event(db: AsyncSession, row: RoomMessageRow) -> None:
     """Адресату сообщения: номер, статус и автор без текста. Пишется в транзакции самого сообщения."""
     if row.to_agent is None or row.to_agent == row.from_agent:
