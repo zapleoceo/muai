@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.inbox import jobs
-from vera_shared.inbox.delivery import assignment, delivery_safety, pickup_backoff, private_wake
+from vera_shared.inbox.delivery import assignment, delivery_safety, pickup_backoff
 from vera_shared.office import common_pool, fitness
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatcher_names import SERVER_DISPATCHER
@@ -34,10 +34,7 @@ async def _wait_with_server(db: AsyncSession, item: Item, task: Task, now: datet
     if is_personal(task):
         prefix = (pickup_backoff.reason(exhausted) + " " if exhausted
                   else "Получатель не подтвердил приём. " if item.body.get("unanswered") else "")
-        if not (chosen and chosen.principal) and await private_wake.grace(db, item, task.room, now):
-            reason = prefix + private_wake.REASON
-        else:
-            reason = prefix + await delivery_safety._private_wait(db, now)
+        reason = prefix + await delivery_safety._private_wait(db, now)
     if await common_pool.card_closed(db, task):
         reason += " " + common_pool.DEVICE
     if needs:
