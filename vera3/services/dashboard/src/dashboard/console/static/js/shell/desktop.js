@@ -249,6 +249,7 @@ export function widgets(ctx) {
   /** Пришли недостающие имена: график берёт прежние данные из кэша. */
   function renamed() {
     if (!visible()) return;
+    officeMap.renamed();
     if (below) schedule.refresh();
     return changed({reloadFeed: false});
   }
