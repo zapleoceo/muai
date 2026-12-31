@@ -80,6 +80,8 @@ async def test_legacy_desktop_order_cannot_revive_widgets_or_reset_the_dock(serv
     page.on("request", lambda r: writes.append(r.url) if "/api/prefs/" in r.url and r.method != "GET" else None)
     await page.reload()
     await page.locator(f"#dock [data-id='{dock[0]}'][style*='order: 1']").wait_for()
+    # Виджеты подключаются отдельным модулем после первого показа дока.
+    await page.locator(".desk-grid > .desk-metrics").wait_for(state="attached")
     assert await page.evaluate(DOCK) == dock
     assert not await page.locator("#launcher .now, #launcher .inbox-feed, .desk-grid.arranged").count()
     assert await page.locator(".desk-grid > .desk-metrics").count() == 1
