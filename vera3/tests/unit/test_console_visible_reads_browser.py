@@ -86,3 +86,25 @@ async def test_a_minimized_desk_and_a_hidden_tab_send_nothing(served, chromium):
     async with page.expect_response("**/api/queue/**"):
         await page.clock.run_for(1_000)
     await context.close()
+
+
+@pytest.mark.parametrize("section", ["home", "tasks", "inbox", "agents-live", "schedule", "log", "finance", "sources",
+                                     "usage", "broker-requests", "vera-progress"])
+async def test_a_section_reads_nothing_unseen_and_returns_with_one_read(served, chromium, section):  # noqa: F811
+    context, page, _ = await new_page(chromium, served, 1280)
+    await page.clock.install()
+    await page.goto(f"{served}/console/#{section}")
+    await page.wait_for_load_state("networkidle")
+    await page.clock.run_for(5_000)  # отложенные чтения первого показа
+    await page.wait_for_load_state("networkidle")
+    await page.evaluate("document.activeElement?.blur()")
+    await page.evaluate(HIDE_TAB, True)
+    asked: list[str] = []
+    page.on("request", lambda r: asked.append(r.url) if "/api/" in r.url and r.method == "GET" else None)
+    await page.clock.run_for(300_000)
+    assert asked == []
+    await page.evaluate(HIDE_TAB, False)
+    await page.clock.run_for(1_000)
+    await page.wait_for_timeout(300)
+    assert len(asked) == len(set(asked)), asked
+    await context.close()

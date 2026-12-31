@@ -294,7 +294,7 @@ const queueMeta = (data) => ({
 
 store.define("tasks", {
   topics: ["tasks"],
-  everyMs: 60_000,  // аренда, сверка с GitHub: о них поток не сообщает
+  everyMs: 90_000,  // аренда, сверка с GitHub: о них поток не сообщает; старше двух минут сцена стола не верит доске
   cursorTopic: "tasks",
   keyOf: taskKey,
   async load() {
