@@ -23,6 +23,7 @@ import { history } from "./finance-rules.js";
 import { countsChanged, menuBar } from "./finance-tabs.js";
 import { btn, div, note, title, visible } from "./finance-ui.js";
 import { now, plans } from "./finance-words.js";
+import { onScreen, readShown } from "../visible.js";
 
 // Прежние вкладки: переходы на них открывают новое место тех же данных.
 const MOVED={plan:"calendar",obligations:"calendar",calendar:"calendar",sources:"sources",feed:"history"};
@@ -147,16 +148,10 @@ export function financeView(root) {
       else page.replaceChildren(div("warning",err.message),btn("Повторить",()=>refresh()));
     }
   }
-  const resume=()=>{
-    if(!page.isConnected) {
-      document.removeEventListener("visibilitychange",resume);
-      observer.disconnect();
-    } else if(visible(page)) loadSources(s,act,s.generation);
-  };
-  const observer=new ResizeObserver(resume);
-  observer.observe(page);
-  document.addEventListener("visibilitychange",resume);
+  onScreen(page,shown=>{if(shown) loadSources(s,act,s.generation);});
   act.recount=watchCounts(page,finance,s.month,counts=>countsChanged(s,act,counts));
   feedState(finance).then(state=>{s.feedOn=state;if(state.enabled&&s.tab==="home"&&!s.editing&&s.data)draw();});
-  return {ready: refresh(), refresh};
+  const ready=refresh();
+  readShown(page,()=>refresh({keepInput:true}),{every:120_000,fresh:true});
+  return {ready, refresh};
 }

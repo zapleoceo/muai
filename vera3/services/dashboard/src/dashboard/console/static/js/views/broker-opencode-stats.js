@@ -1,4 +1,5 @@
 import { box, empty, errorPanel, h, label, number, select, stamp, sub, usd } from "../kit.js";
+import { readShown } from "../visible.js";
 import { poolRow, poolTable } from "./broker-pool-table.js";
 
 const windows = { "5h": "5 часов", week: "Неделя", month: "Месяц" };
@@ -48,7 +49,7 @@ function openCodePanel(data, selectedPeriod, choosePeriod) {
 }
 
 export function openCodeStats(slot, readQuota) {
-  let current, snapshot, period, reading = false, stopped = false;
+  let current, snapshot, period;
   const body = box("stack", sub("Загрузка…"));
   slot.append(h("h3", {}, "Квота и использование"), body);
 
@@ -63,36 +64,21 @@ export function openCodeStats(slot, readQuota) {
     if (focused) body.querySelector("select")?.focus({ preventScroll: true });
   }
 
-  async function refresh() {
-    if (reading || stopped) return;
-    reading = true;
+  async function read() {
     try {
       const opencode_go = await readQuota();
-      if (!stopped && slot.isConnected) show(opencode_go ?? null);
+      if (slot.isConnected) show(opencode_go ?? null);
     } catch (err) {
-      if (stopped || !slot.isConnected) return;
+      if (!slot.isConnected) return;
       if (current) show({ ...current, refresh_failed: true, windows: (current.windows ?? []).map(window =>
         window.percent_used == null ? window : { ...window, state: "stale" }) });
       else {
         snapshot = undefined;
-        body.replaceChildren(errorPanel(err, refresh));
+        body.replaceChildren(errorPanel(err, () => reader.refresh()));
       }
-    } finally {
-      reading = false;
     }
   }
 
-  function stop() {
-    stopped = true;
-    clearInterval(timer);
-  }
-
-  const timer = setInterval(() => {
-    if (!slot.isConnected) stop();
-    else if (!document.hidden && slot.closest(".win.front:not([hidden])") && slot.getClientRects().length) {
-      void refresh();
-    }
-  }, 300_000);
-  void refresh();
-  return { refresh, stop };
+  const reader = readShown(slot, read, { every: 300_000 });
+  return reader;
 }

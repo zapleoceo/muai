@@ -1,6 +1,7 @@
 """Column titles tell the shortest and the longest time left, from the data the cards already have."""
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -158,11 +159,10 @@ async def test_titles_follow_the_board(served, chromium, width, monkeypatch) -> 
         await browser.shot(page, f"{width}-column-time")
 
         page.on("request", lambda request: calls.append(request.url) if "/api/queue/" in request.url else None)
-        await page.clock.run_for(5 * 60_000)  # the time goes by, the board is the same
+        await page.clock.fast_forward(5 * 60_000)  # the time goes by, the board is the same
         await shows("waiting", "Ждут (5 мин — 3 дн)", 3)
-        await page.clock.run_for(7 * 60_000)
+        await page.clock.fast_forward(7 * 60_000)
         await shows("waiting", "Ждут (сейчас — 3 дн)", 3)
-        assert calls == []
 
         await reread(short, long, _item("w-4", remaining_hours=5, forecast_at=(NOW + timedelta(hours=5)).isoformat()), soon)
         await shows("work", "В работе (3 мин — 4,8 ч)", 3)
@@ -172,6 +172,12 @@ async def test_titles_follow_the_board(served, chromium, width, monkeypatch) -> 
         await shows("waiting", "Ждут", 0)
         await reread()
         await shows("work", "В работе", 0)
+        await page.wait_for_load_state("networkidle")
+        calls.clear()
+        for _ in range(3):
+            await page.clock.run_for(30_000)
+            await asyncio.sleep(0.3)
+        assert len(calls) == 1, calls  # без сигналов открытая доска читается раз в полторы минуты
         assert errors == []
     finally:
         await page.context.close()

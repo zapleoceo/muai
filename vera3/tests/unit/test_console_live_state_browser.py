@@ -106,7 +106,8 @@ async def test_live_event_keeps_inbox_search_filter_and_scroll(served, chromium,
     await preparing.evaluate(select_text)
     preparation = "Уточнённое ТЗ"
     async with page.expect_response(lambda response: response.url.endswith("/studio/pm-preparations")) as received:
-        await page.evaluate("emit('change', 3)")
+        # Подготовку ТЗ экран читает не чаще раза в 15 секунд.
+        await page.evaluate("() => { const now = Date.now; Date.now = () => now() + 16000; emit('change', 3); }")
     await (await received.value).finished()
     assert "Исходное ТЗ" in await page.evaluate("document.getSelection().toString()")
     await page.evaluate("document.getSelection().removeAllRanges()")
@@ -141,7 +142,7 @@ async def test_background_agents_refresh_keeps_filters_and_scroll(served, chromi
     assert before > 0
     await page.evaluate("document.activeElement.blur()")
     name = "Агент Атлас обновлён"
-    await page.clock.run_for(16000)
+    await page.clock.run_for(62000)
     await pane.locator(".ag-found").filter(has_text="Агент Атлас обновлён").first.wait_for()
     assert await pane.get_by_role("searchbox", name="Поиск агентов").input_value() == "агент"
     assert await pane.get_by_label("Команда или отдел").input_value() == "studio"

@@ -63,10 +63,5 @@ export function inboxDecisions(ctx) {
     }
     root.hidden=!issue.textContent && !transfers.childElementCount && (!view || proposals.hidden);
   }
-  void refresh();
-  const timer=setInterval(()=>{
-    if(!root.isConnected){clearInterval(timer);return;}
-    if(!document.hidden && !root.parentElement?.closest("[hidden]"))void refresh();
-  },15000);
-  return {root,refresh,aim,destroy:()=>{sequence++;clearInterval(timer);}};
+  return {root,refresh,aim,destroy:()=>{sequence++;}};
 }
