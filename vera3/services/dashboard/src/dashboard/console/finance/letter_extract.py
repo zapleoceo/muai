@@ -44,7 +44,11 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             return []
         pair = letter is None and lp._transfer_pair(body, subject, matches)
         quoted, later = lp._quoted(body, matches) if row["source"] == "gmail" and not attachment and not letter else (set(), set())
-        slip = None if letter or public else lp._document(body, subject, matches, quoted, later)
+        meta_form = merchant_payment.meta_paid_form(body, seller)
+        # The localized Meta receipt says it is NOT an invoice and uses a plain TOTAL.
+        # Give only this verified form the existing paid-document interpretation.
+        document_subject = "Payment receipt: " + subject if meta_form else subject
+        slip = None if letter or public else lp._document(body, document_subject, matches, quoted, later)
         base = group = pos + 1
         total = parse_money(matches[slip.index]) if slip and slip.index is not None else None
         if total:
@@ -176,7 +180,9 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
             number = re.sub(r"[^a-z0-9]", "", (ref[1] if ref else slip.known if slip and not cited else number).casefold())
             merchant = lp._merchant({**row, "meta": {}} if cited else row)
             payment = merchant_payment.from_letter(body, bank.card if bank else None, not (inner or cited)
-                                                   and status in ("receipt", "refund") and bool(bank or document and document.paid or told))
+                                                   and status in ("receipt", "refund") and bool(bank or document and document.paid or told),
+                                                   meta_paid=bool(meta_form and document and document.paid),
+                                                   bidv_card=bool(bank and bank.kind == "expense" and not bank.cash))
             if bank:
                 merchant["name"] = merchant["name"] or lp._shown(bank.party)[:80]
                 fee = parse_money(matches[bank.fee]) if bank.fee is not None else None
