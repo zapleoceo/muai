@@ -147,3 +147,24 @@ async def test_every_kind_of_row_has_one_colour_rule_and_a_marker_only_for_a_que
         assert not errors
     finally:
         await page.context.close()
+
+
+async def test_external_reimbursement_replaces_the_transfer_in_the_console(served, chromium, cafe):
+    await poster_sync.tick()
+    page, errors = await browser.open_console(chromium, served, 1280, "#finance")
+    try:
+        view = browser.window(page, "finance").locator(".fin-page")
+        row = view.locator(f'.fin-entry[data-key="deposit:{kit.TOPUP}-1"]')
+        await row.locator("summary").first.click()
+        await row.get_by_role("button", name="Внешнее возмещение расходов", exact=True).click()
+        await page.wait_for_function("""() => document.querySelector(
+            '.fin-entry[data-key="deposit:deposit_topup-1"]')?.dataset.direction === 'income'""")
+        assert await row.locator(".fin-pair-lines").count() == 0
+        assert "свои наличные и банк не списываются" in await row.inner_text()
+        await row.get_by_role("button", name="Из своих денег", exact=True).click()
+        await page.wait_for_function("""() => document.querySelector(
+            '.fin-entry[data-key="deposit:deposit_topup-1"]')?.dataset.direction === 'transfer'""")
+        assert await row.locator(".fin-pair-lines").count() == 1
+        assert not errors
+    finally:
+        await page.context.close()

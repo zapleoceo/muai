@@ -49,6 +49,7 @@ class Owner:
 
     mine: bool | None
     rule: bool = False
+    purpose: str = "own_transfer"
 
 
 def key(op: str, number: str) -> str:
@@ -120,5 +121,8 @@ def owners(rows: Collection[Mapping], decisions: Mapping[str, Mapping], points: 
     answers = {r["id"]: decided(r, decisions) for r in rows}
     verdicts = {ident: answers[ident] if answers[ident] is not None else sure or None for ident, sure in rule.items()}
     proven = _proven(rows, verdicts, points, covered) if covered else set()
-    return {ident: Owner(True if ident in proven else mine, rule[ident] or ident in proven)
-            for ident, mine in verdicts.items()}
+    return {r["id"]: Owner(True if r["id"] in proven else verdicts[r["id"]],
+                           rule[r["id"]] or r["id"] in proven,
+                           decisions[key(r["op"], r["number"])].get("purpose", "own_transfer")
+                           if answers[r["id"]] is True else "own_transfer")
+            for r in rows}

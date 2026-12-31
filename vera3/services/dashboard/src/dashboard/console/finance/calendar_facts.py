@@ -20,7 +20,9 @@ Sums = dict[str, dict[str, Decimal]]
 
 
 def direction(row: dict) -> str | None:
-    if row.get("origin") == "deposit":  # из строк кафе деньгами владельца считается только оплата с депозита
+    if row.get("origin") == "deposit":
+        if row.get("kind") == "refund" and row.get("status") == "received":
+            return "in"
         return "out" if row.get("status") == poster_rows.SPENT else None
     return "in" if row.get("kind") in IN else "out" if row.get("kind") in OUT else None
 

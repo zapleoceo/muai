@@ -74,17 +74,22 @@ def item(row: dict, owner: poster_owner.Owner) -> dict:
             direction = "transfer"
         else:
             direction = "income" if amount > 0 else "expense"
+    reimbursed = (op == TOPUP and live and mine and amount > 0
+                  and owner.purpose == "external_reimbursement")
+    if reimbursed:
+        direction, note = "income", "Внешнее возмещение расходов на депозит · свои наличные и банк не списываются"
     moved = direction == "transfer"
     return {"id": f"deposit:{row['id']}", "movement_day": str(row["day"]), "day": str(row["day"]),
             "account": CASH if cash else poster_names.ACCOUNT if op in (OP_TYPE, TOPUP) else poster_names.CAFE_ACCOUNT, "currency": row["currency"],
             "amount": format(abs(amount), "f"),
             "sign": "" if direction == "unknown" else "+" if amount > 0 else "−",
-            "kind": op, "title": title, "note": note, "poster_direction": direction,
-            "review": _review(row, owner),
+            "kind": "refund" if reimbursed else op, "purpose": owner.purpose, "title": title, "note": note, "poster_direction": direction,
+            "review": "decided" if reimbursed else _review(row, owner),
+            "reimbursement_available": op == TOPUP and live and amount > 0,
             "seen": poster_owner.fingerprint(row) if cafe else "",
             "account_source": "Poster", "account_owner": "self" if mine else "unknown", "origin": "deposit",
             "status": "unknown" if unknown else "cancelled" if not (live and mine)
-            else SPENT if (op == OP_TYPE or cash) and amount else "reference",
+            else "received" if reimbursed else SPENT if (op == OP_TYPE or cash) and amount else "reference",
             # Вторая сторона перевода: наличные известны сразу, счёт банка находит `propose`.
             **({"counterpart": CASH if row["method"] == "cash" else "", "unpaired": row["method"] != "cash"} if moved else {})}
 
@@ -108,7 +113,7 @@ def propose(items: list[dict], others: list[dict]) -> list[tuple[dict, dict]]:
             amounts[other["currency"], Decimal(other["amount"])].append(other)
     pairs = []
     for row in items:
-        if (row.get("poster_direction") == "unknown" or not row["sign"] or row["kind"] == OP_TYPE
+        if (row.get("poster_direction") == "unknown" or not row["sign"] or row["kind"] in (OP_TYPE, "refund")
                 or row["account_owner"] != "self" or row.get("counterpart") == CASH):
             continue
         # Деньги пришли владельцу: выплаченные дивиденды и возврат с депозита.
