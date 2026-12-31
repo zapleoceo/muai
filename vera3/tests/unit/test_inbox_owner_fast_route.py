@@ -33,13 +33,13 @@ def verdict(**over):
     )
 
 
-async def prepare(db, **over):
+async def prepare(db, *, source="gmail", account="owner@example.invalid", meta=None, **over):
     await incoming(
         db,
-        source="gmail",
-        account="owner@example.invalid",
+        source=source,
+        account=account,
         importance=90,
-        meta={"from": "service@example.invalid", "direction": "received"},
+        meta=meta if meta is not None else {"from": "service@example.invalid", "direction": "received"},
         **over,
     )
     now = utc_naive_now()

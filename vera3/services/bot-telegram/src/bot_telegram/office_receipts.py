@@ -12,13 +12,15 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.tx_retry import run_transaction
-from vera_shared.inbox.clarification import KIND as INBOX
 from vera_shared.inbox.clarification import (
+    FAST_OWNER_ROUTE,
     UNASKED,
+    VERIFIED_OWNER_PROJECT,
     decision_context,
     telegram_allowed,
 )
-from vera_shared.inbox.runtime_rapid import owner_question
+from vera_shared.inbox.clarification import KIND as INBOX
+from vera_shared.inbox.runtime_rapid import owner_fallback
 from vera_shared.inbox.source_link import source_link, visible_source
 from vera_shared.office.intake_common import office_room
 from vera_shared.office.pm_engine import DELIVERY
@@ -96,11 +98,18 @@ async def claim_incoming(db: AsyncSession, now: str) -> Delivery | None:
              and str(ident) == item.id else None)
     prompt = item.body["question"]
     summary = decision_context(item.body.get("owner_context"), prompt)
-    if (not summary or not event or not visible_source(event) or not await telegram_allowed(
-            db, event, prompt, item.body.get("project"), utc_naive_now())):
-        # Nobody would see it otherwise: the question stays open and Telegram never tries it again.
-        item.body = {**{key: value for key, value in item.body.items() if key not in ("retry_at", REPEAT_AT)},
-                     "delivery": "manual", UNASKED: True}
+    project = item.body.get("project")
+    if (not summary or not event or not visible_source(event)
+            or (item.body.get(FAST_OWNER_ROUTE) and not await owner_fallback.source_current(
+                db, event, project, verified=item.body.get(VERIFIED_OWNER_PROJECT) is True,
+            ))
+            or not await telegram_allowed(db, event, prompt, project, utc_naive_now())):
+        if item.body.get("delivery") == "unknown":
+            # An earlier attempt could have arrived. Keep its receipt state for reconciliation.
+            item.body = {key: value for key, value in item.body.items() if key != REPEAT_AT}
+        elif not await owner_fallback.hand_over(db, item):
+            item.body = {**{key: value for key, value in item.body.items() if key not in ("retry_at", REPEAT_AT)},
+                         "delivery": "manual", UNASKED: True}
         return None
     item.body = {**item.body, **carried(item)}
     note = REPEAT_NOTE if item.body.get(REPEATED) else ""
@@ -131,7 +140,7 @@ async def settle(kind: str, ident: str, owner: int, bot: int, mid: int | None, e
         if received:
             await _link(db, claim, f"{owner}:{bot}:{mid}", mid)
         elif error is not None and classify_send_error(error) == "error":
-            if kind == INBOX and await owner_question.rejected(db, claim):
+            if kind == INBOX and await owner_fallback.hand_over(db, claim):
                 return
             delay = max(getattr(error, "retry_after", 0), 30 * 2 ** min(5, claim.body["attempts"] - 1))
             retry = utc_naive_now() + timedelta(seconds=delay)
