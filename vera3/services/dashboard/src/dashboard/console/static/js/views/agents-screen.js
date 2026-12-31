@@ -129,7 +129,7 @@ export function agentsView(root, ctx) {
     if (!unsubscribe) unsubscribe=store.subscribe("tasks",redraw);
     if (store.get("tasks").ready && !freshBoard(store.get("tasks"))) void store.refresh("tasks");
     extras.read("inboxFlow","Входящие",within(async signal=>{
-      const d=await api.inbox({decision:"undecided",cards:"0"},{signal});
+      const d=await api.inbox({decision:"undecided",cards:"0",brief:"1"},{signal});
       return {undecided:d.counts?.undecided,pending:d.counts?.pending_undecided,waiting:d.counts?.waiting_decision,more:d.undecided_more===true,sla:d.sla};
     }),25000);
     extras.read("room", "Офис", overviewData);
