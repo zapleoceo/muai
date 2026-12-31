@@ -69,11 +69,18 @@ async def test_ingestion_order_is_irrelevant_and_find_is_idempotent(sqlite_db) -
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", [{"status": "pending"}, {"nature": "world_event"}, {"older": True}])
-async def test_only_completed_owner_intents_after_the_input_are_candidates(sqlite_db, change: dict) -> None:
+@pytest.mark.parametrize("change", [{"status": "pending"}, {"older": True}])
+async def test_only_triaged_owner_messages_after_the_input_are_candidates(sqlite_db, change: dict) -> None:
     await seed(sqlite_db, **change)
     async with sqlite_db() as db:
         assert await owner_reply.find(db, incoming()) is None
+
+
+@pytest.mark.asyncio
+async def test_model_nature_does_not_hide_a_reply_whose_author_is_the_owner(sqlite_db) -> None:
+    await seed(sqlite_db, nature="world_event")
+    async with sqlite_db() as db:
+        assert await owner_reply.find(db, incoming()) == 2
 
 
 @pytest.mark.asyncio
