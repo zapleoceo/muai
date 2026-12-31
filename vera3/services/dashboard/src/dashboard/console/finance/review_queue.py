@@ -64,7 +64,13 @@ async def _collect(month: str) -> list[dict]:
     found = {r["id"]: r for r in page["items"]}
     attached = page.get("attached", {})
     rows = {}
+    confirmed_refs = {key for key, extra in attached.items() if extra.get("merchant_evidence")}
     for row in book["items"]:  # новые сверху: у ежемесячной записи остаётся последний срок
+        if confirmed_refs and row.get("twins"):
+            matches = [twin for twin in row["twins"] if twin["ref"] not in confirmed_refs]
+            row = {**row, "twins": [] if ledger.ref(row) in confirmed_refs else matches}
+            if row.get("asks") == "pair" and not row["twins"]:
+                row.pop("asks")
         rows.setdefault(row["id"], {**found.get(row["id"], {}), **row, **attached.get(row["id"], {})})
     for key, row in found.items():
         rows.setdefault(key, {**row, "origin": "candidate", "movement_day": row["day"]})
@@ -74,7 +80,7 @@ async def _collect(month: str) -> list[dict]:
         pending = waiting(row) or any(tx["status"] in ("unknown", "needs_owner") for tx in row.get("txs", ()))
         if pending or settled(row):
             kept.append({**row, "open": pending})
-    assessments = pair_review.assess(book["items"])
+    assessments = pair_review.assess(list(rows.values()))
     for item in kept:
         if item.get("asks") == "pair" and (assessment := assessments.get(ledger.ref(item))):
             item["pair_review"] = assessment
@@ -123,6 +129,7 @@ async def _mark(month: str) -> str:
 @dataclass
 class _Shelf:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    marking: SharedRead[str] = field(default_factory=SharedRead)
     building: SharedRead[dict] = field(default_factory=SharedRead)
     months: dict[str, tuple[float, dict]] = field(default_factory=dict)
 
@@ -140,14 +147,19 @@ async def _build(shelf: _Shelf, month: str, mark: str) -> dict:
     return built
 
 
+async def _locked_mark(shelf: _Shelf, month: str) -> str:
+    async with shelf.lock:
+        return await _mark(month)
+
+
 async def read(month: str = "") -> dict:
     """Строки очереди и `count` ждущих. Одновременные запросы по тем же данным ждут одну сборку.
 
     Не дождался счётчик меню или закрылась вкладка — сборка доходит до конца и достаётся следующему."""
     month = f"{ledger.period(month)[0]:%Y-%m}"
     shelf = _shelves.setdefault(asyncio.get_running_loop(), _Shelf())
-    async with shelf.lock:
-        mark = await _mark(month)
+    key = (month, bybit.account_scope(), poster.account_scope())
+    mark = await shelf.marking.get(key, partial(_locked_mark, shelf, month))
     at, known = shelf.months.get(month, (0.0, {}))
     if known.get("cursor") == mark and clock.monotonic() - at < MAX_AGE_S:
         return known

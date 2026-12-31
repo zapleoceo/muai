@@ -10,9 +10,9 @@ COMPOSE = Path(__file__).resolve().parents[2] / "infra" / "docker-compose.yml"
 
 
 def _services() -> dict:
-    """Без pult-worker: он берёт окружение dashboard целиком, равенство проверяет test_flags_registry."""
+    """Без pult-worker и dashboard-reader: они берут окружение dashboard целиком, равенство проверяет test_flags_registry."""
     found = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]
-    del found["pult-worker"]
+    del found["pult-worker"], found["dashboard-reader"]
     return found
 
 

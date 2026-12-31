@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 
 
 def release_images(config: dict, plan: str) -> list[tuple[str, str]]:
-    """The image is named after the Dockerfile folder: finance and pult-worker run the dashboard image."""
+    """The image is named after the Dockerfile folder: finance, pult-worker and dashboard-reader run the dashboard image."""
     wanted = plan.split()
     return [
         (service, PurePosixPath(spec["build"]["dockerfile"]).parent.name)

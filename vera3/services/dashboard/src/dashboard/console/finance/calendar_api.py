@@ -113,7 +113,7 @@ def build_forecast(rows: list[dict], month: str, today: date | None = None) -> d
 
 async def _book(rows) -> list[dict]:
     book = await rows(ledger.STORE)
-    skip = same_purchase.uncounted(book, await same_purchase.known())
+    skip = same_purchase.uncounted(book, await same_purchase.known(book))
     return [row for row in book if row["id"] not in skip]
 
 

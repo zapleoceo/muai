@@ -9,15 +9,17 @@ import { snifferRoute } from "./sniffer-route.js";
 // Окно загружает код только выбранного раздела. Пока модуль в пути,
 // изменения и переходы адресуются тому же экземпляру представления.
 const sheets = new Map();
+const loadedAssets = new Set();
+const styleURL = name => new URL("../css/" + name + ".css", import.meta.url).href;
 export function style(name) {
   if (!name) return;
   if (Array.isArray(name)) return Promise.all(name.map(style));
   if (sheets.has(name)) return sheets.get(name);
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = new URL("../css/" + name + ".css", import.meta.url).href;
+  link.href = styleURL(name);
   const ready = new Promise((resolve, reject) => {
-    link.onload = resolve;
+    link.onload = () => { loadedAssets.add(link.href); resolve(); };
     link.onerror = () => { sheets.delete(name); link.remove(); reject(new Error("Не удалось загрузить оформление")); };
   });
   sheets.set(name, ready);
@@ -60,57 +62,72 @@ export function reloadPage(error) {
 }
 
 /** Раздел без своего экрана: рисуется заново. */
-const drawn = (load, key, css) => async (...args) => (await arrive(load(), css))[key](...args);
+const assets = (path, css) => [new URL(path, import.meta.url).href, ...[css].flat().filter(Boolean).map(styleURL)];
+const codeFor = path => import(path).then(mod => {
+  loadedAssets.add(new URL(path, import.meta.url).href);
+  return mod;
+});
+const drawn = (path, key, css) => Object.assign(
+  async (ctx, section, visible) => {
+    const mod = await arrive(codeFor(path), css);
+    if (visible()) return mod[key](ctx, section);
+  }, { assets: () => assets(path, css) });
 
-function lazy(load, key, css) {
-  return (root, ctx) => {
-    let ready;
+function lazy(path, key, css) {
+  return Object.assign((root, ctx) => {
+    let code, view, disposed = false;
+    const visible = () => !disposed && root.isConnected && !root.closest("[hidden]");
     function mount() {
-      if (!ready) {
+      if (!code) {
         root.textContent = "Загрузка…";
-        ready = arrive(load(), css).then(mod => mod[key](root, ctx)).catch(error => root.replaceChildren(reloadPage(error)));
+        code = arrive(codeFor(path), css);
       }
-      return ready;
+      return code.then(mod => {
+        if (visible()) return view ??= mod[key](root, ctx);
+      }).catch(error => { if (visible()) root.replaceChildren(reloadPage(error)); });
     }
-    mount();
     return {
-      refresh: opts => mount().then(view => view?.refresh?.(opts)),
+      ready: mount().then(view => view?.ready),
+      refresh: opts => view ? view.refresh?.(opts) : mount().then(mounted => mounted?.ready),
       aim: params => mount().then(view => view?.aim?.(params)),
-      dispose: () => ready?.then(view => view?.dispose?.()),
+      dispose() {
+        disposed = true;
+        (view?.dispose ?? view?.destroy)?.call(view);
+      },
     };
-  };
+  }, { assets: () => assets(path, css) });
 }
 
-const connectorsView = lazy(() => import("./views/connections.js"), "connectionsView", ["connectors", "vera"]);
-const agentAccessView = lazy(() => import("./views/agent-access.js"), "agentAccessView", ["vera", "agent-access"]);
-const inboxView = lazy(() => import("./views/inbox.js"), "inboxView", "inbox");
-const agentUsageView = lazy(() => import("./views/agent-usage.js"), "agentUsage", "agent-usage");
-const agentsScreenView = lazy(() => import("./views/agents-screen.js"), "agentsView", ["agents-screen", "agents-orbit", "agents-settings", "agent-access"]);
-const automationView = lazy(() => import("./views/automation.js"), "automationView", "automation");
-const slaView = lazy(() => import("./views/sla.js"), "slaView");
-const projectsView = lazy(() => import("./views/office-projects.js"), "projectsView", "office-projects");
-const tasksView = lazy(() => import("./views/tasks.js"), "tasksView", "kanban");
-const officeJournalView = lazy(() => import("./views/office-journal.js"), "officeJournalView", "journal");
-const financeView = lazy(() => import("./views/finance.js"), "financeView", "finance");
-const studioRuns = lazy(() => import("./views/studio-runs.js"), "studioRuns", "agents");
-const teamView = drawn(() => import("./views/staff.js"), "teamView", "agents");
-const brokerAdmin = lazy(() => import("./views/broker-admin.js"), "brokerAdmin", "broker-admin");
-const brokerQueues = lazy(() => import("./views/broker-queues.js"), "brokerQueues", "broker-queues");
-const brokerRequests = lazy(() => import("./views/broker-requests.js"), "brokerRequests", "broker-requests");
-const brokerProviders = lazy(() => import("./views/broker-providers.js"), "brokerProviders");
-const brokerModels = lazy(() => import("./views/broker-models.js"), "brokerModels", "broker-models");
-const brokerSubscriptions = lazy(() => import("./views/broker-subscriptions.js"), "brokerSubscriptions", "broker-subscriptions");
-const brokerView = drawn(() => import("./views/broker.js"), "brokerView");
-const searchView = lazy(() => import("./views/vera-search.js"), "searchView", "vera");
-const wikiView = lazy(() => import("./views/vera-wiki.js"), "wikiView", "vera");
-const eventsView = lazy(() => import("./views/vera-events.js"), "eventsView", "vera");
-const peopleView = lazy(() => import("./views/vera-people.js"), "peopleView", "vera-map");
-const dupesView = lazy(() => import("./views/vera-dupes.js"), "dupesView", "vera");
-const approvalsView = lazy(() => import("./views/vera-approvals.js"), "approvalsView", "vera");
-const progressView = lazy(() => import("./views/vera-progress.js"), "progressView", "vera");
-const connectView = lazy(() => import("./views/vera-connect.js"), "connectView", "vera");
-const snifferView = lazy(() => import("./views/sniffer.js"), "snifferView", "sniffer");
-const veraView = drawn(() => import("./views/vera.js"), "veraView");
+const connectorsView = lazy("./views/connections.js", "connectionsView", ["connectors", "vera"]);
+const agentAccessView = lazy("./views/agent-access.js", "agentAccessView", ["vera", "agent-access"]);
+const inboxView = lazy("./views/inbox.js", "inboxView", "inbox");
+const agentUsageView = lazy("./views/agent-usage.js", "agentUsage", "agent-usage");
+const agentsScreenView = lazy("./views/agents-screen.js", "agentsView", ["agents-screen", "agents-orbit", "agents-settings", "agent-access"]);
+const automationView = lazy("./views/automation.js", "automationView", "automation");
+const slaView = lazy("./views/sla.js", "slaView");
+const projectsView = lazy("./views/office-projects.js", "projectsView", "office-projects");
+const tasksView = lazy("./views/tasks.js", "tasksView", "kanban");
+const officeJournalView = lazy("./views/office-journal.js", "officeJournalView", "journal");
+const financeView = lazy("./views/finance.js", "financeView", "finance");
+const studioRuns = lazy("./views/studio-runs.js", "studioRuns", "agents");
+const teamView = drawn("./views/staff.js", "teamView", "agents");
+const brokerAdmin = lazy("./views/broker-admin.js", "brokerAdmin", "broker-admin");
+const brokerQueues = lazy("./views/broker-queues.js", "brokerQueues", "broker-queues");
+const brokerRequests = lazy("./views/broker-requests.js", "brokerRequests", "broker-requests");
+const brokerProviders = lazy("./views/broker-providers.js", "brokerProviders");
+const brokerModels = lazy("./views/broker-models.js", "brokerModels", "broker-models");
+const brokerSubscriptions = lazy("./views/broker-subscriptions.js", "brokerSubscriptions", "broker-subscriptions");
+const brokerView = drawn("./views/broker.js", "brokerView");
+const searchView = lazy("./views/vera-search.js", "searchView", "vera");
+const wikiView = lazy("./views/vera-wiki.js", "wikiView", "vera");
+const eventsView = lazy("./views/vera-events.js", "eventsView", "vera");
+const peopleView = lazy("./views/vera-people.js", "peopleView", "vera-map");
+const dupesView = lazy("./views/vera-dupes.js", "dupesView", "vera");
+const approvalsView = lazy("./views/vera-approvals.js", "approvalsView", "vera");
+const progressView = lazy("./views/vera-progress.js", "progressView", "vera");
+const connectView = lazy("./views/vera-connect.js", "connectView", "vera");
+const snifferView = lazy("./views/sniffer.js", "snifferView", "sniffer");
+const veraView = drawn("./views/vera.js", "veraView");
 
 export const APPS = {
   office: {
@@ -206,6 +223,14 @@ export const sectionOf = (id, section) => APPS[id].sections.find(([key]) => key 
   ?? (id === "team" ? legacyTeam.find(([key]) => key === section) : undefined);
 
 export const appOf = (section) => Object.keys(APPS).find(id => sectionOf(id, section));
+
+/** Те же адреса, которые запрашивает обычный переход. Вложение модуля здесь не выполняется. */
+export function sectionAssets(app, section) {
+  const spec = APPS[app];
+  if (!spec) return [];
+  const candidates = (sectionOf(app, section ?? spec.sections[0][0])?.[3] ?? spec.render)?.assets;
+  return candidates?.().filter(url => !loadedAssets.has(url)) ?? [];
+}
 
 /** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старые адреса сохраняются. */
 export function parseRoute(key) {

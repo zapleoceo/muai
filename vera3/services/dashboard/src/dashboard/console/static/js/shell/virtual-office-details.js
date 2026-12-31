@@ -76,15 +76,27 @@ const underFace = (person, word) => h("span", {class:"vo-under"},
   h("span", {class:"vo-tasks"}, ...loadDots(person.cards)));
 
 /** Рабочее место: под портретом состояние и счётчики, справа только имя и текущая карточка, остальное в панели. */
-export function desk(person, {open, selected, now, nameOf}) {
+export function desk(person, {open, openTask, routes, selected, now, nameOf}) {
   const plate = modelTitle(person.model) ?? "модель " + (person.known.agents ? "не сообщена" : UNKNOWN);
-  return h("li", {"data-key":person.id, "data-seat":seatOf(person.actor)}, h("button", {type:"button", class:"vo-person", "data-vo-person":person.id,
+  return h("li", {"data-key":person.id, "data-seat":seatOf(person.actor)},
+  h("span",{class:"vo-current"},h("span",{class:"vo-current-state",title:joined(wordOf(person, now, nameOf),...person.problems)},wordOf(person, now, nameOf)),cardNumbers(person.cards,openTask,routes)), h("button", {type:"button", class:"vo-person", "data-vo-person":person.id,
     "data-state":person.state, "aria-expanded":String(selected), onclick:open},
   h("span", {class:"vo-person-face"}, avatar(person.face, person.model), underFace(person, wordOf(person, now, nameOf))),
   h("span", {class:"vo-person-text"}, h("b", {}, person.name), h("span", {class:"vo-person-doing"}, doingOf(person, now, nameOf))),
   h("span", {class:"vo-table", "aria-hidden":"true"}, laptop(), person.cards.length ? stack(person.cards.length) : null,
     h("span", {class:"vo-plate", title:person.model ?? plate}, plate))));
 }
+
+/** Точные номера с доски; заголовок и состояние доступны без раскрытия панели. */
+export const cardNumbers = (cards, open, routes = []) => {
+  const visible=cards.filter(card=>card.open || routes.some(r=>r.room===card.room && r.task_id===card.id));
+  return h("span",{class:"vo-card-numbers"},...visible.slice(0,4).map(card =>
+  h("button",{type:"button","data-key":JSON.stringify([card.room,card.id]),"data-vo-card":card.id,
+    title:[card.room,card.id,card.word,card.title].filter(Boolean).join(" · "),
+    "aria-label":[card.id,card.title,card.word].filter(Boolean).join(" · "),
+    onclick:()=>card.open ? card.open() : open(card.room,card.id)},card.id)),
+  visible.length>4 ? h("small",{},"ещё "+(visible.length-4)) : null);
+};
 
 function movesFact(sent, got) {
   const loose = sent.loose + got.loose;

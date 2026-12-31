@@ -27,7 +27,7 @@ from vera_shared.room.jira_only import JIRA_ONLY_TEXT, is_jira_only
 from vera_shared.room.task_fields import PROJECT_RE
 from vera_shared.text_limits import MAX_TEXT_CHARS
 
-from dashboard.console import actions, office_pm, routes, session
+from dashboard.console import actions, office_pm, pm_first_pass, routes, session
 from dashboard.console.contracts import TaskCard
 from dashboard.console.studio_team import state as st
 from dashboard.console.studio_team.repo import documented_help_decisions
@@ -104,6 +104,13 @@ async def create_office_task(body: NewTask) -> dict[str, Any]:
 @router.get("/pm-preparations")
 async def preparations() -> dict[str, Any]:
     rows = await st.rows(office_pm.KIND, states=(*office_pm.ACTIVE, office_pm.FAILED))
+    pending = {row["id"] for row in rows if row["state"] in office_pm.ACTIVE and "room_event_id" in row}
+    if pending:
+        async with get_session() as db:
+            cards = {card.task_id: card for card in await db.scalars(select(Task).where(
+                Task.room == office_room(), Task.task_id.in_(pending)))}
+            rows = [row for row in rows if row["id"] not in pending
+                    or await pm_first_pass.current(db, cards.get(row["id"]), row)]
     if failed := [row["id"] for row in rows if row["state"] == office_pm.FAILED]:
         helps = [row["help_card"] for row in rows if row["state"] == office_pm.FAILED and row.get("help_card")]
         async with get_session() as db:  # somebody has opened the card by hand, nothing is left to repeat

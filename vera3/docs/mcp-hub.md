@@ -595,8 +595,8 @@ Calendar API и отказа при проверке аккаунта преду
 - `vera_hub_login` (`POST /console/api/vera/hub/oauth/start`, тело `LoginBody`; сессия пульта
   и тот же источник; в `pult_call` не входит) читает метаданные (`discover` → `AuthServer`):
   сначала `/.well-known/oauth-protected-resource<путь>`, затем метаданные сервера входа. Адрес
-  `issuer` должен совпасть, все адреса — `https`, PKCE `S256` обязателен. Области запрашиваются
-  все, что объявил сервер: так решил владелец. `resource` передаётся, если сервер его публикует.
+  `issuer` должен совпасть, все адреса — `https`, PKCE `S256` обязателен. По умолчанию запрашиваются
+  все объявленные области. `resource` передаётся, если сервер его публикует.
 - `register_client` регистрирует Веру один раз; `client_fits` берёт прежнюю регистрацию, пока
   те же сервер и адрес возврата и не вышел срок. Если сервер ответил `invalid_client`,
   регистрация забывается и следующий вход заводит новую.
@@ -622,6 +622,15 @@ Calendar API и отказа при проверке аккаунта преду
   выданный токен, хаб не обновляет его повторно пять минут.
 - Права агентов и инструменты не меняются. `execute` и `search` у Cloudflare приходят с
   `readOnlyHint: false`, кеш ответов считает их записью.
+
+### Meta Ads: вход для чтения
+
+В форме сервера выберите проект Personal, короткое имя `metaads`, протокол HTTP, адрес
+`https://mcp.facebook.com/ads` и тип ключа «вход через браузер». Короткие имена с подчёркиванием
+форма отклоняет до проверки адреса. Для этого ресурса хаб сверяет издателя `https://www.facebook.com/ads`
+и запрашивает только `ads_mcp_management` и `ads_read` для каталога инструментов и чтения отчётов.
+Грант Meta и доступ к рекламным аккаунтам подтверждаются при входе с их владельцем.
+[Документация Meta Ads MCP](https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-get-started).
 
 ### Cloudflare: что проверено (24.12.2026)
 
@@ -1160,18 +1169,34 @@ OAuth. Выбор транспорта зависит от существующ�
 версию пакета или образа перед выпуском. Флаг --allow-write не включать,
 analytics.edit не запрашивать; доступные инструменты сверить после запуска.
 
+Для Analytics MCP 1.1.1 проверены локальные discovery, регистрация клиента и
+формирование запроса PKCE штатным Hub. Для живого сервера оператор настраивает
+HTTPS issuer, сверяет Google callback самого Analytics MCP и добавляет callback
+Веры в точный список разрешённых redirect URI Analytics MCP. Поставщик хранит
+регистрации и токены в памяти процесса, поэтому после перезапуска может
+потребоваться повторный вход. Грант Hub не заменяет роль Viewer на нужном
+свойстве. [Режим HTTP и OAuth у Google](https://developers.google.com/analytics/devguides/MCP#remote-multi-tenant-http-server).
+
 Альтернатива OAuth — service account с ролью Viewer только нужного GA4 property,
 а не административной ролью Cloud project. Это не даёт доступа к GSC:
 для того же principal отдельно проверяется разрешение на точный GSC site.
 Credentials и refresh tokens остаются только в vault штатного подключения.
 Hub grant на аналитику выдаётся отдельно; право Gmail не расширяется.
 
-Для Search Console нужен отдельный API-адаптер в Hub с областью
-webmasters.readonly. Минимальный набор операций: список разрешённых sites и
-[Search Analytics query](https://developers.google.com/webmaster-tools/v1/searchanalytics/query).
-Список sites служит выбору разрешённого ресурса; отчёты ограничиваются
-подтверждённым сайтом. Не добавляйте операции регистрации site, верификации,
-изменения sitemap или индексирования. Наличие GA MCP не предоставляет GSC.
+Для Search Console настройте отдельный `personal/searchconsole` с правом
+`webmasters.readonly`. Выберите свойство из [авторизованного списка sites](https://developers.google.com/webmaster-tools/v1/sites/list)
+и укажите его точный адрес API. Например, для свойства `sc-domain:example.com`
+это `https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com`.
+Hub принимает HTTP с Bearer из штатного хранилища. Текущий этап использует
+короткоживущий токен для контрольного чтения; по окончании срока он требует замены.
+Постоянное OAuth-подключение Search Console настраивается отдельно.
+
+Права `*` и `personal` этот коннектор не открывают. Разрешённому агенту
+оператор добавляет точное право `personal/searchconsole`. У коннектора два
+инструмента, `site_get` и `search_analytics`. Второй читает
+[Search Analytics query](https://developers.google.com/webmaster-tools/v1/searchanalytics/query)
+за заданный период, допускает группировку, смещение и число строк. Оба инструмента
+обращаются к одному настроенному свойству; агент не выбирает его в аргументах.
 
 ### Минимальная живая приёмка после авторизации
 

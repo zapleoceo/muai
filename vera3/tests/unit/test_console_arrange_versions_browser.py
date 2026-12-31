@@ -79,6 +79,28 @@ async def reset(page: Page) -> None:
     await page.get_by_text("Сбросить размеры", exact=True).click()
 
 
+async def test_replaced_preferences_read_waits_for_the_current_read(desk: BrowserContext, served: str) -> None:
+    page = await desk.new_page()
+    base = f"{served}/console/static/{STATIC_VERSION}/js"
+    await page.goto(f"{base}/api.js")
+    result = await page.evaluate("""async base => {
+      const { api } = await import(base + "/api.js");
+      const { reloadArrangement } = await import(base + "/shell/arrange.js");
+      const replies = [];
+      api.prefs = () => new Promise(resolve => replies.push(resolve));
+      let ready = false;
+      const first = reloadArrangement().then(() => { ready = true; });
+      const latest = reloadArrangement();
+      replies[0]({ prefs: {}, versions: {} });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const readyBeforeLatest = ready;
+      replies[1]({ prefs: {}, versions: {} });
+      await Promise.all([first, latest]);
+      return { readyBeforeLatest, ready };
+    }""", base)
+    assert result == {"readyBeforeLatest": False, "ready": True}
+
+
 async def test_stale_tab_adopts_server_order(desk: BrowserContext, served: str) -> None:
     first = await open_tab(desk, served)
     default, shared, version = await seed(first)
