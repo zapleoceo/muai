@@ -2439,14 +2439,18 @@ async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium
     desk = page.locator("#launcher")
     await page.locator("html[data-live=online]").wait_for(state="attached")
     await desk.get_by_label("Ответ", exact=True).fill("Черновик")
+    await go(page, "office", "office-journal")
+    journal = view(page, "office-journal")
+    await journal.locator(".jr-row").first.wait_for()
     await tasks.claim(room="main", task_id="fresh", agent="dot", session="Acer", lease_seconds=900,
                       title="Новое поручение")
-    feed = desk.get_by_role("list", name="События задач")
-    recent = feed.get_by_role("button").filter(has_text="Задача принята").filter(has_text="Новое поручение")
+    recent = journal.locator(".jr-row").filter(has_text="Задача принята").filter(has_text="Новое поручение")
     await recent.wait_for()
     assert await recent.count() == 1
+    await go(page, "office", "summary")
     assert await desk.get_by_label("Ответ", exact=True).input_value() == "Черновик"
-    await recent.click()
+    await go(page, "office", "office-journal")
+    await recent.get_by_role("link", name="Новое поручение", exact=True).click()
     await page.wait_for_url("**/#task:main:fresh")
     await page.keyboard.press("Escape")
     await go(page, "office", "summary")
