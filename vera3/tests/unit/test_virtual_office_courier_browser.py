@@ -152,11 +152,11 @@ async def test_courier_limits_concurrency_and_cancels_on_resize(studio):
     await studio.evaluate("""send([]); send([offer,
       {...offer,id:'2',offer_id:2,task_id:'b',from:'b',to:'c'},
       {...offer,id:'3',offer_id:3,task_id:'e',from:'e',to:'f'}]); seek(.2)""")
-    assert await studio.locator(".vo-mail-packet").count() == 2
+    assert await studio.locator(".vo-mail-packet").count() == 3
     await studio.evaluate("document.querySelector('main').style.width='600px'")
     await studio.wait_for_function("!folder()")
     assert await studio.locator("[data-courier-held]").count() == 0
-    assert await studio.evaluate("poses") == [["a", "out"], ["b", "out"]]
+    assert await studio.evaluate("poses") == [["a", "out"], ["b", "out"], ["e", "out"]]
     await studio.evaluate("mail.destroy(); send([]); send([offer])")
     assert await studio.locator(".vo-courier").count() == 0
 
@@ -222,3 +222,28 @@ async def test_opposing_ports_take_shortest_route_after_responsive_layout(studio
     await studio.wait_for_function("!folder()")
     await studio.evaluate("send([{...offer,id:'back',offer_id:'back',from:'b',to:'a'}]); seek(.2)")
     assert await studio.evaluate("seek(1)") == await center(studio, "a", "in")
+
+
+async def test_four_independent_packets_and_fifth_waits_for_a_free_port(studio):
+    await studio.evaluate("""() => {
+      const scene=document.querySelector('section');
+      for(const seat of ['g','h','i','j']) {
+        const desk=scene.querySelector('article').cloneNode(true);
+        desk.dataset.seat=seat;scene.append(desk);
+      }
+      document.querySelector('main').style.height='1000px';
+      window.batch=Array.from({length:5},(_,i)=>({...offer,id:'D-'+i,offer_id:'D-'+i,
+        task_id:'D-'+i,from:'acegi'[i],to:'bdfhj'[i]}));
+      send([]);send(batch);
+      for(const folder of document.querySelectorAll('.vo-mail-folder'))folder.getAnimations()[0].pause();
+    }""")
+    assert await studio.locator(".vo-mail-packet").count() == 4
+    assert await studio.evaluate("poses") == [[seat, "out"] for seat in "aceg"]
+    await studio.evaluate("send(batch)")
+    assert await studio.locator(".vo-mail-packet").count() == 4
+    await studio.evaluate("finish()")
+    await studio.wait_for_function("poses.some(([seat,action])=>seat==='i' && action==='out')")
+    assert await studio.locator(".vo-mail-packet").count() == 4
+    assert await studio.evaluate("poses.slice(-2)") == [["b", "in"], ["i", "out"]]
+    await studio.evaluate("mail.destroy()")
+    assert await studio.locator("[data-courier-held]").count() == 0

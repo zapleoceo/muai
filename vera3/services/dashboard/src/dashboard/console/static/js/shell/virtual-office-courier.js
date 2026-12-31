@@ -4,7 +4,7 @@ import { utcMs } from "../format.js";
 import { svg } from "../kit.js";
 import { sceneCorridor } from "./virtual-office-routing.js";
 
-const AGE = 90_000, LANES = 2, LIMIT = 8;
+const AGE = 90_000, LANES = 4, LIMIT = 8;
 const status = new Map([["offered", "ожидает приёма"], ["accepted", "принято"], ["done", "завершено"]]);
 const number = e => Number.isSafeInteger(e.task_number) && e.task_number > 0 ? String(e.task_number) : "";
 const card = e => JSON.stringify([e.room, e.task_id]);
