@@ -15,8 +15,14 @@ from dashboard.console.finance import (
     letter_read,
     same_purchase,
 )
-from dashboard.console.financier import engine_role, pair_agent, pair_proof
+from dashboard.console.financier import (
+    engine_role,
+    pair_agent,
+    pair_proof,
+    pair_sources,
+)
 from dashboard.console.studio_team import state as st
+from sqlalchemy import select
 from test_finance import URL
 from test_finance_bidv import CARD, SENDER, card
 from test_finance_pairs import post
@@ -40,21 +46,23 @@ def scope(monkeypatch):
     roles.register(engine_role.ROLE)
 
 
-async def event(key, text, subject, sender, *, project="personal", status="done", owner="self"):
+async def event(key, text, subject, sender, *, project="personal", status="done", owner="self", indexed=True):
     async with get_session() as db:
-        row = EventRow(source="gmail", account="fixture", source_event_id=key, project=project,
+        row = EventRow(source="gmail", account="fixture", source_event_id=key, project=project, nature="world_event",
                        occurred_at=datetime(2026, 12, 5, 5), triage_status=status, content_text=text,
                        metadata_={"from": sender, "subject": subject, "payer": owner, "account_owner": owner})
         db.add(row)
         await db.flush()
-        db.add(EventMoneyRow(event_id=row.id, amount=Decimal("2.20"), currency="USD",
-                             occurred_at=datetime(2026, 12, 5, 5), origin="text", excerpt="synthetic"))
+        if indexed:  # the money index covers the personal project only
+            db.add(EventMoneyRow(event_id=row.id, amount=Decimal("2.20"), currency="USD",
+                                 occurred_at=datetime(2026, 12, 5, 5), origin="text", excerpt="synthetic"))
         return row.id
 
 
-async def setup(*, own=True, bank_text=BANK, bank_owner="self"):
+async def setup(*, own=True, bank_text=BANK, bank_owner="self", bank_project="personal", bank_sender=SENDER):
     a = await event("vendor-fixture", BODY, "Payment receipt", "synthetic@merchant.example")
-    b = await event("bank-fixture", bank_text, CARD, SENDER, owner=bank_owner)
+    b = await event("bank-fixture", bank_text, CARD, bank_sender, owner=bank_owner, project=bank_project,
+                    indexed=bank_project == "personal")
     ref = f"evt-{a}-0"
     await post(ref, amount="2.20", account="Fixture Bank")
     if own:
@@ -126,6 +134,54 @@ async def test_unknown_format_agent_adds_exact_evidence_no_new_expense(sqlite_db
     page = await budget_agent.BudgetAgent.review("2026-12", size=None)
     assert f"evt-{bank_id}-0" not in page.get("attached", {}).get(ref, {}).get("evidence", [])
     assert await st.rows(ledger.STORE) == before
+
+
+@pytest.mark.asyncio
+async def test_own_card_notice_filed_under_a_business_project_stays_the_evidence(sqlite_db):
+    """Triage named the project of the spend; the card is still the owner's and the notice has no money index row."""
+    ref, bank_id, answer = await setup(bank_project="veranda")
+    for n, other in enumerate(("OTHER77A9", "THIRD55B2")):  # same card, sum and days, another merchant number
+        decoy = card("2.20 USD", at=f"05/12/2026 11:2{n}:30", code=f"76543{n}", number="9876xx1234")
+        await event(f"decoy-{n}", decoy.replace("Test Shop", "SAMPLESHOP *" + other), CARD, SENDER)
+    before = await st.rows(ledger.STORE)
+    stored = json.dumps(before, sort_keys=True, default=str)
+    bundle, run, request = await prepared(ref)
+    payload = json.loads(request.messages[1]["content"])["result"]
+    assert len(payload["candidates"]) == 3 and bank_id in {c["event_id"] for c in payload["candidates"]}
+    assert [v["event_id"] for v in bundle.views if REF in v["descriptor"]] == [bank_id]
+    assert "9876xx1234" not in str(payload) and "synthetic-secret-9999" not in str(payload)
+    proof = pair_proof.inspect(bundle.saved, bundle.documents, answer, bundle.book, bundle.docs)
+    assert isinstance(proof, dict) and proof["pair"] == sorted((ref, f"evt-{bank_id}-0"))
+    done = await engine_role.apply(run, roles.Answer(json.dumps(answer), {}))
+    async with st.atomic():
+        await done.effect()
+    [doc] = await st.rows(same_purchase.STORE)
+    assert doc["by"] == pair_proof.BY and doc["same"] and doc["pair"] == proof["pair"]
+    assert (await st.find(pair_agent.STATE, pair_agent.state_key(ref)))["decision"] == "confirmed"
+    after = await st.rows(ledger.STORE)
+    assert after == before and json.dumps(after, sort_keys=True, default=str) == stored
+    page = await budget_agent.BudgetAgent.review("2026-12", size=None)
+    assert f"evt-{bank_id}-0" in page["attached"][ref]["evidence"]
+    async with get_session() as db:  # reading never refiles the letter and never fills the index
+        assert (await db.get(EventRow, bank_id)).project == "veranda"
+        indexed = await db.execute(select(EventMoneyRow.event_id).where(EventMoneyRow.event_id == bank_id))
+        assert indexed.first() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["work_label", "foreign_card", "other_owner", "not_the_bank", "overfull"])
+async def test_notice_of_another_project_is_read_only_for_a_proven_own_card(sqlite_db, monkeypatch, case):
+    ref, bank_id, _ = await setup(
+        bank_project="itstep" if case == "work_label" else "veranda",
+        bank_text=BANK.replace("9876xx1234", "9876xx5678") if case == "foreign_card" else BANK,
+        bank_owner="other" if case == "other_owner" else "self",
+        bank_sender="BIDV <care@bidv.com.vn.example>" if case == "not_the_bank" else SENDER)
+    if case == "overfull":
+        monkeypatch.setattr(pair_sources, "SCAN", 0)
+    assert await pair_agent.load(ref, []) is None
+    read = await pair_sources.sources({bank_id}, bidv.owned(await st.rows(ledger.STORE)))
+    assert (bank_id in read) == (case == "overfull")  # too many notices refuse the search, not the letter
+    assert not await st.rows(same_purchase.STORE)
 
 
 @pytest.mark.asyncio
