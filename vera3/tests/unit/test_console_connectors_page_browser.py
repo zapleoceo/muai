@@ -95,11 +95,12 @@ async def test_rows_share_one_look_and_trouble_comes_first(served, chromium, mon
     theme = "dark" if dark else "light"
     try:
         accounts = screen.get_by_role("list", name="Мои аккаунты").locator(".cn-row")
-        await expect(accounts).to_have_count(9)
+        await expect(accounts).to_have_count(10)
         await expect(screen.locator("[data-key='work/github']")).to_be_visible()
         assert set((await keys(accounts))[:2]) == {"instagram", "gmail"}
-        assert await keys(screen.locator(".cn-tools .cn-row")) == [
-            "work/tracker", "work/search", "work/new", "work/github", "work/docs", "vera/memory", "personal/google"]
+        tools = await keys(screen.locator(".cn-tools .cn-row"))
+        assert tools[:3] == ["work/tracker", "work/search", "work/new"] and len(tools) == 6
+        assert "personal/google" not in tools, "сервер Google стоит в карточке Gmail"
         await expect(screen.locator("[data-key='gmail']")).to_contain_text("4 из 5 ящиков")
         await expect(screen.locator("[data-key='vera/memory']")).to_contain_text("30 инструментов")
         # Кнопка на строке только там, где нужен владелец.
@@ -111,7 +112,7 @@ async def test_rows_share_one_look_and_trouble_comes_first(served, chromium, mon
         await expect(service).to_be_hidden()
         await screen.get_by_text("Служебное", exact=True).click()
         assert await keys(service.locator(".cn-row")) == [
-            "sites", "duet-wake", "duet-dot", "cloud-pickup", "clients", "hublog"]
+            "duet-wake", "duet-dot", "cloud-pickup", "clients", "hublog"]
         heights = await screen.locator(".cn-row:visible").evaluate_all("rows => rows.map(row => Math.round(row.offsetHeight))")
         assert len(set(heights)) <= 2 and max(heights) - min(heights) <= 1, heights
         assert not await screen.locator(".primary").count()
@@ -155,7 +156,7 @@ async def test_threads_card_hides_the_key_and_names_the_numbers(served, chromium
         assert not await panel.locator(".primary:visible").count()
         # Один статус и одна проверка; сервер агентов ждёт под «Подробнее».
         assert await panel.locator(".cn-status:visible").count() == 1
-        assert await panel.get_by_role("button", name=re.compile("Проверить")).count() == 1
+        assert await panel.get_by_role("button", name=re.compile("Проверить")).locator("visible=true").count() == 1
         await expect(panel.get_by_role("heading", name="Сервер для агентов")).to_be_hidden()
         await browser.shot(page, f"threads-{width}-{theme}")
         await panel.get_by_role("button", name="Проверить", exact=True).click()
@@ -166,7 +167,7 @@ async def test_threads_card_hides_the_key_and_names_the_numbers(served, chromium
         await panel.get_by_text("Сменить ключ").click()
         await key.fill("fixture-draft")
         await panel.get_by_text("Подробнее", exact=True).click()
-        await expect(panel.get_by_role("button", name="Проверить сейчас")).to_be_visible()
+        await expect(panel.get_by_role("button", name="Проверить сервер")).to_be_visible()
         await expect(panel).to_contain_text("Инструментов")
         async with page.expect_response(re.compile("api/hub/status")):
             await browser.window(page, "office").get_by_role("button", name="Обновить раздел", exact=True).click()
@@ -181,7 +182,7 @@ async def test_threads_card_hides_the_key_and_names_the_numbers(served, chromium
 
 @pytest.mark.parametrize("dark", [True, False])
 @pytest.mark.parametrize("width", [375, 1280])
-async def test_instagram_card_sends_the_form_and_forgets_the_password(served, chromium, width, dark):
+async def test_instagram_card_sends_the_form_and_forgets_the_cookies(served, chromium, width, dark):
     page, errors, screen, panel = await open_page(chromium, served, width, dark=dark)
     theme = "dark" if dark else "light"
     sent = []
@@ -195,21 +196,19 @@ async def test_instagram_card_sends_the_form_and_forgets_the_password(served, ch
         row = screen.locator("[data-key='instagram']")
         await expect(row).to_contain_text("Нужен вход")
         await row.locator(".cn-open").click()
-        await expect(panel.get_by_role("button", name="Войти в Instagram")).to_be_visible()
+        await expect(panel.get_by_role("button", name="Подключить", exact=True)).to_be_visible()
         assert await panel.locator(".primary:visible").count() == 1
-        assert not await panel.get_by_role("button", name="Отключить Instagram").count()
-        await expect(panel).not_to_contain_text("Войдите в Instagram заново")
+        assert not await panel.get_by_role("button", name="Отключить", exact=True).count()
         await browser.shot(page, f"instagram-{width}-{theme}")
-        await panel.get_by_label("Логин Instagram").fill("demo")
-        password = panel.get_by_label("Пароль Instagram")
-        assert await password.get_attribute("type") == "password"
-        await password.fill("fixture")
-        await panel.get_by_role("button", name="Войти в Instagram").click()
+        cookies = panel.get_by_label("Cookies Instagram")
+        assert await cookies.get_attribute("type") == "password"
+        await cookies.fill("fixture")
+        await panel.get_by_role("button", name="Подключить", exact=True).click()
         await expect(panel.get_by_text("Подключён", exact=True).first).to_be_visible()
-        assert sent == [{"username": "demo", "password": "fixture", "code": ""}]
-        await expect(password).to_be_hidden()
-        await expect(panel.get_by_role("button", name="Отключить Instagram")).to_be_visible()
-        assert not await password.input_value() and not await panel.locator(".primary:visible").count()
+        assert sent == [{"cookies": "fixture"}]
+        await expect(cookies).to_be_hidden()
+        await expect(panel.get_by_role("button", name="Отключить", exact=True)).to_be_visible()
+        assert not await cookies.input_value() and not await panel.locator(".primary:visible").count()
         await browser.shot(page, f"instagram-on-{width}-{theme}")
         await expect(row).to_contain_text("Подключён")
         assert not errors
@@ -228,8 +227,26 @@ async def test_broken_server_of_an_account_is_seen_on_its_row(served, chromium):
         await row.locator(".cn-open").click()
         await expect(panel.locator(".cn-status:visible")).to_have_text("Не отвечает")
         await expect(panel.get_by_text("Сервер для агентов: нет ответа (timeout)")).to_be_visible()
-        await panel.get_by_text("Подробнее", exact=True).click()
-        await expect(panel.get_by_role("button", name="Проверить сейчас")).to_be_visible()
+        await expect(panel.get_by_role("button", name="Проверить сервер")).to_be_visible()
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+async def test_login_of_a_server_stands_on_the_row_of_its_service(served, chromium):
+    waiting = [{"id": "own", "title": "Личные", "connectors": [
+        server("vera/cloudflare", "Cloudflare", "no_secret", None, login=True, row_id=7, error="нужно войти заново")]}]
+    admin = {**ADMIN, "upstreams": [{**ADMIN["upstreams"][0], "id": 7, "project": "vera", "slug": "cloudflare",
+                                     "title": "Cloudflare", "state": "no_secret", "login": True, "auth_kind": "oauth"}]}
+    page, errors, screen, panel = await open_page(chromium, served, 1280, **{
+        r"/api/hub/status$": {"total": 1, "ok": 0, "down": 0, "categories": waiting}, r"/api/vera/hub/admin$": admin})
+    try:
+        row = screen.locator("[data-key='sites']")
+        await expect(row).to_contain_text("Нужен вход")
+        await expect(row.get_by_role("button", name=re.compile("^Войти"))).to_be_visible()
+        assert not await screen.locator("[data-key='vera/cloudflare']").count()
+        await row.locator(".cn-open").click()
+        await expect(panel.get_by_role("button", name="Войти через браузер")).to_be_visible()
         assert not errors
     finally:
         await page.context.close()
@@ -239,7 +256,7 @@ async def test_search_finds_a_server(served, chromium):
     page, errors, screen, _ = await open_page(chromium, served, 1280)
     try:
         rows = screen.locator(".cn-tools .cn-row")
-        await expect(rows).to_have_count(7)
+        await expect(rows).to_have_count(6)
         await screen.get_by_role("searchbox", name="Поиск серверов").fill("git")
         await expect(rows).to_have_count(1)
         await screen.get_by_role("searchbox", name="Поиск серверов").fill("нет такого")

@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import re
 
 import pytest
@@ -204,6 +205,16 @@ async def test_old_hub_addresses_lead_to_connections(served, chromium, sqlite_db
     await seed(sqlite_db, ["*"])
     page, problems = await browser.open_console(chromium, served, width, "#hub")
     await page.route("**/console/api/agents/connectors", Inner().answer)
+    # Низкое окно: без прокрутки заголовок серверов остаётся ниже края.
+    await page.set_viewport_size({"width": width, "height": 420})
+
+    async def late(route):
+        # Аккаунты приходят после перехода и сдвигают экран.
+        await asyncio.sleep(0.6)
+        await route.continue_()
+
+    await page.route("**/console/api/connectors", late)
+    await page.reload()
     try:
         screen = browser.view(page, "connectors")
         office = browser.window(page, "office")
@@ -212,6 +223,8 @@ async def test_old_hub_addresses_lead_to_connections(served, chromium, sqlite_db
             await page.wait_for_url("**/#tasks")
             await page.evaluate("link => { location.hash = link; }", link)
             await page.wait_for_url("**/#connectors")
+            await expect(screen.get_by_role("heading", name="Инструменты агентов", exact=True)).to_be_in_viewport()
+            await expect(screen.locator("[data-key='telegram']")).to_be_attached()
             await expect(screen.get_by_role("heading", name="Инструменты агентов", exact=True)).to_be_in_viewport()
         await expect(screen.locator("[data-key='vera/memory']")).to_be_visible()
         await page.evaluate("location.hash = 'hublog'")

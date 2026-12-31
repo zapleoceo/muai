@@ -54,6 +54,7 @@
   .cn-open > b { grid-column: 2 / -1; }
   .cn-open > .cn-status { grid-area: 2 / 2; margin-inline-end: -3px; }
   .cn-open > .cn-status + small { grid-column: 3; }
+  .cn-open > small > span { display: none; }
   .cn-page header input[type=search] { flex: 1 0 100%; }
 }
 
@@ -69,6 +70,7 @@
 .cn-row > a, .cn-panel a:is(.primary, .plain) { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
 .cn-panel a.primary { color: var(--on-accent); }
 .cn-panel details { padding: 0; }
+.cn-steps { display: grid; gap: 6px; margin: 0; padding-inline-start: 1.4em; font-size: var(--fs-m); }
 .cn-panel details[open] > summary { margin-bottom: var(--space-3); }
 .connector-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); max-width: 480px; }
 .connector-form label { display: grid; gap: 6px; min-width: 0; font-size: var(--fs-m); }

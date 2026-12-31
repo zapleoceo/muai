@@ -1,4 +1,4 @@
-"""Owner-only login: passwords and verification codes are never persisted."""
+"""Вход владельца по cookies браузера: пароль и код Вера не спрашивает, вставленное не возвращает."""
 
 from __future__ import annotations
 
@@ -17,9 +17,7 @@ router = APIRouter(
 
 class Login(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    username: SecretStr
-    password: SecretStr
-    code: SecretStr = SecretStr("")
+    cookies: SecretStr
 
 
 async def operation(action: str, response: Response, args: dict | None = None) -> dict:
@@ -46,12 +44,11 @@ async def login(request: Request, response: Response) -> dict:
     try:
         body = Login.model_validate(await request.json())
     except (ValidationError, ValueError):
-        raise HTTPException(400, "Проверьте поля входа Instagram") from None
-    if not body.username.get_secret_value() or not body.password.get_secret_value():
-        raise HTTPException(400, "Введите логин и пароль Instagram")
-    return await operation(
-        "login", response, {key: value.get_secret_value() for key, value in body}
-    )
+        raise HTTPException(400, "Вставьте cookies Instagram") from None
+    sessionid = service.session_id(body.cookies.get_secret_value())
+    if not sessionid:
+        raise HTTPException(400, "Не вижу sessionid. Скопируйте значение этой строки целиком.")
+    return await operation("login", response, {"sessionid": sessionid})
 
 
 @router.post("/disconnect", dependencies=[Depends(require_console_origin)])

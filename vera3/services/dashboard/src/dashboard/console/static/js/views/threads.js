@@ -69,7 +69,7 @@ export function threadsAccount(changed) {
       if (configured !== data.configured) key.open = !data.configured;
       configured = data.configured;
     } catch (error) {
-      status = "down";
+      status = "unknown";
       fill(state, h("p", {}, error.message));
     }
     changed();
