@@ -16,6 +16,7 @@ export function deskBounds(desk) {
     const rect = compact.matches || w.max ? [0, 0, W, H] : [clamp(x, 0, W - ww), clamp(y, 0, H - hh), ww, hh];
     ["left", "top", "width", "height"].forEach((p, i) => { w.el.style[p] = `${Math.round(rect[i])}px`; });
     w.el.classList.toggle("max", Boolean(w.max));
+    desk.updateCoverage();
     w.moveHandle.tabIndex = compact.matches || w.max ? -1 : 0;
     w.maximize.title = w.max ? "Восстановить размер" : "Развернуть";
     w.maximize.setAttribute("aria-label", w.maximize.title);

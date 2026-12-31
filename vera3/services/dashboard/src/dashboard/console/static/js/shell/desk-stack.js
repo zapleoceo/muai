@@ -14,6 +14,7 @@ export function deskStack(desk) {
       el.classList.toggle("open", wins.has(el.dataset.id));
       el.setAttribute("aria-pressed", String(el.dataset.id === desk.active));
     });
+    desk.updateCoverage();
     if (!desk.active) desk.state.onReveal?.();
   }
 

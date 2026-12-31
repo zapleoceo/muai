@@ -204,7 +204,7 @@ export function widgets(ctx) {
     const current = ++version;
     if (!home) {
       // Лента читает входящие сама, поэтому появляется вместе с первым показом стола.
-      side.append(inboxFeedWidget());
+      side.append(inboxFeedWidget(root));
       home = homeView(asks);
     }
     else home.refresh({ keepInput: true });
