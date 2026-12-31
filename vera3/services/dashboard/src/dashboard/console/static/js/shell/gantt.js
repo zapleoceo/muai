@@ -1,4 +1,5 @@
 import { executorPill } from "../executor.js";
+import { lasting } from "../format.js";
 import { h } from "../kit.js";
 import { patchChildren } from "../patch.js";
 import { avatar, modelOf, ownFace } from "../portraits.js";
@@ -28,13 +29,33 @@ function worker(task) {
     names.length > 1 && h("small", {}, "и ещё " + (names.length - 1)));
 }
 
+function currentState(task, now) {
+  const bar = task.bars.findLast(item => item.kind !== "plan" && stamp(item.end) >= now);
+  if (task.status === "done") return ["work", "Завершена"];
+  if (task.status === "cancelled") return ["unknown", "Отменена"];
+  if (task.status === "blocked" || bar?.kind === "blocked") {
+    return ["blocked", "Нужна помощь" + (bar?.kind === "blocked" ? " · " + lasting(now - stamp(bar.start)) : "")];
+  }
+  if (task.waiting_until && stamp(task.waiting_until) <= now) return ["blocked", "Срок ожидания вышел"];
+  if (task.waiting_until || bar && groupOf(bar) === "waiting") {
+    return ["waiting", "Ждёт" + (bar && groupOf(bar) === "waiting" ? " · " + lasting(now - stamp(bar.start)) : "")];
+  }
+  if (bar) {
+    const kind = groupOf(bar);
+    return [kind, LEGEND[kind]];
+  }
+  return ["unknown", task.status === "open" ? "В очереди" : "Нет сведений"];
+}
+
 function lane(ctx, task, start, end, now, read, width) {
-  const status = task.status === "done" ? "Завершена" : task.status === "cancelled" ? "Отменена" : "";
+  const [kind, label] = task.currentState;
+  const number = task.task_number ? "№" + task.task_number : "";
+  const title = [number, task.title].filter(Boolean).join(" · ");
   return h("li", {class:"gantt-lane", "data-key": JSON.stringify([task.room, task.task_id])},
     h("button", {type:"button", class:"gantt-label", onclick:()=>ctx.task(task.room, task.task_id)},
-      h("strong", {title:task.title}, task.title),
-      h("span", {class:"gantt-facts"}, worker(task), status && h("small", {}, status))),
-    trackOf(task, start, end, now, read, width));
+      h("strong", {title}, number && h("span", {class:"gantt-number"}, number + " "), task.title),
+      h("span", {class:"gantt-facts"}, h("small", {class:"gantt-state", "data-state":kind}, label), worker(task))),
+    trackOf(task, start, end, now, read, width, [title, label, task.reason].filter(Boolean)));
 }
 
 /** События без карточки: запросы сотрудников Веры и рабочие задачи, названия которых стол не показывает. */
@@ -65,7 +86,7 @@ export function gantt(ctx) {
     h("span",{},label), h("span",{class:"gantt-short"},short)));
   const read = readout();
   const root = h("section", {class:"desk-gantt", "aria-label":"Диаграмма Ганта"},
-    h("header", {}, h("h2", {}, "Задачи и события"), pager,
+    h("header", {}, h("h2", {}, "Журнал Офиса"), pager,
       h("div", {class:"gantt-period", role:"group", "aria-label":"Период"}, ...buttons)),
     scale, rows, note, legend);
   rows.addEventListener("scroll", read.hide, {passive:true});
@@ -119,9 +140,11 @@ export function gantt(ctx) {
       const at = start + i * (end - start) / 4;
       return h("time", {dateTime:new Date(at).toISOString(), title: new Date(at).toLocaleString("ru-RU")}, formats[period].format(at));
     }));
-    const visible = data.items.map(task=>({
-      ...task, bars:task.bars.filter(bar=>!hidden.has(groupOf(bar))), marks:task.marks.filter(shownMark)
-    })).filter(task=>task.bars.length || task.marks.length);
+    const visible = data.items.flatMap(task => {
+      const bars = task.bars.filter(bar => !hidden.has(groupOf(bar))), marks = task.marks.filter(shownMark);
+      return bars.length || marks.length || !(task.bars.length || task.marks.length)
+        ? [{ ...task, bars, marks, currentState: currentState(task, now) }] : [];
+    });
     const loose = data.loose.filter(shownMark);
     scale.hidden = !visible.length && !loose.length;
     const width = times.clientWidth || 600;
@@ -147,7 +170,7 @@ export function gantt(ctx) {
         count.textContent = String(pages.length);
       }
       note.hidden = false;
-      note.textContent = currentData ? "Обновление не удалось. Показаны последние данные." : "Гант временно недоступен.";
+      note.textContent = currentData ? "Обновление не удалось. Показаны последние данные." : "Журнал временно недоступен.";
     } finally {
       if (request === current) delete root.dataset.loading;
     }

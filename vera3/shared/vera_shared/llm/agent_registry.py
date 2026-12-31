@@ -331,6 +331,7 @@ async def prepare_payload(agent: str, payload: dict, *,
                         *messages[1:]]
             labels["editor_version"] = str(entry["editor_version"])
     labels["prompt_version"] = str(entry["version"])
+    labels["office_runtime"] = "vera"
     labels["employee"] = entry["employee"]
     labels["employee_version"] = str(entry["employee_version"])
     labels["tool_version"] = str(entry["tool_version"])
@@ -362,4 +363,9 @@ async def prepare_payload(agent: str, payload: dict, *,
         if redact_input and not ready:
             old, new = redact_view(old), redact_view(new)
         messages = _replace_first(messages, old, new)
+    # AIbroker accepts eight labels. The low and high halves of prompt_version
+    # already identify these revisions, even for an edited Studio persona.
+    for redundant in ("tool_version", "employee_version"):
+        if len(labels) > 8:
+            labels.pop(redundant)
     return {**payload, "messages": messages, "labels": labels}

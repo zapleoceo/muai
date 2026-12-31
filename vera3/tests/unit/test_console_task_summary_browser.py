@@ -115,6 +115,12 @@ async def _open(chromium, served, width: int, state: dict):
     return page, card, errors
 
 
+async def _close_card(page):
+    # Дочитать ответ route.fetch при фоновом обновлении до закрытия контекста.
+    await page.unroute_all(behavior="wait")
+    await page.context.close()
+
+
 @pytest.mark.parametrize("width", [375, 1280])
 async def test_revision_summary(served, chromium, width):
     revision = {"repo": "muai", "pr": 1033, "state": "merged", "release": "deployed", "sync": "fresh",
@@ -134,7 +140,7 @@ async def test_revision_summary(served, chromium, width):
         assert await browser.no_sideways_scroll(page)
         assert errors == []
     finally:
-        await page.context.close()
+        await _close_card(page)
 
 
 STATES = {
@@ -198,7 +204,7 @@ async def test_state_line_and_path(served, chromium, case, width):
             await browser.shot(page, f"{case}-expanded-{width}")
         assert errors == []
     finally:
-        await page.context.close()
+        await _close_card(page)
 
 
 async def test_people_time_and_open_blocks_survive_live_update(served, chromium):
@@ -238,7 +244,7 @@ async def test_people_time_and_open_blocks_survive_live_update(served, chromium)
             assert await card.locator(f"[data-key={key}]").evaluate("e => e.open"), key
         assert errors == []
     finally:
-        await page.context.close()
+        await _close_card(page)
 
 
 async def test_open_question_is_told_once(served, chromium):
@@ -289,7 +295,7 @@ async def test_server_agent_without_passport_has_a_name(served, chromium, holder
             await expect(part).not_to_contain_text("broker-")
         assert errors == []
     finally:
-        await page.context.close()
+        await _close_card(page)
 
 
 def _row(ident: str, state: str, label: str, responsible: str | None = None, holder: dict | None = None, **fields) -> dict:

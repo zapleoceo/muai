@@ -282,12 +282,10 @@ async def go(page, app: str, section: str) -> None:
 
 
 async def open_directory(page, term: str = ""):
-    """Поиск по всем агентам в правой панели карты."""
+    """Поиск по всем агентам в едином каталоге."""
     await page.evaluate("location.hash = 'agents-live'")
     directory = window(page, "team").locator(".ag-directory")
     await directory.wait_for()
-    if not await directory.evaluate("e => e.open"):
-        await directory.locator("summary").click()
     await directory.get_by_role("searchbox", name="Поиск агентов").fill(term)
     return directory
 
@@ -920,24 +918,20 @@ async def test_desktop_has_no_task_board_and_ignores_the_saved_area(served, chro
     assert not await page.locator("#launcher").get_by_role("group", name="Область").count()
     assert not [url for url in asked if url.endswith("/api/stuck")]
     # The dashboard can refresh between Playwright calls. Compare positions in a single layout.
-    widgets = [".inbox-feed", ".now", ".desk-actions", ".vo-office", ".desk-gantt"]
+    assert not await page.locator("#launcher .inbox-feed, #launcher .now, #launcher .vo-arrivals").count()
+    assert not [url for url in asked if "/api/inbox/feed" in url or url.endswith(("/api/activity", "/views/inbox-feed.js"))]
+    widgets = [".desk-actions", ".vo-office", ".desk-metrics", ".desk-sla", ".desk-gantt"]
     for selector in widgets:
         await page.locator(f"#launcher {selector}").wait_for(state="visible")
-    inbox, events, asks, office, gantt = await page.locator("#launcher").evaluate(
+    asks, office, metrics, sla, gantt = await page.locator("#launcher").evaluate(
         """(root, selectors) => selectors.map(s => root.querySelector(s).getBoundingClientRect().toJSON())""",
         widgets,
     )
-    assert all(box["width"] > 0 and box["height"] > 0 for box in (inbox, events, asks, office, gantt))
+    assert all(box["width"] > 0 and box["height"] > 0 for box in (asks, office, metrics, sla, gantt))
     # Вопрос владельцу стоит выше всего остального на столе.
     assert asks["y"] + asks["height"] <= office["y"]
-    if width > 850:
-        assert abs(inbox["y"] - events["y"]) <= 1
-        assert inbox["x"] >= events["x"] + events["width"]
-        # На месте убранного виджета не остаётся пустой строки.
-        assert 0 <= events["y"] - (gantt["y"] + gantt["height"]) <= 20
-    else:
-        assert inbox["y"] >= events["y"] + events["height"]
-        assert inbox["x"] + inbox["width"] <= width
+    assert office["y"] + office["height"] <= metrics["y"]
+    assert 0 <= gantt["y"] - max(box["y"] + box["height"] for box in (metrics, sla)) <= 20
     assert await no_sideways_scroll(page)
     await shot(page, f"desktop-{width}")
     await go(page, "office", "tasks")
@@ -997,7 +991,7 @@ async def test_answer_in_the_summary_clears_the_question(served, chromium):
     await summary.get_by_label("Ответ").fill("my.zapleo.com")
     await summary.get_by_role("button", name="Ответить").click()
     await summary.locator(".desk-actions").wait_for(state="detached")
-    assert await page.locator("#launcher .inbox-feed").is_visible()
+    assert await page.locator("#launcher .vo-office").is_visible()
     assert problems == []
 
 
@@ -1052,10 +1046,9 @@ async def test_desktop_window_minimizes_maximizes_moves_and_remembers(served, ch
     assert adjusted["x"] > moved["x"]
     assert adjusted["width"] == pytest.approx(moved["width"] - 20, abs=1)
     await page.reload()
-    await view(page, "tasks").wait_for()
+    await view(page, "tasks").locator(".board").wait_for()
     assert abs((await office.bounding_box())["x"] - adjusted["x"]) < 2
 
-    await page.wait_for_load_state("networkidle")  # чтения доски после перезагрузки
     await open_connectors(page)
     assert page.url.endswith("#connectors")
     await shot(page, "1280-desktop")
@@ -1070,7 +1063,6 @@ async def test_sign_out_after_slow_connectors_leaves_no_errors(served, chromium)
     # Выход до ответов «Коннекторов» здесь даёт 401 в каждом прогоне, а не изредка.
     page, problems = await open_console(chromium, served, 1280, "#tasks")
     await view(page, "tasks").locator(".board").wait_for()
-    await page.wait_for_load_state("networkidle")
     await open_connectors(page)
     await sign_out(page)
     await page.get_by_text("Войти через Telegram").wait_for()
@@ -1303,8 +1295,10 @@ async def agent_reload_does_not_replace_studio_view(page, destination):
     await open_legacy_team(page, "policy")
     team = window(page, "team")
     old_view = team.locator('[data-view="agents-live"]')
-    await old_view.get_by_text("Стартовые шаблоны Studio", exact=True).click()
-    await old_view.get_by_role("button", name="Атлас", exact=True).click()
+    await old_view.locator("[data-catalog=templates]").click()
+    templates = old_view.locator('[data-key="studio-templates"]')
+    await templates.get_by_text("Стартовые шаблоны Studio", exact=True).click()
+    await templates.get_by_role("button", name="Атлас", exact=True).click()
     profile = team.locator(".inspector[open]")
     await profile.locator(".body").evaluate("body => body.dataset.beforeAgentReload = ''")
     edit = profile.get_by_role("button", name="Изменить агента")
@@ -1677,16 +1671,16 @@ async def test_executors_distinguish_two_sessions_and_responsibility(served, chr
     work = panel.get_by_role("button", name=re.compile("^Общая задача"))
     assert await work.inner_text() == "Общая задача · В работе"
     assert "Устройство или облако" in await panel.inner_text()
-    await panel.get_by_role("button", name="К поиску").click()
+    await panel.get_by_role("button", name="К списку", exact=True).click()
     await person("Dot").click()
     assert "Задача Dot · Назначена" in await panel.inner_text()
     assert "без сессии" not in await panel.inner_text()
     await shot(page, "375-explicit-dot")
-    await panel.get_by_role("button", name="К поиску").click()
+    await panel.get_by_role("button", name="К списку", exact=True).click()
     await rows.filter(has_text="без сессии").click()
     assert "Общая задача" not in await panel.inner_text()
     await panel.get_by_text("Открытых задач нет").wait_for()
-    await panel.get_by_role("button", name="К поиску").click()
+    await panel.get_by_role("button", name="К списку", exact=True).click()
     await person("Fixture_Remote").click()
     assert await work.inner_text() == "Общая задача · Отвечает"
     assert await no_sideways_scroll(page)
@@ -1767,6 +1761,7 @@ async def test_office_people_structure_and_studio_templates(served, chromium, wi
     await window(page, "team").get_by_role("region", name="Доступы к коннекторам").wait_for()
     await page.wait_for_url("**/#agents-live")
     await page.goto(f"{served}/console/#policy")
+    await content.get_by_role("button", name="Шаблоны", exact=True).click()
     await content.get_by_text("Стартовые шаблоны Studio").click(timeout=5000)
     assert "Утренняя планёрка" in await content.inner_text()
     assert "Атлас" in await content.inner_text()
@@ -2439,9 +2434,11 @@ async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium
     desk = page.locator("#launcher")
     await page.locator("html[data-live=online]").wait_for(state="attached")
     await desk.get_by_label("Ответ", exact=True).fill("Черновик")
+    await desk.locator("[data-vo-control=events]").click()
+    await desk.locator("[data-vo-department-detail=events]").wait_for()
     await tasks.claim(room="main", task_id="fresh", agent="dot", session="Acer", lease_seconds=900,
                       title="Новое поручение")
-    feed = desk.get_by_role("list", name="События задач")
+    feed = desk.locator("[data-vo-department-detail=events] .vo-dept-leases")
     recent = feed.get_by_role("button").filter(has_text="Задача принята").filter(has_text="Новое поручение")
     await recent.wait_for()
     assert await recent.count() == 1
@@ -2758,8 +2755,10 @@ async def test_empty_broker_sections(served, chromium, monkeypatch, width):
         panel = page.get_by_role("dialog", name="Новый агент", exact=True)
         await panel.get_by_role("button", name="Создать агента", exact=True).wait_for()
         await panel.get_by_role("button", name="Закрыть", exact=True).click()
-        await content.get_by_role("button", name="Карта связей", exact=True).click()
-        await window(page, "team").get_by_role("heading", name="Агенты и настройки", exact=True).first.wait_for()
+        await content.get_by_role("button", name="Каталог агентов", exact=True).click()
+        team = window(page, "team")
+        await team.get_by_role("heading", name="Работа агентов", exact=True).wait_for()
+        await team.locator(".ag-directory .ag-found[data-kind=coordinator]").wait_for()
         await page.evaluate("location.hash = 'jobs'")
         await content.get_by_role("heading", name="Запросы", exact=True).wait_for()
         await content.get_by_text("Нет запросов по этим фильтрам.").wait_for()
@@ -2774,12 +2773,13 @@ async def test_lease_renewal_neither_rereads_nor_marks_the_card_lost(served, chr
     await page.locator("#bar [data-live-status][data-state='online']").wait_for()
     await go(page, "office", "tasks")
     board = view(page, "tasks")
+    # Доска должна получить захват через поток, иначе он может попасть в первый снимок и прийти в поток позже.
+    await board.locator(".board").wait_for()
     held = await tasks.claim(room="main", task_id="T-lease", agent="codex", lease_seconds=900,
                              title="Продлеваемая задача")
     card = board.locator("[data-task='T-lease']")
     await card.wait_for(timeout=15000)
     assert await card.get_attribute("title") == "в работе"
-    await page.wait_for_timeout(1000)
     reads: list[str] = []
     page.on("request", lambda r: reads.append(r.url) if "/api/queue" in r.url else None)
     for _ in range(3):

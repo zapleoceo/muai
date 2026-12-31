@@ -43,7 +43,8 @@ async def open_tab(context: BrowserContext, served: str) -> Page:
     page = await context.new_page()
     await page.goto(f"{served}/console/#summary", wait_until="domcontentloaded")
     await page.locator("#dock [data-id='vera']").wait_for()
-    # Observe hydrated preferences before exercising writes unrelated to page startup.
+    # Wait until the lazy desktop has registered its group and started its final preferences read.
+    await page.locator(".desk-grid > .desk-metrics").wait_for(state="attached")
     # The address with the build number is the module the page itself runs; without it this would be a second copy.
     module = f"/console/static/{STATIC_VERSION}/js/shell/arrange.js"
     await page.evaluate("async module => (await import(module)).reloadArrangement()", module)
@@ -77,6 +78,28 @@ async def seed(page: Page) -> tuple[list[str], list[str], str]:
 async def reset(page: Page) -> None:
     await page.get_by_role("button", name="Окна", exact=True).click()
     await page.get_by_text("Сбросить размеры", exact=True).click()
+
+
+async def test_replaced_preferences_read_waits_for_the_current_read(desk: BrowserContext, served: str) -> None:
+    page = await desk.new_page()
+    base = f"{served}/console/static/{STATIC_VERSION}/js"
+    await page.goto(f"{base}/api.js")
+    result = await page.evaluate("""async base => {
+      const { api } = await import(base + "/api.js");
+      const { reloadArrangement } = await import(base + "/shell/arrange.js");
+      const replies = [];
+      api.prefs = () => new Promise(resolve => replies.push(resolve));
+      let ready = false;
+      const first = reloadArrangement().then(() => { ready = true; });
+      const latest = reloadArrangement();
+      replies[0]({ prefs: {}, versions: {} });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const readyBeforeLatest = ready;
+      replies[1]({ prefs: {}, versions: {} });
+      await Promise.all([first, latest]);
+      return { readyBeforeLatest, ready };
+    }""", base)
+    assert result == {"readyBeforeLatest": False, "ready": True}
 
 
 async def test_stale_tab_adopts_server_order(desk: BrowserContext, served: str) -> None:

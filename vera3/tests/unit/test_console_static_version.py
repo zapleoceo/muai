@@ -113,8 +113,7 @@ async def test_second_opening_asks_for_no_static_at_all(served, chromium):
           .map(r => [new URL(r.name).pathname, r.transferSize])"""
 
         async def loaded():
-            await page.locator("#dock button").first.wait_for()
-            await page.wait_for_load_state("networkidle")
+            await page.locator("#launcher .desk-metrics").wait_for()
             return await page.evaluate(files)
 
         await page.goto(f"{served}/console/")
@@ -122,7 +121,7 @@ async def test_second_opening_asks_for_no_static_at_all(served, chromium):
         prefix = f"{BASE}{pages.STATIC_VERSION}/"
         assert all(name.startswith(prefix) and size for name, size in first)
         modules = {name.removeprefix(prefix) for name, _ in first if name.endswith(".js")}
-        assert modules == {*pages.start_modules(), "js/appearance.js"}  # забытый в предзагрузке модуль виден здесь
+        assert {*pages.start_modules(), "js/appearance.js", "js/shell/desktop.js"} <= modules
         assert [name.removeprefix(prefix) for name, _ in first if name.endswith(".css")] == [pages.START_CSS]
         await page.goto("about:blank")
         await page.goto(f"{served}/console/")

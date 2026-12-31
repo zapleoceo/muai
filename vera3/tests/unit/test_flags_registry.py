@@ -17,7 +17,7 @@ DOC = ROOT / "docs" / "flags.md"
 SERVICES = yaml.safe_load((ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
 ENV = {name: {k: str(v) for k, v in (one.get("environment") or {}).items()} for name, one in SERVICES.items()}
 #: Та же программа и то же окружение, что у dashboard: в реестре отдельно не называется.
-WORKER = ENV.pop("pult-worker")
+WORKER, READER = ENV.pop("pult-worker"), ENV.pop("dashboard-reader")
 
 #: Окружение без выбора поведения: секреты, адреса, данные настройки, размеры и сроки.
 #: Новая переменная, которая включает, выключает или выбирает поведение, описывается в vera_shared/flags.
@@ -154,11 +154,12 @@ def test_compose_gives_every_flag_to_its_services_and_to_nobody_else() -> None:
         assert {name for name, env in ENV.items() if flag.name in env} == set(flag.services), flag.name
 
 
-def test_the_worker_has_the_environment_of_the_console() -> None:
-    assert WORKER["NAS_QUEUE_PRODUCER_TOKEN"] == ""
+@pytest.mark.parametrize("service", [WORKER, READER], ids=["pult-worker", "dashboard-reader"])
+def test_the_same_program_has_the_environment_of_the_console(service: dict[str, str]) -> None:
+    assert service["NAS_QUEUE_PRODUCER_TOKEN"] == ""
     pool = {"DB_POOL_SIZE", "DB_MAX_OVERFLOW"}  # размер пула у экранов и у циклов свой
     expected = {**ENV["dashboard"], "NAS_QUEUE_PRODUCER_TOKEN": ""}
-    assert {k: v for k, v in WORKER.items() if k not in pool} == {k: v for k, v in expected.items() if k not in pool}
+    assert {k: v for k, v in service.items() if k not in pool} == {k: v for k, v in expected.items() if k not in pool}
 
 
 def _compose_default(name: str, value: str) -> str:

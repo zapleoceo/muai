@@ -48,6 +48,11 @@ class Mark(BaseModel):
     agent: str = ""
     session: str | None = None
     count: int = 1
+    reason: str | None = None
+
+
+def short_reason(value: str | None) -> str | None:
+    return (" ".join(redact_view(value).split())[:200] or None) if value else None
 
 
 def data_for(*kinds: str) -> Any:
@@ -68,9 +73,11 @@ def marks_of(events: Iterable[Any], start: datetime, end: datetime, where: str =
     for event in sorted((e for e in events if e.kind in SHOWN and start <= e.at <= end), key=lambda e: e.at):
         kind, label = _meaning(event)
         mark = Mark(at=event.at, until=event.at, kind=kind, label=label + where, agent=redact_view(event.agent or ""),
-                    session=redact_view(event.session) if event.session else None)
+                    session=redact_view(event.session) if event.session else None,
+                    reason=short_reason(getattr(event, "reason", None)))
         last = found[-1] if found else None
-        if last and (last.label, last.agent, last.session) == (mark.label, mark.agent, mark.session) and mark.at - last.at < step:
+        if (last and (last.label, last.agent, last.session, last.reason) == (mark.label, mark.agent, mark.session, mark.reason)
+                and mark.at - last.at < step):
             last.until, last.count = mark.at, last.count + 1
         else:
             found.append(mark)

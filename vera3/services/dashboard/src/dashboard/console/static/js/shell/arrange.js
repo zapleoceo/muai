@@ -8,17 +8,20 @@ const EASE = "cubic-bezier(.2,0,0,1)";
 const KEEPS_POINTER = "input, textarea, select, [contenteditable], .ctl-pop";
 const CONFLICT = "Порядок уже изменили в другой вкладке.";
 const groups = new Set();
-let lastRead = 0;
+let lastRead;
 
 /** Заново прочитать порядок: его поменяли на другом устройстве. */
-export async function reloadArrangement() {
+export function reloadArrangement() {
   // Ответ, прочитанный до нашей новой перестановки, устарел: его порядок не берём.
-  const read = ++lastRead;
   const asked = [...groups].map(group => [group, group.stamp()]);
-  let snapshot;
-  try { snapshot = await api.prefs(); } catch { return; }
-  if (!snapshot || read !== lastRead) return;
-  for (const [group, stamp] of asked) group.adopt(snapshot, stamp);
+  const read = api.prefs().catch(() => null).then(snapshot => {
+    // Ожидающий готовности не должен начать запись, пока новое чтение ещё не применено.
+    if (read !== lastRead) return lastRead;
+    if (!snapshot) return;
+    for (const [group, stamp] of asked) group.adopt(snapshot, stamp);
+  });
+  lastRead = read;
+  return read;
 }
 
 /** «Сбросить размеры»: вернуть порядок по умолчанию и убрать настройку. */
@@ -73,6 +76,8 @@ export function arrange({ name, container, items, key, handle, halves, fail }) {
     readVersion(snapshot);
     const next = snapshot.prefs?.[name]?.order;
     saved = Array.isArray(next) ? next.filter(id => typeof id === "string") : [];
+    // В старом порядке после удаления двух виджетов могла остаться одна плитка.
+    if (name === "desk" && items().filter(el => saved.includes(key(el))).length < 2) saved = [];
     apply();
   }
 

@@ -21,9 +21,13 @@ export function officeMotion(s,{floor,news,air,moved,talked,links}) {
   }
 
   /** Новая доска показывает переходы карточек, журнал — обращения агентов друг к другу. */
-  function animate(now) {
-    const moves=sourceState("board",now)==="fresh"?moved.next(placesOf(safeData("board"))):[];
-    const talks=safeData("activity")?talked.next(safeData("activity").items,now):[];
+  function animate(now,mail=[]) {
+    // Журнал и доска обновляются независимо. Оба трекера продвигаются, а передачу показывает только папка.
+    const offers=new Set(mail.filter(e=>e.kind==="offered").map(e=>e.id));
+    const addressed=mail.filter(e=>e.kind==="accepted" || e.kind==="offered"&&e.active);
+    const moves=sourceState("board",now)==="fresh"?moved.next(placesOf(safeData("board")))
+      .filter(m=>!addressed.some(e=>cardKey(e.room,e.task_id)===m.key && e.to===m.to)):[];
+    const talks=safeData("activity")?talked.next(safeData("activity").items,now).filter(e=>!offers.has(e.id)):[];
     const steps=[...moves.map(m=>({from:nodeAt(m.from),to:nodeAt(m.to,m.key),text:brief(m.title,4),
       line:`«${brief(m.title,8)}»: ${m.from?seatName(m.from)+" → ":"новая, "}${seatName(m.to,m.key)}`})),
     ...talks.map(e=>e.kind==="done"

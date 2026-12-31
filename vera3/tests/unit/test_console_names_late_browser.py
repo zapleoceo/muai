@@ -4,13 +4,14 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from playwright.async_api import expect
 from test_console_live_store_browser import chromium, new_page, served  # noqa: F401
 
 pytestmark = pytest.mark.asyncio
 
 
 async def test_the_desk_shows_before_the_names_and_then_takes_them(served, chromium):  # noqa: F811
+    from playwright.async_api import expect
+
     context, page, problems = await new_page(chromium, served, 1280)
     release = asyncio.Event()
     reads: list[str] = []
@@ -28,7 +29,8 @@ async def test_the_desk_shows_before_the_names_and_then_takes_them(served, chrom
     await context.route("**/console/api/names", names)
     await context.route("**/console/api/activity", activity)
     await page.goto(f"{served}/console/")
-    line = page.locator("#launcher .desk-timeline li")
+    await page.locator(".vo-office [data-vo-control=events]").click()
+    line = page.locator("#launcher [data-vo-department-detail=events] .vo-dept-leases li")
     await expect(line).to_be_visible()
     who = line.locator("small b")
     await expect(who).to_have_text("claude")

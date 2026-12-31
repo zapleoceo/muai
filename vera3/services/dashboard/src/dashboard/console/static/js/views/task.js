@@ -16,12 +16,8 @@ import { newest } from "./task-reread.js";
 import { stateLine, taskSummary } from "./task-summary.js";
 
 export function taskView(root, { params }) {
-  let asked = false;
   const view = liveView(root, async () => {
     const card = await taskData(params.room, params.taskId);
-    // Карточку открыли по ссылке, доска ещё не прочитана: пачка и общий PR появятся, когда она придёт.
-    if (!asked && !store.get("tasks").ready) void store.current("tasks").then(() => view.refresh({keepInput: true}));
-    asked = true;
     return {...card, near: linkedCards(card)};
   }, (card, reload) => {
     const item = card.item.waiting_until === undefined && ["waiting", "stale_progress"].includes(card.item.state)
@@ -56,6 +52,16 @@ export function taskView(root, { params }) {
         invalidate();
         await reload(true);
       })))];
+  });
+  // Связи и общий PR можно добавить после первого показа карточки по прямой ссылке.
+  void view.ready.then(loaded => {
+    if (loaded === false || !root.isConnected || store.get("tasks").ready) return;
+    requestAnimationFrame(() => {
+      if (!root.isConnected) return;
+      void store.current("tasks").then(() => {
+        if (root.isConnected) return view.refresh({keepInput: true});
+      });
+    });
   });
   return {...view, destroy: watchRevisions(root, () => view.refresh({keepInput: true}))};
 }

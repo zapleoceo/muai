@@ -53,7 +53,7 @@ Key = Annotated[str, Path(pattern=r"^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{
 @router.get("")
 async def get_dashboard(month: Month = "") -> dict:
     book = await fr.rows(ledger.STORE)
-    return ledger.dashboard(book, month, same_purchase.uncounted(book, await same_purchase.known()))
+    return ledger.dashboard(book, month, same_purchase.uncounted(book, await same_purchase.known(book)))
 
 
 @router.get("/overview", dependencies=[Depends(bybit_setup.settings)])
@@ -177,11 +177,13 @@ async def broker(month: Month = "") -> dict:
             "start": start, "through": end - timedelta(days=1)}
 
 
-def _validate_candidate(record: ledger.Record, candidate: dict, rows: list[dict], posted: set[str]) -> None:
+async def _validate_candidate(record: ledger.Record, candidate: dict, rows: list[dict], posted: set[str]) -> None:
     if candidate["proof"] and candidate["proof"] in posted:
         raise HTTPException(409, "Эта операция уже обработана. Обновите очередь")
     if record.archived:
         return
+    if await same_purchase.for_evidence(rows, [candidate]):
+        raise HTTPException(409, "Платёж уже учтён. Уведомление добавлено к его доказательствам")
     if candidate["classification"] in ("declined", "hold"):
         raise HTTPException(422, "Подтверждения нет. Можно только отклонить предложение")
     if not record.separate and letter_decisions.signature(candidate) in letter_decisions.known_signatures(rows):
@@ -201,7 +203,7 @@ async def save(key: Key, record: ledger.Record) -> dict:
             if not candidate:
                 raise HTTPException(404, "Предложение недоступно. Обновите список")
             rows = await st.rows(ledger.STORE)
-            _validate_candidate(record, candidate, rows, await letter_read.posted_proofs(rows))
+            await _validate_candidate(record, candidate, rows, await letter_read.posted_proofs(rows))
             original = candidate
         if record.kind in ("opening", "budget"):
             ledger.validate_unique(record, key, await st.rows(ledger.STORE))
@@ -209,7 +211,8 @@ async def save(key: Key, record: ledger.Record) -> dict:
                 "proof": original.get("proof", ""), "classification": original.get("classification"),
                 "account_key": original.get("account_key", ""),
                 **{who: original.get(who, "unknown") for who in ("payer", "account_owner") if proposal and who not in record.model_fields_set}}
-        body.update({k: value for k in ("bank_code", "card", "target_key") if (value := getattr(record, k, "") or original.get(k))})
+        body.update({k: value for k in ("bank_code", "card", "target_key", "merchant_ref", "merchant_side")
+                     if (value := getattr(record, k, "") or original.get(k))})
         if old and not old.get("reopened"):
             if (old.get("by") == "bank" or old.get("owner_inferred")) and not old.get("owner_answer") and all(
                     old.get(k) == body.get(k) for k in ("payer", "account_owner")):

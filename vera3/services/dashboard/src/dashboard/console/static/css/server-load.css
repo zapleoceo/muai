@@ -1,5 +1,5 @@
 .server-load {
-  grid-column:1/-1; grid-row:4; min-width:0; padding:14px 19px;
+  grid-column:1/-1; grid-row:3; min-width:0; padding:14px 19px;
   border:var(--border-w) solid var(--line); color:var(--ink); font-variant-numeric:tabular-nums;
 }
 .server-load summary { display:flex; align-items:center; gap:10px; }
@@ -23,7 +23,7 @@
   .load-chart:nth-child(3),.load-chart:nth-child(4) { order:1; }
 }
 @media(max-width:850px) {
-  .server-load { grid-row:6; }
+  .server-load { grid-row:4; }
 }
 @media(max-width:530px) {
   .server-load { padding:12px; }

@@ -12,4 +12,6 @@ DEPLOYED = "deployed"
 #: Запись журнала о PR, сданном через room_task_qa_submit: её пишет room/qa_submit.py, читает cards.py.
 #: sha в ней есть, только если PR сдан сразу в автовыпуск: иначе версию называет заявка qa_submitted
 HAND_IN = "pr_handed_in"
+#: Возврат из выпуска с подтверждённым прежним держателем.
+RETURN_AUTHOR = "release_return_author"
 HAND_IN_ENDS = ("claimed", "handoff_accept", "resumed", "unblocked", "blocked", "paused", "released", "recovered")

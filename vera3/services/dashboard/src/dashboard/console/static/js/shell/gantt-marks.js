@@ -21,7 +21,7 @@ function groups(marks, start, end, width) {
 }
 
 const line = (mark, now) => `${hours(mark, now)} ${mark.agent ? actorName(mark) + ": " : ""}${mark.label}`
-  + (mark.count > 1 ? ` ×${mark.count}` : "");
+  + (mark.count > 1 ? ` ×${mark.count}` : "") + (mark.reason ? ` · ${mark.reason}` : "");
 
 /** Готовые узлы с фразой и строками для подсказки. */
 export function markNodes(marks, start, end, now, width) {

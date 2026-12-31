@@ -830,6 +830,31 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
+  # Тяжёлые чтения стола вне процесса Пульта (docs/pult-reader.md). Тот же образ и то же окружение, менять данные не умеет.
+  dashboard-reader:
+    build:
+      context: ..
+      dockerfile: services/dashboard/Dockerfile
+    container_name: vera3-dashboard-reader
+    command: ["uvicorn", "dashboard.reader:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4", "--timeout-graceful-shutdown", "20"]
+    cpu_shares: 8192
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    volumes:
+      - ${CONSOLE_LIBRARY_HOST_DIR:-/var/www/vera3-library}:/run/library:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *dashboard-env
+      NAS_QUEUE_PRODUCER_TOKEN: ""
+      DB_POOL_SIZE: "5"
+    ports:
+      - "127.0.0.1:8013:8000"
+    mem_limit: 1536m  # четыре процесса по 200–250 МБ
+    restart: unless-stopped
+    logging: *default-logging
+
   # Фоновые циклы Пульта вне процесса экранов (docs/pult-worker.md). Тот же образ и то же окружение.
   # При PULT_LOOPS=inproc (умолчание) простаивает: базу и код Пульта не загружает.
   pult-worker:

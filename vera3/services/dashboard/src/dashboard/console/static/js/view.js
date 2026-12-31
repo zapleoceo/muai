@@ -172,8 +172,7 @@ export function liveView(root, load, draw) {
     }
   }
   root.replaceChildren(h("p", { class: "muted" }, "Загрузка…"));
-  refresh();
-  return { refresh };
+  return { ready: refresh(), refresh };
 }
 
 /** Действие с причиной: подписанное поле, кнопка и ошибка сервера рядом с ними.

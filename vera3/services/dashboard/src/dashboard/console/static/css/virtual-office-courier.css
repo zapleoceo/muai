@@ -1,0 +1,57 @@
+/* Между лотками движется одна плотная папка. Рельс существует только на время этой передачи. */
+.vo-courier, .vo-mail-packet, .vo-mail-track {
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  pointer-events:none;
+}
+.vo-courier { z-index:4; overflow:clip; isolation:isolate; border-radius:inherit; }
+.vo-mail-track { fill:none; stroke-linecap:round; stroke-linejoin:round; overflow:visible; }
+.vo-mail-track path:first-child { stroke:#453f3694; stroke-width:5; }
+.vo-mail-track path:last-child { stroke:#e8dcc1; stroke-width:2; }
+[data-tray] [data-folder][data-courier-held] { visibility:hidden; }
+.vo-mail-folder {
+  position:absolute;
+  top:0;
+  left:0;
+  offset-rotate:0deg;
+  offset-anchor:center;
+  display:grid;
+  place-content:center;
+  min-width:46px;
+  height:29px;
+  padding:3px 7px 1px;
+  box-sizing:border-box;
+  background:
+    linear-gradient(90deg,transparent 0 4px,#72452440 4px 5px,transparent 5px),
+    linear-gradient(to bottom,#e6bd81,#d1a265);
+  border:1px solid #926334;
+  border-radius:2px 3px 3px 2px;
+  box-shadow:inset 0 1px #ffe2ae,inset 0 3px #bd9059,0 1px #ffedc7,0 2px #906038;
+  color:#292e2d;
+  font:700 11px/1.2 var(--font-mono,monospace);
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+.vo-mail-folder::before, .vo-mail-folder::after { content:""; position:absolute; }
+.vo-mail-folder::before {
+  background:#457565;
+  width:40%;
+  height:4px;
+  border-radius:2px 3px 0 0;
+  left:1px;
+  top:-5px;
+  border:1px solid #335b52;
+  border-bottom:none;
+}
+.vo-mail-folder::after {
+  inset:1px 2px auto;
+  height:2px;
+  background:linear-gradient(#fff4d7 50%,#d6c9ad 50%);
+  box-shadow:0 1px #b28251;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vo-courier { display:none; }
+  [data-tray] [data-folder][data-courier-held] { visibility:visible; }
+}

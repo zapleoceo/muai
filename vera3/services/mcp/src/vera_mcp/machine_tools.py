@@ -10,6 +10,7 @@ from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office import machine_leads, machine_view
 from vera_shared.room.lease_check import SEPARATOR
+from vera_shared.room.personal import DOT
 from vera_shared.timeutil import utc_naive_now
 
 from vera_mcp.auth import client_of
@@ -23,39 +24,31 @@ NO_LEAD = "Дежурного у этого компьютера нет, выд�
 SELF = "Дежурный этого компьютера ты. Его сессии показывает machine_sessions. Нет карточки: возьми верхнюю через task_next."
 
 
-def _advice(lead: machine_leads.Lead, own: bool, silent: bool) -> str:
-    if own:
-        return SELF
-    if silent:
-        return (f"Дежурный {lead.session} молчит больше {lead.minutes} мин, выдачу ведёт серверный PM. "
-                "Нет карточки: возьми верхнюю через task_next.")
-    return f"Нет карточки: возьми верхнюю через task_next или напиши дежурному: post, to={lead.session}."
-
-
-async def _own_computer(principal: str, instance: str, stated: str | None) -> tuple[str | None, set[str]]:
-    """Компьютер сессии и имена, под которыми её знают."""
+async def _own_computer(principal: str, instance: str, stated: str | None) -> str | None:
+    """Компьютер сессии."""
     ident = instance.partition(SEPARATOR)[0]
     async with get_session() as s:
         inst = await s.get(RoomLeaseInstanceRow, ident)
         reg = await s.get(OfficeExecutorRow, ident)
     name = machine_leads.session_name(inst) if inst else None
     places = (stated, *(((reg.hardware or {}).get("name"), reg.machine) if reg else ()))
-    names = {text.casefold() for text in (name, principal if principal.startswith("broker-") else None) if text}
-    return machine_leads.computer_of(principal, places, (name, inst.label if inst else None)), names
+    return machine_leads.computer_of(principal, places, (name, inst.label if inst else None))
 
 
 async def duty_note(principal: str, instance: str, stated: str | None = None) -> dict[str, Any]:
     """Поле duty в ответе hello: компьютер, дежурный и что делать без карточки."""
-    computer, names = await _own_computer(principal, instance, stated)
+    computer = await _own_computer(principal, instance, stated)
     if computer is None:
         return filled({"computer": stated, "handout": "server_pm", "no_card": NO_LEAD})
     now = utc_naive_now()
     async with get_session() as s:
-        lead = (await machine_leads.leads(s, now))[computer]
-    own = lead.session.casefold() in names
-    silent = not own and lead.silent(now)
-    return {"computer": lead.title, "lead": lead.session, "handout": "server_pm" if silent else "lead",
-            "no_card": _advice(lead, own, silent)}
+        lead = (await machine_leads.leads(s, now)).get(computer)
+    title = machine_leads.TITLES[computer]
+    if not lead:
+        return {"computer": title, "handout": "server_pm", "no_card": NO_LEAD}
+    own = lead.instance_id == instance.partition(SEPARATOR)[0]
+    advice = f"Нет карточки: возьми верхнюю через task_next или напиши дежурному: post, to={lead.session}."
+    return {"computer": title, "lead": lead.session, "handout": "lead", "no_card": SELF if own else advice}
 
 
 def _at(value: datetime | None) -> str | None:
@@ -72,18 +65,27 @@ def _row(session: dict[str, Any]) -> dict[str, Any]:
 
 async def machine_sessions(
     ctx: Context, instance: Instance = None, computer: Literal["acer", "asus", "server"] | None = None,
+    duty: Literal["take", "release"] | None = None,
 ) -> dict[str, Any]:
-    """Сессии твоего компьютера: метка, карточки, последний ход и когда сессия была на связи. computer показывает другой компьютер."""
+    """Сессии компьютера, карточки и последний ход. Только DOT по прямому поручению владельца на своём компьютере может взять временное дежурство (duty=take) или снять своё (release)."""
+    if duty:
+        if not instance:
+            return {"ok": False, "reason": "Нужен свой instance."}
+        try:
+            computer = await machine_leads.assign(computer, DOT if duty == "take" else None,
+                                                  actor=(client_of(ctx), instance))
+        except ValueError as exc:
+            return {"ok": False, "reason": str(exc)}
     if computer is None:
-        computer, _ = await _own_computer(client_of(ctx), instance or "", None)
+        computer = await _own_computer(client_of(ctx), instance or "", None)
     if computer is None:
         return {"ok": True, "sessions": [], "next": "Компьютер сессии неизвестен: передай computer в hello или сюда."}
     now = utc_naive_now()
     async with get_session() as s:
-        lead = (await machine_leads.leads(s, now))[computer]
+        lead = (await machine_leads.leads(s, now)).get(computer)
         found = await machine_view.sessions(s, ROOM, computer, now)
-    return {"ok": True, "computer": lead.title, "lead": lead.session,
-            "handout": "server_pm" if lead.silent(now) else "lead", "sessions": [_row(session) for session in found]}
+    return {"ok": True, "computer": machine_leads.TITLES[computer], "lead": lead.session if lead else None,
+            "handout": "lead" if lead else "server_pm", "sessions": [_row(session) for session in found]}
 
 
 MACHINE_TOOLS = (short_tool(machine_sessions),)

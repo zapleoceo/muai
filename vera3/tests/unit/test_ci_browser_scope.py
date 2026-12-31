@@ -202,12 +202,14 @@ def test_only_interface_changes_and_browser_test_diffs_need_chromium(tmp_path, m
 
 
 def test_workflow_requires_premerge_and_browser_scope():
-    workflow = yaml.safe_load((VERA.parent / ".github/workflows/deploy.yml").read_text(encoding="utf-8"))
+    directory = VERA.parent / ".github/workflows"
+    workflow = yaml.safe_load((directory / "deploy.yml").read_text(encoding="utf-8"))
+    dispatcher = yaml.safe_load((directory / "start-full-tests.yml").read_text(encoding="utf-8"))
     triggers = workflow[True]["pull_request"]["types"]  # YAML 1.1 reads `on` as a boolean.
     jobs = workflow["jobs"]
     assert "ready_for_review" in triggers
     assert workflow["env"]["CI_BACKGROUND"] == "${{ inputs.background == true }}"
-    run = next(step for step in jobs["full-tests"]["steps"] if step.get("id") == "full")["run"]
+    run = next(step for step in dispatcher["jobs"]["full-tests"]["steps"] if step.get("id") == "full")["run"]
     assert "-f background=true -f affected_browser_only=true" in run
     assert workflow[True]["workflow_dispatch"]["inputs"]["affected_browser_only"]["default"] is False
     assert "CI_PREMERGE" not in workflow["env"]  # no pull request runs the full suite

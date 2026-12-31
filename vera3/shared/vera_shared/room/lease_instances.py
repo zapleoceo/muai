@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office.agent_names import stated_model
+from vera_shared.office.machine_leads import expire_before_contact
 from vera_shared.office.name_book import remember_name
 from vera_shared.room.lease_check import (
     SEPARATOR,
@@ -28,6 +29,7 @@ from vera_shared.room.lease_check import (
     _verified,
 )
 from vera_shared.room.lease_keys import (
+    DUTY_KEY,
     OAUTH_CLIENT_KEY,
     RECOVERY_KEY,
     SESSION_KEY,
@@ -91,6 +93,7 @@ async def register_instance(*, principal: str, label: str | None = None,
                     info["executor_model"], (row.client_info or {}).get("executor_model"))}
             kept = _kept_recovery(row.client_info)
             info = {**info, **kept}
+            info.pop(DUTY_KEY, None)
             info.pop("_signal", None)  # The mark belongs to the replaced handle.
             rotate = await _not_revoked(s, rotate)
             if issue_recovery and bound and not rotate and not kept:
@@ -146,5 +149,7 @@ async def name_instance(s: AsyncSession, principal: str, handle: str, name: str 
     await remember_name(s, principal, bound, label=row.label)
     if bound != previous:
         row.client_info = {**row.client_info, SESSION_KEY: bound}
-    row.last_seen_at = utc_naive_now()
+    now = utc_naive_now()
+    await expire_before_contact(s, row, now)
+    row.last_seen_at = now
     return LeaseIdentity(row.instance_id, row.epoch)

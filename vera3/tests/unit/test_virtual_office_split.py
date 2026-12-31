@@ -5,6 +5,7 @@ import re
 
 import pytest
 import test_console_browser as browser
+from console_kit import client, console_app
 from dashboard.console import pages, session
 
 served = browser.served
@@ -61,10 +62,16 @@ def test_mutable_state_is_declared_in_one_module():
     assert "officeState()" in _text("virtual-office.js")
 
 
-def test_parts_ship_with_the_build_and_its_version():
+@pytest.mark.asyncio
+async def test_parts_load_with_the_desktop_and_its_build_version():
     started = set(pages.start_modules())
-    assert {f"js/shell/{name}" for name in PARTS} <= started
+    paths = {f"js/shell/{name}" for name in PARTS}
+    assert paths.isdisjoint(started)
     assert pages._fingerprint() == pages.STATIC_VERSION
+    async with client(console_app(), signed_in=False) as console:
+        for path in paths:
+            response = await console.get(f"/console/static/{pages.STATIC_VERSION}/{path}")
+            assert response.status_code == 200 and response.headers["cache-control"].endswith("immutable")
 
 
 def test_document_names_every_part():
@@ -104,9 +111,9 @@ async def test_closed_office_stops_its_timer_and_keeps_its_face(served, chromium
             kinds: Object.values(office).map(v => typeof v === 'function' ? v.constructor.name : v.tagName),
             afterClose: String(await office.refresh())};
         }""", f"./static/{pages.STATIC_VERSION}/js/shell/virtual-office.js")
-        assert found == {"exports": ["virtualOffice"], "returned": ["root", "refresh", "presenceChanged"], "ticks": 1,
-                         "stopped": True, "controls": ["Обновить", "Свернуть", "Закрыть"],
-                         "kinds": ["SECTION", "AsyncFunction", "AsyncFunction"], "afterClose": "undefined"}
+        assert found == {"exports": ["virtualOffice"], "returned": ["root", "refresh", "presenceChanged", "arrivals"], "ticks": 1,
+                         "stopped": True, "controls": ["События", "Обновить", "Свернуть", "Закрыть"],
+                         "kinds": ["SECTION", "AsyncFunction", "AsyncFunction", None], "afterClose": "undefined"}
         assert not errors
     finally:
         await page.context.close()

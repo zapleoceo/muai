@@ -1,7 +1,7 @@
 """Получатели офера: сданную работу серверные исполнители не получают, красный CI ждёт автора."""
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from vera_shared.db.models_office_registry import OfficeExecutorRow
@@ -18,8 +18,10 @@ async def without_brokers(s: AsyncSession, task: RoomTaskRow, ranked: tuple[str,
     if not past.submitted and author is None:
         return ranked
     ex = OfficeExecutorRow
-    brokers = dict((await s.execute(select(ex.executor_id, ex.principal).where(
-        ex.executor_id.in_(ranked), ex.principal.startswith(BROKER_PREFIX)))).all())
-    if not past.submitted:
-        return tuple(one for one in ranked if brokers.get(one) == author) or ranked
-    return tuple(one for one in ranked if one not in brokers)
+    candidates = dict((await s.execute(select(ex.executor_id, ex.principal).where(
+        ex.executor_id.in_(ranked), or_(ex.principal.startswith(BROKER_PREFIX), ex.principal == author)))).all())
+    if not past.submitted and author is not None:
+        preferred = tuple(one for one in ranked if candidates.get(one) == author)
+        if preferred or author.startswith(BROKER_PREFIX):
+            return preferred or ranked
+    return tuple(one for one in ranked if not candidates.get(one, "").startswith(BROKER_PREFIX))

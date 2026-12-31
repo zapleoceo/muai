@@ -38,7 +38,7 @@ class Server:
 
 
 async def _open(page):
-    await expect(page.locator(".am-node[data-role]")).to_have_count(10)
+    await expect(page.locator(".ag-found[data-role]")).to_have_count(10)
     await page.get_by_role("button", name="Поручить задачу", exact=True).click()
     return page.locator(".inspector[open]")
 

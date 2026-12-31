@@ -512,7 +512,8 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
     await page.evaluate(f"async () => (await {STORE}).invalidate()")
     await page.evaluate("location.hash = 'agents-live'")
     screen = window(page, "team").locator(".ag-screen")
-    await expect(screen.get_by_role("heading", name="Агенты и настройки")).to_be_visible()
+    await expect(screen.get_by_role("heading", name="Работа агентов", exact=True)).to_be_visible()
+    await expect(screen.locator(".ag-directory .ag-found[data-kind=coordinator]")).to_be_visible()
     waiting = screen.locator("[data-key='extras-waiting']")
     await expect(waiting).to_have_text("Загружаем: Офис…")
     top = "document.querySelector('.ag-screen [data-key=extras]').nextElementSibling.getBoundingClientRect().top"
@@ -541,11 +542,19 @@ async def test_agents_list_does_not_wait_for_a_slow_part(served, chromium, width
 
 
 async def test_agents_screen_keeps_the_part_it_already_has(served, chromium, width):
-    page, _ = await open_console(chromium, served, width, "#agents-live")
+    page, _ = await open_console(chromium, served, width)
+    event = {"id": "saved-event", "at": "2026-12-20T03:19:50", "source": {"agent": "vera"},
+             "target": {"agent": "dispatcher"}, "label": "Подтверждённая передача"}
+    await page.route("**/api/agents/activity", lambda route: route.fulfill(json={"items": [event], "broker": []}))
+    await page.evaluate("location.hash='agents-live'")
     screen = window(page, "team").locator(".ag-screen")
+    await screen.locator(".ag-directory .ag-found[data-kind=coordinator]").click()
+    receipt = screen.locator(".am-panel .am-history li")
+    await expect(receipt).to_contain_text(event["label"])
     await expect(screen.locator("[data-key='extras-waiting']")).to_have_count(0)
-    await expect(screen.get_by_role("heading", name="Агенты и настройки")).to_be_visible()
+    await expect(screen.get_by_role("heading", name="Работа агентов", exact=True)).to_be_visible()
     await page.route("**/api/agents/activity", lambda route: route.fulfill(status=503, json={"detail": "Занято"}))
     await expect(screen.locator("[data-key='extras-failed']")).to_contain_text(
         re.compile(r"журнал взаимодействий \(показано на \d\d\.\d\d, \d\d:\d\d\)"), timeout=20000)
     await expect(screen.get_by_text("Журнал взаимодействий недоступен.")).to_have_count(0)
+    await expect(receipt).to_contain_text(event["label"])

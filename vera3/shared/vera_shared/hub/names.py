@@ -59,7 +59,8 @@ def split_tool_name(name: str) -> tuple[str, str, str] | None:
 
 Level = Literal["none", "read", "write"]
 ALL = "*"
-EXACT_GRANT_UPSTREAMS = frozenset({"sniffer/owner", "vera/instagram"})
+SEARCH_CONSOLE = "personal/searchconsole"
+EXACT_GRANT_UPSTREAMS = frozenset({"sniffer/owner", "vera/instagram", SEARCH_CONSOLE})
 # Коннекторы, где чтение и запись выдаются отдельно, и их инструменты чтения. Любой другой их
 # инструмент, и будущий тоже, требует записи `проект/апстрим:write` у самого агента.
 WRITE = ":write"

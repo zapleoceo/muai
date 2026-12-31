@@ -111,7 +111,7 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
     directory = await open_directory(page, "Сверка плана")
     await directory.locator(".ag-found").click()
     panel = window(page, "team").locator(".am-panel")
-    await expect(page.locator('.am-node[aria-pressed="true"]')).to_have_attribute("aria-label", "Acer_Office")
+    await expect(page.locator('.ag-found[aria-pressed="true"]')).to_have_attribute("aria-label", "Acer_Office")
     for name in ("Проверка отчёта · В работе", "Сверка плана · Назначена"):
         await expect(panel.get_by_role("button", name=name)).to_be_visible()
     await expect(panel.get_by_text("Закрыто за 7 дней · 4")).to_be_visible()
@@ -135,7 +135,7 @@ async def test_connected_agent_keeps_registration_in_its_panel(served, chromium,
     await expect(panel.get_by_role("heading", name="Acer_Office")).to_be_visible()
     await expect(panel.get_by_text("Не на связи").first).to_be_visible()
     await expect(panel.locator('dt:text-is("Доступ подтверждён") + dd')).to_have_text("muai")
-    await panel.get_by_role("button", name="К поиску").click()
+    await panel.get_by_role("button", name="К списку", exact=True).click()
     await expect(directory.get_by_role("searchbox")).to_have_value("acer")
     assert not problems
     await page.context.close()
@@ -163,17 +163,19 @@ async def test_archived_registrations_stay_findable(served, chromium):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 1280])
 @pytest.mark.parametrize("fragment", ["#people", "#executors"])
-async def test_old_links_open_the_map(served, chromium, monkeypatch, width, fragment):
+async def test_old_links_open_the_directory(served, chromium, monkeypatch, width, fragment):
     monkeypatch.setitem(WIDTHS, width, 840)
     page, problems = await open_console(chromium, served, width, fragment)
     team = window(page, "team")
-    await team.locator(".am-shell").wait_for()
+    await team.locator(".ag-directory").wait_for()
+    await expect(team.locator(".ag-directory .ag-found[data-kind=coordinator]")).to_be_visible()
+    await expect(team.locator(".ag-directory [data-role=developer] .portrait img")).to_be_visible()
     await page.wait_for_url("**/#agents-live")
     assert not await page.locator("[data-section=people], [data-section=executors], option[value=people]").count()
     assert not await team.get_by_role("heading", name="Участники").count()
     assert await fits(page)
-    await shot(page, f"{width}-map-{fragment[1:]}")
-    # a saved link with the old key still opens the map
+    await shot(page, f"{width}-directory-{fragment[1:]}")
+    # a saved link with the old key still opens the directory
     await page.evaluate("location.hash = 'tasks'")
     await window(page, "office").locator("[data-view=tasks]").wait_for()
     await page.evaluate("location.hash = 'people'")
@@ -210,7 +212,7 @@ def test_no_link_to_the_removed_screen_remains():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [320, 375, 1280])
-async def test_directory_map_and_passports(served, chromium, monkeypatch, width):
+async def test_directory_and_passports(served, chromium, monkeypatch, width):
     monkeypatch.setitem(WIDTHS, width, 840)
     await tasks.claim(room="main", task_id="agent-page", title="Проверка результата",
                       agent="dot", session="Acer_Office", lease_seconds=600)
@@ -230,16 +232,16 @@ async def test_directory_map_and_passports(served, chromium, monkeypatch, width)
     assert "Acer · по имени сессии" in await panel.inner_text()
     assert await fits(page)
     await shot(page, f"{width}-agent-passport")
-    await panel.get_by_role("button", name="К поиску").click()
+    await panel.get_by_role("button", name="К списку", exact=True).click()
     await directory.get_by_role("searchbox").fill("Remote_Cloud")
     await rows.filter(has_text="Codex, облако").click()
     assert "Облако · по имени сессии" in await panel.inner_text()
     assert "не для паспорта" not in await panel.inner_text()
-    await panel.get_by_role("button", name="К поиску").click()
+    await panel.get_by_role("button", name="К списку", exact=True).click()
     await directory.get_by_role("searchbox").fill("codex-sub")
     await rows.filter(has_text="Атлас").click()
     await expect(panel.get_by_role("button", name="Дать задание")).to_be_visible()
-    await expect(page.locator('.am-node[aria-label="Атлас"]')).to_have_attribute("aria-pressed", "true")
+    await expect(page.locator('.ag-found[aria-label="Атлас"]')).to_have_attribute("aria-pressed", "true")
     assert await fits(page)
     await shot(page, f"{width}-profile")
     await panel.get_by_role("button", name="Профиль и инструменты").click()

@@ -1,23 +1,20 @@
 /** Стол пользуется тем же потоком событий и кэшем, что и открытые окна. */
 import { arrange } from "./arrange.js";
-import { api, h, icon, toast, usd } from "../kit.js";
+import { h, icon, toast, usd } from "../kit.js";
 import { spending } from "../views/owner-usage.js";
 import { openSpending } from "../views/broker-usage.js";
 import { patchChildren } from "../patch.js";
-import { activityFeed, daySla, hubData, overviewData } from "../store.js";
-import { actorName } from "../ui.js";
+import { daySla, hubData, overviewData } from "../store.js";
 import { duration } from "../format.js";
 import { presenceWord } from "../views/agent-presence.js";
 import { virtualOffice } from "./virtual-office.js";
 import { serverLoad } from "./server-load.js";
 import { gantt } from "./gantt.js";
 import { homeView } from "../views/home.js";
-import { inboxFeedWidget } from "../views/inbox-feed.js";
 import { accountHeader, accountOf, confirmedExecutors, connectedSession, linkedExecutors } from "./accounts.js";
 
 // Плитки, исполнители и Гант: событий бывает по два десятка в минуту, перечитывать их на каждое незачем.
 const STATS_MS = 15_000;
-const clock = new Intl.DateTimeFormat("ru-RU", { hour: "2-digit", minute: "2-digit" });
 const stamp = iso => new Date(/[Z+]|-\d\d:\d\d$/.test(iso) ? iso : iso + "Z");
 
 function metric(name, symbol, action) {
@@ -37,21 +34,6 @@ function metric(name, symbol, action) {
     node.classList.toggle("has-share", Number.isFinite(share));
   }
   return { node, set, fail: () => set("—", "Нет данных", "warn") };
-}
-
-function entry(event, ctx) {
-  const time = stamp(event.at);
-  const recent = time.toDateString() === new Date().toDateString();
-  const day = time.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
-  const name = (event.agent && actorName(event)) || "Офис";
-  return h("li", { "data-key": String(event.id), "data-event":event.kind },
-    h("button", { type: "button", onclick: () => ctx.task(event.room, event.task_id) },
-      h("time", { dateTime: time.toISOString(), title: time.toLocaleString("ru-RU") }, recent ? clock.format(time) : day),
-      h("span", { class: "desk-timeline-copy" },
-        h("small", {}, h("b", {}, name), " · ", event.label),
-        h("span", { title: event.title }, event.title || event.task_id),
-        event.text && h("small", { class: "event-progress", title: event.text }, event.text)),
-      icon("next", 15)));
 }
 
 const STATE_WORD = { down: "не отвечает", off: "выключен", no_secret: "нет ключа", pending: "ещё не проверен" };
@@ -110,23 +92,17 @@ export function widgets(ctx) {
   const groups = h("div", {class:"desk-accounts"});
   names.append(h("button", { type:"button", class:"desk-people-open", onclick:() => ctx.open("team", "agents-live") },
     "Исполнители по аккаунтам ↗"), groups);
-  const events = h("ol", { class: "desk-timeline", "aria-label": "События задач" });
-  const hint = h("small", { role: "status" });
   const asks = h("div", { class: "ov desk-asks", "data-view": "summary" });
-  const feed = h("section", { class: "now" },
-    h("header", {}, h("h2", {}, "Сейчас в Офисе"), hint), events);
-  const side = h("section", { class: "desk-side" }, schedule.root);
   const officeMap = virtualOffice(ctx, () => visible() && !ctx.focus());
   const load = serverLoad(() => visible() && !ctx.focus());
   const unified=h("div", { id: "vo-unified-dashboard", class: "desk-grid" },
     h("div", { class: "desk-metrics" }, cost.node, people.node, health.node, names, connectorDetails),
-    sla, feed, side, load.root);
+    sla, schedule.root, load.root);
   arrange({ name: "desk", container: unified, key: el => el.classList[0],
-    handle: "header, summary, .desk-metric", halves: ".now, .inbox-feed", fail: toast,
-    items: () => [...unified.querySelectorAll(".desk-metrics, .desk-sla, .inbox-feed, .now, .server-load")] });
+    handle: "header, summary, .desk-metric", fail: toast,
+    items: () => [...unified.querySelectorAll(".desk-metrics, .desk-sla, .server-load")] });
   root.append(asks, officeMap.root, unified);
 
-  let version = 0;
   let lastStats = 0;
   let statsTimer = null;
   let rosterVersion = 0;
@@ -204,18 +180,13 @@ export function widgets(ctx) {
     const nodes = executorGroups(entries, rosterData.generated_at, ctx.openExecutor, rosterData.executors);
     patchChildren(groups, nodes.length ? nodes : [h("p", {}, "Сейчас никто не на связи")], true);
   }
-  async function changed() {
+  async function changed({reloadFeed = true} = {}) {
     if (!visible()) return;
     officeMap.refresh();
-    const current = ++version;
-    if (!home) {
-      // Лента читает входящие сама, поэтому появляется вместе с первым показом стола.
-      side.append(inboxFeedWidget(root));
-      home = homeView(asks);
-    }
+    if (!home) home = homeView(asks);
     else home.refresh({ keepInput: true });
     statsSoon();
-    return updateFeed(current);
+    if (reloadFeed) return officeMap.arrivals?.refresh();
   }
   /** Первый раз сразу, дальше не чаще STATS_MS. Событие внутри паузы не теряется: чтение будет в её конце. */
   function statsSoon() {
@@ -252,24 +223,6 @@ export function widgets(ctx) {
       }
     }).catch(() => { if (lastStats === id) { inboxSla.fail(); devSla.fail(); } });
   }
-  async function updateFeed(current) {
-    try {
-      const { items, generated_at } = await activityFeed(() => api("activity"));
-      if (current !== version) return;
-      const rows = items.map(e => entry(e, ctx));
-      if (!rows.length) rows.push(h("li", { class: "no-activity" }, "Пока нет событий"));
-      const first = events.scrollTop > 4 && [...events.children].find(el =>
-        el.getBoundingClientRect().bottom > events.getBoundingClientRect().top);
-      const top = first && first.getBoundingClientRect().top;
-      patchChildren(events, rows, true);
-      if (first?.isConnected) events.scrollTop += first.getBoundingClientRect().top - top;
-      const note = "На " + clock.format(stamp(generated_at));
-      if (hint.textContent !== note) hint.textContent = note;
-    } catch {
-      if (current === version) hint.textContent = "Не обновлено";
-      return false;
-    }
-  }
   function show() {
     if (visible()) { load.refresh(); services(); changed(); }
   }
@@ -284,7 +237,7 @@ export function widgets(ctx) {
   function renamed() {
     if (!visible()) return;
     schedule.refresh();
-    return changed();
+    return changed({reloadFeed: false});
   }
   return {show,changed,renamed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
 }

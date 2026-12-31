@@ -173,15 +173,13 @@ after the merge is what catches it. A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After a confirmed deployment, the `full-tests` job (it never fails the deploy) starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
+After the production workflow completes and releases the `deploy-production` group, `start-full-tests.yml` receives its completion event. It accepts only a successful push from this repository's `master` and verifies the successful restricted deployment job for that event's exact run, attempt, and SHA. It then starts `deploy.yml` with `background=true` and `affected_browser_only=true`. Waiting for a runner to dispatch full checks does not delay the next deployment. The full run covers all
 server groups on `master` and includes Chromium when the selected revision affects the interface.
 It compares against the last verified full Chromium ancestor, covering all merges since that run.
 If there is no usable evidence, it runs Chromium.
 The full Chromium suite also runs nightly, and a manually started background run keeps the full suite by default.
 The background workflow cannot deploy. Manual runs without a receipt use their own queue.
-If several deployments schedule an automatic run for the same master SHA, the second run checks for a completed
-successful full run on that SHA with a successful `test` job. It records the existing run in its summary and reuses
-that result. A pending, cancelled or failed run does not suppress the checks.
+If several deployments schedule automatic checks for the same master SHA, the dispatcher reuses a successful `test` result or lets a pending run finish. A cancelled or failed run does not suppress the checks.
 `sqlite_db` creates the tables once per process and hands every test a copy of that file:
 creating them for each test took most of the time of the database tests. A red one reaches the owner through `notify`.
 Affected images are built on every non-static PR, including source and smoke.py changes.
@@ -421,12 +419,13 @@ Job `images` (`scripts/ci_publish_images.py`) кладёт в `ghcr.io/zapleoceo
 выпуска с тегами `<служба>-<SHA>`. Собираются только службы, изменённые после ближайшего опубликованного
 предка. Остальные получают новый тег на тот же образ, поэтому их контейнеры не перезапускаются. Кэш слоёв лежит в
 самих образах (`type=inline`). Повтор задания для того же SHA ничего не собирает.
-Сбой сборки или публикации не пускает `deploy`, на проде остаётся прежняя версия.
+Отказ сборки или публикации повторяется дважды, через 5 и 15 секунд. Повторный сбой не пускает `deploy`, на проде остаётся прежняя версия.
 
 Сервер скачивает уникальные образы по SHA выпуска группами до трёх параллельно, с пятью попытками на образ.
 При ошибке он дожидается всей текущей группы и останавливается до смены тегов и миграций.
 После успешной загрузки всех групп сервер даёт образам прежние локальные имена `vera3-<служба>:latest` и дальше работает как
-раньше: `--no-build`, снимок для отката, проверка. `finance` и `pult-worker` берут образ `dashboard`. Сторонние образы
+раньше: `--no-build`, снимок для отката, проверка. `finance`, `pult-worker` и
+`dashboard-reader` берут образ `dashboard`. Сторонние образы
 (`pgvector/pgvector:pg16`, `docker:cli`) этот шаг не трогает. Скачивание каждого образа повторяется до пяти раз: связь с хранилищем GitHub рвётся.
 Не скачался хоть один образ: код **24**, метки не тронуты.
 
@@ -2560,3 +2559,7 @@ DISTINCT авторов Telegram-групп и суточный расход. П
 и `stats_reset`; при нулевом знаменателе результата нет. Не подменять часовой
 замер накопленными с запуска счётчиками и не сбрасывать общую статистику.
 Фиксировать версию выпуска, планы, фактические настройки и результат в карточке.
+
+Browser-only tests must import Playwright inside the test or browser fixture, so
+unit collection remains available on runners without the browser dependency.
+The names-late console test follows the same import boundary as stats-pause.
