@@ -71,13 +71,23 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
           const first=floor.querySelector('.vo-person'), state=first.parentElement.querySelector('.vo-current-state');
           const above=state.getBoundingClientRect().bottom<=first.querySelector('.portrait').getBoundingClientRect().top;
           first.click(); floor.querySelector('[data-vo-card="REAL-42"]').click();
-          return {sizes,above,word:state.textContent,clicks,nested:floor.querySelectorAll('button button').length};
+          first.dataset.state='work';
+          const dot=first.querySelector('.vo-matrix-dot'), pulse=getComputedStyle(dot);
+          return {sizes,above,word:state.textContent,clicks,nested:floor.querySelectorAll('button button').length,
+            matrix:{maker:first.querySelector('.vo-developer').dataset.maker,
+              iterations:pulse.animationIterationCount,duration:pulse.animationDuration,
+              photos:first.querySelectorAll('.portrait img').length}};
         }""")
         assert all(row["shown"] == row["count"] and not row["overflow"] for row in result["sizes"])
         assert result["sizes"][3]["height"] > result["sizes"][4]["height"]
         assert result["above"] and result["word"] == "неизвестно"
         assert result["clicks"] == ["person-0", ["main", "REAL-42"]]
         assert result["nested"] == 0
+        assert result["matrix"] == {"maker": "gpt", "iterations": "2", "duration": "0.9s", "photos": 0}
+        await page.emulate_media(reduced_motion="reduce")
+        assert await page.locator(".vo-matrix-dot").first.evaluate(
+            "el => getComputedStyle(el).animationName"
+        ) == "none"
         assert not errors
     finally:
         await page.context.close()
