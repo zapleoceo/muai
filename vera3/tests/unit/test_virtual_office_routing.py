@@ -16,7 +16,8 @@ def test_shortest_corridors(tmp_path: Path) -> None:
     module = Path("services/dashboard/src/dashboard/console/static/js/shell")
     target = tmp_path / module
     target.mkdir(parents=True)
-    shutil.copyfile(project / module / "virtual-office-routing.js", target / "virtual-office-routing.js")
+    for name in ("virtual-office-routing.js", "virtual-office-geometry.js"):
+        shutil.copyfile(project / module / name, target / name)
     fixture = tmp_path / "tests/unit/virtual-office-routing.test.mjs"
     fixture.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).with_name(fixture.name), fixture)

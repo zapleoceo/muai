@@ -45,7 +45,8 @@ async def test_creator_cancels_blocked_unclaimed_task_without_claim(sqlite_db):
     before = await kinds()
     res = await r.room_task_cancel("T1", token, CLAUDE, reason="не нужно")
     task = res["task"]
-    assert (task["status"], task["note"]) == ("cancelled", "не нужно")
+    assert task["status"] == "cancelled" and "note" not in task
+    assert (await r.room_tasks(status="cancelled"))["tasks"][0]["note"] == "не нужно"
     assert task["lease_holder"] is None and task["fencing_token"] == token
     after = (await kinds())[len(before):]
     assert after == ["cancelled"]
@@ -131,7 +132,7 @@ async def test_cancelled_task_cannot_be_reclaimed(sqlite_db):
 async def test_reason_redacted_in_view_and_history(sqlite_db):
     token = await blocked_unclaimed()
     res = await r.room_task_cancel("T1", token, CLAUDE, reason=f"дубль {SECRET}")
-    assert LEAK not in res["task"]["note"]
+    assert LEAK not in str(res) and "note" not in res["task"]
     event = [e for e in (await r.room_task_history("T1"))["events"]
              if e["kind"] == "cancelled"][0]
     assert LEAK not in event["text"] and LEAK not in str(event["data"])

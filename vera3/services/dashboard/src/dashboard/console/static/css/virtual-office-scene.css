@@ -169,3 +169,12 @@ body.dark .vo-office {
 .vo-office [data-state="work"] .vo-matrix-dot:nth-child(3n + 1) {animation-delay:240ms;}
 @keyframes vo-matrix-pulse {from {opacity:.35} to {opacity:1}}
 @media (prefers-reduced-motion:reduce) {.vo-office .vo-matrix-dot {animation:none !important;}}
+
+/* Масштабируется одна карта вместе со слоями; прокрутка остаётся внутри виджета. */
+.vo-office .vo-zoom {display:flex; align-items:center; gap:8px; margin:4px 0 8px;}
+.vo-office .vo-zoom button {min-width:36px; min-height:36px;}
+.vo-office .vo-zoom output {min-width:4ch; text-align:center; font-variant-numeric:tabular-nums;}
+.vo-office .vo-viewport {position:relative; width:100%; overflow:auto; max-height:80vh; overscroll-behavior:contain;}
+.vo-office .vo-viewport:focus-visible {outline:2px solid var(--accent); outline-offset:2px;}
+.vo-office .vo-extent {position:relative; overflow:clip;}
+.vo-office .vo-extent > .vo-map {position:absolute; left:0; top:0; transform-origin:top left;}

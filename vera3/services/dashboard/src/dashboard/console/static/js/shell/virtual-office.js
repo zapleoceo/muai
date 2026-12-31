@@ -11,6 +11,7 @@ import { closedCards, FLOW } from "./virtual-office-flow.js";
 import { flights } from "./virtual-office-flight.js";
 import { workLinks } from "./virtual-office-links.js";
 import { sceneView } from "./virtual-office-scene.js";
+import { officeViewport } from "./virtual-office-viewport.js";
 import { officeMotion } from "./virtual-office-motion.js";
 import { officePanel } from "./virtual-office-panel.js";
 import { officeReads } from "./virtual-office-reads.js";
@@ -63,7 +64,8 @@ export function virtualOffice(ctx,visible) {
       "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key,el)},strong," ",FLOW[key].label);
     cells[key]={strong,el}; metrics.append(el);
   }
-  content.append(h("div",{class:"vo-stage"},metrics,h("div",{class:"vo-map"},floor,links.layer,air.layer,studio.layer),news,legend,status),panel.root);
+  const viewport=officeViewport(h("div",{class:"vo-map"},floor,links.layer,air.layer,studio.layer),{changed:settle});
+  content.append(h("div",{class:"vo-stage"},metrics,viewport.controls,viewport.root,news,legend,status),panel.root);
   root.append(h("header",{class:"vo-head"},h("h2",{},"Виртуальный офис"),h("div",{class:"vo-controls"},events,reread,collapse)),content);
   const motionChanged=()=>{if(media.matches||document.hidden)settle();};
   media.addEventListener("change",motionChanged);
@@ -80,6 +82,7 @@ export function virtualOffice(ctx,visible) {
     s.events=safeData("activity")?.items??null; s.handed=safeData("activity")?.handoffs??null; s.transfers=safeData("activity")?.transfers??[];
     s.calls=roleCalls(overview);
     learnModels((overview?.registrations??[]).map(r=>({actor:{agent:r.principal,session:r.session_name},model:r.configured_model})));
+    learnModels((overview?.models??[]).map(r=>({actor:{agent:r.principal,session:r.session_name},model:r.model})));
     learnModels(s.people.map(p=>({actor:p.actor,model:p.model})));
     s.people=officePeople({board:safeData("board"),agents:safeData("agents"),overview},{now,sources,events:s.events??[]})
       .filter(p=>!stationOf(p.actor));
@@ -106,6 +109,7 @@ export function virtualOffice(ctx,visible) {
       if(height!==priorHeight)hall.animate([{height:priorHeight+"px"},{height:height+"px"}],{duration:320,easing:"ease-out"});
     }
     s.hallReady=sources==="fresh";
+    viewport.update();
     showLinks();
     air.keep();
     const doubtful=["board","inbox","agents","activity"].filter(k=>!["fresh","loading"].includes(sourceState(k,now))).map(k=>`${k==="activity"?"Передачи":SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);
@@ -123,7 +127,7 @@ export function virtualOffice(ctx,visible) {
   // Экран закрыт: таймер, отложенный повтор, запросы в пути, полёты, подписка на доску и слушатель движения снимаются.
   const timer=setInterval(()=>{
     if(!root.isConnected){
-      arrivals.destroy();studio.destroy();document.removeEventListener("visibilitychange",motionChanged);
+      viewport.destroy();arrivals.destroy();studio.destroy();document.removeEventListener("visibilitychange",motionChanged);
       clearInterval(timer);clearTimeout(s.retry);s.activeRequest?.abort();s.inboxRequest?.abort();air.stop();s.unsub?.();media.removeEventListener("change",motionChanged);
     }else if(shown())refresh();
     else settle();

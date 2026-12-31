@@ -220,8 +220,8 @@ api.add_api_route("/agents/developers/reserve", server_developers.save_reserve, 
 
 
 @api.get("/agents", response_model=AgentsScreen)
-async def get_agents() -> AgentsScreen:
-    return await agents_screen()
+async def get_agents(desk: bool = False) -> AgentsScreen:
+    return await agents_screen(desk)
 
 
 @api.get("/agents/activity", response_model=AgentActivityView)
@@ -230,8 +230,8 @@ async def get_agent_activity() -> AgentActivityView:
 
 
 @api.get("/overview", response_model=Overview)
-async def get_overview() -> Overview:
-    return await overview()
+async def get_overview(desk: bool = False) -> Overview:
+    return await overview(desk)
 
 
 @api.get("/stuck", response_model=StuckView)

@@ -219,3 +219,32 @@ async def test_card_timing_refresh_keeps_keyboard_focus_and_exact_action(
         assert not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
+async def test_zoom_scales_one_map_and_keeps_scroll_inside_widget(served, chromium, width):
+    page, errors = await office_fixture._open(
+        chromium, served, width, {"inbox_error": False, "scope_board": True},
+    )
+    try:
+        office = page.locator("#launcher .vo-office")
+        await expect(office.locator(".vo-map")).to_have_count(1)
+        await expect(office.locator(".vo-zoom output")).to_have_text(re.compile(r"\d+%"))
+        zoom = office.get_by_role("button", name="Увеличить полотно", exact=True)
+        await zoom.click()
+        await zoom.click()
+        await expect(office.locator(".vo-map")).to_have_count(1)
+        assert await office_fixture.browser.no_sideways_scroll(page)
+        assert await office.locator(".vo-extent").evaluate("""el => {
+          const map=el.firstElementChild.getBoundingClientRect(), box=el.getBoundingClientRect();
+          return Math.abs(map.width-box.width)<1 && Math.abs(map.height-box.height)<1;
+        }""")
+        await office.get_by_role("button", name="Вписать", exact=True).click()
+        assert await office.locator(".vo-viewport").evaluate(
+            "el => el.scrollWidth <= el.clientWidth + 1 && el.scrollLeft === 0"
+        )
+        await office.locator("[data-vo-card='FIXTURE-SAME']").click()
+        await page.wait_for_url("**/#task:main:FIXTURE-SAME")
+        assert not errors
+    finally:
+        await page.context.close()
