@@ -1,0 +1,20 @@
+[Unit]
+Description=Vera server actions for the MCP hub (closed list, docs/server-hub.md)
+After=docker.service
+Wants=docker.service
+
+[Service]
+StateDirectory=vera3-ops
+StateDirectoryMode=0755
+UMask=0077
+ExecStart=/usr/bin/python3 -I /usr/local/lib/vera3-server-ops.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectHome=read-only
+PrivateTmp=no
+# Rollback goes on in its own process group when the service itself is restarted.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

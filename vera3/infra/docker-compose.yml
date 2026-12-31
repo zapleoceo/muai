@@ -239,7 +239,7 @@ services:
       BROKER_PROJECT_KEY: ${BROKER_PROJECT_KEY:-}
       DB_POOL_SIZE: "2"
       LOG_LEVEL: INFO
-      HUB_OAUTH_ACTORS: ${HUB_OAUTH_ACTORS-claude-duet,dot}
+      HUB_OAUTH_ACTORS: ${HUB_OAUTH_ACTORS-claude-duet,dot,claude-cloud}
       HUB_DELEGATE_CLIENTS: ${HUB_DELEGATE_CLIENTS-hub}
       OFFICE_OWNER_VOICE_PRINCIPALS: ${OFFICE_OWNER_VOICE_PRINCIPALS-sim}
       MCP_EVENTS_DELIVERY: ${MCP_EVENTS_DELIVERY:-1}
@@ -282,6 +282,8 @@ services:
   mcp-hub:
     volumes:
       - instagram_data:/data/instagram
+      # сокет службы хоста vera3-ops (docs/server-hub.md): закрытый список действий вместо docker.sock
+      - /var/lib/vera3-ops:/run/vera-ops:ro
     networks: [default, torrent-search, sniffer]
     build:
       context: ..
@@ -300,7 +302,7 @@ services:
       HUB_HEALTH_INTERVAL_S: "60"
       DB_POOL_SIZE: "2"
       LOG_LEVEL: INFO
-      HUB_OAUTH_ACTORS: ${HUB_OAUTH_ACTORS-claude-duet,dot}
+      HUB_OAUTH_ACTORS: ${HUB_OAUTH_ACTORS-claude-duet,dot,claude-cloud}
       HUB_CATALOG_MODE: ${HUB_CATALOG_MODE:-off}
       HUB_RESPONSE_CACHE: ${HUB_RESPONSE_CACHE:-off}
       HUB_SOURCE_STATS: ${HUB_SOURCE_STATS:-off}

@@ -34,6 +34,7 @@ from vera_mcp.room_common import (
     Batch,
     Ident,
     Instance,
+    Links,
     Paths,
     Project,
     Refs,
@@ -108,7 +109,7 @@ async def room_task_update(
     auto_pickup: bool | None = None,
     responsible: Annotated[str | None, Field(max_length=128)] = None,
     instance: Instance = None,
-    steps: Steps = None, step_done: StepDone = None,
+    steps: Steps = None, step_done: StepDone = None, links: Links = None,
 ) -> dict[str, Any]:
     """steps — шаги большой работы внутри карточки [{text, done?, ref?}], список заменяется целиком; step_done — номер сделанного шага (с 1). responsible — метка ответственного (пустая = не менять, очистить нельзя, только заменить). project/depends_on [task_id, не сама на себя]/auto_pickup — поля очереди для room_task_next. Обновить свою задачу (статус/заметка/продление аренды/next_action/priority 0..3, 0 срочнее/refs [{kind: jira|url|event|chunk, ref, excerpt<=200000}] — только указатели); устаревший fencing_token отвергается. Update a task you hold."""
     task = await tasks.update(room=_room(room), task_id=task_id, agent=client_of(ctx),
@@ -116,7 +117,7 @@ async def room_task_update(
                               extend_seconds=extend_seconds, next_action=next_action,
                               priority=priority, refs=refs, project=project,
                               depends_on=depends_on, auto_pickup=auto_pickup,
-                              responsible=responsible, steps=steps, step_done=step_done)
+                              responsible=responsible, steps=steps, step_done=step_done, links=links)
     return {"ok": True, "task": task_receipt(task)}
 
 

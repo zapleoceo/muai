@@ -25,6 +25,8 @@ from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.executors.broker_run_state import ModelPick
 from vera_shared.office.executors.broker_run_store import rework_of, stored_request
 from vera_shared.office.full_brief import whole_step
+from vera_shared.room.comments import comment_texts
+from vera_shared.room.task_view import brief_apart
 
 #: текст карточки, с которым ставился прогон: по нему видно правку, и им повторяется постановка
 CARD_FIELDS = ("project", "title", "next_action", "note")
@@ -46,6 +48,9 @@ class OfferedTask:
     #: вопросы с непрочитанными ответами и точная версия последнего ответа каждого вопроса
     answers: tuple[dict[str, Any], ...] = ()
     steps: tuple[dict[str, Any], ...] = ()
+    #: ТЗ, если в шаге его уже нет, и комментарии владельца
+    brief: str | None = None
+    comments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -126,4 +131,5 @@ async def offered_task(s: AsyncSession, executor_id: str, offer_id: str) -> Offe
     found = OfferedTask(offer_id, *fields, steps=tuple(task.steps or ()))
     return replace(found, next_action=await whole_step(s, found.room, found.task_id, found.next_action),
                    rework=(await pickup_returns(s, found.room, found.task_id)).rework_brief(),
-                   answers=await run_answers(s, task))
+                   answers=await run_answers(s, task), brief=brief_apart(task),
+                   comments=await comment_texts(s, task))

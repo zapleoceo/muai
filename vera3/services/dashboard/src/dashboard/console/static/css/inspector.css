@@ -22,9 +22,9 @@
   .inspector > header h2 { font-size:var(--fs-l); }
 }
 
-/* The dialog header is sticky. A task title inside it stays in the document flow. */
+/* The dialog header is sticky. A task title inside it stays in the document flow, the menu is placed inside it. */
 .inspector .page > header.task-head {
-  display:grid; grid-template-columns:minmax(0,1fr); gap:6px; position:static;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:6px; position:relative; z-index:1;
   min-width:0; padding:0; border:0; background:none; box-shadow:none;
 }
 .inspector .task-head > :is(h1,p) { margin:0; }

@@ -32,6 +32,8 @@ from vera_shared.instagram import COMMAND as INSTAGRAM_COMMAND
 
 from vera_hub.caller import AGENT_HEADER
 from vera_hub.errors import UpstreamError
+from vera_hub.server_mcp import COMMAND as SERVER_COMMAND
+from vera_hub.server_mcp import ServerConnector
 from vera_hub.upstream_http import HttpUpstream
 from vera_hub.upstream_stdio import StdioUpstream
 from vera_hub.upstream_token import OAuthToken
@@ -111,6 +113,11 @@ class Upstream:
 def internal_hosts() -> frozenset[str]:
     raw = flags.text("HUB_INTERNAL_HOSTS")
     return frozenset(h.strip() for h in raw.split(",") if h.strip())
+
+
+def _is_server(up: Upstream) -> bool:
+    return (up.project, up.slug, up.transport, up.auth_kind, up.command) == (
+        "vera", "server", "stdio", "none", SERVER_COMMAND)
 
 
 def _build(up: Upstream, http: httpx.AsyncClient) -> Client:
@@ -210,7 +217,7 @@ class Registry:
         if cached:
             self._retired.append(self._clients.pop(up.id)[1])
         try:
-            client = _build(up, self._http)
+            client = ServerConnector(self._github) if _is_server(up) else _build(up, self._http)
         except (InvalidToken, HubKeyMissing, ValueError) as exc:
             raise UpstreamError("down", "upstream secret cannot be decrypted") from exc
         self._clients[up.id] = (up, client)
@@ -258,6 +265,17 @@ class Registry:
             raise UpstreamError("timeout", f"upstream did not answer in {timeout_s or up.timeout_s}s") from None
         finally:
             sem.release()
+
+    async def _github(self, tool: str, args: dict[str, Any], agent: str) -> dict[str, Any]:
+        """Вызов соседнего коннектора `vera/github` для выкладки из `vera/server`."""
+        up = await self.find("vera", "github")
+        if up is None:
+            raise UpstreamError("down", "vera/github is not connected")
+        result = await self.call(up, "tools/call", {"name": tool, "arguments": args}, agent)
+        body = result.get("structuredContent")
+        if result.get("isError") or not isinstance(body, dict):
+            raise ValueError("GitHub: " + str((result.get("content") or [{}])[0].get("text", "no answer"))[:500])
+        return body
 
     async def close(self) -> None:
         for client in [*(c for _, c in self._clients.values()), *self._retired]:

@@ -3,18 +3,20 @@ from __future__ import annotations
 
 from datetime import timedelta
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import httpx
 import pytest
 from sqlalchemy import select
-from vera_shared import duet_wake
 from vera_shared.db.models_console import ConsoleStudioItemRow as Item
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import cloud_pickup
+from vera_shared.office import cloud_launchers, cloud_pickup
 from vera_shared.office import cloud_pickup_repo as repo
+from vera_shared.office.cloud_launchers import Launcher, Reply
+from vera_shared.office.cloud_marks import launch_late
 from vera_shared.office.pm_owner_choice import CHOOSING
-from vera_shared.room import tasks
+from vera_shared.room import task_take, tasks
 from vera_shared.room.lease_instances import register_instance
 from vera_shared.room.owner_actions import pause_by_owner
 from vera_shared.timeutil import utc_naive_now
@@ -35,18 +37,25 @@ async def ready(db, task_id="cloud", **fields):
 
 @pytest.fixture
 def fire(monkeypatch):
-    setting = duet_wake.WakeSetting(duet_wake.WakeTarget("claude-duet", "trig_TEST", "private"), "console")
-    monkeypatch.setattr(duet_wake, "current_setting", AsyncMock(return_value=setting))
-    call = AsyncMock(return_value=200)
-    monkeypatch.setattr(duet_wake, "fire", call)
+    monkeypatch.setattr(cloud_launchers, "load", AsyncMock(
+        return_value=[Launcher("Claude", "claude", "trig_TEST", "private")]))
+    call = AsyncMock(return_value=Reply(200, "session_01"))
+    monkeypatch.setattr(cloud_launchers, "fire", call)
     return call
 
 
-async def claim(task_id):
+def later(monkeypatch, **delta):
+    """Часы запуска и ворот аренды уходят вперёд вместе."""
+    for module in (repo, task_take):
+        monkeypatch.setattr(module, "utc_naive_now", lambda: utc_naive_now() + timedelta(**delta))
+
+
+async def claim(task_id, agent="claude"):
+    name = "Cloud " + uuid4().hex[:6]
     joined = await register_instance(
-        principal="claude", label="Cloud", session="Cloud",
-        client_info={"session": "Cloud"})
-    return await tasks.claim(room="main", task_id=task_id, agent="claude",
+        principal=agent, label=name, session=name,
+        client_info={"session": name})
+    return await tasks.claim(room="main", task_id=task_id, agent=agent,
                              instance=joined["instance"], lease_seconds=600)
 
 
@@ -66,7 +75,7 @@ async def test_mark_precedes_call_and_card_can_be_claimed(sqlite_db, monkeypatch
             assert card.status == "open" and card.lease_holder is None
         assert text == "cloud" and target.token == "private"
         await claim(text)
-        return 200
+        return Reply(200, "session_01")
 
     fire.side_effect = call
     await cloud_pickup.pickup_pass()
@@ -76,7 +85,7 @@ async def test_mark_precedes_call_and_card_can_be_claimed(sqlite_db, monkeypatch
         await tasks.claim(room="main", task_id="cloud", agent="codex", lease_seconds=600)
 
 
-@pytest.mark.parametrize("reply,state", [(403, "refused"), (httpx.ReadTimeout("secret"), "unknown")])
+@pytest.mark.parametrize("reply,state", [(Reply(403), "refused"), (httpx.ReadTimeout("secret"), "unknown")])
 async def test_failed_or_uncertain_launch_is_not_retried(sqlite_db, fire, reply, state):
     await ready(sqlite_db)
     if isinstance(reply, Exception):
@@ -136,19 +145,49 @@ async def test_pm_brief_and_estimate_are_required(sqlite_db, fire, change):
 
 async def test_no_cloud_setting_does_not_consume_attempt(sqlite_db, monkeypatch, fire):
     await ready(sqlite_db)
-    monkeypatch.setattr(duet_wake, "current_setting", AsyncMock(return_value=None))
+    monkeypatch.setattr(cloud_launchers, "load", AsyncMock(return_value=[]))
     await cloud_pickup.pickup_pass()
     async with sqlite_db() as s:
         assert await s.get(Item, (repo.KIND, "cloud")) is None
     fire.assert_not_awaited()
 
 
-async def test_timeout_once_after_restart_and_no_false_timeout_after_claim(sqlite_db, monkeypatch, fire):
-    await ready(sqlite_db, "waiting")
-    await ready(sqlite_db, "taken")
+async def test_second_card_waits_until_the_first_is_taken(sqlite_db, fire):
+    await ready(sqlite_db, "first")
+    await ready(sqlite_db, "second")
     await cloud_pickup.pickup_pass()
-    await claim("taken")
-    monkeypatch.setattr(repo, "utc_naive_now", lambda: utc_naive_now() + timedelta(days=7, minutes=1))
+    await cloud_pickup.pickup_pass()
+    assert [call.args[1] for call in fire.await_args_list] == ["first"]
+    assert await repo.reserve("main", "second", ["Claude"]) is None
+    await claim("first", "claude-cloud")
+    await cloud_pickup.pickup_pass()
+    assert [call.args[1] for call in fire.await_args_list] == ["first", "second"]
+
+
+async def test_session_number_is_kept_and_subscriptions_take_turns(sqlite_db, monkeypatch, fire):
+    monkeypatch.setattr(cloud_launchers, "load", AsyncMock(return_value=[
+        Launcher(name, "claude", "trig_TEST", "private") for name in ("Claude", "Claude 2")]))
+    used = []
+    for task_id in ("one", "two", "three"):
+        await ready(sqlite_db, task_id)
+        await cloud_pickup.pickup_pass()
+        await claim(task_id, "claude-cloud")
+        used.append(fire.await_args.args[0].name)
+    assert used == ["Claude", "Claude 2", "Claude"]
+    async with sqlite_db() as s:
+        assert (await s.get(Item, (repo.KIND, "two"))).body["session"] == "session_01"
+    accepted = [e for e in await events(sqlite_db) if (e.data or {}).get("state") == "accepted"]
+    assert all("https://claude.ai/code/session_01" in e.text for e in accepted) and len(accepted) == 3
+
+
+async def test_ten_minutes_reported_once_then_next_card_starts(sqlite_db, monkeypatch, fire):
+    await ready(sqlite_db, "waiting")
+    await ready(sqlite_db, "z-next")
+    await cloud_pickup.pickup_pass()
+    later(monkeypatch, minutes=9)
+    await cloud_pickup.pickup_pass()
+    assert fire.await_count == 1
+    later(monkeypatch, minutes=11)
     await cloud_pickup.pickup_pass()
     await cloud_pickup.pickup_pass()
     missed = [e for e in await events(sqlite_db) if (e.data or {}).get("state") == "not_claimed"]
@@ -157,7 +196,33 @@ async def test_timeout_once_after_restart_and_no_false_timeout_after_claim(sqlit
     async with sqlite_db() as s:
         card = await s.get(Task, ("main", "waiting"))
         assert card.status == "open" and card.auto_pickup
-    assert fire.await_count == 2
+    assert [call.args[1] for call in fire.await_args_list] == ["waiting", "z-next"]
+
+
+async def test_no_report_when_the_card_was_taken(sqlite_db, monkeypatch, fire):
+    await ready(sqlite_db)
+    await cloud_pickup.pickup_pass()
+    await claim("cloud")
+    later(monkeypatch, minutes=11)
+    await cloud_pickup.pickup_pass()
+    assert not [e for e in await events(sqlite_db) if (e.data or {}).get("state") == "not_claimed"]
+
+
+async def test_late_cloud_session_is_refused_and_others_are_not(sqlite_db, monkeypatch, fire):
+    await ready(sqlite_db)
+    await cloud_pickup.pickup_pass()
+    later(monkeypatch, minutes=11)
+    with pytest.raises(tasks.TaskBusy, match="cloud_launch_late"):
+        await claim("cloud", "claude-cloud")
+    assert await claim("cloud", "claude")
+
+
+async def test_cloud_session_that_came_in_time_may_return_to_its_card(sqlite_db, fire):
+    await ready(sqlite_db)
+    await cloud_pickup.pickup_pass()
+    await claim("cloud", "claude-cloud")
+    async with sqlite_db() as s:
+        assert not await launch_late(s, "main", "cloud", utc_naive_now() + timedelta(minutes=30))
 
 
 async def test_live_server_free_projects_control_launch(sqlite_db, fire):
@@ -188,6 +253,6 @@ async def test_a_free_server_without_its_subscription_does_not_hold_the_card(sql
 
 async def test_reserved_mark_survives_crash_before_http(sqlite_db, fire):
     await ready(sqlite_db)
-    assert await repo.reserve("main", "cloud")
+    assert await repo.reserve("main", "cloud", ["Claude"])
     await cloud_pickup.pickup_pass()
     fire.assert_not_awaited()

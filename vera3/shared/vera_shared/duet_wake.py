@@ -27,6 +27,8 @@ FIRE_URL = "https://api.anthropic.com/v1/claude_code/routines/{routine}/fire"
 FIRE_HEADERS = {"anthropic-version": "2023-06-01",
                 "anthropic-beta": "experimental-cc-routine-2026-04-01"}
 _ROUTINE = re.compile(r"trig_[A-Za-z0-9]+")
+ADDRESS = re.compile(
+    r"(?:https://api\.anthropic\.com/v1/claude_code/routines/)?(trig_[A-Za-z0-9]{1,100})(?:/fire)?/?")
 _KEY = re.compile(r"[0-9a-fA-F]{64}")
 
 
@@ -57,7 +59,7 @@ def parse_wake_target(raw: str) -> WakeTarget | None:
     return WakeTarget(*parts)
 
 
-def _sealing_secret() -> str:
+def sealing_secret() -> str:
     key = os.environ.get("PULT_MCP_KEY", "").strip()
     if not _KEY.fullmatch(key):
         raise WakeKeyMissing("PULT_MCP_KEY is not set (64 hex characters)")
@@ -66,7 +68,7 @@ def _sealing_secret() -> str:
 
 def seal_target(target: WakeTarget) -> str:
     return crypto.encrypt("|".join((target.agent, target.routine, target.token)),
-                          secret=_sealing_secret())
+                          secret=sealing_secret())
 
 
 def _server_setting() -> WakeSetting | None:
@@ -78,18 +80,18 @@ def _server_setting() -> WakeSetting | None:
     return WakeSetting(target, "server") if target else None
 
 
-async def current_setting(*, secret: str = SECRET) -> WakeSetting | None:
+async def current_setting() -> WakeSetting | None:
     """Значение из пульта главнее DUET_WAKE_ROUTINE."""
     try:
-        stored = await console_secrets.read(secret)
+        stored = await console_secrets.read(SECRET)
         if stored:
-            target = parse_wake_target(crypto.decrypt(stored[0], secret=_sealing_secret()))
+            target = parse_wake_target(crypto.decrypt(stored[0], secret=sealing_secret()))
             if target:
                 return WakeSetting(target, "console", stored[1])
     except (InvalidToken, ValueError, WakeKeyMissing, SQLAlchemyError, OSError) as exc:
         log.error("duet wake: console value unavailable (%s), using the server one",
                   type(exc).__name__)
-    return _server_setting() if secret == SECRET else None
+    return _server_setting()
 
 
 async def fire(target: WakeTarget, text: str) -> int:

@@ -41,7 +41,7 @@ export function pickList(groups, chosen, pick) {
 
 /** У агента с общим правом отзыв одного коннектора меняет и будущее: об этом говорим до записи. */
 export function warnBroad(subject, connector, via, apply) {
-  const scope = via === "all" ? "ко всем коннекторам" : `ко всему проекту ${connector.project}`;
+  const scope = via === "all" ? "ко всем коннекторам" : via === "role" ? "по роли «Разработчик»" : `ко всему проекту ${connector.project}`;
   dialogSheet(`Забрать доступ к «${connector.title}»?`, form("Забрать доступ", async close => { close(); await apply(); },
     h("p", {}, `Сейчас у «${subject.label}» общий доступ ${scope}, и новые коннекторы он получает сам.`),
     h("p", {}, "После этого останется список нынешних коннекторов без этого. Новые коннекторы придётся включать вручную. Вернуть общий доступ отсюда нельзя."),

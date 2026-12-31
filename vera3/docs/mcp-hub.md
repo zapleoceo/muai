@@ -67,7 +67,8 @@ stateless, JSON-ответы), за которым стоят все серве�
   запроса, на который не пришёл ответ, показывает тот же токен и второй записи в журнале не делает.
 - Права (`normalize_allow`, `allowed`): `*` (`ALL`) — все коннекторы, включая
   будущие (так по ТЗ владельца #12805 заведены Duet и DOT, T1 §18.2 п.2);
-  `проект` — все апстримы проекта, `проект/апстрим` — один. `*` поглощает
+  `проект` — все апстримы проекта, `проект/апстрим` — один, `@developer` — общая роль
+  разработчика (`ROLES`, [server-hub.md](./server-hub.md)). `*` поглощает
   остальные записи. Обычно чтение и запись хаб не разделяет: что умеет коннектор, то
   агенту и доступно. Для `aib/broker` и `personal/veranda` сервер сверяет инструмент со
   списком чтения в `WRITE_GRANT_UPSTREAMS`. Любой инструмент вне списка требует права записи,
@@ -98,7 +99,7 @@ stateless, JSON-ответы), за которым стоят все серве�
   `vera3-mcp` выпускает грант мира `hub` (ресурс `HUB_RESOURCE` =
   `https://dima.veranda.my/hub/mcp`, область `hub:use`, discovery
   `HUB_METADATA_PATH`); кому можно — `hub_actors()` (`HUB_OAUTH_ACTORS`, по умолчанию
-  `claude-duet,dot`), владелец подтверждает на обычной странице согласия. Хаб
+  `claude-duet,dot,claude-cloud`), владелец подтверждает на обычной странице согласия. Хаб
   (`agent_for_bearer`) принимает токен `vhub_…` как раньше, а иначе ищет живой
   грант в `room_oauth_grants` по sha256 (`agent_by_grant`): ресурс хаба, область
   `hub:use`, субъект из `hub_actors()`, включённый агент хаба с тем же именем. 401 хаба
@@ -718,6 +719,7 @@ Calendar API и отказа при проверке аккаунта преду
 | Personal | `personal/telegram` | код готов, включается после выката | `http://mcp:8000/mcp/telegram-hub`, сервисный токен `hub`; только Duet и DOT, без прямой отправки (раздел «Telegram в хабе») |
 | Vera | `vera/wiki` | код готов, строки нет | `http://mcp:8000/mcp/wiki-hub`, сервисный токен `hub`; разделы и записи Wiki, личные только Duet и DOT (раздел «Wiki в хабе») |
 | Vera | `vera/github` | код готов, ждёт токена владельца | stdio `python -m vera_hub.github_mcp`, `auth_kind=env`, `GITHUB_TOKEN`; личный аккаунт `zapleoceo`, полный доступ для Duet и DOT, удаление репозитория по «да» владельца (раздел «Коннектор GitHub») |
+| Vera | `vera/server` | подключается миграцией 166 | встроенный `vera_hub.server_mcp` и служба хоста `vera3-ops`; состояние сервера, выкладка, перезапуск, откат ([server-hub.md](./server-hub.md)) |
 | Stepan2 | `stepan/stepan` | выключен | stdio-сервер `stepan_mcp.py` живёт на ноутбуке; для хаба — поднять HTTP-сервисом в стеке stepan2 |
 | SIM | — | — | своего MCP нет; видео — через `aib/broker` (`jobs.video`) |
 
@@ -1041,6 +1043,7 @@ bearer_token_env_var = "VERA_HUB_TOKEN"
 | `services/mcp-hub/src/vera_hub/broker_tools.py` | `find_op`, `build`, `Request`, `catalog`, `Tool` (`view`), `READ_TOOLS`, `WRITE_TOOLS`, `ToolInputError` |
 | `services/mcp-hub/src/vera_hub/broker_clean.py` | `clean`, `shape`, `reason` |
 | `services/mcp-hub/src/vera_hub/caller.py` | `AGENT_HEADER`, `with_caller`, `caller_of` |
+| `services/mcp-hub/src/vera_hub/server_mcp.py` | `ServerConnector` — коннектор `vera/server` |
 | `services/mcp-hub/src/vera_hub/github_mcp.py` | `GithubConnector` (`call`, `handle` из `StdioTools`), `encode_line` и `serve` из `stdio_server.py`, `main` — коннектор `vera/github` |
 | `services/mcp-hub/src/vera_hub/github_api.py` | `GithubApi` (`send`, `json`, `pages`, `log_tail`), `GithubFailure` (`answer`), `failure_of`, `log_url` |
 | `services/mcp-hub/src/vera_hub/github_args.py` | `Tool` (`check`, `spec`), `Request`, `ToolInputError`, `ToolRefused`, `OWNER`, `repo_name`, `repo_url`, `ref_arg`, `branch_arg`, `sha_arg`, `path_arg`, `int_arg`, `text_arg`, `choice_arg`, `flag_arg`, `page_args`, `given`, `obj_schema` |

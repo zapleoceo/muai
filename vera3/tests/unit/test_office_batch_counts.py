@@ -400,7 +400,7 @@ async def test_the_price_of_recorded_work_is_as_before(sqlite_db, monkeypatch) -
         return found
 
     monkeypatch.delenv("OFFICE_PM_BATCHES", raising=False)
-    before = {"desktop/gantt": 5, "agent-usage": 3, "tasks/main/a1": 20}
+    before = {"desktop/gantt": 5, "agent-usage": 3, "tasks/main/a1": 24}
     await _add(sqlite_db, *_family(2))
     one = await _join("One")
     await _ask(one)
@@ -410,7 +410,7 @@ async def test_the_price_of_recorded_work_is_as_before(sqlite_db, monkeypatch) -
         await report_run(room="main", task_id="a1", agent="dot", instance=one, state=state, usage=used,
                          fencing_token=(await _row(sqlite_db, "a1")).fencing_token)
     marked = await count(before)
-    assert marked == {**before, "tasks/main/a1": 21}  # the journal is read once, 22 would mean twice
+    assert marked == {**before, "tasks/main/a1": 25}  # the journal is read once, 26 would mean twice
 
 
 async def test_the_price_of_batches_is_constant(sqlite_db, on) -> None:  # noqa: F811
