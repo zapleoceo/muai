@@ -125,6 +125,7 @@ async def test_commit_message_carries_no_card_text(sqlite_db, env) -> None:  # n
         await s.commit()
     assert await live.offer_due(router(), "main", "t1") == 1
     await ex.tick()
+    assert broker.submitted, (await _task(sqlite_db)).note
     (req,) = broker.submitted
     assert all(text in req.prompt for text in ("Поправить подпись", "Заменить текст", "Личное"))
     assert req.publish_message == publish_message("t1") == f"office {public_ref('t1')}"
@@ -287,8 +288,10 @@ async def test_existing_pull_request_is_found_by_its_branch(github, first) -> No
                                                 "head": "zapleo:office/vera3/run-5"}
             return httpx.Response(200, json=[
                 {"html_url": "https://github.com/zapleo/muai/pull/1", "head": {"ref": "other"}},
+                {"html_url": "https://github.com/zapleo/muai/pull/8",
+                 "head": {"ref": PUBLISHED["branch"], "repo": {"full_name": "fork/muai"}}},
                 {"html_url": "https://github.com/zapleo/muai/pull/9",
-                 "head": {"ref": PUBLISHED["branch"]}}])
+                 "head": {"ref": PUBLISHED["branch"], "repo": {"full_name": "zapleo/muai"}}}])
         if first == "timeout":
             raise httpx.ReadTimeout("slow", request=request)
         return httpx.Response(201, text="<html>") if first == "bad_json" else httpx.Response(first)
@@ -298,10 +301,10 @@ async def test_existing_pull_request_is_found_by_its_branch(github, first) -> No
 
 
 @pytest.mark.parametrize(("status", "lookup", "reason", "calls"), [
-    (422, "[]", "github_http_422", 2), (422, "<html>", "github_http_422", 2),
+    (422, "[]", "github_pr_absent", 2), (422, "<html>", "github_lookup_unknown", 2),
     (403, "[]", "github_http_403", 1),
 ])
-async def test_reason_of_the_refusal_survives_the_lookup(github, status, lookup, reason,
+async def test_refusal_reports_the_lookup_outcome(github, status, lookup, reason,
                                                          calls) -> None:
     seen: list[str] = []
 
@@ -311,6 +314,28 @@ async def test_reason_of_the_refusal_survives_the_lookup(github, status, lookup,
 
     assert await _open(handler) == PullRequest(None, reason, UNCHECKED)
     assert len(seen) == calls
+
+
+@pytest.mark.parametrize("lookup", ["timeout", "server_error", "partial", "next_page", "missing_repo"])
+async def test_lookup_uncertainty_never_triggers_a_second_post(github, lookup) -> None:
+    methods = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        methods.append(request.method)
+        if request.method == "POST":
+            return httpx.Response(422)
+        if lookup == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        if lookup == "server_error":
+            return httpx.Response(503)
+        if lookup == "partial":
+            return httpx.Response(206, json=[])
+        if lookup == "next_page":
+            return httpx.Response(200, json=[], headers={"Link": '<https://api.github.com/next>; rel="next"'})
+        return httpx.Response(200, json=[{"head": {"ref": PUBLISHED["branch"]}}])
+
+    assert await _open(handler) == PullRequest(None, "github_lookup_unknown", UNCHECKED)
+    assert methods == ["POST", "GET"]
 
 
 @pytest.mark.parametrize(("answer", "notice"), [
