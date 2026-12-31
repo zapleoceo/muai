@@ -28,7 +28,7 @@ from dashboard.console.finance import (
     same_purchase,
     scope,
 )
-from dashboard.console.financier import owner_queue, pair_review
+from dashboard.console.financier import owner_queue, pair_agent, pair_review
 from dashboard.console.studio_team import state as st
 from dashboard.shared_read import SharedRead
 
@@ -85,6 +85,12 @@ async def _collect(month: str) -> list[dict]:
     assessments = pair_review.assess(list(rows.values()))
     for item in kept:
         if item.get("asks") == "pair" and (assessment := assessments.get(ledger.ref(item))):
+            if pair_agent.eligible(item) and assessment["decision"] == "owner":
+                state = await st.find(pair_agent.STATE, pair_agent.state_key(item["id"]))
+                if state and state.get("group") == pair_agent.group_mark(item):
+                    assessment = {**assessment, "decision": state["decision"], "basis": state["reason"]}
+                else:
+                    assessment = {**assessment, "decision": "agent_pending", "basis": "Финансист проверит первоисточники."}
             item["pair_review"] = assessment
     return sorted(kept, key=lambda r: r["movement_day"], reverse=True)
 
