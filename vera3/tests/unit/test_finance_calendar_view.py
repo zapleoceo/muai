@@ -36,10 +36,17 @@ const rows = ["income","expense","refund","receivable","payable"].map(kind =>
 const data = {month:"2026-12",today:"2026-12-20",rows,expected:[],
   days:[{day:"2026-12-01",fact,activity,expected,review:7,awaited:9}],
   totals:{fact,activity,expected,review:{count:7,in:empty,out:empty}}};
+data.expected.push({key:"variable:fixture",day:"2026-12-21",window_end:"2026-12-27",
+  title:"Продукты",kind:"Нерегулярные расходы",direction:"out",amount:"70",min:"50",max:"90",
+  currency:"USD",estimate:true,status:"expected",basis:"Недельная оценка"});
 const root = financeCalendar({today:data.today,finance:async()=>data,rowActions:{}});
 await new Promise(resolve => setTimeout(resolve, 0));
 const text = n => n == null ? "" : typeof n === "object" ? n.children.map(text).join(" ") : String(n);
 const nodes = n => n && typeof n === "object" ? [n,...n.children.flatMap(nodes)] : [];
+assert.match(text(root), /21.12–27.12/);
+assert.match(text(root), /Нерегулярные расходы/);
+assert.match(text(root), /от −50 до −90 USD/);
+assert.match(text(root), /ко всему указанному окну/);
 const all = nodes(root);
 const tile = label => all.find(n=>n.attrs.class?.startsWith("fin-tile") && text(n.children[0])===label);
 assert.match(text(tile("Доходы")), /100 USD/);

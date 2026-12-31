@@ -15,6 +15,7 @@ from dashboard.console.finance import (
     calendar_facts,
     calendar_links,
     fx_repo,
+    irregular,
     ledger,
     overview,
     review_queue,
@@ -61,7 +62,13 @@ async def read(month: str = "") -> dict:
     records = await fr.rows(ledger.STORE)
     book = (await overview.read(limit=None, named=True))["items"]
     rows = calendar_facts.month_rows(book, (await review_queue.read(month))["items"], month)
-    expected = await calendar_expected.read(records, calendar_facts.moves(book, await calendar_links.paid_links()), month)
+    moves = calendar_facts.moves(book, await calendar_links.paid_links())
+    expected = await calendar_expected.read(records, moves, month)
+    months = [month]
+    if month == today[:7]:
+        months.append(end.isoformat()[:7])
+    expected += [e for value in months for e in irregular.read(book, moves, expected, value, ledger.today())]
+    expected.sort(key=lambda e: (e["day"], e["title"]))
     rates = await _rates({r["currency"] for r in [*rows, *expected] if r.get("currency")})
     grouped = calendar_facts.by_day(rows)
     days = []

@@ -59,3 +59,34 @@ A matched own-account transfer is excluded from both the actual income/expense
 totals and the forecast input. Holds, other people's accounts, and duplicate
 purchases retain their existing exclusions. This rule does not find a missing leg
 or create a bank transaction. The existing finance readers handle pairing.
+
+## Variable spending estimates
+
+The month calendar also reads confirmed expense history to estimate variable spending
+by category, account, and original currency. These are weekly windows, labelled
+«Нерегулярные расходы», rather than synthetic transactions. The list shows both ends
+of each window. Its first day locates the window in the calendar; the amount belongs
+to the entire window. Actual balances, historical rows and their totals are unchanged.
+
+The baseline uses at most twelve complete Monday–Sunday weeks before the current
+owner-local week. At least eight complete weeks of account history and four active
+weeks in the category are required. Weeks without expenses contribute zero. The
+weekly center is the median; the displayed range is the center plus or minus the
+median absolute deviation, clipped at zero. Individual purchases above three times
+the category median are excluded as outliers. Partial future weeks are prorated by
+day and clipped to the selected month; today and past days receive no estimate.
+The range describes historical dispersion, not a confidence interval or a guarantee.
+
+Only confirmed expenses with a named category and account qualify. Existing duplicate,
+foreign-account and matched-transfer exclusions apply. Unmatched transfer hints,
+linked obligation payments, monthly plans and detected recurring series are excluded.
+An explicit outgoing plan in the same category, account and currency suppresses that
+category baseline conservatively; a matching planned recipient is also excluded.
+Estimates remain in their original currency; the existing calendar conversion names
+missing rates. No plan, ledger record or transaction is created by this reader.
+
+The estimate reports its sample week count and excluded outlier count. Import
+completeness is unverified: absent rows alone cannot establish complete account
+coverage. Categories without sufficient history stay unknown. Seasonality is not
+estimated by this initial twelve-week model. Weekly calendar estimates alone do not establish a complete balance forecast
+or confirm the completeness of future obligations.

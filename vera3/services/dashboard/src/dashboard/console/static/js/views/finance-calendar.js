@@ -103,7 +103,7 @@ export function financeCalendar(ctx) {
     const late = e.status !== "expected";
     const status = e.status === "overdue" ? "срок прошёл, оплата не отмечена" : e.status === "missed" ? "ждали к этому дню, операции пока не видно" : "";
     return h("li", {class:"fin-ahead" + (late ? " late" : "") + (e.estimate ? " guess" : ""), "data-key":e.key},
-      h("time", {dateTime:e.day}, date(e.day).slice(0, 5)),
+      h("time", {dateTime:e.day}, e.window_end ? date(e.day).slice(0, 5) + "–" + date(e.window_end).slice(0, 5) : date(e.day).slice(0, 5)),
       h("div", {class:"fin-label"}, h("strong", {}, e.title), h("small", {}, e.kind + (status ? " · " + status : "")), h("small", {}, e.basis),
         e.record ? button("Открыть запись", () => ctx.edit(e.record), "ghost", {"aria-label":"Открыть: " + e.title}) :
           e.kind === "Регулярный платёж" ? button("Создать ежемесячный план", () => ctx.plan(e), "ghost", {"aria-label":"Создать ежемесячный план: " + e.title}) : null),
@@ -145,7 +145,7 @@ export function financeCalendar(ctx) {
           button("Я должен", () => ctx.add("payable"), "plain"), button("Мне должны", () => ctx.add("receivable"), "plain"))),
       ahead("Просрочено", late), ahead("В этом месяце", here), ahead("В следующем месяце", next),
       ahead(DOUBT, data.expected.filter(e => e.unconfirmed)),
-      data.expected.length ? note("Прогноз ничего не списывает и не попадает в журнал. Он исчезнет сам, если платежи прекратятся.") :
+      data.expected.length ? note("Прогноз ничего не списывает и не попадает в журнал. Недельные суммы относятся ко всему указанному окну, а не к первому дню.") :
         note(data.month < data.today.slice(0, 7) ? "За прошедший месяц неоплаченных планов нет." : "Регулярных платежей, планов и долгов со сроком не найдено."));
   }
 
