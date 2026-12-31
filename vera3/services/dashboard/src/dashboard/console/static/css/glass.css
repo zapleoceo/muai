@@ -10,16 +10,17 @@ body {
 .win, #popover, #toast, .signin main, body>dialog {
   -webkit-backdrop-filter:var(--glass-blur);
   backdrop-filter:var(--glass-blur);
+  box-shadow:var(--glass-shine),var(--shadow);
 }
 .win, #popover, #toast, .signin main, body>dialog,
 .desktop :is(.vo-office,.server-load,.desk-metrics,.desk-sla,.desk-gantt,.desk-actions) {
   background:var(--glass);
   border-color:var(--line);
-  box-shadow:var(--glass-shine),var(--shadow);
 }
 /* Widgets have only the smooth wallpaper behind them: a blur would not show, but it halves the frame rate of the scroll. */
 .desktop :is(.vo-office,.server-load,.desk-metrics,.desk-sla,.desk-gantt,.desk-actions) {
-  border-radius:var(--radius-widget);
+  border-radius:var(--radius-shell-surface);
+  box-shadow:var(--shadow-widget);
 }
 /* The bar and the dock keep one look in both themes: they lie on the wallpaper. */
 #bar { -webkit-backdrop-filter:var(--shell-blur); backdrop-filter:var(--shell-blur); background:var(--shell); }
