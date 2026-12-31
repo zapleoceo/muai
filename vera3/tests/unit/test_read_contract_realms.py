@@ -20,7 +20,7 @@ SERVERS = {
     "vera-telegram": """telegram_chats telegram_history telegram_search telegram_send_status
         telegram_send_prepare telegram_send telegram_rules_list telegram_rule_set telegram_rule_delete""",
     "vera-telegram-hub": """telegram_chats telegram_history telegram_search telegram_send_status
-        telegram_send_prepare telegram_send_check telegram_file telegram_upload_part""",
+        telegram_send_prepare telegram_send_check telegram_file telegram_upload_part telegram_scheduled""",
     "vera-google-hub": "gmail_accounts gmail_search gmail_read calendar_events",
     "vera-wiki-hub": """wiki_topics wiki_topic wiki_search wiki_section_create wiki_note_add wiki_note_edit
         wiki_note_retract wiki_note_history wiki_attachment_list wiki_attachment_file wiki_attachment_attach
