@@ -51,6 +51,15 @@ button.desk-metric:hover { background:var(--pane); }
 .subsections { display:flex; flex:none; width:fit-content; max-width:calc(100% - 28px); overflow:auto; gap:2px; margin:8px 14px; padding:2px; border-radius:var(--radius-pill); background:var(--glass-track); scrollbar-width:thin; }
 .subtab:hover { color:var(--ink); }
 .subtab[aria-pressed=true] { background:var(--thumb); color:var(--ink); box-shadow:var(--shadow-control); }
+/* На широком столе показатели, SLA и нагрузка сервера стоят в один ряд одинаковыми плитками. */
+@media(min-width:1160px) {
+  .desktop .desk-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .desktop .desk-grid>:is(.desk-metrics,.desk-sla,.server-load) { align-self:stretch; }
+  .desktop .desk-grid .server-load { grid-column:3; grid-row:1; }
+  .desktop .desk-metrics .desk-metric { grid-template-columns:minmax(0,1fr); align-content:start; padding:26px 10px 9px; }
+  .desktop .desk-metrics .desk-metric>:not(.desk-gauge) { grid-column:1; }
+  .desktop .desk-metrics .desk-gauge { grid-row:auto; justify-self:start; margin-bottom:4px; }
+}
 @media(max-width:850px){
   .desk-grid { grid-template-columns:minmax(0,1fr); gap:10px; }
   .desktop { padding:10px 6px; }
