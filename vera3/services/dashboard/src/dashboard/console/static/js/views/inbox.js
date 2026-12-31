@@ -20,8 +20,8 @@ export function inboxView(root, ctx) {
   const act = {};
   const n = buildScreen(root, ctx, s, act);
   const recoveryView = recovery(n.backlog, ctx);
-  const showPreparations = preparations(n.preparing);
-  showPreparations();
+  const pm = preparations(n.preparing);
+  pm.refresh();
   const filter = filterControls(s, n);
   const paint = drawing(root, s, n, filter, rowActions(root, s, ctx));
   const read = reading(s, n, filter, paint);
@@ -33,6 +33,7 @@ export function inboxView(root, ctx) {
   const stop = visibleInbox("inbox", root, read.show);
   function dispose() {
     stop();
+    pm.destroy();
     clearTimeout(s.timer);
     recoveryView.destroy();
     n.proposals.destroy();
@@ -44,7 +45,7 @@ export function inboxView(root, ctx) {
       if (!keepInput) void n.scope.refresh();
       void n.proposals.refresh();
       recoveryView.refresh();
-      showPreparations();
+      pm.refresh();
       return keepInput ? Promise.resolve(true) : store.refresh("inbox");
     },
     aim: params => { n.proposals.aim(params); return read.aim(params); },

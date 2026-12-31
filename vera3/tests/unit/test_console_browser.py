@@ -2451,7 +2451,7 @@ async def test_live_desktop_opens_updated_task_and_keeps_answer(served, chromium
     await page.keyboard.press("Escape")
     await go(page, "office", "summary")
     assert await desk.get_by_label("Ответ", exact=True).input_value() == "Черновик"
-    await desk.get_by_role("button").filter(has_text="SLA · Разработка").click()
+    await desk.get_by_role("region", name="SLA", exact=True).get_by_role("button").filter(has_text="Разработка").click()
     await view(page, "sla").wait_for()
     assert await window(page, "office").locator("[data-section=summary]").count() == 0
     assert problems == []
