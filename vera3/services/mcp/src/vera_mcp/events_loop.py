@@ -54,6 +54,10 @@ async def run_delivery_loop(*, poll_s: float = POLL_S) -> None:
             await duet_wake.wake_for_voice()
         except Exception as exc:  # noqa: BLE001 — the hourly round still finds the request
             log.warning("duet wake: voice requests unavailable: %s", type(exc).__name__)
+        try:
+            await duet_wake.wake_for_question()
+        except Exception as exc:  # noqa: BLE001 — the owner gets the question by its deadline anyway
+            log.warning("duet wake: question requests unavailable: %s", type(exc).__name__)
         if time.monotonic() >= next_passport:
             next_passport = time.monotonic() + 30
             try:
