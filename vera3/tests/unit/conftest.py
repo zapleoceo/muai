@@ -197,11 +197,15 @@ def _fresh_outbound_failures():
 
 @pytest.fixture(autouse=True)
 def _generic_triage_context(monkeypatch):
-    """Разбор читает личный контекст из базы на каждый вызов; тестам разбора база не нужна.
-    Настоящее чтение проверяет test_triage_owner_context.py."""
+    """Разбор читает личный контекст и правила из базы на каждый вызов; тестам разбора база не нужна.
+    Настоящее чтение проверяют test_triage_owner_context.py и test_instructions.py."""
     async def _none():
         return None
+
+    async def _no_rules(rows):
+        return ""
     monkeypatch.setattr("brain_triage.triage_calls.load_owner_context", _none)
+    monkeypatch.setattr("brain_triage.triage_calls.saved_rules", _no_rules)
 
 
 @pytest.fixture(autouse=True)
