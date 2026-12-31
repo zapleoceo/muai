@@ -1,12 +1,20 @@
 """Месяц календаря: факт, «На разбор» и прогноз не смешиваются, чтение ничего не пишет. Данные выдуманы."""
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 from console_kit import client, console_app
-from dashboard.console.finance import calendar_facts, ledger, mono_sync, overview, scope
+from dashboard.console.finance import (
+    calendar_expected,
+    calendar_facts,
+    calendar_month,
+    ledger,
+    mono_sync,
+    overview,
+    scope,
+)
 from dashboard.console.studio_team import state as st
 from sqlalchemy import text
 from test_finance import URL, entry
@@ -614,4 +622,47 @@ async def test_cashflow_breakdown_separates_debts_refunds_and_income_without_wri
     )
     assert Decimal(summary["VND"]["receivable"]) == Decimal(activity["debt_in"]["by"]["VND"])
     assert Decimal(summary["UAH"]["payable"]) == Decimal(activity["debt_out"]["by"]["UAH"])
+    assert await dump() == before
+
+
+async def test_irregular_weekly_windows_are_estimates_and_leave_actuals_unchanged(sqlite_db) -> None:
+    monday = TODAY - timedelta(days=TODAY.weekday())
+    for number in range(1, 15):
+        await journal(f"variable-{number}", kind="expense", title=f"Лавка {number}",
+                      category="Продукты", account="Карта", amount="70",
+                      day=(monday - timedelta(weeks=number)).isoformat())
+    before = await dump()
+    book = (await overview.read(limit=None, named=True))["items"]
+    baseline = await calendar_expected.read(await st.rows(ledger.STORE), calendar_facts.moves(book, {}), "2027-01")
+    assert baseline == []
+    january = await calendar_month.read("2027-01")
+    estimates = january["expected"]
+    assert estimates and all(e["classification"] == "irregular" for e in estimates)
+    assert january["totals"]["expected"]["out"]["by"] == {"USD": "310.00"}
+    assert january["totals"]["fact"]["out"]["by"] == {}
+    assert all(d["fact"]["out"]["by"] == {} for d in january["days"])
+    assert all(d["expected"]["out"]["by"] == {"USD": "10.00"} for d in january["days"])
+    assert all(len(d["entries"]) == d["awaited"] == 1 for d in january["days"])
+    assert all(d["entries"][0]["window_day"] for d in january["days"])
+    assert sum(Decimal(d["expected"]["out"]["by"]["USD"]) for d in january["days"]) == Decimal("310.00")
+    past = await calendar_month.read("2026-11")
+    assert past["expected"] == []
+    assert past["totals"]["fact"]["out"]["by"] == {"USD": "350"}
+    assert await dump() == before
+
+
+async def test_irregular_journal_plan_uses_the_same_account_identity(sqlite_db) -> None:
+    monday = TODAY - timedelta(days=TODAY.weekday())
+    for number in range(1, 15):
+        await journal(f"variable-{number}", kind="expense", title=f"Лавка {number}",
+                      category="Продукты", account="Карта", amount="70",
+                      day=(monday - timedelta(weeks=number)).isoformat())
+    await journal("food-plan", kind="bill", title="Закупки", category="Продукты",
+                  account="Карта", amount="100", day="2027-01-15")
+    before = await dump()
+    data = await calendar_month.read("2027-01")
+    [plan] = data["expected"]
+    assert plan["record"]["id"] == "food-plan" and plan["account_id"]
+    assert "account_id" not in plan["record"]
+    assert data["totals"]["expected"]["out"]["by"] == {"USD": "100"}
     assert await dump() == before
