@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -19,14 +20,17 @@ EARLY_S = 120
 CLIENT_NAME = "Vera MCP hub"
 # порядок выбора: у клиента с секретом сервер сообщает срок регистрации
 _METHODS = ("client_secret_basic", "client_secret_post", "none")
+_REGISTRATION_GRANTS = ("authorization_code", "refresh_token")
 _TEMPORARY = {"temporarily_unavailable", "server_error", "slow_down"}
 META_ADS_URL = "https://mcp.facebook.com/ads"
 META_ADS_ISSUER = "https://www.facebook.com/ads"
 META_ADS_READ_SCOPES = ("ads_mcp_management", "ads_read")
+_META_ADS_AUTHORIZE = re.compile(r"https://www\.facebook\.com/v[0-9]+\.[0-9]+/dialog/oauth")
+_META_ADS_TOKEN = re.compile(r"https://graph\.facebook\.com/v[0-9]+\.[0-9]+/oauth/access_token")
 
 
 class OAuthError(Exception):
-    """`reason`: unsupported | issuer | unavailable | rejected | client | registration_required."""
+    """`reason`: unsupported | issuer | unavailable | rejected | client | registration_required | scope."""
 
     def __init__(self, reason: str, *, stage: str = "", status: int | None = None) -> None:
         super().__init__(reason)
@@ -45,6 +49,7 @@ class AuthServer:
     scopes: tuple[str, ...] = ()
     resource: str = ""
     iss_required: bool = False
+    registration_grants: tuple[str, ...] = _REGISTRATION_GRANTS
 
 
 def _json(response: httpx.Response) -> dict[str, Any]:
@@ -85,8 +90,10 @@ def _covers(resource: str, url: str) -> bool:
     return (a.scheme, a.netloc) == (b.scheme, b.netloc) and (b.path + "/").startswith(path + "/")
 
 
-async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
+async def discover(http: httpx.AsyncClient, url: str, *, meta_public: bool = False) -> AuthServer:
     """Сервер входа для адреса MCP: сначала метаданные ресурса, без них — сам сервер MCP."""
+    if meta_public and not is_meta_ads(url):
+        raise OAuthError("unsupported", stage="discovery")
     parts = urlsplit(_https(url))
     origin, path = f"{parts.scheme}://{parts.netloc}", parts.path.rstrip("/")
     well_known = f"{origin}/.well-known/oauth-protected-resource"
@@ -95,6 +102,9 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
     if resource and not (isinstance(resource, str) and _covers(resource, url)):
         raise OAuthError("issuer")
     issuer = _https(next(iter(_strings(protected.get("authorization_servers"))), origin))
+    meta_ads = parts.hostname == "mcp.facebook.com" and path == "/ads"
+    if meta_ads and (issuer.rstrip("/") != META_ADS_ISSUER or resource.rstrip("/") != META_ADS_URL):
+        raise OAuthError("issuer")
     base = urlsplit(issuer)
     root, tail = f"{base.scheme}://{base.netloc}", base.path.rstrip("/")
     meta = await _metadata(http, list(dict.fromkeys([
@@ -106,30 +116,55 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
     if str(meta.get("issuer", "")).rstrip("/") != issuer.rstrip("/"):
         raise OAuthError("issuer")
     offered = _strings(meta.get("token_endpoint_auth_methods_supported")) or _METHODS[:1]
-    method = next((m for m in _METHODS if m in offered), None)
+    methods = ("none",) if meta_public else _METHODS
+    method = next((m for m in methods if m in offered), None)
     if method is None or "S256" not in _strings(meta.get("code_challenge_methods_supported")):
         raise OAuthError("unsupported")
+    grants = _REGISTRATION_GRANTS
+    if isinstance(advertised := meta.get("grant_types_supported"), list):
+        supported = _strings(advertised)
+        grants = tuple(grant for grant in _REGISTRATION_GRANTS if grant in supported)
+        if "authorization_code" not in grants:
+            raise OAuthError("unsupported", stage="discovery")
     scopes = _strings(meta.get("scopes_supported")) or _strings(protected.get("scopes_supported"))
-    if parts.hostname == "mcp.facebook.com" and path == "/ads":
-        if issuer.rstrip("/") != META_ADS_ISSUER or resource.rstrip("/") != META_ADS_URL:
-            raise OAuthError("issuer")
+    if meta_ads:
         if not set(META_ADS_READ_SCOPES).issubset(scopes):
             raise OAuthError("unsupported")
         scopes = META_ADS_READ_SCOPES
     return AuthServer(
         issuer=meta["issuer"], authorization_endpoint=_https(meta.get("authorization_endpoint")),
         token_endpoint=_https(meta.get("token_endpoint")),
-        registration_endpoint=_https(meta.get("registration_endpoint")), auth_method=method,
+        registration_endpoint="" if meta_public else _https(meta.get("registration_endpoint")), auth_method=method,
         scopes=scopes,
         resource=resource,
+        registration_grants=grants,
         iss_required=meta.get("authorization_response_iss_parameter_supported") is True)
+
+
+def is_meta_ads(url: str) -> bool:
+    return url in (META_ADS_URL, META_ADS_URL + "/")
+
+
+def meta_read_scope(scope: object) -> bool:
+    return isinstance(scope, str) and bool(granted := set(scope.split())) and granted.issubset(META_ADS_READ_SCOPES)
+
+
+def meta_public_client(server: AuthServer, app_id: str, redirect_uri: str) -> dict[str, Any]:
+    """A Meta developer app is a public PKCE client; no DCR or app secret."""
+    if (not is_meta_ads(server.resource) or server.issuer.rstrip("/") != META_ADS_ISSUER
+            or server.auth_method != "none"
+            or not _META_ADS_AUTHORIZE.fullmatch(server.authorization_endpoint)
+            or not _META_ADS_TOKEN.fullmatch(server.token_endpoint)):
+        raise OAuthError("unsupported", stage="discovery")
+    return {"id": app_id, "secret": "", "method": "none", "issuer": server.issuer,
+            "redirect_uri": redirect_uri, "expires_at": 0}
 
 
 async def register_client(http: httpx.AsyncClient, server: AuthServer,
                           redirect_uri: str) -> dict[str, Any]:
     body: dict[str, Any] = {
         "client_name": CLIENT_NAME, "redirect_uris": [redirect_uri],
-        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+        "grant_types": list(server.registration_grants), "response_types": ["code"],
         "token_endpoint_auth_method": server.auth_method}
     if server.scopes:
         body["scope"] = " ".join(server.scopes)
@@ -211,9 +246,14 @@ async def _token(http: httpx.AsyncClient, endpoint: str, client: dict[str, Any],
 def _granted(body: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     now, ttl = int(time.time()), body.get("expires_in")
     ttl = int(ttl) if isinstance(ttl, int | float) and ttl > 0 else 0
+    scope = body.get("scope") or old.get("scope", "")
+    if is_meta_ads(old["resource"]):
+        scope = body.get("scope", old.get("scope"))
+        if not meta_read_scope(scope):
+            raise OAuthError("scope", stage="token")
     return {**old, "access": body["access_token"],
             "refresh": body.get("refresh_token") or old.get("refresh", ""),
-            "scope": body.get("scope") or old.get("scope", ""), "issued_at": now,
+            "scope": scope, "issued_at": now,
             "renew_at": now + max(ttl - EARLY_S, ttl // 2) if ttl else 0}
 
 

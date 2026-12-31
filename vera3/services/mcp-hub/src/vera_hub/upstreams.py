@@ -141,7 +141,7 @@ def _build(up: Upstream, http: httpx.AsyncClient) -> Client:
 
         return ThreadsConnector(http)
     if up.grant_enc:
-        return HttpUpstream(http, up.url, {}, token=OAuthToken(up.id, open_grant(up.grant_enc), http))
+        return HttpUpstream(http, up.url, {}, token=OAuthToken(up.id, open_grant(up.grant_enc), http, url=up.url))
     secret = up.secret()
     if up.transport == "stdio":
         env = {up.auth_header: secret} if up.auth_kind == "env" else {}

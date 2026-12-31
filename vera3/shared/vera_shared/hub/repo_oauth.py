@@ -33,8 +33,9 @@ def open_grant(stored: str) -> dict[str, Any]:
     return json.loads(unseal(stored))
 
 
-async def save_grant(upstream_id: int, url: str, grant: dict[str, Any]) -> bool:
-    """False — пока владелец входил, коннектору сменили адрес или вид входа."""
+async def save_grant(upstream_id: int, url: str, grant: dict[str, Any], *,
+                     login_generation: int | None = None) -> bool:
+    """False — настройки коннектора изменились или этот вход заменили новым."""
     async with get_session() as session:
         row = await session.get(HubUpstreamRow, upstream_id, with_for_update=True)
         if row is None or row.auth_kind != "oauth" or row.url != url:
@@ -44,6 +45,10 @@ async def save_grant(upstream_id: int, url: str, grant: dict[str, Any]) -> bool:
             not google_search or grant.get("search_console_url") != url or not validate_google_search_grant(grant)
         ):
             return False
+        if login_generation is not None:
+            login = await session.get(ConsoleSecretRow, login_secret(upstream_id), with_for_update=True)
+            if login is None or login.generation != login_generation:
+                return False
         row.secret_enc = seal(json.dumps(grant))
         row.health, row.health_error, row.health_at = "unknown", "", None
         row.updated_at = utc_naive_now()

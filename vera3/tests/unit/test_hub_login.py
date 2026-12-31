@@ -1,6 +1,7 @@
 """Кнопка «Войти через браузер»: вход, чужой и повторный state, issuer, отказ, без секретов."""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
@@ -12,6 +13,7 @@ from dashboard.console.vera import hub_login
 from dashboard.console.vera.gate import PREFIX
 from hub_oauth_support import SCOPES, URL, FakeOAuth
 from hub_support import HUB_KEY
+from vera_shared.hub import upstream_oauth as oauth
 from vera_shared.hub.repo_oauth import open_grant
 from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
 from vera_shared.hub.spec import UpstreamSpec
@@ -117,8 +119,6 @@ async def test_start_errors_are_clear(fake):
 
 
 async def test_meta_registration_refusal_explains_required_setup(fake, monkeypatch, caplog):
-    from vera_shared.hub import upstream_oauth as oauth
-
     await save_upstream(UpstreamSpec(**(SPEC | {"url": oauth.META_ADS_URL})), 1)
     server = oauth.AuthServer(oauth.META_ADS_ISSUER, "https://www.facebook.com/authorize",
                               "https://graph.facebook.com/token", "https://mcp.facebook.com/register", "none")
@@ -142,3 +142,82 @@ async def test_meta_registration_refusal_explains_required_setup(fake, monkeypat
     assert "PRIVATE-SECRET-LEAK" not in reply.text + caplog.text
     assert await _secret() is None
     assert len(await list_upstreams()) == 1
+
+
+
+async def test_meta_app_id_reconnect_skips_registration_and_fences_previous_callback(fake, monkeypatch):
+    first_exchange, finish_first = asyncio.Event(), asyncio.Event()
+    resource = {"resource": oauth.META_ADS_URL, "authorization_servers": [oauth.META_ADS_ISSUER]}
+    meta = {"issuer": oauth.META_ADS_ISSUER, "authorization_endpoint": "https://www.facebook.com/v27.0/dialog/oauth",
+            "token_endpoint": "https://graph.facebook.com/v27.0/oauth/access_token",
+            "grant_types_supported": ["authorization_code"],
+            "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
+            "scopes_supported": [*oauth.META_ADS_READ_SCOPES, "ads_management"],
+            "code_challenge_methods_supported": ["S256"]}
+    fake.issuer = oauth.META_ADS_ISSUER
+    fake.granted = " ".join(oauth.META_ADS_READ_SCOPES)
+
+    async def respond(request):
+        if request.url.path == "/.well-known/oauth-protected-resource/ads":
+            return httpx.Response(200, json=resource)
+        if request.url.path == "/.well-known/oauth-authorization-server/ads":
+            return httpx.Response(200, json=meta)
+        assert str(request.url) == meta["token_endpoint"] and request.method == "POST"
+        assert "authorization" not in request.headers
+        form = httpx.QueryParams(request.content.decode())
+        assert "client_secret" not in form and form["grant_type"] == "authorization_code"
+        asked = fake.codes[form["code"]]
+        assert form["client_id"] == asked["client_id"] and form["resource"] == oauth.META_ADS_URL
+        assert oauth.pkce_challenge(form["code_verifier"]) == asked["code_challenge"]
+        assert form["redirect_uri"] == asked["redirect_uri"]
+        if asked["client_id"] == "12345":
+            first_exchange.set()
+            await finish_first.wait()
+        token = fake.issue()
+        token.pop("refresh_token")
+        if asked["client_id"] == "67890" and fake.granted == asked["scope"]:
+            token.pop("scope")
+        return httpx.Response(200, json=token)
+
+    monkeypatch.setattr(hub_login, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    async with client(console_app()) as owner:
+        assert (await owner.post(START, json={"id": 1, "meta_app_id": "12345"})).status_code == 422
+        await save_upstream(UpstreamSpec(**(SPEC | {"url": oauth.META_ADS_URL})), 1)
+        assert (await owner.post(START, json={"id": 1})).status_code == 422  # no app ID and no DCR
+        first = await owner.post(START, json={"id": 1, "meta_app_id": "12345"})
+        asked = httpx.URL(first.json()["url"]).params
+        assert asked["client_id"] == "12345" and asked["scope"].split() == list(oauth.META_ADS_READ_SCOPES)
+        assert asked["redirect_uri"] == "https://my.example/api/vera/hub/oauth/callback"
+
+        rerun = await _begin(owner)
+        assert httpx.URL(rerun).params["client_id"] == "12345"
+        stalled = asyncio.create_task(owner.get(BACK, params=fake.approve(rerun)))
+        try:
+            await asyncio.wait_for(first_exchange.wait(), timeout=5)
+            changed = await owner.post(START, json={"id": 1, "meta_app_id": "67890"})
+            assert httpx.URL(changed.json()["url"]).params["client_id"] == "67890"
+            done = await owner.get(BACK, params=fake.approve(changed.json()["url"]))
+            assert done.status_code == 200 and "вход придётся повторять" in done.text
+            saved = await _secret()
+            grant = open_grant(saved)
+            assert grant["client"]["id"] == "67890"
+            assert grant["scope"].split() == list(oauth.META_ADS_READ_SCOPES)
+        finally:
+            finish_first.set()
+            old = await stalled
+        assert old.status_code == 409 and await _secret() == saved
+        assert httpx.URL(await _begin(owner)).params["client_id"] == "67890"
+
+        fake.granted += " ads_management"
+        too_broad = await owner.get(BACK, params=fake.approve(await _begin(owner)))
+        assert too_broad.status_code == 422 and await _secret() == saved
+
+        meta["token_endpoint_auth_methods_supported"] = ["client_secret_basic"]
+        denied = await owner.post(START, json={"id": 1, "meta_app_id": "12345"})
+        assert denied.status_code == 422 and "url" not in denied.json()
+
+        meta["token_endpoint_auth_methods_supported"] = ["none"]
+        meta["token_endpoint"] = "https://meta-lookalike.example/oauth/access_token"
+        denied = await owner.post(START, json={"id": 1, "meta_app_id": "12345"})
+        assert denied.status_code == 422 and "url" not in denied.json()
+        assert await _secret() == saved
