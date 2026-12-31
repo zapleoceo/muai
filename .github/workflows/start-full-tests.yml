@@ -1,0 +1,77 @@
+name: Dispatch Vera full tests
+
+on:
+  workflow_run:
+    workflows: ["Deploy vera3 to Hetzner"]
+    types: [completed]
+    branches: [master]
+
+# The producer can wait for a runner without holding deploy-production.
+concurrency:
+  group: dispatch-vera-full-master
+  cancel-in-progress: false
+
+jobs:
+  full-tests:
+    # This workflow has actions:write. Only a push in this repository can start the dispatch.
+    if: >-
+      github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.path == '.github/workflows/deploy.yml'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Start the full tests of master
+        id: full
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          confirmed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN/attempts/$SOURCE_ATTEMPT/jobs?per_page=100" | python3 -c '
+          import json, sys
+          run, attempt, sha = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+          jobs = json.load(sys.stdin)["jobs"]
+          print(any(job["name"] == "deploy" and job["run_id"] == run and job["run_attempt"] == attempt
+                    and job["head_sha"] == sha and job["status"] == "completed" and job["conclusion"] == "success"
+                    and any(step["name"] == "Trigger restricted deploy" and step["conclusion"] == "success"
+                            for step in job["steps"]) for job in jobs))
+          ' "$SOURCE_RUN" "$SOURCE_ATTEMPT" "$SOURCE_SHA")"
+          if [ "$confirmed" != True ]; then
+            echo "No successful production deploy in run $SOURCE_RUN attempt $SOURCE_ATTEMPT for $SOURCE_SHA"
+            exit 0
+          fi
+
+          # Fresh master includes code already deployed and any newer docs-only merges.
+          head="$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?event=workflow_dispatch&head_sha=$head&per_page=100"
+          candidates="$(gh api "$runs" | python3 -c '
+          import json, sys
+          runs = json.load(sys.stdin)["workflow_runs"]
+          for run in runs:
+              if (run["head_sha"] != sys.argv[1] or run["head_branch"] != "master"
+                      or run["display_title"] != "Full tests of master"):
+                  continue
+              if run["status"] != "completed":
+                  print("pending")
+                  break
+              if run["conclusion"] == "success":
+                  print(run["id"])
+          ' "$head")" || candidates=''
+          if grep -Fxq pending <<< "$candidates"; then
+            echo "Full checks already pending or running for $head"
+            exit 0
+          fi
+          while IFS= read -r prior; do
+            if [[ "$prior" =~ ^[0-9]+$ ]] && [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$prior/jobs?per_page=100" --jq 'any(.jobs[]; .name == "test" and .conclusion == "success")')" = true ]; then
+              echo "Full checks already passed for $head in run $prior"
+              exit 0
+            fi
+          done <<< "$candidates"
+          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref master -f background=true -f affected_browser_only=true -f receipt_sha="$head"
