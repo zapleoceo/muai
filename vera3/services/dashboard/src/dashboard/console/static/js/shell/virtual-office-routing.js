@@ -95,7 +95,7 @@ export function corridorPath({from,to,obstacles=[],source=null,target=null,width
 export function sceneCorridor(scene,box,from,to,source,target) {
   const host=n=>n.closest('.vo-place')??n.closest('[data-seat]');
   const start=host(source),end=host(target),nodes=new Set([start,end,
-    ...scene.querySelectorAll('.vo-place, [data-seat], .vo-hall > h3')]);
+    ...scene.querySelectorAll('.vo-place, [data-seat], .vo-hall > h3, .vo-group-title')]);
   const rects=new Map();
   for(const n of nodes) {
     if(!n||[...nodes].some(parent=>parent&&parent!==n&&parent.contains(n)))continue;
