@@ -168,10 +168,10 @@ def _issuer(row: dict, meta: dict, subject: str) -> str:
     return parseaddr(str(meta.get("from") or ""))[1].casefold()
 
 
-def _document(body: str, subject: str, matches: list[re.Match], marked: set[int], after: set[int]) -> receipt.Receipt | None:
-    """A forwarded receipt has no words of its own: then the old letter is the document."""
+def _document(body: str, subject: str, matches: list[re.Match], marked: set[int], after: set[int], *, meta_form: bool = False) -> receipt.Receipt | None:
+    """Forwarded receipts use the old letter; a verified Meta paid form uses the existing paid-TOTAL interpretation."""
     whole = len(marked | after) == len(matches)
-    return receipt.read(body, subject, matches, marked if whole else marked | after)
+    return receipt.read(body, "Payment receipt: " + subject if meta_form else subject, matches, marked if whole else marked | after)
 
 
 def _document_status(found: receipt.Receipt, near: str, body: str) -> str:
@@ -190,3 +190,11 @@ def _public_chat(row: dict, meta: dict) -> bool:
         return False
     kind = meta.get("chat_kind") or classify_chat_kind(str(meta.get("chat_type")), bool(meta.get("is_supergroup")))
     return kind == "channel" or kind == "group" and meta.get("owner_participates") is False
+
+
+def _receipt_numbers(text: str, ref: re.Match | None, slip: receipt.Receipt | None, cited: bool, number: str) -> tuple[dict[str, set[str]], str]:
+    numbers = {k: receipt.numbers(k, text) for k in receipt.NUMBERS}
+    if ref:
+        numbers["payment"] = {re.sub(r"[^a-z0-9]", "", ref[1].casefold())}
+    normalized = re.sub(r"[^a-z0-9]", "", (ref[1] if ref else slip.known if slip and not cited else number).casefold())
+    return numbers, normalized
