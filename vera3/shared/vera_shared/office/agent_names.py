@@ -22,10 +22,11 @@ _SNAPSHOT = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2})$")
 SERVICES = {"vera": "Вера", "owner": "Дима", "system": "Система", "watchdog": "Сторож", "janitor": "Сторож карточек",
             "office_dashboard": "Пульт", "office-qa": "ОТК", "office-release": "Выпуск", "server_dispatcher": "Диспетчер", "dispatcher": "Диспетчер",
             "e2e-script": "Автопроверка"}
-PRINCIPALS = ("claude", "claude-cloud", "claude-duet", "dot", "codex", "broker-claude", "broker-codex", *SERVICES)
+PRINCIPALS = ("claude", "claude-cloud", "claude-duet", "dot", "codex", "broker-claude", "broker-codex", "broker-opencode-kimi",
+              *SERVICES)
 _PROGRAMS = (("Claude", re.compile(r"claude|opus|sonnet|haiku|fable", re.I)),
              ("Codex", re.compile(r"codex|gpt|astra|\bdot|(?:^|[^a-z])sol(?:$|[^a-z])|acer_|fork10", re.I)),
-             ("Gemini", re.compile(r"gemini", re.I)))
+             ("Kimi", re.compile(r"kimi", re.I)), ("Gemini", re.compile(r"gemini", re.I)))
 _SPOKEN = {"Hetzner": "сервер", "Облако": "облако"}
 _MARKS = (("Облако", "облак"), ("Облако", "облач"), ("Asus", "asus"), ("Acer", "acer"), ("Облако", "cloud"))
 _PLAIN_PLACE = re.compile(r"[^\W\d_][^\W\d_ -]{1,19}(?: [^\W\d_]{2,12})?")

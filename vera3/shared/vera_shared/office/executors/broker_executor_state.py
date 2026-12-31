@@ -67,6 +67,14 @@ class ExecutorState:
     def _seen(self, cap: BrokerCapacity) -> BrokerCapacity:
         """Каждый ответ capacity обновляет учётку: брокер без поля даёт None. Проекты, которые не
         отмечены в Студии, для исполнителя заняты: ни оферов, ни самоподбора."""
+        if self.worker.capability == "agent:opencode":
+            # Fail closed until the Broker explicitly proves this developer lane, not chat capacity.
+            if (self._board is None or not self._board.gated_for(self)
+                    or not cap.opencode_developer_ready or cap.account is None
+                    or cap.account.account_id != self.worker.account_id):
+                cap = replace(cap, enabled=False, free=0, projects=frozenset())
+            else:
+                cap = replace(cap, slots=min(cap.slots, 1), free=min(cap.free, max(0, 1 - cap.in_flight)))
         if self.worker.projects is not None:
             cap = replace(cap, projects=cap.projects & self.worker.projects)
         self._account, self._account_at = cap.account, time.monotonic()

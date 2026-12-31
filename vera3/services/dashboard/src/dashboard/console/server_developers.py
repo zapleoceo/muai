@@ -37,7 +37,7 @@ from dashboard.console import agent_prompts, server_developer_models
 from dashboard.console.actions import require_same_origin
 
 log = logging.getLogger(__name__)
-_NAMES = {"agent:codex": "Codex", "agent:claude": "Claude"}
+_NAMES = {"agent:codex": "Codex", "agent:claude": "Claude", "agent:opencode": "Kimi"}
 _Model = Annotated[str, Field(min_length=1, max_length=128)]
 _Key = Annotated[str, Query(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$")]
 
