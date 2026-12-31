@@ -69,7 +69,7 @@ def test_unreadable_file_is_not_applied(tmp_path):
 
 def test_marked_removal_is_applied(tmp_path):
     code, out = _apply(tmp_path, {"002_drop": "-- destructive-ok: таблица пуста с 01.12\nDROP TABLE a;"})
-    assert (code, out.strip()) == (0, "copy before 1 files\napplied 002_drop\nold copies pruned")
+    assert (code, out.strip()) == (0, "copy before 1 files\napplied 002_drop")
 
 
 def test_nothing_pending_and_empty_ledger(tmp_path):

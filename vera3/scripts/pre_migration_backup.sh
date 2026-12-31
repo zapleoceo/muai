@@ -102,12 +102,14 @@ exec 8>"${PRE_MIGRATION_NAS_LOCK:-/run/vera-direct-nas-backup.lock}"
 flock -w 60 8
 nas_guard
 mkdir -p -- "$COPIES"
-cd -- "$COPIES"
-guard_here
+# Имена SQL от ручного запуска могут быть относительными: определяем
+# исключения до смены рабочего каталога на NAS.
+excluded=$(unmentioned_tables "$@")
 step="не создать закрытый журнал"
 log=$(private_log pre-migration-backup)
+cd -- "$COPIES"
+guard_here
 step="размер базы не прочитан"
-excluded=$(unmentioned_tables "$@")
 enough_space_for_copy "$excluded"
 
 step="не создать временную папку в $COPIES"

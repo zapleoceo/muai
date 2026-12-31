@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import shutil
 import sys
@@ -50,6 +51,7 @@ async def _run(root: Path, dsn: str) -> tuple[int, str]:
     env = {**os.environ, "PATH": f"{(root / 'bin').as_posix()}{os.pathsep}{os.environ['PATH']}",
            "MIGRATION_LOCK_TIMEOUT": "300ms", "VERA3_DEPLOY_LOCK_HELD": "1",
            "PRE_MIGRATION_DIR": (root / "copies").as_posix(), "PRE_MIGRATION_RESERVE_GB": "0",
+           "PRE_MIGRATION_NAS_ROOT": root.as_posix(), "PRE_MIGRATION_NAS_LOCK": (root / "nas-lock").as_posix(),
            "PYTHON": Path(sys.executable).as_posix(), "DEPLOY_LOG_DIR": (root / "logs").as_posix()}
     proc = await asyncio.create_subprocess_exec(
         "bash", str(root / "scripts" / "apply_pending_migrations.sh"), env=env,
@@ -74,6 +76,12 @@ def _tree(root: Path, dsn: str, files: dict[str, str] | None = None) -> None:
             f'exec "{tools}/$tool" -d "{dsn}" "$@"\n')
     (root / "bin" / "docker").write_bytes(stub.encode())
     (root / "bin" / "docker").chmod(0o755)
+    # Здесь PostgreSQL настоящий, а сетевое хранилище заменено изолированной
+    # папкой теста. Mount guard не обходим в рабочем скрипте.
+    for name, body in (("vera-nas-backup-ready", "exit 0"), ("findmnt", "echo cifs")):
+        path = root / "bin" / name
+        path.write_text(f"#!/bin/bash\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
     for name, sql in (files or {"001_base": "SELECT 1/0;", "002_table": "CREATE TABLE added (id int);",
                       "003_busy": "ALTER TABLE busy ADD COLUMN note text;", "004_last": "CREATE TABLE last (id int);"}).items():
         (root / "infra/migrations" / f"{name}.sql").write_bytes(f"{sql}\n".encode())
@@ -153,7 +161,12 @@ async def test_the_copy_brings_back_what_a_migration_spoiled(dsn, tmp_path):
         assert "в копии НЕТ данных event_embeddings" in out
         assert await db.fetchval("SELECT note FROM notes") == "lost"
 
-        [copy] = (tmp_path / "copies").glob("vera-pre-migration-*.dump")
+        [copy] = (tmp_path / "copies").glob("vera-pre-migration-*/vera-pre-migration-*.dump")
+        manifest = (copy.parent / "COMPLETE").read_text(encoding="utf-8")
+        digest = hashlib.sha256(copy.read_bytes()).hexdigest()
+        assert f"sha256={digest}\n" in manifest
+        assert f"size_bytes={copy.stat().st_size}\n" in manifest
+        assert (copy.with_suffix(".dump.sha256")).read_text(encoding="utf-8") == f"{digest}  {copy.name}\n"
         target = url.set(database=restored).render_as_string(hide_password=False)
         await db.execute(f'DROP DATABASE IF EXISTS "{restored}" WITH (FORCE)')
         await db.execute(f'CREATE DATABASE "{restored}"')
