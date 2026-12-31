@@ -12,7 +12,7 @@ from vera_shared.db import models_office_registry  # noqa: F401 — office_offer
 from vera_shared.db.models_office_offers import OfficeOfferRow as Offer
 from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow as Task
-from vera_shared.office import block_retry, delivered, pm_owner_choice
+from vera_shared.office import block_retry, delivered, pm_acceptance, pm_owner_choice
 from vera_shared.office.areas import PERSONAL, area_of, load_rules
 from vera_shared.office.dispatch.canary import is_canary
 from vera_shared.office.dispatch.offers_repo import advance_epoch, dispatch_row, withdraw_open
@@ -284,6 +284,11 @@ async def recover(db: AsyncSession, row: Task, label: Attention, now: datetime, 
         await record_event(db, room=row.room, task_id=row.task_id, kind="lease_expired",
                            agent="watchdog", source_kind=SERVICE, fencing_token=row.fencing_token,
                            text=reason, data={"holder": previous, "freed": True, **left_by(row)})
+    if (expired and not early and not parked and not verify and _event_counts(row, label)
+            and not quota_only(row.waiting_reason) and not await awaited_ci(db, row)
+            and not await pm_owner_choice.owner_assigned(db, row)
+            and (review := await pm_acceptance.defer(db, row, now))):
+        return review
     clear_holder_wait(row)
     return_to_queue(row, by=By.PM, now=now)
     # Direct claims leave no accepted offer to restart the old dispatch window.

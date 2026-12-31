@@ -404,3 +404,40 @@ async def test_a_released_card_returns_for_its_remainder_after_the_improvement(s
         await watchdog_blocked.dispatch_blocked(late + timedelta(hours=hours))
         await pm_supervision.reconcile_office(late + timedelta(hours=hours))
     assert (await _still_released()).status == "open"
+
+
+@pytest.mark.parametrize("auto", [False, True])
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_expired_report_receipt_goes_to_pm_before_reassignment(sqlite_db, engine, auto, accepted):
+    from vera_shared.db.models_room import RoomMessageRow
+    from vera_shared.office.pm_recovery import recover
+    from vera_shared.room.task_attention import attention_map
+
+    await tasks.claim(room="main", task_id="t", agent="claude", title="Подготовить отчёт", lease_seconds=600)
+    now = utc_naive_now()
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        row.project, row.auto_pickup, row.priority = "zapleo", auto, 2
+        row.lease_until = row.waiting_until = now - timedelta(seconds=1)
+        row.waiting_reason = "Жду бюджет отдельной кампании"
+        row.last_progress_text = "Передан отчёт v2"
+        row.last_progress_at = now - timedelta(minutes=2)
+        db.add(RoomMessageRow(room="main", task_id="t", from_agent="dot", to_agent="pm", message_id="r",
+                              created_at=now, body="Отчёт принят" if accepted else "Отчёт не принят"))
+        await db.flush()
+        label = (await attention_map(db, [row], now))["main", "t"]
+        assert await recover(db, row, label, now)
+        assert row.status == ("blocked" if accepted else "open")
+        assert not row.lease_holder
+    event = await _event(engine)
+    if not accepted:
+        assert not event
+        return
+    async with get_session() as db:
+        row = await db.get(RoomTaskRow, ("main", "t"))
+        later = now + timedelta(minutes=2)
+        label = (await attention_map(db, [row], later))["main", "t"]
+        assert not await recover(db, row, label, later)
+    assert "Отчёт принят" in _sent(await pm_blocks.prepare(event))["reason"]
+    await _finish(await _run(event, _reply("finished", text="Отчёт v2 передан и принят.")))
+    assert (await _row()).status == "done"
