@@ -5,7 +5,8 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from vera_shared.hub.names import PROJECTS, HubNameError, valid_category, valid_slug
+from vera_shared.hub.names import PROJECTS, SEARCH_CONSOLE, HubNameError, valid_category, valid_slug
+from vera_shared.hub.search_console import property_url
 
 TORRENT_SOURCES = ("releases.ubuntu.com", "cdimage.debian.org", "thepiratebay.org",
                    "uindex.org", "1337x.to")
@@ -56,6 +57,10 @@ class UpstreamSpec:
             if ((self.project, self.slug) != ("vera", "torrent")
                     or len(set(sources)) != len(sources) or set(sources) - set(TORRENT_SOURCES)):
                 raise HubNameError("invalid torrent source selection")
+        if f"{self.project}/{self.slug}" == SEARCH_CONSOLE:
+            if (self.transport, self.auth_kind) != ("http", "bearer"):
+                raise HubNameError("Search Console needs HTTP with a bearer token")
+            property_url(self.url)
         self._check_catalog()
         if self.transport == "http":
             self._check_http()

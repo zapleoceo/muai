@@ -95,33 +95,4 @@
 .ag-screen > .ag-routes { min-width:0; }
 .or-flight { position:absolute; z-index:4; pointer-events:none; background:var(--green); color:var(--green-soft);
   border-radius:8px; padding:6px; display:flex; margin:-14px; box-shadow:var(--shadow-menu); }
-/* Под маршрутом — сводка живых сеансов с переходами в паспорта и журналы. */
-.vo-office .vo-scene {
-  background:transparent; grid-template-columns:repeat(9,minmax(0,1fr)); gap:6px;
-  grid-template-rows:auto auto; grid-template-areas:"in dispatch pm queue check release finance vera watch" "hall hall hall hall hall hall hall hall hall";
-  padding:6px 2px;
-}
-.vo-office .vo-service { display:contents; }
-.vo-office .vo-service [data-vo-station=finance] { grid-area:finance; }
-.vo-office .vo-service [data-vo-station=vera] { grid-area:vera; }
-.vo-office .vo-service [data-vo-station=watch] { grid-area:watch; }
-.vo-office .vo-scene .vo-station {
-  display:flex; flex-direction:column; align-items:center; justify-content:flex-start; align-self:stretch;
-  background:var(--surface); border:1px solid var(--line); padding:7px 4px; text-align:center; overflow-wrap:anywhere;
-}
-.vo-office .vo-scene .vo-plaque { margin:0; max-width:100%; flex-wrap:wrap; justify-content:center; }
-.vo-office .vo-scene .vo-station:hover { background:var(--tint); }
-.vo-office .vo-furniture,.vo-office .vo-way,.vo-office .vo-table::before,.vo-office .vo-table::after,
-.vo-office .vo-table .vo-art { display:none; }
-.vo-office .vo-hall { background:var(--surface); border:1px solid var(--line); }
-.vo-office .vo-table { padding:0; min-height:21px; }
-.vo-office .vo-plate { background:var(--tint); color:var(--ink); }
-@media(max-width:1050px) {
- .vo-office .vo-scene { grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-rows:auto;
-   grid-template-areas:"in dispatch pm" "queue check release" "finance vera watch" "hall hall hall"; }
-}
-@media(max-width:480px) {
- .vo-office .vo-scene { grid-template-columns:repeat(2,minmax(0,1fr));
-   grid-template-areas:"in dispatch" "pm queue" "check release" "finance vera" "watch watch" "hall hall"; }
-}
 .or-team { pointer-events:none; }.or-team button { pointer-events:auto; }

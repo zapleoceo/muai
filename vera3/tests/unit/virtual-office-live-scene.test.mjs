@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+// A DOM tree records semantics and handlers; layout belongs to Chromium acceptance.
+class Element {
+  constructor(tag) { this.tag=tag; this.children=[]; this.attributes={}; }
+  append(...children) { this.children.push(...children); }
+  setAttribute(name,value) { this.attributes[name]=value; }
+  get textContent() { return this.children.map(c=>c instanceof Element?c.textContent:String(c)).join(""); }
+}
+globalThis.document={documentElement:{dataset:{controls:"installed"}},
+  createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)};
+const root="../../services/dashboard/src/dashboard/console/static/js/shell/";
+const {cardNumbers,desk}=await import(root+"virtual-office-details.js");
+const {sceneView}=await import(root+"virtual-office-scene.js");
+const {flights}=await import(root+"virtual-office-flight.js");
+const {moveTracker,talkTracker}=await import(root+"virtual-office-model.js");
+const walk=node=>node instanceof Element?[node,...node.children.flatMap(walk)]:[];
+const card=(room,id)=>({room,id,title:"Подтверждённое дело",word:"В работе",stage:"work"});
+const person=(n,cards=[])=>({id:"worker-"+n,actor:{agent:"codex",session:"session-"+n},name:"Разработчик "+n,
+  cards,state:"unknown",word:"неизвестно",known:{board:true,agents:false,overview:false},problems:[]});
+
+test("card numbers require the exact permitted room and preserve the click target",()=>{
+  const opened=[],cards=[card("main","42"),card("private","42"),card("main","<script>")];
+  const node=cardNumbers(cards,(...target)=>opened.push(target),[{room:"main",task_id:"42"}]);
+  const buttons=walk(node).filter(n=>n.tag==="button");
+  assert.equal(buttons.length,1); assert.equal(buttons[0].textContent,"42");
+  buttons[0].onclick(); assert.deepEqual(opened,[["main","42"]]);
+  assert.equal(cardNumbers(cards,()=>{}).textContent,"");
+});
+
+test("number stacks stay bounded and expose authorized incoming event actions",()=>{
+  const cards=Array.from({length:9},(_,i)=>card("main",String(i)));
+  const routes=cards.map(c=>({room:c.room,task_id:c.id}));
+  const node=cardNumbers(cards,()=>{},routes);
+  assert.equal(walk(node).filter(n=>n.tag==="button").length,4);
+  assert.match(node.textContent,/ещё 5/);
+  let opened=0;
+  const inbox=cardNumbers([{id:731,room:"inbox",open:()=>opened++}],()=>assert.fail());
+  walk(inbox).find(n=>n.tag==="button").onclick(); assert.equal(opened,1);
+});
+
+test("unknown states stay factual above the avatar and card buttons are siblings",()=>{
+  const node=desk(person(1,[card("main","42")]),{now:Date.now(),nameOf:()=>"",open:()=>{},
+    openTask:()=>{},routes:[{room:"main",task_id:"42"}],selected:false});
+  const state=walk(node).find(n=>n.className==="vo-current-state");
+  assert.equal(state.textContent,"неизвестно"); assert.doesNotMatch(node.textContent,/думает/);
+  assert.equal(node.children[0].className,"vo-current");
+  assert.equal(node.children[0].children[0],state);
+  assert.equal(walk(node).filter(n=>n.tag==="button").length,2);
+  for(const button of walk(node).filter(n=>n.tag==="button"))
+    assert.equal(walk(button).filter(n=>n.tag==="button").length,1);
+});
+
+test("the development room follows the complete live composition without a seat cap",()=>{
+  const stations=Object.fromEntries(["in","dispatch","pm","queue","check","release","finance","vera","watch"]
+    .map(id=>[id,{id,count:0,state:"free",word:"на связи"}]));
+  for(const count of [0,1,4,12,2]) {
+    const nodes=sceneView({stations,people:Array.from({length:count},(_,i)=>person(i)),known:true,loading:false,
+      empty:null,inbox:{sla:{in_time_share:.9,total:10,target_ms:1000}}},
+    {now:Date.now(),nameOf:()=>"",open:()=>{},openPerson:()=>{},openTask:()=>{}});
+    const hall=nodes.find(n=>n.className==="vo-hall");
+    assert.equal(hall.attributes["data-people"],String(count));
+    assert.equal(walk(hall).filter(n=>n.className==="vo-person").length,count);
+    assert.match(nodes.map(n=>n.textContent).join(""),/SLA · 24 часа · 90/);
+  }
+});
+
+test("first snapshots and resets do not replay history; only real new transitions move",()=>{
+  const tracker=moveTracker(),at=place=>new Map([["main:42",{place,room:"main",id:"42"}]]);
+  assert.deepEqual(tracker.next(at("queue")),[]);
+  assert.deepEqual(tracker.next(at("queue")),[]);
+  assert.equal(tracker.next(at("check"))[0].from,"queue");
+  tracker.reset(); assert.deepEqual(tracker.next(at("release")),[]);
+  const talk=talkTracker(),now=Date.now();
+  const event={id:"one",at:new Date(now).toISOString(),kind:"handoff_offer",source:{agent:"pm"},target:{agent:"codex"}};
+  assert.deepEqual(talk.next([event],now),[]);
+  assert.deepEqual(talk.next([event],now),[]);
+  assert.equal(talk.next([{...event,id:"two"},event],now).length,1);
+  talk.reset(); assert.deepEqual(talk.next([{...event,id:"two"}],now),[]);
+});
+
+
+test("reduced motion marks the real destination without creating a flight",()=>{
+  const from={dataset:{}},to={dataset:{}};
+  const air=flights({},()=>true);
+  air.play([{from,to,text:"42"}]);
+  assert.equal(air.layer.children.length,0);
+  assert.equal(to.dataset.arrived,"");
+});
+
+
+test("owner waiting counts and shared projections keep the same stages with distinct disclosure",async()=>{
+  const {flowCards}=await import(root+"virtual-office-flow.js");
+  const {routeGroups}=await import(root+"office-route-data.js");
+  const visible=Array.from({length:5},(_,i)=>({room:"main",task_id:"WAIT-"+i,title:"WAIT-"+i,
+    board_stage:i===0?"me":"waiting",state:"waiting",public_route:{room:"main",task_id:"WAIT-"+i}}));
+  const hidden={...visible[1],task_id:"PRIVATE",title:"PRIVATE",public_route:null};
+  const other=["paused","check","release","stuck"].map(stage=>({...visible[1],task_id:stage,board_stage:stage}));
+  const board={items:[...visible,hidden,...other]},owner=flowCards(board,"wait"),shared=routeGroups(board).waiting;
+  assert.equal(owner.length,6); assert.equal(shared.length,6);
+  assert.deepEqual(owner.map(c=>c.id),[...visible.map(c=>c.task_id),"PRIVATE"]);
+  assert.deepEqual(shared.filter(c=>c.public_route).map(c=>c.task_id),visible.map(c=>c.task_id));
+  const numbers=cardNumbers(owner,()=>{},visible.map(c=>c.public_route));
+  assert.doesNotMatch(numbers.textContent,/PRIVATE/);
+});

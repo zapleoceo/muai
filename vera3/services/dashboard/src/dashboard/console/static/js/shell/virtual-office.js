@@ -1,5 +1,4 @@
 /** Рабочий стол: как работа идёт через Офис, от входа до выпуска, и кто её сейчас делает. Только чтение. */
-import { officeRoute } from "./office-route.js";
 import { h } from "../dom.js";
 import { utcMs } from "../format.js";
 import { patchChildren } from "../patch.js";
@@ -7,7 +6,7 @@ import { learnModels } from "../portraits.js";
 import { mapData, moveTracker, stationOf, talkTracker } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
 import { LOAD, loadMark } from "./virtual-office-details.js";
-import { brief, officePeople, roleCalls } from "./virtual-office-people.js";
+import { officePeople, roleCalls } from "./virtual-office-people.js";
 import { sayEvent } from "./virtual-office-words.js";
 import { closedCards, FLOW } from "./virtual-office-flow.js";
 import { flights } from "./virtual-office-flight.js";
@@ -31,8 +30,9 @@ export function virtualOffice(ctx,visible) {
   const content=h("div",{id:"vo-content",class:"vo-content"});
   const metrics=h("p",{class:"vo-metrics","aria-label":"Сводка"});
   const status=h("p",{class:"vo-times"});
-  const feed=h("ol",{class:"vo-feed","aria-label":"Недавние передачи между агентами"});
+  const feed=h("ol",{class:"vo-feed vo-bus-cards","aria-label":"Недавние передачи между агентами"});
   const feedInfo=h("p",{class:"vo-feed-info"});
+  const bus=h("section",{class:"vo-bus","data-key":"bus","aria-label":"Шина передач"},h("b",{},"Передачи"),feedInfo,feed);
   const news=h("p",{class:"vo-news","aria-live":"polite"});
   const legend=h("p",{class:"vo-legend"},...LOAD.flatMap(([key,sign,word,why])=>[h("span",{title:why},loadMark(key,sign),word)," "]));
   const panel=cardsPanel({close:()=>select(null),openTask:(room,id)=>ctx.task(room,id),changed:()=>renderPanel(Date.now())});
@@ -62,19 +62,16 @@ export function virtualOffice(ctx,visible) {
       "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key,el)},strong," ",FLOW[key].label);
     cells[key]={strong,el}; metrics.append(el);
   }
-  const route=officeRoute({task:(room,id)=>ctx.task(room,id),jump:id=>{
-    select(id==="development"?"total":id);
-  }});
-  content.append(route.root,metrics,h("div",{class:"vo-stage"},floor,links.layer,air.layer),news,legend,panel.root,
-    h("div",{class:"vo-side"},h("h3",{},"Передачи"),feedInfo,feed),status);
+  content.append(h("div",{class:"vo-stage"},metrics,h("div",{class:"vo-map"},floor,links.layer,air.layer),news,legend,status),panel.root);
   root.append(h("header",{class:"vo-head"},h("h2",{},"Виртуальный офис"),h("div",{class:"vo-controls"},reread,collapse)),content);
-  const motionChanged=()=>{if(media.matches)air.stop();};
+  const motionChanged=()=>{if(media.matches){air.stop();floor.getAnimations({subtree:true}).forEach(a=>a.cancel());}};
   media.addEventListener("change",motionChanged);
 
   /** Сцену не видно: накопленное за это время потом не проигрывается. */
-  function settle() {moved.reset();talked.reset();air.stop();}
+  function settle() {moved.reset();talked.reset();air.stop();floor.getAnimations({subtree:true}).forEach(a=>a.cancel());}
 
   function draw() {
+    const priorHall=floor.querySelector(".vo-hall"), priorCount=s.people.length, priorHeight=priorHall?.getBoundingClientRect().height;
     const now=Date.now(), overview=safeData("overview"), sources=peopleSources(now);
     s.state=mapData(safeData("board"),safeData("inbox"));
     s.events=safeData("activity")?.items??null; s.handed=safeData("activity")?.handoffs??null; s.transfers=safeData("activity")?.transfers??[];
@@ -95,18 +92,22 @@ export function virtualOffice(ctx,visible) {
       el.title=STATUS[el.dataset.state]; strong.textContent=known?String(s.state[id]):source==="loading"?"—":UNKNOWN;
     }
     s.stations=stationsAt(now);
+    floor.style.setProperty("--vo-room-width",(24+180*Math.max(1,Math.min(3,Math.ceil(Math.sqrt(s.people.length)))))+"px");
     patchChildren(floor,sceneView({stations:s.stations,people:s.people,
-      known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":s.people.length?null:"Сейчас никого нет на связи."},
-    {open:select,openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}),true);
-    route.update({board:safeData("board"),inbox:safeData("inbox"),activity:safeData("activity"),
-      finance:safeData("finance"),nameOf});
+      inbox:safeData("inbox"),known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":s.people.length?null:"Сейчас никого нет на связи."},
+    {open:select,routes:(safeData("board")?.items??[]).flatMap(i=>i.public_route?[i.public_route]:[]),openTask:(room,id)=>ctx.task(room,id),openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}).concat(bus),true);
+    const hall=floor.querySelector(".vo-hall");
+    if(priorHeight && priorCount!==s.people.length && !media.matches && shown()) {
+      const height=hall.getBoundingClientRect().height;
+      if(height!==priorHeight)hall.animate([{height:priorHeight+"px"},{height:height+"px"}],{duration:320,easing:"ease-out"});
+    }
     showLinks();
     const recent=s.transfers.slice(0,NEWS);
     feedInfo.textContent=pending("activity")?"":!s.events?"Передачи: "+UNKNOWN+".":recent.length?"":"За неделю передач не было.";
     air.keep();
     patchChildren(feed,recent.map(e=>h("li",{"data-key":e.id},h("button",{type:"button",onclick:()=>ctx.task(e.room,e.task_id)},
       h("span",{},sayEvent(e,nameOf)),
-      h("small",{},brief(e.title,8)),
+      h("small",{},e.task_id),
       h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},short.format(utcMs(e.at)))))),true);
     const doubtful=["board","inbox","agents"].filter(k=>!["fresh","loading"].includes(sourceState(k,now))).map(k=>`${SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);
     const boardAt=s.data.board?.at??s.data.board?.readAt;

@@ -2560,3 +2560,7 @@ DISTINCT авторов Telegram-групп и суточный расход. П
 и `stats_reset`; при нулевом знаменателе результата нет. Не подменять часовой
 замер накопленными с запуска счётчиками и не сбрасывать общую статистику.
 Фиксировать версию выпуска, планы, фактические настройки и результат в карточке.
+
+Browser-only tests must import Playwright inside the test or browser fixture, so
+unit collection remains available on runners without the browser dependency.
+The names-late console test follows the same import boundary as stats-pause.
