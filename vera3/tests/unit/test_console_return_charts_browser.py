@@ -44,7 +44,7 @@ async def test_chart_values_are_named_and_reachable(served, chromium):  # noqa: 
       const {bars} = await import('./static/js/charts.js');
       const chart = bars({items:[{label:'Проект'.repeat(50),value:42,color:'blue'}],caption:'События'});
       chart.id='long-chart';
-      document.querySelector('.chart').before(chart);
+      document.querySelector('.win .chart').before(chart);
     }""")
     row = page.locator("#long-chart .hit")
     await row.wait_for()
@@ -65,7 +65,7 @@ async def test_touch_targets_keep_the_full_height(served, chromium):  # noqa: F8
     await page.goto(f"{served}/console/#summary")
     page.set_default_timeout(10000)
     for section, selector in [
-        ("summary", ".gantt-period button"),
+        ("summary", ".desk-gantt .gantt-period button"),
         ("inbox", ".inbox-header > button.primary"),
         ("connectors", ".cn-page :is(.cn-open, .toolbar button)"),
         ("finance", ".fin-tabs button"),

@@ -58,7 +58,8 @@ from dashboard.console.queue_view import (
     queue_view,
     task_card,
 )
-from dashboard.console.server_load import ServerLoad, read_load
+from dashboard.console.server_load import Period as LoadPeriod
+from dashboard.console.server_load import ServerLoad, load_view
 from dashboard.console.sites import DEFAULT_HOST, SiteAnalytics
 from dashboard.console.sites_contracts import SitesView
 from dashboard.console.sla import sla_view
@@ -99,8 +100,8 @@ async def retired_people_page() -> RedirectResponse:
 
 
 @api.get("/server-load")
-async def get_server_load() -> ServerLoad:
-    return await to_thread(read_load)
+async def get_server_load(period: LoadPeriod = "day") -> ServerLoad:
+    return await to_thread(load_view, period)
 
 
 @api.get("/activity", response_model=ActivityView)
