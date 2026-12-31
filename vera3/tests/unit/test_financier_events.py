@@ -97,6 +97,8 @@ async def test_unknown_project_single_question_then_requeue(sqlite_db, role):
 
 @pytest.mark.parametrize(("case", "expected", "reason"), [
     ("open", "waiting_owner", None), ("answered", "done", None), ("resolved", "done", None),
+    ("answered_waiting_false", "done", None), ("resolved_waiting_false", "done", None),
+    ("answered_changed_waiting_false", "left", "changed"), ("resolved_changed_waiting_false", "left", "changed"),
     ("waiting_false", "left", "question_mismatch"),
     ("other_question", "left", "question_mismatch"), ("other_room", "left", "question_mismatch"),
     ("outgoing", "left", "question_unavailable"), ("other_source", "left", "question_unavailable"),
@@ -108,19 +110,29 @@ async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, ex
     await _seed(sqlite_db, project="other", source=source, meta=meta)
     assert await _review() == ((1, 0), set())
     assert await store.rows() == []
-    if case in ("answered", "changed_review"):
+    if case in ("answered", "answered_waiting_false", "answered_changed_waiting_false", "changed_review"):
         assert (await clarifications.answer(81, {"answer": "Ответ по этому событию"}))["accepted"]
-    if case in ("changed_review", "stale_open"):
+    answered_revision = None
+    if case in ("answered_waiting_false", "answered_changed_waiting_false"):
+        answered_revision = (await event_review.handover(81)).row["revision"]
+    if case in ("changed_review", "stale_open", "answered_changed_waiting_false", "resolved_changed_waiting_false"):
         await sql(sqlite_db, "UPDATE inbox_items SET tx_id=44 WHERE source_ref='81'")
-    changes = {"stale_open": {"question": "Уточнение владельца"},
-               "resolved": {"status": "resolved"}, "other_question": {"question": "Другой вопрос"},
-               "other_room": {"room": "other-room"}, "waiting_false": {"waiting": False}}
-    if case in changes:
-        kind = event_queue.KIND if case == "waiting_false" else QUESTION
-        saved = await _body(sqlite_db, kind)
-        async with sqlite_db() as db:
-            await repo.upsert(db, kind, "81", {**saved, **changes[case]})
+    question_changes = {"stale_open": {"question": "Уточнение владельца"},
+                        "resolved": {"status": "resolved"}, "resolved_waiting_false": {"status": "resolved"},
+                        "resolved_changed_waiting_false": {"status": "resolved"},
+                        "other_question": {"question": "Другой вопрос"}, "other_room": {"room": "other-room"}}
+    review_changes = {"waiting_false": {"waiting": False},
+                      "answered_waiting_false": {"waiting": False, "revision": answered_revision},
+                      "resolved_waiting_false": {"waiting": False},
+                      "answered_changed_waiting_false": {"waiting": False, "revision": answered_revision},
+                      "resolved_changed_waiting_false": {"waiting": False}}
+    for kind, changes in ((QUESTION, question_changes), (event_queue.KIND, review_changes)):
+        if case in changes:
+            saved = await _body(sqlite_db, kind)
+            async with sqlite_db() as db:
+                await repo.upsert(db, kind, "81", {**saved, **changes[case]})
     before = await _body(sqlite_db, QUESTION)
+    before_review = await _body(sqlite_db)
     counts = await event_queue.progress()
     assert {k: counts[k] for k in ("total", "waiting_owner", "done", "left")} == {
         "total": 1, **{k: int(k == expected) for k in ("waiting_owner", "done", "left")},
@@ -130,6 +142,17 @@ async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, ex
                "other_question": "different_prompt"}
     assert counts.get("question_mismatch_reasons", {}) == ({details[case]: 1} if case in details else {})
     assert await _body(sqlite_db, QUESTION) == before
+    assert await _body(sqlite_db) == before_review
+    now = await event_review.handover(81)
+    if case in ("answered_waiting_false", "resolved_waiting_false"):
+        assert now.decided
+        assert not event_review._wanted(now.row, now.policy, now.previous)
+        assert await _review() == ((0, 0), set())
+        assert await _body(sqlite_db, QUESTION) == before
+        assert await _body(sqlite_db) == before_review
+    if case in ("answered_changed_waiting_false", "resolved_changed_waiting_false"):
+        assert not now.decided
+        assert event_review._wanted(now.row, now.policy, now.previous)
 
 
 @pytest.mark.parametrize(("source", "meta"), [

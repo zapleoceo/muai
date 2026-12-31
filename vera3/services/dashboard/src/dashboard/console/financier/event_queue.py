@@ -146,7 +146,10 @@ async def decisions(db: AsyncSession, items: list[dict]) -> dict[int, dict]:
 
 
 def _mismatch_reason(item: dict, review: dict) -> str | None:
-    if review.get("waiting") is not True:
+    question = item.get("progress_question", {})
+    terminal = question.get("status") == "resolved" or bool(item.get("before_answer_revision"))
+    # A terminal answer or closure is the outcome itself, not an owner wait.
+    if not terminal and review.get("waiting") is not True:
         return "waiting_flag_unset"
     if reason := item.get("question_scope_reason"):
         return reason
@@ -171,14 +174,15 @@ def _progress_bucket(item: dict, review: dict, visible: dict[str, str]) -> str:
     if question.get("status") == "open" and not current:
         return "changed"
     prompt = redact_view(str(review.get("reason") or "").strip())
+    status = question.get("status")
+    before_answer = item.get("before_answer_revision")
     if _mismatch_reason(item, review):
         return "question_mismatch"
-    status = question.get("status")
     if status == "open" and current and visible.get(str(item["event_id"])) == prompt:
         return "waiting_owner"
     if status == "resolved":
         return "done" if current else "changed"
-    if before_answer := item.get("before_answer_revision"):
+    if before_answer:
         return "done" if current or review.get("revision") == before_answer else "changed"
     return "question_unavailable" if current else "changed"
 
