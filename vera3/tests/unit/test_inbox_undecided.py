@@ -221,3 +221,25 @@ async def test_classified_reply_waits_are_not_a_dispatch_queue(sqlite_db):
     _, page = await undecided()
     assert page["counts"]["pending_undecided"] == 1
     assert page["counts"]["waiting_decision"] == 11
+
+
+async def test_office_inbox_matches_first_page_without_loading_the_full_feed(sqlite_db, monkeypatch):
+    await seed(sqlite_db)
+    _, page = await undecided(cards=False)
+    for name in ("_office", "_enrich", "tiles", "_alarms"):
+        monkeypatch.setattr(feed, name, AsyncMock(side_effect=AssertionError(name)))
+    async with client(console_app()) as api:
+        url = "/console/api/inbox"
+        params = {"decision": "undecided", "cards": "0", "office": "1"}
+        compact = (await api.get(url, params=params)).json()
+        assert set(compact) == {"counts", "items", "sla", "undecided_more", "etag"}
+        fields = ("event_number", "title", "source", "at", "undecided_kind")
+        assert compact["items"] == [{k: m[k] for k in fields} for m in page["items"]]
+        assert compact["counts"] == {k: page["counts"][k] for k in (
+            "undecided", "pending_undecided", "waiting_decision")}
+        assert compact["undecided_more"] == page["undecided_more"]
+        assert compact["sla"] == page["sla"]
+        same = await api.get(url, params={**params, "since": compact["etag"]})
+        assert same.json() == {"unchanged": True, "etag": compact["etag"]}
+        for other in ({"q": "test"}, {"cards": "1"}, {"decision": "history"}, {"project": "itstep"}):
+            assert (await api.get(url, params={**params, **other})).status_code == 422

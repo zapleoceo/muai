@@ -44,7 +44,7 @@ export function officeReads(s,{shown,draw,settle,talked}) {
     s.inboxRequest?.abort();
     const own=s.inboxRequest=new AbortController();
     try {
-      const d=await withDeadline(api.inbox({decision:"undecided",cards:"0"},{signal:AbortSignal.any([own.signal,AbortSignal.timeout(INBOX_WAIT)])}),INBOX_WAIT);
+      const d=await withDeadline(api.inbox({decision:"undecided",cards:"0",office:"1"},{signal:AbortSignal.any([own.signal,AbortSignal.timeout(INBOX_WAIT)])}),INBOX_WAIT);
       if(s.inboxRequest!==own)return;
       data.inbox={data:{undecided:d.counts?.undecided,pending:d.counts?.pending_undecided,waiting:d.counts?.waiting_decision,more:d.undecided_more===true,sla:d.sla,counts:d.counts,entries:inboxEntries(d.items)},readAt:Date.now()};
     }catch(error){

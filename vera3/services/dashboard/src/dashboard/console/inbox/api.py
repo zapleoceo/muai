@@ -80,7 +80,7 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
                     since: str = Query("", max_length=64), reaction: str = Query("", max_length=24),
                     waiting: bool = False, oldest: bool = False,
                     project: str = Query("", max_length=128), area: Area | None = None,
-                    cards: bool = True) -> dict:
+                    cards: bool = True, office: bool = False) -> dict:
     """`since` — etag прошлой страницы: без изменений ответ без тела (docs/console-live-store.md)."""
     if (source and source not in (*NAMES, "finance")) or decision not in (
             "", *feed.DECISIONS, *feed.TASK_FILTERS, feed.UNDECIDED, "history"):
@@ -91,8 +91,14 @@ async def get_inbox(source: str = "", decision: str = "", q: str = Query("", max
         raise HTTPException(422, "Выберите WhatsApp")
     if reaction and reaction not in marks.REACTIONS:
         raise HTTPException(422, "Неизвестная реакция")
-    page = await feed.inbox(source, decision, q.strip(), before, owner, wa, reaction, waiting,
-                            oldest=oldest, project=project, tg=tg, area=area or "", cards=cards)
+    if office:
+        if decision != feed.UNDECIDED or cards or any((source, q, before, owner, wa, tg, reaction,
+                                                       waiting, oldest, project, area)):
+            raise HTTPException(422, "Сводка Офиса доступна для первой страницы сообщений без решения")
+        page = await feed.office_inbox()
+    else:
+        page = await feed.inbox(source, decision, q.strip(), before, owner, wa, reaction, waiting,
+                                oldest=oldest, project=project, tg=tg, area=area or "", cards=cards)
     etag = hashlib.sha256(json.dumps(page, sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {"unchanged": True, "etag": etag} if since == etag else {**page, "etag": etag}
 

@@ -433,6 +433,32 @@ async def _alarms(now: datetime) -> list[Row]:
         return []
 
 
+async def _selection(scope: DisplayScope, chats: set[str], rules: AreaRules, counts: Counter):
+    questions = await clarifications.pending(scope, chats)
+    undecided, undecided_more, pending_ids = await _undecided(
+        scope, chats, {int(question["event_id"]) for question in questions}, rules)
+    counts[UNDECIDED] = len(undecided)
+    counts["pending_undecided"] = len(pending_ids)
+    counts["waiting_decision"] = len(undecided) - len(pending_ids)
+    return questions, undecided, undecided_more, pending_ids
+
+
+async def office_inbox() -> Row:
+    """Та же первая страница «Ждут решения» без истории задач, настроек каналов и контекста переписки."""
+    with repo.shared_refs():
+        scope = await display_scope("", "")
+        chats = await repo.work_chats()
+        counts = Counter()
+        _, ids, more, pending = await _selection(scope, chats, load_rules(), counts)
+        (items, _), sla = await asyncio.gather(
+            _messages("", UNDECIDED, "", "", chats, scope=scope, ids=ids), marks.sla_summary())
+    items.sort(key=_key, reverse=True)
+    return {"counts": dict(counts), "undecided_more": more, "sla": sla,
+            "items": [{**{k: m[k] for k in ("event_number", "title", "source", "at")},
+                       "undecided_kind": "pending" if int(m["event_number"]) in pending else "waiting"}
+                      for m in items[:PAGE]]}
+
+
 async def inbox(source: str, decision: str, q: str, before: str, owner: str = "",
                 wa: str | None = None, reaction: str = "", waiting: bool = False, *,
                 oldest: bool = False, project: str = "", tg: str | None = None, area: str = "",
@@ -485,12 +511,7 @@ async def _feed(source: str, decision: str, q: str, before: str, owner: str,
         if ids:
             originals = await repo.events(ids=ids, term=q, sources=CHANNELS + SYSTEM)
             original_matches = {str(row["id"]) for row in originals if visible(row)}
-    questions = await clarifications.pending(scope, chats)
-    undecided, undecided_more, pending_ids = await _undecided(
-        scope, chats, {int(question["event_id"]) for question in questions}, rules)
-    counts[UNDECIDED] = len(undecided)
-    counts["pending_undecided"] = len(pending_ids)
-    counts["waiting_decision"] = len(undecided) - len(pending_ids)
+    questions, undecided, undecided_more, pending_ids = await _selection(scope, chats, rules, counts)
     items, scanned = ([], None) if decision in TASK_FILTERS else await _messages(
         source, decision, q, before, chats, wa, reaction, waiting, oldest=oldest, scope=scope, tg=tg,
         ids=undecided if decision == UNDECIDED else None)

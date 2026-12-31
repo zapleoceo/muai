@@ -10,7 +10,12 @@ from typing import Any
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.batch_stages import Key, reserved
-from vera_shared.office.name_book import executor_names, name_key
+from vera_shared.office.name_book import (
+    actor_names,
+    name_key,
+    overview_name_data,
+    tell_apart,
+)
 from vera_shared.redact_view import redact_view
 from vera_shared.timeutil import utc_naive_now
 
@@ -151,14 +156,14 @@ async def _build_overview() -> Overview:
     # Чтения не зависят друг от друга и идут одновременно, но не больше READ_CONCURRENCY
     # соединений разом: десять сразу забирали весь пул службы (3 + 7) у остальных запросов.
     gate = asyncio.Semaphore(READ_CONCURRENCY)
-    (created, done, seen, kinds, registered, pairs, names, sessions, receipts,
+    (created, done, seen, kinds, registered, pairs, (book, busy), sessions, receipts,
      (live, environments, assigned_rows, waiting)) = await asyncio.gather(
         _read(gate, overview_repo.created_since, day), _read(gate, overview_repo.done_since, week),
         _read(gate, overview_repo.last_seen, week),
         _read(gate, overview_repo.writer_kinds, now - KIND_WINDOW),
         _registered(gate, now),
         _read(gate, repo.created_and_first_claim, now - timedelta(days=SLA_DAYS)),
-        _read(gate, executor_names, now), _read(gate, overview_repo.current_sessions),
+        _read(gate, overview_name_data, now), _read(gate, overview_repo.current_sessions),
         _read(gate, role_activity, now), _tasks(gate, now))
     leases = [(actor(r.lease_holder, r.holder_session),
                ActiveTask(room=r.room, task_id=r.task_id, title=redact_view(r.title or r.task_id),
@@ -171,6 +176,9 @@ async def _build_overview() -> Overview:
                            held=bool(r.lease_holder and r.lease_until and r.lease_until > now))
                 for r in assigned_rows]
     people = executors(leases, done, seen, now, kinds, assigned, waiting)
+    actors = {(person.agent, person.session) for person in people}
+    actors.update((row.principal, row.session_name) for row in registered if row.session_name)
+    names = tell_apart(await actor_names(book, actors), busy)
     alive = {r.reference: r for r in registered if r.alive}
     for person in people:
         person.name = names.get(name_key(person.agent, person.session))
