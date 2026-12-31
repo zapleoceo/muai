@@ -263,8 +263,6 @@ async def test_create_before_migration_111_is_503_and_writes_nothing(pg_schema_r
 
 @pytest.mark.asyncio
 async def test_confirmed_subscription_account_survives_creation_and_edit(pg_schema_reset, monkeypatch):
-    from dashboard.console.finance import obligations_api
-
     conn, _ = await _fresh(pg_schema_reset)
     account = "a" * 64
     replacement = "b" * 64
@@ -273,7 +271,6 @@ async def test_confirmed_subscription_account_survives_creation_and_edit(pg_sche
         return {"account_options": [{"id": ident, "currency": "USD", "owner": "self"}
                                     for ident in (account, replacement)]}
 
-    monkeypatch.setattr(obligations_api.overview, "read", read)
     body = {"direction": "i_owe", "kind": "subscription", "title": "Синтетическая подписка",
             "currency": "USD", "origin_ref": "owner:synthetic-account",
             "terms": "Подтверждено: ежемесячный платёж",
@@ -282,6 +279,9 @@ async def test_confirmed_subscription_account_survives_creation_and_edit(pg_sche
     try:
         money = await _untouched(conn)
         async with _client(monkeypatch) as client:
+            from dashboard.console.finance import obligations_api
+
+            monkeypatch.setattr(obligations_api.overview, "read", read)
             first = await client.post(URL, json=body)
             assert first.status_code == 201, first.text
             ident = first.json()["id"]
