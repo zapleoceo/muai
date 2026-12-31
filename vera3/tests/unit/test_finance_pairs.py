@@ -1,7 +1,7 @@
 """Одна покупка в двух строках: подбор, решение владельца и агента, код операции банка. Данные выдуманы."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from itertools import permutations
 
@@ -10,16 +10,23 @@ import pytest
 from console_kit import client, console_app
 from dashboard.console.finance import (
     balances,
+    budget_agent,
     fx_days,
     fx_sources,
     ledger,
+    letter_post,
+    letter_read,
+    merchant_payment,
+    own_accounts,
     same_purchase,
     statement_twins,
 )
 from dashboard.console.studio_team import state as st
 from test_finance import URL, entry
-from test_finance_bidv import CARD, OWN, card, parse, transfer
+from test_finance_bidv import CARD, OWN, _letter, card, parse, transfer
 from test_finance_calendar_month import bank
+from vera_shared.db.engine import get_session
+from vera_shared.db.models import EventRow
 from vera_shared.pult_bridge import ACTOR, VIA_MCP
 
 TODAY = date(2026, 12, 20)
@@ -254,6 +261,58 @@ async def test_a_line_without_the_account_identity_is_only_hinted_by_the_code(sq
 
 
 CODE = {"bank_code": "A1B2C3", "card": "2222"}
+NUMBER = "fixture-payment-187"
+
+
+def test_exact_merchant_reference_beats_nearby_amount_and_keeps_existing_decisions():
+    bank_note = row("evt-1-0", "25", "USD", 12, **merchant_payment.extract(
+        f"Merchant reference: {NUMBER}", merchant_payment.BANK, "2222"))
+    receipt = row("evt-2-0", "25.00", "USD", 3, proof="issuer:v1:receipt", account_key="",
+                  **merchant_payment.extract(f"Merchant Reference: {NUMBER}\nVisa · 2222", merchant_payment.RECEIPT))
+    other = {**receipt, "id": "evt-3-0", "day": bank_note["day"], "movement_day": bank_note["day"],
+             **merchant_payment.extract("Merchant Reference: fixture-payment-188\nVisa · 2222", merchant_payment.RECEIPT)}
+    rows = [bank_note, receipt, other]
+    assert same_purchase.uncounted(rows, same_purchase.Known(active_day="2026-01-01")) == {bank_note["id"]}
+    assert not found(*rows)
+    owner = same_purchase.Known([said(bank_note, other), said(bank_note, receipt, same=False)], active_day="2026-01-01")
+    groups = same_purchase.Groups(rows, owner)
+    assert groups.silent() == {other["id"]}
+    assert groups.linked(bank_note["id"], other["id"])["by"] == "owner"
+    assert not related(bank_note, {**receipt, "card": "3333"})
+    assert not related(bank_note, {**receipt, "amount": "25.01"})
+    assert not related(bank_note, {**receipt, "currency": "EUR"})
+    assert not same_purchase.Groups([*rows, {**receipt, "id": "evt-4-0"}], same_purchase.Known()).links
+
+
+@pytest.mark.asyncio
+async def test_existing_receipt_absorbs_numbered_bank_evidence_without_second_expense(sqlite_db):
+    receipt_text = f"Total paid: 25.00 USD\nVisa · 2222\nMerchant reference: {NUMBER}"
+    async with get_session() as db:
+        event = EventRow(source="gmail", account="fixture", source_event_id="merchant-receipt-fixture", project="personal",
+                         occurred_at=datetime(2026, 12, 3, 4), triage_status="done", content_text=receipt_text,
+                         metadata_={"subject": "Payment receipt", "from": "receipts@example.test"})
+        db.add(event)
+        await db.flush()
+        saved_key = f"evt-{event.id}-0"
+    bank_id = await _letter("numbered-bank-fixture",
+                            card("25.00 USD", at="12/12/2026 10:20:30") + f"\nMerchant Reference: {NUMBER}",
+                            CARD, datetime(2026, 12, 12, 4))
+    bank_key = f"evt-{bank_id}-0"
+    await post(saved_key, amount="25", day="2026-12-03")
+    before = await st.rows(ledger.STORE)
+    evidence = await letter_read.proposal(bank_key)
+    assert evidence["merchant_ref"] == (await letter_read.proposal(saved_key))["merchant_ref"]
+    assert evidence["card"] == "2222"
+    page = await budget_agent.BudgetAgent.review("2026-12", size=None)
+    assert page["items"] == []
+    assert page["attached"][saved_key]["evidence"] == [saved_key, bank_key]
+    assert await letter_post._write([evidence], own_accounts.read(before), datetime(2026, 12, 1)) == 0
+    async with client(console_app()) as c:
+        queue = await c.get(URL + "/queue", params={"month": "2026-12"})
+        assert queue.status_code == 200 and queue.json()["count"] == 0
+        response = await c.post(f"{URL}/{bank_key}", json=entry(amount="25", day="2026-12-12", separate=True))
+        assert response.status_code == 409
+    assert await st.rows(ledger.STORE) == before
 
 
 @pytest.mark.parametrize(("note", "charge", "linked", "hinted"), [

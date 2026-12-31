@@ -4,12 +4,20 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Mapping
+from decimal import Decimal
 
+from sqlalchemy import String, cast, or_
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.inbox import event_repo as repo
 
-from dashboard.console.finance import bidv, letter_cache, letter_extract, receipt
+from dashboard.console.finance import (
+    bidv,
+    letter_cache,
+    letter_extract,
+    merchant_payment,
+    receipt,
+)
 from dashboard.console.finance.ledger import STORE
 from dashboard.console.finance.letter_decisions import saved_ids
 from dashboard.console.finance.letter_fold import fold, place_quotes
@@ -74,3 +82,29 @@ async def posted_proofs(rows: list[dict]) -> dict[str, str]:
         found = await _read_letters(events, chats, own)
         proofs |= {i["proof"]: i["id"] for e in events for i in found[e["id"]] if i["id"] in old and i["proof"]}
     return proofs
+
+
+async def merchant_fields(rows: list[dict]) -> dict[str, dict[str, str]]:
+    """Recover proof for earlier journal rows from the same allowed source without rewriting them."""
+    old = {r["id"]: r for r in rows if not r.get("archived") and not r.get("reopened") and not r.get("merchant_ref")
+           and r.get("kind") in ("expense", "refund") and r["id"].startswith("evt-")}
+    if not old or not _scope():
+        return {}
+    label = r"(?i)merchant[ \t]+reference"
+    exact_source = or_(E.content_text.regexp_match(label), cast(E.content_extra["attachments"], String).regexp_match(label))
+    stmt = query().where(E.id.in_({int(key.split("-")[1]) for key in old}), exact_source)
+    async with get_session() as db:
+        events = (await db.execute(stmt)).mappings().all()
+    if not events:
+        return {}
+    found = await _read_letters(events, await repo.work_chats(), bidv.owned(rows))
+    result = {}
+    for items in found.values():
+        for item in items:
+            if not (saved := old.get(item["id"])) or not (data := merchant_payment.fields(item)):
+                continue
+            if (saved["kind"] == item["kind"] and saved["currency"] == item["currency"]
+                    and Decimal(saved["amount"]) == Decimal(item["amount"])
+                    and saved.get("card") in (None, "", item["card"])):
+                result[item["id"]] = {**data, "card": item["card"]}
+    return result

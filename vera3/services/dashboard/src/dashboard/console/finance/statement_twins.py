@@ -75,11 +75,11 @@ def find(groups: Groups, days: fx_days.Days) -> list[tuple[Row, Row]]:
     """Похожие и ещё не решённые пары строк. Строка, чья покупка уже собрана частично, остаётся в подборе."""
     kinds: dict[str, list[Row]] = {LETTER: [], RECEIPT: [], CHARGE: [], STATEMENT: []}
     for row in groups.rows.values():
-        if not row.get("statement_verified") and not row.get("stub"):
+        if ref(row) not in groups.exact and not row.get("statement_verified") and not row.get("stub"):
             kinds[sort(row)].append(row)
 
     def open_(one: Row, two: Row) -> bool:
-        return groups.joinable(ref(one), ref(two))
+        return groups.automatic(ref(one), ref(two))
 
     def paid(note: Row, charge: Row) -> bool:
         return days_apart(note, charge) >= 0 and (equal(note, charge) or exchanged(note, charge, days) or coded(note, charge))

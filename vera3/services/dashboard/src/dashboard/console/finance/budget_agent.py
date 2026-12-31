@@ -11,7 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow as E
 from vera_shared.inbox import event_repo as repo
 
-from dashboard.console.finance import bidv
+from dashboard.console.finance import bidv, same_purchase
 from dashboard.console.finance.ledger import STORE, period
 from dashboard.console.finance.letter_decisions import (
     known_signatures,
@@ -99,6 +99,8 @@ class BudgetAgent:
         groups, attached, twins = {}, {}, set()
         page = [dict(row) for row in batch[:size]]
         ready = await folded(page, chats, own, rows, posted)
+        numbered = [item for group in ready.values() for item in group if item.get("merchant_ref")]
+        exact = await same_purchase.for_evidence(rows, numbered)
         for row in page:
             for item in ready[row["id"]]:
                 old = seen.get(item["id"])
@@ -114,7 +116,7 @@ class BudgetAgent:
                 again = bool(item["twin"]) and item["twin"] in twins
                 if moved(item):
                     twins.add(item["twin"])
-                record = item["id"] if saved.get(item["id"]) else posted.get(item["proof"])
+                record = item["id"] if saved.get(item["id"]) else posted.get(item["proof"]) or exact.get(item["id"])
                 if record:
                     inside = attached.setdefault(record, {"others": [], "evidence": [record]})
                     if record == item["id"]:
@@ -122,6 +124,8 @@ class BudgetAgent:
                     else:
                         inside["evidence"].append(item["id"])
                         inside["others"] += foreign(item)
+                        if item["id"] in exact:
+                            inside["merchant_evidence"] = True
                     continue
                 ident = item["proof"] or item["id"]
                 if ident in groups:

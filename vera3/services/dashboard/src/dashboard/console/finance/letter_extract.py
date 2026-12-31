@@ -7,7 +7,7 @@ from datetime import UTC
 from vera_shared.inbox import read_policy as policy
 from vera_shared.money.amounts import MONEY, parse_money
 
-from dashboard.console.finance import bidv, receipt
+from dashboard.console.finance import bidv, merchant_payment, receipt
 from dashboard.console.finance import letter_parts as lp
 from dashboard.console.finance import letter_query as lq
 from dashboard.console.finance import letter_words as lw
@@ -181,6 +181,12 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                 if not dated and status in ("receipt", "refund", "transfer"):
                     status = "unverified"
                 reason += lp._bank_notes(bank, dated, cur, fee)
+            payment = {}
+            if not (inner or cited) and status in ("receipt", "refund"):
+                if bank and bank.card:
+                    payment = merchant_payment.extract(body, merchant_payment.BANK, bank.card)
+                elif not bank and (document and document.paid or told):
+                    payment = merchant_payment.extract(re.split(receipt.QUOTED, body, maxsplit=1)[0], merchant_payment.RECEIPT)
             found.append({"id": key, "rev": 0, "source": src, "merchant": merchant, "day": day,
                           "amount": str(amount), "currency": cur, "kind": kind, "title": f"{lw.TITLES[kind]} · {src}",
                           "payer": payer, "account_owner": owner, "classification": status,
@@ -194,5 +200,5 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                           "issuer": address[0] if len(address := lw.MAILBOX.findall(header)) == 1 else "" if cited else seller,
                           "received_at": when.isoformat(), "fee": str(fee[1]) if fee else "",
                           "account_key": account_key, **bidv.route(bank, row["account"]), "bank_code": bank.code if bank else "", "card": bank.card if bank else "",
-                          "excerpt": lp._shown(nearby)[:180]})
+                          **payment, "excerpt": lp._shown(nearby)[:180]})
     return found
