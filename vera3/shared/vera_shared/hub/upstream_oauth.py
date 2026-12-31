@@ -26,11 +26,13 @@ META_ADS_READ_SCOPES = ("ads_mcp_management", "ads_read")
 
 
 class OAuthError(Exception):
-    """`reason`: unsupported | issuer | unavailable | rejected | client."""
+    """`reason`: unsupported | issuer | unavailable | rejected | client | registration_required."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, stage: str = "", status: int | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.stage = stage
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -139,7 +141,12 @@ async def register_client(http: httpx.AsyncClient, server: AuthServer,
     method = data.get("token_endpoint_auth_method") or server.auth_method
     secret, expires = data.get("client_secret") or "", data.get("client_secret_expires_at")
     if response.status_code not in (200, 201):
-        raise OAuthError("unavailable" if response.status_code >= 500 else "client")
+        temporary = response.status_code >= 500 or response.status_code == 429
+        reason = "unavailable" if temporary else "client"
+        if server.issuer == META_ADS_ISSUER and response.status_code == 400 \
+                and data.get("error") == "invalid_client_metadata":
+            reason = "registration_required"
+        raise OAuthError(reason, stage="registration", status=response.status_code)
     if not isinstance(data.get("client_id"), str) or method not in _METHODS \
             or (method != "none" and not secret):
         raise OAuthError("client")

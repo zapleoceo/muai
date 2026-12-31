@@ -38,6 +38,9 @@ _START_ERRORS = {
     "unsupported": (422, "Сервер не поддерживает вход через браузер"),
     "issuer": (422, "Сервер входа не подтвердил свой адрес"),
     "client": (502, "Сервер не зарегистрировал Веру"),
+    "registration_required": (422, "Meta отклонила автоматическую регистрацию Веры. "
+                               "Нужен настроенный OAuth-клиент Meta; обратитесь к оператору. "
+                               "Повторный вход без настройки клиента не поможет."),
 }
 UNAVAILABLE = (502, "Сервер входа не отвечает. Повторите позже")
 
@@ -91,7 +94,8 @@ async def vera_hub_login(body: LoginBody, request: Request) -> dict[str, str]:
     except HubKeyMissing as error:
         raise HTTPException(503, "Ключ шифрования хаба не настроен") from error
     except oauth.OAuthError as error:
-        log.warning("Hub login %s: start failed: %s", row.id, error.reason)
+        log.warning("Hub login %s: start failed: %s stage=%s status=%s",
+                    row.id, error.reason, error.stage, error.status)
         raise HTTPException(*_START_ERRORS.get(error.reason, UNAVAILABLE)) from error
     if not saved:
         raise HTTPException(409, "Вход уже начат в другой вкладке. Повторите")
