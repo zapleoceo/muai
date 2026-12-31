@@ -258,6 +258,10 @@ async def test_an_extended_lease_never_looks_like_a_move(served, chromium):
     def now():
         return start + timedelta(seconds=tick["s"])
 
+    def near():
+        """Доска целиком и изменения отдают одно название, иначе исход зависит от того, чей ответ пришёл позже."""
+        return f"Соседняя, правка {tick['s']}"
+
     def card(key, session_name, title):
         return {"room": "main", "task_id": key, "area": "personal", "title": title, "state": "in_progress", "state_label": "",
                 "created_at": start.isoformat(), "priority": 2, "asks_owner": False,
@@ -270,10 +274,10 @@ async def test_an_extended_lease_never_looks_like_a_move(served, chromium):
     async def board(route):
         reads.append(tick["s"])
         kept = card("LEASED", "Тихий", "Долгая работа")
-        await route.fulfill(json=answer([{**kept, "holder": None} if freed else kept, card("NEAR", "Сосед", "Соседняя")]))
+        await route.fulfill(json=answer([{**kept, "holder": None} if freed else kept, card("NEAR", "Сосед", near())]))
 
     async def changes(route):
-        await route.fulfill(json=answer([card("NEAR", "Сосед", f"Соседняя, правка {tick['s']}")]))
+        await route.fulfill(json=answer([card("NEAR", "Сосед", near())]))
 
     routes = {"**/console/api/queue/board": board, re.compile(r"/console/api/queue/changes(?:\?|$)"): changes}
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": routes}, clock=start)
