@@ -14,8 +14,9 @@ from dashboard import gmail_oauth_service as svc
 from dashboard import google_consent as consent
 from dashboard.app import app
 from dashboard.gmail_oauth_repo import list_gmail_mailboxes
-from sqlalchemy import select
+from sqlalchemy import event, select
 from vera_shared.crypto import decrypt, encrypt
+from vera_shared.db.engine import get_engine
 from vera_shared.db.models_sources import GmailAccountRow
 from vera_shared.inbox import owner_actions
 
@@ -95,6 +96,15 @@ UNCHANGED = {OWN: "old", SECOND: "old", WORK: "old"}
 
 async def shown() -> dict[int, dict]:
     return {box["id"]: box for box in await list_gmail_mailboxes()}
+
+
+async def test_mailboxes_take_two_sessions_whatever_their_number(sqlite_db, boxes):
+    opened = []
+    engine = get_engine().sync_engine
+    event.listen(engine, "checkout", lambda *_: opened.append(1))
+    found = await shown()
+    assert len(opened) == 2
+    assert [found[box]["work"] for box in boxes] == [False, False, True]
 
 
 async def test_success_swaps_one_token_and_keeps_the_cursor(sqlite_db, boxes, google):

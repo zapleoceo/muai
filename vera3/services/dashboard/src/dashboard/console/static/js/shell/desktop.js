@@ -277,5 +277,11 @@ export function widgets(ctx) {
     if (!visible()) return;
     return Promise.all([officeMap.presenceChanged(), refreshRoster().catch(() => {})]);
   }
-  return {show,changed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
+  /** Пришли недостающие имена: график берёт прежние данные из кэша. */
+  function renamed() {
+    if (!visible()) return;
+    schedule.refresh();
+    return changed();
+  }
+  return {show,changed,renamed,presenceChanged,refreshHub,inboxChanged:()=>officeMap.refresh()};
 }

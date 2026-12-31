@@ -147,7 +147,10 @@ def _fold(text: str) -> str:
 
 
 def _has(text: str, words: tuple[str, ...]) -> bool:
-    return any(word in text for word in words)
+    for word in words:  # noqa: SIM110 - генератор в any() вдвое дороже, а строк десятки тысяч
+        if word in text:
+            return True
+    return False
 
 
 def redact_view(text: str) -> str:
@@ -171,7 +174,7 @@ def redact_view(text: str) -> str:
             out = rx.sub(labelled, out)
         for rx in (_LABEL_GAP, _LABEL_PLURAL):
             out = rx.sub(_mask_value, out)
-    if _has(low, _PARAM_WORDS):
+    if "=" in low and _has(low, _PARAM_WORDS):
         for rx in (_PARAM, _KEY_PARAM):
             out = rx.sub(labelled, out)
     if "code=" in low:

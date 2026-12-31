@@ -720,6 +720,9 @@ services:
     environment: &dashboard-env
       NAS_QUEUE_PRODUCER_TOKEN: ${NAS_QUEUE_PRODUCER_TOKEN:-}
       <<: [*office-env, *inbox-env, *db-limits, *storage-keys]
+      # Экран открывает десяток чтений разом. Предел прежний, 10, но соединения не закрываются после каждого.
+      DB_POOL_SIZE: "10"
+      DB_MAX_OVERFLOW: "0"
       # Студия показывает и правит настройки этих разработчиков (docs/server-developers.md), запускает их бот.
       OFFICE_BROKER_EXECUTORS: ${OFFICE_BROKER_EXECUTORS:-}
       # Optional dedicated read-only GitHub client for CI, reviews and board snapshots.
