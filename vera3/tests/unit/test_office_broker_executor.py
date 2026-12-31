@@ -125,6 +125,7 @@ def test_kimi_worker_is_exactly_one_and_disabled_by_default(monkeypatch) -> None
 def test_old_broker_cannot_admit_kimi_even_with_capacity() -> None:
     from dataclasses import replace
     from types import SimpleNamespace
+
     from vera_shared.office.executors.broker_adapter import BrokerExecutor
     from vera_shared.office.executors.broker_port import BrokerAccount, BrokerCapacity
 
