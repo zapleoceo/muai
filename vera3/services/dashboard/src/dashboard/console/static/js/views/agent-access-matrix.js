@@ -19,7 +19,7 @@ function cell(model, subject, connector, busy, set) {
       on && connector.separate_write && subject.kind==="client" && toggle("write","Чтение и запись",access.level==="write",
         ()=>set(subject,connector,access.level==="write"?"read":"write")))
       : h("span",{class:"aa-matrix-fixed","aria-label":pair+" · "+(access.why||"Недоступно"),"aria-describedby":healthId(connector)},access.unknown?"Неизвестно":on?(access.level==="write"?"Чт. + зап.":"Есть"):"—"),
-    access.how && h("span",{class:"aa-matrix-inherited",title:access.how,"aria-label":access.how},access.via==="all"?"Все":access.via==="project"?"Проект":access.how));
+    access.how && h("span",{class:"aa-matrix-inherited",title:access.how,"aria-label":access.how},access.via==="all"?"Все":access.via==="project"?"Проект":access.via==="role"?"Роль":access.how));
 }
 
 export function matrixGrid(model, term, connectorFilter, busy, set, manage) {

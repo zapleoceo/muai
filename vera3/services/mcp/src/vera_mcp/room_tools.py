@@ -147,7 +147,8 @@ async def room_post(
         room_push.schedule_push(await privacy.push_view(view))
         duet_wake.schedule_wake(view)
         await room_wake.bump(msg["to"], room=msg["room"])
-    return {**hint, "ok": True, "deduped": deduped, "message": view}
+    return {**hint, "ok": True, "deduped": deduped,
+            "message": {key: value for key, value in view.items() if key not in ("body", "truncated")}}
 
 
 async def room_inbox(

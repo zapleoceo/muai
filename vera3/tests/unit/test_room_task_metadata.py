@@ -35,7 +35,8 @@ async def test_blocked_task_metadata_correction_is_audited_without_claim_or_prog
     monkeypatch.setenv("ROOM_METADATA_ENABLED", "1")
     await r.room_task_open("T1", CLAUDE, next_action="old", project="Vera", responsible="editor", auto_pickup=True)
     await r.room_task_claim("T1", CLAUDE)
-    before = (await r.room_task_release("T1", 1, CLAUDE, status="blocked"))["task"]
+    await r.room_task_release("T1", 1, CLAUDE, status="blocked")
+    before = (await r.room_tasks())["tasks"][0]
     result = await r.room_task_metadata_correct(
         "T1", before["updated_at"], "correct coordinator assignment", DOT,
         responsible="dot", next_action="wait for evidence")

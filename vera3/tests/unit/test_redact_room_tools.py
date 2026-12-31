@@ -35,6 +35,12 @@ def masked(task: dict) -> None:
     assert task["task_id"] == TID and task["refs"][0]["ref"] == "https://x.test/a?id=1"
 
 
+def receipt(task: dict) -> None:
+    """A write answers without the texts of the card."""
+    assert "CANARY" not in str({**task, "task_id": ""}) and task["task_id"] == TID
+    assert not {"title", "note", "next_action", "last_progress_text", "refs"} & set(task)
+
+
 @pytest.mark.asyncio
 async def test_every_task_tool_masks_what_it_returns(sqlite_db):
     opened = await r.room_task_open(TID, CLAUDE, title=f"t token {GH}", project="Vera", responsible="editor", auto_pickup=True,
@@ -51,10 +57,10 @@ async def test_every_task_tool_masks_what_it_returns(sqlite_db):
         await r.room_task_state(TID, tok, CLAUDE, state="unblocked", reason="ok"),
         await room_task_wait(TID, tok, CLAUDE, until_seconds=60, reason=f"w token {GH}"),
     ):
-        masked(res["task"])
+        receipt(res["task"])
         assert res["task"]["fencing_token"] == tok
     released = await r.room_task_release(TID, tok, CLAUDE, status="open", note=f"x token {GH}")
-    masked(released["task"])
+    receipt(released["task"])
     assert released["task"]["fencing_token"] == tok
     nxt = (await r.room_task_next(CLAUDE))["task"]
     if nxt:
@@ -65,7 +71,7 @@ async def test_every_task_tool_masks_what_it_returns(sqlite_db):
 async def test_room_post_returns_masked_message_but_stores_raw(sqlite_db):
     body = f"token {GH} {UUID}"
     res = await r.room_post(body, CLAUDE, message_id="m-" + GH)
-    assert "CANARY" not in res["message"]["body"] and UUID in res["message"]["body"]
+    assert "body" not in res["message"]
     assert res["message"]["message_id"] == "m-" + GH
     again = await r.room_post(body, CLAUDE, message_id="m-" + GH)
     assert again["deduped"] is True

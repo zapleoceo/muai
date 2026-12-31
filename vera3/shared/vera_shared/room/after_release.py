@@ -11,6 +11,7 @@ from vera_shared.office.auto_release import NAME
 from vera_shared.office.pm_engine import PM
 from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 from vera_shared.room.personal import private_recipient
+from vera_shared.room.rework import asks_rework, return_for_rework
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import DONE
@@ -82,9 +83,15 @@ async def _pm_closed_release(s: AsyncSession, row: RoomTaskRow, closed: Event) -
 
 async def bring_back(s: AsyncSession, room: str, task_id: str, agent: str, fencing_token: int,
                      instance: str | None, reason: str) -> RoomTaskRow | None:
-    """Закрытую сервером карточку DOT, Дуэт или последний держатель возвращают в очередь. None: это не тот случай."""
+    """Закрытую сервером карточку DOT, Дуэт или последний держатель возвращают в очередь. None: это не тот случай.
+    С пометкой «Возврат на доработку» готовую карточку возвращает любой агент: новую на то же самое не заводят."""
     identity = await resolve_instance(s, agent, instance)
     row = await _locked(s, room, task_id)
+    if row is not None and row.status == DONE and asks_rework(reason):
+        await return_for_rework(s, row, agent=agent, text=reason)
+        await s.flush()
+        await s.refresh(row)
+        return row
     closed = await last_done_event(s, room, task_id) if row is not None and row.status == DONE else None
     if row is None or closed is None:
         return None

@@ -78,7 +78,23 @@ async def test_free_executor_takes_an_old_card_without_an_offer(sqlite_db, picku
                                       account=None, lease_seconds=600) is None
 
 
-async def test_restart_finds_the_run_instead_of_starting_another(sqlite_db, pickup) -> None:
+async def _set_limits(db) -> None:
+    window = {"window": "week", "percent_used": 96.0, "resets_at": "2999-01-01T00:00:00+00:00"}
+    async with db() as s:
+        await s.execute(update(OfficeExecutorRow).values(limits=[window]))
+
+
+async def test_no_new_run_with_less_than_five_percent_left(sqlite_db, pickup) -> None:
+    broker = FakeBroker()
+    ex = await _ready(sqlite_db, broker)
+    await _set_limits(sqlite_db)
+    await open_task(sqlite_db, "t1")
+    await ex.tick()
+    assert broker.submitted == [] and (await _task(sqlite_db)).lease_holder is None
+
+
+@pytest.mark.parametrize("low", [False, True])
+async def test_restart_finds_the_run_instead_of_starting_another(sqlite_db, pickup, low) -> None:
     _, broker = await _started(sqlite_db)
     assert len(broker.submitted) == 1
     async with sqlite_db() as s:  # процесс умер, не освободив карточку
@@ -88,6 +104,8 @@ async def test_restart_finds_the_run_instead_of_starting_another(sqlite_db, pick
     broker.projects = frozenset()  # каталог проекта занят этим же прогоном
     ex = _executor(broker)
     await ex.register()
+    if low:  # остаток меньше резерва: новых прогонов нет, начатый доводится
+        await _set_limits(sqlite_db)
     await ex.tick()
     await ex.tick()
     assert len(broker.submitted) == 1 and ex.runs[("main", "t1")].run_id == 101

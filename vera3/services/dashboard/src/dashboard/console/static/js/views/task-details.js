@@ -80,7 +80,7 @@ function serviceFacts(card, item) {
 function service(card, item) {
   const pairs = [["ID", item.task_id], ["Комната", item.room], ["Создал", agentName(card.created_by)],
     ["Сессия", item.holder?.session], ["Аккаунт", item.holder?.account], ["Заметка", card.note],
-    ["Поручение целиком", card.full_brief || item.next_step], ...serviceFacts(card, item)];
+    ["Текущий шаг целиком", (card.full_brief || item.next_step) !== card.brief && (card.full_brief || item.next_step)], ...serviceFacts(card, item)];
   return h("details", {"data-key": "service"}, h("summary", {}, "Служебное"),
     h("dl", {class: "facts", style: "margin-top:10px"},
       ...pairs.filter(([, v]) => v).flatMap(([k, v]) => [h("dt", {}, k), h("dd", {class: "faint"}, v)])),
@@ -100,5 +100,5 @@ export function taskDetails(card, item, mark) {
       item.pm_work_estimate ? fold("pm-estimate", "task-step", label("Предварительная оценка PM"),
         hoursLabel(item.pm_work_estimate.hours), item.pm_work_estimate.reason) : null,
       timeBlock(card), formers(card, item), revisions(item), taskSource(card), mark, service(card, item),
-      h("section", {}, h("h2", {}, "Ход работы"), story(card.events))));
+      h("section", {}, h("h2", {}, "История"), story(card.events))));
 }

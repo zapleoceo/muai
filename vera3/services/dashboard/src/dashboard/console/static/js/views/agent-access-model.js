@@ -36,7 +36,7 @@ export function accessOf(model, subject, connector) {
     const grant = subject.access?.[connector.id];
     if (!grant || !["none","read","write"].includes(grant.level)) return unknown;
     const {level,via=""}=grant;
-    const how = {all:"Есть доступ ко всем коннекторам", project:`Есть доступ ко всему проекту ${connector.project}`}[via] || "";
+    const how = {all:"Есть доступ ко всем коннекторам", project:`Есть доступ ко всему проекту ${connector.project}`, role:"Есть доступ по роли «Разработчик»"}[via] || "";
     return {level, via, how, change:hasRevision(subject), why:hasRevision(subject)?"":"Версия прав не получена"};
   }
   const row = model.own.get(connector.id);

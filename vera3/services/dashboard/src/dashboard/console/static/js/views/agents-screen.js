@@ -6,6 +6,7 @@ import { parseUtc } from "../format.js";
 import { patchChildren } from "../patch.js";
 import { invalidate, overviewData } from "../store.js";
 import { staleMark } from "../stale.js";
+import { scrollEnd } from "../scrolling.js";
 import { liveView } from "../view.js";
 import { agentAccessView } from "./agent-access.js";
 import { studioSourceMatrix } from "./studio-source-matrix.js";
@@ -42,11 +43,11 @@ export function agentsView(root, ctx) {
   const {open, teamData} = ctx;
   const mounted = new Map();
   let latest, expiryTimer;
-  const paint = () => patchChildren(root, [staleMark(root), ...draw(latest.data, latest.reload)].filter(Boolean));
+  const paint = () => patchChildren(root, [staleMark(root), ...draw(latest.data, latest.reload, root)].filter(Boolean));
   const redraw = () => {
     if (latest && root.isConnected) paint();
   };
-  const extras = agentExtras(() => redraw());
+  const extras = agentExtras(() => scrollEnd().then(redraw));
   const registry = promptRegistry(redraw);
   const staff = staffRegistry(redraw);
   const access = connectorAccess(redraw);
@@ -57,7 +58,7 @@ export function agentsView(root, ctx) {
   const developers=serverDevelopers();
   let rights, sources;
   function showMode(next) {
-    mode=next;
+    mode=next === "access" ? "access" : "people";
     redraw();
   }
   function modeButton(key,title) {
@@ -77,6 +78,12 @@ export function agentsView(root, ctx) {
   function go(params) {
     pending = params;
     if (!pending) return;
+    if (pending.templates || pending.mode === "templates" || pending.catalog === "templates") {
+      pending = null;
+      selection = null;
+      showMode("people");
+      return;
+    }
     if (pending.access) {
       pending=null;
       showMode("access");
@@ -154,7 +161,7 @@ export function agentsView(root, ctx) {
       dispatcherChain:!name ? null : chain === undefined ? false : chain?.name === name ? chain.steps : null,
       sniffer:extras.value("sniffer") ?? {status:extras.value("sniffer") === null ? "unavailable" : "loading"}};
   }
-  function draw(raw, reload) {
+  function draw(raw, reload, shown = null) {
     latest = { data:raw, reload };
     const data = gathered(raw);
     if (pending) queueMicrotask(() => go(pending));
@@ -219,13 +226,13 @@ export function agentsView(root, ctx) {
     return [h("div", {class:"page ag-screen ag-catalog","data-mode":mode},
       h("header",{class:"role-heading"},h("h1", {}, "Работа агентов"),counters(present),
         h("div",{class:"ag-tabs", role:"group","aria-label":"Разделы агентов"},
-          modeButton("people","Сотрудники"),modeButton("access","Доступы"),templates && modeButton("templates","Шаблоны")),
+          modeButton("people","Сотрудники"),modeButton("access","Доступы")),
         mode==="people" && createActions(data, ctx, refreshAgents),
         mode==="people" && staff.actions(current?.role)),
       extras.notes(() => view.refresh({keepInput:true})),
       h("section",{class:"am-shell ag-workspace","data-key":"people",hidden:mode!=="people",
         "data-picked":current?"yes":"no","aria-label":"Сотрудники и настройки"},
-        finder.view(selection),
+        finder.view(selection, shown),
         h("div",{class:"am-panel","data-focus":current?.stateName?"record":current?.kind},
           current && h("section",{class:"am-selection","data-key":current.id,"data-kind":current.kind,
             "aria-label":"Выбранный участник"},
@@ -238,8 +245,8 @@ export function agentsView(root, ctx) {
           h("header",{class:"am-header"},h("h2",{},current?"Активность":"Последние события"),
             (!current||current.kind==="dispatcher") && h("button",{type:"button",class:"plain",onclick:()=>open("agent-usage")},"Расходы агентов")),
           journal(items,actors,current,data,open))),
-      h("section",{"data-key":"rights",hidden:mode!=="access"},h("div",{class:"ag-access-matrices","data-draft":""})),
-      mode==="templates" && templates)];
+      mode==="people" && templates,
+      h("section",{"data-key":"rights",hidden:mode!=="access"},h("div",{class:"ag-access-matrices","data-draft":""})))];
   }
   const presenceChanged = () => {
     if (!root.isConnected) removeEventListener(PRESENCE_EVENT, presenceChanged);

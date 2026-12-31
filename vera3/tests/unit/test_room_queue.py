@@ -118,7 +118,7 @@ async def test_wait_sets_deadline_event_and_progress_clears_it(sqlite_db):
     with pytest.raises(ToolError, match="room_task_ask"):
         await r.room_task_wait("T", 1, CLAUDE, 3600, "CI is running", decision_owner="owner")
     task_ = (await r.room_task_wait("T", 1, CLAUDE, 3600, "CI is running"))["task"]
-    assert task_["waiting_reason"] == "CI is running" and task_["waiting_until"]
+    assert task_["waiting_until"] and (await by_id())["T"]["waiting_reason"] == "CI is running"
     assert (await by_id())["T"]["attention"]["state"] == "waiting"
     assert [e["kind"] for e in (await r.room_task_history("T"))["events"]][-1] == "waiting"
     await set_row("T", waiting_until=LONG_AGO)

@@ -123,7 +123,7 @@ async def test_pm_takes_a_settled_question_back(sqlite_db, engine):  # noqa: F81
     qid = await _asked(engine, WIKI)
     await pm_withdraw.intake()
     assert not _of(engine, pm_withdraw.WITHDRAW)  # nothing new on the card
-    await _said("Wiki включена, каталог отвечает.")
+    await _said("Wiki включена, каталог отвечает.", agent="owner")
     await pm_withdraw.intake()
     event, = _of(engine, pm_withdraw.WITHDRAW)
     fact, = json.loads((await pm_withdraw.prepare(event)).messages[1]["content"])["facts"]

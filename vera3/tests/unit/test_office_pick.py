@@ -63,6 +63,18 @@ def test_limits_reset_in_the_past_or_below_full_do_not_block():
                                     "resets_at": datetime(2026, 12, 19, 13)}], NOW)
 
 
+@pytest.mark.parametrize(("used", "resets", "free"), [
+    (94, "2026-12-19T13:00:00Z", True), (95, "2026-12-19T13:00:00Z", True),
+    (95.1, "2026-12-19T13:00:00Z", False), (96, "2026-12-19T13:00:00Z", False),
+    (98, "2026-12-19T11:00:00Z", True),
+])
+def test_no_new_developer_with_less_than_five_percent_left(used, resets, free):
+    window = {"window": "week", "percent_used": used, "resets_at": resets}
+    low, other = cand("a", limits=({"window": "5h", "percent_used": 1}, window)), cand("b", active_leases=1)
+    assert pick("vera", [low, other], RULE, now=NOW).executor_id == ("a" if free else "b")
+    assert not limits_exhausted("ok", [window], NOW)
+
+
 def test_rank_quality_then_price_then_load():
     picked = pick("vera", [
         cand("load", active_leases=1),
