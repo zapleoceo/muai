@@ -192,6 +192,20 @@ function segments(values) {
   return out;
 }
 
+/** Маленький график без осей для строки плитки. Пропуски остаются разрывами. */
+export function sparkline(series, max) {
+  const svg = el("svg", { class: "sparkline", viewBox: "0 0 100 24", preserveAspectRatio: "none", "aria-hidden": "true" });
+  for (const { values, color } of series) {
+    for (const part of segments(values)) {
+      const d = "M" + part.map((i) => `${(100 * i / (values.length - 1)).toFixed(1)},${(23 - 22 * Math.min(values[i], max) / max).toFixed(1)}`).join("L");
+      const line = el("path", { d: part.length > 1 ? d : `${d}h.1`, "vector-effect": "non-scaling-stroke" });
+      line.style.stroke = color;
+      svg.append(line);
+    }
+  }
+  return svg;
+}
+
 /**
  * Линии по времени. Узел постоянный: `set(spec)` перерисовывает его, не теряя фокус и открытую подсказку.
  * spec: {start, step (с), series: [{label, color, values: (number|null)[]}], max, axis: (v) => string,

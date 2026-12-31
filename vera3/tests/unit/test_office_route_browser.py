@@ -1,4 +1,4 @@
-"""Офис и каталог агентов. Свежесть, маршруты и раскрытие карточек."""
+"""Сцена virtual-office.js и каталог агентов: журнал, маршруты и приватность."""
 from __future__ import annotations
 
 import re
@@ -19,9 +19,20 @@ chromium = browser.chromium
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [390, 1280])
 async def test_office_feed_and_agent_directory(served, chromium, width):
+    journal_reads = []
+
+    async def journal(route):
+        journal_reads.append(route.request.url)
+        await route.fulfill(json={"generated_at": datetime.now(UTC).isoformat(), "items": [{
+            "id": "D-transfer", "room": "main", "task_id": "FIXTURE-SAME",
+            "title": "WORK_ROW_SENTINEL", "kind": "handoff_accept", "label": "Передача подтверждена",
+            "agent": "codex", "at": datetime.now(UTC).isoformat(),
+        }]})
+
     page, errors = await _open(chromium, served, width, {
         "inbox_error": False, "undecided": 14, "pending_undecided": 3, "waiting_decision": 11, "scope_board": True,
         "new_event": {"id": "w", "task_id": "FIXTURE-SAME", "title": "WORK_ROW_SENTINEL"},
+        "routes": {"**/console/api/activity": journal},
     })
     try:
         office = page.locator("#launcher .vo-office")
@@ -32,22 +43,40 @@ async def test_office_feed_and_agent_directory(served, chromium, width):
         await expect(entry).to_contain_text("Ждут решения: 11")
         await expect(office.locator(".vo-hall h3 strong")).to_have_text("2")
         await expect(office.locator("[data-vo-station=finance]")).to_be_visible()
-        await expect(office.locator(".vo-bus .vo-feed button").first).to_contain_text("передал")
-        await expect(office.locator(".vo-bus .vo-feed button").first).to_contain_text("WORK_ROW_SENTINEL")
+        await expect(office.locator(".vo-bus, .vo-feed")).to_have_count(0)
+        assert journal_reads == []
+        events = office.locator("[data-vo-control=events]")
+        await events.click()
+        panel = office.locator("#vo-dept-detail")
+        await expect(panel.locator("h4")).to_have_text("События задач")
+        event = panel.locator(".vo-card", has_text="WORK_ROW_SENTINEL")
+        await expect(event).to_have_count(1)
+        await expect(event).to_contain_text("Передача подтверждена")
+        assert len(journal_reads) == 1
+        await event.click()
+        await page.wait_for_url("**/#task:main:FIXTURE-SAME")
+        await expect(page.locator("[data-card='task:main:FIXTURE-SAME']")).to_be_visible()
+        await page.locator(".inspector[open]").get_by_label("Закрыть карточку").click()
+        await page.evaluate("location.hash='summary'")
+        await browser.window(page, "office").wait_for(state="hidden")
+        await office.locator("[data-vo-control=department-close]").click()
+        await expect(events).to_be_focused()
         # Одинаковый номер в двух комнатах не даёт доступа ко второй карточке.
         shared = office.locator('[data-vo-card="FIXTURE-SAME"]')
         await expect(shared).to_have_count(1)
         await expect(shared).to_have_attribute("title", re.compile(r"^main .*WORK_ROW_SENTINEL"))
         await expect(office.locator("[data-place=finance] [data-vo-card]")).to_have_count(0)
         await expect(office.locator('[data-vo-card="FIXTURE-DUET"]')).to_have_count(0)
-        await office.locator(".vo-person", has_text="WORK_ROW_SENTINEL").click()
+        await office.locator(".vo-desks li", has=page.locator(
+            '[data-vo-card="FIXTURE-SAME"]',
+        )).locator(".vo-person").click()
         await expect(office.locator("#vo-dept-detail .vo-card")).to_contain_text("WORK_ROW_SENTINEL")
         await office.locator("[data-vo-control=department-close]").click()
         assert await browser.no_sideways_scroll(page)
         await browser.shot(page, f"office-route-{width}-launcher")
 
         await expect(office.locator("[data-vo-station=finance] .vo-plaque strong")).to_have_text("0")
-        shared_html = await office.locator(".vo-bus, .vo-card-numbers").evaluate_all(
+        shared_html = await office.locator(".vo-card-numbers").evaluate_all(
             "nodes => nodes.map(node => node.outerHTML).join('')")
         assert "PERSONAL_ROW_SENTINEL" not in shared_html and "other-fixture" not in shared_html
         await page.evaluate("location.hash='agents-live'")
@@ -214,7 +243,10 @@ async def test_waiting_count_includes_hidden_card_but_public_list_does_not(serve
         # Владелец видит все шесть, в том числе личную. Общая карта получает лишь её вклад в счётчик.
         await expect(office.locator(".vo-card > span")).to_have_text([item["title"] for item in [*wanted, private]])
         await expect(office.locator('[data-vo-card="WAIT_PRIVATE"]')).to_have_count(0)
-        assert "WAIT_PRIVATE" not in await office.locator(".vo-bus").inner_html()
+        await expect(office.locator(".vo-bus, .vo-feed")).to_have_count(0)
+        projection = await office.locator(".vo-card-numbers").evaluate_all(
+            "nodes => nodes.map(node => node.outerHTML).join('')")
+        assert "WAIT_PRIVATE" not in projection
         # Изолированная проверка модуля общих маршрутов и его публичной проекции.
         public_list = await page.evaluate("""async items => {
             const {officeRoute} = await import('./static/js/shell/office-route.js');
@@ -267,20 +299,17 @@ async def test_shared_route_uses_privacy_mark_in_server_projection(served, chrom
         public_link = office.locator(f'[data-vo-card="{public}"]')
         await expect(public_link).to_have_attribute("aria-label", re.compile("PUBLIC_ROUTE_SENTINEL"))
         await expect(office.locator(f'[data-vo-card="{private}"]')).to_have_count(0)
-        bus = office.locator(".vo-bus")
-        public_transfer = bus.get_by_role("button").filter(has_text="PUBLIC_ROUTE_SENTINEL")
-        await expect(public_transfer).to_have_count(1)
-        projection = await office.locator(".vo-bus, .vo-card-numbers").evaluate_all(
+        await expect(office.locator(".vo-bus, .vo-feed")).to_have_count(0)
+        projection = await office.locator(".vo-card-numbers").evaluate_all(
             "nodes => nodes.map(node => node.outerHTML).join('')")
         for hidden in ("PRIVATE_ROUTE_SENTINEL", private, "private-seat"):
             assert hidden not in projection
-        for link in (public_link, public_transfer):
-            await link.click()
-            await page.wait_for_url(f"**/#task:main:{public}")
-            await expect(page.locator(f"[data-card='task:main:{public}']")).to_be_visible()
-            await page.locator(".inspector[open]").get_by_label("Закрыть карточку").click()
-            await page.evaluate("location.hash='summary'")
-            await browser.window(page, "office").wait_for(state="hidden")
+        await public_link.click()
+        await page.wait_for_url(f"**/#task:main:{public}")
+        await expect(page.locator(f"[data-card='task:main:{public}']")).to_be_visible()
+        await page.locator(".inspector[open]").get_by_label("Закрыть карточку").click()
+        await page.evaluate("location.hash='summary'")
+        await browser.window(page, "office").wait_for(state="hidden")
 
         await page.evaluate("location.hash='agents-live'")
         agents = browser.window(page, "team")

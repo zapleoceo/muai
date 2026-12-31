@@ -230,16 +230,26 @@ export function balanceLines(report, ctx = {}) {
   const root = h("section", {class:"fin-card fin-lines", "aria-label":"Остатки счетов"});
   const title = h("h2", {}, "Динамика баланса");
   if (ctx.now) root.append(ctx.now);
+  if (ctx.centered) root.append(ctx.centered);
+  const history = h("details", {class:"fin-history-detail", "data-key":"fin-balance-history",
+    open:Boolean(ctx.historyState?.open)}, h("summary", {}, "Историческая детализация"));
+  history.ontoggle = () => { if (ctx.historyState) ctx.historyState.open = history.open; };
+  root.append(history);
+  const connect = book => {
+    if (ctx.centered) ctx.centered.onAccounts = roster => { if (root.isConnected) book.setRoster(roster); };
+    return book;
+  };
   if (!Object.values(currencies).some(c => c.lines && [...c.lines.accounts.flatMap(a => a.runs), ...c.lines.total].length)) {
-    root.append(portfolio(report, () => {}).list, h("p", {class:"fin-note"}, "Остатков пока нет."));
+    history.append(connect(portfolio(report, () => {}, ctx.centered?.accountRoster)).list,
+      h("p", {class:"fin-note"}, "Остатков пока нет."));
     return root;
   }
   const main = h("div", {class:"fin-totals"}), extra = h("div", {class:"fin-totals-extra"});
-  const book = portfolio(report, () => {
+  const book = connect(portfolio(report, () => {
     compare = false;
     comparison.setAttribute("aria-pressed", "false");
     redrawMain();
-  });
+  }, ctx.centered?.accountRoster));
   function redrawMain() {
     const period = bar.period();
     main.replaceChildren(compare ? totalsChart(report, period) : usdBalanceChart(report, period, chart, book.selected()),
@@ -261,6 +271,6 @@ export function balanceLines(report, ctx = {}) {
   showExtra();
   const panel = h("div", {class:"fin-trend"}, h("header", {class:"fin-balance-header"}, title, bar.group),
     bar.range, main, more);
-  root.append(h("div", {class:"fin-portfolio"}, panel, book.list), extra);
+  history.append(h("div", {class:"fin-portfolio"}, panel, book.list), extra);
   return root;
 }

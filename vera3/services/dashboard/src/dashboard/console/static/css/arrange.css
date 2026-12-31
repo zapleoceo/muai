@@ -1,6 +1,9 @@
 /* Перестановка значков дока и блоков рабочего стола (`js/shell/arrange.js`). */
 .desktop .desk-grid.arranged :is(.desk-metrics, .desk-sla, .server-load) { grid-row:auto; grid-column:1/-1; }
-.desktop .desk-grid.arranged .desk-sla { justify-self:start; width:min(100%,360px); }
+.desktop .desk-grid.arranged :is(.desk-sla, .server-load) { grid-column:auto; justify-self:start; width:min(100%,338px); }
+@media(min-width:1160px) {
+  .desktop .desk-grid.arranged :is(.desk-metrics, .desk-sla, .server-load) { grid-column:auto; justify-self:stretch; width:auto; }
+}
 .desk-grid :is(.desk-metrics, .desk-sla, .server-load) :is(header, summary, .desk-metric) { cursor:grab; }
 .desk-grid { reading-flow:grid-rows; }
 /* Обход по Tab повторяет порядок на экране (Chromium; в других браузерах порядок прежний). */

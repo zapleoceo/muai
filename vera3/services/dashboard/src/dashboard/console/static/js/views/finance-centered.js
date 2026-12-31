@@ -75,6 +75,11 @@ function choices(title, key, options, selected) {
       h("input", {type:"checkbox",name:key,value:id,checked:selected.includes(id)}), text))));
 }
 
+/** One chart and one filter state for Balance and Calendar, not two background reads. */
+export function centeredBalance(state, finance) {
+  return state.centered ??= financeCentered(finance);
+}
+
 /** A read-only chart kept beside the existing calendar and journal. */
 export function financeCentered(finance) {
   const root = h("section", {class:"fin-card fin-centered", "aria-label":"История и прогноз баланса"});
@@ -127,7 +132,7 @@ export function financeCentered(finance) {
       const amount = partial ? part.actual[i] : data.actual[i];
       const now = i === data.radius ? " · сегодня" : "";
       const text = p ? (p.center == null ? "Прогноз недоступен" :
-        `${value(p.center,unit)} · диапазон ${value(p.low,unit)} — ${value(p.high,unit)}`) : value(amount,unit);
+        value(p.center,unit)+(Number(p.low)===Number(p.high) ? "" : ` · диапазон ${value(p.low,unit)} — ${value(p.high,unit)}`)) : value(amount,unit);
       const coverage = partial
         ? `Известная часть · ${part.count} из ${data.coverage.selected} счетов · `
         : "";
@@ -159,7 +164,7 @@ export function financeCentered(finance) {
       h("p",{class:"fin-note"},coverage+"."),
       h("p",{class:"fin-note"},
         (selected.currency==="ALL" ? "Общий график пересчитан по последним сохранённым курсам. " : "")+
-        "Прогноз учитывает только известные планы и исторические оценки. Пробелы баланса и курсов оставлены на графике."));
+        "Прогноз учитывает известные планы и оценки. Ориентировочная сумма, заданная вами без диапазона, показана одной линией. Пробелы баланса и курсов оставлены на графике."));
     move(index);
   }
 
@@ -175,6 +180,8 @@ export function financeCentered(finance) {
       if (data.account_filter) selected.account = data.account_filter;
       controls(data.accounts);
       draw(data);
+      root.accountRoster = data.accounts;
+      root.onAccounts?.(data.accounts);
       status.textContent = "";
       content.hidden = false;
     } catch {

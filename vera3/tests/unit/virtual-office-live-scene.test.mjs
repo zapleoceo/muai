@@ -24,9 +24,35 @@ test("card numbers require the exact permitted room and preserve the click targe
   const opened=[],cards=[card("main","42"),card("private","42"),card("main","<script>")];
   const node=cardNumbers(cards,(...target)=>opened.push(target),[{room:"main",task_id:"42"}]);
   const buttons=walk(node).filter(n=>n.tag==="button");
-  assert.equal(buttons.length,1); assert.equal(buttons[0].textContent,"42");
+  assert.equal(buttons.length,1); assert.equal(buttons[0].textContent,"42Старт —Прогноз —");
   buttons[0].onclick(); assert.deepEqual(opened,[["main","42"]]);
   assert.equal(cardNumbers(cards,()=>{}).textContent,"");
+});
+
+test("card numbers and times follow the board without changing the authorized action",async()=>{
+  const {cardView}=await import(root+"virtual-office-model.js");
+  const opened=[], item={room:"main",task_id:"synthetic-task",task_number:73,title:"Синтетическое поручение",
+    board_stage:"work",state:"in_progress",held_since:"2026-12-31T12:00:00",forecast_at:"2027-01-01T01:00:00Z"};
+  const routes=[{room:item.room,task_id:item.task_id}];
+  const draw=row=>walk(cardNumbers([cardView(row)],(...target)=>opened.push(target),routes)).find(n=>n.tag==="button");
+  const first=draw(item), times=walk(first).filter(n=>n.tag==="time");
+  assert.equal(first.children[0].textContent,"№73");
+  assert.deepEqual(times.map(n=>n.dateTime),["2026-12-31T12:00:00.000Z","2027-01-01T01:00:00.000Z"]);
+  assert.doesNotMatch(first.textContent,/Синтетическое поручение|В работе/);
+  assert.match(first.title,/^main №73 ·/);
+  assert.match(first.title,/Синтетическое поручение/);
+  assert.match(first.attributes["aria-label"],/Синтетическое поручение/);
+  assert.match(first.attributes["aria-label"],/Старт/);
+  first.onclick(); assert.deepEqual(opened,[[item.room,item.task_id]]);
+  const updated=draw({...item,forecast_at:"2027-01-01T02:00:00Z"});
+  assert.equal(updated.attributes["data-key"],first.attributes["data-key"]);
+  assert.equal(walk(updated).filter(n=>n.tag==="time")[1].dateTime,"2027-01-01T02:00:00.000Z");
+  const missing=draw({...item,task_number:-1,held_since:"bad",forecast_at:null,
+    created_at:item.held_since,waiting_until:item.forecast_at,remaining_hours:1});
+  assert.equal(missing.children[0].textContent,item.task_id);
+  assert.equal(walk(missing).filter(n=>n.tag==="time").length,0);
+  assert.match(missing.textContent,/Старт —Прогноз —/);
+  assert.equal(cardNumbers([cardView(item)],()=>{},[{room:"private",task_id:item.task_id}]).textContent,"");
 });
 
 test("number stacks stay bounded and expose authorized incoming event actions",()=>{
@@ -103,4 +129,97 @@ test("owner waiting counts and shared projections keep the same stages with dist
   assert.deepEqual(shared.filter(c=>c.public_route).map(c=>c.task_id),visible.map(c=>c.task_id));
   const numbers=cardNumbers(owner,()=>{},visible.map(c=>c.public_route));
   assert.doesNotMatch(numbers.textContent,/PRIVATE/);
+});
+
+
+test("board flights follow corridors in both directions and suppress blocked paths",()=>{
+  const box={left:0,top:0,width:360,height:200};
+  const node=(left,top,width,height)=>{
+    const n={dataset:{},contains:()=>false,getBoundingClientRect:()=>({left,top,width,height,right:left+width,bottom:top+height})};
+    n.closest=()=>n;
+    return n;
+  };
+  const from=node(20,40,40,60),to=node(280,40,40,60),wall=node(130,0,40,120);
+  let frames=[];
+  Element.prototype.animate=function(points){frames.push(points);return {};};
+  try {
+    const scene={getBoundingClientRect:()=>box,querySelectorAll:()=>[from,to,wall]};
+    const air=flights(scene,()=>false);
+    air.play([{from,to,text:"42"},{from:to,to:from,text:"43"}]);
+    assert.equal(frames.length,2);
+    for(const path of frames) {
+      assert.equal(path[0].offset,0);
+      assert.equal(path.at(-1).offset,1);
+      const points=path.map(f=>[...f.transform.matchAll(/translate\((-?[\d.]+)px,(-?[\d.]+)px\)/g)][0].slice(1).map(Number));
+      assert.ok(points.some(p=>p[1]===128));
+      for(let i=1;i<points.length;i++)
+        assert.ok(points[i][0]===points[i-1][0]||points[i][1]===points[i-1][1]);
+    }
+    frames=[];
+    wall.getBoundingClientRect=()=>({left:130,top:-10,right:170,bottom:210,width:40,height:220});
+    air.play([{from,to,text:"44"}]);
+    assert.equal(frames.length,0);
+    assert.equal(to.dataset.arrived,"");
+  } finally {delete Element.prototype.animate;}
+});
+
+
+test("development groups require confirmed presence and keep cards and seat actions",()=>{
+  const stations=Object.fromEntries(["in","dispatch","pm","queue","check","release","finance","vera","watch"]
+    .map(id=>[id,{id,count:0,state:"free",word:"на связи"}]));
+  const people=Array.from({length:5},(_,i)=>person(i));
+  people[2].cards=[card("main","42")];
+  people[3].busy=true;
+  const sessions=[
+    {id:people[0].id,live:true,state:"free",sleeping:true},
+    {id:people[1].id,live:false,state:"unknown",sleeping:false},
+    {id:people[2].id,live:true,state:"work",sleeping:true},
+    {id:people[3].id,live:true,state:"work",sleeping:true},
+    {id:people[4].id,live:true,state:"unknown",sleeping:true},
+  ];
+  const clicked=[], on={now:Date.now(),nameOf:()=>"",open:()=>{},
+    openPerson:(id,node)=>clicked.push([id,node]),openTask:()=>{},routes:[{room:"main",task_id:"42"}]};
+  const draw=rows=>sceneView({stations,people,sessions:rows,known:true,loading:false,empty:null},on)
+    .find(node=>node.className==="vo-hall");
+  const before=JSON.stringify({people,sessions});
+  const hall=draw(sessions), list=walk(hall).find(node=>node.className==="vo-desks");
+  const seats=list.children.filter(node=>node.attributes["data-seat"]);
+  assert.equal(seats.length,5);
+  assert.deepEqual(seats.map(node=>[node.attributes["data-key"],node.attributes["data-presence"]]),[
+    [people[2].id,"awake"],[people[3].id,"awake"],[people[0].id,"sleep"],
+    [people[1].id,"unknown"],[people[4].id,"unknown"],
+  ]);
+  const button=walk(seats[2]).find(node=>node.className==="vo-person");
+  button.onclick({currentTarget:button});
+  assert.deepEqual(clicked,[[people[0].id,button]]);
+  assert.equal(walk(hall).filter(node=>node.attributes["data-vo-card"]==="42").length,1);
+  assert.equal(JSON.stringify({people,sessions}),before);
+  const lost=walk(draw([])).filter(node=>node.attributes["data-presence"]);
+  assert.ok(lost.every(node=>node.attributes["data-presence"]==="unknown"));
+  const waking=walk(draw(sessions.map(row=>({...row,sleeping:false,state:"work"}))))
+    .find(node=>node.attributes["data-key"]===people[0].id);
+  assert.equal(waking.attributes["data-presence"],"awake");
+  assert.equal(waking.attributes["data-seat"],seats[2].attributes["data-seat"]);
+});
+
+
+test("an unknown presence group preserves the last trace instead of replacing participant facts",()=>{
+  const now=Date.now();
+  const member={...person(0),known:{board:true,agents:true,overview:true},seenAt:now-60000};
+  const stations=Object.fromEntries(["in","dispatch","pm","queue","check","release","finance","vera","watch"]
+    .map(id=>[id,{id,count:0,state:"free",word:"на связи"}]));
+  const on={now,nameOf:()=>"",open:()=>{},openPerson:()=>{},openTask:()=>{}};
+  const draw=loading=>sceneView({stations,people:[member],known:true,loading,empty:null},on)
+    .find(node=>node.className==="vo-hall");
+  const hall=draw(false);
+  assert.match(walk(hall).find(node=>node.className==="vo-group-title").textContent,/Состояние неизвестно/);
+  const seat=walk(hall).find(node=>node.attributes["data-seat"]);
+  assert.equal(seat.attributes["data-presence"],"unknown");
+  const state=walk(seat).find(node=>node.className==="vo-current-state");
+  assert.match(state.textContent,/был на связи/);
+  assert.doesNotMatch(state.textContent,/неизвестно/i);
+  const button=walk(seat).find(node=>node.className==="vo-person");
+  assert.equal(button.attributes["data-state"],"unknown");
+  assert.doesNotMatch(button.textContent,/неизвестно/i);
+  assert.equal(walk(draw(true)).filter(node=>node.className==="vo-group-title").length,0);
 });

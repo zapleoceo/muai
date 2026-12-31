@@ -100,6 +100,7 @@ export function financeView(root) {
     s.unified=await finance("/overview");
     s.filters.failed=false;
     if(s.tab==="home"&&!s.editing) preserve(page,draw);
+    await s.centered?.reload();
   }
   function draw(){
     if (s.editing || !s.data) return;
@@ -128,7 +129,8 @@ export function financeView(root) {
       s.staleOverview=!overview&&background&&Boolean(s.unified);
       s.unified=overview || (background ? s.unified : null);
       s.filters.failed=false;
-      s.calendar?.view.reload();
+      // The same centered chart belongs to both tabs; a calendar reload already refreshes it.
+      if(s.calendar) s.calendar.view.reload(); else s.centered?.reload();
       s.data={...result,balances,bybit};s.month=result.month;s.broker=null;s.sourceError="";s.drafts=null;s.attached={};s.next=null;
       s.busy=false;s.seen.clear();s.signatures.clear();
       if(background&&s.primary==="unresolved") loadQueue(s,act);

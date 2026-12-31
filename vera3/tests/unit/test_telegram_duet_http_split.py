@@ -92,6 +92,7 @@ def test_the_http_addresses_are_the_same():
 
 def test_each_operation_keeps_its_request_model_and_limits():
     assert duet_requests.MODELS == {
+        "scheduled": duet_requests.Scheduled,
         "chats": duet_requests.Chats, "history": duet_requests.History,
         "search": duet_requests.Search, "prepare": duet_requests.Prepare,
         "status": duet_requests.Status, "check": duet_check.CheckSend, "file": duet_file.ReadFile,

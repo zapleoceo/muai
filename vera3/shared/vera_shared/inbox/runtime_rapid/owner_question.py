@@ -12,6 +12,7 @@ from vera_shared.inbox.clarification import (
 )
 from vera_shared.inbox.policy import confidence_threshold
 from vera_shared.inbox.read_policy import Row
+from vera_shared.inbox.runtime_rapid import owner_reply
 from vera_shared.ingest.envelope import parse_content
 from vera_shared.office import decision_kind
 from vera_shared.timeutil import utc_naive_now
@@ -39,6 +40,9 @@ async def enqueue(db: AsyncSession, row: Row, result: Row) -> bool:
         or not isinstance(question, str)
         or not parse_content(row.get("content") or "").body.strip()
     ):
+        return False
+    if reply := await owner_reply.find(db, row):
+        result["_owner_reply_event"] = reply
         return False
     delivery = _delivery(row, {**result, "route": "ask", "review": False}, question)
     if not delivery or not decision_context(delivery.get("owner_context"), question):

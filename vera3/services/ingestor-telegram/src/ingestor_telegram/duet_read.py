@@ -11,7 +11,14 @@ from vera_shared.db.duet_grants import DuetGrant
 from ingestor_telegram import duet_dialogs as telegram
 from ingestor_telegram import duet_file, duet_own, duet_send_state
 from ingestor_telegram.duet_pages import DialogPages
-from ingestor_telegram.duet_requests import Chats, History, Prepare, Search, Status
+from ingestor_telegram.duet_requests import (
+    Chats,
+    History,
+    Prepare,
+    Scheduled,
+    Search,
+    Status,
+)
 
 
 async def answer(client: TelegramClient, args: BaseModel, pages: DialogPages,
@@ -20,6 +27,8 @@ async def answer(client: TelegramClient, args: BaseModel, pages: DialogPages,
     if isinstance(args, Chats):
         result = await telegram.dialogs(pages, owner, grant, args.limit, args.after_chat_id,
                                         args.query, args.cursor)
+    elif isinstance(args, Scheduled):
+        result = await telegram.scheduled(client, args.chat_id)
     elif isinstance(args, Search):
         result = await telegram.search(pages, owner, grant, args.query, args.chat_id,
                                        args.limit, args.cursor)

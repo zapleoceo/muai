@@ -19,7 +19,7 @@ DIRECT = "telegram:send.direct"
 # Rules change how incoming messages are handled (even sent to a model): own checkbox.
 RULES = "telegram:rules"
 SCOPES = [READ, SEARCH, SEND, DIRECT, RULES]
-OPERATIONS = {"chats": READ, "history": READ, "search": SEARCH, "prepare": SEND, "status": SEND,
+OPERATIONS = {"scheduled": READ, "chats": READ, "history": READ, "search": SEARCH, "prepare": SEND, "status": SEND,
               "upload_part": SEND, "check": SEND, "send_direct": DIRECT, "file": READ}
 
 # The MCP hub reaches the same connector for these agents through the trusted
@@ -28,7 +28,7 @@ HUB_REALM = "telegram_hub"
 HUB_PATH = "/mcp/telegram-hub"
 HUB_FAMILY = "hub:"
 HUB_AGENTS = frozenset({ACTOR, "dot"})
-HUB_OPERATIONS = ("chats", "history", "search", "prepare", "status", "check", "file", "upload_part")
+HUB_OPERATIONS = ("scheduled", "chats", "history", "search", "prepare", "status", "check", "file", "upload_part")
 HUB_SCOPES = (READ, SEARCH, SEND)
 # The weekly BEER AI post: its own agent, only a photo post and the status of it. The userbot
 # (duet_standing) also limits the chats and the arguments. Not in HUB_AGENTS on purpose.

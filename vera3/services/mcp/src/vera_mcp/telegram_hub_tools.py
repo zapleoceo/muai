@@ -35,7 +35,7 @@ from vera_mcp.telegram_tools import (
     userbot_client,
 )
 
-TOOLS = ("telegram_chats", "telegram_history", "telegram_search", "telegram_send_prepare",
+TOOLS = ("telegram_scheduled", "telegram_chats", "telegram_history", "telegram_search", "telegram_send_prepare",
          "telegram_send_check", "telegram_send_status", "telegram_file", "telegram_upload_part")
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Note = Annotated[str, Field(max_length=300)]
@@ -93,6 +93,11 @@ async def telegram_chats(ctx: Context, limit: Page = 30, after_chat_id: Peer | N
     and omit after_chat_id. On restart discard the cursor. Live order can change between pages."""
     return await _call(ctx, "chats", limit=limit, after_chat_id=after_chat_id, query=query,
                        cursor=cursor)
+
+
+async def telegram_scheduled(ctx: Context, chat_id: Peer) -> dict[str, Any]:
+    """Read the native Telegram scheduled queue for an existing dialog, including pending IDs and UTC times."""
+    return await _call(ctx, "scheduled", chat_id=chat_id)
 
 
 async def telegram_history(ctx: Context, chat_id: Peer, limit: Page = 30,
@@ -182,7 +187,7 @@ async def telegram_file(ctx: Context, chat_id: Peer, message_id: MessageId,
 
 def register_telegram_hub_tools(server: Any) -> None:
     for tool in (telegram_chats, telegram_history, telegram_search, telegram_send_status,
-                 telegram_file):
+                 telegram_file, telegram_scheduled):
         server.tool(annotations=ToolAnnotations(readOnlyHint=True))(tool)
     for tool in (telegram_upload_part, telegram_send_prepare):
         server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))(tool)

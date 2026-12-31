@@ -1,33 +1,46 @@
 """One Office plan keeps real card links, adapts the room and exposes factual states."""
 from __future__ import annotations
 
+import re
+
 import pytest
 import test_virtual_office_browser as office_fixture
-from playwright.async_api import expect
+from playwright.async_api import Browser, expect
 
 served = office_fixture.served
 chromium = office_fixture.chromium
 pytestmark = pytest.mark.asyncio
 
 
-@pytest.mark.parametrize("width", [375, 768, 1280])
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
 async def test_single_plan_room_growth_links_and_visible_states(served, chromium, width):
     page, errors = await office_fixture._open(
         chromium, served, width, {"inbox_error": False, "scope_board": True},
     )
     try:
         office = page.locator("#launcher .vo-office")
-        await expect(office.locator(".vo-scene .vo-bus")).to_be_visible()
+        await expect(office.locator(".vo-bus, .vo-feed")).to_have_count(0)
+        await expect(office.locator("[data-vo-control=events]")).to_be_visible()
+        for selector in (".vo-scene", ".vo-desks", ".vo-service"):
+            assert await office.locator(selector).evaluate(
+                "el => parseFloat(getComputedStyle(el).rowGap) >= 48"
+            )
         await expect(office.locator(".or-live, .vo-side")).to_have_count(0)
         await expect(office.locator(".vo-sla")).to_contain_text("SLA")
         await expect(office.locator("[data-vo-card='FIXTURE-SAME']")).to_have_count(1)
         await expect(office.locator("[data-vo-card='FIXTURE-DUET']")).to_have_count(0)
         await expect(office.locator("[data-vo-station=dispatch] .vo-furniture")).to_be_visible()
         assert await office.locator(".vo-scene").evaluate(
-            "el => getComputedStyle(el).gridTemplateAreas.includes('bus')"
+            "el => !getComputedStyle(el).gridTemplateAreas.includes('bus')"
         )
         await expect(office.locator(".vo-hall .vo-current").first).to_be_visible()
         assert await office_fixture.browser.no_sideways_scroll(page)
+        events = office.locator("[data-vo-control=events]")
+        await events.click()
+        await expect(office.locator("#vo-dept-detail h4")).to_have_text("События задач")
+        await expect(events).to_have_attribute("aria-expanded", "true")
+        await events.click()
+        await expect(events).to_be_focused()
         await office.locator("[data-vo-card='FIXTURE-SAME']").click()
         await page.wait_for_url("**/#task:main:FIXTURE-SAME")
 
@@ -65,6 +78,134 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
         assert result["above"] and result["word"] == "неизвестно"
         assert result["clicks"] == ["person-0", ["main", "REAL-42"]]
         assert result["nested"] == 0
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
+async def test_presence_groups_keep_focus_and_compact_only_confirmed_sleep(
+    served: str, chromium: Browser, width: int,
+) -> None:
+    page, errors = await office_fixture._open(
+        chromium, served, width, {"inbox_error": False, "scope_board": True},
+    )
+    try:
+        result = await page.evaluate("""async () => {
+          const {sceneView} = await import('./static/js/shell/virtual-office-scene.js');
+          const {patchChildren} = await import('./static/js/patch.js');
+          const host=document.createElement('section'); host.className='vo-office';
+          const floor=document.createElement('div'); floor.className='vo-scene'; host.append(floor);
+          document.body.replaceChildren(host);
+          const stations=Object.fromEntries(['in','dispatch','pm','queue','check','release','finance','vera','watch']
+            .map(id=>[id,{id,count:0,state:'free',word:'на связи'}]));
+          const people=Array.from({length:3},(_,n)=>({id:'person-'+n,actor:{agent:'codex',session:'session-'+n},
+            name:'Исполнитель '+n,model:'gpt-test',cards:[],state:'free',word:'свободен',
+            known:{board:true,agents:true,overview:true},problems:[]}));
+          const on={now:Date.now(),nameOf:()=>'',open:()=>{},openPerson:()=>{},openTask:()=>{}};
+          const draw=sessions=>patchChildren(floor,sceneView({stations,people,sessions,known:true,
+            loading:false,empty:null},on),true);
+          const sessions=people.map((p,i)=>({id:p.id,live:i!==2,state:i===2?'unknown':'free',sleeping:i===0}));
+          draw(sessions);
+          const button=floor.querySelector('[data-vo-person="person-0"]');
+          const sleeper=button.getBoundingClientRect().height;
+          const awake=floor.querySelector('[data-vo-person="person-1"]').getBoundingClientRect().height;
+          button.focus();
+          draw(sessions.map(s=>({...s,sleeping:false,state:'work'})));
+          const preserved=document.activeElement===button && button.isConnected;
+          const expanded=button.getBoundingClientRect().height>sleeper;
+          draw([]);
+          return {sleeper,awake,preserved,expanded,
+            unknown:floor.querySelectorAll('[data-presence="unknown"]').length,
+            asleep:floor.querySelectorAll('[data-presence="sleep"]').length,
+            overflow:document.documentElement.scrollWidth>innerWidth};
+        }""")
+        assert result["sleeper"] < result["awake"]
+        assert result["preserved"] and result["expanded"]
+        assert result["unknown"] == 3 and result["asleep"] == 0
+        assert not result["overflow"] and not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
+@pytest.mark.parametrize("reduced", [False, True])
+async def test_production_corridors_connect_real_trays(
+    served: str, chromium: Browser, width: int, reduced: bool,
+) -> None:
+    page, errors = await office_fixture._open(
+        chromium, served, width, {"inbox_error": False, "scope_board": True},
+    )
+    try:
+        await page.emulate_media(reduced_motion="reduce" if reduced else "no-preference")
+        await expect(page.locator("#launcher .vo-scene [data-tray=out]").first).to_be_visible()
+        result = await page.evaluate("""async () => {
+          const {sceneCorridor} = await import('./static/js/shell/virtual-office-routing.js');
+          const scene=document.querySelector('#launcher .vo-scene');
+          const box=scene.parentElement.getBoundingClientRect();
+          const seats=[...scene.querySelectorAll('[data-seat]')].filter(n=>
+            n.querySelector('[data-tray=out]')?.getBoundingClientRect().width>0);
+          const centre=n=>{
+            const r=n.getBoundingClientRect();
+            return [(r.left+r.right)/2-box.left,(r.top+r.bottom)/2-box.top];
+          };
+          const missing=[],lengths=[];
+          for(const a of seats)for(const b of seats) {
+            if(a===b)continue;
+            const source=a.querySelector('[data-tray=out]'),target=b.querySelector('[data-tray=in]');
+            const from=centre(source),to=centre(target);
+            const path=sceneCorridor(scene,box,from,to,source,target);
+            if(!path)missing.push([a.dataset.seat,b.dataset.seat]);
+            else lengths.push({distance:path.distance,direct:Math.abs(from[0]-to[0])+Math.abs(from[1]-to[1])});
+          }
+          return {seats:seats.length,missing,lengths,
+            gap:parseFloat(getComputedStyle(scene).rowGap),
+            scenes:document.querySelectorAll('#launcher .vo-scene').length};
+        }""")
+        assert result["scenes"] == 1 and result["seats"] >= 6
+        assert result["gap"] >= 32
+        assert result["missing"] == []
+        assert all(p["distance"] >= p["direct"] - 0.01 for p in result["lengths"])
+        assert await office_fixture.browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
+async def test_card_timing_refresh_keeps_keyboard_focus_and_exact_action(
+    served: str, chromium: Browser, width: int,
+) -> None:
+    page, errors = await office_fixture._open(
+        chromium, served, width, {"inbox_error": False, "scope_board": True},
+    )
+    try:
+        await page.evaluate("""async () => {
+          const {cardView}=await import('./static/js/shell/virtual-office-model.js');
+          const {cardNumbers}=await import('./static/js/shell/virtual-office-details.js');
+          const {patchChildren}=await import('./static/js/patch.js');
+          const host=document.createElement('section'); host.className='vo-office';
+          host.id='timing-fixture'; document.body.replaceChildren(host);
+          const item={room:'main',task_id:'D-synthetic',task_number:73,title:'Синтетическое поручение',
+            board_stage:'work',state:'in_progress',held_since:'2026-12-31T12:00:00',
+            forecast_at:'2027-01-01T01:00:00Z'};
+          window.timingClicks=[];
+          window.timingDraw=forecast=>{
+            patchChildren(host,[cardNumbers([cardView({...item,forecast_at:forecast})],
+              (...target)=>window.timingClicks.push(target),[{room:item.room,task_id:item.task_id}])],true);
+          };
+          window.timingDraw(item.forecast_at);
+        }""")
+        card = page.locator("#timing-fixture [data-vo-card]")
+        await expect(card).to_have_accessible_name(re.compile("№73.*Синтетическое поручение.*Старт.*прогноз"))
+        await card.focus()
+        await page.evaluate("window.timingDraw('2027-01-01T02:00:00Z')")
+        await expect(card).to_be_focused()
+        await expect(card.locator("time").nth(1)).to_have_attribute("datetime", "2027-01-01T02:00:00.000Z")
+        await expect(card).not_to_contain_text("Синтетическое поручение")
+        assert await office_fixture.browser.no_sideways_scroll(page)
+        await card.press("Enter")
+        assert await page.evaluate("window.timingClicks") == [["main", "D-synthetic"]]
         assert not errors
     finally:
         await page.context.close()

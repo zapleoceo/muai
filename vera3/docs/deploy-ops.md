@@ -90,6 +90,13 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    scheduled chain. Changes to their imports, constants, signatures, decorators,
    classes or top-level names still run Chromium. Mixed PM modules such as
    `console/office_pm.py` keep the regular interface checks.
+   Before PR gates, each job fetches master and the PR head independently.
+   The head must still match the event; downstream jobs also require the base
+   pinned by docs. A moved head/base stops the run and requires a fresh run.
+   If GitHub's merge ref has older parents, CI builds a deterministic merge
+   from the fetched parents and runs the normal gates on that checkout.
+   Conflicts stop before tests. Receipts record the actual checkout; this
+   preparation alone does not enable ready reuse or mark skipped jobs as tested.
    Updates of a draft pull request run `docs` and up to 24 affected unit
    test files. Interface changes also run one Chromium job: quick selection
    includes all explicitly changed browser tests and existing mapped screen tests,
@@ -2563,3 +2570,18 @@ DISTINCT авторов Telegram-групп и суточный расход. П
 Browser-only tests must import Playwright inside the test or browser fixture, so
 unit collection remains available on runners without the browser dependency.
 The names-late console test follows the same import boundary as stats-pause.
+
+### Подготовка exact reuse при ready
+
+Проверка метаданных source proof подготовлена отдельно от включения reuse.
+Она требует собственный PR того же workflow, успешные завершённые run и его
+текущий attempt, совпадение независимо полученных merge/base/head/tree и два
+однозначных непросроченных artifact receipt, привязанных к source run.
+Поздний красный или отменённый run, новый attempt и сдвиг master запрещают reuse.
+Эта проверка ещё не подключена к workflow и сама не разрешает пропуск заданий:
+потребителям предстоит проверить содержимое receipts, все обязательные jobs и
+повторно получить source proof перед выпуском. Ready пока выполняет штатный CI.
+
+### Смена версии во время CI исходного PR
+
+При остановке на `Refresh exact PR checkout` журнал указывает ветку, ожидаемый и полученный SHA. Если изменилась вершина PR, проверьте CI новой версии. Если изменилась закреплённая база `master`, запустите весь CI для текущего PR, включая задание `docs`, которое заново определяет базу для последующих заданий.

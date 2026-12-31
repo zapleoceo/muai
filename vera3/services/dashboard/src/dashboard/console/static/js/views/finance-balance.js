@@ -1,6 +1,7 @@
 /** «Баланс»: графики и история; «Источники»: счета, актуальность и подключения. */
 import { preserve } from "../preserve.js";
 import { accountsPanel } from "./finance-accounts.js";
+import { centeredBalance } from "./finance-centered.js";
 import { withCandidates } from "./finance-figures.js";
 import { balanceLines } from "./finance-lines.js";
 import { finance } from "./finance-request.js";
@@ -10,7 +11,9 @@ export function firstPage(s, act){
   const combined=withCandidates(s.unified,s.drafts,s.attached);
   if(s.unified.next&&narrowed(s.filters)&&!s.filters.failed) loadRest(s,act);
   const [now]=accountSections(s,act);
-  return [balanceLines(s.unified,{finance,reload:act.reload,now}),unifiedHistory(combined,s.filters,act.rowActions)];
+  const centered=centeredBalance(s,finance);
+  return [balanceLines(s.unified,{finance,reload:act.reload,now,centered,historyState:s.balanceHistory ??= {}}),
+    unifiedHistory(combined,s.filters,act.rowActions)];
 }
 
 export function sourcesPage(s,act){
