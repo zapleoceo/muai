@@ -64,8 +64,8 @@ export function hubServers(ctx, page) {
     if (action) action.setAttribute("aria-label", "Войти: " + item.title);
     return {key:item.id, art:/календар|calendar/i.test(item.title) ? "calendar" : item.slug, title:item.title, status, action, owner:hub, details, reason:item.error || text,
       sub:status === "down" ? (item.last_ok_at ? "Работал " + stamp(item.last_ok_at) : "Нет ответа")
-        : status === "checking" || (status === "login" && !item.login) ? text
-          : tools + (item.category === "Без категории" ? "" : " · " + item.category),
+        : status === "checking" || (status === "login" && !item.login) ? text : tools,
+      group:item.category !== "Без категории" && item.category,
       draw:body => patchChildren(body, [statusMark(status),
         status === "down" ? h("p", {class:"error"}, item.error || text) : text !== STATUS[status] && h("p", {}, text),
         ...details()].filter(Boolean), true)};

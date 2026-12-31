@@ -84,7 +84,7 @@ export function connectionsView(host, ctx) {
     const worst = now.service[0];
     alarm.replaceChildren(...(["login", "down"].includes(worst.status) ? [statusMark(worst.status)] : []));
     const text = search.value.trim().toLowerCase();
-    const found = hub.items().filter(item => (item.title + " " + item.key + " " + item.sub).toLowerCase().includes(text));
+    const found = hub.items().filter(item => (item.title + " " + item.key + " " + item.sub + " " + (item.group || "")).toLowerCase().includes(text));
     patchChildren(tools, found.length
       ? [h("ul", {class:"cn-list", "aria-label":"Инструменты агентов"}, ...found.map(item => connectorRow(item, open)))]
       : [sub(text ? "Совпадений нет." : hub.message())], true);

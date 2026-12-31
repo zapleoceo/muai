@@ -2004,7 +2004,7 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
                 await content.get_by_text("Нужен повторный вход", exact=True).wait_for()
     screen = view(page, "connectors")
     await go(page, "office", "connectors")
-    await screen.get_by_text("Демо", exact=False).first.wait_for()
+    await screen.get_by_text("Демо", exact=False).first.wait_for(state="attached")
     await screen.get_by_text("Ещё нет проверки", exact=True).wait_for()
     await screen.get_by_text("Нужен ключ", exact=True).wait_for()
     office = window(page, "office")

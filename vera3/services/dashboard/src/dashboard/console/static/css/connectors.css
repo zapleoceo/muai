@@ -54,6 +54,7 @@
   .cn-open > b { grid-column: 2 / -1; }
   .cn-open > .cn-status { grid-area: 2 / 2; margin-inline-end: -3px; }
   .cn-open > .cn-status + small { grid-column: 3; }
+  .cn-open > small > span { display: none; }
   .cn-page header input[type=search] { flex: 1 0 100%; }
 }
 

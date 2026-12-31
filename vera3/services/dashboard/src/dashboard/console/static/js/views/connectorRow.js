@@ -22,13 +22,13 @@ export function more(nodes, open = false) {
 export const question = (title, text, ...buttons) => h("div", {class:"connector-confirm", role:"group", "aria-label":title},
   h("strong", {}, title), note(text), box("toolbar", ...buttons));
 
-/** @param item key, title, sub, status, action — кнопка владельца, art — ключ значка, symbol — рисунок без ключа */
+/** @param item key, title, sub, group — категория, на узком экране только в карточке, status, action — кнопка владельца, art — ключ значка, symbol — рисунок без ключа */
 export function connectorRow(item, open) {
   const [name, color] = ART[item.art ?? item.key] ?? [item.symbol ?? "links"];
   const symbol = h("span", {class:"cn-icon"}, icon(name, 17));
   if (color) symbol.style.setProperty("--c", `var(${color})`);
   return h("li", {class:"cn-row", "data-key":item.key},
     h("button", {type:"button", class:"cn-open", onclick:() => open(item.key)}, symbol,
-      h("b", {}, item.title), item.status && statusMark(item.status), h("small", {}, item.sub)),
+      h("b", {}, item.title), item.status && statusMark(item.status), h("small", {}, item.sub, item.group && h("span", {}, " · " + item.group))),
     item.action, icon("next", 14));
 }
