@@ -115,7 +115,8 @@ export function cardView(item) {
   const status = statusOf(item);
   const view = item.board_stage != null ? boardView(item, status) : {word:status.word,
     stage:status.group !== "me" && (item.state === "waiting" || item.state === "paused") ? "waiting" : STAGE_OF_GROUP[status.group] ?? "waiting"};
-  return {room:item.room, id:item.task_id, title:item.title, ...view};
+  return {room:item.room, id:item.task_id, title:item.title, task_number:item.task_number,
+    held_since:item.held_since, forecast_at:item.forecast_at, ...view};
 }
 export const openCards = board => (board?.items ?? []).filter(i => !closed(i));
 

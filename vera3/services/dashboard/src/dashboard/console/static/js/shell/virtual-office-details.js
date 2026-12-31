@@ -87,14 +87,23 @@ export function desk(person, {open, openTask, routes, selected, now, nameOf}) {
     h("span", {class:"vo-plate", title:person.model ?? plate}, plate))));
 }
 
-/** Точные номера с доски; заголовок и состояние доступны без раскрытия панели. */
+const cardNumber = card => Number.isSafeInteger(card.task_number) && card.task_number > 0 ? "№" + card.task_number : String(card.id);
+const cardTime = value => utcMs(value) === null ? "—" : when(value);
+const cardTiming = card => "Старт " + cardTime(card.held_since) + " · прогноз " + cardTime(card.forecast_at);
+
+/** Создание, срок ожидания и длительность оценки не подтверждают старт или прогноз. */
+const stamp = (label, value) => h("span", {}, label + " ", utcMs(value) === null ? "—"
+  : h("time", {dateTime:new Date(utcMs(value)).toISOString()}, when(value)));
+
+/** Точный адрес действия остаётся прежним при смене номера и времени в свежей доске. */
 export const cardNumbers = (cards, open, routes = []) => {
   const visible=cards.filter(card=>card.open || routes.some(r=>r.room===card.room && r.task_id===card.id));
   return h("span",{class:"vo-card-numbers"},...visible.slice(0,4).map(card =>
   h("button",{type:"button","data-key":JSON.stringify([card.room,card.id]),"data-vo-card":card.id,
-    title:[card.room,card.id,card.word,card.title].filter(Boolean).join(" · "),
-    "aria-label":[card.id,card.title,card.word].filter(Boolean).join(" · "),
-    onclick:()=>card.open ? card.open() : open(card.room,card.id)},card.id)),
+    title:[cardNumber(card),card.word,card.title,cardTiming(card)].filter(Boolean).join(" · "),
+    "aria-label":[cardNumber(card),card.title,card.word,cardTiming(card)].filter(Boolean).join(" · "),
+    onclick:()=>card.open ? card.open() : open(card.room,card.id)},
+    h("b",{},cardNumber(card)),h("small",{class:"vo-card-timing"},stamp("Старт",card.held_since),stamp("Прогноз",card.forecast_at)))),
   visible.length>4 ? h("small",{},"ещё "+(visible.length-4)) : null);
 };
 
