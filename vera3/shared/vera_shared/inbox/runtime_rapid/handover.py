@@ -168,6 +168,8 @@ async def outcome(db: AsyncSession, ticket: Row, row: Row, result: Row, route: s
         return VERIFY
     if await owner_question.enqueue(db, row, result):
         return None
+    if result.get("_open_case"):
+        return OWNER
     choice = row.get("_project_choice")
     unknown = (row.get("_unplaced") or (result.get("_dispatcher") or {}).get("by") == _NO_PROJECT
                or bool(choice) and choice.reason == "unknown_project")

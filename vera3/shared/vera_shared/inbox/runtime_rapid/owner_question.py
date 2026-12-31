@@ -12,7 +12,7 @@ from vera_shared.inbox.clarification import (
 )
 from vera_shared.inbox.policy import confidence_threshold
 from vera_shared.inbox.read_policy import Row
-from vera_shared.inbox.runtime_rapid import owner_reply
+from vera_shared.inbox.runtime_rapid import handover_repeat, owner_reply
 from vera_shared.ingest.envelope import parse_content
 from vera_shared.office import decision_kind
 from vera_shared.timeutil import utc_naive_now
@@ -44,6 +44,9 @@ async def enqueue(db: AsyncSession, row: Row, result: Row) -> bool:
     if reply := await owner_reply.find(db, row):
         result["_owner_reply_event"] = reply
         return False
+    if await handover_repeat.open_repeat(db, row):
+        result["_open_case"] = True
+        return False  # An agent already works on this case and decides whether a new blocker needs the owner.
     delivery = _delivery(row, {**result, "route": "ask", "review": False}, question)
     if not delivery or not decision_context(delivery.get("owner_context"), question):
         return False
