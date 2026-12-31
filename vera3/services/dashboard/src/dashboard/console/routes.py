@@ -241,8 +241,6 @@ async def get_stuck() -> StuckView:
 @api.get("/stream", response_class=StreamingResponse)
 async def get_stream(request: Request,
                      after: Annotated[str | None, Query(max_length=20)] = None) -> StreamingResponse:
-    if not live.stream_slot_free():
-        raise HTTPException(503, "слишком много открытых потоков", headers={"Retry-After": "30"})
     cursor = live.parse_cursor(request.headers.get("last-event-id") or after)
     async def allowed() -> bool:
         # проверка недоступна — поток закрывается: данные без проверки входа не отдаём
