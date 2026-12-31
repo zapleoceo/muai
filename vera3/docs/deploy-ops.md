@@ -92,7 +92,7 @@ edits under `vera3/docs/` skip this workflow on pushes and pull requests.
    `console/office_pm.py` keep the regular interface checks.
    Before PR gates, each job fetches master and the PR head independently.
    The head must still match the event; downstream jobs also require the base
-   pinned by docs. A moved head/base stops the run and requires a fresh run.
+   pinned by docs. A moved head stops the run. A moved master does not: every job keeps the base of the first one.
    If GitHub's merge ref has older parents, CI builds a deterministic merge
    from the fetched parents and runs the normal gates on that checkout.
    Conflicts stop before tests. Receipts record the actual checkout; this
