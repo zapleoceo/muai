@@ -13,7 +13,7 @@ CONNECTORS = [
     {"key": "slack", "title": "Slack", "state": "expired"},
     {"key": "telegram", "title": "Telegram", "state": "new"},
     {"key": "whatsapp", "title": "WhatsApp", "state": "new"},
-    {"key": "zalo", "title": "Zalo", "state": None},
+    {"key": "zalo_personal", "title": "Личный Zalo", "state": None},
 ]
 
 
@@ -30,8 +30,8 @@ async def test_inputs_are_the_connector_list_without_controls(monkeypatch):
     assert rows["gmail"]["connected"] and not rows["gmail"]["broken"]
     assert rows["slack"]["broken"] and not rows["slack"]["connected"]
     assert not rows["telegram"]["connected"] and not rows["telegram"]["broken"]
-    assert rows["zalo"]["state"] == "unknown" and rows["zalo"]["broken"]
-    assert rows["gmail"]["how"].startswith("OAuth") and rows["zalo"]["how"]
+    assert rows["zalo_personal"]["state"] == "unknown" and rows["zalo_personal"]["broken"]
+    assert rows["gmail"]["how"].startswith("OAuth") and rows["zalo_personal"]["how"]
     assert all({"connect", "disconnect", "active", "usable", "model"}.isdisjoint(row) for row in rows.values())
     assert "dashboard.invalid" not in str(rows) and "private-model" not in str(rows)
 

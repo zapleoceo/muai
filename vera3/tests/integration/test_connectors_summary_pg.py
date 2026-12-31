@@ -75,7 +75,7 @@ async def test_busy_pool_costs_one_wait(pg):
     _, engine = pg
     async with engine.connect():
         unknown, spent = await _unknown()
-    assert unknown == CATALOG | {"listener", "whatsapp", "zalo"}
+    assert unknown == CATALOG | {"listener", "whatsapp"}
     assert spent < 2.9     # при сложении ожиданий было бы не меньше 5 с
 
 
@@ -85,6 +85,6 @@ async def test_locked_table_is_cut_by_the_common_deadline(pg, monkeypatch):
     async with conn.transaction():
         await conn.execute(f"LOCK TABLE {connectors._MODELS['slack'].__tablename__} IN ACCESS EXCLUSIVE MODE")
         unknown, spent = await _unknown()
-    assert unknown == {"slack", "listener", "zalo"}     # Telegram и Gmail прочитаны до срока
+    assert unknown == {"slack", "listener"}     # Telegram и Gmail прочитаны до срока
     assert spent < 3
     assert (await _unknown())[0] == set()     # оборванное чтение вернуло соединение в пул

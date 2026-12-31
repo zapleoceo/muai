@@ -65,7 +65,7 @@ STUDIO = {
     "broker/queues": [],
     "runtime": {"paused": False, "hourly": 10, "sources": [
         {"key": "gmail", "title": "Почта", "how": "Пример", "state": "connected", "connected": True, "broken": False},
-        {"key": "zalo", "title": "Zalo", "how": "", "state": "expired", "connected": False, "broken": True}]},
+        {"key": "zalo_personal", "title": "Личный Zalo", "how": "", "state": "expired", "connected": False, "broken": True}]},
     "hub": {"endpoints": [], "members": [], "events": []},
     "settings": [{"key": "backfill_max_per_hour", "label": "Лимит", "value": "10", "unit": "в час",
                   "kind": "int", "default": "10"}],
@@ -671,7 +671,7 @@ async def test_connectors_navigation_and_reauth(served, chromium, sqlite_db, mon
     assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
     await shot(page, f"{width}-connectors")
     close = window(page, "office").get_by_role("button", name="Закрыть карточку")
-    for key in ("whatsapp", "zalo", "gmail"):
+    for key in ("whatsapp", "gmail"):
         gmail = await open_connector(page, key)
         assert await gmail.locator("a").count() == (key == "gmail")
         if key == "whatsapp":

@@ -42,10 +42,9 @@ async def test_registry_and_access(sqlite_db, monkeypatch):
         assert (await c.post(STOP, json=CONFIRM)).status_code == 401
     async with client(app) as c:
         rows = await _rows(c)
-        assert set(rows) == {"slack", "gmail", "telegram", "whatsapp", "zalo", "listener"}
-        assert rows["whatsapp"]["state"] == "new" and rows["zalo"]["state"] == "new"
-        assert rows["zalo"]["personal"] == "unsupported" and not rows["zalo"]["stored"]
-        assert all(not rows[key].get("connect") for key in ("gmail", "telegram", "whatsapp", "zalo"))
+        assert set(rows) == {"slack", "gmail", "telegram", "whatsapp", "listener"}
+        assert rows["whatsapp"]["state"] == "new"
+        assert all(not rows[key].get("connect") for key in ("gmail", "telegram", "whatsapp"))
         assert (await c.get("/sources/trello/connect")).status_code == 404
         assert "/login" in (await c.get("/sources/telegram/connect")).text
         monkeypatch.setenv("TELEGRAM_API_ID", "123")

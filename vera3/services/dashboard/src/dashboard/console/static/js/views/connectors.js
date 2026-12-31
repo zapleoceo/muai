@@ -1,7 +1,7 @@
 /** Аккаунты источников: чтение состояния, строки и карточки. Только переход в форму начинает вход. */
 import { api } from "../api.js";
 import { connectorLabel } from "../connector-states.js";
-import { errorPanel, fill, stamp } from "../kit.js";
+import { errorPanel, fill } from "../kit.js";
 import { preserve } from "../preserve.js";
 import { plural } from "../ui.js";
 import { connectorDetails, loginLink, PURPOSE, statusOf } from "./connectorCard.js";
@@ -9,12 +9,11 @@ import { connectorOwnerActions } from "./connectorOwnerActions.js";
 import { PERSONAL_ZALO } from "./connectorZaloPersonal.js";
 
 const rowKey = s => s.id ? s.key + "-" + s.id : s.key;
-const TITLES = {zalo:"Zalo OA", [PERSONAL_ZALO]:"Личный Zalo"};
+const TITLES = {[PERSONAL_ZALO]:"Личный Zalo"};
 const SILENT = ["new", "inactive", "connected", "online", "partial"];
 
 function essence(s) {
   if (s.delivery_error || s.accounts?.some(account => account.delivery_error)) return "Доставка задерживается";
-  if (s.key === "zalo" && statusOf(s) === "ok" && s.last_seen) return "Проверен " + stamp(s.last_seen);
   if (!SILENT.includes(s.state)) return connectorLabel(s.state);
   const [all, words] = s.mailboxes ? [s.mailboxes, ["ящик", "ящика", "ящиков"]] : [s.accounts ?? [], ["аккаунт", "аккаунта", "аккаунтов"]];
   if (s.state === "partial") return s.usable + " из " + s.active + " " + plural(s.active, words[0] + "а", words[2], words[2]);
