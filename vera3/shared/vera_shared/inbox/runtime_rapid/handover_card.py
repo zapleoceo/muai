@@ -50,6 +50,10 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str, *, urgen
     elif kind in (OWNER, NO_DEPARTMENT) and (matter := result.get("matter")):
         step += f" {kind_note(matter)}"
     step += context.remarks(row, result)
+    reply = result.get("_owner_reply_event")
+    if reply:
+        step += (" Найден исходящий ответ владельца. Сверить его с вопросом и продолжить самим; "
+                 "не повторять вопрос без нового нерешённого блокера. Ответ не подтверждает завершение дела.")
     if brief and kind not in (ALARM, ALARM_REVIEW):
         step += f" Суть: {brief}"
     card, created = await task_open.open_in_session(
@@ -57,7 +61,8 @@ async def open_card(db: AsyncSession, row: Row, result: Row, kind: str, *, urgen
         title=f"{_TITLES[kind]} · {NAMES[channel(row['source'])]} · №{ident}", project=PRIVATE,
         priority=1 if kind in (ALARM, ALARM_REVIEW) or urgent or result["importance"] >= 70 else 2, auto_pickup=True,
         responsible="DOT" if kind == VERIFY else SERVER_DISPATCHER, next_action=step,
-        refs=[{"kind": "event", "ref": str(ident)}])
+        refs=[{"kind": "event", "ref": str(ident)},
+              *([{"kind": "event", "ref": str(reply)}] if reply else [])])
     if created:
         await record_event(db, room=room, task_id=key, kind="metadata_updated", agent="office_dashboard",
                            source_kind="service", text=_TITLES[kind], data=facts(kind))

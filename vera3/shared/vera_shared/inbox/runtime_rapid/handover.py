@@ -16,7 +16,13 @@ from vera_shared.inbox.answer_intent import is_no_task_answer
 from vera_shared.inbox.clarification import KIND as QUESTION
 from vera_shared.inbox.read_policy import NAMES, Row, channel
 from vera_shared.inbox.routing import JIRA_ONLY as JIRA_ONLY
-from vera_shared.inbox.runtime_rapid import case_links, context, handover_card, owner_question
+from vera_shared.inbox.runtime_rapid import (
+    case_links,
+    context,
+    handover_card,
+    owner_question,
+    owner_reply,
+)
 from vera_shared.inbox.runtime_rapid.alarm_context import (
     describe_alarm,
     describe_urgent,
@@ -204,6 +210,8 @@ async def open_repeat(db: AsyncSession, row: Row) -> Task | None:
                 if (locked is not None and locked.status in LIVE_STATUSES
                         and not await attestation_for(db, locked.room, locked.task_id)):
                     await link_repeat(db, locked, row)
+                    if reply := await owner_reply.find(db, row):
+                        await link_repeat(db, locked, {"id": reply})
                     return locked
     return None
 
@@ -230,6 +238,8 @@ async def announce(db: AsyncSession, row: Row, result: Row, task: str | None) ->
     if result.get("_owner_question_queued"):
         return False
     alarm = is_alarm(result)
+    if result.get("_owner_reply_event") and not alarm:
+        return False
     if (not (alarm or is_urgent(row, result)) or public_news_alarm(row, result) or _photo_alarm_needs_review(row, result)
             or row["received_at"] < utc_naive_now() - ALARM_WINDOW):
         return False
