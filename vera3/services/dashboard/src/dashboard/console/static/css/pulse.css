@@ -81,14 +81,15 @@
 }
 @media(max-width:850px){
   .desktop .desk-grid { grid-template-columns:minmax(0,1fr); gap:8px; }
-  .desktop .desk-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .desktop .desk-metrics .desk-metric { padding-inline:clamp(5px,1.4vw,12px); }
   .desktop .desk-metric,.desktop .desk-metric:nth-child(-n+2) { grid-column:auto;
     padding:var(--space-2) var(--space-3); border:0; border-radius:0; }
   .desktop .desk-metric:nth-child(even) { box-shadow:inset 1px 0 var(--line); }
-  .desktop .desk-metric:nth-child(n+3) { border-top:1px solid var(--line); }
-  .desktop .now { grid-column:1; }
+  .desktop .desk-sla { grid-column:1; grid-row:2; justify-self:start; width:min(100%,360px); }
+  .desktop .desk-gantt { grid-row:3; }
+  .desktop .now { grid-column:1; grid-row:4; }
   .desktop .desk-actions { margin-bottom:10px; }
-  .desktop .inbox-feed { grid-column:1; grid-row:4; }
+  .desktop .inbox-feed { grid-column:1; grid-row:5; }
   .desktop .inbox-feed header { padding:10px 12px; }
   .desktop .inbox-feed h2 { font-size:var(--fs-l); }
   .desktop .inbox-feed .feed-list { max-height:38dvh; }

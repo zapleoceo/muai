@@ -204,3 +204,21 @@ async def test_stopped_collector_shows_a_gap(served, chromium, snapshot):
     await expect(widget.locator(".load-title b").first).to_have_text("—")
     await expect(widget.locator(".line").first).to_be_visible()
     assert not problems
+
+
+@pytest.mark.asyncio
+async def test_folded_server_load_skips_desktop_refresh(served, chromium, snapshot):
+    write_week()
+    page, problems = await browser.open_console(chromium, served, 1280)
+    widget = page.get_by_role("region", name="Нагрузка сервера")
+    summary = widget.locator("summary")
+    await summary.click()
+    await expect(widget.get_by_role("slider").first).to_be_hidden()
+    seen = []
+    page.on("request", lambda request: seen.append(request.url) if "/console/api/server-load?" in request.url else None)
+    await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    async with page.expect_response("**/api/server-load?period=day"):
+        await summary.click()
+    await expect(widget.get_by_role("slider").first).to_be_visible()
+    assert len(seen) == 1
+    assert not problems

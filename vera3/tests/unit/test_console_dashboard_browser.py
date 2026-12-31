@@ -101,7 +101,9 @@ async def test_a_presence_change_does_not_drop_the_answer_of_the_other_tiles(ser
                 break
         await expect(people).to_have_text("0")
         release.set()
-        await expect(page.locator(".desk-metric").filter(has_text="SLA · Входящие")).to_contain_text("≤", timeout=9000)
+        sla = page.get_by_role("region", name="SLA", exact=True)
+        await expect(sla.get_by_role("button").filter(has_text="Входящие")).to_contain_text("≤", timeout=9000)
+        assert (await sla.bounding_box())["width"] < (await page.locator(".desk-grid").bounding_box())["width"]
     finally:
         release.set()
         await context.close()
