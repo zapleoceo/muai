@@ -9,10 +9,12 @@ from pathlib import Path
 
 import pytest
 import test_console_browser as shared
+import test_console_server_load as load
 from dashboard.console.pages import STATIC_DIR
 
 served = shared.served
 chromium = shared.chromium
+load_snapshot = load.snapshot
 
 SCALES = {
     "fs-input": "16px", "font-mono": "ui-monospace, Consolas, monospace",
@@ -271,6 +273,66 @@ async def test_accessibility_overrides_win_over_both_themes(served, chromium, fe
                           "control-line": theme["line-strong"], "shell-line": theme["shell-ink"],
                           "separator": theme["line-strong"], "text-2": theme["ink"]}
             assert await page.evaluate(_READ, list(plain)) == plain, f"dark={dark}"
+        assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [375, 1280])
+@pytest.mark.usefixtures("load_snapshot")
+async def test_widget_and_dock_materials_preserve_layout_and_solid_modes(served, chromium, width):
+    page, errors = await shared.open_console(chromium, served, width, "")
+    widgets = page.locator(".desktop :is(.server-load,.desk-metrics,.desk-sla)")
+    dock = page.locator("#dock")
+    try:
+        for widget in (".server-load", ".desk-metrics", ".desk-sla"):
+            await page.locator(widget).wait_for()
+        cdp = await page.context.new_cdp_session(page)
+        for dark, theme, color, alpha in ((False, LIGHT, "255, 255, 255", 0.899972),
+                                          (True, DARK, "17, 36, 49", 0.748)):
+            await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
+            styles = await widgets.evaluate_all("""widgets => widgets.map(el => {
+              const css = getComputedStyle(el);
+              const geometry = () => [el.clientWidth, el.clientHeight, el.offsetWidth, el.offsetHeight];
+              const normal = [css.backgroundColor, css.borderTopColor, css.borderTopWidth, css.backdropFilter];
+              const after = geometry();
+              el.style.backgroundColor = 'var(--glass)';
+              el.style.borderColor = 'var(--line)';
+              const before = geometry();
+              el.style.removeProperty('background-color');
+              el.style.removeProperty('border-color');
+              return [normal, before, after];
+            })""")
+            assert len(styles) == 3
+            for (material, edge, border, blur), before, after in styles:
+                assert material.startswith(f"rgba({color}, ")
+                assert float(material.rsplit(", ", 1)[1][:-1]) == pytest.approx(alpha, abs=0.003)
+                assert (edge, border, blur) == ("rgba(0, 0, 0, 0)", "1px", "none")
+                assert before == after
+            assert await page.evaluate(_READ, ["glass"]) == {"glass": theme["glass"]}
+            dock_normal = "rgba(0, 0, 0, 0.58)" if width == 375 else "rgba(255, 255, 255, 0.16)"
+            assert await dock.evaluate("el => getComputedStyle(el).backgroundColor") == dock_normal
+            for feature, value in (("prefers-reduced-transparency", "reduce"),
+                                   ("prefers-contrast", "more"), ("forced-colors", "active")):
+                await cdp.send("Emulation.setEmulatedMedia", {"features": [{"name": feature, "value": value}]})
+                assert await page.evaluate("feature => matchMedia(feature).matches", f"({feature}: {value})")
+                solid = await widgets.evaluate_all("""widgets => widgets.map(el => {
+                  const css = getComputedStyle(el);
+                  return [css.backgroundColor, css.borderTopColor, css.borderTopWidth];
+                })""")
+                assert all(fill.startswith("rgb(") and edge != "rgba(0, 0, 0, 0)" and border == "1px"
+                           for fill, edge, border in solid)
+                dock_style = await dock.evaluate("""el => {
+                  const css = getComputedStyle(el);
+                  return [css.backgroundColor, css.backdropFilter];
+                }""")
+                assert dock_style[1] == "none"
+                if feature == "forced-colors":
+                    assert dock_style[0].startswith("rgb(")
+                else:
+                    assert dock_style[0] == "rgb(0, 26, 68)"
+                await cdp.send("Emulation.setEmulatedMedia", {"features": []})
         assert not errors
     finally:
         await page.context.close()
