@@ -334,6 +334,43 @@ async def test_existing_receipt_absorbs_numbered_bank_evidence_without_second_ex
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_reference", [False, True])
+async def test_recover_incomplete_merchant_proof_from_the_saved_receipts_source(sqlite_db, has_reference):
+    async with get_session() as db:
+        event = EventRow(
+            source="gmail", account="fixture", source_event_id="incomplete-merchant-proof", project="personal",
+            occurred_at=datetime(2026, 12, 3, 4), triage_status="done",
+            content_text=f"Total paid: 25.00 USD\nTransaction ID: receipt-4712\nVisa · 2222\nMerchant reference: {NUMBER}",
+            metadata_={"subject": "Payment receipt", "from": "receipts@example.test"},
+        )
+        db.add(event)
+        await db.flush()
+        receipt_key = f"evt-{event.id}-0"
+    receipt = await letter_read.proposal(receipt_key)
+    assert receipt["proof"].startswith("issuer:v1:") and receipt["merchant_ref"]
+    await post(receipt_key, amount="25", day="2026-12-03", proof=receipt["proof"])
+    if has_reference:
+        saved = await st.require(ledger.STORE, receipt_key)
+        await st.edit(ledger.STORE, receipt_key, saved["rev"], {**saved, "merchant_ref": receipt["merchant_ref"]})
+    await post("similar-amount", amount="25", day="2026-12-04")
+    bank_id = await _letter("incomplete-proof-bank",
+                            card("25.00 USD", at="03/12/2026 10:20:30") + f"\nMerchant Reference: {NUMBER}",
+                            CARD, datetime(2026, 12, 3, 4))
+    bank_key = f"evt-{bank_id}-0"
+    existing = await st.rows(ledger.STORE)
+    page = await budget_agent.BudgetAgent.review("2026-12", size=None)
+    assert page["merchant_evidence_refs"] == [receipt_key]
+    assert set(page["attached"][receipt_key]["evidence"]) == {receipt_key, bank_key}
+    assert await st.rows(ledger.STORE) == existing
+
+    saved = await st.require(ledger.STORE, receipt_key)
+    await st.edit(ledger.STORE, receipt_key, saved["rev"], {**saved, "card": "3333"})
+    page = await budget_agent.BudgetAgent.review("2026-12", size=None)
+    assert page["merchant_evidence_refs"] == []
+    assert any(item["id"] == bank_key for item in page["items"])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("received", [datetime(2026, 12, 12, 4), datetime(2027, 1, 9, 4)])
 async def test_unposted_bank_evidence_replaces_weak_options_when_its_date_is_unverified(sqlite_db, monkeypatch, received):
     monkeypatch.setattr(ledger, "today", lambda: date(2027, 1, 12))
