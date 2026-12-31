@@ -1,4 +1,4 @@
-/* A single, persistent set of editors inside the map panel. */
+/* A single, persistent set of editors inside the directory panel. */
 @import url("./agent-connectors.css");
 .role-heading,.role-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between }
 .role-heading h1 { margin:0 }
@@ -35,6 +35,8 @@
 .ag-settings :is(input,textarea,select,button) {max-width:100%; min-width:0}
 .ag-settings textarea {width:100%; resize:vertical}
 .ag-settings .toolbar {flex-wrap:wrap}
+.ag-settings [data-key="prompt-controls"] {gap:8px; align-items:center; white-space:normal}
+.ag-settings [data-key="prompt-controls"] :is(button,select) {max-width:100%; white-space:normal}
 .ag-settings .ag-group + .ag-group {margin:0}
 .am-panel .am-selection:focus-visible {outline:2px solid var(--accent); outline-offset:-2px}
 .am-panel .ag-team-summary .am-members li {display:grid; gap:3px; padding:8px 0; border-bottom:1px solid var(--line)}

@@ -176,9 +176,9 @@ async function assignments(ctx){
   if (!agents.length) {
     return box("pad",h("h1",{},"Назначения моделей"),
       box("tile stack",h("h2",{},"Нет профилей Vera Studio"),
-        sub("Модель назначается профилю Vera Studio. Действующие исполнители Офиса видны на «Карте связей» и не получают профиль автоматически."),
+        sub("Модель назначается профилю Vera Studio. Действующие исполнители Офиса видны в каталоге агентов и не получают профиль автоматически."),
         box("row wrap",button("Создать профиль",()=>editAgent(ctx),"primary","plus"),
-          button("Карта связей",()=>ctx.open("team","agents-live"),"plain","team"))));
+          button("Каталог агентов",()=>ctx.open("team","agents-live"),"plain","team"))));
   }
   return box("pad",h("h1",{},"Модели сотрудников"),
     sub("Назначения Веры · "+offered.length+" доступных моделей по подписке"),

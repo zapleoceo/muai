@@ -40,11 +40,7 @@
   .ag-workspace .am-panel .am-selection {padding:10px}
 }
 
-.ag-catalog .ag-notes:empty {display:none}
-
-.ag-catalog .ag-notes:not(:has(p)) {display:none}
 .ag-catalog .ag-workspace {height:clamp(382px,calc(100dvh - 300px),1020px)}
-.ag-catalog .ag-notes {height:auto}
 .ag-catalog .ag-counters .ag-count {background:none; border:none; padding:0}
 @container catalog (max-width:780px) {
  .ag-catalog .ag-workspace {height:max(350px,calc(100dvh - 368px))}

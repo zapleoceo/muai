@@ -1,4 +1,4 @@
-/** Map and editor share identities. Keep each form under one stable parent across selections. */
+/** Directory and editor share identities. Keep each form under one stable parent across selections. */
 import { h } from "../dom.js";
 import { icon } from "../kit.js";
 import { avatar, roleAvatar } from "../portraits.js";
@@ -99,8 +99,10 @@ export function settingsPanel(actor, flow, connected, rights) {
   if (!active) return panel;
   let found = false;
   for (const child of connected.children) {
+    if (child.dataset.key === "prompt-controls") continue;
     const match = child.classList.contains("ag-managed") && child.dataset.key === key;
-    child.hidden = !match;
+    // Keep the project filter, even when the selected editor stays mounted with a draft.
+    child.hidden ||= !match;
     if (match) {
       child.dataset.selectedEditor = "";
       child.querySelector("summary strong").textContent = "Настройки";

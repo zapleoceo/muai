@@ -6,7 +6,7 @@ import { pulse as activityOf, linkOf, stateOf } from "./virtual-office-people.js
 import { FLOW, flowCards, inboxList } from "./virtual-office-flow.js";
 import { PERSON, SOURCE, STATUS, when } from "./virtual-office-state.js";
 
-// Куда ведёт «Открыть окно» и кого показывает страница «Карта связей», где живут паспорт и настройки.
+// WINDOW задаёт переход «Открыть окно», PASSPORT выбирает сотрудника в каталоге агентов.
 const WINDOW = {in:["office","inbox"], dispatch:["office","inbox"], pm:["office","tasks"], queue:["office","tasks",{group:"new"}],
   check:["office","tasks",{group:"check"}], release:["office","tasks",{group:"done"}], finance:["finance","finance"], vera:["vera","sources"],
   watch:["office","tasks",{group:"stuck"}]};
