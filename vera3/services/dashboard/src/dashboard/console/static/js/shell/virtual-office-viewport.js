@@ -16,10 +16,12 @@ export function officeViewport(map,{changed=()=>{}}={}) {
   function update() {
     if(!root.clientWidth)return;
     const nextWidth=root.clientWidth;
-    const natural=nextWidth<620 ? nextWidth : Math.max(1120,nextWidth);
+    const natural=nextWidth<820 ? nextWidth : Math.max(1120,nextWidth);
     const nextScale=zoom??Math.min(1,nextWidth/natural);
     if(width!==natural||scale!==nextScale)changed();
     width=natural;scale=nextScale;
+    // Вписанная карта листается вместе со страницей, своя прокрутка нужна только увеличенной.
+    root.style.maxHeight=zoom===null ? "none" : "";
     map.style.width=width+"px";
     map.style.transform=`scale(${scale})`;
     extent.style.width=width*scale+"px";

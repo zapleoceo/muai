@@ -105,7 +105,7 @@ async def test_only_confirmed_mail_is_in_the_tray_and_board_proves_the_holder(de
     assert opened["task_number"] == 42 and opened["offer_id"] == "p" and hidden == {}
     assert "PRIVATE" not in str(accepted) and common not in accepted["trays"]
     assert accepted["events"][0]["kind"] == "accepted" and accepted["events"][0]["to"] == personal
-    assert done["events"][0]["kind"] == "done" and done["events"][0]["to"] == "release"
+    assert done["events"][0]["kind"] == "done" and done["events"][0]["to"] == "done"
     assert done["trays"] == {}
 
 

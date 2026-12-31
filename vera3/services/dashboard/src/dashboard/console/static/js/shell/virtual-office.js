@@ -10,6 +10,8 @@ import { officePeople, roleCalls } from "./virtual-office-people.js";
 import { closedCards, FLOW } from "./virtual-office-flow.js";
 import { flights } from "./virtual-office-flight.js";
 import { workLinks } from "./virtual-office-links.js";
+import { officeLanes } from "./virtual-office-lanes.js";
+import { officeDemo } from "./virtual-office-demo.js";
 import { sceneView } from "./virtual-office-scene.js";
 import { officeViewport } from "./virtual-office-viewport.js";
 import { officeMotion } from "./virtual-office-motion.js";
@@ -35,7 +37,7 @@ export function virtualOffice(ctx,visible) {
   const panel=cardsPanel({close:()=>select(null),openTask:(room,id)=>ctx.task(room,id),changed:()=>renderPanel(Date.now())});
   const media=matchMedia("(prefers-reduced-motion: reduce)");
   const floor=h("div",{class:"vo-scene",role:"group","aria-label":"Путь работы через Офис"});
-  const air=flights(floor,()=>media.matches), moved=moveTracker(), talked=talkTracker(), links=workLinks(floor);
+  const air=flights(floor,()=>media.matches), moved=moveTracker(), talked=talkTracker(), links=workLinks(floor), lanes=officeLanes(floor);
   const closed=closedCards(()=>renderPanel(Date.now()));
   const cells={};
   const shown=()=>root.isConnected&&!content.hidden&&visible();
@@ -47,7 +49,7 @@ export function virtualOffice(ctx,visible) {
 
   const collapse=control("Свернуть","collapse",()=>{
     content.hidden=!content.hidden;
-    events.hidden=content.hidden;
+    events.hidden=demo.hidden=content.hidden;
     collapse.setAttribute("aria-expanded",String(!content.hidden));
     collapse.textContent=content.hidden?"Развернуть":"Свернуть";
     if (content.hidden) {settle();select(null);}
@@ -64,9 +66,10 @@ export function virtualOffice(ctx,visible) {
       "aria-controls":panel.root.id,"aria-expanded":"false",onclick:()=>select(key,el)},strong," ",FLOW[key].label);
     cells[key]={strong,el}; metrics.append(el);
   }
-  const viewport=officeViewport(h("div",{class:"vo-map"},floor,links.layer,air.layer,studio.layer),{changed:settle});
+  const viewport=officeViewport(h("div",{class:"vo-map"},floor,lanes.layer,links.layer,air.layer,studio.layer),{changed:settle});
   content.append(h("div",{class:"vo-stage"},metrics,viewport.controls,viewport.root,news,legend,status),panel.root);
-  root.append(h("header",{class:"vo-head"},h("h2",{},"Виртуальный офис"),h("div",{class:"vo-controls"},events,reread,collapse)),content);
+  const demo=control("Демо","demo",()=>officeDemo({floor,air,news}));
+  root.append(h("header",{class:"vo-head"},h("h2",{},"Виртуальный офис"),h("div",{class:"vo-controls"},events,demo,reread,collapse)),content);
   const motionChanged=()=>{if(media.matches||document.hidden)settle();};
   media.addEventListener("change",motionChanged);
   document.addEventListener("visibilitychange",motionChanged);
@@ -97,9 +100,9 @@ export function virtualOffice(ctx,visible) {
       el.toggleAttribute("data-quiet",QUIET_AT_ZERO.has(id)&&s.state[id]===0);
       el.title=STATUS[el.dataset.state]; strong.textContent=known?String(s.state[id]):source==="loading"?"—":UNKNOWN;
     }
-    s.stations=stationsAt(now);
-    floor.style.setProperty("--vo-room-width",(24+180*Math.max(1,Math.min(3,Math.ceil(Math.sqrt(s.people.length)))))+"px");
     const snapshot=studio.snapshot(s,now);
+    s.offers=snapshot.offers;
+    s.stations=stationsAt(now);
     patchChildren(floor,arrangeStudio(sceneView({stations:s.stations,people:s.people,
       sessions:snapshot.sessions,inbox:safeData("inbox"),known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":s.people.length?null:"Сейчас никого нет на связи."},
     {open:select,routes:(safeData("board")?.items??[]).flatMap(i=>i.public_route?[i.public_route]:[]),openTask:(room,id)=>ctx.task(room,id),openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}),snapshot),true);
@@ -127,7 +130,7 @@ export function virtualOffice(ctx,visible) {
   // Экран закрыт: таймер, отложенный повтор, запросы в пути, полёты, подписка на доску и слушатель движения снимаются.
   const timer=setInterval(()=>{
     if(!root.isConnected){
-      viewport.destroy();arrivals.destroy();studio.destroy();document.removeEventListener("visibilitychange",motionChanged);
+      viewport.destroy();lanes.destroy();arrivals.destroy();studio.destroy();document.removeEventListener("visibilitychange",motionChanged);
       clearInterval(timer);clearTimeout(s.retry);s.activeRequest?.abort();s.inboxRequest?.abort();air.stop();s.unsub?.();media.removeEventListener("change",motionChanged);
     }else if(shown())refresh();
     else settle();

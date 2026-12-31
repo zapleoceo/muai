@@ -95,9 +95,9 @@ export function corridorPath({from,to,obstacles=[],source=null,target=null,width
 
 /** Координаты текущей сцены, без сохранения DOM или данных карточки. Нет прохода — нет выдуманного обхода. */
 export function sceneCorridor(scene,box,from,to,source,target) {
-  const host=n=>n.closest('.vo-place')??n.closest('[data-seat]');
+  const host=n=>n.closest('.vo-place')??n.closest('[data-seat]')??n;
   const start=host(source),end=host(target),nodes=new Set([start,end,
-    ...scene.querySelectorAll('.vo-place, [data-seat], .vo-hall > h3, .vo-group-title')]);
+    ...scene.querySelectorAll('.vo-place, [data-seat], .vo-hall > h3, .vo-service > h3, .vo-group-title')]);
   const rects=new Map();
   for(const n of nodes) {
     if(!n||[...nodes].some(parent=>parent&&parent!==n&&parent.contains(n)))continue;

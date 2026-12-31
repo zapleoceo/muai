@@ -72,8 +72,8 @@ async def test_stale_raw_status_cannot_override_current_board_stage(served, chro
         assert result["release"] == ["stage-3"]
         assert result["view"][2] == ["waiting", "На проверке", "check", "wait"]
         assert result["view"][3] == ["waiting", "На выпуске", "release", "wait"]
-        assert result["view"][4] == ["waiting", "Ждёт", "queue", "wait"]
-        assert result["view"][6] == ["waiting", "На паузе", "queue", "wait"]
+        assert result["view"][4] == ["waiting", "Ждёт", "hold", "wait"]
+        assert result["view"][6] == ["waiting", "На паузе", "hold", "wait"]
         assert result["view"][1][0:2] == ["work", "В работе"] and result["view"][1][3] == "work"
         assert result["load"] == {"work": 1, "waiting": 6, "asks": 1, "stuck": 2}
         assert not errors

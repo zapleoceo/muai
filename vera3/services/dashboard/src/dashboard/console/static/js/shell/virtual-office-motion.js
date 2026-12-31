@@ -5,6 +5,7 @@ import { STATIONS, stationName } from "./virtual-office-details.js";
 import { brief, linkOf } from "./virtual-office-people.js";
 import { sayEvent } from "./virtual-office-words.js";
 import { PERSON, short } from "./virtual-office-state.js";
+import { isReturn } from "./virtual-office-zones.js";
 
 /** Читает состояние `officeState`; сравнение досок и журнала держат `moveTracker` и `talkTracker`. */
 export function officeMotion(s,{floor,news,air,moved,talked,links}) {
@@ -28,10 +29,10 @@ export function officeMotion(s,{floor,news,air,moved,talked,links}) {
     const moves=sourceState("board",now)==="fresh"?moved.next(placesOf(safeData("board")))
       .filter(m=>!addressed.some(e=>cardKey(e.room,e.task_id)===m.key && e.to===m.to)):[];
     const talks=safeData("activity")?talked.next(safeData("activity").items,now).filter(e=>!offers.has(e.id)):[];
-    const steps=[...moves.map(m=>({from:nodeAt(m.from),to:nodeAt(m.to,m.key),text:brief(m.title,4),
-      line:`«${brief(m.title,8)}»: ${m.from?seatName(m.from)+" → ":"новая, "}${seatName(m.to,m.key)}`})),
+    const steps=[...moves.map(m=>({from:nodeAt(m.from),to:nodeAt(m.to,m.key),text:brief(m.title,4),back:isReturn(m.from,m.to),
+      line:`«${brief(m.title,8)}»: ${isReturn(m.from,m.to)?"возврат, ":""}${m.from?seatName(m.from)+" → ":"новая, "}${seatName(m.to,m.key)}`})),
     ...talks.map(e=>e.kind==="done"
-      ? {from:nodeAt(seatOf(e.source)),to:nodeAt("release"),text:brief(e.title,4),line:`${sayEvent(e,nameOf)}: «${brief(e.title,8)}»`}
+      ? {from:nodeAt(seatOf(e.source)),to:nodeAt("done"),text:brief(e.title,4),line:`${sayEvent(e,nameOf)}: «${brief(e.title,8)}»`}
       : {from:nodeAt(seatOf(e.source)),to:nodeAt(seatOf(e.target)),talk:true,text:e.label,
         line:`${sayEvent(e,nameOf)}: «${brief(e.title,8)}»`})];
     if (!steps.length) return;
