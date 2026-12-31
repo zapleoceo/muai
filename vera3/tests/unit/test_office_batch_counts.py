@@ -54,9 +54,9 @@ from vera_shared.timeutil import utc_naive_now
 
 pytestmark = pytest.mark.asyncio
 HOUR = timedelta(hours=1)
-# queries of one request, counted on master c3639435, without this rule and without the archive of registrations
-# Overview reads the journal revision once to coalesce concurrent requests.
-PLAIN = {"overview": 20, "agents": 16, "stuck": 8, "office/telemetry": 18, "desktop/gantt": 5}
+# Queries without batches or archived registrations. Overview resolves names only
+# for current actors and coalesces concurrent reads without a journal revision query.
+PLAIN = {"overview": 18, "agents": 16, "stuck": 8, "office/telemetry": 18, "desktop/gantt": 5}
 
 
 async def _run(db, key, state="start", **fields):

@@ -28,13 +28,14 @@ export function hubStatus(item) {
 }
 
 /** Вкладку открываем до запроса: после ответа браузер счёл бы её всплывающим окном. */
-export function loginButton(item, text = "Войти через браузер", cls = "primary") {
+export function loginButton(item, text = "Войти через браузер", cls = "primary", appId = null) {
   const control = button(text, async () => {
     const tab = window.open("about:blank", "_blank");
     if (tab) tab.opener = null;
     control.disabled = true;
     try {
-      const { url } = await api("vera/hub/oauth/start", {id: item.id}, {ms: LONG_MS});
+      const meta_app_id = appId?.value.trim();
+      const { url } = await api("vera/hub/oauth/start", {id: item.id, ...(meta_app_id ? {meta_app_id} : {})}, {ms: LONG_MS});
       (tab || window).location.assign(url);
     } catch (error) { tab?.close(); toast(error.message); }
     finally { control.disabled = false; }
@@ -44,6 +45,13 @@ export function loginButton(item, text = "Войти через браузер",
 
 function connectionGuide(item) {
   if (!item) return null;
+  if (item.login && ["https://mcp.facebook.com/ads", "https://mcp.facebook.com/ads/"].includes(item.url)) {
+    const appId = input("Пусто: использовать сохранённый App ID или автоматическую регистрацию",
+      {inputMode: "numeric", maxLength: 32, autocomplete: "off"});
+    return box("stack", label("Meta App ID", appId),
+      sub("Укажите ID своего приложения для входа через Meta. Доступ сменится после подтверждения в Meta."),
+      loginButton(item, "Войти через браузер", "primary", appId));
+  }
   if (item.login) return box("stack",
     sub("Откроется страница сервиса. Проверьте список прав и подтвердите доступ. Ключ вводить не нужно."), loginButton(item));
   const guide = GUIDES[`${item.project}/${item.slug}`] ||

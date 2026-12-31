@@ -11,7 +11,12 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import balances_carry, ledger, same_purchase
+from dashboard.console.finance import (
+    account_identity,
+    balances_carry,
+    ledger,
+    same_purchase,
+)
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
@@ -57,34 +62,44 @@ class AccountDays:
     approximate: set[date] = field(default_factory=set)
     closing: dict[date, Decimal | None] = field(default_factory=dict)
     movements: dict[date, Decimal] = field(default_factory=lambda: defaultdict(Decimal))
+    unresolved: set[date] = field(default_factory=set)
+    ambiguous_snapshot: bool = False
+    source: str | None = None
 
-    def series(self, days: list[date], excluded: bool, confirmed: bool = False) -> dict:
+    def series(self, days: list[date], excluded: bool, confirmed: bool = False, *, latest: bool = False) -> dict:
         anchors = self.opening.keys() | self.closing.keys()
         current = None
         values = []
         estimated = []
         uncertain = False
+        last_known: Decimal | None = None
         requested = set(days)
         points_only = confirmed and self.name.strip().casefold() == "bidv"
-        through = max(anchors | self.movements.keys())
-        for day in sorted(requested | anchors | self.movements.keys()):
+        changes = anchors | self.movements.keys() | self.unresolved
+        through = max(changes, default=date.min)
+        for day in sorted(requested | changes):
             if day in self.opening:
                 current = self.opening[day]
                 uncertain = False
             if current is not None:
                 current += self.movements.get(day, Decimal(0))
+            if day in self.unresolved:
+                current = None
             if day in self.closing:
                 current = self.closing[day]
                 uncertain = day in self.approximate
+            if points_only:
+                value = self.closing.get(day) if day not in self.approximate else None
+            else:
+                value = None if confirmed and day > through else current
+            if latest and value is not None and not uncertain:
+                last_known = value
             if day in requested:
                 estimated.append(uncertain)
-                if points_only:
-                    value = self.closing.get(day) if day not in self.approximate else None
-                else:
-                    value = None if confirmed and day > through else current
                 values.append(format(value, "f") if value is not None else None)
         return {"account": self.name, "excluded": excluded, "values": values,
-                "estimated": estimated, "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)]}
+                "estimated": estimated, "observed_at": self.times, "anchors": [d.isoformat() for d in sorted(anchors)],
+                **({"latest_confirmed": format(last_known, "f") if last_known is not None else None} if latest else {})}
 
 
 def _total(accounts: list[dict], index: int) -> str | None:
@@ -121,16 +136,31 @@ def lines(group: dict) -> dict:
 
 
 def timeline(rows: list[dict], settings: list[dict], month: str, *,
-             bounds: tuple[date, date] | None = None, confirmed: bool = False, uncounted: frozenset[str] = frozenset()) -> dict:
+             bounds: tuple[date, date] | None = None, confirmed: bool = False, uncounted: frozenset[str] = frozenset(),
+             latest: bool = False, identities: account_identity.Index | None = None) -> dict:
     start, end = bounds or ledger.period(month)
     today = ledger.today()
     end = min(end, today + timedelta(days=1))
     days = [start + timedelta(days=n) for n in range((end-start).days)]
     groups: dict[str, dict[str, AccountDays]] = defaultdict(dict)
 
-    def account(currency: str, name: str) -> AccountDays:
+    def account(currency: str, name: str, ident: str | None = None) -> AccountDays:
         label = name or "Без счёта"
-        return groups[currency].setdefault(label.casefold(), AccountDays(label))
+        return groups[currency].setdefault(ident or label.casefold(), AccountDays(label))
+
+    def side(entry: dict, field: str, currency: str, name: str, day: date) -> AccountDays | None:
+        if identities is None:
+            return account(currency, name)
+        owner = entry.get("account_owner") or "self"
+        if field == "account" and name != entry["account"]:
+            ident = identities.resolve_name(owner, currency, name)
+        else:
+            ident = identities.resolve(entry, field, owner, currency, name)
+        if ident is not None:
+            return account(currency, name, ident)
+        for candidate in identities.candidates(owner, currency, name):
+            account(currency, name, candidate).unresolved.add(day)
+        return None
 
     for row in rows:
         if row.get("archived") or row.get("reopened") or row["kind"] == "budget":
@@ -149,22 +179,40 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
                     and entry["currency"] == "USD"
                     and kind in ("expense", "refund")):
                 name = "Bybit"
-            source = account(entry["currency"], name)
+            source = side(entry, "account", entry["currency"], name, day)
             amount = Decimal(entry["amount"])
             if kind == "opening":
-                source.opening[day] = amount
+                if source is not None:
+                    source.opening[day] = amount
                 continue
-            source.movements[day] += amount if kind in ("income", "refund", "receivable") else -amount
+            if source is not None:
+                source.movements[day] += amount if kind in ("income", "refund", "receivable") else -amount
             if kind == "transfer":
-                target = account(entry["target_currency"], entry["target"])
-                target.movements[day] += Decimal(entry["target_amount"])
+                target = side(entry, "target", entry["target_currency"], entry["target"], day)
+                if target is not None:
+                    target.movements[day] += Decimal(entry["target_amount"])
 
     docs = {doc["id"]: doc for doc in settings}
     for cur, doc in docs.items():
         for point in doc.get("snapshots", []):
             day = date.fromisoformat(point["day"])
             if day < end:
-                centre = account(cur, point["account"])
+                name = point["account"]
+                ident = None
+                source = None
+                if identities is not None:
+                    if point.get("account_owner") not in (None, "self"):
+                        continue
+                    observation = account_identity.snapshot_row(point, cur)
+                    ident = identities.resolve(observation, "account", "self", cur, name)
+                    source = observation.get("account_source") if observation.get("account_id") else None
+                    if ident is None:
+                        for candidate in identities.candidates("self", cur, name):
+                            account(cur, name, candidate).ambiguous_snapshot = True
+                        continue
+                centre = account(cur, name, ident)
+                if source:
+                    centre.source = source
                 centre.closing[day] = None if point["balance"] is None else Decimal(point["balance"])
                 if point.get("estimated"):
                     centre.approximate.add(day)
@@ -178,9 +226,14 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
         colors = config.get("colors", {})
         accounts = []
         for key, a in sorted(groups[cur].items()):
-            item = a.series(days, key in excluded, confirmed)
-            item["color"] = colors.get(key)
-            item["hidden"] = key in set(config.get("hidden", []))
+            label = a.name.casefold()
+            item = a.series(days, label in excluded, confirmed, latest=latest)
+            item["color"] = colors.get(label)
+            item["hidden"] = label in set(config.get("hidden", []))
+            if identities is not None:
+                item["account_id"] = key
+                item["ambiguous_snapshot"] = a.ambiguous_snapshot
+                item["account_source"] = a.source
             accounts.append(item)
         summed = [balances_carry.forward(a) for a in accounts] if confirmed else accounts
         currencies[cur] = {"accounts": accounts, "rev": config.get("rev", 0),

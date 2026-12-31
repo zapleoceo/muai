@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,9 @@ TIMEOUT_S = 10.0
 STARTUP_FAILURE = "startup_failure"
 FAILED = ("failure", "timed_out", STARTUP_FAILURE)
 MAX_JOBS = 50
+JOBS_PER_PAGE = 100
+MAX_JOB_PAGES = 2
+JOB_CONCLUSIONS = frozenset((*FAILED, "success", "neutral", "cancelled", "skipped", "action_required", "stale"))
 SHA = re.compile("[0-9a-f]{40}")
 REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
@@ -63,6 +67,19 @@ class RunFacts:
     @property
     def url(self) -> str:
         return f"https://github.com/{self.repo}/actions/runs/{self.run_id}"
+
+
+@dataclass(frozen=True)
+class AttemptJobs:
+    rows: tuple[dict[str, Any], ...]
+    complete: bool = False
+
+    def failures(self) -> tuple[str, ...]:
+        return tuple(str(job.get("name")) for job in self.rows if job.get("conclusion") in FAILED)
+
+    def summary(self) -> tuple[tuple[str, ...], str | None]:
+        failed = [job for job in self.rows if job.get("conclusion") in FAILED]
+        return tuple(str(job.get("name"))[:120] for job in failed)[:MAX_JOBS], outside_reason(failed)
 
 
 def _headers() -> dict[str, str]:
@@ -126,11 +143,12 @@ def _facts(repo: str, body: dict[str, Any]) -> RunFacts:
                     server_merged=SIGNED in str((body.get("head_commit") or {}).get("message")).splitlines())
 
 
-async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int) -> RunFacts:
-    body = await get(http, f"/repos/{repo}/actions/runs/{run_id}")
+async def fetch_run(http: httpx.AsyncClient, repo: str, run_id: int, attempt: int | None = None) -> RunFacts:
+    path = f"/repos/{repo}/actions/runs/{run_id}"
+    body = await get(http, f"{path}/attempts/{attempt}" if attempt is not None else path)
     try:
         facts = _facts(repo, body)
-        if facts.run_id != run_id:
+        if facts.run_id != run_id or attempt is not None and facts.run_attempt != attempt:
             raise GithubUnavailable(f"run {repo}#{run_id}: returned another run")
         return facts
     except (KeyError, TypeError, ValueError) as e:
@@ -169,6 +187,8 @@ async def _branch_pr(http: httpx.AsyncClient, run: RunFacts) -> tuple[int, ...]:
     try:
         for pull in body:
             number = int(pull["number"])
+            if pull["head"].get("ref") != run.head_branch or _repo_name(pull["head"].get("repo")) != run.head_repo:
+                continue
             if str(pull["head"]["sha"]).lower() != run.head_sha:
                 commits = await get(http, f"/repos/{run.repo}/pulls/{number}/commits",
                                     {"per_page": 100})
@@ -184,10 +204,9 @@ async def prs_of_run(http: httpx.AsyncClient, run: RunFacts) -> tuple[int, ...]:
     """PR прогона без pull_requests. Коммит вне основной ветки GitHub связывает только с открытым PR,
     поэтому для закрытого ищем по ветке. Вне push сбой поиска не отменяет само падение."""
     try:
-        prs = await prs_of_commit(http, run.repo, run.head_sha)
-        if prs or run.event != "pull_request" or not run.head_branch:
-            return prs
-        return await _branch_pr(http, run)
+        if run.event == "pull_request" and run.head_branch:
+            return await _branch_pr(http, run)
+        return await prs_of_commit(http, run.repo, run.head_sha)
     except GithubRateLimited:
         raise
     except GithubUnavailable:
@@ -198,13 +217,75 @@ async def prs_of_run(http: httpx.AsyncClient, run: RunFacts) -> tuple[int, ...]:
 
 async def failed_jobs(http: httpx.AsyncClient, run: RunFacts) -> tuple[tuple[str, ...], str | None]:
     """Имена упавших заданий этой попытки — из API, не из письма — и причина, если правка ни при чём."""
+    return (await attempt_jobs(http, run)).summary()
+
+
+def _exact_jobs(run: RunFacts, jobs: list[dict[str, Any]]) -> bool:
+    return all(
+        type(job.get("id")) is int and job["id"] > 0
+        and type(job.get("run_id")) is int and job["run_id"] == run.run_id
+        and type(job.get("run_attempt")) is int and job["run_attempt"] == run.run_attempt
+        and job.get("head_sha") == run.head_sha
+        and isinstance(job.get("name"), str) and bool(job["name"].strip())
+        and job.get("status") == "completed"
+        and isinstance(job.get("conclusion"), str) and job["conclusion"] in JOB_CONCLUSIONS
+        for job in jobs
+    )
+
+
+async def attempt_jobs(http: httpx.AsyncClient, run: RunFacts) -> AttemptJobs:
+    """Bounded snapshot. Partial pages can explain a failure but cannot prove safe resolution."""
     if run.never_started:
-        return (), None  # заданий нет, а отказ на пустой запрос стоил бы карточки
-    body = await get(http, f"/repos/{run.repo}/actions/runs/{run.run_id}/attempts/"
-                            f"{run.run_attempt}/jobs", {"per_page": 50})
-    jobs = [j for j in (body.get("jobs") if isinstance(body, dict) else None) or () if isinstance(j, dict)]
-    failed = [j for j in jobs if j.get("conclusion") in FAILED]
-    return tuple(str(j.get("name"))[:120] for j in failed)[:MAX_JOBS], outside_reason(failed)
+        return AttemptJobs((), complete=run.identity_proven and run.status == "completed")
+    path = f"/repos/{run.repo}/actions/runs/{run.run_id}/attempts/{run.run_attempt}/jobs"
+    found: list[dict[str, Any]] = []
+    ids: set[int] = set()
+    total: int | None = None
+    for page in range(1, MAX_JOB_PAGES + 1):
+        params = {"per_page": JOBS_PER_PAGE}
+        if page > 1:
+            params["page"] = page
+        try:
+            body = await get(http, path, params)
+        except GithubRateLimited:
+            raise
+        except GithubUnavailable:
+            if page == 1:
+                raise
+            break
+        jobs = body.get("jobs") if isinstance(body, dict) else None
+        if not isinstance(jobs, list) or any(not isinstance(job, dict) for job in jobs):
+            if page == 1:
+                raise GithubUnavailable("unexpected GitHub job list")
+            break
+        found.extend(jobs)
+        count = body.get("total_count")
+        if (not run.identity_proven or run.status != "completed" or type(count) is not int
+                or not 0 < count <= JOBS_PER_PAGE * MAX_JOB_PAGES
+                or total is not None and count != total or not jobs
+                or len(jobs) != min(JOBS_PER_PAGE, count - (page - 1) * JOBS_PER_PAGE)
+                or not _exact_jobs(run, jobs)):
+            break
+        total = count
+        ids.update(job["id"] for job in jobs)
+        if len(ids) != len(found):
+            break
+        if len(found) == total:
+            return AttemptJobs(tuple(found), complete=True)
+    return AttemptJobs(tuple(found))
+
+
+async def covers_jobs(http: httpx.AsyncClient, run: RunFacts, source: AttemptJobs) -> bool:
+    if not source.complete:
+        return False
+    failed = Counter(source.failures())
+    candidate = await attempt_jobs(http, run)
+    if not candidate.complete:
+        return False
+    successful = Counter(job["name"] for job in candidate.rows if job["conclusion"] == "success")
+    return failed <= successful and all(
+        job["name"] not in failed or job["conclusion"] == "success" for job in candidate.rows
+    )
 
 
 async def pull_head(http: httpx.AsyncClient, repo: str, number: int) -> str:

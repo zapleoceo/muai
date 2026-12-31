@@ -69,3 +69,25 @@ def test_equal_names_at_work_are_told_apart_by_the_card():
     shown = tell_apart(names, [("a", "Проверить счёт"), ("b", "Собрать отчёт за ноябрь по всем кассам"), ("d", "Ревью")])
     assert shown == {"a": "Claude, Acer (Проверить счёт)", "b": "Claude, Acer (Собрать отчёт за ноябрь по…)",
                      "c": "Claude, Acer", "d": "Дот"}
+
+
+@pytest.mark.asyncio
+async def test_overview_names_do_not_scan_historical_authors(sqlite_db, monkeypatch):
+    from dashboard.console import overview
+    from vera_shared.office import name_book
+
+    await register_instance(principal="claude", label="Финансы", session="claude-acer-d-411f4c74")
+    await _said("claude", "claude-acer-d-411f4c74")
+    await _said("codex", "codex-asus-test")
+    async with sqlite_db() as db:
+        expected = await executor_names(db, utc_naive_now())
+
+    def reject(*args):
+        raise AssertionError("Сводке не нужен полный список исторических авторов")
+
+    monkeypatch.setattr(name_book, "known_names", reject)
+    monkeypatch.setattr(name_book, "union", reject)
+    result = await overview.overview()
+    assert len(result.executors) == 2
+    for person in result.executors:
+        assert person.name == expected[name_book.name_key(person.agent, person.session)]

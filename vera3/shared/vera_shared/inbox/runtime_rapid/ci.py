@@ -9,7 +9,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_office_mail import OfficeMailItemRow as Signal
 from vera_shared.inbox.contracts import Row
-from vera_shared.office.mail_intake import ci_service, trust
+from vera_shared.office.mail_intake import ci_decision, ci_rules, ci_service, trust
 from vera_shared.office.mail_intake.ci_mail import failure_repo
 from vera_shared.timeutil import utc_naive_now
 
@@ -51,16 +51,15 @@ async def ci_result(row: Row) -> Row:
             Signal.kind == "ci", Signal.key.startswith(prefix, autoescape=True),
         ).order_by(Signal.created_at, Signal.key)))
     if attempt:
-        entries = [item for item in entries if item.key == prefix + attempt]
-    elif len(entries) > 1:
+        entries = [item for item in entries if (parts := ci_rules.parse_key(item.key)) and parts[2] == int(attempt)]
+    if len(entries) > 1:
         return {"decision": "memory", "reason": "CI · несколько попыток без точного номера, привязка неоднозначна"}
     if entries:
         item = entries[0]
-        if item.decision in ("notified", "card_opened") and item.task_ids:
-            return {"decision": "action", "reason": "CI · попытка проверена, исполнитель указан в карточке",
-                    "task_id": item.task_ids[0], "task_ids": item.task_ids, "ci_key": item.key}
-        return {"decision": "memory", "reason": "CI · проверка не требует новой карточки или выполнена в пробном режиме",
-                "ci_key": item.key}
+        tasks = item.task_ids or []
+        return {"decision": "action" if item.decision in ci_decision.LINKED and tasks else "memory",
+                "reason": ci_decision.reason_text(item.decision, item.reason), "task_id": tasks[0] if tasks else None,
+                "task_ids": tasks, "ci_key": item.key}
     if ci_service.mode() == "off":
         return unavailable
     if row["at"] < utc_naive_now() - timedelta(days=1):

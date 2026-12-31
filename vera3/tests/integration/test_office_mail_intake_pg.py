@@ -77,7 +77,7 @@ async def test_migration_086_is_idempotent_and_allows_ci_failed(pg_db):
 
 
 async def test_two_parallel_passes_write_one_event_and_one_wake(pg_db):
-    from office_mail_fake import FakeGithub, add_mail, run_body
+    from office_mail_fake import SHA, FakeGithub, add_mail, run_body
     from vera_shared.db.models_office_mail import OfficeMailItemRow
     from vera_shared.db.models_room import RoomMessageRow, RoomTaskEventRow, RoomTaskRow
     from vera_shared.office.mail_intake import ci_service
@@ -107,12 +107,13 @@ async def test_two_parallel_passes_write_one_event_and_one_wake(pg_db):
         items = (await s.execute(select(OfficeMailItemRow))).scalars().all()
         receipts = (await s.scalars(select(Receipt).where(Receipt.kind == "inbox_receipt"))).all()
     assert {r.id for r in receipts} == {str(first), str(copy)}
-    assert all(r.body["task_ids"] == ["fix-191"] and r.body["ci_key"] == "ci:zapleoceo/muai:21:1"
+    assert all(r.body["task_ids"] == ["fix-191"] and r.body["ci_key"] == f"ci:zapleoceo/muai:21:1:{SHA}"
                for r in receipts)
     assert [e.task_id for e in events] == ["fix-191"]
     assert [m.to_agent for m in msgs] == ["claude"]
     assert [i.decision for i in items] == ["notified"]
-    assert items[0].event_id is items[0].source_key is items[0].data is None
+    assert items[0].event_id is items[0].source_key is None
+    assert items[0].data["ci_facts"]["sha"] == SHA
 
 
 

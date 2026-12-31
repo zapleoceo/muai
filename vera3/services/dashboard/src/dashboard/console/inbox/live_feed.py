@@ -30,11 +30,13 @@ from vera_shared.inbox.read_policy import (
 )
 from vera_shared.ingest.event_text import one_line
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.mail_intake.ci_decision import UNCONFIRMED_COPY, reason_text
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console.areas import area_of, load_rules
 from dashboard.console.finance import inbox_results, scope
 from dashboard.console.financier.event_queue import event_results
+from dashboard.console.inbox import ci_journal
 from dashboard.console.inbox.live_outcome import outcome, task_view
 from dashboard.console.inbox.served_model import confirmed_model, same_model
 
@@ -182,9 +184,20 @@ async def feed(limit: int = LIMIT) -> dict[str, Any]:
         if len(shown) == limit:
             break
     tries = await inbox_attempts.attempts_for([i.id for i, *_ in shown])
+    ci = await ci_journal.for_receipts({
+        int(i.source_ref): key for i, _, _, _, receipt in shown
+        if i.source_kind == "event" and i.source_ref.isdecimal() and isinstance(key := receipt.get("ci_key"), str)
+    })
     now = utc_naive_now()
     rows = [_row(i, tries.get(i.id, []), now, title, source, task, receipt)
             for i, title, source, task, receipt in shown]
+    for row, (item, _, _, _, receipt) in zip(rows, shown, strict=True):
+        if item.source_kind == "event" and item.source_ref.isdecimal() and (check := ci.get(int(item.source_ref))):
+            if receipt.get("ci_reason") == UNCONFIRMED_COPY:
+                check = {**check, "reason": reason_text(check["decision"], UNCONFIRMED_COPY)}
+            row["ci"] = check
+            label = "Сверено с GitHub" if check["proof"]["checked"] else "GitHub не подтвердил попытку"
+            row["outcome"] = {"label": label, "reason": check["reason"], "actor": None, "at": None}
     for entry in rows:
         if result := results.get(entry["id"]):
             entry["outcome"] = {"label": "Результат разбора", "reason": result, "actor": None, "at": None}

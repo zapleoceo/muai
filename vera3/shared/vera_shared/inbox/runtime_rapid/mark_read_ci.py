@@ -19,12 +19,13 @@ from vera_shared.inbox.runtime_rapid.mark_read_gate import (
     sensitive,
 )
 from vera_shared.inbox.runtime_rapid.owner_names import OWNER_NAMES
-from vera_shared.office.mail_intake import ci_mark_proof, trust
+from vera_shared.office.mail_intake import ci_decision, ci_mark_proof, trust
 from vera_shared.office.mail_intake.ci_mail import failure_repo, run_links
 from vera_shared.office.mail_intake.ci_rules import (
     SUCCEEDED,
     SUPERSEDED,
     live_holder,
+    parse_key,
     refers_to,
     verified_targets,
 )
@@ -60,15 +61,16 @@ def checked_key(row: Row, receipt: Row) -> str | None:
             or not visible(row) or work(row, set())):
         return None
     if (receipt.get("reaction") not in (None, "ci") or receipt.get("dispatcher_reaction")
+            or receipt.get("ci_reason") == ci_decision.UNCONFIRMED_COPY
             or any(receipt.get(name) for name in OPEN if name != "task_id")):
         return None
     links = run_links(content)
     if len({(repo, run) for repo, run, _ in links}) != 1 or not isinstance(key, str):
         return None
     repo, run, _ = next(iter(links))
-    attempt = re.fullmatch(rf"ci:{re.escape(repository)}:{run}:(\d+)", key)
+    exact = parse_key(key)
     named = {number for *_, number in links if number is not None}
-    return key if repo == repository and attempt and named <= {int(attempt[1])} else None
+    return key if repo == repository and exact and exact[:2] == (repo, run) and named <= {exact[2]} else None
 
 
 def _owners(card: Task) -> bool:
@@ -102,14 +104,19 @@ async def _safe_card(s: AsyncSession, card: Task) -> bool:
 
 def _incident(task_id: str, key: str) -> Select[tuple[TaskEvent]]:
     """The recorded failure of this very attempt. A run number of GitHub does not fit an INTEGER."""
-    _, repo, run, attempt = key.split(":")
-    return select(TaskEvent).where(
+    parts = parse_key(key)
+    assert parts is not None
+    repo, run, attempt, sha = parts
+    query = select(TaskEvent).where(
         TaskEvent.room == ROOM, TaskEvent.task_id == task_id,
         TaskEvent.kind == "ci_failed", TaskEvent.agent == AGENT, TaskEvent.source_kind == SERVICE,
         TaskEvent.data["repo"].as_string() == repo,
-        cast(TaskEvent.data["run_id"].as_string(), BigInteger) == int(run),
-        TaskEvent.data["run_attempt"].as_integer() == int(attempt),
-    ).order_by(TaskEvent.id.desc()).limit(1)
+        cast(TaskEvent.data["run_id"].as_string(), BigInteger) == run,
+        TaskEvent.data["run_attempt"].as_integer() == attempt,
+    )
+    if sha is not None:
+        query = query.where(TaskEvent.data["head_sha"].as_string() == sha)
+    return query.order_by(TaskEvent.id.desc()).limit(1)
 
 
 async def _handled_incident(s: AsyncSession, card: Task, key: str, pm_hold: tuple[str, int] | None) -> bool:
@@ -117,7 +124,9 @@ async def _handled_incident(s: AsyncSession, card: Task, key: str, pm_hold: tupl
     dependency = pm_hold[0] if pm_hold else incident_dependency(card)
     if dependency is None or (await pause_state(s, ROOM, card.task_id))[BY_HOLDER]:
         return False
-    _, repo, run, attempt = key.split(":")
+    parts = parse_key(key)
+    assert parts is not None
+    repo, run, attempt, _ = parts
     event = await s.scalar(_incident(card.task_id, key))
     if event is None or not isinstance(event.data, dict):
         return False
@@ -125,7 +134,7 @@ async def _handled_incident(s: AsyncSession, card: Task, key: str, pm_hold: tupl
     if (not isinstance(prs, list) or any(type(pr) is not int or pr <= 0 for pr in prs)
             or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)):
         return False
-    targets = verified_targets(repo, int(run), int(attempt), sha, prs)
+    targets = verified_targets(repo, run, attempt, sha, prs)
     source = await s.get(Task, (ROOM, dependency))
     if (source is None or source.created_by == AGENT
             or source.status not in ("open", "in_progress", "done")
@@ -172,9 +181,12 @@ async def _settled(row: Row, receipt: Row, *, exact: bool = False) -> bool:
         return False
     decision, tasks = receipt.get("decision"), receipt.get("task_ids")
     if item.decision == "ignored":
+        parts = parse_key(key)
+        assert parts is not None
+        bound = item.task_ids or []
         return (item.reason in NOTHING_TO_DO and decision == "memory"
-                and not tasks and not receipt.get("task_id")
-                and (not exact or ci_mark_proof.valid(item.data, key, item.reason)))
+                and (tasks or []) == bound and receipt.get("task_id") == (bound[0] if bound else None)
+                and (not exact and parts[3] is None or ci_mark_proof.valid(item.data, key, item.reason)))
     if exact:
         return False  # a card taken by a developer is not a harmless processed failure
     return (item.decision in LINKED and decision == "action" and bool(tasks)

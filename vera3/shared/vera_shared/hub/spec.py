@@ -58,8 +58,8 @@ class UpstreamSpec:
                     or len(set(sources)) != len(sources) or set(sources) - set(TORRENT_SOURCES)):
                 raise HubNameError("invalid torrent source selection")
         if f"{self.project}/{self.slug}" == SEARCH_CONSOLE:
-            if (self.transport, self.auth_kind) != ("http", "bearer"):
-                raise HubNameError("Search Console needs HTTP with a bearer token")
+            if self.transport != "http" or self.auth_kind not in ("bearer", "oauth"):
+                raise HubNameError("Search Console needs HTTP with OAuth or a bearer token")
             property_url(self.url)
         self._check_catalog()
         if self.transport == "http":

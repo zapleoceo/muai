@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Reques
 from dashboard.console import actions, session, studio_broker
 from dashboard.console.finance import (
     accounts_api,
+    balance_forecast,
     balances,
     budget_agent,
     bybit_ledger,
@@ -39,6 +40,7 @@ router = APIRouter(prefix="/console/api/finance", dependencies=[Depends(session.
 router.include_router(mono_api.router)
 router.include_router(calendar_api.router)
 router.include_router(calendar_month.router)
+router.include_router(balance_forecast.router)
 router.include_router(fx_api.router)
 router.include_router(feed_api.router)
 router.include_router(queue_api.router)

@@ -1,6 +1,7 @@
 """Что впереди: планы и долги владельца, обязательства, регулярные операции и зарплата. Каждая строка говорит, на чём основана."""
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -68,6 +69,7 @@ async def owed(start: date, end: date) -> list[dict]:
             "amount": None if item["amount"] is None else _plain(Decimal(str(item["amount"]))), "min": None, "max": None,
             "currency": item["currency"], "estimate": bool(item["amount_is_estimate"]), "outside": False, "unconfirmed": False,
             "claim": calendar_links.of_obligation(item, item["obligation_id"]),
+            "floating": item["floating"],
             "status": OVERDUE if str(day) < today.isoformat() else EXPECTED,
             "basis": "Ваше обязательство" + (f", срок плавающий: {item['due_text']}" if item["floating"] else "")})
     return found
@@ -82,11 +84,15 @@ def _regular(series: Series, due: date, today: date) -> dict:
     last, recent = series.last, [m.amount for m in series.moves[-3:]]
     what = "списаний" if last.direction == "out" else "поступлений"
     dates = ", ".join(_ru(m.day) for m in series.moves[-3:])
+    limit = monthrange(due.year, due.month)[1]
+    plausible = [due.replace(day=min(m.day.day, limit)).isoformat() for m in series.moves[-3:]]
     return {
-        "key": f"regular:{recurring.key(last.name)}:{last.currency}:{last.direction}:{last.purpose}:{due}", "day": due.isoformat(),
+        "key": f"regular:{recurring.key(last.name)}:{last.currency}:{last.direction}:{last.purpose}:{last.account_id or last.account}:{due}", "day": due.isoformat(),
         "title": last.name, "kind": "Регулярный платёж" if last.direction == "out" else "Регулярный доход",
         "direction": last.direction, "amount": _plain(last.amount), "min": _plain(min(recent)), "max": _plain(max(recent)),
         "currency": last.currency, "estimate": True, "outside": False, "unconfirmed": False, "account": last.account,
+        "account_id": last.account_id, "account_source": last.account_source,
+        "due_start": min(plausible), "due_end": max(plausible),
         "status": MISSED if due < today else EXPECTED,
         "basis": f"Прогноз: {what} примерно раз в месяц подряд {len(series.moves)}, последние {dates}"}
 
@@ -117,7 +123,7 @@ def salary(moves: list[Move], month: str, here: list[Claim]) -> list[dict]:
     """Прогноз зарплаты по зарплатным поступлениям. Запланированная на этот месяц второй раз не показывается."""
     pay = sorted((m for m in moves if _is_pay(m)), key=lambda m: m.day)
     # Выписка и журнал — разные ряды, даже если счёт в них назван одинаково.
-    places = [(m.name.strip().casefold(), f"{m.account} {m.bank}", m.currency) for m in pay]
+    places = [(m.name.strip().casefold(), f"{m.account_id or m.account} {m.bank}", m.currency) for m in pay]
     last = dict(zip(places, pay, strict=True))
     known = [{"id": f"move:{n}", "kind": "income", "day": m.day.isoformat(), "title": m.name, "account": places[n][1],
               "currency": m.currency, "amount": str(m.amount), "category": "salary"} for n, m in enumerate(pay)]
@@ -142,6 +148,8 @@ def salary(moves: list[Move], month: str, here: list[Claim]) -> list[dict]:
             "key": f"salary:{item['key']}:{item['day']}", "day": item["day"], "title": item["title"], "kind": "Зарплата",
             "direction": "in", "amount": item["max"], "min": item["min"], "max": item["max"], "currency": item["currency"],
             "estimate": True, "outside": False, "unconfirmed": False, "status": MISSED if item["status"] == "awaiting_evidence" else EXPECTED,
+            "account": move.account, "account_id": move.account_id, "account_source": move.account_source,
+            "due_start": item["start"], "due_end": item["end"],
             "basis": f"Прогноз: обычный срок зарплаты {_ru(item['start'])} – {_ru(item['end'])}, "
                      f"сумма по прошлым поступлениям, их {item['sample_count']}"}
         why = (TWICE if twice else MOVED if item.get("moved") else "" if state == calendar_links.FREE
@@ -162,7 +170,12 @@ async def _month(rows: list[dict], moves: list[Move], month: str) -> list[dict]:
 
 async def read(rows: list[dict], moves: list[Move], month: str) -> list[dict]:
     """Ожидаемое за месяц. В текущем месяце ещё и следующий: в последних числах впереди иначе пусто."""
-    found = await _month(rows, moves, month)
+    months = [month]
     if month == ledger.today().isoformat()[:7]:
-        found += await _month(rows, moves, ledger.period(month)[1].isoformat()[:7])
+        months.append(ledger.period(month)[1].isoformat()[:7])
+    return await read_months(rows, moves, months)
+
+
+async def read_months(rows: list[dict], moves: list[Move], months: list[str]) -> list[dict]:
+    found = [entry for month in months for entry in await _month(rows, moves, month)]
     return sorted(({k: v for k, v in e.items() if k != "claim"} for e in found), key=lambda e: (e["day"], e["title"]))

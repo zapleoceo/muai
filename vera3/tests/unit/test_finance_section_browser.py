@@ -213,6 +213,10 @@ async def test_history_filters_never_hide_what_waits_for_review(served, chromium
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         history = view.get_by_role("region", name="История транзакций")
+        asked: list[str] = []
+        page.on("request", lambda r: asked.append(r.url.split("/api/finance")[1].split("?")[0])
+                if "/api/finance" in r.url else None)
+        calendar_reads = {"/calendar/month", "/balance/centered"}
         await history.get_by_label("Счёт", exact=True).select_option(label="Карта Альфа · UAH · Mono")
         await history.get_by_label("Направление", exact=True).select_option("income")
         await history.get_by_label("Поиск по операциям", exact=True).press_sequentially("нет такой")
@@ -224,11 +228,21 @@ async def test_history_filters_never_hide_what_waits_for_review(served, chromium
             assert await history.get_by_label(label, exact=True).input_value() == ""
         await view.get_by_role("button", name="Баланс", exact=True).click()
         assert await history.get_by_label("Направление", exact=True).input_value() == "income"
-        asked: list[str] = []
-        page.on("request", lambda r: asked.append(r.url) if "/api/finance" in r.url else None)
+        assert calendar_reads.isdisjoint(asked)
+        asked.clear()
+
         await view.get_by_role("button", name="Календарь", exact=True).click()
+        graph = view.get_by_role("region", name="История и прогноз баланса").get_by_role("slider", name="День графика")
         await view.get_by_role("region", name="Впереди").wait_for()
-        assert [u.split("/api/finance")[1].split("?")[0] for u in asked] == ["/calendar/month"]
+        await graph.wait_for()
+        assert sorted(asked) == sorted(calendar_reads)
+
+        asked.clear()
+        await view.get_by_role("button", name="Баланс", exact=True).click()
+        await history.get_by_label("Направление", exact=True).select_option("expense")
+        await view.get_by_role("button", name="Календарь", exact=True).click()
+        await graph.wait_for()
+        assert calendar_reads.isdisjoint(asked)
         assert not errors
     finally:
         await page.context.close()

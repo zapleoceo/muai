@@ -6,7 +6,6 @@ a harmless handled result. Never contact Gmail, route a failure, or widen the ma
 from __future__ import annotations
 
 import logging
-import re
 from datetime import datetime, timedelta
 
 import httpx
@@ -20,13 +19,12 @@ from vera_shared.inbox import event_repo
 from vera_shared.inbox.runtime_rapid.mark_read_timing import WINDOW
 from vera_shared.ingest import gmail_mark_read
 from vera_shared.ingest.gmail_ids import event_key
-from vera_shared.office.mail_intake import ci_github, ci_mark_proof, ci_rules, trust
+from vera_shared.office.mail_intake import ci_decision, ci_github, ci_mark_proof, ci_rules, trust
 from vera_shared.timeutil import utc_naive_now
 
 log = logging.getLogger(__name__)
 INTERVAL = timedelta(minutes=5)
 CANDIDATES, CHECKED = 500, 5
-_KEY = re.compile(r"ci:([a-z0-9_.-]+/[a-z0-9_.-]+):([1-9]\d{0,18}):([1-9]\d{0,8})")
 _last: dict[str, datetime] = {}
 
 
@@ -65,23 +63,25 @@ async def recheck(http: httpx.AsyncClient) -> None:
     checked = 0
     allowed = trust.office_repos()
     for key in await _keys(now):
-        match = _KEY.fullmatch(key)
-        if not match or match[1] not in allowed:
+        parts = ci_rules.parse_key(key)
+        if not parts or parts[0] not in allowed:
             continue
+        repo, run_id, attempt, sha = parts
         if key in _last and now - _last[key] < INTERVAL:
             continue
         checked += 1
         _last[key] = now
         try:
-            run = await ci_github.fetch_run(http, match[1], int(match[2]))
+            run = await ci_github.fetch_run(http, repo, run_id)
             proof = (ci_mark_proof.for_run(run, run, ci_rules.SUCCEEDED)
-                     if ci_rules.ci_key(run) == key else None)
-            if proof and match[1] in trust.office_repos():
+                     if run.run_attempt == attempt and (sha is None or run.head_sha == sha) else None)
+            if proof and repo in trust.office_repos():
                 async with get_session() as s:
                     item = await s.get(Signal, key, with_for_update=True, populate_existing=True)
                     if (item and item.kind == "ci" and item.decision == "ignored"
                             and item.reason == "pending" and not item.task_ids):
-                        item.reason, item.data = ci_rules.SUCCEEDED, proof
+                        item.reason = ci_rules.SUCCEEDED
+                        item.data = {ci_decision.FACTS: ci_decision.evidence(run, run.pr_numbers, ()), **proof}
         except ci_github.GithubRateLimited:
             log.warning("office mail CI pending check: GitHub rate limited")
             return

@@ -6,6 +6,15 @@ the owner calendar endpoint returns `nightly_as_of_day` for the selected month. 
 forecast with `as_of_day` alone is not evidence that the worker ran. Rendering this
 status does not run a job or write any finance entries.
 
+## Partial balance chart
+
+The calendar keeps the complete total unknown when a selected account has
+no confirmed balance or cannot be converted at a supported rate. A dotted
+«Известная часть» series shows the fixed subset with balances confirmed today
+and usable rates, labeled with the number of included accounts. Historical
+gaps in that subset stay blank. Its forecast includes plans for those accounts
+only. The Balance page and the journal keep their existing behavior.
+
 ## Cash flow and monthly activity
 
 The month calendar keeps cash flow (`fact.in` and `fact.out`) separate from its
@@ -59,3 +68,47 @@ A matched own-account transfer is excluded from both the actual income/expense
 totals and the forecast input. Holds, other people's accounts, and duplicate
 purchases retain their existing exclusions. This rule does not find a missing leg
 or create a bank transaction. The existing finance readers handle pairing.
+
+## Variable spending estimates
+
+The month calendar also reads confirmed expense history to estimate variable spending
+by category, account, and original currency. These are weekly windows, labelled
+«Нерегулярные расходы», rather than synthetic transactions. The upcoming list shows both ends
+of each window and its full amount. Calendar cells and selected-day details receive
+only that day’s share, labelled «доля окна за день». Rounding remainders go to the
+earliest days of the window, so daily center, lower and upper amounts each sum
+exactly to the corresponding window total. Point plans retain their original date
+and full amount. The month response keeps full windows in `expected` and exposes
+per-day projections in `days[].entries`; `window_day` marks a daily window share.
+Actual balances, historical rows and their totals are unchanged.
+
+The baseline uses at most twelve complete Monday–Sunday weeks before the current
+owner-local week. At least eight complete weeks of account history and four active
+weeks in the category are required. Weeks without expenses contribute zero. The
+weekly center is the median; the displayed range is the center plus or minus the
+median absolute deviation, clipped at zero. Individual purchases above three times
+the category median are excluded as outliers. Partial future weeks are prorated by
+day and clipped to the selected month; today and past days receive no estimate.
+The range describes historical dispersion, not a confidence interval or a guarantee.
+
+Only confirmed expenses with a named category and account qualify. Existing duplicate,
+foreign-account and matched-transfer exclusions apply. Unmatched transfer hints,
+linked obligation payments, monthly plans and detected recurring series are excluded.
+An explicit outgoing plan in the same category, account and currency suppresses that
+category baseline conservatively; a matching planned recipient on that same account
+is also excluded. Account identity uses `account_id`, not the display name. Legacy
+names match only when neither side has an identifier; an unidentified plan cannot
+suppress an identified account. Journal plan identities use the existing journal
+account identity convention. Regular detection for variable-spending exclusions is
+partitioned by account identity. Linked repayments are excluded only by the recorded
+transaction identifier on that row. Another purchase with the same date, account,
+currency and amount remains independent, including when the linked repayment is
+incoming.
+Estimates remain in their original currency; the existing calendar conversion names
+missing rates. No plan, ledger record or transaction is created by this reader.
+
+The estimate reports its sample week count and excluded outlier count. Import
+completeness is unverified: absent rows alone cannot establish complete account
+coverage. Categories without sufficient history stay unknown. Seasonality is not
+estimated by this initial twelve-week model. Weekly calendar estimates alone do not establish a complete balance forecast
+or confirm the completeness of future obligations.

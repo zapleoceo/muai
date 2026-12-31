@@ -221,3 +221,21 @@ async def test_classified_reply_waits_are_not_a_dispatch_queue(sqlite_db):
     _, page = await undecided()
     assert page["counts"]["pending_undecided"] == 1
     assert page["counts"]["waiting_decision"] == 11
+
+
+async def test_office_brief_matches_first_page_without_loading_the_full_feed(sqlite_db, monkeypatch):
+    await seed(sqlite_db)
+    _, page = await undecided(cards=False)
+    for name in ("_office", "_enrich", "tiles", "_alarms"):
+        monkeypatch.setattr(feed, name, AsyncMock(side_effect=AssertionError(name)))
+    async with client(console_app()) as api:
+        response = await api.get("/console/api/inbox", params={"brief": "1"})
+    assert response.status_code == 200
+    compact = response.json()
+    assert set(compact) == {"counts", "items", "sla", "undecided_more"}
+    fields = ("event_number", "title", "source", "at", "undecided_kind")
+    assert compact["items"] == [{k: m[k] for k in fields} for m in page["items"]]
+    assert compact["counts"] == {k: page["counts"][k] for k in (
+        "undecided", "pending_undecided", "waiting_decision")}
+    assert compact["undecided_more"] == page["undecided_more"]
+    assert compact["sla"] == page["sla"]

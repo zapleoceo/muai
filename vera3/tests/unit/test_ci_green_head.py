@@ -41,8 +41,11 @@ class Branch:
         self.new = dict(run_body(17, "success"), run_number=9, head_sha=HEAD, **identity)
         api.runs.update({15: self.old, 17: self.new})
         api.newest = [self.new]
-        self.job = {"name": "test", "id": 91, "run_id": 15, "run_attempt": 1, "head_sha": SHA, "conclusion": "failure"}
+        self.job = {"name": "test", "id": 91, "run_id": 15, "run_attempt": 1, "head_sha": SHA,
+                    "status": "completed", "conclusion": "failure"}
         self.jobs = {"total_count": 1, "jobs": [self.job]}
+        self.green_job = dict(self.job, id=92, run_id=17, head_sha=HEAD, conclusion="success")
+        self.green_jobs = {"total_count": 1, "jobs": [self.green_job]}
         self.moved = False
 
     def transport(self) -> httpx.MockTransport:
@@ -51,8 +54,10 @@ class Branch:
         async def handle(request: httpx.Request) -> httpx.Response:
             path = request.url.path
             if path.endswith("/jobs"):
-                assert path.endswith("/runs/15/attempts/1/jobs")
-                return httpx.Response(200, json=self.jobs)
+                if path.endswith("/runs/15/attempts/1/jobs"):
+                    return httpx.Response(200, json=self.jobs)
+                assert path.endswith("/runs/17/attempts/1/jobs")
+                return httpx.Response(200, json=self.green_jobs)
             if path.endswith("/runs"):
                 assert path.endswith("/workflows/7/runs") and "status" not in request.url.params
                 assert request.url.params["branch"] == "fix/things"
@@ -124,6 +129,8 @@ async def test_unproven_event(sqlite_db, github, data):
     ("old", {"pull_requests": []}), ("old", {"run_attempt": 2}), ("old", {"head_sha": HEAD}),
     ("old", {"repository": {}}), ("old", {"workflow_id": 8}), ("old", {"conclusion": "success"}),
     ("job", {"name": "Deploy production"}), ("job", {"run_id": 99}), ("jobs", {"total_count": 2}),
+    ("green_job", {"name": "different job"}), ("green_job", {"conclusion": "skipped"}),
+    ("green_job", {"head_sha": SHA}), ("green_jobs", {"total_count": 2}),
     ("new", {"run_number": 7}), ("new", {"id": 14}), ("new", {"workflow_id": 99}),
     ("new", {"status": "pending"}), ("new", {"conclusion": "failure"}), ("new", {"head_sha": SHA}),
     ("new", {"head_repository": {"full_name": "fork/muai"}}), ("new", {"event": "push"}),
