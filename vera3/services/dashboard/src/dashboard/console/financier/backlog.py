@@ -107,6 +107,14 @@ async def _recheck_transfers(ctx: Ctx, after: int) -> int:
     return batch[-1][0] if len(batch) == RECHECK else 0
 
 
+async def _pair_evidence() -> dict[str, Any]:
+    from dashboard.console.financier import (
+        pair_pending,  # it loads the Finance ledger modules
+    )
+
+    return await pair_pending.progress()
+
+
 async def backlog_pass(ctx: Ctx, model: bool = False) -> dict[str, Any]:
     """Одна пачка. Курсор хранится в базе: перезапуск продолжает круг, ни одна запись из очереди не выпадает."""
     with backlog_groups.one_reading():
@@ -141,7 +149,7 @@ async def _batch(ctx: Ctx, model: bool) -> dict[str, Any]:
                                            await bank_rule.unreviewed(ctx.refs, bank.waiting)),
             "bank": {"cursor": bank.cursor, "waiting": bank.without(handled).waiting},
             "transfers": {"recheck": recheck, "cursor": scan.cursor, "waiting": scan.waiting},
-            "events": await event_queue.progress()}
+            "events": await event_queue.progress(), "pair_evidence": await _pair_evidence()}
     await backlog_state.save_state(body)
     return body
 
