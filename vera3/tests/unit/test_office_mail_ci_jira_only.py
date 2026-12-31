@@ -13,7 +13,14 @@ from vera_shared.office.mail_intake import ci_rules, ci_service
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from office_mail_fake import MAILBOX, REPO, SHA, FakeGithub, add_mail, run_body  # noqa: E402
+from office_mail_fake import (  # noqa: E402
+    MAILBOX,
+    REPO,
+    SHA,
+    FakeGithub,
+    add_mail,
+    run_body,
+)
 
 pytestmark = pytest.mark.asyncio
 
