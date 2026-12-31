@@ -134,9 +134,8 @@ export function connectionsView(host, ctx) {
   const first = ctx.params?.key;
   aim(first);
   // Аккаунты и серверы приходят позже и сдвигают экран: переход к серверам повторяем на готовом.
-  for (const ready of [sources.refresh(), hub.refresh({live:true})]) {
-    ready.then(() => { if (first === "hub" && !shown?.body.isConnected) aim(first); });
-  }
+  const settle = (key, ready) => ready.then(() => { if (key === "hub" && !shown?.body.isConnected) aim(key); });
+  for (const ready of [sources.refresh(), hub.refresh({live:true})]) void settle(first, ready);
   return {
     refresh(options) {
       void hub.refresh({live:Boolean(options?.keepInput)});
@@ -146,7 +145,7 @@ export function connectionsView(host, ctx) {
     },
     aim(params) {
       aim(params.key);
-      return sources.refresh();
+      return settle(params.key, sources.refresh());
     },
   };
 }
