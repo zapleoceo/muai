@@ -1,6 +1,6 @@
 """Регулярные платежи и доходы, найденные в операциях: только чтение, ничего не проводит и не сохраняет.
 
-Ряд — одно имя в одной валюте с одним назначением, операции примерно раз в месяц и близкие по сумме. Магазин, куда ходят каждый день,
+Ряд — одно имя в одной валюте с одним назначением, операции примерно раз в месяц, квартал или год и близкие по сумме. Магазин, куда ходят каждый день,
 рядом не считается: операций между первой и последней больше, чем вдвое против месячных.
 """
 from __future__ import annotations
@@ -12,13 +12,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
-from functools import cached_property
+from functools import cached_property, lru_cache
 
 from vera_shared.finance.recipient_name import identifies, recipient
 
 from dashboard.console.finance import purpose
 
-STEP = (25, 36)  # дней между соседними операциями ряда
+STEPS = {1: (25, 36), 3: (84, 99), 12: (355, 376)}  # месяцев в периоде → дней между соседними операциями ряда
+SPARSE = 24  # редкий период ищут только у редких получателей, а не в каждом магазине
 CLOSE = Decimal("0.6")  # меньшая сумма соседней пары к большей
 LATE = timedelta(days=10)  # столько ждём операцию после срока, потом ряд считается законченным
 ENOUGH, ENOUGH_NAMED = 3, 2  # операций в ряду; двух хватает, если это подписка, жильё, связь или хостинг
@@ -47,6 +48,7 @@ class Move:
     bank: bool = False  # видна в выписке, а не только записана в журнал или найдена в письме
     account_id: str = ""
     account_source: str = ""
+    category: str = ""
 
     @cached_property
     def purpose(self) -> str:
@@ -62,6 +64,7 @@ class Move:
 class Series:
     moves: tuple[Move, ...]  # от старых к новым
     mixed: bool = False  # часть операций без назначения: ряд предположительный
+    months: int = 1  # период ряда
 
     @property
     def last(self) -> Move:
@@ -74,42 +77,49 @@ class Series:
     def due(self, month: date) -> date | None:
         """Срок в месяце, который начинается с `month`, или None, если он раньше следующего."""
         ahead = (month.year - self.last.day.year) * 12 + month.month - self.last.day.month
-        if ahead < 1:
+        if ahead < 1 or ahead % self.months:
             return None
         return month.replace(day=min(self.last.day.day, monthrange(month.year, month.month)[1]))
 
     def alive(self, today: date) -> bool:
-        following = (self.last.day.replace(day=1) + timedelta(days=32)).replace(day=1)
-        expected = self.due(following)
+        years, month = divmod(self.last.day.month - 1 + self.months, 12)
+        expected = self.due(date(self.last.day.year + years, month + 1, 1))
         return expected is not None and today <= expected + LATE
 
 
+@lru_cache(maxsize=16384)
 def key(name: str) -> str:
     said = recipient(name)
     return " ".join(_NOISE.sub(" ", said).split()) or said
 
 
-def _chain(moves: list[Move], end: int) -> list[Move]:
-    """Назад от операции `end`: каждый раз ближайшая к месяцу по сроку и близкая по сумме."""
-    chain = [moves[end]]
+def _chain(moves: list[Move], end: int, months: int) -> list[Move]:
+    """Назад от операции `end`: каждый раз ближайшая к периоду по сроку и близкая по сумме."""
+    chain, step = [moves[end]], STEPS[months]
+    usual = round(months * 30.4)
     while True:
         last = chain[-1]
-        fits = [m for m in moves if STEP[0] <= (last.day - m.day).days <= STEP[1]
+        fits = [m for m in moves if step[0] <= (last.day - m.day).days <= step[1]
                 and min(m.amount, last.amount) >= CLOSE * max(m.amount, last.amount)]
         if not fits:
             return chain[::-1]
-        chain.append(min(fits, key=lambda m: (abs((last.day - m.day).days - 30), abs(m.amount - last.amount))))
+        chain.append(min(fits, key=lambda m: (abs((last.day - m.day).days - usual), abs(m.amount - last.amount))))
 
 
 def _series(moves: list[Move]) -> Series | None:
     moves = sorted(moves, key=lambda m: m.day)
-    recent = [i for i, m in enumerate(moves) if (moves[-1].day - m.day).days < STEP[0]]
-    best = max((_chain(moves, i) for i in recent), key=lambda c: (len(c), c[-1].day))
+    periods = STEPS if len(moves) <= SPARSE else (1,)
+    return next((found for months in periods if (found := _periodic(moves, months))), None)
+
+
+def _periodic(moves: list[Move], months: int) -> Series | None:
+    recent = [i for i, m in enumerate(moves) if (moves[-1].day - m.day).days < STEPS[months][0]]
+    best = max((_chain(moves, i, months) for i in recent), key=lambda c: (len(c), c[-1].day))
     named = any(_SAID.search(f"{m.name} {m.topic}") for m in best)
     between = sum(best[0].day <= m.day <= best[-1].day for m in moves)
-    if len(best) < (ENOUGH_NAMED if named else ENOUGH) or between > 2 * len(best):
+    if len(best) < (ENOUGH_NAMED if named and months != 3 else ENOUGH) or between > 2 * len(best):
         return None
-    return Series(tuple(best))
+    return Series(tuple(best), months=months)
 
 
 def _parts(group: list[Move]) -> list[Series]:
