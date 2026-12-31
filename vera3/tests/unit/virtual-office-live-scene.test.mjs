@@ -104,3 +104,35 @@ test("owner waiting counts and shared projections keep the same stages with dist
   const numbers=cardNumbers(owner,()=>{},visible.map(c=>c.public_route));
   assert.doesNotMatch(numbers.textContent,/PRIVATE/);
 });
+
+
+test("board flights follow corridors in both directions and suppress blocked paths",()=>{
+  const box={left:0,top:0,width:360,height:200};
+  const node=(left,top,width,height)=>{
+    const n={dataset:{},contains:()=>false,getBoundingClientRect:()=>({left,top,width,height,right:left+width,bottom:top+height})};
+    n.closest=()=>n;
+    return n;
+  };
+  const from=node(20,40,40,60),to=node(280,40,40,60),wall=node(130,0,40,120);
+  let frames=[];
+  Element.prototype.animate=function(points){frames.push(points);return {};};
+  try {
+    const scene={getBoundingClientRect:()=>box,querySelectorAll:()=>[from,to,wall]};
+    const air=flights(scene,()=>false);
+    air.play([{from,to,text:"42"},{from:to,to:from,text:"43"}]);
+    assert.equal(frames.length,2);
+    for(const path of frames) {
+      assert.equal(path[0].offset,0);
+      assert.equal(path.at(-1).offset,1);
+      const points=path.map(f=>[...f.transform.matchAll(/translate\((-?[\d.]+)px,(-?[\d.]+)px\)/g)][0].slice(1).map(Number));
+      assert.ok(points.some(p=>p[1]===128));
+      for(let i=1;i<points.length;i++)
+        assert.ok(points[i][0]===points[i-1][0]||points[i][1]===points[i-1][1]);
+    }
+    frames=[];
+    wall.getBoundingClientRect=()=>({left:130,top:-10,right:170,bottom:210,width:40,height:220});
+    air.play([{from,to,text:"44"}]);
+    assert.equal(frames.length,0);
+    assert.equal(to.dataset.arrived,"");
+  } finally {delete Element.prototype.animate;}
+});
