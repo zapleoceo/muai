@@ -99,6 +99,7 @@ async def test_gantt_layout_period_and_card(served, chromium):
     page, errors = await browser.open_console(chromium, served, 1280)
     try:
         panel = page.get_by_role("region", name="Диаграмма Ганта")
+        await panel.scroll_into_view_if_needed()
         await expect(panel.get_by_text("Выкатить пульт")).to_be_visible()
         for label, period in [("Час", "hour"), ("30 дней", "month"), ("90 дней", "quarter"), ("Год", "year")]:
             async with page.expect_response("**/api/desktop/gantt?period=" + period):
@@ -199,6 +200,7 @@ async def test_visual_journal_shows_blocked_completed_and_unrecorded_cards(serve
         await page.route("**/api/desktop/gantt?period=week", lambda route: route.fulfill(json={**sample, "items": cards}))
         await page.goto(f"{served}/console/#summary")
         widget = page.get_by_role("region", name="Диаграмма Ганта")
+        await widget.scroll_into_view_if_needed()
         await expect(widget.get_by_text("За этот период ничего не записано.")).to_be_visible()
         await widget.get_by_role("button", name="7 дней").click()
         stuck = widget.locator(".gantt-lane", has_text="№291")

@@ -106,7 +106,7 @@ async def test_backlog_failure_is_visible_before_the_first_finished_pass(served,
 
 @pytest.mark.asyncio
 async def test_presence_changes_in_the_open_directory_without_reload(served, chromium):
-    """Сигнал программы проходит настоящий поток: опрос экрана раз в 15 с в этот срок не укладывается."""
+    """Сигнал программы проходит настоящий поток: каталог перечитывается не чаще раза в 30 с, а без сигнала раз в минуту."""
     from room_kit import signal_key
     from vera_shared.office import live_signal
     from vera_shared.room.lease_instances import register_instance
@@ -121,10 +121,10 @@ async def test_presence_changes_in_the_open_directory_without_reload(served, chr
         node = graph.locator(".ag-account .ag-found[data-kind=actor]").filter(has_text="gpt-6.2-sol")
         await expect(node).to_contain_text("Свободен")
         await live_signal.record({key: "working"}, "codex")
-        await expect(node).to_contain_text("Работает", timeout=9000)
+        await expect(node).to_contain_text("Работает", timeout=35000)
         await browser.shot(page, "agents-presence-1280")
         await live_signal.record({key: "closed"}, "codex")
-        await expect(node).to_have_count(0, timeout=9000)
+        await expect(node).to_have_count(0, timeout=35000)
         assert not errors
     finally:
         await page.context.close()
@@ -322,7 +322,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         await field.focus()
         state.update(queue=9)
         async with page.expect_response("**/api/agents"):
-            await page.clock.fast_forward(16000)
+            await page.clock.fast_forward(61000)
         await expect(field).to_be_focused()
         await expect(field).to_have_value("Черновик поиска")
         await expect(page).to_have_url(re.compile("#agents-live$"))
@@ -378,7 +378,7 @@ async def test_dispatcher_passport_layout_and_truthful_liveness(served, chromium
         items.insert(0, {"id": "new", "at": "2026-12-20T03:20:00", "kind": "progress", "label": "Новое событие",
                          "room": "main", "task_id": "T-held", "title": "Живое обновление",
                          "source": backup, "target": None})
-        await page.clock.fast_forward(16000)
+        await page.clock.fast_forward(61000)
         await expect(graph.locator(".ag-found[aria-pressed=true]")).to_have_attribute("data-node", '["registration","acer_alt",null]')
         await expect(graph.locator(".am-history li")).to_have_count(2)
         await expect(graph.get_by_text("Живое обновление")).to_be_visible()

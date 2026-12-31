@@ -74,12 +74,12 @@ async def test_agent_directory_live_events(served, chromium, width):
         await expect(members).to_have_attribute("aria-pressed", "true")
         items.insert(0, {**event, "id": "event:3", "source": second, "title": "Повторная проверка",
                          "at": "2026-12-20T03:21:00"})
-        await page.clock.fast_forward(16000)
+        await page.clock.fast_forward(61000)
         await expect(history).to_have_count(2)
         await expect(history.first.locator(".am-direction")).to_have_text("Агент 1→Агент 0")
         await expect(search).to_have_value("Агент 0")
         await expect(scope).to_have_value("staff")
-        await page.clock.fast_forward(16000)
+        await page.clock.fast_forward(61000)
         await expect(history).to_have_count(2)
         await expect(members).to_have_attribute("aria-pressed", "true")
         if width == 1280:

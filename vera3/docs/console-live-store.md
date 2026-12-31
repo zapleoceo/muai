@@ -354,8 +354,6 @@ keeps the draft under the existing session notice (see console-typed-text.md);
 clears the screen and redirects to sign-in. Task queue delta keys invalidate
 related cached details. Displayed cards and the desktop refresh in parallel
 with the queue; only displayed details bypass their cache before the delta arrives.
-Full/unknown updates retain the broad cache invalidation fallback. The
-`invalidateNonTaskReads` helper refreshes widget caches without clearing other task details.
 
 ## Замер (01.01.2027)
 
@@ -368,4 +366,6 @@ Full/unknown updates retain the broad cache invalidation fallback. The
 блоком, общего таймера окон в `views/context.js` больше нет. Раздел без своего `readShown` перечитывает
 `shell/desk-content.js` (`keepFresh`) по возрасту из `sectionAge`: история запусков и расписание раз в 7 с,
 остальные раз в минуту. Открытый диалог, раскрытый блок или ввод откладывают чтение на 10 с.
+«Агенты» перечитываются по сигналу не чаще раза в 30 с, без сигнала раз в минуту. На телефоне открытая карточка
+закрывает доску: доска догоняет изменения одним чтением при возврате.
 Возврат окна на экран сам чтения не вызывает, его начинает видимый блок, поэтому оно одно.

@@ -29,8 +29,7 @@ const financeSummary=signal=>api.financier(signal).then(r=>({available:r?.availa
 export function officeReads(s,{content,draw,settle,talked}) {
   const {data,settled}=s;
   const blocks=[];
-  let visible=false;
-  const publish=()=>scrollEnd().then(()=>{if(visible)draw();});
+  const publish=()=>scrollEnd().then(()=>{if(s.visible)draw();});
   function arrived(key) {
     settled.add(key);
     if (FIRST.every(name=>settled.has(name))) s.opened();
@@ -73,7 +72,7 @@ export function officeReads(s,{content,draw,settle,talked}) {
 
   const stops=[
     onScreen(content,now=>{
-      visible=now;
+      s.visible=now;
       if(!now)return settle();
       setTimeout(s.opened,FIRST_WAIT);
       draw();
@@ -91,5 +90,5 @@ export function officeReads(s,{content,draw,settle,talked}) {
 
   /** Кнопка «Обновить»: всё видимое сразу. */
   const refresh=()=>Promise.all([store.refresh("tasks"),...blocks.map(block=>block.refresh())]);
-  return {refresh,shown:()=>visible,destroy:()=>{for(const stop of stops)stop();for(const block of blocks)block.stop();}};
+  return {refresh,shown:()=>s.visible,destroy:()=>{for(const stop of stops)stop();for(const block of blocks)block.stop();}};
 }

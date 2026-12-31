@@ -15,7 +15,7 @@ export function officeState() {
   const s={selected:null, returnTo:null, people:[], stations:{}, calls:{}, events:[], handed:[], transfers:[], lastSeen:null,
     // Источник, который хотя бы раз ответил или сорвался. До этого на его месте заготовка, а не «неизвестно».
     settled:new Set(),
-    data:{}, state:undefined, first:null, opened:null};
+    data:{}, state:undefined, first:null, opened:null, visible:false};
   // Сцена впервые получила свои данные: чтения ниже неё ждут `first`.
   s.first=new Promise(done=>{s.opened=done;});
 

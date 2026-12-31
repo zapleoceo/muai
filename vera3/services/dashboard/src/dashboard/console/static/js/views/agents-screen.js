@@ -139,8 +139,8 @@ export function agentsView(root, ctx) {
       await staff.load();
       if (staff.failed()) throw Error();
       return staff.items();
-    }, CHAIN_TTL_MS);
-    extras.read("team", "Studio", () => teamData().then(({agents, local_agents}) => ({agents, local_agents})), CHAIN_TTL_MS);
+    });
+    extras.read("team", "Studio", () => teamData().then(({agents, local_agents}) => ({agents, local_agents})));
     extras.read("room", "Офис", overviewData);
     extras.read("financier", "Финансист", within(api.financier));
     extras.read("activity", "журнал взаимодействий", within(api.agentActivity));

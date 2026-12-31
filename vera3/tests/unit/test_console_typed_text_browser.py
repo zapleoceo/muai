@@ -130,6 +130,7 @@ async def test_session_denial_forgets_drafts(served, chromium, width, reason):
             const {{store, invalidate}} = await {STORE};
             invalidate();
             void store.topic('tasks', String(Math.random()));
+            (await import(new URL('visible.js', document.querySelector('script[type=module][src]').src))).wakeShown('tasks');
         }}""")
     finally:
         respond.set()
