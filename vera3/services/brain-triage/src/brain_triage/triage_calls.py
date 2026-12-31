@@ -155,7 +155,9 @@ async def triage_one(event_row: EventRow, *, request_scope: set[int] | None = No
         raise ValueError("importance is not an integer from 0 to 100")
     parsed["importance"] = importance
 
-    parsed = postprocess_triage(parsed, event_row.source, event_row.metadata_)
+    parsed = postprocess_triage(
+        parsed, event_row.source, event_row.metadata_, content=event_row.content_text or "",
+    )
     _scope(parsed, scoped, event_row.id)
     parsed["triaged_by_provider"] = meta.get("provider")
     parsed["triaged_by_model"] = meta.get("model")
@@ -212,7 +214,10 @@ async def triage_group_batch(
             continue  # негодная запись: событие разберётся одно, остальные из пачки не страдают
         item["importance"] = importance
         item.pop("event_id", None)
-        item = postprocess_triage(item, row_by_id[eid].source, row_by_id[eid].metadata_)
+        item = postprocess_triage(
+            item, row_by_id[eid].source, row_by_id[eid].metadata_,
+            content=row_by_id[eid].content_text or "",
+        )
         _scope(item, scoped, eid)
         item["triaged_by_provider"] = meta.get("provider")
         item["triaged_by_model"] = meta.get("model")
