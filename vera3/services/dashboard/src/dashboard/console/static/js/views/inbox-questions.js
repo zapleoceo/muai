@@ -1,6 +1,7 @@
 /** Вопросы до создания карточки. Черновик остаётся в DOM при обновлениях ленты. */
 import { api, button, h, icon, label, toast } from "../kit.js";
 import { store } from "../store.js";
+import { selectionSafeRender } from "./inbox-visibility.js";
 
 export const channels = {gmail:"Почта", telegram:"Telegram", whatsapp:"WhatsApp", zalo:"Zalo", office:"Офис"};
 const line = value => h("span", {class:"iq-title"}, value);
@@ -117,25 +118,35 @@ export function showQuestions(root, questions = []) {
 
 export function preparations(root) {
   let sequence = 0;
-  return async () => {
+  const selection = selectionSafeRender(root);
+  async function refresh() {
     const mine = ++sequence;
     try {
       const {items = []} = await api("studio/pm-preparations");
       if (mine !== sequence) return;
-      root.hidden = !items.length;
-      root.replaceChildren(...items.map(item => h("p", {class:"muted"},
-        (item.status === "failed" ? "ТЗ не готово, Дуэт и DOT уже знают · " : "PM готовит ТЗ · ") + item.title + (item.status === "retry" ? " · Повторная попытка" : ""),
-        item.executor_model ? " · " + item.executor_model :
-          item.models?.length ? " · Подойдут " + item.models.join(" или ") : "",
-        item.qa_required === true ? " · Нужен ОТК" : item.qa_required === false ? " · Без ОТК" : "",
-        item.decision_reason && item.decision_reason !== item.reason && " · " + item.decision_reason,
-        item.reason && " · " + item.reason)));
+      selection.render(() => {
+        root.hidden = !items.length;
+        root.replaceChildren(...items.map(item => h("p", {class:"muted"},
+          (item.status === "failed" ? "ТЗ не готово, Дуэт и DOT уже знают · " : "PM готовит ТЗ · ") + item.title + (item.status === "retry" ? " · Повторная попытка" : ""),
+          item.executor_model ? " · " + item.executor_model :
+            item.models?.length ? " · Подойдут " + item.models.join(" или ") : "",
+          item.qa_required === true ? " · Нужен ОТК" : item.qa_required === false ? " · Без ОТК" : "",
+          item.decision_reason && item.decision_reason !== item.reason && " · " + item.decision_reason,
+          item.reason && " · " + item.reason)));
+      });
     } catch (err) {
       if (mine !== sequence) return;
-      root.hidden = false;
-      root.textContent = "Не удалось проверить подготовку ТЗ. " + err.message;
+      selection.render(() => {
+        root.hidden = false;
+        root.textContent = "Не удалось проверить подготовку ТЗ. " + err.message;
+      });
     }
-  };
+  }
+  function destroy() {
+    sequence++;
+    selection.cancel();
+  }
+  return { refresh, destroy };
 }
 
 export function rereadQuestions() {
