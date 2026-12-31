@@ -13,7 +13,6 @@ from vera_shared.office.executors.broker_account_store import (
     StoredAccount,
     read_broker_accounts,
 )
-from vera_shared.office.executors.broker_config import PROVIDERS
 from vera_shared.office.executors.broker_quota import (
     CLOCK_SKEW,
     QUOTA_REQUIRED,
@@ -101,7 +100,10 @@ async def subscriptions() -> dict[str, Any]:
     accounts = data.get("accounts")
     if not isinstance(accounts, list):
         return data
-    logins = [a for a in accounts if isinstance(a, dict) and a.get("provider") in PROVIDERS.values()]
+    # Claude/Codex get local Office quota enrichment. Go exposes its own authoritative
+    # three-window provider reading; the developer capacity cache must not overwrite it.
+    logins = [a for a in accounts if isinstance(a, dict)
+              and a.get("provider") in {"claude-sub", "codex-sub"}]
     if not logins:
         return data
     for login in logins:

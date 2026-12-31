@@ -113,6 +113,17 @@ def _plan(me, everyone=(), host=None, settings=ON, load=EMPTY, own=None):
                        settings, NOW, own=own)
 
 
+def test_kimi_never_scales_to_two_cards_even_with_large_host_and_capacity() -> None:
+    me = _member(principal="broker-opencode-kimi", login=("opencode", "owner"))
+    assert _plan(me, host=_calm(**BIG)).new == 1
+    held = Load(held=(me.principal,), cards={("main", "x"): me.principal})
+    assert _plan(me, host=_calm(**BIG), load=held).new == 0
+    # Existing reservation can be resumed, not supplemented with a second card.
+    assert _plan(me, host=_calm(**BIG), load=held, own=me.principal).new == 1
+    me.active = 1
+    assert _plan(me, host=_calm(**BIG)).new == 0
+
+
 # --- настройки ------------------------------------------------------------------------------
 
 def test_settings_default_to_off_and_reject_nonsense(monkeypatch) -> None:
@@ -399,6 +410,35 @@ async def test_off_and_shadow_keep_the_static_number(caplog) -> None:
         async with board.admission(m) as room:
             assert room == UNGATED
         assert not board.gated and not board.resumes(m.principal)
+
+
+@pytest.mark.asyncio
+async def test_shadow_gates_only_kimi_and_keeps_existing_lanes_static(sqlite_db) -> None:
+    kimi = _member(principal="broker-opencode-kimi", login=("opencode", "owner"))
+    codex = _member(principal="broker-codex", login=CODEX, static_parallel=5)
+    claude = _member(static_parallel=2)
+    shadow = _board("shadow", _three())
+    for m in (kimi, codex, claude):
+        shadow.join(m)
+    for _ in range(3):
+        shadow.sample(force=True)
+    assert shadow.gated_for(kimi) and not shadow.gated_for(codex) and not shadow.gated_for(claude)
+    async with shadow.admission(kimi) as room:
+        assert room == Admission(fresh=True, again=frozenset())
+    assert shadow.limit(kimi) == 1
+    assert shadow.limit(codex) == 5 and shadow.limit(claude) == 2
+    for m in (codex, claude):
+        async with shadow.admission(m) as room:
+            assert room == UNGATED
+    occupied = _board("shadow", _three(), load=Load(
+        held=(kimi.principal,), cards={("main", "first"): kimi.principal}))
+    occupied.join(kimi)
+    for _ in range(3):
+        occupied.sample(force=True)
+    async with occupied.admission(kimi) as room:
+        assert not room.fresh
+        assert room.resubmits("main", "first")
+        assert not room.resubmits("main", "second")
 
 
 @pytest.mark.asyncio

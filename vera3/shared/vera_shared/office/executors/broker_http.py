@@ -200,7 +200,8 @@ class HttpBrokerJobs:
                               waiting_quota=int(d.get("waiting_quota", 0)),
                               free=int(d.get("free", 0)),
                               projects=frozenset(str(p) for p in d.get("projects") or ()),
-                              account=parse_account(d.get("account")))
+                              account=parse_account(d.get("account")),
+                              opencode_developer_ready=d.get("opencode_developer_ready") is True)
 
     async def models(self) -> tuple[str, ...]:
         """Подписочные модели для нового выбора, с провайдером: `codex-sub/gpt-6.2-astra`. Без тех,
@@ -218,15 +219,20 @@ class HttpBrokerJobs:
             "account_id": req.account_id, "idempotency_key": req.idempotency_key,
             "wall_timeout_s": req.wall_timeout_s, "idle_timeout_s": req.idle_timeout_s,
             "profile": PROFILE, "project_key": req.project_key}
-        if req.model:
+        if req.capability == "agent:opencode":
+            from vera_shared.office.executors.broker_config import KIMI_ACCOUNT, KIMI_MODEL
+            if req.model != KIMI_MODEL or req.account_id != KIMI_ACCOUNT:
+                raise ValueError("Kimi developer model/account must be pinned")
+            body["model"] = f"opencode-go/{KIMI_MODEL}"
+        elif req.model:
             body["model"] = req.model
         if req.publish_message:
             body["publish_message"] = req.publish_message
         if req.base_branch and req.base_sha:
             body |= {"base_branch": req.base_branch, "base_sha": req.base_sha}
-        if req.session_id:
+        if req.session_id and req.capability != "agent:opencode":
             body["session_id"] = req.session_id
-        if req.effort:
+        if req.effort and req.capability != "agent:opencode":
             body["effort"] = req.effort
         entry = await get_agent("office_executor", runtime=True)
         if not req.prompt.strip() or not req.task_id or not req.project_key:

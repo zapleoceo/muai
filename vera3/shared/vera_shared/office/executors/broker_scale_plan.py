@@ -69,6 +69,11 @@ def plan_for(me: Scaled, everyone: Iterable[Scaled], host: HostView | None, load
         else f"брокер: слотов {cap.slots}, свободно {cap.free}"
              + ("" if cap.enabled else ", профиль выключен"),
         host_why)
+    if me.login[0] == "opencode":
+        # Across processes count live leases and open run records, not just this process.
+        # An existing reservation may be replaced, but two distinct cards may never run.
+        rooms.append(None if load is None else 1 - max(me.active, held.count(me.principal)))
+        reasons += ("Kimi: один серверный прогон",)
     known = [room for room in rooms if room is not None]
     new = max(0, min(known)) if len(known) == len(rooms) else 0
     return ScalePlan(me.active + new, new, reasons, len(known) == len(rooms))
