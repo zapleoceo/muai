@@ -37,7 +37,7 @@ async def fields(docs: list[dict], book: list[dict], candidates: list[dict]) -> 
         if (not receipt_key or not bank_key or rows[receipt_key].get("payer") != "self"
                 or rows[receipt_key].get("account_owner") != "self" or src.event_id(bank_key) not in actual):
             continue
-        near = await src.near_ids(rows[receipt_key])
+        near = await src.near_ids(rows[receipt_key], own)
         if near is None or not near <= ids:
             continue  # the candidate set has expanded; never silently reuse an incomplete proof
         bank = src.bank(actual[src.event_id(bank_key)], own)

@@ -64,12 +64,12 @@ async def load(ref: str, options: list[str]) -> Bundle | None:
         return None
     book = await st.rows(ledger.STORE)
     saved = next((r for r in book if r["id"] == ref and pair_proof._eligible_saved(r)), None)
-    if saved is None or (near := await src.near_ids(saved)) is None:
+    own = bidv.owned(book)
+    if saved is None or (near := await src.near_ids(saved, own)) is None:
         return None
     ids = near | {n for k in [ref, *options] if (n := src.event_id(k)) is not None}
     ids |= {n for r in book if src.event_id(r["id"]) is not None and not r.get("archived")
             and r.get("kind") == "expense" and src.same_money(saved, r) if (n := src.event_id(r["id"])) is not None}
-    own = bidv.owned(book)
     documents = await src.sources(ids, own)
     current = src.event_id(ref)
     if current not in documents or set(documents) != ids or len(ids) > src.LIMIT or not src.has_amount(src.receipt_view(documents[current]), saved):
