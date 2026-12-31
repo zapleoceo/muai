@@ -119,6 +119,29 @@ cmd_file() {
 # Значение ключа из файла отметки.
 mark_value() { sed -n "s/^$2=//p" "$1" | head -n1; }
 
+# Local files are evidence of a separate dump, never of successful NAS delivery.
+sniffer_local_status() {
+    local dir=${SNIFFER_LOCAL_DUMP_DIR:-/var/backups/vera/sniffer} path stamp newest=0
+    for path in "$dir"/sniffer-????????-????.dump; do
+        [[ -f "$path" && ! -L "$path" && -s "$path" ]] || continue
+        stamp=$(stat -c %Y -- "$path" 2>/dev/null) || continue
+        if (( stamp > newest && stamp <= $1 )); then newest=$stamp; fi
+    done
+    if (( newest > 0 )); then
+        printf 'Локальный файл PostgreSQL от %s, целостность не проверена.' "$(date -u -d "@$newest" +%FT%TZ)"
+    else
+        printf 'Локальный файл PostgreSQL не найден.'
+    fi
+}
+
+mark_problem() {
+    if [[ "$1" == sniffer.db ]]; then
+        echo "sniffer.db (поток NAS): $2. $(sniffer_local_status "$3")"
+    else
+        echo "$1: $2"
+    fi
+}
+
 cmd_check() {
     local item project kind f epoch size sha now age_h limit expect problems=0
     [ -e "$BACKUP_MARK_EXPECT_FILE" ] || return 0
@@ -138,23 +161,23 @@ cmd_check() {
         fi
         f="$BACKUP_MARK_DIR/$project.$kind.mark"
         if [ ! -f "$f" ] || [ -L "$f" ]; then
-            echo "$project.$kind: отметки нет — копия ни разу не отмечена"
+            mark_problem "$item" "отметки нет — копия ни разу не отмечена" "$now"
             problems=$(( problems + 1 )); continue
         fi
         epoch=$(mark_value "$f" finished_epoch)
         size=$(mark_value "$f" size_bytes)
         sha=$(mark_value "$f" sha256)
         if ! is_int "$epoch" || ! is_int "$size" || [ "$size" -eq 0 ] || [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "$project.$kind: отметка не читается"
+            mark_problem "$item" "отметка не читается" "$now"
             problems=$(( problems + 1 )); continue
         fi
         if (( epoch > now + 300 )); then
-            echo "$project.$kind: время отметки в будущем ($(date -u -d "@$epoch" +%FT%TZ))"
+            mark_problem "$item" "время отметки в будущем ($(date -u -d "@$epoch" +%FT%TZ))" "$now"
             problems=$(( problems + 1 )); continue
         fi
         if (( now - epoch > limit )); then
             age_h=$(( (now - epoch) / 3600 ))
-            echo "$project.$kind: последней копии ${age_h} ч (порог ${BACKUP_MARK_MAX_AGE_H} ч), от $(date -u -d "@$epoch" +%FT%TZ)"
+            mark_problem "$item" "последней копии ${age_h} ч (порог ${BACKUP_MARK_MAX_AGE_H} ч), от $(date -u -d "@$epoch" +%FT%TZ)" "$now"
             problems=$(( problems + 1 ))
         fi
     done
