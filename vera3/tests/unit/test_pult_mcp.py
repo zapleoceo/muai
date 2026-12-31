@@ -537,3 +537,31 @@ async def test_the_answer_of_a_personal_card_is_not_shown_in_the_common_room(sql
         assert "Тайный ответ" not in str(await messages.history(room="main", limit=50))
         found, _ = await messages.inbox(agent="codex", room="main", consumer="x", limit=50)
         assert "Тайный ответ" not in str(found)
+
+
+@pytest.mark.asyncio
+async def test_owner_reads_exact_ci_proof_through_existing_message_operation(dashboard, sqlite_db, monkeypatch):
+    from office_mail_fake import MAILBOX, REPO, SHA, add_mail
+    from vera_shared.db.models_mcp import McpAuditRow
+    from vera_shared.db.models_office_mail import OfficeMailItemRow
+
+    monkeypatch.setenv("OFFICE_MAIL_ACCOUNTS", MAILBOX)
+    monkeypatch.setenv("OFFICE_MAIL_REPOS", REPO)
+    ident = await add_mail(sqlite_db, 11, "private-fixture-id")
+    key = f"ci:{REPO}:11:1:{SHA}"
+    async with sqlite_db() as db:
+        db.add(OfficeMailItemRow(key=key, kind="ci", decision="ignored",
+                                 reason="already_resolved", task_ids=["project-card"]))
+        db.add(McpAuditRow(client="internal/inbox", tool="mark_read", target_kind="gmail_mark_read",
+                           target_id=ident, args={"result": "already_read", "account": MAILBOX}))
+    op = "GET inbox/{event_id}/message"
+    args = {"path": {"event_id": str(ident)}, "query": {"ci_proof": True, "expected_ci_key": key}}
+    async with _open_client() as c:
+        catalog = (await _tool(c, op, name="pult_catalog"))["structuredContent"]
+        assert {"ci_proof", "expected_ci_key"} <= {p["name"] for p in catalog["parameters"]}
+        result = (await _tool(c, op, **args))["structuredContent"]
+        assert result["ok"] and result["data"]["event_id"] == ident
+        assert result["data"]["journal"][0]["found"] and not result["data"]["journal"][0]["bound_to_event"]
+        assert result["data"]["callbacks"] == [{"result": "already_read", "tries": 1}]
+        assert "private-fixture-id" not in str(result) and MAILBOX not in str(result)
+        assert (await _tool(c, op, token=ROOM_CLAUDE, **args))["isError"]
