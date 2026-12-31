@@ -19,7 +19,8 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
     )
     try:
         office = page.locator("#launcher .vo-office")
-        await expect(office.locator(".vo-scene .vo-bus")).to_be_visible()
+        await expect(office.locator(".vo-bus, .vo-feed")).to_have_count(0)
+        await expect(office.locator("[data-vo-control=events]")).to_be_visible()
         for selector in (".vo-scene", ".vo-desks", ".vo-service"):
             assert await office.locator(selector).evaluate(
                 "el => parseFloat(getComputedStyle(el).rowGap) >= 48"
@@ -30,10 +31,16 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
         await expect(office.locator("[data-vo-card='FIXTURE-DUET']")).to_have_count(0)
         await expect(office.locator("[data-vo-station=dispatch] .vo-furniture")).to_be_visible()
         assert await office.locator(".vo-scene").evaluate(
-            "el => getComputedStyle(el).gridTemplateAreas.includes('bus')"
+            "el => !getComputedStyle(el).gridTemplateAreas.includes('bus')"
         )
         await expect(office.locator(".vo-hall .vo-current").first).to_be_visible()
         assert await office_fixture.browser.no_sideways_scroll(page)
+        events = office.locator("[data-vo-control=events]")
+        await events.click()
+        await expect(office.locator("#vo-dept-detail h4")).to_have_text("События задач")
+        await expect(events).to_have_attribute("aria-expanded", "true")
+        await events.click()
+        await expect(events).to_be_focused()
         await office.locator("[data-vo-card='FIXTURE-SAME']").click()
         await page.wait_for_url("**/#task:main:FIXTURE-SAME")
 

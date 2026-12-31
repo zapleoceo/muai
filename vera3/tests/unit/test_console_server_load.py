@@ -157,11 +157,19 @@ async def test_server_load_charts(served, chromium, snapshot, width, dark):
     await page.evaluate("dark => localStorage.setItem('vera-os.dark', dark)", str(dark).lower())
     await page.reload(wait_until="domcontentloaded")
     widget = page.get_by_role("region", name="Нагрузка сервера")
-    charts = widget.get_by_role("slider")
-    await expect(charts).to_have_count(5)
+    await expect(widget.locator(".sparkline")).to_have_count(5)
+    await expect(widget.get_by_role("slider")).to_have_count(0)  # full charts open on demand
     await expect(widget.get_by_role("button", name="Сутки")).to_have_attribute("aria-pressed", "true")
-    await expect(widget).to_contain_text("33% · 4 из 12 ГиБ")
-    await expect(widget).to_contain_text("Чтение2 КиБ/сЗапись0 Б/с")
+    rows = widget.locator(".load-row summary")
+    await expect(rows.nth(1).locator("b")).to_have_text("33%")
+    await expect(rows.nth(2).locator("b")).to_have_text(["2 КиБ/с", "0 Б/с"])
+    assert await rows.evaluate_all("rows => rows.every(row => row.scrollWidth <= row.clientWidth)")
+    if folder := os.environ.get("CONSOLE_SHOTS"):
+        await widget.screenshot(path=str(Path(folder) / f"server-load-{width}-{'dark' if dark else 'light'}-closed.png"))
+    await rows.nth(1).click()
+    await expect(widget.locator("details[open]")).to_contain_text("33% · 4 из 12 ГиБ")
+    await rows.nth(0).click()
+    await expect(widget.locator("details[open]")).to_have_count(1)
     cpu = widget.get_by_role("slider", name="Процессор")
     await expect(cpu.locator(".line")).to_have_count(4)  # two series, each broken by the outage
     assert await widget.evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -178,6 +186,7 @@ async def test_server_load_charts(served, chromium, snapshot, width, dark):
     await shot("day")
     await browser.shot(page, f"server-load-{name}-page")
     await page.get_by_role("button", name="Ответить").first.wait_for()  # the question above moves the widget down
+    await cpu.scroll_into_view_if_needed()
     await cpu.hover()
     tip = page.get_by_role("tooltip")
     await expect(tip).to_contain_text("Самое занятое ядро")
@@ -205,26 +214,19 @@ async def test_stopped_collector_shows_a_gap(served, chromium, snapshot):
     page, problems = await browser.open_console(chromium, served, 1280)
     widget = page.get_by_role("region", name="Нагрузка сервера")
     await expect(widget.get_by_role("status")).to_have_text("Нет свежих данных")
-    await expect(widget.locator(".load-title b").first).to_have_text("—")
-    await expect(widget.locator(".line").first).to_be_visible()
+    await expect(widget.locator(".load-now b").first).to_have_text("—")
+    await expect(widget.locator(".sparkline path")).to_have_count(16)  # eight lines, each broken by the outage
     assert not problems
 
 
 @pytest.mark.asyncio
-async def test_folded_server_load_skips_desktop_refresh(served, chromium, snapshot):
+async def test_covered_server_load_skips_desktop_refresh(served, chromium, snapshot):
     write_week()
     page, problems = await browser.open_console(chromium, served, 1280)
     widget = page.get_by_role("region", name="Нагрузка сервера")
-    summary = widget.locator("summary")
-    await summary.click()
-    await expect(widget.get_by_role("slider").first).to_be_hidden()
+    await expect(widget).to_be_visible()
     seen = []
     page.on("request", lambda request: seen.append(request.url) if "/console/api/server-load?" in request.url else None)
-    await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    async with page.expect_response("**/api/server-load?period=day"):
-        await summary.click()
-    await expect(widget.get_by_role("slider").first).to_be_visible()
-    assert len(seen) == 1
     await page.evaluate("""() => {
         document.querySelector('#launcher').setAttribute('data-covered', '');
         document.dispatchEvent(new Event('visibilitychange'));
@@ -234,5 +236,35 @@ async def test_folded_server_load_skips_desktop_refresh(served, chromium, snapsh
             document.querySelector('#launcher').removeAttribute('data-covered');
             document.dispatchEvent(new Event('visibilitychange'));
         }""")
-    assert len(seen) == 2
+    assert len(seen) == 1
     assert not problems
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arranged", [False, True], ids=["default", "saved-order"])
+@pytest.mark.parametrize("width", [375, 900, 1199, 1280, 1440])
+async def test_server_load_is_an_ordinary_small_tile(served, chromium, snapshot, monkeypatch, width, arranged):
+    write_week()
+    monkeypatch.setitem(browser.WIDTHS, width, 900)
+    page, problems = await browser.open_console(chromium, served, width)
+    if arranged:
+        saved = {"desk": {"order": ["server-load", "desk-sla", "desk-metrics", "inbox-feed", "now"]}}
+        await page.route("**/api/prefs", lambda route: route.fulfill(json={"prefs": saved}))
+        await page.reload()
+        await page.locator(".desk-grid.arranged").wait_for()
+    await page.locator(".server-load .sparkline").first.wait_for()
+    load, sla, metrics, grid = await page.evaluate("""() => ['.server-load', '.desk-sla', '.desk-metrics', '.desk-grid']
+        .map(name => document.querySelector(name).getBoundingClientRect().toJSON())""")  # one frame: the desk above still grows
+    print(f"TILE {width} {arranged} load={load['width']:.0f} sla={sla['width']:.0f} grid={grid['width']:.0f} h={load['height']:.0f}")
+    assert load["width"] == pytest.approx(sla["width"], abs=1)
+    if width >= 900:
+        assert load["width"] < grid["width"] / 2
+    if width >= 1199:
+        assert load["y"] == pytest.approx(sla["y"], abs=1)
+        assert metrics["y"] == pytest.approx(sla["y"], abs=1)
+    assert await page.evaluate("document.querySelector('#launcher').scrollWidth <= document.querySelector('#launcher').clientWidth")
+    await page.locator(".desk-gantt").scroll_into_view_if_needed()
+    await page.locator(".server-load").scroll_into_view_if_needed()
+    await browser.shot(page, f"tile-{width}-{'saved' if arranged else 'default'}")
+    assert not problems
+    await page.context.close()

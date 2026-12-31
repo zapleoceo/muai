@@ -3,11 +3,10 @@ import { h } from "../dom.js";
 import { utcMs } from "../format.js";
 import { patchChildren } from "../patch.js";
 import { learnModels } from "../portraits.js";
-import { cardKey, mapData, moveTracker, stationOf, talkTracker } from "./virtual-office-model.js";
+import { mapData, moveTracker, stationOf, talkTracker } from "./virtual-office-model.js";
 import { cardsPanel } from "./virtual-office-cards.js";
 import { LOAD, loadMark } from "./virtual-office-details.js";
 import { officePeople, roleCalls } from "./virtual-office-people.js";
-import { sayEvent } from "./virtual-office-words.js";
 import { closedCards, FLOW } from "./virtual-office-flow.js";
 import { flights } from "./virtual-office-flight.js";
 import { workLinks } from "./virtual-office-links.js";
@@ -15,25 +14,21 @@ import { sceneView } from "./virtual-office-scene.js";
 import { officeMotion } from "./virtual-office-motion.js";
 import { officePanel } from "./virtual-office-panel.js";
 import { officeReads } from "./virtual-office-reads.js";
-import { officeState, PERSON, short, SOURCE, STATUS, UNKNOWN, when } from "./virtual-office-state.js";
+import { officeState, PERSON, SOURCE, STATUS, UNKNOWN, when } from "./virtual-office-state.js";
 import { officeStations } from "./virtual-office-stations.js";
 import { arrangeStudio, workshop } from "./virtual-office-workshop.js";
 
 const INTERVAL = 30_000;
 const METRICS = ["total","wait","problems"], QUIET_AT_ZERO = new Set(["wait","problems"]);
-const NEWS = 8;
 const control = (label,key,fn) => h("button",{type:"button",class:"plain vo-control","data-vo-control":key,onclick:fn},label);
 
 export function virtualOffice(ctx,visible) {
   const s=officeState();
-  const {pending,sourceState,safeData,personOf,nameOf,peopleSources}=s;
+  const {sourceState,safeData,personOf,nameOf,peopleSources}=s;
   const root=h("section",{class:"vo-office","aria-label":"Виртуальный офис"});
   const content=h("div",{id:"vo-content",class:"vo-content"});
   const metrics=h("p",{class:"vo-metrics","aria-label":"Сводка"});
   const status=h("p",{class:"vo-times"});
-  const feed=h("ol",{class:"vo-feed vo-bus-cards","aria-label":"Недавние передачи между агентами"});
-  const feedInfo=h("p",{class:"vo-feed-info"});
-  const bus=h("section",{class:"vo-bus","data-key":"bus","aria-label":"Шина передач"},h("b",{},"Передачи"),feedInfo,feed);
   const news=h("p",{class:"vo-news","aria-live":"polite"});
   const legend=h("p",{class:"vo-legend"},...LOAD.flatMap(([key,sign,word,why])=>[h("span",{title:why},loadMark(key,sign),word)," "]));
   const panel=cardsPanel({close:()=>select(null),openTask:(room,id)=>ctx.task(room,id),changed:()=>renderPanel(Date.now())});
@@ -80,6 +75,7 @@ export function virtualOffice(ctx,visible) {
   function draw() {
     const priorHall=floor.querySelector(".vo-hall"), priorCount=s.people.length, priorHeight=priorHall?.getBoundingClientRect().height;
     const now=Date.now(), overview=safeData("overview"), sources=peopleSources(now);
+    root.dataset.activityState=sourceState("activity",now);
     s.state=mapData(safeData("board"),safeData("inbox"));
     s.events=safeData("activity")?.items??null; s.handed=safeData("activity")?.handoffs??null; s.transfers=safeData("activity")?.transfers??[];
     s.calls=roleCalls(overview);
@@ -104,7 +100,7 @@ export function virtualOffice(ctx,visible) {
     const snapshot=studio.snapshot(s,now);
     patchChildren(floor,arrangeStudio(sceneView({stations:s.stations,people:s.people,
       sessions:snapshot.sessions,inbox:safeData("inbox"),known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":s.people.length?null:"Сейчас никого нет на связи."},
-    {open:select,routes:(safeData("board")?.items??[]).flatMap(i=>i.public_route?[i.public_route]:[]),openTask:(room,id)=>ctx.task(room,id),openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}),snapshot).concat(bus),true);
+    {open:select,routes:(safeData("board")?.items??[]).flatMap(i=>i.public_route?[i.public_route]:[]),openTask:(room,id)=>ctx.task(room,id),openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}),snapshot),true);
     const hall=floor.querySelector(".vo-hall");
     if(priorHeight && s.hallReady && sources==="fresh" && priorCount!==s.people.length && !media.matches && shown()) {
       const height=hall.getBoundingClientRect().height;
@@ -112,18 +108,8 @@ export function virtualOffice(ctx,visible) {
     }
     s.hallReady=sources==="fresh";
     showLinks();
-    const rows=new Map((safeData("board")?.items??[]).map(i=>[cardKey(i.room,i.task_id),i]));
-    const recent=s.transfers.filter(e=>{
-      const r=e.public_route, row=rows.get(cardKey(e.room,e.task_id));
-      return r && r.room===e.room && r.task_id===e.task_id && (!row||row.public_route);
-    }).slice(0,NEWS);
-    feedInfo.textContent=pending("activity")?"":!s.events?"Передачи: "+UNKNOWN+".":recent.length?"":"За неделю передач не было.";
     air.keep();
-    patchChildren(feed,recent.map(e=>h("li",{"data-key":e.id},h("button",{type:"button",onclick:()=>ctx.task(e.room,e.task_id)},
-      h("span",{},sayEvent(e,nameOf)),
-      h("small",{},e.public_route.title || e.task_id),
-      h("time",{dateTime:new Date(utcMs(e.at)).toISOString()},short.format(utcMs(e.at)))))),true);
-    const doubtful=["board","inbox","agents"].filter(k=>!["fresh","loading"].includes(sourceState(k,now))).map(k=>`${SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);
+    const doubtful=["board","inbox","agents","activity"].filter(k=>!["fresh","loading"].includes(sourceState(k,now))).map(k=>`${k==="activity"?"Передачи":SOURCE[k]}: ${STATUS[sourceState(k,now)]}`);
     const boardAt=s.data.board?.at??s.data.board?.readAt;
     reread.title=Number.isFinite(boardAt)?"Задачи на "+when(boardAt):"Задачи ещё не получены";
     status.textContent=doubtful.join(" · ");

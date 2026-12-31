@@ -434,7 +434,7 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         # Claude-A взял текущую карточку у Duet-1, поэтому его прежняя передача Codex-A линией не стоит.
         assert set(await office.locator(".vo-links path").evaluate_all("paths => paths.map(p => p.dataset.link)")) == {
             'person:["claude","Claude-A"] person:["claude-duet","Duet-1"]', 'check person:["dot","DOT"]'}
-        await expect(office.locator(".vo-feed li")).to_have_count(3)
+        await expect(office.locator(".vo-feed")).to_have_count(0)
         await expect(office.locator(".vo-sheet, [data-arrived]")).to_have_count(0)
         await page.wait_for_function("""() => {
           const stage=document.querySelector('#launcher .vo-office .vo-stage');
@@ -505,11 +505,7 @@ async def test_only_an_acceptance_with_the_same_offer_id_is_a_handoff(served, ch
     page, errors = await _open(chromium, served, 1280, {"inbox_error": False, "routes": _routes(moves=moves)})
     try:
         office = page.locator("#launcher .vo-office")
-        # Журнал уже на экране: отсутствие передач ниже — это ответ, а не ожидание.
-        # В «Передачах» только состоявшиеся: предложения и вопросы туда не попадают.
-        done = sum(kind in ("handoff_accept", "offer_accepted") for kind, _, _ in moves)
-        await expect(office.locator(".vo-feed-info")).to_have_text("" if done else "За неделю передач не было.")
-        await expect(office.locator(".vo-feed").get_by_text("Claude-A передал задачу Координации")).to_have_count(done)
+        await expect(office.locator(".vo-feed")).to_have_count(0)
         await office.locator(".vo-person", has_text="Claude-A").click()
         panel = office.locator("#vo-dept-detail")
         await expect(panel.locator("h4")).to_have_text("Claude-A")
@@ -671,7 +667,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
         await healthy()
 
         await spoil("agents/activity")
-        await expect(office.locator(".vo-feed-info")).to_have_text("Передачи: неизвестно.")
+        await expect(office.locator(".vo-times")).to_contain_text(re.compile("Передачи: (нет данных|данные устарели)"))
         await expect(office.locator(".vo-feed li")).to_have_count(0)
         await expect(panel.locator("dt:text-is('Передачи за час') + dd")).to_have_text("неизвестно")
         await expect(office.get_by_text(re.compile("предлож|без номера|null|false|undefined"))).to_have_count(0)
@@ -791,7 +787,6 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
         await expect(finance.locator(".portrait")).to_have_attribute("data-portrait", "face-gemini")
         # Отчёт о ходе работы — не передача.
         await expect(office.locator(".vo-feed li")).to_have_count(0)
-        await expect(office.locator(".vo-feed-info")).to_have_text("За неделю передач не было.")
         assert not errors
     finally:
         gate.set()

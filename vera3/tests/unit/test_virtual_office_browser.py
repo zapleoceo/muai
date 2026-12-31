@@ -225,7 +225,8 @@ async def test_virtual_office_moves_only_on_a_new_journal_entry(served, chromium
         refresh = office.locator("[data-vo-control=refresh]")
         news = office.locator(".vo-news")
         # История и тот же ответ второй раз движения не дают.
-        await expect(office.locator(".vo-feed li")).to_have_count(1)
+        await expect(office).to_have_attribute("data-activity-state", "fresh")
+        await expect(office.locator(".vo-feed")).to_have_count(0)
         await expect(office.locator(".vo-hall .vo-person").first).to_be_visible()
         await refresh.click()
         await expect(refresh).to_be_enabled()
@@ -350,7 +351,8 @@ async def test_reduced_motion_marks_the_place_without_a_flight(served, chromium)
     try:
         await page.emulate_media(reduced_motion="reduce")
         office = page.locator("#launcher .vo-office")
-        await expect(office.locator(".vo-feed li")).to_have_count(1)
+        await expect(office).to_have_attribute("data-activity-state", "fresh")
+        await expect(office.locator(".vo-feed")).to_have_count(0)
         fixtures["new_event"] = {"id": "synthetic-offer", "kind": "offer_sent", "label": "Задача предложена исполнителю",
                                  "offer_id": "offer-2"}
         await office.locator("[data-vo-control=refresh]").click()
