@@ -132,7 +132,7 @@ async def test_direct_work_requires_existing_local_card_and_notifies_once(
     push.reset_mock()
     first = await room.room_post(body, ACTOR, task_id="example", **params)
     second = await room.room_post(body, ACTOR, task_id="example", **params)
-    assert first["message"]["body"] == body and first["message"]["status"] == status
+    assert "body" not in first["message"] and first["message"]["status"] == status
     assert first["message"]["id"] == second["message"]["id"] and second["deduped"]
     wake.assert_awaited_once()
     push.assert_called_once()
