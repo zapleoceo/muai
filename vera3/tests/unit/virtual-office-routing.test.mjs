@@ -117,3 +117,29 @@ test('presence headings are corridor obstacles, not decorative empty floor',()=>
   const padded=rect(122,12,178,118);
   for(let i=1;i<path.points.length;i++)assert.equal(crosses(path.points[i-1],path.points[i],padded),false);
 });
+
+
+test('mobile workstations need an open corridor beyond both packet clearances',()=>{
+  function layout(gap,padding) {
+    const width=375,cell=(width-2*padding-gap)/2,height=120;
+    const seats=[];
+    for(let row=0;row<3;row++)for(let col=0;col<2;col++) {
+      const left=padding+col*(cell+gap),top=padding+row*(height+gap);
+      seats.push(rect(left-8,top-8,left+cell+8,top+height+8));
+    }
+    const source=seats[0],target=seats[3];
+    return {width,height:2*padding+3*height+2*gap,source,target,obstacles:seats,
+      from:[(source.left+source.right)/2,(source.top+source.bottom)/2],
+      to:[(target.left+target.right)/2,(target.top+target.bottom)/2]};
+  }
+  assert.equal(corridorPath(layout(8,6)),null,'old mobile spacing seals all exits');
+  const options=layout(32,20),before=JSON.stringify(options);
+  for(const [from,to,source,target] of [[options.from,options.to,options.source,options.target],
+    [options.to,options.from,options.target,options.source]]) {
+    const path=corridorPath({...options,from,to,source,target});
+    assert.ok(path);
+    assert.equal(path.distance,Math.abs(from[0]-to[0])+Math.abs(from[1]-to[1]));
+    assert.equal(distance(path.points),path.distance);
+  }
+  assert.equal(JSON.stringify(options),before);
+});

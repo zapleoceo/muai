@@ -113,3 +113,47 @@ async def test_presence_groups_keep_focus_and_compact_only_confirmed_sleep(
         assert not result["overflow"] and not errors
     finally:
         await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
+@pytest.mark.parametrize("reduced", [False, True])
+async def test_production_corridors_connect_real_trays(
+    served: str, chromium: Browser, width: int, reduced: bool,
+) -> None:
+    page, errors = await office_fixture._open(
+        chromium, served, width, {"inbox_error": False, "scope_board": True},
+    )
+    try:
+        await page.emulate_media(reduced_motion="reduce" if reduced else "no-preference")
+        await expect(page.locator("#launcher .vo-scene [data-tray=out]").first).to_be_visible()
+        result = await page.evaluate("""async () => {
+          const {sceneCorridor} = await import('./static/js/shell/virtual-office-routing.js');
+          const scene=document.querySelector('#launcher .vo-scene');
+          const box=scene.parentElement.getBoundingClientRect();
+          const seats=[...scene.querySelectorAll('[data-seat]')].filter(n=>
+            n.querySelector('[data-tray=out]')?.getBoundingClientRect().width>0);
+          const centre=n=>{
+            const r=n.getBoundingClientRect();
+            return [(r.left+r.right)/2-box.left,(r.top+r.bottom)/2-box.top];
+          };
+          const missing=[],lengths=[];
+          for(const a of seats)for(const b of seats) {
+            if(a===b)continue;
+            const source=a.querySelector('[data-tray=out]'),target=b.querySelector('[data-tray=in]');
+            const from=centre(source),to=centre(target);
+            const path=sceneCorridor(scene,box,from,to,source,target);
+            if(!path)missing.push([a.dataset.seat,b.dataset.seat]);
+            else lengths.push({distance:path.distance,direct:Math.abs(from[0]-to[0])+Math.abs(from[1]-to[1])});
+          }
+          return {seats:seats.length,missing,lengths,
+            gap:parseFloat(getComputedStyle(scene).rowGap),
+            scenes:document.querySelectorAll('#launcher .vo-scene').length};
+        }""")
+        assert result["scenes"] == 1 and result["seats"] >= 6
+        assert result["gap"] >= 32
+        assert result["missing"] == []
+        assert all(p["distance"] >= p["direct"] - 0.01 for p in result["lengths"])
+        assert await office_fixture.browser.no_sideways_scroll(page)
+        assert not errors
+    finally:
+        await page.context.close()
