@@ -77,13 +77,19 @@ def bind_lists(sql: str, params: dict[str, Any]) -> Any:
     return text(sql).bindparams(*(bindparam(k, expanding=True, **_LISTS[k]) for k in used if k in _LISTS)), used
 
 
+async def without_rules(refs: set[str]) -> tuple[set[int], set[int]]:
+    """Все операции и те из них, на которые нет ни ответа владельца, ни записи F5. Правила нужны только последним."""
+    async with get_session() as s:
+        stmt, params = bind_lists(f"SELECT t.id, {known_column()} {FROM}",
+                                  {"refs": sorted(refs), "kinds": list(POSTINGS), "ruled": []})
+        found = (await s.execute(stmt, params)).all()
+    return {ident for ident, _ in found}, {ident for ident, known in found if not known}
+
+
 async def unexplained(refs: set[str]) -> set[int]:
     """Операции, которые не объяснил ни владелец, ни его правило, ни F5."""
-    ruled = await ruled_ids(refs)
-    async with get_session() as s:
-        stmt, params = bind_lists(f"SELECT id FROM (SELECT t.id, {known_column()} {FROM}) q WHERE known = 0",
-                                  {"refs": sorted(refs), "kinds": list(POSTINGS), **ruled})
-        return set((await s.execute(stmt, params)).scalars())
+    _, left = await without_rules(refs)
+    return left - set((await ruled_ids(refs, left))["ruled"])
 
 
 async def unnamed(refs: set[str], *, after: int = 0, limit: int) -> list[int]:
@@ -96,18 +102,20 @@ async def unnamed(refs: set[str], *, after: int = 0, limit: int) -> list[int]:
         return list((await s.execute(stmt, params)).scalars())
 
 
-async def operations(refs: set[str], *, named: bool, only: Iterable[int] | None = None) -> list[dict[str, Any]]:
-    """Операции с контрагентом (`named`) или без него, с ответом владельца, если он есть. `only` — лишь эти."""
+async def operations(refs: set[str], *, named: bool | None = None,
+                     only: Iterable[int] | None = None) -> list[dict[str, Any]]:
+    """Операции с контрагентом (`named`), без него или все, с ответом владельца, если он есть. `only` — лишь эти."""
     only = None if only is None else sorted(only)
     if not refs or only == []:
         return []
     ruled = await ruled_ids(refs, only)
+    party = "" if named is None else f" AND coalesce(trim(t.counterparty_raw), '') {'<>' if named else '='} ''"
     async with get_session() as s:
         stmt, params = bind_lists(
             "SELECT t.id, t.account_id, t.at, t.day, t.amount, t.currency, t.counterparty_raw, t.description, t.op_type, t.explained_at,"
             " s.outcome,"
             f" CASE WHEN {OWNER_ANSWER} THEN t.explanation END AS explanation, {known_column()} {FROM}"
-            f" AND coalesce(trim(t.counterparty_raw), '') {'<>' if named else '='} ''{'' if only is None else ONLY} ORDER BY t.id",
+            f"{party}{'' if only is None else ONLY} ORDER BY t.id",
             {"refs": sorted(refs), "kinds": list(POSTINGS), "only": only or [], **ruled})
         return rows(await s.execute(stmt.columns(
             at=DateTime(timezone=True), amount=Numeric(38, 8), explained_at=DateTime()), params))
