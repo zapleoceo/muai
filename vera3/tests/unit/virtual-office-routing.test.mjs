@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {corridorPath} from '../../services/dashboard/src/dashboard/console/static/js/shell/virtual-office-routing.js';
+import {corridorPath,sceneCorridor} from '../../services/dashboard/src/dashboard/console/static/js/shell/virtual-office-routing.js';
 
 const rect=(left,top,right,bottom)=>({left,top,right,bottom});
 const source=rect(20,40,120,100),target=rect(240,40,340,100);
@@ -72,4 +72,32 @@ test('shortest distances match an independent unit-grid oracle across varying ob
     assert.equal(actual?.distance??null,expected,'layout '+i);
     if(actual)assert.equal(distance(actual.points),expected);
   }
+});
+
+
+test('DOM corridors cross decorative empty halls while preserving seats and headings',()=>{
+  const box={left:33,top:33,width:640,height:540};
+  function node(left,top,width,height,seat=false) {
+    const n={contains:()=>false,getBoundingClientRect:()=>({left:box.left+left,top:box.top+top,
+      right:box.left+left+width,bottom:box.top+top+height,width,height})};
+    n.closest=selector=>selector==='[data-seat]'&&seat?n:null;
+    return n;
+  }
+  const seats=[node(20,20,280,140,true),node(340,20,280,140,true),
+    node(20,200,280,140,true),node(340,200,280,140,true),
+    node(20,380,280,140,true),node(340,380,280,140,true)];
+  const hall=node(0,172,640,16);
+  const scene={querySelectorAll:selector=>selector.includes(':has(')?[...seats,hall]:seats};
+  for(const [from,to,start,end] of [[[261.33,90],[378.67,270],seats[0],seats[3]],
+    [[261.33,90],[378.67,90],seats[0],seats[1]],
+    [[578.67,270],[61.33,90],seats[3],seats[0]]]) {
+    const path=sceneCorridor(scene,box,from,to,start,end);
+    assert.ok(path,'empty hall must not prevent a real transfer');
+    assert.deepEqual(path.points[0],from);
+    assert.deepEqual(path.points.at(-1),to);
+    assert.ok(Math.abs(distance(path.points)-path.distance)<1e-7);
+  }
+  const heading=node(300,0,40,540);
+  const blocked={querySelectorAll:()=>[...seats,heading]};
+  assert.equal(sceneCorridor(blocked,box,[261.33,90],[378.67,270],seats[0],seats[3]),null);
 });
