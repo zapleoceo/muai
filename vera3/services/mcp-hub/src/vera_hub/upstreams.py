@@ -25,6 +25,7 @@ from vera_shared.db.models_hub import HubUpstreamRow
 from vera_shared.hub.names import SEARCH_CONSOLE, HubNameError
 from vera_shared.hub.repo_oauth import open_grant
 from vera_shared.hub.repo_upstreams import list_upstreams
+from vera_shared.hub.search_console import validate_google_search_grant
 from vera_shared.hub.secrets import HubKeyMissing, unseal
 from vera_shared.hub.spec import needs_secret
 from vera_shared.instagram import COMMAND as INSTAGRAM_COMMAND
@@ -114,12 +115,17 @@ def internal_hosts() -> frozenset[str]:
 
 def _build(up: Upstream, http: httpx.AsyncClient) -> Client:
     if f"{up.project}/{up.slug}" == SEARCH_CONSOLE:
-        if (up.transport, up.auth_kind) != ("http", "bearer"):
-            raise UpstreamError("down", "Search Console needs HTTP with a bearer token")
+        if up.transport != "http" or up.auth_kind not in ("bearer", "oauth"):
+            raise UpstreamError("down", "Search Console needs HTTP with OAuth or a bearer token")
         from vera_hub.search_console_mcp import SearchConsoleConnector
 
         try:
-            return SearchConsoleConnector(http, up.url, up.secret())
+            if up.auth_kind == "bearer":
+                return SearchConsoleConnector(http, up.url, up.secret())
+            grant = open_grant(up.grant_enc) if up.grant_enc else {}
+            if not validate_google_search_grant(grant) or grant["search_console_url"] != up.url:
+                raise UpstreamError("down", "Search Console needs a new read-only sign-in")
+            return SearchConsoleConnector(http, up.url, token=OAuthToken(up.id, grant, http, expected_url=up.url))
         except HubNameError as error:
             raise UpstreamError("down", "Invalid Search Console property URL") from error
     if up.command == INSTAGRAM_COMMAND:

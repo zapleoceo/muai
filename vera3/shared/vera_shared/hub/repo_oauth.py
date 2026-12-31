@@ -40,9 +40,10 @@ async def save_grant(upstream_id: int, url: str, grant: dict[str, Any]) -> bool:
         if row is None or row.auth_kind != "oauth" or row.url != url:
             return False
         google_search = f"{row.project}/{row.slug}" == SEARCH_CONSOLE
-        if google_search or "search_console_url" in grant:
-            if not google_search or grant.get("search_console_url") != url or not validate_google_search_grant(grant):
-                return False
+        if (google_search or "search_console_url" in grant) and (
+            not google_search or grant.get("search_console_url") != url or not validate_google_search_grant(grant)
+        ):
+            return False
         row.secret_enc = seal(json.dumps(grant))
         row.health, row.health_error, row.health_at = "unknown", "", None
         row.updated_at = utc_naive_now()

@@ -22,8 +22,10 @@ FRESH_S = 300
 
 
 class OAuthToken:
-    def __init__(self, upstream_id: int, grant: dict[str, Any], http: httpx.AsyncClient) -> None:
+    def __init__(self, upstream_id: int, grant: dict[str, Any], http: httpx.AsyncClient, *,
+                 expected_url: str | None = None) -> None:
         self._id, self._grant, self._http = upstream_id, grant, http
+        self._expected_url = expected_url
         self._task: asyncio.Task[str] | None = None
         self._retry_at = 0.0
 
@@ -55,7 +57,8 @@ class OAuthToken:
 
     async def _run(self) -> str:
         try:
-            self._grant = await renew_grant(self._id, self._grant["access"], self._http)
+            options = {"expected_url": self._expected_url} if self._expected_url is not None else {}
+            self._grant = await renew_grant(self._id, self._grant["access"], self._http, **options)
         except LoginRequired:
             log.warning("hub: upstream %s needs a new sign-in", self._id)
             return "login"

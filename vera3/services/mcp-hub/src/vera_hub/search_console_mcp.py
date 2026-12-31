@@ -10,6 +10,7 @@ from vera_shared.hub.search_console import property_url
 
 from vera_hub.errors import UpstreamError
 from vera_hub.stdio_server import StdioTools
+from vera_hub.upstream_token import OAuthToken
 
 DIMENSIONS = ("date", "country", "device", "page", "query")
 FIELDS = {
@@ -40,8 +41,9 @@ def query_body(args: dict[str, Any]) -> dict[str, Any]:
 class SearchConsoleConnector(StdioTools):
     server_info = {"name": "vera-search-console", "version": "1.0"}
 
-    def __init__(self, http: httpx.AsyncClient, url: str, access: str) -> None:
-        self.http, self.url, self.headers = http, property_url(url), {"Authorization": f"Bearer {access}"}
+    def __init__(self, http: httpx.AsyncClient, url: str, access: str = "", *,
+                 token: OAuthToken | None = None) -> None:
+        self.http, self.url, self.access, self.token = http, property_url(url), access, token
 
     def tool_specs(self) -> list[dict[str, Any]]:
         return [
@@ -56,9 +58,14 @@ class SearchConsoleConnector(StdioTools):
         ]
 
     async def _read(self, method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        access = await self.token.get() if self.token is not None else self.access
         try:
-            response = await self.http.request(method, url, headers=self.headers, json=body,
+            response = await self.http.request(method, url, headers={"Authorization": f"Bearer {access}"}, json=body,
                                                follow_redirects=False)
+            if response.status_code == 401 and self.token is not None:
+                access = await self.token.replace(access)
+                response = await self.http.request(method, url, headers={"Authorization": f"Bearer {access}"},
+                                                   json=body, follow_redirects=False)
         except httpx.RequestError as error:
             raise UpstreamError("down", "Google Search Console unavailable") from error
         if response.status_code != 200:
@@ -93,4 +100,5 @@ class SearchConsoleConnector(StdioTools):
         return reply["result"]
 
     async def close(self) -> None:
-        pass
+        if self.token is not None:
+            await self.token.close()
