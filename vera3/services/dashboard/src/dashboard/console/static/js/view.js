@@ -51,7 +51,7 @@ function keepDrafts(root, page) {
     } else {
       const placeholder = h("section", { "data-key": "actions", "data-draft": "" });
       if (fresh) fresh.replaceWith(placeholder);
-      else page.querySelector(".task-summary").after(placeholder);
+      else page.querySelector(".task-menu-body").append(placeholder);
     }
   }
 }

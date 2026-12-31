@@ -137,6 +137,7 @@ async def test_action_done_after_the_reread_does_not_lock_the_draft(served, chro
 
 async def test_answer_done_without_answer_closes_the_question(served, chromium, width):
     page, _, card, _ = await open_card(chromium, served, "T-held")
+    await page.keyboard.press("Escape")  # меню закрыто, вопрос не перекрыт
     await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
     await page.clock.install()
     late = Late()
@@ -170,19 +171,20 @@ async def test_note_done_without_answer_leaves_no_draft(served, chromium, width)
     page, card, _ = await task_card(chromium, served, width)
     late = Late()
     await page.route("**/notes", late)
-    await card.get_by_text("Добавить замечание", exact=True).click()
-    await card.get_by_label("Замечание", exact=True).fill("Проверить на телефоне")
-    await card.get_by_role("button", name="Сохранить замечание").click()
+    await card.get_by_text("Написать", exact=True).click()
+    await card.get_by_label("Комментарий", exact=True).fill("Проверить на телефоне")
+    await card.get_by_role("button", name="Отправить").click()
     await asyncio.wait_for(late.done.wait(), 10)
     await page.clock.run_for(31000)
-    await expect(card.locator(".story-text").filter(has_text="Проверить на телефоне")).to_be_attached()
-    await expect(card.get_by_label("Замечание", exact=True)).to_have_value("")
+    await expect(card.locator(".comment-text").filter(has_text="Проверить на телефоне")).to_be_attached()
+    await expect(card.get_by_label("Комментарий", exact=True)).to_have_value("")
     await expect(card.get_by_text(UNKNOWN)).to_have_count(0)
     late.free.set()
 
 
 async def test_answer_not_done_keeps_the_text(served, chromium, width):
     page, _, card, _ = await open_card(chromium, served, "T-held")
+    await page.keyboard.press("Escape")  # меню закрыто, вопрос не перекрыт
     await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
     await page.route("**/answer", lambda route: route.abort())
     ask = card.locator(".ask")
@@ -216,6 +218,7 @@ async def draft_kept(block, label: str, text: str) -> None:
 async def test_answer_not_done_and_closed_by_another_keeps_the_text(served, chromium, width, place):
     if place == "card":
         page, _, screen, _ = await open_card(chromium, served, "T-held")
+        await page.keyboard.press("Escape")  # меню закрыто, вопрос не перекрыт
         await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
     else:
         page, _ = await open_console(chromium, served, width)
@@ -260,6 +263,7 @@ async def test_question_close_without_answer(served, chromium, width, done):
     async with get_session() as s:  # снять вопрос можно, когда исполнителя нет
         await s.execute(update(RoomTaskRow).where(RoomTaskRow.task_id == "T-held").values(lease_holder=None, lease_until=None))
     page, _, card, _ = await open_card(chromium, served, "T-held")
+    await page.keyboard.press("Escape")  # меню закрыто, вопрос не перекрыт
     await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
 
     async def lost(route) -> None:
@@ -308,6 +312,7 @@ async def test_snooze_without_answer_and_another_change(served, chromium, width,
 
 async def test_change_before_the_deadline_keeps_its_message(served, chromium, width):
     page, _, card, _ = await open_card(chromium, served, "T-held")
+    await page.keyboard.press("Escape")  # меню закрыто, вопрос не перекрыт
     await page.set_viewport_size({"width": width, "height": browser.WIDTHS[width]})
     await page.clock.install()
     held = Held()
@@ -384,11 +389,11 @@ async def test_note_repeated_by_hand_keeps_its_key(served, chromium, width):
     page, card, _ = await task_card(chromium, served, width)
     held = Held()
     await page.route("**/notes", held)
-    field = card.get_by_label("Замечание", exact=True)
+    field = card.get_by_label("Комментарий", exact=True)
     if not await field.is_visible():
-        await card.locator("details", has=page.get_by_label("Замечание", exact=True)).locator("summary").first.click()
+        await card.get_by_text("Написать", exact=True).click()
     await field.fill("Проверить на телефоне")
-    save = card.get_by_role("button", name="Сохранить замечание")
+    save = card.get_by_role("button", name="Отправить")
     async with page.expect_request("**/notes"):
         await save.click()
     await page.clock.run_for(31000)

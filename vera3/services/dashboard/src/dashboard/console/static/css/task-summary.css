@@ -84,3 +84,35 @@
 .task-person small { color: var(--text-2); font-size: var(--fs-s); }
 .page .task-formers > details { padding: 0; font-size: var(--fs-m); }
 .task-formers .task-formers { margin-top: 10px; }
+
+/* ТЗ стоит сразу под состоянием, поэтому виден его кусок, а не две строки. */
+.task-order { display: grid; gap: 14px; }
+.task-brief .task-text { margin-top: 4px; font-size: var(--fs-l); line-height: 1.5; white-space: pre-line; }
+.task-brief.task-fold:not([open]) .task-text { -webkit-line-clamp: 7; }
+.page .task-brief[open] > summary:has(+ .task-full) .task-text { display: none; }
+.task-ready { display: grid; gap: 4px; margin: 6px 0 0; padding-inline-start: 18px; max-width: 72ch; color: var(--ink); font-size: var(--fs-m); }
+.page .task-order details[data-key=ready-rest] { padding: 6px 0 0; font-size: var(--fs-m); }
+
+/* Действия с задачей: «•••» справа вверху, меню раскрывается поверх карточки. */
+.task-head { position: relative; }
+.task-head > h1 { padding-inline-end: 48px; }
+.page details.task-menu { position: absolute; top: 0; right: 0; z-index: 3; padding: 0; border: 0; background: none; }
+.page .task-menu > summary { display: grid; place-items: center; width: 36px; height: 36px; list-style: none; border-radius: var(--radius-xs);
+  color: var(--text-2); font-size: var(--fs-m); letter-spacing: 1px; cursor: pointer; }
+.task-menu > summary::-webkit-details-marker { display: none; }
+.task-menu > summary:is(:hover, :focus-visible), .task-menu[open] > summary { background: var(--control, var(--line)); color: var(--ink); }
+.task-menu-body { position: absolute; top: 40px; right: 0; display: grid; gap: 4px; width: min(340px, calc(100cqw - 32px)); padding: 12px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-card); background: var(--elevated); box-shadow: var(--shadow-menu); }
+.page .task-menu-body > details { padding: 8px 0; border: 0; border-top: 1px solid var(--line); }
+.page .task-menu-body > details:first-child { border-top: 0; }
+.task-menu-body .toolbar { flex-wrap: wrap; }
+@media (pointer: coarse) { .page .task-menu > summary { width: 44px; height: 44px; } }
+
+.page .task-comments h2 { margin: 0 0 6px; color: var(--text-2); font-size: var(--fs-s); font-weight: var(--fw-regular); }
+.task-comments li { padding: 8px 0; border-top: 1px solid var(--line); }
+.task-comments small, .task-comments .task-asked { color: var(--text-2); font-size: var(--fs-s); }
+.task-comments p { margin: 2px 0 0; max-width: 72ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.page .task-comments > details { padding: 0; font-size: var(--fs-m); }
+.task-linked li { grid-template-columns: minmax(0, 1fr) auto; }
+.task-linked li > :is(a, small) { grid-column: 1; }
+.task-linked .task-unlink { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: var(--fs-s); }

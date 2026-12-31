@@ -16,6 +16,7 @@ BLOCK = "[data-key='actions']"
 async def open_card(chromium, served, task_id: str):  # noqa: F811
     page, problems = await open_console(chromium, served, 375, f"#task:main:{task_id}")
     card = page.locator(f"[data-card='task:main:{task_id}']")
+    await card.get_by_label("Действия с задачей").click()
     await card.locator(f"[data-action='{FIRST}']").first.wait_for()
     sent: list[tuple[str, dict]] = []
 
@@ -182,6 +183,7 @@ async def test_nothing_changed_is_not_reported_as_success(served, chromium):  # 
     # Живой поток принёс бы паузу раньше нажатия: здесь карточка на экране должна остаться старой.
     await page.add_init_script("window.EventSource = class extends EventTarget { close() {} };")
     await page.reload()
+    await card.get_by_label("Действия с задачей").click()
     await card.locator("[data-action='pause']").wait_for()
     await page.wait_for_load_state("networkidle")
     await pause_by_owner(room="main", task_id="T-held", reason="с другого устройства")
@@ -246,6 +248,7 @@ async def test_reason_draft_survives_an_expired_notice(served, chromium):  # noq
 
     await page.route("**/api/tasks/main/T-free", detail)
     await page.reload()
+    await card.get_by_label("Действия с задачей").click()
     await card.locator("[data-action='snooze']").click()
     await card.get_by_role("status").filter(has_text="Задача отложена").wait_for()
     field = card.get_by_label("Причина (необязательно)")

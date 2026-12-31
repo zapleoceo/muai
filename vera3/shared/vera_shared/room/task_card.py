@@ -8,6 +8,7 @@ from sqlalchemy import select
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_room import RoomTaskEventRow
 from vera_shared.office.full_brief import whole_step
+from vera_shared.room.comments import load_comments
 from vera_shared.room.question_view import list_questions
 from vera_shared.room.task_attention import tasks_with_attention
 from vera_shared.room.task_errors import TaskNotFound
@@ -25,6 +26,8 @@ async def read_card(*, room: str, task_id: str, events: int) -> dict[str, Any]:
         [card] = await tasks_with_attention(s, [row], utc_naive_now())
         if (whole := await whole_step(s, room, task_id, row.next_action)) != row.next_action:
             card["full_brief"] = whole
+        if comments := await load_comments(s, room, task_id):
+            card["comments"] = [{"at": e.at.isoformat(), "text": e.text} for e in comments]
         latest = (await s.execute(select(RoomTaskEventRow).where(
             RoomTaskEventRow.room == room, RoomTaskEventRow.task_id == task_id,
         ).order_by(RoomTaskEventRow.id.desc()).limit(events))).scalars().all()
