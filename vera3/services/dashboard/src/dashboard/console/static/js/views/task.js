@@ -1,5 +1,6 @@
 /** Карточка задачи: состояние, вопросы владельцу, ТЗ, ход, комментарии; действия под «•••», остальное — в «Подробностях». */
 import { api } from "../api.js";
+import { copyNumber } from "../copy-number.js";
 import { h } from "../dom.js";
 import { duration } from "../format.js";
 import { invalidate, store, taskData } from "../store.js";
@@ -30,8 +31,8 @@ export function taskView(root, { params }) {
     const panel = root.closest("dialog");
     const heading = panel?.querySelector(":scope > header > h2");
     if (card.task_number && heading && panel.getAttribute("aria-label") !== "Задача №" + card.task_number) {
-      heading.textContent = "Задача №" + card.task_number;
-      panel.setAttribute("aria-label", heading.textContent);
+      heading.replaceChildren("Задача ", copyNumber(card.task_number, "№"));
+      panel.setAttribute("aria-label", "Задача №" + card.task_number);
     }
     const open = card.questions.filter((q) => ANSWERABLE.includes(q.status));
     const instead = card.actions.length ? card.questions.filter((q) => q.answered_instead) : [];
@@ -39,7 +40,7 @@ export function taskView(root, { params }) {
       h("header", { class: "task-head" },
         h("h1", {}, item.title),
         menu(noteForm(item, reload), actions(card, reload), linkForm(item, reload), handoff(card, reload)),
-        h("p", { class: "meta" }, `${card.task_number && !heading ? "№" + card.task_number + " · " : ""}${item.project || "без проекта"} · поставлена ${duration(item.age_s)} назад`),
+        h("p", { class: "meta" }, ...(card.task_number && !heading ? [copyNumber(card.task_number, "№"), " · "] : []), `${item.project || "без проекта"} · поставлена ${duration(item.age_s)} назад`),
         stateLine(card, item)),
       open.length ? h("ul", { class: "bare asks" }, ...open.map((q) => question(card, q, reload))) : null,
       instead.length ? h("ul", { class: "bare" }, ...instead.map((q) => otherwise(card, q, reload))) : null,
