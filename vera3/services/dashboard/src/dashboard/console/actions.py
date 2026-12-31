@@ -16,6 +16,7 @@ from vera_shared.room.tasks import StaleLease, TaskBusy, TaskNotFound
 from vera_shared.text_limits import MAX_TEXT_CHARS
 
 from dashboard.console import (
+    card_link_edit,
     deps,
     pm_handoff,
     protected,
@@ -134,6 +135,11 @@ async def answer(room: str, task_id: str, body: AnswerBody) -> dict[str, bool]:
 @router.post("/tasks/{room}/{task_id}/notes", dependencies=TASK_WRITE)
 async def add_note(room: str, task_id: str, body: task_notes.NoteBody) -> dict[str, bool]:
     return await _run(lambda: task_notes.append_note(room, task_id, body))
+
+
+@router.post("/tasks/{room}/{task_id}/links", dependencies=TASK_WRITE)
+async def edit_link(room: str, task_id: str, body: card_link_edit.LinkBody) -> dict[str, bool]:
+    return await _run(lambda: card_link_edit.edit_link(room, task_id, body))
 
 
 @router.post("/tasks/{room}/{task_id}/personal")

@@ -60,7 +60,8 @@ async def open_in_session(
     insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     row = (await db.execute(
         insert(RoomTaskRow).values(room=room, task_id=task_id, title=title, created_by=agent,
-                                   status="open", fencing_token=0, paths=paths or [], personal=personal, **extra)
+                                   status="open", fencing_token=0, paths=paths or [], personal=personal,
+                                   brief=extra.get("next_action"), **extra)
         .on_conflict_do_nothing(index_elements=["room", "task_id"])
         .returning(RoomTaskRow)
     )).scalar_one_or_none()

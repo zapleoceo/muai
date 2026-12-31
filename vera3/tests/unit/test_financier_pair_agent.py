@@ -147,7 +147,7 @@ async def test_agent_answer_is_untrusted(sqlite_db, change):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["unknown_account", "other_owner", "wrong_amount", "wrong_currency", "wrong_card", "ambiguous",
+@pytest.mark.parametrize("scenario", ["unknown_account", "other_owner", "wrong_amount", "wrong_currency", "wrong_card", "ambiguous", "two_references",
                                       "hidden", "work", "owner_declined", "source_changed"])
 async def test_unsafe_or_ambiguous_evidence_never_links(sqlite_db, scenario):
     ref, bank_id, answer = await setup(
@@ -155,6 +155,11 @@ async def test_unsafe_or_ambiguous_evidence_never_links(sqlite_db, scenario):
         bank_text=BANK.replace("2.20 USD", "2.21 USD") if scenario == "wrong_amount" else
         BANK.replace("2.20 USD", "2.20 EUR") if scenario == "wrong_currency" else
         BANK.replace("9876xx1234", "9876xx5678") if scenario == "wrong_card" else BANK)
+    if scenario == "two_references":
+        await event("second-bank", BANK.replace(REF, "OTHER77A9"), CARD, SENDER)
+        async with get_session() as db:
+            receipt = await db.get(EventRow, answer["receipt_event"])
+            receipt.content_text += " | Clave de conciliación del comercio: OTHER77A9"
     if scenario in {"ambiguous", "hidden", "work"}:
         await event("other-fixture", BANK, CARD, SENDER, project="itstep" if scenario == "work" else "personal",
                     status="hidden" if scenario == "hidden" else "done")

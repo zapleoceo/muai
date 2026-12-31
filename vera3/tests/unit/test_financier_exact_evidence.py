@@ -89,11 +89,14 @@ async def test_exact_evidence_only_is_scheduled_and_visible_without_posting(sqli
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("historical", [False, True])
-async def test_exact_retry_after_month_rollover(sqlite_db, monkeypatch, historical):
-    bank = await event("bank", BANK + " Merchant reference: " + REF, CARD, SENDER)
+@pytest.mark.parametrize(("historical", "ambiguous"), [(False, False), (True, False), (True, True)])
+async def test_exact_retry_after_month_rollover(sqlite_db, monkeypatch, historical, ambiguous):
+    structured = "" if historical else " Merchant reference: " + REF
+    bank = await event("bank", BANK + structured, CARD, SENDER)
+    if historical:
+        await event("other-bank", BANK if ambiguous else BANK.replace(REF, "OTHER7Q9AA4"), CARD, SENDER)
     receipt = await event(
-        "receipt", BODY + " Merchant reference: " + REF + " Card ending in 1234",
+        "receipt", BODY + ("" if historical else structured + " Card ending in 1234"),
         "Payment receipt", "sample@merchant.example",
     )
     ref = f"evt-{receipt}-0"
@@ -111,7 +114,8 @@ async def test_exact_retry_after_month_rollover(sqlite_db, monkeypatch, historic
     assert len(before) == 1
     async with client(console_app()) as api:
         queue = (await api.get(URL + "/queue", params={"month": "2026-12"})).json()
-        assert ref not in {row["id"] for row in queue["items"]}
+        if not historical:
+            assert ref not in {row["id"] for row in queue["items"]}
 
     review = budget_agent.BudgetAgent.review
     cursors = []
@@ -131,6 +135,9 @@ async def test_exact_retry_after_month_rollover(sqlite_db, monkeypatch, historic
     monkeypatch.setattr(ledger, "today", lambda: date(2027, 7, 1))
     if historical:
         assert not await pair_pending.remember_historical("evt-9999-0")
+        bundle = await pair_agent.load(ref, [])
+        assert len(bundle.views) == 2
+        assert not bundle.saved.get("merchant_ref") and not bundle.saved.get("card")
         assert await pair_pending.remember_historical(ref)
     await pair_agent.schedule()
     [run] = await store.rows()
@@ -146,6 +153,11 @@ async def test_exact_retry_after_month_rollover(sqlite_db, monkeypatch, historic
 
     await asyncio.gather(deliver(), deliver())
     state = await st.find(pair_agent.STATE, pair_agent.state_key(ref))
+    if ambiguous:
+        assert state["decision"] == "owner"
+        assert not await st.rows(same_purchase.STORE)
+        assert await st.rows(ledger.STORE) == before
+        return
     assert state["decision"] == "confirmed"
     await pair_agent.schedule()
     assert len(await store.rows()) == len(await st.rows(same_purchase.STORE)) == 1

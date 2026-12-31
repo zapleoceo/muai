@@ -15,11 +15,20 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.db.models_room import RoomTaskRow as Task
 from vera_shared.llm.prompt_json import unfenced
 from vera_shared.llm.redact_boundary import masked_json
-from vera_shared.office import delivered, pm_engine
+from vera_shared.office import delivered, personal_keepers, pm_engine
+from vera_shared.office.full_brief import whole_step
 from vera_shared.office.intake_common import office_room
+from vera_shared.office.pm_consent import owner_decides
+from vera_shared.office.question_matter import named
 from vera_shared.office.question_route import jira_only
+from vera_shared.office.technical_question import (
+    accepted_route,
+    protected_decision,
+    technical_route,
+)
 from vera_shared.redact_view import redact_view
-from vera_shared.room.personal import is_personal
+from vera_shared.room.owner_block import owner_wait
+from vera_shared.room.personal import is_personal, private_recipient
 from vera_shared.room.questions import question_message_id
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -61,6 +70,23 @@ async def _facts(db: AsyncSession, question: Question) -> list[Message]:
     return rows[::-1]
 
 
+async def _accepted(db: AsyncSession, task: Task, question: Question, facts: list[Message]) -> Message | None:
+    if (is_personal(task) or jira_only(task) or owner_wait(task)
+            or not technical_route(question.question) or (await named(db, question)) - {"work"}
+            or owner_decides(question.question, task.title, await whole_step(
+                db, task.room, task.task_id, task.next_action))
+            or await db.scalar(select(pm_engine.confirmation()).where(Question.qid == question.qid))):
+        return None
+    await personal_keepers.refresh(db)
+    return next((row for row in reversed(facts)
+                 if row.from_agent in pm_engine.PRIVATE_RECIPIENTS
+                 and row.in_reply_to in {pm_engine.request_id(question.qid, row.from_agent, repeat=repeat)
+                                         for repeat in (False, True)}
+                 and row.to_agent == pm_engine.PM
+                 and private_recipient(row.from_agent, row.from_session)
+                 and row.status in ("info", "ack", "in_progress", "done") and accepted_route(row.body)), None)
+
+
 async def intake() -> None:
     async with st._use() as db:
         rows = list((await db.execute(select(Question, Task).join(
@@ -71,29 +97,59 @@ async def intake() -> None:
         fresh = [(question.qid, facts[-1].id, task.priority) for question, task in rows
                  if question.qid not in closed and not is_personal(task) and not jira_only(task)
                  and (facts := await _facts(db, question))]
+        accepted = [(question.qid, task.fencing_token, fact.id) for question, task in rows
+                    if question.qid not in closed
+                    and (fact := await _accepted(db, task, question, await _facts(db, question)))]
+    for qid, token, source in accepted:
+        await _take_back(qid, "Технический маршрут принят куратором; исходная проверка продолжается.", source,
+                         expected_fencing_token=token, technical=True)
     for qid in closed:
         await _take_back(qid, "карточка закрыта", None)
     for qid, last, rank in fresh if pm_engine.takes_new() else ():
+        if qid in {item[0] for item in accepted}:
+            continue
         try:
             await roles.enqueue(pm_engine.PM, SOURCE, WITHDRAW, f"{qid}:{last}", {"qid": qid}, rank=rank)
         except Exception as exc:  # one question must not hold the others
             log.warning("Question #%s was not read again: %s", qid, type(exc).__name__)
 
 
-async def _take_back(qid: int, reason: str, source: int | None) -> None:
+async def _take_back(qid: int, reason: str, source: int | None, *,
+                     expected_fencing_token: int | None = None, technical: bool = False) -> None:
     async with st.atomic(), st._use() as db:
         seen = await db.get(Question, qid)
         task = await _locked(db, seen.room, seen.task_id) if seen else None
         question = await db.get(Question, qid, with_for_update=True, populate_existing=True)
         if not task or not question or question.status != "open" or question.asked_by != pm_engine.PM:
             return
+        if expected_fencing_token is not None and task.fencing_token != expected_fencing_token:
+            return
+        if technical and source is None:
+            return
+        if source is not None:
+            if expected_fencing_token is None:
+                return
+            facts = await _facts(db, question)
+            if source not in {row.id for row in facts}:
+                return
+            evidence = next(row for row in facts if row.id == source)
+            if (not technical and evidence.from_agent != "owner"
+                    and (protected_decision(question.question) or (await named(db, question)) - {"work"}
+                         or owner_wait(task)
+                         or owner_decides(question.question, task.title, await whole_step(
+                             db, task.room, task.task_id, task.next_action))
+                         or await db.scalar(select(pm_engine.confirmation()).where(Question.qid == qid)))):
+                return
+            if technical and (not (receipt := await _accepted(db, task, question, facts)) or receipt.id != source):
+                return
         question.status = "withdrawn"
         await db.flush()
         await record_event(
             db, room=task.room, task_id=task.task_id, kind="question_closed", agent=pm_engine.PM, source_kind=SERVICE,
             fencing_token=task.fencing_token, text=f"Вопрос №{qid} отозван PM, причина: {reason} Это не ответ владельца и не его согласие.",
             data={"by": pm_engine.PM, "qid": qid, "reason": reason, "was": "open", "source": source})
-        await _return(db, task, qid, reason)
+        if not technical and not technical_route(question.question):
+            await _return(db, task, qid, reason)
 
 
 async def _return(db: AsyncSession, task: Task, qid: int, reason: str) -> None:
@@ -114,6 +170,8 @@ async def prepare(event: Row) -> roles.Request | roles.Done:
     async with st._use() as db:
         question = await db.get(Question, event["data"]["payload"]["qid"], populate_existing=True)
         facts = await _facts(db, question) if question and question.status == "open" else []
+        task = await db.get(Task, (question.room, question.task_id)) if facts else None
+        token = task.fencing_token if task else None
     if not facts:
         return roles.Done(GONE)
     if event.get("failures", 0) >= FAILURES:
@@ -121,7 +179,7 @@ async def prepare(event: Row) -> roles.Request | roles.Done:
     data = {"question": redact_view(question.question),
             "facts": [{"id": str(row.id), "from": row.from_agent, "text": redact_view(row.body)} for row in facts]}
     return roles.Request([{"role": "system", "content": _PROMPT}, {"role": "user", "content": masked_json(data)}],
-                         {"temperature": 0.1}, {"facts": [str(row.id) for row in facts]})
+                         {"temperature": 0.1}, {"facts": [str(row.id) for row in facts], "fencing_token": token})
 
 
 async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again:
@@ -138,6 +196,7 @@ async def apply(event: Row, answer: roles.Answer) -> roles.Done | roles.Again:
         return roles.Again("Нужны причина и id сообщения из facts")
 
     async def effect() -> None:
-        await _take_back(event["data"]["payload"]["qid"], f"{redact_view(reason)} Сообщение §{ref}.", int(ref))
+        await _take_back(event["data"]["payload"]["qid"], f"{redact_view(reason)} Сообщение §{ref}.", int(ref),
+                         expected_fencing_token=(event.get("memo") or {}).get("fencing_token"))
 
     return roles.Done("Вопрос отозван", effect)

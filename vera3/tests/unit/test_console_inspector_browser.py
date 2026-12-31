@@ -30,6 +30,10 @@ async def test_task_and_event_in_one_window(served, chromium, width):
         trigger = board.locator(".kcard[data-task='T-held']")
         await trigger.press("Enter")
         dialog = app.get_by_role("dialog", name="Задача №64677")
+        await page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { window.copied = text; }}})")
+        await dialog.get_by_role("button", name="Скопировать номер 64677").click()
+        assert await page.evaluate("window.copied") == "64677"
+        assert await dialog.locator(":scope > header > h2").inner_text() == "Задача №64677"
         await dialog.locator("[data-key=details] > summary").click()
         await dialog.locator(".task-person").get_by_text("Codex", exact=True).wait_for()
         time = dialog.locator(".task-time")

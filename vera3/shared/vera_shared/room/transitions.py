@@ -47,6 +47,7 @@ class By(StrEnum):
     REMARK = "review_remark"
     INCIDENT = "ci_incident_resolved"
     BRING_BACK = "release_brought_back"
+    REWORK = "rework"
 
 
 #: Кто → (из каких статусов, в какие). Чего здесь нет, того карточка не делает.
@@ -65,6 +66,7 @@ TRANSITIONS: dict[By, tuple[tuple[str, ...], tuple[str, ...]]] = {
     By.REMARK: ((BLOCKED,), (OPEN,)),
     By.INCIDENT: (LIVE_STATUSES, (DONE,)),
     By.BRING_BACK: ((DONE,), (OPEN,)),
+    By.REWORK: ((DONE, CANCELLED), (OPEN,)),
     **{by: (LIVE_STATUSES, (OPEN,)) for by in (
         By.ANSWER, By.WATCHDOG, By.JANITOR, By.PM, By.FORGOTTEN, By.OWNER_CONTINUE, By.OWNER_START)},
 }

@@ -14,6 +14,7 @@ from vera_shared.office.full_brief import whole_step
 from vera_shared.office.pm_consent import asks_approval, question_needs_owner
 from vera_shared.office.pm_engine import WITH_JIRA, WITH_OWNER, WITH_PM, WITH_PRIVATE
 from vera_shared.office.question_matter import owner_at_once, owner_only
+from vera_shared.office.technical_question import technical_route
 from vera_shared.room.jira_only import is_jira_only
 from vera_shared.room.owner_block import owner_wait
 from vera_shared.room.personal import is_personal
@@ -49,6 +50,8 @@ async def first_responder(db: AsyncSession, task: Task, question: Question) -> s
     if (question.asked_by == VOICE or asks_approval(question.question, named=named)
             or await owner_at_once(db, task, question)):
         return WITH_OWNER
+    if technical_route(question.question):
+        return WITH_PRIVATE
     ours = (is_personal(task) or named or await owner_only(db, question) or question_needs_owner(
         question.question, task.title, await whole_step(db, task.room, task.task_id, task.next_action)))
     return WITH_PRIVATE if ours else WITH_PM

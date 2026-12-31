@@ -33,11 +33,12 @@ async def open_repeat(
     db: AsyncSession, row: Row, *, limit: int = REPEAT_CARDS,
     window: timedelta = REPEAT_WINDOW,
 ) -> Task | None:
-    """Lock a live card with identical words or a confirmed reply edge in the same participant scope."""
+    """Lock a live card with identical words, a confirmed reply edge or the same owner answer in one scope."""
     words = text(row)
     if not words:
         return None
     own = f"vera-inbox-{row['id']}"
+    reply = await owner_reply.find(db, row)
     cards = await db.scalars(select(Task).where(
         Task.room == office_room(), Task.task_id.startswith("vera-inbox-"), Task.task_id != own,
         Task.status.in_(LIVE_STATUSES), Task.title.startswith(handover_card._TITLES[handover_card.OWNER] + " · "),
@@ -52,13 +53,13 @@ async def open_repeat(
                        "meta": event.metadata_ or {}, "content": event.content_text,
                        "triage": event.triage_metadata or {}}
             same = case_links.same_scope(earlier, row)
-            if same and (text(earlier) == words or case_links.reply_link(earlier, row)):
+            if event.id == reply or same and (text(earlier) == words or case_links.reply_link(earlier, row)):
                 locked = await db.get(Task, (card.room, card.task_id), with_for_update=True, populate_existing=True)
                 if (locked is not None and locked.status in LIVE_STATUSES
                         and not await attestation_for(db, locked.room, locked.task_id)):
                     await link_repeat(db, locked, row)
-                    if reply := await owner_reply.find(db, row):
-                        await link_repeat(db, locked, {"id": reply})
+                    if reply:
+                        await handover_card.link_owner_reply(db, locked.room, locked.task_id, row["id"], reply)
                     return locked
     return None
 

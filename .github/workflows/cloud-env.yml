@@ -1,0 +1,30 @@
+# Установка облачной среды на чистой Ubuntu 24.04 под root, как в облаке, за отведённые 5 минут.
+name: Cloud environment setup
+on:
+  pull_request:
+    paths:
+      - "vera3/scripts/cloud_*"
+      - "vera3/scripts/ci_install.sh"
+      - ".github/workflows/cloud-env.yml"
+permissions:
+  contents: read
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HOME: /root
+    container: mirror.gcr.io/library/ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup fits into five minutes
+        run: timeout 300 bash vera3/scripts/cloud_setup.sh
+      - name: Session works in its own copy
+        run: |
+          cp -r "$PWD" /work && cd /work/vera3
+          bash scripts/cloud_start.sh > /tmp/env && bash scripts/cloud_start.sh > /tmp/env
+          . /tmp/env
+          python -c 'import vera_shared; assert vera_shared.__file__.startswith("/work/"), vera_shared.__file__'
+          python scripts/cloud_browser_check.py
+          gh --version
+          python -m pytest -q tests/integration/test_office_cloud_pickup_pg.py tests/unit/test_office_cloud_pickup.py

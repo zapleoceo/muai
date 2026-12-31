@@ -126,6 +126,9 @@ async def test_progress_uses_the_owners_actual_question(sqlite_db, case: str, ex
         "total": 1, **{k: int(k == expected) for k in ("waiting_owner", "done", "left")},
     }
     assert counts.get("left_reasons", {}) == ({reason: 1} if reason else {})
+    details = {"other_room": "different_room", "waiting_false": "waiting_flag_unset",
+               "other_question": "different_prompt"}
+    assert counts.get("question_mismatch_reasons", {}) == ({details[case]: 1} if case in details else {})
     assert await _body(sqlite_db, QUESTION) == before
 
 

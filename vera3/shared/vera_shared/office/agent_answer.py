@@ -15,7 +15,8 @@ from vera_shared.db.models_room import RoomTaskQuestionRow as Question
 from vera_shared.office import pm_engine
 from vera_shared.office.full_brief import whole_step
 from vera_shared.office.pm_consent import owner_decides, question_needs_owner
-from vera_shared.office.question_matter import owner_only
+from vera_shared.office.question_matter import named, owner_only
+from vera_shared.office.technical_question import protected_decision, technical_route
 from vera_shared.pult_bridge import ACTOR, SEAT
 from vera_shared.room import questions
 from vera_shared.room.owner_block import owner_wait
@@ -81,7 +82,10 @@ async def submit_in(db: AsyncSession, room: str, task_id: str, qid: int, text: s
         # Duet and DOT decide what only sounds like a matter of the owner. The wide word list is for the others.
         matter = (owner_decides if curator else question_needs_owner)(
             question.question, task.title, await whole_step(db, room, task_id, task.next_action))
-        if (matter or question.asked_by == VOICE or owner_wait(task) or await owner_only(db, question) or (mark and mark.body.get("owner_only"))
+        if (matter or question.asked_by == pm_engine.PM and (
+                protected_decision(question.question) or (await named(db, question)) - {"work"})
+                or question.asked_by == VOICE or owner_wait(task) or await owner_only(db, question) or (mark and mark.body.get("owner_only")
+                    and not (curator and technical_route(question.question)))
                 or await db.scalar(select(pm_engine.confirmation()).where(Question.qid == qid))):
             raise questions.QuestionState(REFUSED)
     await questions.answer(room=room, task_id=task_id, qid=qid, text=text, by=agent, s=db)
