@@ -114,3 +114,31 @@ async def test_start_errors_are_clear(fake):
         assert reply.status_code == 422 and "не поддерживает" in reply.json()["detail"]
         await save_upstream(UpstreamSpec(**(SPEC | {"auth_kind": "none"})), 1)
         assert (await owner.post(START, json={"id": 1})).status_code == 404
+
+
+async def test_meta_registration_refusal_explains_required_setup(fake, monkeypatch, caplog):
+    from vera_shared.hub import upstream_oauth as oauth
+
+    await save_upstream(UpstreamSpec(**(SPEC | {"url": oauth.META_ADS_URL})), 1)
+    server = oauth.AuthServer(oauth.META_ADS_ISSUER, "https://www.facebook.com/authorize",
+                              "https://graph.facebook.com/token", "https://mcp.facebook.com/register", "none")
+
+    async def discover(http, url):
+        assert url == oauth.META_ADS_URL
+        return server
+
+    def respond(request):
+        return httpx.Response(400, json={"error": "invalid_client_metadata",
+                                        "error_description": "PRIVATE-SECRET-LEAK"})
+
+    monkeypatch.setattr(oauth, "discover", discover)
+    monkeypatch.setattr(hub_login, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+    async with client(console_app()) as owner:
+        reply = await owner.post(START, json={"id": 1})
+    assert reply.status_code == 422
+    assert "Нужен настроенный OAuth-клиент Meta" in reply.json()["detail"]
+    assert "url" not in reply.json()
+    assert "registration_required stage=registration status=400" in caplog.text
+    assert "PRIVATE-SECRET-LEAK" not in reply.text + caplog.text
+    assert await _secret() is None
+    assert len(await list_upstreams()) == 1
