@@ -16,7 +16,7 @@ from __future__ import annotations
 import importlib
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from vera_shared import flags
@@ -58,11 +58,9 @@ class BrokerWorker:
     max_parallel: int = 1
     #: модели, отмеченные в Студии (developer_settings.py); None — все модели подписки
     models: tuple[str, ...] | None = None
-    #: ключи доступа проектов, из которых берёт карточки; None — все проекты исполнителей
-    projects: frozenset[str] | None = None
+    #: модель → сколько её прогонов идёт сразу; модель без записи держит только общий предел
+    model_limits: dict[str, int] = field(default_factory=dict, hash=False)
     wall_timeout_s: int = 10_800
-    idle_timeout_s: int = 10_800
-    effort: str | None = None
 
     def __post_init__(self) -> None:
         if self.capability == "agent:opencode" and (
@@ -77,6 +75,11 @@ class BrokerWorker:
         if self.capability == "agent:opencode":
             return model == KIMI_MODEL
         return self.models is None or model in self.models
+
+    @property
+    def tight_limits(self) -> dict[str, int]:
+        """Пределы ниже общего. Остальные ничего не меняют: раньше сработает общий."""
+        return {model: limit for model, limit in self.model_limits.items() if limit < self.max_parallel}
 
     @property
     def runtime(self) -> str:

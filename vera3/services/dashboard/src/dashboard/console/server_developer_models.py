@@ -1,13 +1,16 @@
-"""Все модели Брокера по подпискам и провайдерам для настроек разработчика. Своего списка здесь нет."""
+"""Модели, которые разработчик может запустить на своей подписке. Список даёт Брокер, своего здесь нет."""
 from __future__ import annotations
 
 import asyncio
 from typing import Any
 
 from fastapi import HTTPException
+from vera_shared.office.executors.broker_config import BrokerWorker
+from vera_shared.office.executors.broker_model import version_of
 
 from dashboard.console import broker_models, broker_resources
 
+AWAY = "сейчас недоступна"
 OFF, UNTESTED, GONE = "выключена в Брокере", "ещё не проверена в Брокере", "подписка сейчас не отдаёт"
 
 
@@ -58,3 +61,14 @@ def runnable(groups: list[dict[str, Any]], provider: str, account_id: str) -> se
     return {model["name"] for group in groups
             if group["provider"] == provider and group["account_id"] in (None, account_id)
             for model in group["models"] if model["why"] is None}
+
+
+def choices(now: BrokerWorker, ready: set[str] | None) -> list[dict[str, Any]]:
+    """Строки экрана: основная модель первой, дальше от новых к старым. ready=None — Брокер промолчал.
+    Отмеченная раньше модель остаётся в списке с пометкой, даже если запустить её сейчас нельзя."""
+    ticked = {now.model, *(now.models if now.models is not None else ready or ())}
+    names = sorted((ready or set()) | ticked)
+    names.sort(key=version_of, reverse=True)
+    names.sort(key=lambda name: name != now.model)
+    return [{"name": name, "on": name in ticked, "limit": now.model_limits.get(name, now.max_parallel),
+             "why": AWAY if ready is not None and name not in ready else None} for name in names]

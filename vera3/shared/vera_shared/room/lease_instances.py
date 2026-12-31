@@ -55,8 +55,12 @@ async def register_instance(*, principal: str, label: str | None = None,
                             recovery: str | None = None,
                             recovery_sha256: str | None = None,
                             issue_recovery: bool = False,
-                            oauth_client: str | None = None) -> dict[str, Any]:
+                            oauth_client: str | None = None,
+                            attested: bool = False) -> dict[str, Any]:
     """label — чем занят исполнитель, словами. Как его показать, решает `agent_names.agent_name`.
+
+    attested — the server has proved the caller as the keeper of this session by its dedicated hub login:
+    without a handle and a key the same instance returns with a new epoch. A caller never sets it.
 
     recovery_sha256 binds (or, with a live handle, rotates) the session's recovery key.
     recovery — the key itself, used only when the handle is lost: returns the same instance with a new epoch.
@@ -77,11 +81,12 @@ async def register_instance(*, principal: str, label: str | None = None,
                 if not await _is_forgotten(s, resume):
                     raise
                 resume = None
-        elif recovery is not None:
+        elif recovery is not None or attested:
             row = await _recover(s, principal=principal, session=session, recovery=recovery, label=label,
-                                 client_info=client_info, rotate=rotate, secret=secret, now=now)
+                                 client_info=client_info, rotate=rotate, secret=secret, now=now,
+                                 attested=attested and recovery is None)
             recovered = row is not None
-            issue_recovery = issue_recovery or not recovered
+            issue_recovery = issue_recovery or (recovery is not None and not recovered)
         if row is not None and not recovered:
             now = utc_naive_now()  # After the lock: later than any contact written while we waited.
             bound = await _bind_session(s, principal, session, _stored_session(row.client_info))

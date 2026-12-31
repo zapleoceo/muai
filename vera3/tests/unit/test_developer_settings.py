@@ -6,9 +6,7 @@ from office_broker_fake import FakeBroker
 from office_e4_synthetic import SyntheticAccess
 from vera_shared.db import studio_items
 from vera_shared.office.executors import broker_model, broker_runner, developer_settings
-from vera_shared.office.executors.broker_adapter import BrokerExecutor
 from vera_shared.office.executors.broker_config import configured_workers
-from vera_shared.office.executors.broker_port import BrokerCapacity
 from vera_shared.office.executors.broker_prompt import (
     ExecutorRules,
     task_prompt,
@@ -57,7 +55,7 @@ async def test_an_unreadable_record_leaves_env_in_force(sqlite_db):
 
 
 @pytest.mark.parametrize("bad", [("", None, 1), ("a b", None, 1), ("a", ("b",), 1), ("a", None, 0), ("a", None, 17),
-                                 ("a", None, 1, ()), ("a", None, 1, None, 10801), ("a", None, 1, None, 60, 1)])
+                                 ("a", None, 1, {"a": 0}), ("a", None, 1, {"a": 17}), ("a", None, 1, {}, 10801)])
 async def test_wrong_values_are_refused(bad):
     with pytest.raises(ValueError):
         DeveloperSettings(*bad)
@@ -90,13 +88,17 @@ async def test_the_loop_takes_new_settings_without_cancelling_runs(sqlite_db, mo
     assert (after[CODEX].worker.model, after[CODEX].parallel()) == ("gpt-6.2-astra", 8)
 
 
-async def test_an_unticked_project_is_not_offered_and_times_reach_the_worker(sqlite_db):
-    await save_developer(CODEX, DeveloperSettings("gpt-6.1-sol", None, 1, ("muai",), 5400, 900, "high"), 0)
+async def test_a_record_of_the_old_screen_is_read_and_limits_reach_the_worker(sqlite_db):
+    old = {"version": 3, "model": "gpt-6.1-sol", "models": None, "max_parallel": 2, "projects": None,
+           "effort": None, "wall_timeout_s": 5400, "idle_timeout_s": 900}
+    async with developer_settings.get_session() as s:
+        await studio_items.upsert(s, KIND, CODEX, old)
+        await s.commit()
     worker = (await current_workers())[0]
-    assert (worker.wall_timeout_s, worker.idle_timeout_s, worker.effort) == (5400, 900, "high")
-    ex = BrokerExecutor(worker, FakeBroker(), access=SyntheticAccess())
-    cap = BrokerCapacity("agent:codex", True, 1, 0, 0, 1, frozenset({"muai", "aibroker"}))
-    assert ex._seen(cap).projects == {"muai"}
+    assert (worker.wall_timeout_s, worker.max_parallel, worker.tight_limits) == (5400, 2, {})
+    limits = {"gpt-6.1-sol": 1, "gpt-6.2-astra": 2}
+    await save_developer(CODEX, DeveloperSettings("gpt-6.1-sol", None, 2, limits, 5400), 3)
+    assert (await current_workers())[0].tight_limits == {"gpt-6.1-sol": 1}
 
 
 async def test_longer_rules_do_not_push_the_card_out():

@@ -69,4 +69,4 @@ async def test_parallel_sixteen_and_time_defaults(kind: str) -> None:
     worker, = parse_workers(f"broker-{kind}={kind}:model@account/16")
     assert worker.max_parallel == 16
     settings = DeveloperSettings("model", None, 16)
-    assert settings.wall_timeout_s == settings.idle_timeout_s == 10_800
+    assert settings.wall_timeout_s == 10_800

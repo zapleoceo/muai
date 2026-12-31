@@ -21,7 +21,9 @@ from vera_shared.office.batch_queue import BatchQueue
 from vera_shared.office.dispatch import offers_repo
 from vera_shared.office.dispatch.accept import ACCEPT_LEASE_S, _check_eligible
 from vera_shared.office.executors.broker_answers import run_answers
-from vera_shared.office.executors.broker_marks import open_mark
+from vera_shared.office.executors.broker_marks import CLAIMED_MODEL, open_mark
+from vera_shared.office.executors.broker_model import AstraUnavailable, ModelsBusy
+from vera_shared.office.executors.broker_model_gate import ModelGate
 from vera_shared.office.executors.broker_open_prs import agents_pull
 from vera_shared.office.executors.broker_queue import (
     candidates,
@@ -123,10 +125,10 @@ async def _unsuited(s: AsyncSession, task: RoomTaskRow, who: LeaseHolder, ident:
 
 async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
                 access: ProjectAccess, batches: BatchQueue,
-                admission: Admission) -> PickedTask | str:
+                admission: Admission, gate: ModelGate | None = None) -> PickedTask | str:
     """Взятая карточка или причина, почему её не взять."""
     async with get_session() as s:
-        await take_turn(s)
+        await take_turn(s, always=gate is not None)
         await batches.enter(s)
         ident = await resolve_instance(s, who.principal, who.instance)
         task = await s.scalar(select(RoomTaskRow).where(
@@ -140,13 +142,18 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
             return why
         if not await batches.allows(s, task):
             return "не черёд по пачкам или файлы карточки в работе"
+        try:
+            model = await gate.reserve(s, task) if gate is not None else None
+        except (ModelsBusy, AstraUnavailable) as exc:
+            return one_line(f"модель: {exc}")
         now = utc_naive_now()
         verify = await delivered.before_pickup(s, task, now)
         apply_claim(task, agent=who.principal, now=now, lease_seconds=ACCEPT_LEASE_S,
                     session=None, account=None, identity=ident)
         await record_event(s, room=room, task_id=task_id, kind="claimed", agent=who.principal,
                            fencing_token=task.fencing_token,
-                           data={"via": "next", "instance_id": ident.instance_id, **verify})
+                           data={"via": "next", "instance_id": ident.instance_id, **verify,
+                                 **({CLAIMED_MODEL: model} if model else {})})
         picked = OfferedTask("", 0, room, task_id, task.project, task.title, task.note,
                              await whole_step(s, room, task_id, task.next_action), steps=tuple(task.steps or ()))
         prior = await open_submission(s, picked)
@@ -159,10 +166,12 @@ async def _take(room: str, task_id: str, who: LeaseHolder, free: frozenset[str],
 
 
 async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAccess, *,
-                    room: str = "main", admission: Admission = UNGATED) -> PickedTask | None:
+                    room: str = "main", admission: Admission = UNGATED,
+                    gate: ModelGate | None = None) -> PickedTask | None:
     """Первая по приоритету карточка, которую этот исполнитель вправе вести прямо сейчас.
     free — проекты, чей каталог у брокера свободен.
-    admission — есть ли место новому прогону; без него берутся только карточки со своим прогоном."""
+    admission — есть ли место новому прогону; без него берутся только карточки со своим прогоном.
+    gate — пределы моделей: карточка без свободной модели остаётся в очереди."""
     async with get_session() as s:
         granted = await _granted(s, room, who.principal)
         waiting = await candidates(s, who.principal, room, granted, free) if granted else {}
@@ -181,7 +190,7 @@ async def pick_task(who: LeaseHolder, free: frozenset[str], access: ProjectAcces
         return await withheld(s, task, utc_naive_now(), who.principal, past) is None
 
     async for task_id in batches.walk(queue(), ready):
-        taken = await _take(room, task_id, who, free, access, batches, admission)
+        taken = await _take(room, task_id, who, free, access, batches, admission, gate)
         if isinstance(taken, PickedTask):
             forget(who.principal, room, task_id)
             return taken

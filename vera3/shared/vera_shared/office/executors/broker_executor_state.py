@@ -65,8 +65,7 @@ class ExecutorState:
         self._stored_at = float("-inf")
 
     def _seen(self, cap: BrokerCapacity) -> BrokerCapacity:
-        """Каждый ответ capacity обновляет учётку: брокер без поля даёт None. Проекты, которые не
-        отмечены в Студии, для исполнителя заняты: ни оферов, ни самоподбора."""
+        """Каждый ответ capacity обновляет учётку: брокер без поля даёт None."""
         if self.worker.capability == "agent:opencode":
             # Fail closed until the Broker explicitly proves this developer lane, not chat capacity.
             if (self._board is None or not self._board.gated_for(self)
@@ -75,8 +74,6 @@ class ExecutorState:
                 cap = replace(cap, enabled=False, free=0, projects=frozenset())
             else:
                 cap = replace(cap, slots=min(cap.slots, 1), free=min(cap.free, max(0, 1 - cap.in_flight)))
-        if self.worker.projects is not None:
-            cap = replace(cap, projects=cap.projects & self.worker.projects)
         self._account, self._account_at = cap.account, time.monotonic()
         self._capacity, self._capacity_at = cap, datetime.now(UTC)
         return cap
