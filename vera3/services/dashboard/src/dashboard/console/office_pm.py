@@ -170,7 +170,8 @@ async def already_issued(db, live: dict) -> bool:
         if room_order:
             return True
         return ci  # a removed incident must not be recreated by a late PM answer
-    if live.get("estimate_pending") and card.status in LIVE_STATUSES:
+    was_taken = room_order and bool(card.fencing_token)
+    if live.get("estimate_pending") and card.status in LIVE_STATUSES and not was_taken:
         if room_order:
             if not await pm_first_pass.current(db, card, live, refresh_locked=True):
                 return True
@@ -190,7 +191,7 @@ async def already_issued(db, live: dict) -> bool:
         if receipt and receipt.get("task_id") == key:
             await st.put(repo.RECEIPT, source, dict(receipt, pm_preparing=False, reason=EXISTS))
     await st.put(KIND, key, dict(live, state="ready", reason=EXISTS, responsible=card.responsible,
-                                **({"estimate_pending": False} if ci else {})))
+                                **({"estimate_pending": False} if ci or was_taken else {})))
     return True
 
 
