@@ -30,7 +30,8 @@ import { serverDevelopers } from "./server-developers.js";
 
 // Реестр большой: события приходят по два десятка в минуту, список перечитывается не чаще раза в 30 секунд.
 const PAUSE_MS = 30000;
-const CHAIN_TTL_MS = 60000;
+// Чуть меньше шага экрана: иначе дополнение ждало бы следующего чтения.
+const CHAIN_TTL_MS = 55000;
 const PART_MS = 10000;
 
 export function counters(c) {

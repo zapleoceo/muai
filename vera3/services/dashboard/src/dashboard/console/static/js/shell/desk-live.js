@@ -8,7 +8,7 @@ import { reloadArrangement } from "./arrange.js";
 export function deskLive({desk, layout, named, visibleBoard}) {
   const repaint = learned => {
     if (!learned) return;
-    desk.repaint();
+    desk.repaintNames();
     visibleBoard()?.renamed();
   };
 

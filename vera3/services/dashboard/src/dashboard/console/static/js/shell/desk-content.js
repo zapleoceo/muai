@@ -111,11 +111,11 @@ export function deskContent(desk) {
   }
 
   /** Пришли имена исполнителей: видимые экраны Офиса рисуются заново по прежним данным. */
-  function repaint() {
+  function repaintNames() {
     for (const w of wins.values()) {
       if (visibleWindow(w)) void w.mounted.get(w.section)?.view.refresh({keepInput: true, repaint: true});
     }
   }
 
-  return {refresh, views, repaint};
+  return {refresh, views, repaintNames};
 }

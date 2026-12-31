@@ -149,6 +149,10 @@ function delta(r) {
     if (data.full) return full(r);
     r.applied = gen;
     confirmed(r);
+    if (!r.spec.changes) {  // прочитано целиком: возраст считается заново
+      r.fullAt = Date.now();
+      age(r);
+    }
     if (data.unchanged) r.state = { ...r.state, cursor: data.cursor ?? r.state.cursor };
     else if (data.whole) applyFull(r, data);
     else applyDelta(r, data);

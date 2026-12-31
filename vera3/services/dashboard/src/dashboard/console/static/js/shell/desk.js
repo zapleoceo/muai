@@ -25,9 +25,9 @@ export function desktop({ render, mount, onChange, layout }) {
   const desk = { wins, attention, dock, stage, compact, render, mount, onChange, layout,
     active: null, order: [], studioEnabled: false, open };
   Object.assign(desk, deskBounds(desk), deskStack(desk), deskMenu(desk), deskContent(desk));
-  const {refresh, reset, reveal, setAttention, views, repaint, studioMenu, applyLayout} = desk;
+  const {refresh, reset, reveal, setAttention, views, repaintNames, studioMenu, applyLayout} = desk;
   const state = {
-    windows: wins, open, refresh, reset, reveal, setAttention, views, repaint, studioMenu, applyLayout,
+    windows: wins, open, refresh, reset, reveal, setAttention, views, repaintNames, studioMenu, applyLayout,
     focus: () => desk.active, section: () => wins.get(desk.active)?.section,
   };
   desk.state = state;
