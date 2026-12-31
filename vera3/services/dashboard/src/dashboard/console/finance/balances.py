@@ -192,7 +192,7 @@ def timeline(rows: list[dict], settings: list[dict], month: str, *,
 
 async def read(month: str, rows=fr.rows) -> dict:
     book = await rows(ledger.STORE)
-    return timeline(book, await st.rows(STORE), month, uncounted=same_purchase.uncounted(book, await same_purchase.known()))
+    return timeline(book, await st.rows(STORE), month, uncounted=same_purchase.uncounted(book, await same_purchase.known(book)))
 
 
 async def save(change: Selection | Snapshot | Color | Shown) -> dict:

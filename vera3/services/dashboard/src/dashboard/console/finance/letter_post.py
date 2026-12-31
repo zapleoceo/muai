@@ -23,7 +23,9 @@ from dashboard.console.finance import (
     letter_query,
     letter_read,
     letter_words,
+    merchant_payment,
     own_accounts,
+    same_purchase,
 )
 from dashboard.console.studio_team import state as st
 from dashboard.loops import pause
@@ -104,7 +106,8 @@ def record(item: Row, accounts: own_accounts.Accounts, rules: list[OwnerRule], s
     if kind == item["kind"] and not said and (rule := letter_decisions.rule_for(item, body, state)):
         body.update(category=rule["category"], purpose=rule["name"], applied_rule=rule["name"])
     return {**body, "source": item["source"], "proof": item["proof"], "classification": item["classification"], "by": "bank",
-            "can_undo": False, **{k: item[k] for k in ("account_key", "target_key", "bank_code", "card") if item[k]}}
+            "can_undo": False, **{k: item[k] for k in ("account_key", "target_key", "bank_code", "card") if item[k]},
+            **merchant_payment.fields(item)}
 
 
 def _learned(row: Row, accounts: own_accounts.Accounts) -> Row:
@@ -132,9 +135,10 @@ async def _write(items: list[Row], observed: own_accounts.Accounts, started: dat
             return 0  # Владелец изменил список, следующий такт заново проверит допуск писем.
         saved = {row["id"]: row for row in book}
         decided = {row.get("proof") for row in book}
+        attached = await same_purchase.for_evidence(book, items)
         for item in items:
             old = saved.get(item["id"])
-            if item["proof"] in decided or old:
+            if item["proof"] in decided or old or item["id"] in attached:
                 continue
             try:
                 body = record(item, accounts, rules, state)

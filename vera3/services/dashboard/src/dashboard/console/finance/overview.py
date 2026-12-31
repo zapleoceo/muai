@@ -84,7 +84,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
     settings = await st.rows(balances.STORE)
     today = ledger.today()
     through = today.isoformat()
-    given = await same_purchase.known()
+    given = await same_purchase.known(rows)
     operations = ledger.posted(rows, through)
     posted_ids = {row["id"] for row in rows}
     mono_docs = await st.rows(mono_sync.STORE)
