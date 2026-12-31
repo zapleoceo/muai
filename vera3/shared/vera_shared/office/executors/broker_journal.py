@@ -40,7 +40,7 @@ def _handed(run: ActiveRun) -> dict[str, str | None] | None:
     """Что прогон сдал: по ветке доработка находит прошлый PR. Прогон, законченный без правок, тоже
     сдан. None — прогон сорвался или правки не отправлены."""
     pub = run.publication or {}
-    if pub.get("error_class") or (
+    if run.checkpoint_block or pub.get("error_class") or (
         run.stale and (run.stale != ANSWER_CHANGED or not pub.get("branch"))
     ):
         return None

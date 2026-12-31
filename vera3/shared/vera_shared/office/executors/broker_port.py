@@ -95,6 +95,9 @@ class BrokerRunRequest:
     # Private recovery data in the existing run store only. Never part of the HTTP request.
     conflicts: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
     answer_versions: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
+    # The original PR target survives a restart even though agent-git now checks out the saved branch.
+    checkpoint_target: str | None = None
+    checkpoint_origin: str | None = None
 
 
 @dataclass(frozen=True)

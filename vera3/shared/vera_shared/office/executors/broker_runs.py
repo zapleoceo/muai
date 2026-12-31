@@ -25,6 +25,7 @@ from vera_shared.office.executors.broker_answers import (
 )
 from vera_shared.office.executors.broker_branch import look_up_branch
 from vera_shared.office.executors.broker_check import answered, locate, too_early, unclear
+from vera_shared.office.executors.broker_checkpoint import checkpoint_flow, checkpoint_result
 from vera_shared.office.executors.broker_ci_github import full_ci
 from vera_shared.office.executors.broker_continue_lost import continue_lost
 from vera_shared.office.executors.broker_evidence import WorkspaceEvidenceSink, evidence_from
@@ -107,7 +108,8 @@ async def _hand_over(who: LeaseHolder, run: ActiveRun, published: dict, outcome:
     if run.pr is None:
         try:
             incomplete = outcome.incomplete
-            run.pr = await open_pull_request(published, run.base_branch, run.task_id,
+            target = run.request.checkpoint_target if run.request else None
+            run.pr = await open_pull_request(published, target or run.base_branch, run.task_id,
                                              run.rework.replaces if run.rework else None,
                                              **({"incomplete": True} if incomplete else {}))
         except Exception as exc:  # отмена (CancelledError) проходит дальше
@@ -191,7 +193,15 @@ async def _finish(who: LeaseHolder, broker: BrokerJobs, run: ActiveRun,
             run.stale = ANSWER_CHANGED
             await release_stale(who, run, outcome)
             return True
-    # отправленная ветка идёт на ревью и после worker_lost или отмены: работа в ней сделана
+    if checkpoint_flow(run, outcome):
+        verified = await checkpoint_result(who, run, outcome)
+        if run.followed_by is not None:
+            return True
+        if verified:
+            await _hand_over(who, run, verified, outcome)
+        await release_settled(who, run, outcome)
+        return True
+    # Остальные ветки сохраняют прежний порядок сдачи.
     if outcome.kind != "mismatch" and not run.stale and not unpublished and pub and pub.get("branch"):
         await _hand_over(who, run, pub, outcome)
     if not await continue_lost(who, run, outcome):
