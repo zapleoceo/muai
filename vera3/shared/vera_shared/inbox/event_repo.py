@@ -66,6 +66,11 @@ async def pending_ci(ident: int, body: Row) -> None:
         await s.execute(stmt.on_conflict_do_nothing(index_elements=[Item.kind, Item.id]))
 
 
+async def triage_status(ident: int) -> str | None:
+    async with get_session() as s:
+        return await s.scalar(select(E.triage_status).where(E.id == ident, E.source == "gmail"))
+
+
 async def work_chats() -> set[str]:
     m = ProjectMembershipRow
     async with get_session() as s:
