@@ -22,6 +22,7 @@ import httpx
 from cryptography.fernet import InvalidToken
 from vera_shared import flags
 from vera_shared.db.models_hub import HubUpstreamRow
+from vera_shared.hub.names import SEARCH_CONSOLE, HubNameError
 from vera_shared.hub.repo_oauth import open_grant
 from vera_shared.hub.repo_upstreams import list_upstreams
 from vera_shared.hub.secrets import HubKeyMissing, unseal
@@ -112,6 +113,15 @@ def internal_hosts() -> frozenset[str]:
 
 
 def _build(up: Upstream, http: httpx.AsyncClient) -> Client:
+    if f"{up.project}/{up.slug}" == SEARCH_CONSOLE:
+        if (up.transport, up.auth_kind) != ("http", "bearer"):
+            raise UpstreamError("down", "Search Console needs HTTP with a bearer token")
+        from vera_hub.search_console_mcp import SearchConsoleConnector
+
+        try:
+            return SearchConsoleConnector(http, up.url, up.secret())
+        except HubNameError as error:
+            raise UpstreamError("down", "Invalid Search Console property URL") from error
     if up.command == INSTAGRAM_COMMAND:
         if ((up.project, up.slug, up.transport, up.auth_kind) != ("vera", "instagram", "stdio", "none")
                 or up.secret_enc or up.auth_header or up.url):
