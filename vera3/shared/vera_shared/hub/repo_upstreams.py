@@ -5,9 +5,11 @@ from sqlalchemy import select
 
 from vera_shared.db.engine import get_session
 from vera_shared.db.models_hub import HubUpstreamRow
-from vera_shared.hub.names import HubNameError
+from vera_shared.hub.names import SEARCH_CONSOLE, HubNameError
+from vera_shared.hub.repo_oauth import discard_pending_login
 from vera_shared.hub.secrets import seal
 from vera_shared.hub.spec import UpstreamSpec, takes_key
+from vera_shared.hub.upstream_oauth import is_meta_ads_target
 from vera_shared.timeutil import utc_naive_now
 
 
@@ -35,6 +37,7 @@ async def save_upstream(spec: UpstreamSpec, upstream_id: int | None = None,
             row = HubUpstreamRow(project=spec.project, slug=spec.slug)
             session.add(row)
         before = (row.auth_kind, row.url)
+        was_google_search = f"{row.project}/{row.slug}" == SEARCH_CONSOLE
         for key in ("project", "slug", "title", "transport", "url", "command", "auth_kind",
                     "auth_header", "enabled", "hint", "timeout_s", "max_concurrency",
                     "category_id", "summary", "direct_for", "cache_ttl_s"):
@@ -42,9 +45,10 @@ async def save_upstream(spec: UpstreamSpec, upstream_id: int | None = None,
         if spec.torrent_sources is not None:
             row.torrent_sources = list(spec.torrent_sources)
         moved = before != (spec.auth_kind, spec.url) and "oauth" in (before[0], spec.auth_kind)
+        changed_google_search = was_google_search != (f"{spec.project}/{spec.slug}" == SEARCH_CONSOLE)
         if secret:
             row.secret_enc = seal(secret)
-        elif spec.auth_kind == "none" or moved:
+        elif spec.auth_kind == "none" or moved or changed_google_search:
             row.secret_enc = None
         row.updated_at = utc_naive_now()
         await session.flush()
@@ -59,6 +63,10 @@ async def forget_secret(upstream_id: int) -> None:
         row = await session.get(HubUpstreamRow, upstream_id, with_for_update=True)
         if row is None:
             raise LookupError(f"upstream {upstream_id} not found")
+        if row.auth_kind == "oauth" and (
+            f"{row.project}/{row.slug}" == SEARCH_CONSOLE or is_meta_ads_target(row.url)
+        ):
+            await discard_pending_login(session, row.id)
         row.secret_enc, row.updated_at = None, utc_naive_now()
 
 

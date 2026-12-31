@@ -20,7 +20,7 @@ from vera_shared.db.models_console import ConsoleSecretRow
 from vera_shared.db.models_hub import HubUpstreamRow, upstream_dict
 from vera_shared.hub import upstream_oauth as oauth
 from vera_shared.hub.names import HubNameError
-from vera_shared.hub.repo_oauth import login_secret, open_grant, save_grant
+from vera_shared.hub.repo_oauth import login_secret, open_grant, renew_grant, save_grant
 from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
 from vera_shared.hub.spec import UpstreamSpec
 from vera_shared.hub.status import connector_state, connector_view
@@ -44,11 +44,16 @@ async def test_meta_ads_oauth_requests_only_read_permissions():
                     "token_endpoint": "https://graph.facebook.com/v27.0/oauth/access_token",
                     "registration_endpoint": registration, "token_endpoint_auth_methods_supported": ["none"],
                     "code_challenge_methods_supported": ["S256"],
+                    "grant_types_supported": ["authorization_code"],
                     "scopes_supported": ["ads_management", "ads_read", "business_management", "ads_mcp_management"],
                 })
             case url if url == registration:
                 assert request.method == "POST"
-                assert json.loads(request.content)["scope"] == "ads_mcp_management ads_read"
+                form = json.loads(request.content)
+                assert form["scope"] == "ads_mcp_management ads_read"
+                assert form["grant_types"] == ["authorization_code"]
+                assert form["response_types"] == ["code"]
+                assert form["token_endpoint_auth_method"] == "none"
                 return httpx.Response(201, json={"client_id": "test-public-client"})
             case _:
                 pytest.fail(f"Unexpected OAuth request: {request.method} {request.url}")
@@ -59,6 +64,32 @@ async def test_meta_ads_oauth_requests_only_read_permissions():
     params = httpx.URL(oauth.authorize_url(server, client, "state", "verifier")).params
     assert params["scope"] == "ads_mcp_management ads_read"
     assert params["resource"] == resource
+    assert params["code_challenge_method"] == "S256"
+    assert client["method"] == "none" and client["secret"] == ""
+
+
+@pytest.mark.parametrize("metadata", [
+    {},
+    {"grant_types_supported": None},
+    {"grant_types_supported": ["refresh_token", "client_credentials", "authorization_code"]},
+])
+async def test_registration_retains_refresh_for_other_compatible_metadata(metadata: dict) -> None:
+    fake = FakeOAuth()
+    fake.meta.update(metadata)
+    async with fake.client() as http:
+        server = await oauth.discover(http, URL)
+        await oauth.register_client(http, server, "https://vera.example/callback")
+    assert fake.registered[0]["grant_types"] == ["authorization_code", "refresh_token"]
+
+
+@pytest.mark.parametrize("grants", [[], ["refresh_token"], ["client_credentials", "implicit"]])
+async def test_discovery_rejects_an_explicit_array_without_authorization_code(grants: list[str]) -> None:
+    fake = FakeOAuth()
+    fake.meta["grant_types_supported"] = grants
+    async with fake.client() as http:
+        with pytest.raises(oauth.OAuthError, match="unsupported"):
+            await oauth.discover(http, URL)
+    assert fake.registered == []
 
 
 @pytest.fixture
@@ -80,6 +111,87 @@ async def _call(reg: Registry):
 
 async def _row() -> HubUpstreamRow:
     return (await list_upstreams())[0]
+
+
+@pytest.mark.parametrize(("saved_scope", "returned_scope", "allowed"), [
+    ("ads_mcp_management ads_read", None, True),
+    ("ads_mcp_management ads_read", "ads_read", True),
+    ("ads_mcp_management ads_read", "ads_mcp_management ads_read ads_management", False),
+    ("ads_mcp_management ads_read ads_management", None, False),
+])
+async def test_meta_refresh_declines_extra_scopes_without_replacing_the_grant(fake, saved_scope, returned_scope, allowed):
+    url = oauth.META_ADS_URL
+    uid = await save_upstream(UpstreamSpec(**(SPEC | {"url": url})))
+    grant = fake.grant(resource=url, scope=saved_scope, client={"id": "12345", "secret": "", "method": "none"})
+    assert await save_grant(uid, url, grant)
+    sealed = (await _row()).secret_enc
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        params = httpx.QueryParams(request.content.decode())
+        assert params["resource"] == url and params["grant_type"] == "refresh_token"
+        token = fake.issue()
+        if returned_scope is None:
+            token.pop("scope")
+        else:
+            token["scope"] = returned_scope
+        return httpx.Response(200, json=token)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        if allowed:
+            renewed = await renew_grant(uid, grant["access"], http)
+            assert renewed["scope"] == (returned_scope or saved_scope)
+            assert open_grant((await _row()).secret_enc)["access"] == renewed["access"] != grant["access"]
+        else:
+            with pytest.raises(oauth.OAuthError, match="scope"):
+                await renew_grant(uid, grant["access"], http)
+            assert (await _row()).secret_enc == sealed
+
+
+@pytest.mark.parametrize(("scope", "expired", "allowed"), [
+    ("ads_mcp_management ads_read ads_management", False, False),
+    ("ads_mcp_management ads_read ads_management", True, False),
+    ("ads_read unknown_scope", False, False),
+    (None, False, False),
+    ("ads_mcp_management ads_read", False, True),
+    ("ads_mcp_management ads_read", True, True),
+])
+async def test_meta_runtime_never_sends_unverified_access(fake, scope, expired, allowed):
+    url = oauth.META_ADS_URL
+    endpoint = "https://graph.facebook.com/v27.0/oauth/access_token"
+    uid = await save_upstream(UpstreamSpec(**(SPEC | {"url": url})))
+    grant = fake.grant(resource=url, token_endpoint=endpoint, scope=scope,
+                       renew_at=1 if expired else int(time.time()) + 3600,
+                       client={"id": "12345", "secret": "", "method": "none"})
+    if scope is None:
+        grant.pop("scope")
+    assert await save_grant(uid, url, grant)
+    sealed = (await _row()).secret_enc
+    refresh = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == endpoint:
+            refresh.append(request)
+            return httpx.Response(200, json=fake.issue() | {"scope": "ads_management"})
+        assert str(request.url) == url and request.headers["authorization"] == "Bearer " + grant["access"]
+        return await fake.mcp(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        registry = Registry(http=http)
+        try:
+            if allowed:
+                assert await _call(registry)
+                assert len(refresh) == int(expired)
+                assert fake.mcp.calls() == ["execute"]
+            else:
+                with pytest.raises(UpstreamError, match="sign-in required"):
+                    await _call(registry)
+                await check_all(registry, Catalog(registry))
+                card = connector_view(await _row())
+                assert card["state"] == "no_secret" and card["error"] == "нужно войти заново"
+                assert refresh == [] and fake.mcp.requests == []
+            assert (await _row()).secret_enc == sealed
+        finally:
+            await registry.close()
 
 
 async def test_valid_token_is_sent_without_touching_the_token_endpoint(fake):
@@ -279,3 +391,24 @@ async def test_registration_refusal_has_safe_stage_and_status(issuer, status, co
             await oauth.register_client(http, server, "https://vera.example/callback")
     assert (caught.value.reason, caught.value.stage, caught.value.status) == (reason, "registration", status)
     assert "SECRET-LEAK" not in str(caught.value)
+
+
+async def test_meta_target_query_still_rejects_an_old_overbroad_grant(fake):
+    url = oauth.META_ADS_URL + "?client=synthetic"
+    uid = await save_upstream(UpstreamSpec(**(SPEC | {"url": url})))
+    grant = fake.grant(resource=oauth.META_ADS_URL, scope="ads_management",
+                       renew_at=int(time.time()) + 3600)
+    assert await save_grant(uid, url, grant)
+
+    def unexpected_request(request: httpx.Request) -> httpx.Response:
+        pytest.fail("The invalid Meta grant must be rejected before any HTTP request")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected_request)) as http:
+        registry = Registry(http=http)
+        try:
+            with pytest.raises(UpstreamError, match="sign-in required"):
+                await _call(registry)
+            await check_all(registry, Catalog(registry))
+            assert connector_view(await _row())["state"] == "no_secret"
+        finally:
+            await registry.close()

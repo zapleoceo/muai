@@ -785,6 +785,8 @@ services:
       ROOM_OAUTH_INTERNAL_URL: http://mcp:8000
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET}
+      GSC_OAUTH_CLIENT_ID: "${GSC_OAUTH_CLIENT_ID:-}"
+      GSC_OAUTH_CLIENT_SECRET: "${GSC_OAUTH_CLIENT_SECRET:-}"
       # «Параметры развёртывания» пульта (только показ): те же значения, что у brain-triage и ingestor-gmail
       BRAIN_TRIAGE_REPLICAS: ${BRAIN_TRIAGE_REPLICAS:-2}
       TRIAGE_CONCURRENCY: ${TRIAGE_CONCURRENCY:-10}
