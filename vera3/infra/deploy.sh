@@ -124,16 +124,32 @@ download_images() (
             exit 1
         }
     fi
-    while read -r image; do
-        # Связь сервера с хранилищем GitHub по IPv6 рвётся; скачанные слои повтор не качает.
-        for attempt in 1 2 3 4 5; do
-            docker pull --quiet "$IMAGE:$image-$1" </dev/null && continue 2
-            sleep "${PULL_RETRY_S:-3}"
+    # Ограничиваем нагрузку на диск. До удаления DOCKER_CONFIG ждём всю группу даже при ошибке.
+    local -a images pids
+    local i image pid failed=0
+    mapfile -t images <<< "$2"
+    for ((i=0; i<${#images[@]}; i+=3)); do
+        pids=()
+        for image in "${images[@]:i:3}"; do
+            pull_release_image "$1" "$image" &
+            pids+=("$!")
         done
-        echo "ПЛОХО: образ $image не скачался за $attempt попыток"
-        exit 1
-    done <<< "$2"
+        for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+        done
+        (( failed == 0 )) || exit 1
+    done
 )
+
+pull_release_image() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        docker pull --quiet "$IMAGE:$2-$1" </dev/null && return 0
+        if (( attempt < 5 )); then sleep "${PULL_RETRY_S:-3}"; fi
+    done
+    echo "ПЛОХО: образ $2 не скачался за 5 попыток"
+    return 1
+}
 
 
 apply_migrations() {
