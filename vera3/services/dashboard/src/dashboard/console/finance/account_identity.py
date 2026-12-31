@@ -52,9 +52,9 @@ class Index:
                   for field, owner, unit, name in sides(row)]
         self._provider: dict[tuple[str, str, str], set[str]] = defaultdict(set)
         for row, field, owner, unit, name in fields:
-            if (key := row.get(f"{field}_key")) and (ident := row.get(f"{field}_id")):
-                if ident not in (legacy_id(owner, unit, name), account_id("ledger-key", f"{owner}:{unit}:{key}")):
-                    self._provider[owner, unit, key].add(ident)
+            if ((key := row.get(f"{field}_key")) and (ident := row.get(f"{field}_id"))
+                    and ident not in (legacy_id(owner, unit, name), account_id("ledger-key", f"{owner}:{unit}:{key}"))):
+                self._provider[owner, unit, key].add(ident)
         self._names: dict[tuple[str, str, str], set[str]] = defaultdict(set)
         for row, field, owner, unit, name in fields:
             if ident := self.declared(row, field, owner, unit, name):

@@ -8,8 +8,9 @@ from pathlib import Path
 
 import pytest
 from console_kit import client, console_app
+from dashboard.console.finance import balance_forecast, balances, ledger
+from dashboard.console.finance import overview as finance_overview
 from dashboard.console.finance.account_identity import account_id
-from dashboard.console.finance import balance_forecast, balances, ledger, overview as finance_overview
 from dashboard.console.studio_team import state as st
 from test_finance_calendar_month import dump, journal
 

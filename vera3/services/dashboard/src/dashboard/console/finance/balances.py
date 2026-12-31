@@ -11,7 +11,12 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.redact_view import redact_view
 
-from dashboard.console.finance import account_identity, balances_carry, ledger, same_purchase
+from dashboard.console.finance import (
+    account_identity,
+    balances_carry,
+    ledger,
+    same_purchase,
+)
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
