@@ -66,7 +66,7 @@ async def _collect(month: str) -> list[dict]:
     found = {r["id"]: r for r in page["items"]}
     attached = page.get("attached", {})
     rows = {}
-    confirmed_refs = {key for key, extra in attached.items() if extra.get("merchant_evidence")}
+    confirmed_refs = set(page.get("merchant_evidence_refs", ()))
     for row in book["items"]:  # новые сверху: у ежемесячной записи остаётся последний срок
         if confirmed_refs and row.get("twins"):
             matches = [twin for twin in row["twins"] if twin["ref"] not in confirmed_refs]
