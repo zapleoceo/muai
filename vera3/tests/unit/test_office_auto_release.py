@@ -804,6 +804,20 @@ async def test_handed_in_pr_is_released_without_a_review(sqlite_db, hub, case) -
     assert not await _qa_events(sqlite_db)
 
 
+async def test_deployed_pr_is_not_queued_for_the_remainder_again(sqlite_db) -> None:
+    await _held(sqlite_db, refs=("muai/pull/7",))
+    await _record(sqlite_db, "metadata_updated", agent=NAME, fencing_token=1, source_kind="service",
+                  data={"action": "auto_release", "step": "deployed", "repo": "muai", "pr": 7,
+                        "merge": MERGE, "deploy": 52943899927, "rest": "Проверить готовность"})
+    await _record(sqlite_db, "review", fencing_token=1)
+    assert not await cards.releases()
+    with pytest.raises(ValueError, match="уже выпущен"):
+        await _submit()
+    await qa_submit.hand_in(room="main", task_id="t1", agent="claude", fencing_token=1,
+                            repo="muai", pr=8, sha=SHA)
+    assert [release.pr for release in await cards.releases()] == [8]
+
+
 async def test_a_pr_outside_the_release_is_linked_and_never_reviewed(sqlite_db) -> None:
     """Сданный PR виден в карточке и без автовыпуска: по ссылке его находят доска и письма CI. Повтор её не удваивает."""
     await _held(sqlite_db)
@@ -1197,6 +1211,31 @@ async def test_server_developer_card_without_a_ci_wait_is_taken_once(
     await hand_in.sweep()
     card = await _card(sqlite_db)
     assert card.status == "blocked" and card.lease_holder is None and "вторая часть" in card.note
+
+
+@pytest.mark.parametrize("previous_pr", [833, 832])
+async def test_broker_sweep_skips_deployed_pr_and_accepts_next_pr(
+        sqlite_db, pickup, github, monkeypatch, previous_pr) -> None:  # noqa: F811
+    async def opened(*_) -> broker_pr.PullRequest:
+        return broker_pr.PullRequest("https://github.com/zapleoceo/Webworms/pull/833")
+
+    monkeypatch.setattr(broker_runs, "open_pull_request", opened)
+    await _handed_in(sqlite_db)
+    await _record(sqlite_db, "metadata_updated", agent=NAME, source_kind="service",
+                  data={"action": "auto_release", "step": "deployed", "repo": "Webworms", "pr": previous_pr,
+                        "merge": MERGE, "deploy": None, "rest": "Вторая часть"})
+
+    await hand_in.sweep()
+
+    releases = await cards.releases()
+    if previous_pr == 833:
+        assert releases == []
+        card = await _card(sqlite_db)
+        assert card.status == "blocked" and card.lease_holder is None
+    else:
+        (release,) = releases
+        assert (release.rule.repo, release.pr) == ("Webworms", 833)
+        assert release.ours
 
 
 @pytest.mark.parametrize("holder", [None, "claude", "broker-claude"])
