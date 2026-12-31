@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from dashboard.console.finance import (
+    account_identity,
     calendar_expected,
     calendar_facts,
     calendar_links,
@@ -33,7 +34,7 @@ def _plain(value: Decimal | None) -> str | None:
 
 
 def _legacy_id(currency: str, name: str) -> str:
-    return overview.account_id("ledger", f"self:{currency}:{_label(name)}")
+    return account_identity.legacy_id("self", currency, name)
 
 
 def _accounts(data: dict, first: str) -> dict[str, dict]:
@@ -51,20 +52,22 @@ def _accounts(data: dict, first: str) -> dict[str, dict]:
             name = chart["account"]
             label = currency, _label(name)
             possible = by_name[label]
-            if len(possible) > 1:
+            direct = chart.get("account_id")
+            if not direct and len(possible) > 1:
                 # A legacy label alone cannot allocate a confirmed balance to either account.
                 for key in possible:
                     accounts[key]["ambiguous"] = True
                 continue
-            legacy_id = _legacy_id(currency, name)
-            key = possible[0] if possible else legacy_id
+            key = direct or (possible[0] if possible else _legacy_id(currency, name))
             if key not in accounts:
                 accounts[key] = {"id": key, "name": name, "source": connections.get(label) or "Журнал",
                                  "currency": currency, "facts": {}, "movement": False}
-                by_name[label].append(key)
+            if key not in possible:
+                possible.append(key)
             account = accounts[key]
-            account["legacy_id"] = legacy_id
             account["excluded"] = chart["excluded"]
+            if chart.get("ambiguous_snapshot"):
+                account["ambiguous"] = True
             account["facts"] = {day: Decimal(value) for day, value, estimate in
                                 zip(days, chart["values"], chart["estimated"], strict=True)
                                 if day >= first and value is not None and not estimate}
@@ -72,6 +75,9 @@ def _accounts(data: dict, first: str) -> dict[str, dict]:
                 account["latest_confirmed"] = Decimal(balance)
             elif account["facts"]:
                 account["latest_confirmed"] = next(reversed(account["facts"].values()))
+    for (currency, name), matches in by_name.items():
+        if len(matches) == 1:
+            accounts[matches[0]]["legacy_id"] = _legacy_id(currency, name)
     for row in data["items"]:
         if row["movement_day"] < first or ledger.foreign(row):
             continue
@@ -230,7 +236,13 @@ async def read(radius: int, currency: str, sources: frozenset[str], account_ids:
     months = sorted({f"{day:%Y-%m}" for day in dates})
     book = data["items"]
     paid = await calendar_links.paid_links()
-    expected = await calendar_expected.read_months(await fr.rows(ledger.STORE), calendar_facts.moves(book, paid), months)
+    records = await fr.rows(ledger.STORE)
+    expected = await calendar_expected.read_months(records, calendar_facts.moves(book, paid), months)
+    identities = account_identity.Index([*records, *book])
+    for entry in expected:
+        if (record := entry.get("record")) and (name := record.get("account")):
+            entry["account_id"] = identities.resolve(record, "account", record.get("account_owner") or "self",
+                                                     entry["currency"], name)
     entries = [*expected, *(e for month in months for e in irregular.read(book, expected, month, today, paid=paid))]
     codes = {a["currency"] for a in data["account_options"]} | data["balances"]["currencies"].keys()
     saved_rates = data["balances"]["usd"]["rates"]

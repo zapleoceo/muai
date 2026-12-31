@@ -8,6 +8,7 @@ from vera_shared.finance import deposit_repo
 from vera_shared.finance import scope as personal
 
 from dashboard.console.finance import (
+    account_identity,
     account_origin,
     balances,
     balances_usd,
@@ -25,6 +26,7 @@ from dashboard.console.finance import (
     same_purchase,
     statement_twins,
 )
+from dashboard.console.finance.account_identity import account_id as account_id
 from dashboard.console.studio_team import finance_read as fr
 from dashboard.console.studio_team import state as st
 
@@ -33,19 +35,16 @@ def statement_key(account_key: str, provider_id: str) -> str:
     return sha256(f"mono:v1:{account_key}:{provider_id}".encode()).hexdigest()
 
 
-def account_id(source: str, key: str) -> str:
-    return sha256(f"finance-account:v1:{source}:{key}".encode()).hexdigest()
-
-
-def account_options(operations: list[dict]) -> list[dict]:
+def account_options(operations: list[dict], identities: account_identity.Index | None = None) -> list[dict]:
+    identities = identities or account_identity.Index(operations)
     options = {}
     for row in operations:
-        owner = row.get("account_owner", "self")
-        for field, unit in (("account", row["currency"]), ("target", row.get("target_currency") or row["currency"])):
-            if not (name := row.get(field)):
+        for field, owner, unit, name in account_identity.sides(row):
+            ident = identities.resolve(row, field, owner, unit, name)
+            if ident is None:
+                row.pop(f"{field}_id", None)
                 continue
-            key = f"{field}_id"
-            ident = row.setdefault(key, account_id("ledger", f"{owner}:{unit}:{name.strip().casefold()}"))
+            row[f"{field}_id"] = ident
             options[ident] = {"id": ident, "name": name, "currency": unit, "owner": owner,
                               "source": row.get("account_source", "Журнал") if field == "account" or row.get("status") == own_transfers.STATUS and name != own_accounts.CASH else "Журнал"}
     return sorted(options.values(), key=lambda x: (x["name"].casefold(), x["currency"], x["source"], x["id"]))
@@ -210,8 +209,10 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
         await feed_rows.attach(operations, account_id, review_only=True)
     skip = groups.silent() | {ledger.ref(row) for row in operations if row.get("copy")}
     chart_start = today - timedelta(days=balance_days) if balance_days is not None else initial
+    identities = account_identity.Index([*rows, *operations])
     chart = balances.timeline(rows, settings, "", uncounted=skip, bounds=(chart_start, today + timedelta(days=1)),
-                              confirmed=True, latest=balance_days is not None)
+                              confirmed=True, latest=balance_days is not None,
+                              identities=identities if balance_days is not None else None)
     for row in operations:
         row.pop("keys", None)
     for group in chart["currencies"].values():
@@ -227,7 +228,7 @@ async def read(before_day: str = "", before_id: str = "", *, limit: int | None =
                                     "contact": None, **account_origin.by_hand(account["account"], currency, rows, settings)})
                 seen.add(key)
     names = sorted({r[k] for r in operations for k in ("account", "target") if r.get(k)})
-    choices = account_options(operations)
+    choices = account_options(operations, identities)
     if before_day and before_id:
         operations = [r for r in operations if (r["movement_day"], r["id"]) < (before_day, before_id)]
     page = operations[:limit]

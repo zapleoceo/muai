@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from console_kit import client, console_app
+from dashboard.console.finance.account_identity import account_id
 from dashboard.console.finance import balance_forecast, balances, ledger, overview as finance_overview
 from dashboard.console.studio_team import state as st
 from test_finance_calendar_month import dump, journal
@@ -201,6 +202,42 @@ def test_legacy_filter_resolves_one_owned_provider_account_but_cannot_join_two()
     ambiguous = chart(overview(one, mixed), account_ids=frozenset({alias}))
     assert ambiguous["actual"][-1] is None and ambiguous["coverage"]["selected"] == 0
     assert ambiguous["account_filter"] == [alias]
+
+
+@pytest.mark.asyncio
+async def test_posted_ledger_keys_remain_two_balances_and_refuse_an_ambiguous_snapshot(sqlite_db, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
+    monkeypatch.setenv("FINANCE_READ", "kv")
+    amounts = [("opening-a", "opening", "100", "test-a", "2026-12-31"),
+               ("opening-b", "opening", "200", "test-b", "2026-12-31"),
+               ("movement-a", "expense", "10", "test-a", "2026-12-31"),
+               ("movement-b", "expense", "20", "test-b", "2026-12-31"),
+               ("future-a", "bill", "5", "test-a", "2027-01-01")]
+    for row_id, kind, amount, key, due in amounts:
+        await journal(row_id, kind=kind, title=row_id, amount=amount, day=due, account="Одинаковое имя")
+        record = await st.find(ledger.STORE, row_id)
+        await st.edit(ledger.STORE, row_id, record["rev"], {**record, "account_key": key})
+    await st.edit(balances.STORE, "USD", 0, {"snapshots": [
+        {"day": TODAY.isoformat(), "account": "Одинаковое имя", "balance": "999"},
+    ]})
+
+    uid_a = account_id("ledger-key", "self:USD:test-a")
+    uid_b = account_id("ledger-key", "self:USD:test-b")
+    posted = ledger.posted(await st.rows(ledger.STORE), TODAY.isoformat())
+    assert {row["id"]: row["account_key"] for row in posted} == {"movement-a": "test-a", "movement-b": "test-b"}
+    assert {o["id"] for o in finance_overview.account_options(posted)} == {uid_a, uid_b}
+
+    url = "/console/api/finance/balance/centered"
+    params = {"days": 1, "currency": "USD"}
+    async with client(console_app()) as owner:
+        complete = (await owner.get(url, params=params)).json()
+        a = (await owner.get(url, params={**params, "account": uid_a})).json()
+        b = (await owner.get(url, params={**params, "account": uid_b})).json()
+    assert {o["id"] for o in complete["accounts"]} == {uid_a, uid_b}
+    assert complete["actual"][-1] == "270" and complete["coverage"]["ambiguous"] == 2
+    assert complete["forecast"][0]["center"] == "265"
+    assert a["actual"][-1] == "90" and a["forecast"][0]["center"] == "85"
+    assert b["actual"][-1] == "180" and b["coverage"]["planned"] == 0
 
 
 def test_graph_shows_the_center_desktop_hover_mobile_touch_and_keyboard_detail():
