@@ -109,7 +109,7 @@ async def test_active_board_finishes_before_background_reads_and_preloads_only_s
         await page.goto(f"{served}/console/#tasks", wait_until="domcontentloaded")
         await asyncio.wait_for(opened.wait(), timeout=10)
         assert {path for path in requested if "/api/" in path} <= {
-            "/console/api/prefs", "/console/api/queue/board", "/console/api/stream",
+            "/console/api/names", "/console/api/prefs", "/console/api/queue/board", "/console/api/stream",
         }
         assert not any(path.endswith("/shell/desktop.js") for path in requested)
         release.set()

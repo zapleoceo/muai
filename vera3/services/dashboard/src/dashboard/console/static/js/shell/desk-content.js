@@ -108,7 +108,7 @@ export function deskContent(desk) {
       const w = wins.get(id);
       if (!w || w.min || (id !== desk.active && (desk.compact.matches || wins.get(desk.active)?.max))
           || (!all && !["inbox", "tasks", "sla", "finance"].includes(w.section))) continue;
-      const result = await w.mounted.get(w.section)?.view.refresh({ keepInput: true });
+      const result = await w.mounted.get(w.section)?.view.refresh({keepInput: true, repaint: all});
       if (result === false) ok = false;
     }
     return ok;

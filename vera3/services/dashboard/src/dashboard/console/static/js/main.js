@@ -12,6 +12,7 @@ import { preloadCode } from "./shell/preload.js";
 import { deskLive } from "./shell/desk-live.js";
 import { arrange, reloadArrangement } from "./shell/arrange.js";
 import { watchSignOut } from "./signout.js";
+import { refreshNames } from "./names.js";
 import { invalidateTask, store } from "./store.js";
 import { eventView } from "./views/inbox-message.js";
 import { taskView } from "./views/task.js";
@@ -51,7 +52,8 @@ function officeOpen(id, params = {}) {
 // Only direct links need a new host. Keep the source list, its filters and drafts mounted.
 function detail(key, section, title, mount, task = null) {
   if (!desk.focus()) desk.open("office", section, undefined, {shellOnly: true});
-  const panel = desk.windows.get(desk.focus()).panel;
+  const w = desk.windows.get(desk.focus());
+  const {panel} = w;
   if (shownCard(panel)?.key === key) return;
   const previous = panel.trail?.at(-1)?.nodes.at(-1);
   if (cards.get(previous)?.key === key) {
@@ -62,8 +64,23 @@ function detail(key, section, title, mount, task = null) {
   const root = modal(title);
   root.classList.add("ov");
   root.dataset.card = key;
-  cards.set(root, { key, view: mount(root), task });
+  const view = mount(root);
+  cards.set(root, {key, view, task});
+  if (task && !w.ready) loadRelatedBoard(w, root, view);
   mark();
+}
+
+function loadRelatedBoard(w, root, view) {
+  void view.ready.then(ok => {
+    if (ok === false) return;
+    requestAnimationFrame(() => {
+      if (w.ready || w.min || !w.panel.open || !root.isConnected) return;
+      // События доски должны обновляться, пока её код догружается за готовой карточкой.
+      const unsubscribe = store.subscribe("tasks", () => {});
+      w.ready = desk.refresh(w.id);
+      void w.ready.then(unsubscribe, unsubscribe);
+    });
+  });
 }
 
 function openTask(room, taskId) {
@@ -115,7 +132,7 @@ function attention(state) {
   if (state.ready && state.meta) desk.setAttention(state.meta);
 }
 
-/** Стол открывается с настройками по умолчанию; раскладка приходит отдельно. */
+/** Положение окон — на сервере. Не прочиталось за 2 с — стол встаёт по умолчанию. */
 const layout = createLayout({
   read: api.prefs,
   write: (value) => api.setPref("windows", value, { keepalive: true }),
@@ -124,7 +141,8 @@ const layout = createLayout({
   fail: toast,
 });
 addEventListener("pagehide", () => { layout.flush(); });
-const positioned = layout.load();
+const named = refreshNames();
+await Promise.race([layout.load(), new Promise(resolve => setTimeout(resolve, 2000))]);
 
 const desk = desktop({
   layout,
@@ -132,7 +150,6 @@ const desk = desktop({
   mount: (section, view, root, params) => view(root, { params, open: officeOpen, teamData: ctx.teamData, studio: ctx }),
   onChange: mark,
 });
-void positioned.then(() => desk.applyLayout());
 const ctx = studioContext(desk, { task: openTask });
 topBar(ctx);
 const dock = document.getElementById("dock");
@@ -141,7 +158,6 @@ const deskVisible = () => !document.hidden && !launcher.hasAttribute("data-cover
 arrange({ name: "dock", container: dock, items: () => [...dock.querySelectorAll(":scope > button[data-id]")],
   key: (el) => el.dataset.id, fail: toast });
 let board, desktopModule, firstScreen = 0, lastRoute, foreground = false, started = false;
-const live = deskLive({desk, layout, refreshCard, visibleBoard: () => deskVisible() ? board : null});
 const preloader = preloadCode(button => button
   ? sectionAssets(button.dataset.id ?? button.closest("[data-win]")?.dataset.win,
     button.dataset.section ?? button.dataset.tab ?? desk.windows.get(button.dataset.id)?.section)
@@ -149,10 +165,11 @@ const preloader = preloadCode(button => button
 function showDesktop() {
   if (foreground || !deskVisible()) return;
   if (board) { board.show(); return; }
+  if (desk.focus()) return;
   desktopModule ??= import("./shell/desktop.js").then(({widgets}) => {
     if (!launcher.isConnected) return;
     board = widgets(ctx);
-    if (!foreground && deskVisible()) board.show();
+    if (!foreground && deskVisible() && !desk.focus()) board.show();
     void reloadArrangement();
   }, () => { desktopModule = undefined; });
 }
@@ -161,7 +178,6 @@ new MutationObserver(showDesktop).observe(launcher, {attributeFilter: ["data-cov
 
 function scheduleBackground() {
   preloader.pause();
-  live.pause();
   foreground = true;
   const current = ++firstScreen;
   const front = desk.windows.get(desk.focus());
@@ -177,7 +193,6 @@ function scheduleBackground() {
     }
     if (!board || !desk.focus()) showDesktop();
     preloader.enable();
-    live.resume();
   }));
   void Promise.resolve(ready).then(start, start);
 }
@@ -189,3 +204,4 @@ addEventListener("hashchange", () => {
   if (!hash || !route(hash)) desk.reveal();
 });
 watchSignOut();
+deskLive({desk, layout, refreshCard, named, visibleBoard: () => deskVisible() ? board : null});

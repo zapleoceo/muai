@@ -71,7 +71,7 @@ const drawn = (path, key, css) => Object.assign(
   async (ctx, section, visible) => {
     const mod = await arrive(codeFor(path), css);
     if (visible()) return mod[key](ctx, section);
-  }, { assets: assets(path, css) });
+  }, { assets: () => assets(path, css) });
 
 function lazy(path, key, css) {
   return Object.assign((root, ctx) => {
@@ -95,7 +95,7 @@ function lazy(path, key, css) {
         (view?.dispose ?? view?.destroy)?.call(view);
       },
     };
-  }, { assets: assets(path, css) });
+  }, { assets: () => assets(path, css) });
 }
 
 const connectorsView = lazy("./views/connections.js", "connectionsView", ["connectors", "vera"]);
@@ -229,7 +229,7 @@ export function sectionAssets(app, section) {
   const spec = APPS[app];
   if (!spec) return [];
   const candidates = (sectionOf(app, section ?? spec.sections[0][0])?.[3] ?? spec.render)?.assets;
-  return candidates?.filter(url => !loadedAssets.has(url)) ?? [];
+  return candidates?.().filter(url => !loadedAssets.has(url)) ?? [];
 }
 
 /** Разбор `#hash`: `task:комната:id` — карточка задачи; ключ раздела; имя приложения; старые адреса сохраняются. */

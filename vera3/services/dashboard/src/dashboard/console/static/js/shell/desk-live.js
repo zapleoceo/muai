@@ -1,22 +1,16 @@
-/** Поток соединяется сразу; чтение событий ждёт, пока активный экран откроется. */
+/** Поток Пульта читает активные экраны. Виджеты рабочего стола подключаются после показа. */
 import { startLive } from "../live.js";
 import { refreshNames } from "../names.js";
 import { invalidate, invalidateNonTaskReads, store } from "../store.js";
 import { PRESENCE_EVENT } from "../views/agent-presence.js";
 import { reloadArrangement } from "./arrange.js";
 
-export function deskLive({desk, layout, refreshCard, visibleBoard}) {
-  let paused = true, started = false, queued, hello, waiters = [];
+export function deskLive({desk, layout, refreshCard, named, visibleBoard}) {
   const repaint = learned => {
     if (learned) void Promise.all([desk.refreshVisible({all: true}), refreshCard(), visibleBoard()?.renamed()]);
   };
 
   async function change(topics) {
-    if (paused) {
-      if (topics === null) queued = null;
-      else if (queued !== null) queued = new Map([...(queued ?? []), ...topics]);
-      return new Promise(resolve => waiters.push(resolve));
-    }
     if (topics === null || topics.has("tasks")) void refreshNames().then(repaint);
     const board = visibleBoard();
     // Карточки и вопросы не ждут чтения доски задач.
@@ -50,30 +44,8 @@ export function deskLive({desk, layout, refreshCard, visibleBoard}) {
     return Promise.all(jobs).then(results => !results.includes(false));
   }
 
-  function cursors(values) {
-    if (paused) { hello = values; return; }
-    hello = undefined;
+  void named.then(repaint);
+  startLive(change, values => {
     for (const [topic, cursor] of values) store.topic(topic, cursor, {initial: true});
-  }
-
-  startLive(change, cursors);
-  return {
-    pause() { paused = true; },
-    resume() {
-      paused = false;
-      if (!started) {
-        started = true;
-        void refreshNames().then(repaint);
-      }
-      if (hello) cursors(hello);
-      if (queued === undefined) return;
-      const pending = queued;
-      const callbacks = waiters;
-      queued = undefined;
-      waiters = [];
-      void change(pending).then(
-        result => callbacks.forEach(resolve => resolve(result)),
-        () => callbacks.forEach(resolve => resolve(false)));
-    },
-  };
+  });
 }
