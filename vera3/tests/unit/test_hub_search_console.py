@@ -10,13 +10,12 @@ from hub_support import HUB_KEY, row
 from vera_hub import upstream_token
 from vera_hub.errors import UpstreamError
 from vera_hub.upstreams import Registry
+from vera_shared.hub.google_grant import GOOGLE_ISSUER, GOOGLE_TOKEN
 from vera_shared.hub.names import HubNameError, normalize_allow, tool_allowed
 from vera_shared.hub.search_console import (
-    GOOGLE_SEARCH_ISSUER,
     GOOGLE_SEARCH_SCOPE,
-    GOOGLE_SEARCH_TOKEN,
+    SEARCH_ACCESS,
     SITES_URL,
-    validate_google_search_grant,
 )
 from vera_shared.hub.secrets import seal
 from vera_shared.hub.spec import UpstreamSpec
@@ -28,8 +27,8 @@ OAUTH_GRANT = {
     "access": "old-access",
     "refresh": "example-refresh",
     "client": {"method": "client_secret_post", "id": "example-client", "secret": "example-secret"},
-    "issuer": GOOGLE_SEARCH_ISSUER,
-    "token_endpoint": GOOGLE_SEARCH_TOKEN,
+    "issuer": GOOGLE_ISSUER,
+    "token_endpoint": GOOGLE_TOKEN,
     "resource": "",
     "scope": GOOGLE_SEARCH_SCOPE,
     "search_console_url": PROPERTY,
@@ -92,15 +91,15 @@ async def test_search_console_hub_transport_limits_reports_to_the_configured_pro
 
 @pytest.mark.parametrize("change", [
     {"issuer": "https://other.invalid"},
-    {"token_endpoint": f"{GOOGLE_SEARCH_TOKEN}/other"},
+    {"token_endpoint": f"{GOOGLE_TOKEN}/other"},
     {"scope": f"{GOOGLE_SEARCH_SCOPE} https://www.googleapis.com/auth/webmasters"},
     {"refresh": ""},
     {"client": {**OAUTH_GRANT["client"], "method": "none"}},
     {"search_console_url": "https://example.com/"},
 ])
 def test_search_console_rejects_grants_outside_read_only_google_oauth(change):
-    assert validate_google_search_grant(OAUTH_GRANT)
-    assert not validate_google_search_grant({**OAUTH_GRANT, **change})
+    assert SEARCH_ACCESS.accepts(OAUTH_GRANT)
+    assert not SEARCH_ACCESS.accepts({**OAUTH_GRANT, **change})
 
 
 @pytest.mark.asyncio

@@ -12,8 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vera_shared.db.engine import allow_longer, get_session
 from vera_shared.db.models_console import ConsoleSecretRow
 from vera_shared.db.models_hub import HubUpstreamRow
-from vera_shared.hub.names import SEARCH_CONSOLE
-from vera_shared.hub.search_console import validate_google_search_grant
+from vera_shared.hub.google_connectors import google_access, grant_fits
 from vera_shared.hub.secrets import HubKeyMissing, seal, unseal
 from vera_shared.hub.upstream_oauth import OAuthError, refresh_grant
 from vera_shared.timeutil import utc_naive_now
@@ -63,10 +62,7 @@ async def save_grant(upstream_id: int, url: str, grant: dict[str, Any], *,
         row = await session.get(HubUpstreamRow, upstream_id, with_for_update=True)
         if row is None or row.auth_kind != "oauth" or row.url != url:
             return False
-        google_search = f"{row.project}/{row.slug}" == SEARCH_CONSOLE
-        if (google_search or "search_console_url" in grant) and (
-            not google_search or grant.get("search_console_url") != url or not validate_google_search_grant(grant)
-        ):
+        if not grant_fits(google_access(row.project, row.slug), grant, url):
             return False
         if login_generation is not None:
             login = await session.get(ConsoleSecretRow, login_secret(upstream_id), with_for_update=True)
@@ -89,17 +85,17 @@ async def renew_grant(upstream_id: int, stale: str, http: httpx.AsyncClient, *,
         row = await session.get(HubUpstreamRow, upstream_id, with_for_update=True)
         if row is None or row.auth_kind != "oauth" or not row.secret_enc:
             raise LoginRequired
-        google_search = f"{row.project}/{row.slug}" == SEARCH_CONSOLE
-        if expected_url is not None and (not google_search or row.url != expected_url):
+        google = google_access(row.project, row.slug)
+        if expected_url is not None and (google is None or row.url != expected_url):
             raise LoginRequired
         grant = open_grant(row.secret_enc)
-        if google_search and (grant.get("search_console_url") != row.url or not validate_google_search_grant(grant)):
+        if google is not None and not google.accepts_for(grant, row.url):
             raise LoginRequired
         if grant["access"] != stale:
             return grant
         try:
             grant = await refresh_grant(http, grant)
-            if google_search and not validate_google_search_grant(grant):
+            if google is not None and not google.accepts(grant):
                 raise OAuthError("rejected")
         except OAuthError as exc:
             if exc.reason not in ("rejected", "client"):
