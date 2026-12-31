@@ -8,8 +8,10 @@ from vera_shared.db.models_room import RoomTaskEventRow as Event
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.db.models_room_lease import RoomLeaseInstanceRow
 from vera_shared.office.auto_release import NAME
+from vera_shared.office.pm_engine import PM
 from vera_shared.room.lease_check import LeaseIdentity, resolve_instance
 from vera_shared.room.personal import private_recipient
+from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
 from vera_shared.room.task_status import DONE
 from vera_shared.room.task_store import _locked, last_done_event
@@ -42,17 +44,55 @@ async def released_row(s: AsyncSession, room: str, task_id: str, agent: str, fen
     return row
 
 
+def _positive_id(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+async def _pm_closed_release(s: AsyncSession, row: RoomTaskRow, closed: Event) -> bool:
+    """Accept the journal of a PM closure immediately after a deployed release left work blocked."""
+    fence = row.fencing_token
+    if (closed.agent is not None or closed.source_kind is not None or closed.fencing_token != fence
+            or (closed.data or {}).get("status") != DONE):
+        return False
+    preceding = (await s.scalars(select(Event).where(
+        Event.room == row.room, Event.task_id == row.task_id,
+        Event.id < closed.id).order_by(Event.id.desc()).limit(3))).all()
+    if len(preceding) != 3:
+        return False
+    decision, block, deployed = preceding
+    if (decision.kind != "metadata_updated" or decision.agent != PM
+            or decision.source_kind != SERVICE or decision.fencing_token != fence):
+        return False
+    decision_data = decision.data or {}
+    block_id = decision_data.get("block")
+    if decision_data.get("action") != "pm_finished" or not _positive_id(block_id):
+        return False
+    if (block.id != block_id or block.kind != "released"
+            or block.agent != NAME or block.source_kind not in (None, SERVICE)
+            or block.fencing_token != fence or (block.data or {}).get("status") != "blocked"):
+        return False
+    if (deployed.kind != "metadata_updated" or deployed.agent != NAME
+            or deployed.source_kind != SERVICE or deployed.fencing_token != fence):
+        return False
+    proof = deployed.data or {}
+    merge = proof.get("merge")
+    return (proof.get("action") == "auto_release" and proof.get("step") == "deployed"
+            and isinstance(merge, str) and bool(merge) and _positive_id(proof.get("deploy")))
+
+
 async def bring_back(s: AsyncSession, room: str, task_id: str, agent: str, fencing_token: int,
                      instance: str | None, reason: str) -> RoomTaskRow | None:
     """Закрытую сервером карточку DOT, Дуэт или последний держатель возвращают в очередь. None: это не тот случай."""
     identity = await resolve_instance(s, agent, instance)
     row = await _locked(s, room, task_id)
     closed = await last_done_event(s, room, task_id) if row is not None and row.status == DONE else None
-    if row is None or closed is None or closed.agent != NAME:
+    if row is None or closed is None:
         return None
     seat = await s.get(RoomLeaseInstanceRow, identity.instance_id) if identity else None
     curator = private_recipient(agent, seat.label if seat else None) and fencing_token == row.fencing_token
     if not curator and not await _handed_over(s, row, agent, fencing_token, identity):
+        return None
+    if closed.agent != NAME and not await _pm_closed_release(s, row, closed):
         return None
     now = utc_naive_now()
     return_to_queue(row, by=By.BRING_BACK, now=now)
