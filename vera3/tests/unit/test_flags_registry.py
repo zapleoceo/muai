@@ -62,7 +62,8 @@ IDLE = {
     "mcp": _BOT - _SCALE,
     "bot-telegram": {"PULT_MCP_CLIENTS", "TELEGRAM_DUET_SETUP"},
     "dashboard": {*_BOT_AND_MCP, "MEMORY_AGENT_QUEUE", "MEMORY_MODELS"},
-    "dispatcher": _PULT - _SCALE - {"ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ"},
+    "dispatcher": _PULT - _SCALE - {"ROOM_OAUTH_ENABLED", "TELEGRAM_DUET_SETUP", "FINANCE_INBOX", "FINANCE_READ",
+                                     "OFFICE_BROKER_GITHUB_REPOS"},
     # The finance process no longer starts the Financier, so the console is not loaded there.
     "finance": {"FINANCE_BYBIT_LEDGER", "FINANCE_READ", "PULT_MCP_CLIENTS"},
 }
