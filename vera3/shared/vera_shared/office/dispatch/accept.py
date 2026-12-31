@@ -47,7 +47,8 @@ from vera_shared.office.executors.broker_model_limits import CLAIMED_MODEL
 from vera_shared.office.executors.broker_reservations import take_turn
 from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST, SUBMITTED
 from vera_shared.office.executors.broker_returns import pickup_returns
-from vera_shared.office.pick.rank import limits_exhausted, reserve_reached
+from vera_shared.office.pick import reserve
+from vera_shared.office.pick.rank import limits_exhausted
 from vera_shared.office.ports.executor import (
     Accepted,
     DeclineReason,
@@ -185,7 +186,7 @@ async def _check_eligible(s: AsyncSession, task: RoomTaskRow, executor: OfficeEx
                           principal: str, ident: LeaseIdentity, now: datetime,
                           access: ProjectAccess, *, running: bool = False) -> None:
     """Те же правила, что у маршрутизации, но над заблокированными строками этой транзакции.
-    running — прогон уже идёт: его доводят и при остатке меньше резерва."""
+    running — прогон уже идёт: его доводят и при остатке меньше порога."""
     project = access_key_or_none(task.project)
     if (project is None or executor.principal != principal
             or executor.epoch != ident.epoch):
@@ -194,8 +195,8 @@ async def _check_eligible(s: AsyncSession, task: RoomTaskRow, executor: OfficeEx
     rules = tuple(rule_of(r.task_type, r.version, r.candidates) for r in rows)
     leases = await registry_repo.live_leases(s, [executor.executor_id], now)
     at = now.replace(tzinfo=UTC)
-    spent = limits_exhausted if running else reserve_reached
-    if spent(executor.quota_state, executor.limits or (), at):
+    keep = 0.0 if running else (await reserve.current(s)).percent
+    if limits_exhausted(executor.quota_state, executor.limits or (), at, keep):
         raise NotAllowed("none_eligible")
     # Допуск и доказанный доступ обязательны только серверному исполнителю: он работает без человека.
     allowed, projects = True, frozenset({project})

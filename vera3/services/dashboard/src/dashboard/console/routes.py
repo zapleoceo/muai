@@ -216,6 +216,7 @@ api.add_api_route("/agents/prompts/code-rules", code_rules, methods=["GET"])
 api.add_api_route("/agents/developers", server_developers.developers, methods=["GET"])
 api.add_api_route("/agents/developers/sample", server_developers.sample, methods=["GET"])
 api.add_api_route("/agents/developers", server_developers.save, methods=["POST"], dependencies=server_developers.WRITE)
+api.add_api_route("/agents/developers/reserve", server_developers.save_reserve, methods=["POST"], dependencies=server_developers.WRITE)
 
 
 @api.get("/agents", response_model=AgentsScreen)

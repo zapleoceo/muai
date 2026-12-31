@@ -184,8 +184,8 @@ async def test_registry_is_read_once_and_each_next_card_adds_one_query(sqlite_db
     seen.clear()
     twenty = await _cards(router, 20)
     per_twenty = len(seen)  # 50 исполнителей, 20 карточек
-    # исполнители, аренды, доказанный доступ — один раз; дальше запрос состояния на карточку
-    assert per_one == few == 3
+    # исполнители, аренды, порог остатка, доказанный доступ — один раз; дальше запрос состояния на карточку
+    assert per_one == few == 4
     assert per_twenty == per_one + 19
     assert twenty == one * 20 and len(one[0]) == 50
     seen.clear()  # «до»: без снимка на проход каждая карточка читает реестр заново
