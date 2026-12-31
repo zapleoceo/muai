@@ -7,6 +7,7 @@ import logging
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import LinkPreviewOptions, Message
+from vera_shared import outgoing_editor
 from vera_shared.office import chat_answer
 from vera_shared.room.office_report import result_parts
 from vera_shared.voice_help.preliminary import TEXT_CHARS, internal_marker
@@ -44,7 +45,8 @@ async def begin(message: Message, query: str) -> None:
                 or internal_marker(text) or len(text) > TEXT_CHARS
                 or text.startswith(("LLM не ответил", "Не могу обратиться к LLM"))):
             return
-        if any("://" in words for words, _ in result_parts(text)):
+        text = outgoing_editor.prepare(text, channel="telegram_bot", audience="owner", purpose="reply", markup="markdown")
+        if len(text) > TEXT_CHARS or any("://" in words for words, _ in result_parts(text)):
             return
         await chat_answer.preview(event_id, reply.message_id, text, edit)
     except Exception as exc:

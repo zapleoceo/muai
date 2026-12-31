@@ -160,9 +160,8 @@ async def on_message(message: Message):
             # case юникода/лимитов) — шлём без всякого форматирования,
             # чтобы Дима гарантированно получил ответ, а не тишину.
             log.warning("HTML reply rejected by Telegram (%s) — plain fallback", e)
-            sent = await placeholder.edit_text(
-                plain_fallback(raw_answer, provider), parse_mode=None,
-            )
+            text, options = plain_fallback(reply_text)
+            sent = await placeholder.edit_text(text, parse_mode=None, **options)
 
         # Сохраняем ответ Веры тоже как событие (сырой текст, без escape)
         reply_msg_id = sent.message_id if hasattr(sent, "message_id") else placeholder.message_id
@@ -194,7 +193,8 @@ async def send_to_owner(html: str, plain: str, *, question: bool = False, previe
         sent = await bot.send_message(OWNER_ID, html, **options)
     except TelegramBadRequest as e:
         log.warning("HTML message rejected by Telegram (%s) — plain fallback", type(e).__name__)
-        sent = await bot.send_message(OWNER_ID, plain, parse_mode=None, **options)
+        text, links = plain_fallback(html)
+        sent = await bot.send_message(OWNER_ID, text if links else plain, parse_mode=None, **options, **links)
     return sent.message_id
 
 

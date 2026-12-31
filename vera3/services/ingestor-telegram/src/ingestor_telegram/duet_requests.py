@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from vera_shared import outgoing_editor
 from vera_shared.db.duet_media import Digest, Upload
 from vera_shared.telegram_text import hidden_links, utf16_len
 
@@ -52,6 +53,13 @@ class Prepare(_Arguments):
     request_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{8,64}$")] | None = None
     # Hub path only: the Office card this message belongs to.
     task_id: Annotated[str, Field(min_length=1, max_length=128)] | None = None
+
+    def edited(self, *, owner: bool, post: bool) -> Prepare:
+        """Bind the preview, journal and approval to the same text. A saved edition is already final."""
+        text = outgoing_editor.prepare(self.text, channel="telegram_user", markup="markdown",
+                                       audience="owner" if owner else "public" if post else "external",
+                                       purpose="post" if post else "reply", locked=post)
+        return self if text == self.text else Prepare.model_validate({**self.model_dump(), "text": text})
 
     @model_validator(mode="after")
     def validate_message(self) -> Prepare:

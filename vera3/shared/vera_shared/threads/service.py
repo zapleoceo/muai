@@ -81,13 +81,13 @@ async def revoke(user_id: str) -> None:
             return
 
 
-async def call(operation: str, args: dict[str, Any], api: ThreadsAPI) -> dict[str, Any]:
+async def call(operation: str, args: dict[str, Any], api: ThreadsAPI, *, locked: bool = False) -> dict[str, Any]:
     _, grant = await repo.snapshot(repo.GRANT)
     if not grant or grant["expires_at"] <= time.time():
         raise ThreadsError("Подключите Threads в Пульте")
     token = grant["access_token"]
     if operation == "publish":
-        body = await publish(api, token, args)
+        body = await publish(api, token, args, locked=locked)
     elif operation == "publish_container":
         body = await finish(api, token, str(args.get("container_id", "")))
     else:

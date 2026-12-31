@@ -18,6 +18,7 @@ from vera_shared.db import duet_usage as usage
 from ingestor_telegram import (
     duet_approved,
     duet_check,
+    duet_own,
     duet_read,
     duet_send_state,
     duet_standing,
@@ -78,11 +79,17 @@ def router(client: TelegramClient) -> APIRouter:
     async def serve(operation: str, who: str | usage.HubCaller, request: Request) -> dict[str, Any]:
         try:
             initial = await usage.check_scope(who, operation)
+            post = isinstance(who, usage.HubCaller) and who.agent == duet.EDITOR
             try:
                 args = MODELS[operation].model_validate(await request.json())
             except ValueError:
                 raise usage.Denied(422, "invalid_arguments") from None
-            if isinstance(who, usage.HubCaller) and who.agent == duet.EDITOR:
+            if isinstance(args, Prepare):
+                try:
+                    args = args.edited(owner=duet_own.is_owner(args.chat_id), post=post)
+                except ValueError:
+                    raise usage.Denied(422, "check_https_links_and_telegram_length") from None
+            if post:
                 await duet_standing.check_arguments(args)
             if isinstance(args, Prepare) and (args.request_id is None) == isinstance(who, usage.HubCaller):
                 # Hub sends must carry a request_id; the OAuth connector never has one.

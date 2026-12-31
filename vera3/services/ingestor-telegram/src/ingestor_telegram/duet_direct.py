@@ -14,6 +14,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from telethon import TelegramClient
+from vera_shared import outgoing_editor
 from vera_shared import telegram_duet as duet
 from vera_shared.db import duet_direct as notices
 from vera_shared.db import duet_own as own_rows
@@ -135,11 +136,18 @@ async def send_direct(client: TelegramClient, token: str, body: Any) -> dict[str
         args = SendDirect.model_validate(body)
     except ValueError:
         raise usage.Denied(422, "invalid_arguments") from None
+    own = duet_own.is_owner(args.chat_id)
+    try:
+        text = outgoing_editor.prepare(args.text, channel="telegram_user", markup="markdown",
+                                       audience="owner" if own else "external", purpose="reply")
+        if text != args.text:
+            args = SendDirect.model_validate({**args.model_dump(), "text": text})
+    except ValueError:
+        raise usage.Denied(422, "check_https_links_and_telegram_length") from None
     if not notices.configured():
         raise usage.Denied(503, "owner_notice_unconfigured")
     if args.task_id:
         await duet_own.require_card(args.task_id)
-    own = duet_own.is_owner(args.chat_id)
     claim = await notices.claim(grant.client_id, grant.family_id, args.request_id,
                                 args.chat_id, args.reply_to, args.text, whole=own)
     if not claim.fresh:

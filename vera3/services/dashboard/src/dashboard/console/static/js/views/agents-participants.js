@@ -69,7 +69,7 @@ export function participants(data, people) {
   for (const label of departments.keys()) add({id:groupId(label), label, kind:"group",
     symbol:"team", detail:"Группа", members:[], children:[], pinned:true});
   const staff = new Map(), tools = new Map();
-  const symbols = {secretary:"jobs", translator:"globe", transcriber:"broker", investigator:"search",
+  const symbols = {editor:"edit", secretary:"jobs", translator:"globe", transcriber:"broker", investigator:"search",
     finance:"wallet", analyst:"gauge", pm:"tasks", developer:"exec", otk:"check"};
   for (const role of data.roles || []) {
     const group = role.id === "developer" ? "Разработка" : role.id === "otk" ? "ОТК" : null;

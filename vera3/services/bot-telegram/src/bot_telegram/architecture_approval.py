@@ -7,6 +7,7 @@ import re
 
 from aiogram import Bot
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
+from vera_shared import outgoing_editor
 from vera_shared.office import architecture_review as review
 
 from bot_telegram.architecture_card import render
@@ -32,7 +33,9 @@ async def deliver(bot: Bot, owner: int, key: str) -> None:
         buttons = [InlineKeyboardButton(text=label, callback_data=f"{PREFIX}{code}:{key}:{index}:{version[:16]}")
                    for code, label in (("a", "Одобрить"), ("q", "Уточнить"), ("r", "Отклонить"))]
         photo = BufferedInputFile(await asyncio.to_thread(render, finding), filename="proposal.png")
-        sent = await bot.send_photo(owner, photo, caption=finding.caption(), parse_mode=None, protect_content=True,
+        caption = outgoing_editor.prepare(finding.caption(), channel="telegram_bot", audience="owner",
+                                          purpose="approval", locked=True)
+        sent = await bot.send_photo(owner, photo, caption=caption, parse_mode=None, protect_content=True,
                                     reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons]))
     except Exception as exc:
         log.warning("Studio review %s: delivery uncertain (%s)", key, type(exc).__name__)

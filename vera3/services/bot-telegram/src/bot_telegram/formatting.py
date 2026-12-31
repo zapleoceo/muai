@@ -1,48 +1,42 @@
-"""Форматирование ответов для Telegram — чистые функции, БЕЗ импорта aiogram.
-
-Вынесено отдельно, чтобы:
-1. Тестировать без поднятия бота (aiogram не нужен в test-окружении).
-2. Держать единственный источник экранирования — легко проверить, что каждый
-   путь отправки проходит через него.
-"""
+"""Telegram answers and fallback entities share one escaped, length-checked version."""
 from __future__ import annotations
 
-from html import escape as _html_escape
+import logging
+import re
+from html import unescape
+from typing import Any
 
-TELEGRAM_MAX_CHARS = 4096
+from vera_shared.telegram_text import MAX_UNITS, clip, utf16_len
+from vera_shared.voice_help.chat_echo import visible_text
+
+from bot_telegram.message_style import owner_html
+
+TELEGRAM_MAX_CHARS = MAX_UNITS
+log = logging.getLogger(__name__)
+_ANCHOR = re.compile(r'<a href="([^"]+)">([^<]+)</a>')
 
 
 def format_reply(raw_answer: str, provider: str | None, cost_usd: float,
-                  n_results: int, n_history: int) -> str:
-    """HTML-safe текст ответа: экранирует answer/provider, добавляет footer
-    курсивом, режет под лимит Telegram в 4096 символов.
-
-    Экранирование ОБЯЗАТЕЛЬНО: LLM-ответы часто цитируют письма вида
-    'From: IT Step <no-reply@itstep.org>' — без escape Telegram видит
-    '<no-reply@itstep.org>' как незакрытый HTML-тег и отклоняет сообщение
-    целиком ("can't parse entities: Unsupported start tag"), бот молча не
-    отвечает (инцидент 2026-07-03).
-    """
-    safe_answer = _html_escape(raw_answer or "(пустой ответ)", quote=False)
-    safe_provider = _html_escape(str(provider or "—"), quote=False)
-    footer = (f"\n\n<i>via {safe_provider}, ${cost_usd:.4f}, "
-              f"{n_results} событий · {n_history} реплик контекста</i>")
-    max_answer = TELEGRAM_MAX_CHARS - len(footer)
-    if len(safe_answer) > max_answer:
-        safe_answer = safe_answer[:max(0, max_answer - 1)] + "…"
-    return safe_answer + footer
+                 n_results: int, n_history: int) -> str:
+    """Keep diagnostics out of the owner's message. Never log the answer."""
+    log.debug("Telegram reply provider=%r cost_usd=%.4f results=%d history=%d",
+              provider, cost_usd, n_results, n_history)
+    return owner_html(raw_answer or "(пустой ответ)", "reply")
 
 
-def plain_fallback(raw_answer: str, provider: str | None) -> str:
-    """Fallback без какого-либо форматирования (parse_mode=None у вызывающего).
-
-    Второй рубеж защиты: даже если format_reply почему-то не спасёт (edge
-    case юникода/лимитов), это гарантированно уходит без ошибок парсинга.
-    """
-    text = (raw_answer or "(пустой ответ)")[:4000]
-    return f"{text}\n\nvia {provider or '—'}"
+def plain_fallback(html: str) -> tuple[str, dict[str, Any]]:
+    """Rebuild text_link entities from our escaped anchors, without a second editing pass."""
+    entities = []
+    offset = previous = 0
+    for found in _ANCHOR.finditer(html):
+        offset += utf16_len(visible_text(html[previous:found.start()]))
+        size = utf16_len(unescape(found[2]))
+        entities.append({"type": "text_link", "offset": offset, "length": size, "url": unescape(found[1])})
+        offset += size
+        previous = found.end()
+    return visible_text(html), {"entities": entities} if entities else {}
 
 
 def format_error(exc: BaseException) -> str:
     """Текст ошибки для Telegram — БЕЗ HTML-тегов, всегда шлётся plain."""
-    return f"⚠ Ошибка: {exc}"[:4000]
+    return clip(f"⚠ Ошибка: {exc}", 4000)

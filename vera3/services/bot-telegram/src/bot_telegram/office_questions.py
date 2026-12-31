@@ -137,12 +137,7 @@ async def _compose(db: AsyncSession, question: Question, task: Task, claim: Item
     body = question_body(question, task.title, written=owner_text.ready(text), reminder=reminder, reason=reason, repeat=repeat)
     original = await task_original_link(db, question.room, question.task_id, task.refs)
     number = await task_number(db, question.room, question.task_id)
-    if not number:
-        # Legacy imports without history retain the original deep link.
-        from vera_shared.room.office_report import task_link
-        message = body + "\n\n" + task_link(question.task_id, question.room)
-        return reserve(claim, message + (f"\nИсходное сообщение {original}" if original else ""))
-    html, plain, visible = numbered_message(body, question.room, question.task_id, number, original)
+    html, plain, visible = numbered_message(body, question.room, question.task_id, number, original, question=True)
     return reserve(claim, plain, html=html, visible=visible)
 
 
@@ -210,7 +205,7 @@ async def handle_reply(message: Message, owner: int, bot: int) -> bool:
         log.warning("Office reply failed: %s", type(exc).__name__)
         result = "Не удалось проверить ответ. Повторите его сообщением в ответ на вопрос."
     if result is None:
-        if not (original.text or "").startswith((HEADER, INCOMING, "Gmail\n", "Telegram\n", "WhatsApp\n")):
+        if not (original.text or "").startswith((HEADER, INCOMING, "Gmail\n", "Telegram\n", "WhatsApp\n", "Zalo\n")):
             return False
         # Telegram may deliver a reply before the sender has committed its receipt.
         result = "Не удалось связать ответ с вопросом. Ответьте в Пульте."

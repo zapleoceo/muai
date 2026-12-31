@@ -99,7 +99,33 @@ def _run(action: str, args: dict[str, Any], data: dict) -> tuple[dict, dict | No
         return {"error": HINTS[state], "reason": name, **public({"state": state})}, updated
 
 
-async def run(action: str, args: dict[str, Any] | None = None) -> dict:
+def _prepare(action: str, args: dict[str, Any], *, locked: bool) -> dict[str, Any]:
+    # Keep the isolated Instagram worker limited to transport dependencies.
+    from vera_shared import outgoing_editor, outgoing_format
+
+    field = "caption" if action == "publish_photo" else "text"
+    text = args.get(field)
+    if not isinstance(text, str):
+        raise ValueError("Invalid Instagram text")
+    if not text and field == "caption":
+        return args
+    outgoing_format.require_linkless(text)
+    prepared = text if locked else outgoing_editor.prepare(
+        text, channel="instagram", audience="external" if action == "send_message" else "public",
+        purpose="post" if field == "caption" else "reply")
+    if prepared != text:
+        outgoing_format.require_linkless(prepared)
+    if not prepared.strip():
+        raise ValueError("Empty Instagram text")
+    return {**args, field: prepared}
+
+
+async def run(action: str, args: dict[str, Any] | None = None, *, locked: bool = False) -> dict:
+    if action in {"publish_photo", "reply_comment", "send_message"}:
+        try:
+            args = _prepare(action, args or {}, locked=locked)
+        except ValueError:
+            return {"error": "Проверьте текст Instagram. Для ссылки в этом инструменте нет отдельного поля."}
     process = await asyncio.create_subprocess_exec(
         "/opt/instagram/bin/python",
         "-m",

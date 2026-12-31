@@ -11,11 +11,13 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.exc import SQLAlchemyError
+from vera_shared import outgoing_editor
 from vera_shared.hub.connector_reads import read_context
 from vera_shared.llm.agent_registry import TEMPLATES
 from vera_shared.llm.broker_client import chat_async_via_broker
 from vera_shared.llm.broker_errors import BrokerCallFailed
 from vera_shared.llm.employee_roles import ROLES, role_for_tool
+from vera_shared.outgoing_format import link_parts
 from vera_shared.redact_view import redact_view
 from vera_shared.search_client import SEARCH_TIMEOUT_S
 from vera_shared.text_limits import MAX_TEXT_CHARS
@@ -127,13 +129,18 @@ async def assign_employee(job: Assignment) -> dict:
             tool, reason = await _choose(job)
             ok = False
             try:
-                result = await _execute(tool, job.task)
+                result = outgoing_editor.prepare(
+                    redact_view(await _execute(tool, job.task)), channel="dashboard", audience="owner",
+                    purpose="draft" if tool == "draft" else "reply", markup="markdown", locked=tool == "translate",
+                )
                 if not result:
                     raise ValueError
+                parts = link_parts(result) if tool != "translate" and "](" in result else None
                 ok = True
             finally:
                 await _remember(tool, ok)
-            return {"tool": tool, "role": role_for_tool(tool), "reason": reason, "result": redact_view(result)}
+            return {"tool": tool, "role": role_for_tool(tool), "reason": reason, "result": result,
+                    "result_parts": parts}
     except (httpx.HTTPError, TimeoutError, BrokerCallFailed, ValueError, AttributeError) as exc:
         if limit.expired():
             raise HTTPException(503, f"Сотрудник не ответил за {WAIT_S} секунд. "

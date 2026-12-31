@@ -77,7 +77,8 @@ async def write_draft(client: TelegramClient, args: ReactDraft) -> str:
     if not await _rule_live(args):
         raise Denied(409, "rule_inactive")
     reply_to = InputReplyToMessage(args.reply_to) if args.reply_to else None
-    await client(SaveDraftRequest(peer=dialog.input_entity, message=args.text,
+    text, links = telegram.linked(args.text)
+    await client(SaveDraftRequest(peer=dialog.input_entity, message=text, entities=links.get("formatting_entities"),
                                   no_webpage=True, reply_to=reply_to))
     return "draft_saved"
 

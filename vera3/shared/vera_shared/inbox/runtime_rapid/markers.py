@@ -82,13 +82,13 @@ def _office_question(body: str) -> bool:
     header, _, rest = body.partition("\n")
     if re.fullmatch(r"Вопрос Офиса №[1-9]\d* · .+", header):
         return (rest.endswith("\n\nОтветьте на это сообщение, чтобы передать ответ исполнителю.")
-                or bool(re.search(rf"\n\n{_NUMBERED}\Z", rest))
+                or bool(re.search(rf"\n\n(?:{_NUMBERED}|Карточка Офиса(?: · Исходное сообщение)?)\Z", rest))
                 or bool(re.search(rf"\n\n{_TASK_LINK}(?:\nИсходное сообщение https://\S+)?\Z", rest)))
     prior = re.fullmatch(r"Уточнение по входящему №([1-9]\d*) · .+", header)
     if prior and rest.endswith("\n\nОтветьте текстом на это сообщение. Я продолжу разбор исходного обращения."):
         return rest.startswith("https://my.zapleo.com/#")
-    if prior or header in {"Gmail", "Telegram", "WhatsApp"}:
-        return bool(re.search(r"\nВопрос в Пульте — https://my\.zapleo\.com/#inbox:[1-9]\d*"
+    if prior or header in {"Gmail", "Telegram", "WhatsApp", "Zalo"}:
+        return bool(re.search(r"\nВопрос в Пульте (?:— https://my\.zapleo\.com/#inbox:|№)[1-9]\d{0,18}"
                               r"\nОтветьте на это сообщение\.\Z", rest))
     return False
 

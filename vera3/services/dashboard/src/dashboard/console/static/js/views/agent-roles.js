@@ -164,6 +164,9 @@ export function staffRegistry(redraw) {
       versionNotice("role", role, {...versions, name:role.name, shared:role.tools.length > 1}),
       versionNotice("tool", tool, {...versions, name:tool.name}),
       label("Промпт агента",field),
+      tool.id==="outgoing-editor" && sub(prefix
+        ? "Первый блок задаёт работу редактора. Ниже после пустой строки — общий стиль новых текстов Веры."
+        : "Здесь задаётся общий стиль новых текстов Веры. Согласованные сообщения сохраняются дословно."),
       tool.fields?.length>0 && sub("Переменные шаблона · "+tool.fields.map(k=>"{"+k+"}").join(", ")),
       tool.id==="embedding" && sub("Модель поиска получает только исходные тексты."),
       tool.id==="media_transcribe" && sub("Модель распознавания получает только исходное аудио."),
