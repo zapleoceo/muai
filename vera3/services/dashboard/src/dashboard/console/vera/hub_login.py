@@ -21,6 +21,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from vera_shared.hub import upstream_oauth as oauth
+from vera_shared.hub.names import SEARCH_CONSOLE
 from vera_shared.hub.repo_oauth import login_secret, save_grant
 from vera_shared.hub.repo_upstreams import list_upstreams
 from vera_shared.hub.secrets import HubKeyMissing, seal, unseal
@@ -28,6 +29,7 @@ from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import secrets_repo
 from dashboard.console.session import console_base_url
+from dashboard.console.vera import hub_google_search
 from dashboard.console.vera.gate import WRITE, section_router
 
 router = section_router()
@@ -41,6 +43,8 @@ _START_ERRORS = {
     "registration_required": (422, "Meta отклонила автоматическую регистрацию Веры. "
                                "Нужен настроенный OAuth-клиент Meta; обратитесь к оператору. "
                                "Повторный вход без настройки клиента не поможет."),
+    "search_console_client": (422, "Оператор ещё не настроил отдельный OAuth-клиент Search Console."),
+    "search_console_property": (422, "Укажите точный адрес свойства Search Console."),
 }
 UNAVAILABLE = (502, "Сервер входа не отвечает. Повторите позже")
 
@@ -80,16 +84,20 @@ async def vera_hub_login(body: LoginBody, request: Request) -> dict[str, str]:
     if row is None:
         raise HTTPException(404, "Нет коннектора со входом через браузер")
     name, back = login_secret(row.id), redirect_uri()
+    google_search = f"{row.project}/{row.slug}" == SEARCH_CONSOLE
     try:
         generation, stored = await _stored(name)
         client = stored.get("client")
-        async with _client() as http:
-            server = await oauth.discover(http, row.url)
-            if not oauth.client_fits(client, server, back):
-                client = await oauth.register_client(http, server, back)
+        if google_search:
+            server, client = hub_google_search.registration(row.url, back)
+        else:
+            async with _client() as http:
+                server = await oauth.discover(http, row.url)
+                if not oauth.client_fits(client, server, back):
+                    client = await oauth.register_client(http, server, back)
         state, verifier = f"{row.id}.{secrets.token_urlsafe(32)}", secrets.token_urlsafe(48)
         pending = {"state": _digest(state), "verifier": verifier, "sid": request.state.console_sid,
-                   "at": int(time.time()), "url": row.url, "server": asdict(server)}
+                   "at": int(time.time()), "url": row.url, "server": asdict(server), "google_search": google_search}
         saved = await _store(name, generation, {"client": client, "pending": pending})
     except HubKeyMissing as error:
         raise HTTPException(503, "Ключ шифрования хаба не настроен") from error
@@ -99,7 +107,8 @@ async def vera_hub_login(body: LoginBody, request: Request) -> dict[str, str]:
         raise HTTPException(*_START_ERRORS.get(error.reason, UNAVAILABLE)) from error
     if not saved:
         raise HTTPException(409, "Вход уже начат в другой вкладке. Повторите")
-    return {"url": oauth.authorize_url(server, client, state, verifier)}
+    url = oauth.authorize_url(server, client, state, verifier)
+    return {"url": hub_google_search.authorize_url(url) if google_search else url}
 
 
 def _page(title: str, text: str, status: int) -> HTMLResponse:
@@ -160,10 +169,17 @@ async def vera_hub_login_return(request: Request) -> HTMLResponse:
     try:
         async with _client() as http:
             grant = await oauth.exchange_code(http, server, stored["client"], code, pending["verifier"])
+            if pending.get("google_search"):
+                grant = {**grant, "issuer": server.issuer, "search_console_url": pending["url"]}
+                await hub_google_search.verify_property(http, pending["url"], grant)
     except oauth.OAuthError as error:
         log.warning("Hub login %s: exchange failed: %s", upstream_id, error.reason)
         if error.reason == "client":  # регистрация на сервере пропала: следующий вход заведёт новую
             await secrets_repo.clear_if(name, generation + 1)
+        if error.reason == "search_console_grant":
+            return _page("Вход не выполнен", "Google не выдал отдельное право чтения с продлением.", 422)
+        if error.reason == "search_console_property":
+            return _page("Вход не выполнен", "Этот аккаунт не подтвердил доступ к выбранному свойству.", 422)
         return _page("Вход не выполнен", "Сервер входа не подтвердил доступ. Начните вход заново.", 502)
     if not await save_grant(upstream_id, pending["url"], grant):
         return _page("Вход не выполнен", "Настройки коннектора изменились. Начните вход заново.", 409)

@@ -1206,9 +1206,16 @@ Hub grant на аналитику выдаётся отдельно; право 
 `webmasters.readonly`. Выберите свойство из [авторизованного списка sites](https://developers.google.com/webmaster-tools/v1/sites/list)
 и укажите его точный адрес API. Например, для свойства `sc-domain:example.com`
 это `https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com`.
-Hub принимает HTTP с Bearer из штатного хранилища. Текущий этап использует
-короткоживущий токен для контрольного чтения; по окончании срока он требует замены.
-Постоянное OAuth-подключение Search Console настраивается отдельно.
+Для постоянного режима оператор настраивает отдельный Web OAuth client Google
+с callback `CONSOLE_BASE_URL/api/vera/hub/oauth/callback`. Его настройки
+`GSC_OAUTH_CLIENT_ID` и `GSC_OAUTH_CLIENT_SECRET` передаются в серверный
+секретный контур Dashboard. В Hub выберите для точного свойства «OAuth» и
+войдите в разрешённый аккаунт. Запрашивается только `webmasters.readonly` с
+offline consent и PKCE. Перед сохранением Вера проверяет доступ к выбранному
+свойству. Грант с обновлением хранится зашифрованно, более широкие scopes
+отвергаются при входе и обновлении. Смена свойства требует нового входа.
+Запасной режим HTTP с Bearer поддерживает прежний временный токен.
+[OAuth для серверного приложения](https://developers.google.com/identity/protocols/oauth2/web-server).
 
 Права `*` и `personal` этот коннектор не открывают. Разрешённому агенту
 оператор добавляет точное право `personal/searchconsole`. У коннектора два
