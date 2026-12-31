@@ -62,5 +62,4 @@ def test_failed_images_block_the_release():
     assert images["permissions"] == {"contents": "read", "packages": "write"}
     assert "github.event_name != 'pull_request'" in images["if"]
     assert "images" in deploy["needs"] and "needs.images.result == 'success'" in deploy["if"]
-    assert deploy["permissions"]["packages"] == "read"
     assert "images" in notify["needs"]

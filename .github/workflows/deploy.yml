@@ -831,9 +831,8 @@ jobs:
     needs: [docs, images, test-shard, test, console-e2e]
     runs-on: ubuntu-latest
     permissions:
-      actions: write
-      contents: read
-      packages: read   # токен задания уходит на сервер по SSH, чтобы скачать образы
+      # Токен этого задания уходит на сервер по SSH, чтобы скачать образы. Других прав ему не давать.
+      packages: read
     # Дольше серверного срока: опрос занятого замка до 10 минут плюс 40 минут
     # работы на сервере (DEPLOY_DEADLINE_S). При 25 минутах удачная выкладка
     # 30.12.2026 получила cancelled, хотя сервер её закончил.
@@ -958,12 +957,22 @@ jobs:
             https://dima.veranda.my/login | grep -qE "200|303" \
             || echo "(CF probe failed but origin was healthy at deploy end)"
 
-      # Последний шаг, а не отдельное задание: задание ждало свободную машину и держало очередь следующих выкладок.
-      # Красный полный прогон виден в Actions и приходит владельцу сообщением notify.
+  # Отдельное задание: ему нужно право запускать прогоны, а токен deploy уходит на сервер.
+  # Красный полный прогон виден в Actions и приходит владельцу сообщением notify.
+  full-tests:
+    needs: [docs, deploy]
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.docs.outputs.tested == 'true'
+      && needs.deploy.outputs.code == '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    steps:
       - name: Start the full tests of master
         id: full
-        if: github.event_name == 'push' && needs.docs.outputs.tested == 'true' && steps.restricted.outputs.code == '0'
-        continue-on-error: true
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

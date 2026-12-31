@@ -173,7 +173,7 @@ after the merge is what catches it. A green
 quick check on the head is what `ci_reuse_tests.py` asks for before it deploys a merge. Marking a pull
 request ready or naming its branch `release/*` no longer starts the full suite.
 
-After a confirmed deployment, the last step of the `deploy` job (it never fails the deploy) starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
+After a confirmed deployment, the `full-tests` job (it never fails the deploy) starts `deploy.yml` with `background=true` and `affected_browser_only=true`. It runs all
 server groups on `master` and includes Chromium when the selected revision affects the interface.
 It compares against the last verified full Chromium ancestor, covering all merges since that run.
 If there is no usable evidence, it runs Chromium.
@@ -428,9 +428,12 @@ Job `images` (`scripts/ci_publish_images.py`) кладёт в `ghcr.io/zapleoceo
 (`pgvector/pgvector:pg16`, `docker:cli`) этот шаг не трогает. Не скачался хоть один образ: код **24**, метки не тронуты.
 
 Постоянного доступа к реестру на сервере нет. `deploy` передаёт свой `GITHUB_TOKEN` первой строкой stdin того же
-SSH-соединения. `deploy.sh` входит с ним в реестр через временный `DOCKER_CONFIG`, который удаляет сразу после
+SSH-соединения. У этого токена одно право, `packages: read`; полный прогон поэтому запускает соседнее задание `full-tests`. `deploy.sh` входит с ним в реестр через временный `DOCKER_CONFIG`, который удаляет сразу после
 скачивания. Токен перестаёт действовать с концом задания. При ручном запуске `deploy.sh` без токена закрытые образы не
 скачаются; повторяйте упавшее задание в Actions, прошлую версию возвращает `rollback_release.sh`, оба без сборки.
+
+Вернуть сборку на сервере можно отменой слияния, которое ввело этот порядок (`git revert -m 1 <SHA слияния>` через
+PR): прежний `deploy.sh` придёт с этой же выкладкой и реестр ему не нужен.
 
 ### Выкладка только изменённых служб
 
