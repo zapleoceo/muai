@@ -130,7 +130,8 @@ async def save(body: DeveloperUpdate, response: Response) -> dict[str, int]:
     if added and added - server_developer_models.runnable(
             await server_developer_models.catalog(), PROVIDERS[worker.capability], worker.account_id):
         raise HTTPException(422, "Этот разработчик не может запустить одну из моделей. Обновите список.")
-    shared = before.settings.max_parallel if before else worker.max_parallel
+    # поднятый числом у модели предел потом опускается обратно, самое большее до значения из .env
+    shared = min(before.settings.max_parallel, worker.max_parallel) if before else worker.max_parallel
     try:
         settings = DeveloperSettings(
             model=body.model, models=_unique(body.models), model_limits=body.model_limits,
