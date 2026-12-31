@@ -102,7 +102,7 @@ export function virtualOffice(ctx,visible) {
     floor.style.setProperty("--vo-room-width",(24+180*Math.max(1,Math.min(3,Math.ceil(Math.sqrt(s.people.length)))))+"px");
     const snapshot=studio.snapshot(s,now);
     patchChildren(floor,arrangeStudio(sceneView({stations:s.stations,people:s.people,
-      inbox:safeData("inbox"),known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":s.people.length?null:"Сейчас никого нет на связи."},
+      sessions:snapshot.sessions,inbox:safeData("inbox"),known:sources==="fresh",loading:sources==="loading",empty:sources==="loading"?null:sources!=="fresh"?"Сессии: "+STATUS[sources]+".":s.people.length?null:"Сейчас никого нет на связи."},
     {open:select,routes:(safeData("board")?.items??[]).flatMap(i=>i.public_route?[i.public_route]:[]),openTask:(room,id)=>ctx.task(room,id),openPerson:(id,node)=>select(PERSON+id,node),selected:s.selected,now,nameOf}),snapshot).concat(bus),true);
     const hall=floor.querySelector(".vo-hall");
     if(priorHeight && s.hallReady && sources==="fresh" && priorCount!==s.people.length && !media.matches && shown()) {

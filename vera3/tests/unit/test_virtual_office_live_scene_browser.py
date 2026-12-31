@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 import test_virtual_office_browser as office_fixture
-from playwright.async_api import expect
+from playwright.async_api import Browser, expect
 
 served = office_fixture.served
 chromium = office_fixture.chromium
@@ -66,5 +66,50 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
         assert result["clicks"] == ["person-0", ["main", "REAL-42"]]
         assert result["nested"] == 0
         assert not errors
+    finally:
+        await page.context.close()
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
+async def test_presence_groups_keep_focus_and_compact_only_confirmed_sleep(
+    served: str, chromium: Browser, width: int,
+) -> None:
+    page, errors = await office_fixture._open(
+        chromium, served, width, {"inbox_error": False, "scope_board": True},
+    )
+    try:
+        result = await page.evaluate("""async () => {
+          const {sceneView} = await import('./static/js/shell/virtual-office-scene.js');
+          const {patchChildren} = await import('./static/js/patch.js');
+          const host=document.createElement('section'); host.className='vo-office';
+          const floor=document.createElement('div'); floor.className='vo-scene'; host.append(floor);
+          document.body.replaceChildren(host);
+          const stations=Object.fromEntries(['in','dispatch','pm','queue','check','release','finance','vera','watch']
+            .map(id=>[id,{id,count:0,state:'free',word:'на связи'}]));
+          const people=Array.from({length:3},(_,n)=>({id:'person-'+n,actor:{agent:'codex',session:'session-'+n},
+            name:'Исполнитель '+n,model:'gpt-test',cards:[],state:'free',word:'свободен',
+            known:{board:true,agents:true,overview:true},problems:[]}));
+          const on={now:Date.now(),nameOf:()=>'',open:()=>{},openPerson:()=>{},openTask:()=>{}};
+          const draw=sessions=>patchChildren(floor,sceneView({stations,people,sessions,known:true,
+            loading:false,empty:null},on),true);
+          const sessions=people.map((p,i)=>({id:p.id,live:i!==2,state:i===2?'unknown':'free',sleeping:i===0}));
+          draw(sessions);
+          const button=floor.querySelector('[data-vo-person="person-0"]');
+          const sleeper=button.getBoundingClientRect().height;
+          const awake=floor.querySelector('[data-vo-person="person-1"]').getBoundingClientRect().height;
+          button.focus();
+          draw(sessions.map(s=>({...s,sleeping:false,state:'work'})));
+          const preserved=document.activeElement===button && button.isConnected;
+          const expanded=button.getBoundingClientRect().height>sleeper;
+          draw([]);
+          return {sleeper,awake,preserved,expanded,
+            unknown:floor.querySelectorAll('[data-presence="unknown"]').length,
+            asleep:floor.querySelectorAll('[data-presence="sleep"]').length,
+            overflow:document.documentElement.scrollWidth>innerWidth};
+        }""")
+        assert result["sleeper"] < result["awake"]
+        assert result["preserved"] and result["expanded"]
+        assert result["unknown"] == 3 and result["asleep"] == 0
+        assert not result["overflow"] and not errors
     finally:
         await page.context.close()

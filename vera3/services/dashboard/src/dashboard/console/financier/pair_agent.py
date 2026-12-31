@@ -105,14 +105,26 @@ async def _state(ref: str, group: str, stamp: str, decision: str, reason: str) -
 
 async def schedule() -> None:
     """One new bounded investigation per existing daily pass; no model call from UI reads."""
-    from dashboard.console.finance import bybit_setup, letter_query, review_queue
+    from dashboard.console.finance import (
+        budget_agent,
+        bybit_setup,
+        evidence_links,
+        letter_query,
+        review_queue,
+    )
 
     if not flag.enabled() or not any(source == "gmail" for source, _ in letter_query._scope()):
         return
     async with bybit_setup.active(optional=True):
         page = await review_queue.latest()
-    for row in page["items"]:
-        if not eligible(row):
+        book = await st.rows(ledger.STORE)
+        evidence = await budget_agent.BudgetAgent.review(page["month"], size=None, rows=book)
+    docs = await st.rows(same_purchase.STORE)
+    proven = {saved["id"] for saved, _, _ in await evidence_links.read(book, docs)}
+    pending = [{**r, "asks": "pair"} for r in book
+               if r["id"] in evidence.get("merchant_evidence_refs", ()) and r["id"] not in proven]
+    for row in [*page["items"], *pending]:
+        if row["id"] in proven or not eligible(row):
             continue
         ref, group = row["id"], group_mark(row)
         options = sorted({t["ref"] for t in row.get("twins", ())})
