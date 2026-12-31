@@ -131,20 +131,54 @@ def hide_pem(text: str) -> str:
     return _PEM.sub(MASK, text)
 
 
+# Опорные слова: без них шаблон совпасть не может, а поиск подстроки в десятки раз дешевле шаблона.
+# Новую ветку шаблона добавлять вместе с её словом: `test_redact_view_anchors` сверяет выдачу с полным проходом.
+_KEY_WORDS = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xox", "xapp-", "sk-", "glpat-",
+              "k_live_", "k_test_", "AIza", "AKIA", "ASIA", "eyJ")
+_PASSWORD_WORDS = ("passw", "pwd", "парол")
+_LABEL_WORDS = ("token", "secret", "passw", "парол", "токен", "секрет", "api")
+_PARAM_WORDS = ("token=", "key=", "sig=", "signature=", "secret=", "password=", "pwd=", "auth=",
+                "session=", "session_id=", "session-id=", "sessionid=", "credential=")
+
+
+def _fold(text: str) -> str:
+    """Регистр снят так же, как его не различает `(?i)`: турецкие «İ» и «ı» тоже «i»."""
+    return text.casefold().replace("\u0307", "").replace("ı", "i")
+
+
+def _has(text: str, words: tuple[str, ...]) -> bool:
+    return any(word in text for word in words)
+
+
 def redact_view(text: str) -> str:
     if not text:
         return text
-    out = hide_pem(redact_passwords(text, MASK))
-    out = _KEYS.sub(MASK, out)
-    out = _TG.sub(MASK, out)
-    for rx in (_AUTH, _BEARER, _ENV, _ENV_TOKEN, _LABEL):
-        out = rx.sub(rf"\g<1>{MASK}", out)
-    for rx in (_LABEL_GAP, _LABEL_PLURAL):
-        out = rx.sub(_mask_value, out)
-    for rx in (_PARAM, _KEY_PARAM):
-        out = rx.sub(rf"\g<1>{MASK}", out)
-    out = _CHUNK.sub(_mask_code, out)
-    return _USERINFO.sub(rf"\g<1>{MASK}", out)
+    # Маска опорных слов не содержит и новых не создаёт, поэтому исходного текста достаточно.
+    low, out, labelled = _fold(text), text, rf"\g<1>{MASK}"
+    if _has(low, _PASSWORD_WORDS):
+        out = redact_passwords(out, MASK)
+    out = hide_pem(out)
+    if _has(text, _KEY_WORDS):
+        out = _KEYS.sub(MASK, out)
+    if ":AA" in text:
+        out = _TG.sub(MASK, out)
+    if "authorization" in low:
+        out = _AUTH.sub(labelled, out)
+    if "bearer" in low:
+        out = _BEARER.sub(labelled, out)
+    if _has(low, _LABEL_WORDS):
+        for rx in (_ENV, _ENV_TOKEN, _LABEL):
+            out = rx.sub(labelled, out)
+        for rx in (_LABEL_GAP, _LABEL_PLURAL):
+            out = rx.sub(_mask_value, out)
+    if _has(low, _PARAM_WORDS):
+        for rx in (_PARAM, _KEY_PARAM):
+            out = rx.sub(labelled, out)
+    if "code=" in low:
+        out = _CHUNK.sub(_mask_code, out)
+    if "://" in text and "@" in text:
+        out = _USERINFO.sub(labelled, out)
+    return out
 
 
 def _mask_leaves(obj: Any) -> Any:

@@ -48,6 +48,7 @@ class Mail:
     html: str
     plain: str
     reply_to: int | None = None  # номер сообщения, на которое это отвечает
+    edit_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,8 @@ async def post_all(db: AsyncSession, letters: Iterable[Letter], now: datetime) -
 
 async def post(db: AsyncSession, key: str, topic: Topic, html: str, now: datetime, *,
                plain: str | None = None, task_id: str | None = None,
-               reply_key: str | None = None) -> bool:
+               reply_key: str | None = None, edit_id: int | None = None,
+               original_id: int | None = None) -> bool:
     """Записать в транзакции вызывающего. False: сообщение с этим ключом уже есть."""
     if OUTCOMES[topic] is Outcome.SILENT:
         return False
@@ -74,6 +76,7 @@ async def post(db: AsyncSession, key: str, topic: Topic, html: str, now: datetim
         "state": "pending", "topic": topic.value, "html": html, "plain": plain or visible_text(html),
         "task_id": task_id, "at": now.isoformat(), "attempts": 0,
         **({"reply_key": reply_key} if reply_key else {}),
+        **({"edit_id": edit_id, "original_id": original_id} if edit_id else {}),
     }).on_conflict_do_nothing(index_elements=["kind", "id"]).returning(Item.id))
     return made is not None
 
@@ -98,12 +101,12 @@ async def claim(now: datetime) -> Mail | None:
                    body["at"].as_string(), Item.id).limit(1).with_for_update(skip_locked=True))
         if item is None:
             return None
-        note = REPEAT_NOTE if item.body.get("repeated") else ""
+        note = REPEAT_NOTE if item.body.get("repeated") and not item.body.get("edit_id") else ""
         item.body = {**item.body, "state": "sending", "claimed_at": now.isoformat(),
                      "attempts": item.body["attempts"] + 1}
         first = await db.get(Item, (KIND, item.body["reply_key"])) if item.body.get("reply_key") else None
         return Mail(item.id, note + item.body["html"], note + item.body["plain"],
-                    first.body.get("message_id") if first else None)
+                    first.body.get("message_id") if first else item.body.get("original_id"), item.body.get("edit_id"))
 
 
 def _print(body: dict[str, Any]) -> str:
@@ -165,7 +168,10 @@ async def settle_unclear(now: datetime) -> None:
             alarm = item.body["topic"] == Topic.ALARM
             # A late echo of any earlier attempt also ends the repeats of an alarm.
             since = (stamp(item.body["at"]) or claimed) if alarm else claimed
-            if await _shown(db, item, since):
+            if item.body.get("edit_id") and now - (stamp(item.body["at"]) or claimed) <= MAX_RESULT_AGE:
+                # Reapplying identical text to the same message is idempotent.
+                item.body = {**item.body, "state": "pending"}
+            elif await _shown(db, item, since):
                 item.body = _closed(item.body, "sent", now)
             elif not alarm and (item.body.get("repeated") or now - claimed > MAX_RESULT_AGE):
                 item.body = _closed(item.body, "unknown", now, reason="Telegram не подтвердил доставку")

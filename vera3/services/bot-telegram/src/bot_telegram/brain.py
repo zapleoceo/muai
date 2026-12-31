@@ -41,14 +41,14 @@ class BrainAnswer:
 
 
 async def ask_brain(query: str, chat_id: int, user_id: int, *,
-                    quick: bool = False) -> BrainAnswer:
+                    quick: bool = False, preview: bool = False) -> BrainAnswer:
     if external_facts(query):
         return BrainAnswer(
             raw="Актуальные внешние сведения нельзя подтвердить по личной памяти. "
                 "Нужен свежий источник с датой, временем и типом курса. "
                 "Передайте проверку существующему уполномоченному исполнителю.",
             provider="external-source-required", cost_usd=0, n_results=0, n_history=0)
-    async with httpx.AsyncClient(timeout=QUICK_TIMEOUT_S if quick else SEARCH_TIMEOUT_S) as c:
+    async with httpx.AsyncClient(timeout=QUICK_TIMEOUT_S if quick or preview else SEARCH_TIMEOUT_S) as c:
         r = await c.post(
             f"{SEARCH_URL}/search",
             json={
@@ -56,6 +56,7 @@ async def ask_brain(query: str, chat_id: int, user_id: int, *,
                 "limit": 15,
                 "conversation": {"chat_id": chat_id, "user_id": user_id},
                 **({"quick": True} if quick else {}),
+                **({"use_agent": False, "budget": "live"} if preview else {}),
             },
             headers={"X-Internal-Secret": INTERNAL_SECRET},
         )
@@ -74,7 +75,8 @@ async def ask_brain(query: str, chat_id: int, user_id: int, *,
 async def save_event(chat_id: int, msg_id: int, role: str, content: str,
                      sender_id: int | None = None,
                      occurred_at: datetime | None = None, *, reply_to_msg_id: int | None = None,
-                     private: bool = False, forwarded: bool = False) -> None:
+                     private: bool = False, forwarded: bool = False,
+                     verify_reply_id: int | None = None) -> int | None:
     """Записать реплику разговора в events table через gateway.
 
     role: 'user' (Dima) или 'vera' (bot's answer).
@@ -94,6 +96,7 @@ async def save_event(chat_id: int, msg_id: int, role: str, content: str,
             "private": private,
             "forwarded": forwarded,
             "reply_to_msg_id": reply_to_msg_id,
+            **({"verify_reply_id": verify_reply_id} if verify_reply_id else {}),
         },
     }
     try:
@@ -105,5 +108,9 @@ async def save_event(chat_id: int, msg_id: int, role: str, content: str,
             )
         if r.status_code not in (200, 201):
             log.warning("save_event %s: HTTP %s %s", role, r.status_code, mask_then_cut(r.text, 200))
+        elif verify_reply_id:
+            data = r.json()
+            return 0 if data.get("deduped") else int(data["event_id"])
     except Exception as e:
-        log.warning("save_event %s failed: %s", role, e)
+        log.warning("save_event %s failed: %s", role, type(e).__name__)
+    return None

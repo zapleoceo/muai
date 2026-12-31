@@ -22,9 +22,9 @@ from dashboard.console.studio_team import state as st
 from financier_support import create_tables, ddl, sql
 from sqlalchemy import update
 from test_finance import URL, entry, write
-from test_finance_bybit_sync import ACCOUNTS, EDITS, FEED
-from test_finance_feed import REFS, ROWS, seed
+from test_finance_feed import DDL, REFS, ROWS, seed
 from test_financier_owner_queue import seed_queue
+from test_financier_owner_rules import F5
 from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 
@@ -147,6 +147,7 @@ async def test_letter_edit_with_same_count_is_seen_after_expiry(
 
 
 async def test_reading_the_bank_again_does_not_rebuild_the_queue(sqlite_db, builds):
+    await ddl(sqlite_db, DDL)
     account = {"account": "Mono", "currency": "UAH", "cursor": 5, "recent": 5}
     async with client(console_app()) as c:
         for moment in (5, 9):
@@ -192,14 +193,14 @@ async def test_answer_in_the_feed_takes_the_row_off_the_queue(sqlite_db, monkeyp
               "merchant": {"name": "", "category": "", "id": "", "scope": "", "mixed": False}, "proof": letter * 64,
               "reason": "Сверьте", "preview": "Bybit", "evidence": [key], "monthly_hint": False}
         for (letter, key), amount in zip(ids.items(), ("11", "12"), strict=True)}})
-    await ddl(sqlite_db, (ACCOUNTS, FEED, EDITS))
-    await sql(sqlite_db, "INSERT INTO fin_accounts VALUES (1, 'Bybit', :r)", {"r": "bybit:" + "a" * 64})
+    await ddl(sqlite_db, (*DDL, *F5))
+    await sql(sqlite_db, "INSERT INTO fin_accounts VALUES (1, 'bybit', 'Bybit', 'USD', :r)", {"r": "bybit:" + "a" * 64})
     await sql(sqlite_db, "INSERT INTO fin_transactions (id, account_id, external_hash) VALUES (1, 1, :h)",
               {"h": bybit_sync.HASH + "c" * 64})
     await journal("plain", account="")  # чьи деньги, известно: второй раз не спрашивают
     async with client(console_app()) as c:
         assert (await counts(c))["review"] == len(await opened(c)) == 2
-        await sql(sqlite_db, "INSERT INTO fin_explanations VALUES (1, 1, 'Обед', NULL)")
+        await sql(sqlite_db, "INSERT INTO fin_explanations (tx_id, edited_by_owner, explanation, explained_at) VALUES (1, 1, 'Обед', NULL)")
         assert (await counts(c))["review"] == 1
         assert [r["id"] for r in (await c.get(URL + "/queue")).json()["items"]] == [ids["d"]]  # и в отказах её нет
 
@@ -270,28 +271,29 @@ async def test_menu_numbers_match_the_opened_lists(served, chromium, sqlite_db, 
         view = browser.window(page, "finance").locator(".fin-page")
         review, asked = [await tab(view, n) for n in ("На разбор", "Вопросы")]
         assert not await (await tab(view, "Предложения")).count()  # вопросы Финансиста в одном месте
-        await review.locator(".counter").get_by_text("60", exact=True).wait_for()
+        # 60 incoming payments and four unresolved feed transactions.
+        await review.locator(".counter").get_by_text("64", exact=True).wait_for()
         await page.evaluate("dark => document.body.classList.toggle('dark', dark)", dark)
         assert await asked.locator(".counter").inner_text() == "3"
-        assert await review.get_attribute("aria-description") == "Ждут решения: 60"
+        assert await review.get_attribute("aria-description") == "Ждут решения: 64"
         shade = "dark" if dark else "light"
         await browser.shot(page, f"menu-{width}-{shade}")
         await review.click()
         await view.locator(".fin-ledger .fin-entry").first.wait_for()
-        assert await rows_on_screen(view) == 60
+        assert await rows_on_screen(view) == 64
         await view.evaluate("e => e.closest('.body, .content')?.scrollTo(0, 0)")
         await browser.shot(page, f"review-{width}-{shade}")
         assert await browser.no_sideways_scroll(page)
         assert await view.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
 
         await letters("Transaction 61 USD", start=100)  # новое письмо приходит само, без обновления экрана
-        await review.locator(".counter").get_by_text("61", exact=True).wait_for(timeout=20000)
+        await review.locator(".counter").get_by_text("65", exact=True).wait_for(timeout=20000)
         await view.locator(".fin-entry").filter(has_text="61 USD").wait_for()
         await view.locator(".fin-entry").filter(has_text="61 USD").get_by_role("button", name="Подтвердить или исправить").click()
         await view.get_by_role("button", name="Не учитывать", exact=True).click()
-        await review.locator(".counter").get_by_text("60", exact=True).wait_for()
+        await review.locator(".counter").get_by_text("64", exact=True).wait_for()
         await view.locator(".fin-ledger .fin-entry").first.wait_for()
-        assert await rows_on_screen(view) == 60
+        assert await rows_on_screen(view) == 64
 
         await asked.click()
         await view.locator(".fin-question").wait_for()
@@ -333,7 +335,7 @@ async def test_failed_numbers_do_not_start_a_circle_of_requests(served, chromium
     try:
         view = browser.window(page, "finance").locator(".fin-page")
         review = await tab(view, "На разбор")
-        await review.locator(".counter").get_by_text("1", exact=True).wait_for()
+        await review.locator(".counter").get_by_text("5", exact=True).wait_for()
         await review.click()
         await view.locator(".fin-ledger .fin-entry").first.wait_for()
         asked = []
@@ -343,12 +345,12 @@ async def test_failed_numbers_do_not_start_a_circle_of_requests(served, chromium
         await view.locator(".fin-entry").filter(has_text="2 USD").wait_for()  # список открылся и без чисел
         await page.wait_for_timeout(3000)
         assert asked.count("/queue/counts") <= 4 and asked.count("/queue") <= 3, asked
-        assert await review.locator(".counter").inner_text() == "1"  # прежнее число до первого удачного ответа
+        assert await review.locator(".counter").inner_text() == "5"  # прежнее число до первого удачного ответа
         await page.unroute("**/finance/queue**")
         asked.clear()
         await failing_counts(page, asked, broken=False)
         await browser.window(page, "finance").get_by_role("button", name="Обновить раздел", exact=True).click()
-        await review.locator(".counter").get_by_text("2", exact=True).wait_for()
+        await review.locator(".counter").get_by_text("6", exact=True).wait_for()
         await page.wait_for_timeout(1500)
         assert asked.count("/queue/counts") <= 4 and asked.count("/queue") <= 3, asked
     finally:

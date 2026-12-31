@@ -5,6 +5,8 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from reference_safety import download_reference
+
 MIN_QUERY, MAX_QUERY = 2, 200
 MAX_ITEMS = 50
 TIMEOUT_S = 35  # below the 40 seconds of the Hub, so the caller gets our reason
@@ -39,14 +41,15 @@ async def search(find: Find, query: str, limit: int) -> dict[str, Any]:
 
 
 def _result(row: Any) -> dict[str, Any]:
-    official = getattr(row, "provenance", None) == "official_distribution"
-    torrent_url = getattr(row, "torrent_url", None) if official else None
+    refs = download_reference({"torrent_url": getattr(row, "torrent_url", None),
+                               "magnet_uri": getattr(row, "magnet_link", None)})
+    torrent_url, magnet_uri = refs["torrent_url"], refs["magnet_uri"]
     return {
         "name": row.filename,
         **{key: getattr(row, key, None) for key in FIELDS},
         "license": "unknown",
-        "magnet_uri": None,
+        "magnet_uri": magnet_uri,
         "torrent_url": torrent_url,
-        "download_reference_status": "available" if torrent_url else "unavailable",
+        "download_reference_status": "available" if torrent_url or magnet_uri else "unavailable",
         "provenance": getattr(row, "provenance", "unverified_index"),
     }

@@ -22,8 +22,7 @@ export function rowActions(s, act) {
       if(s.primary==="unresolved") await act.loadQueue();else {s.queue=null;act.recount(s.month);preserve(s.page,act.draw);}
     },
     async classify(row,text,future) {
-      const closed=await classify(finance,row,text,future);
-      if(s.feedOn?.enabled) s.feedOn.review=Math.max(0,s.feedOn.review-closed);
+      await classify(finance,row,text,future);
       s.filters.open=s.queueFilters.open="";
       s.queue=null;act.recount(s.month);
       await act.reload();

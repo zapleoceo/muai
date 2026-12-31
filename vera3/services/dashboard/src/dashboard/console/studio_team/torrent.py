@@ -1,4 +1,4 @@
-"""Read publisher metadata through the Studio persona's own Hub grant."""
+"""Read torrent index metadata through the Studio persona's own Hub grant."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import json
 import os
 import re
 from decimal import Decimal
+from ipaddress import ip_address
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -14,56 +15,70 @@ from vera_shared.redact_view import redact_view
 
 PROFILE = "staff-torrent-search"
 TOOL = "vera__torrent__search_torrents"
-PRODUCTS = re.compile(r"\b(ubuntu|debian|libreoffice|7-zip)\b", re.I)
-DETAILS = re.compile(r"\b(?:lts|server|desktop|netinst|amd64|arm64|windows|x64|x86)\b", re.I)
-VERSION = re.compile(r"\s+(?:v|версии?\s+)?(\d+(?:\.\d+){1,3})\b", re.I)
 SIZE = re.compile(r"(\d+(?:[.,]\d+)?)\s*([kmgtкмгт](?:i|и)?[bб]|bytes?|байт)", re.I)
 MAX_SIZE = re.compile(r"(?:до|не более|не больше|at most|up to|<=|≤)\s*" + SIZE.pattern, re.I)
-HOSTS = {
-    "releases.ubuntu.com", "cdimage.debian.org", "download.documentfoundation.org",
-    "7-zip.org", "www.7-zip.org",
-}
+
+
+def _search_terms(task: str) -> str:
+    terms = MAX_SIZE.sub("", task)
+    terms = re.sub(r"^В Download Station:\s*", "", terms)
+    terms = re.sub(r"^(?:найди|нужен|нужна|нужно|find|search for)\s+", "", terms, flags=re.I)
+    return " ".join(terms.split())
 
 
 def query_for(task: str) -> str:
     if redact_view(task) != task:
         raise HTTPException(422, "Оставьте в запросе только общедоступные условия поиска")
-    product = PRODUCTS.search(task)
-    if not product:
-        words = re.findall(r"[A-Za-z0-9][A-Za-z0-9.+-]*", task)
-        if not words:
-            raise HTTPException(422, "Укажите название раздачи")
-        return " ".join(words)[:200]
-    name = product.group().lower()
-    terms = [name]
-    version = VERSION.match(task, product.end())
-    if name == "ubuntu" and version:
-        terms.append(".".join(version.group(1).split(".")[:2]))
-    elif version and name != "debian":
-        terms.append(version.group(1))
-    terms.extend(word.lower() for word in DETAILS.findall(task))
-    return " ".join(dict.fromkeys(terms))
+    query = _search_terms(task)
+    if not 2 <= len(query) <= 200 or not query.isprintable() or not any(c.isalnum() for c in query):
+        raise HTTPException(422, "Укажите от 2 до 200 печатных знаков условий поиска")
+    return query
+
+
+def public_url(value: str, *, tracker: bool = False) -> bool:
+    try:
+        uri = urlsplit(value)
+        host = (uri.hostname or "").rstrip(".")
+        port = uri.port
+        schemes = {"https", "http", "udp"} if tracker else {"https"}
+        if (uri.scheme not in schemes or uri.username or uri.password or uri.fragment
+                or uri.query or (not tracker and port not in (None, 443)) or "." not in host
+                or host.endswith((".local", ".internal", ".localhost"))):
+            return False
+        try:
+            return ip_address(host).is_global
+        except ValueError:
+            return bool(re.fullmatch(
+                r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63}", host, re.I,
+            ))
+    except ValueError:
+        return False
 
 
 def download_reference(row: dict) -> dict[str, str | None]:
     references: dict[str, str | None] = {"magnet_uri": None, "torrent_url": None}
     for key in references:
         value = row.get(key)
-        if not isinstance(value, str):
+        if (not isinstance(value, str) or redact_view(value) != value
+                or any(c.isspace() or ord(c) < 32 for c in value)):
             continue
         try:
             uri = urlsplit(value)
             if key == "magnet_uri":
                 hashes = parse_qs(uri.query).get("xt", [])
-                valid = uri.scheme == "magnet" and any(
-                    re.fullmatch(r"urn:btih:(?:[0-9a-f]{40}|[a-z2-7]{32})", h, re.I)
-                    for h in hashes
+                valid = (uri.scheme == "magnet" and not uri.netloc and not uri.path
+                         and not uri.fragment and len(hashes) == 1 and bool(
+                             re.fullmatch(r"urn:btih:(?:[0-9a-f]{40}|[a-z2-7]{32})", hashes[0], re.I)))
+                valid = valid and set(parse_qs(uri.query)) <= {"xt", "dn", "tr"}
+                valid = valid and not any(re.search(
+                    r"(?:password|secret|token|api[_-]?key|bearer)[=: %]", name, re.I,
+                ) for name in parse_qs(uri.query).get("dn", []))
+                valid = valid and all(
+                    public_url(url, tracker=True)
+                    for url in parse_qs(uri.query).get("tr", [])
                 )
             else:
-                valid = (uri.scheme == "https" and uri.netloc in HOSTS
-                         and uri.netloc == row.get("source")
-                         and not uri.query and not uri.fragment
-                         and uri.path.endswith("/" + str(row.get("name")) + ".torrent"))
+                valid = public_url(value) and uri.path.endswith(".torrent") and not uri.query
         except ValueError:
             continue
         if valid:
@@ -78,18 +93,12 @@ def byte_count(match: re.Match) -> Decimal:
 
 
 def matches(task: str, row: dict) -> bool:
-    if row.get("provenance") != "official_distribution" or row.get("source") not in HOSTS:
+    if not isinstance(row.get("name"), str):
         return False
-    name = row["name"].lower()
-    product = PRODUCTS.search(task)
-    if product and product.group().lower() not in name:
-        return False
-    if product:
-        version = VERSION.match(task, product.end())
-        if version and not re.search(r"(?<![.\d])" + re.escape(version[1]) + r"(?!\d)", name):
-            return False
-    for detail in DETAILS.findall(task):
-        if detail.lower() != "lts" and detail.lower() not in name:
+    terms = _search_terms(task)
+    name = row["name"].casefold()
+    for term in re.findall(r"[^\W_]+(?:[.+-][^\W_]+)*", terms.casefold()):
+        if not re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w|\.\d)", name):
             return False
     if SIZE.search(task) and row.get("size") is None:
         return False

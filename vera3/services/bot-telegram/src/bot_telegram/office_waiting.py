@@ -1,9 +1,10 @@
-"""One Telegram message to the owner about Office cards that nobody takes."""
+"""Ask the Office for help before escalating unattended cards to the owner."""
 from __future__ import annotations
 
 import asyncio
 import logging
 from datetime import datetime, timedelta
+from hashlib import sha256
 from html import escape
 from typing import Any
 
@@ -33,6 +34,7 @@ log = logging.getLogger(__name__)
 KIND = "office_tg_waiting"
 # Also the pause before the very first message, so that the pool can take the old cards.
 INTERVAL = timedelta(hours=2)
+GRACE = timedelta(minutes=30)
 SHOWN = 5
 PASS_S = 300
 
@@ -72,6 +74,36 @@ async def _remind_condition_owner(db: AsyncSession, room: str, card: WaitingCard
                       body="Срок контроля истёк. Подтверди выполнение внешнего условия или обнови ожидание.")
 
 
+async def _escalations(db: AsyncSession, item: Item, cards: list[WaitingCard],
+                       now: datetime) -> list[WaitingCard]:
+    """The Room requests and their deadline commit together under the existing state lock."""
+    pending = dict(item.body.get("pending", {}))
+    due = []
+    for card in cards:
+        key = sha256(f"{card.task_id}:{card.fence}:{card.since.isoformat()}".encode()).hexdigest()
+        previous = pending.get(card.task_id)
+        if previous and previous["key"] == key:
+            if now >= datetime.fromisoformat(previous["due"]):
+                due.append(card)
+                del pending[card.task_id]
+            continue
+        for recipient in ("dot", "claude-duet"):
+            mid = f"waiting-review:{key}:{recipient}"
+            if not await db.scalar(select(Message.id).where(Message.room == item.id, Message.message_id == mid)):
+                await add_message(db, room=item.id, message_id=mid, from_agent="watchdog",
+                                  task_id=card.task_id, to_agent=recipient, status="request",
+                                  body="Задачу никто не берёт. DOT и Дуэт, проверьте причину, договоритесь, "
+                                       "кто продолжит, и запишите следующий шаг в карточке. Не дублируйте работу.")
+        pending[card.task_id] = {"key": key, "due": (now + GRACE).isoformat()}
+    if pending:
+        live = set(await db.scalars(select(Task.task_id).where(
+            Task.room == item.id, Task.task_id.in_(list(pending)), Task.status.not_in(FINAL_STATUSES))))
+        pending = {key: value for key, value in pending.items() if key in live}
+    if pending != item.body.get("pending", {}):
+        item.body = {**item.body, "pending": pending}
+    return due
+
+
 async def _announce(now: datetime) -> bool:
     """The cards are marked as announced together with the message about them."""
     room = office_room()
@@ -91,6 +123,7 @@ async def _announce(now: datetime) -> bool:
                 await _remind_condition_owner(db, room, card, now)
         # Personal cards have their own line, see dashboard.personal_watch.
         fresh = [card for card in fresh if card.external_wait is None and not card.private]
+        fresh = await _escalations(db, item, fresh, now)
         if not fresh:
             if after != item.body.get(cursor, ""):
                 item.body = {**item.body, cursor: after}
@@ -115,6 +148,6 @@ async def waiting_loop() -> None:
     while True:
         try:
             await post_waiting(utc_naive_now())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate each pass without logging message contents
             log.warning("Office waiting pass failed: %s", type(exc).__name__)
         await asyncio.sleep(PASS_S)
