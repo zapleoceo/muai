@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from vera_shared.office.request_terms import from_owner, is_question
 from vera_shared.projects.rules import (
     VALID_PROJECTS,
     github_mail_project,
@@ -46,7 +47,11 @@ def postprocess_triage(
     project = project_key(str(parsed.get("project") or "")) or "other"
     if is_github_notification(source, metadata):
         project = github_mail_project(github_subject_repo(metadata), project)
-    if source == "vera_chat" and (metadata or {}).get("role") == "user":
+    if (
+        source == "vera_chat" and metadata and metadata.get("private") is True
+        and from_owner(source, metadata) and metadata.get("chat_id") == metadata.get("sender_id")
+        and is_question(content)
+    ):
         explicit = project_from_query(content)
         if explicit:
             project = explicit

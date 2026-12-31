@@ -11,7 +11,7 @@ from vera_shared.db.engine import get_session
 from vera_shared.db.models import EventRow
 from vera_shared.db.models_room import RoomTaskRow
 from vera_shared.office.owner_task import CONSOLE, _edited
-from vera_shared.office.request_terms import from_owner
+from vera_shared.office.request_terms import from_owner, is_question
 from vera_shared.redact_view import redact_view
 from vera_shared.room.source_kind import SERVICE
 from vera_shared.room.task_events import record_event
@@ -23,16 +23,11 @@ REVIEW = (
     "Если его нет или нужна правка, напиши полный ответ в owner_result. "
     "Бот обновит то же сообщение. Отдельно в Telegram не отправляй."
 )
-_QUESTION = re.compile(
-    r"[?？]|^(?:(?:вера|скажи|подскажи|пожалуйста)[, :!—-]+)*"
-    r"(?:сколько|когда|где|зачем|почему|откуда|чем|кто|кому|кого|како[йея]|какие|как|"
-    r"что|чи|скільки|коли|де|хто|які|what|why|where|how|when|who|which)\b", re.I)
 _WORK = re.compile(r"\b(?:it[ -]?step|ит степ|sinos|sinhrm|sintegrum)\b", re.I)
 
 
 def question(text: str) -> bool:
-    text = text.strip()
-    return bool(_QUESTION.search(text) and not _WORK.search(text) and not text.startswith("/"))
+    return is_question(text) and not _WORK.search(text)
 
 
 def target(source: str, meta: dict[str, Any] | None) -> int | None:
