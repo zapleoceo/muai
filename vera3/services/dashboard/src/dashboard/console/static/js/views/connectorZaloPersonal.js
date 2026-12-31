@@ -39,9 +39,10 @@ export function personalZaloDetails(s, view) {
     view.saved(PERSONAL_ZALO, await api.zaloPersonal(action).then(done[action], () => failed[action]));
   }
   const lost = s.state === "expired" || (!s.linked && s.state !== "unknown");
+  const warning = note("Подключение неофициальное. " + risk);
   return {
     body:[h("p", {}, s.delivery_error ? "Доставка в Веру задерживается. Приёмник повторит сам." : hints[s.state] || hints.unknown),
-      refusedNote(s), deviceFacts(s), note("Подключение неофициальное. " + risk)],
+      refusedNote(s), !s.linked && warning], details:[deviceFacts(s), s.linked && warning],
     actions:[lost && button("Подключить личный Zalo", () => view.edit(PERSONAL_ZALO, s), "primary"),
       s.state === "replaced" && button("Подключить сейчас", () => run("start"), "primary")],
     danger:s.linked && {title:"Отключить личный Zalo?", run:() => run("revoke"),

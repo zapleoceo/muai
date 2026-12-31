@@ -4,21 +4,38 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 from contextlib import suppress
 from typing import Any
 
 from vera_shared.instagram import client, transport
 
+log = logging.getLogger(__name__)
+
 HINTS = {
-    "challenge": "Откройте Instagram и пройдите проверку, затем повторите вход в Пульте.",
-    "two_factor": "Введите код подтверждения Instagram и повторите вход.",
-    "expired": "Войдите в Instagram заново в Пульте.",
+    "challenge": "Instagram просит проверку. Пройдите её на instagram.com и вставьте cookies заново.",
+    "expired": "Instagram закрыл этот вход. Вставьте свежие cookies.",
+    "refused": "Instagram не принял cookies. Скопируйте sessionid заново и повторите.",
     "error": "Instagram не подтвердил операцию. Проверьте результат перед повтором.",
 }
+_SESSION = re.compile(r"(?:sessionid.*?|^\W*)(\d+(?:%3A|:)[\w%:.-]{20,})", re.DOTALL)
+
+
+def session_id(text: str) -> str:
+    """Значение `sessionid` из вставленного: оно само, строка cookies или выгрузка расширения браузера."""
+    with suppress(ValueError, TypeError, AttributeError):
+        rows = json.loads(text)
+        if isinstance(rows, list):
+            text = next((str(row["value"]) for row in rows if row.get("name") == "sessionid"), "")
+    found = _SESSION.search(text)
+    return found[1].replace(":", "%3A") if found else ""
 
 
 def public(data: dict) -> dict:
     state = data.get("state", "new")
+    if state != "connected" and state not in HINTS:
+        state = "new"
     return {"state": state, "linked": state == "connected", "hint": HINTS.get(state, "")}
 
 
@@ -45,21 +62,18 @@ def _run(action: str, args: dict[str, Any], data: dict) -> tuple[dict, dict | No
     if action != "login" and data.get("state") != "connected":
         return {"error": "Instagram needs owner login", **public(data)}, None
     settings = data.get("settings")
-    if action == "login" and args.get("username") != data.get("username"):
-        settings = None
+    if action == "login":
+        # Устройство остаётся прежним, пока подключают тот же аккаунт.
+        known = ((settings or {}).get("authorization_data") or {}).get("ds_user_id")
+        settings = settings if known and args["sessionid"].startswith(f"{known}%3A") else None
     cl = client.build(settings)
     try:
         if action == "login":
-            if not cl.login(
-                args["username"], args["password"], verification_code=args.get("code", "")
-            ):
-                raise ValueError("Login was not confirmed")
-            data = {
-                "state": "connected",
-                "settings": cl.get_settings(),
-                "username": args["username"],
-            }
-            return public(data), data
+            cl.login_by_sessionid(args["sessionid"])
+            fresh = {"state": "connected", "settings": cl.get_settings()}
+            # Имя профиля Instagram отдаёт и по чужой сессии: вход подтверждает только чтение постов.
+            transport.execute(cl, fresh["settings"], "posts", {"amount": 1})
+            return public(fresh), fresh
         result = transport.execute(cl, data["settings"], action, args)
         data["settings"] = cl.get_settings()
         return result, data
@@ -70,20 +84,19 @@ def _run(action: str, args: dict[str, Any], data: dict) -> tuple[dict, dict | No
             if isinstance(exc, client.OwnerChallenge)
             or "Challenge" in name
             or "Checkpoint" in name
-            else "two_factor"
-            if "TwoFactor" in name
+            else "refused"
+            if action == "login"
             else "expired"
             if "LoginRequired" in name
             else "error"
         )
         updated = None
-        if state != "error" or action == "login":
-            updated = {
-                "state": state,
-                "settings": cl.get_settings(),
-                "username": args.get("username", data.get("username")),
-            }
-        return {"error": HINTS[state], **public({"state": state})}, updated
+        if action == "login":
+            # Неудачная попытка не стирает работающее подключение.
+            updated = None if data.get("state") == "connected" else {**data, "state": state}
+        elif state != "error":
+            updated = {"state": state, "settings": cl.get_settings()}
+        return {"error": HINTS[state], "reason": name, **public({"state": state})}, updated
 
 
 async def run(action: str, args: dict[str, Any] | None = None) -> dict:
@@ -111,7 +124,10 @@ async def run(action: str, args: dict[str, Any] | None = None) -> dict:
             reply = json.loads(output)
             if reply["session"] is not None:
                 store.save(reply["session"])
-            return reply["result"]
+            result = reply["result"]
+            if reason := result.pop("reason", None):
+                log.warning("instagram %s: %s", action, reason)
+            return result
     finally:
         if process.returncode is None:
             with suppress(ProcessLookupError):

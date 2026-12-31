@@ -8,11 +8,13 @@ import { plural } from "../ui.js";
 import { facts, statusMark } from "./connectorRow.js";
 import { agentForm, hubNeedsSetup, hubStatus, hubSwitch, loginButton, openHubConnector, rotateHubToken } from "./vera-hub-edit.js";
 
-/** Доступ к сервису стоит строкой в «Моих аккаунтах», его сервер — внутри той же карточки. */
-const ACCOUNTS = ["vera/threads", "vera/instagram"];
+/** Один сервис — одна строка: он стоит в «Моих аккаунтах», его сервер — внутри той же карточки. */
+export const SERVER_OF = {threads:"vera/threads", instagram:"vera/instagram", telegram:"personal/telegram",
+  gmail:"personal/google", sites:"vera/cloudflare"};
+const ACCOUNTS = Object.values(SERVER_OF);
 
 function checkButton(item, reload) {
-  const check = button("Проверить сейчас", async () => {
+  const check = button("Проверить сервер", async () => {
     check.disabled = true;
     try {
       await api.hubCheck(item.project, item.slug);
@@ -33,9 +35,8 @@ function client(row, reload, open) {
 
 export function hubServers(ctx, page) {
   let version = 0, groups = [], agents, message = "Проверяем серверы…";
-  const hub = {refresh, message:() => message, groups:() => groups.map(({title, rows}) => ({title,
-    items:rows.filter(row => !ACCOUNTS.includes(row.id)).map(server).sort(byStatus)}))
-    .sort((a, b) => Number(!broken(a)) - Number(!broken(b))),
+  const hub = {refresh, message:() => message, items:() => groups.flatMap(group => group.rows)
+    .filter(row => !ACCOUNTS.includes(row.id)).map(server).sort(byStatus),
   server(id) {
     const row = groups.flatMap(group => group.rows).find(item => item.id === id);
     return row && server(row);
@@ -46,8 +47,6 @@ export function hubServers(ctx, page) {
       ? h("ul", {class:"cn-list", "aria-label":"Внешние агенты"}, ...agents.map(row => client(row, refresh, ctx.open)))
       : h("p", {}, "Клиенты Хаба не загрузились. Обновите раздел."),
     box("toolbar", button("Добавить агента", () => agentForm(null, name => { void refresh(); ctx.open("agent-access", {name}); }), "primary"))], true)})};
-  const broken = group => ["login", "down"].includes(group.items[0]?.status);
-
   function server(item) {
     const [status, text] = hubStatus(item), login = status === "login" && item.login && item.row_id;
     const tools = item.tools == null ? "Сервер MCP" : item.tools + " " + plural(item.tools, "инструмент", "инструмента", "инструментов");
@@ -65,7 +64,8 @@ export function hubServers(ctx, page) {
     if (action) action.setAttribute("aria-label", "Войти: " + item.title);
     return {key:item.id, art:/календар|calendar/i.test(item.title) ? "calendar" : item.slug, title:item.title, status, action, owner:hub, details, reason:item.error || text,
       sub:status === "down" ? (item.last_ok_at ? "Работал " + stamp(item.last_ok_at) : "Нет ответа")
-        : status === "checking" || (status === "login" && !item.login) ? text : tools,
+        : status === "checking" || (status === "login" && !item.login) ? text
+          : tools + (item.category === "Без категории" ? "" : " · " + item.category),
       draw:body => patchChildren(body, [statusMark(status),
         status === "down" ? h("p", {class:"error"}, item.error || text) : text !== STATUS[status] && h("p", {}, text),
         ...details()].filter(Boolean), true)};

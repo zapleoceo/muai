@@ -11,8 +11,13 @@ const ART = {
 
 export const note = text => h("p", {class:"muted"}, text);
 export const statusMark = (status, text = STATUS[status]) => h("span", {class:"cn-status", "data-status":status}, text);
-export const facts = pairs => h("dl", {class:"facts"},
+export const facts = pairs => pairs.length > 0 && h("dl", {class:"facts"},
   ...pairs.flatMap(([name, value]) => [h("dt", {}, name), h("dd", {}, value)]));
+/** Технические сведения одинаково свёрнуты в конце любой карточки; раскрыты, когда сбой именно там. */
+export function more(nodes, open = false) {
+  const shown = nodes.filter(Boolean);
+  return shown.length > 0 && h("details", {class:"cn-more", open}, h("summary", {}, "Подробнее"), h("div", {class:"stack"}, ...shown));
+}
 /** Вопрос перед отключением. Кнопки передаёт вызывающий: отмена, затем подтверждение. */
 export const question = (title, text, ...buttons) => h("div", {class:"connector-confirm", role:"group", "aria-label":title},
   h("strong", {}, title), note(text), box("toolbar", ...buttons));

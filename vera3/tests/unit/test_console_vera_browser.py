@@ -566,7 +566,7 @@ async def test_hub_connector_browser_login(served, chromium, width):
     page, problems = await open_console(chromium, served, width)
     base = {"project": "vera", "transport": "http", "enabled": True, "personal_hub": True, "auth_kind": "oauth",
             "login": True, "timeout_s": 30, "max_concurrency": 4, "url": "https://mcp.example/mcp"}
-    rows = [{**base, "id": 7, "slug": "cloudflare", "title": "Cloudflare", "state": "no_secret",
+    rows = [{**base, "id": 7, "slug": "tracker", "title": "Трекер", "state": "no_secret",
              "has_secret": False, "error": "нужно войти заново"},
             {**base, "id": 8, "slug": "keyed", "title": "С ключом", "state": "ok", "auth_kind": "bearer",
              "login": False, "has_secret": True, "error": ""}]
@@ -585,7 +585,7 @@ async def test_hub_connector_browser_login(served, chromium, width):
         await hub_status_of(page, rows)
         await go(page, "office", "connectors")
         view = office_pane(page, "connectors")
-        await view.locator("[data-key='vera/cloudflare']").get_by_text("Нужен вход", exact=True).wait_for()
+        await view.locator("[data-key='vera/tracker']").get_by_text("Нужен вход", exact=True).wait_for()
         login = view.locator("[data-section='hub']").get_by_role("button", name=re.compile("^Войти"))
         assert await login.count() == 1  # только у коннектора со входом
         await shot(page, f"hub-login-{width}")
@@ -595,7 +595,7 @@ async def test_hub_connector_browser_login(served, chromium, width):
         tab = await opened.value
         await tab.wait_for_url("**/mark.svg?login")
         assert asked == [{"id": 7}] and await tab.evaluate("opener === null")
-        dialog = await open_connector(page, "vera/cloudflare")
+        dialog = await open_connector(page, "vera/tracker")
         await dialog.get_by_text("Нужно войти заново", exact=True).wait_for()
         await dialog.get_by_role("button", name="Войти через браузер", exact=True).wait_for()
         await dialog.get_by_role("button", name="Настроить", exact=True).click()

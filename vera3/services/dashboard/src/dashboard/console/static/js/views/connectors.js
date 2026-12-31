@@ -71,9 +71,9 @@ export function connectorSources(page, list) {
     const key = rowKey(s), status = statusOf(s), title = TITLES[s.key] || s.title;
     return {key, art:s.key, title, status, sub:essence(s), owner:view,
       action:status === "login" && loginLink(s, view, title),
-      draw(body) {
+      draw(body, server) {
         // Открытую форму не пересобираем: в ней набранное.
-        if (!view.editing) return preserve(body, () => fill(body, ...connectorDetails(s, view)));
+        if (!view.editing) return preserve(body, () => fill(body, ...connectorDetails(s, view, server)));
         if (!view.editing.form.isConnected) body.replaceChildren(view.editing.form);
       }};
   });

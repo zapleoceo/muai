@@ -13,6 +13,9 @@ from vera_hub.instagram_mcp import InstagramConnector
 from vera_shared.instagram import client, service, store
 
 
+SESSION = "42%3Aprivate-session-value%3A7"
+
+
 @pytest.fixture
 def provider(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "ROOT", tmp_path)
@@ -22,7 +25,7 @@ def provider(tmp_path, monkeypatch):
         "authorization_data": {"ds_user_id": "42"},
         "cookies": {"sessionid": "private-session"},
     }
-    cl.login.return_value = True
+    cl.user_medias_v1.return_value = []
     monkeypatch.setattr(client, "build", Mock(return_value=cl))
 
     async def communicate(payload: bytes) -> tuple[bytes, None]:
@@ -38,11 +41,7 @@ def provider(tmp_path, monkeypatch):
 
 
 async def connected() -> None:
-    assert (
-        await service.run(
-            "login", {"username": "owner", "password": "private-password"}
-        )
-    )["state"] == "connected"
+    assert (await service.run("login", {"sessionid": SESSION}))["state"] == "connected"
 
 
 @pytest.mark.asyncio
@@ -50,9 +49,10 @@ async def test_login_persists_only_encrypted_session_and_restores_owner(provider
     await connected()
     raw = (store.ROOT / "session").read_text()
     assert all(
-        secret not in raw for secret in ["private-session", "private-password", "owner"]
+        secret not in raw for secret in ["private-session", SESSION]
     )
-    assert "password" not in store.load()
+    provider.login_by_sessionid.assert_called_once_with(SESSION)
+    provider.user_medias_v1.reset_mock()
     assert (store.ROOT / "session").stat().st_mode & 0o777 == 0o600
     provider.user_medias_v1.return_value = [
         SimpleNamespace(
@@ -155,7 +155,6 @@ async def test_publish_once_without_extra_confirmation_and_removes_image(provide
     [
         (client.OwnerChallenge, "challenge"),
         (type("ChallengeRequired", (Exception,), {}), "challenge"),
-        (type("TwoFactorRequired", (Exception,), {}), "two_factor"),
         (type("LoginRequired", (Exception,), {}), "expired"),
     ],
 )
@@ -163,12 +162,28 @@ async def test_challenge_stops_operations_without_leaking_secrets(
     provider, error, state
 ):
     await connected()
+    provider.user_medias_v1.reset_mock()
     provider.user_medias_v1.side_effect = error("private-password private-session")
     result = await service.run("posts")
     assert result["state"] == state
     assert "private-" not in json.dumps(result)
     await service.run("posts")
     assert provider.user_medias_v1.call_count == 1
+
+
+@pytest.mark.parametrize("text", [
+    SESSION, f"  {SESSION}\n", SESSION.replace("%3A", ":"), f'"{SESSION}"',
+    f"csrftoken=1:abcdefghijklmnopqrstuvwxyz; ds_user_id=42; sessionid={SESSION}; rur=x",
+    json.dumps([{"name": "ds_user_id", "value": "42"}, {"name": "sessionid", "value": SESSION}]),
+    json.dumps([{"domain": ".instagram.com", "expirationDate": 1830000000.5, "value": SESSION, "name": "sessionid"}]),
+])
+def test_session_id_is_found_in_anything_the_owner_copies(text):
+    assert service.session_id(text) == SESSION
+
+
+@pytest.mark.parametrize("text", ["", "sessionid", "csrftoken=private; ds_user_id=42", "42%3Ashort"])
+def test_text_without_a_session_is_refused(text):
+    assert service.session_id(text) == ""
 
 
 @pytest.mark.asyncio
@@ -198,7 +213,7 @@ async def test_mcp_catalog_and_validation_do_not_offer_login(provider):
         ("publish_photo", {"path": "/etc/passwd"}),
     ]:
         assert (await connector.call_tool(name, args, {}))["isError"]
-    provider.login.assert_not_called()
+    provider.login_by_sessionid.assert_not_called()
     await connected()
     provider.user_medias_v1.return_value = []
     result = await connector.handle(

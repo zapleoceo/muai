@@ -1,7 +1,7 @@
 /** Только OA. Личный вход: connectorZaloPersonal.js. */
 import { api } from "../api.js";
 import { box, button, h } from "../kit.js";
-import { note } from "./connectorRow.js";
+import { facts, note } from "./connectorRow.js";
 
 const link = (title, href) => h("a", {href, target:"_blank", rel:"noreferrer noopener"}, title);
 const issues = {
@@ -32,13 +32,13 @@ export function zaloDetails(s, view) {
     const usable = s.stored && !["expired", "unknown"].includes(s.state);
     if (s.ready) actions.push(usable && start("Проверить доступ", "check"),
       start(s.stored || s.state === "expired" ? "Переподключить OA" : "Подключить OA", "connect", usable ? "plain" : "primary"));
-    if (s.stored) actions.push(start("Отозвать в Вере", "revoke", "plain danger"));
+    if (s.stored) actions.push(start("Отключить", "revoke", "plain danger"));
   }
-  return {actions, body:[h("p", {}, hint),
-    note("Только проверка доступа. Сообщения не загружаются и не отправляются. " + (s.personal === "separate"
+  const scope = note("Только проверка доступа. Сообщения не загружаются и не отправляются. " + (s.personal === "separate"
       ? "Личные чаты подключаются отдельно, в строке «Личный Zalo»."
-      : "Личные чаты подключить нельзя: вход через Zalo Social не открывает переписку.")),
-    s.last_seen && note("Последняя успешная проверка · " + new Date(s.last_seen).toLocaleString("ru-RU"))]};
+      : "Личные чаты подключить нельзя: вход через Zalo Social не открывает переписку."));
+  return {actions, body:[h("p", {}, hint), !s.stored && scope], details:[s.stored && scope,
+    facts(s.last_seen ? [["Последняя проверка", new Date(s.last_seen).toLocaleString("ru-RU")]] : [])]};
 }
 
 function guide(input) {
@@ -54,8 +54,8 @@ function guide(input) {
 export function zaloForm(view) {
   const {mode, row} = view.editing;
   const connect = mode === "connect", revoke = mode === "revoke";
-  const title = revoke ? "Отозвать доступ к OA в Вере?" : connect ? "Подключение Zalo OA" : "Проверка доступа к Zalo OA";
-  const label = revoke ? "Подтвердить отзыв" : connect ? "Проверить и сохранить" : "Проверить сейчас";
+  const title = revoke ? "Отключить Zalo OA?" : connect ? "Подключение Zalo OA" : "Проверка доступа к Zalo OA";
+  const label = revoke ? "Подтвердить отключение" : connect ? "Проверить и сохранить" : "Проверить сейчас";
   const input = h("input", {type:"password", autocomplete:"off", spellcheck:false, required:true, maxLength:4096});
   const submit = h("button", {type:"submit", class:revoke ? "plain danger" : "primary"}, label);
   const cancel = button("Отмена", () => { input.value = ""; view.edit(null); }, "plain");

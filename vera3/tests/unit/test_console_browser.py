@@ -349,11 +349,6 @@ async def test_listener_devices(served, chromium, sqlite_db, width):
     async def close():
         await office.get_by_role("button", name="Закрыть карточку").click()
 
-    for key, texts in (("gmail", ("Облако", "Google API")), ("telegram", ("Сервер", "Telegram MTProto"))):
-        card = await open_connector(page, key)
-        for text in texts:
-            await card.get_by_text(text, exact=True).wait_for()
-        await close()
     await section.get_by_text("Нет привязки к пульту", exact=True).wait_for()
     first, second = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
 
@@ -367,7 +362,7 @@ async def test_listener_devices(served, chromium, sqlite_db, width):
         await panel.get_by_text("Ждём сигнал.", exact=True).wait_for()
         reply = await page.request.post(served + "/console/listener/signal", data=proof(key))
         assert reply.status == 204
-        await panel.get_by_text("Проверить статус").click()
+        await panel.get_by_role("button", name="Проверить", exact=True).click()
         await panel.get_by_text("Ждём сигнал.", exact=True).wait_for(state="detached")
 
     card = await open_connector(page, "listener")
@@ -380,6 +375,7 @@ async def test_listener_devices(served, chromium, sqlite_db, width):
     assert len(set(await cards.locator("b").all_text_contents())) == 2
     selected = await cards.first.get_attribute("data-key")
     card = await open_connector(page, selected)
+    await card.get_by_text("Подробнее", exact=True).click()
     await card.get_by_text("Подтверждено владельцем").wait_for()
     assert await section.evaluate("el => el.scrollWidth <= el.clientWidth")
     assert await card.evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -388,8 +384,8 @@ async def test_listener_devices(served, chromium, sqlite_db, width):
     await card.get_by_label("Имя устройства").fill("Office")
     await card.get_by_text("Сохранить название").click()
     await panel.get_by_role("heading", name="Listener · Office").wait_for()
-    await card.get_by_role("button", name="Отключить от пульта").click()
-    await card.locator("form").get_by_role("button", name="Отключить от пульта").click()
+    await card.get_by_role("button", name="Отключить", exact=True).click()
+    await card.locator("form").get_by_role("button", name="Отключить", exact=True).click()
     await card.locator(".cn-status").get_by_text("Выключен", exact=True).wait_for()
     assert await cards.get_by_text("Подключён", exact=True).count() == 1
     await card.get_by_text("Переподключить").click()
@@ -2008,14 +2004,14 @@ async def test_broker_and_vera_data(served, chromium, monkeypatch, width):
                 await content.get_by_text("Нужен повторный вход", exact=True).wait_for()
     screen = view(page, "connectors")
     await go(page, "office", "connectors")
-    await screen.get_by_role("heading", name="Демо", exact=True).wait_for()
+    await screen.get_by_text("Демо", exact=False).first.wait_for()
     await screen.get_by_text("Ещё нет проверки", exact=True).wait_for()
     await screen.get_by_text("Нужен ключ", exact=True).wait_for()
     office = window(page, "office")
     close = office.get_by_role("button", name="Закрыть карточку")
     for key, checks in (("Demo-Site/demo", 1), ("Demo-Site/demo-y", 0)):
         card = await open_connector(page, key)
-        assert await card.get_by_role("button", name="Проверить сейчас").count() == checks
+        assert await card.get_by_role("button", name="Проверить сервер").count() == checks
         await close.click()
     await screen.get_by_role("button", name="Добавить сервер").click()
     await page.get_by_text("Новый сервер", exact=True).wait_for()

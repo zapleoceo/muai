@@ -75,7 +75,7 @@ async def test_oa_lifecycle(served, chromium, monkeypatch, width):
     await click("Проверить сейчас")
     await status.get_by_text("Подключён", exact=True).wait_for()
     now += timedelta(hours=26)
-    await click("Проверить статус")
+    await click("Проверить")
     await status.get_by_text("Нужен вход", exact=True).wait_for()
     assert not await panel.get_by_text("Проверить доступ", exact=True).count()
     dummy = "fixture-" + "b" * 35
@@ -83,11 +83,11 @@ async def test_oa_lifecycle(served, chromium, monkeypatch, width):
     await fill()
     await click("Проверить и сохранить")
     await status.get_by_text("Подключён", exact=True).wait_for()
-    await click("Отозвать в Вере")
+    await click("Отключить")
     await click("Отмена")
     await status.get_by_text("Подключён", exact=True).wait_for()
-    await click("Отозвать в Вере")
-    await click("Подтвердить отзыв")
+    await click("Отключить")
+    await click("Подтвердить отключение")
     await status.get_by_text("Выключен", exact=True).wait_for()
     assert not (await oa.zalo_summary())["stored"]
     assert not outcomes and not errors

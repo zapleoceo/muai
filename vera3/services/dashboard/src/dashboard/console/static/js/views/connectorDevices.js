@@ -2,15 +2,8 @@ import { api } from "../api.js";
 import { box, button, h } from "../kit.js";
 import { facts, note } from "./connectorRow.js";
 
-const origins = {
-  gmail:["Облако", "Google API"], slack:["Облако", "Slack Web API"],
-  telegram:["Сервер", "Telegram MTProto"], whatsapp:["Сервер", "Связанное устройство WhatsApp"],
-  zalo_personal:["Сервер", "Неофициальный клиент zca-js"],
-};
-
 export function deviceFacts(s) {
-  const [place, source] = origins[s.key] || [s.name || "Без привязки", "Клиент Listener"];
-  const rows = [["Устройство", place], ["Источник", source]];
+  const rows = [];
   const receiver = ["whatsapp", "zalo_personal"].includes(s.key);
   if (receiver && s.server && s.state !== "unknown") {
     rows.push(["Передано Вере", s.delivered], ["В очереди", s.pending]);
@@ -18,13 +11,13 @@ export function deviceFacts(s) {
     if (s.latest) rows.push(["Самое новое сообщение", new Date(s.latest).toLocaleString("ru-RU")]);
   }
   if (s.key === "listener") {
-    rows.push(["Доверие", !s.id ? "Устройство не подтверждено" : s.trusted ? "Подтверждено владельцем" : s.state === "inactive"
+    rows.push(["Устройство", s.name || "Без привязки"], ["Доверие", !s.id ? "Устройство не подтверждено" : s.trusted ? "Подтверждено владельцем" : s.state === "inactive"
       ? "Отозвано" : "Нет подтверждённого сигнала"]);
     if (s.os) rows.push(["Система",s.os]);
     if (s.model) rows.push(["Модель",s.model]);
     if (s.client) rows.push(["Версия клиента",s.client]);
   }
-  if (s.last_seen) rows.push([s.key === "listener" ? "Последний сигнал" : receiver ? "Последняя связь" : "Последний опрос",
+  if (s.last_seen) rows.push(["Последняя связь",
     new Date(s.last_seen).toLocaleString("ru-RU")]);
   return facts(rows);
 }
@@ -34,7 +27,7 @@ export function deviceActions(s, view) {
   const add = button("Добавить ещё Listener", () => view.edit("approve"), "plain");
   if (!s.id) return {actions:s.state === "unknown" ? [] : [edit("Подтвердить устройство", "approve", "primary")]};
   return {actions:s.state === "inactive" ? [edit("Переподключить", "approve", "primary"), edit("Переименовать", "rename"), add]
-    : [edit("Переименовать", "rename"), add, edit("Отключить от пульта", "disable", "plain danger")]};
+    : [edit("Переименовать", "rename"), add, edit("Отключить", "disable", "plain danger")]};
 }
 
 export function deviceForm(view) {
@@ -42,7 +35,7 @@ export function deviceForm(view) {
   const approve = mode === "approve", disable = mode === "disable";
   const input = (value = "", required = true) => h("input", {value, required, maxLength:40, autocomplete:"off"});
   const name = input(row?.name), model = input(row?.model, false), code = input();
-  const title = disable ? "Отключить от пульта" : approve ? "Подтвердить устройство" : "Сохранить название";
+  const title = disable ? "Отключить" : approve ? "Подтвердить устройство" : "Сохранить название";
   const submit = h("button", {type:"submit", class:disable ? "plain danger" : "primary"}, title);
   const cancel = button("Отмена", () => view.edit(null), "plain");
   const error = h("p", {role:"alert", class:"error"});

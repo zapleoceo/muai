@@ -3,7 +3,7 @@ import { connectorLabel, connectorStatus } from "../connector-states.js";
 import { box, button, h, icon } from "../kit.js";
 import { deviceActions, deviceFacts } from "./connectorDevices.js";
 import { gmailMailboxes } from "./connectorGmail.js";
-import { note, question, statusMark } from "./connectorRow.js";
+import { more, note, question, statusMark } from "./connectorRow.js";
 import { telegramAccounts } from "./connectorTelegram.js";
 import { refusedNote, whatsappAccounts } from "./connectorWhatsApp.js";
 import { zaloDetails } from "./connectorZalo.js";
@@ -87,7 +87,7 @@ function catalogDetails(s, view) {
   }
   const text = hint(s);
   return {actions, body:[text && h("p", {}, text), s.key === "whatsapp" && refusedNote(s),
-    s.mailboxes?.length > 0 && gmailMailboxes(s, view), deviceFacts(s)],
+    s.mailboxes?.length > 0 && gmailMailboxes(s, view)], details:[deviceFacts(s)],
   danger:s.disconnect && {title:"Отключить " + s.title + "?", run:() => view.stop(s),
     text:"Все активные подключения в Вере (" + s.active + ") будут выключены. История сохранится. Доступ у провайдера не отзывается." +
       (s.key === "slack" ? " Серверный доступ Slack, если он задан отдельно, сохранится." : "")}};
@@ -98,23 +98,26 @@ function detailsOf(s, view) {
   if (s.key === PERSONAL_ZALO) return personalZaloDetails(s, view);
   if (s.key === "telegram" && s.accounts?.length) return telegramAccounts(s, view);
   if (s.key === "whatsapp" && s.accounts?.length) return whatsappAccounts(s, view);
-  if (s.key === "listener") return {body:[h("p", {}, hint(s)), deviceFacts(s)], ...deviceActions(s, view)};
+  if (s.key === "listener") return {body:[h("p", {}, hint(s))], details:[deviceFacts(s)], ...deviceActions(s, view)};
   return catalogDetails(s, view);
 }
 
-/** @returns {Node[]} состояние, итог последнего действия, содержимое и кнопки */
-export function connectorDetails(s, view) {
-  const {body, actions = [], danger} = detailsOf(s, view);
+/** Порядок один для всех: состояние, итог последнего действия, суть, кнопки, «Подробнее».
+ * @param server узлы сервера для агентов, если он есть; fault и status — его сбой
+ * @returns {Node[]} */
+export function connectorDetails(s, view, server) {
+  const {body, details = [], actions = [], danger} = detailsOf(s, view);
   const key = s.id ? s.key + "-" + s.id : s.key, pending = view.pending === key;
   const off = {disabled:view.busy}, status = statusOf(s), risky = actions.filter(node => node?.classList?.contains("danger"));
-  const label = connectorLabel(s.state), plain = status === "ok" && s.state !== "online" || status === "off" && s.state !== "unlisted" && s.state !== "unsupported";
-  return [statusMark(status), !plain && h("p", {}, label + "."),
+  const label = connectorLabel(s.state), plain = status === "unknown" || status === "ok" && s.state !== "online" || status === "off" && s.state !== "unlisted" && s.state !== "unsupported";
+  return [statusMark(server?.status ?? status), server?.fault, !plain && h("p", {}, label + "."),
     view.message && h("p", {role:"status", class:"connector-notice"}, view.message), ...body,
     pending && note("Завершите вход в открытой вкладке. Если отказались или срок истёк, начните заново. Существующий доступ сохранится."),
     danger && view.confirming === key
       ? question(danger.title, danger.text, Object.assign(button("Отмена", () => view.confirm(null), "plain"), off),
         Object.assign(button("Подтвердить отключение", danger.run, "plain danger"), off))
       : box("toolbar", ...actions.filter(node => !risky.includes(node)),
-        button(pending ? "Продолжить проверку" : "Проверить статус", () => view.check(key), pending ? "primary" : "plain"),
-        ...risky, danger && button("Отключить", () => view.confirm(key), "plain danger"))];
+        button(pending ? "Продолжить проверку" : "Проверить", () => view.check(key), pending ? "primary" : "plain"),
+        ...risky, danger && button("Отключить", () => view.confirm(key), "plain danger")),
+    more([...details, ...(server?.details ?? [])], Boolean(server?.fault))];
 }
