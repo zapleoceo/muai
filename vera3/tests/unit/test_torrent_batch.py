@@ -123,7 +123,7 @@ async def test_one_candidate_with_reference_and_no_unverified_download(monkeypat
 @pytest.mark.asyncio
 async def test_unavailable_addresses_are_null(monkeypatch):
     monkeypatch.setattr(torrent_batch.agent_tools, "call_tool", AsyncMock(return_value=reply([
-        {**row(), "torrent_url": "https://untrusted.example/file.torrent"},
+        {**row(), "torrent_url": "https://127.0.0.1/file.torrent"},
     ])))
     item = json.loads(await torrent.context("Debian netinst"))["items"][0]
     assert item["status"] == "partial"
