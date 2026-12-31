@@ -183,3 +183,22 @@ def test_monitor_sends_stale_backup_to_office(tmp_path: Path) -> None:
     out = tick(3)
     assert "office ✅ Восстановление: Отметки резервных копий снова свежие." in out
     assert "owner" not in out
+
+
+def test_local_sniffer_dump_does_not_hide_stale_nas(tmp_path: Path) -> None:
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    (marks / "expect").write_text("sniffer.db\n")
+    env = _env(marks, SNIFFER_LOCAL_DUMP_DIR=str(tmp_path))
+    assert _tool(env, "run", "sniffer", "db", "--", "cat", stdin=b"first").returncode == 0
+    later = NOW + 27 * 3600
+    env["BACKUP_MARK_NOW"] = str(later)
+    dump = tmp_path / "sniffer-20261226-0000.dump"
+    dump.write_bytes(b"local")
+    os.utime(dump, (later, later))
+    for _ in range(2):
+        stale = _tool(env, "check")
+        assert stale.returncode == 1
+        assert "поток NAS" in stale.stdout.decode() and "файл PostgreSQL от" in stale.stdout.decode()
+    assert _tool(env, "run", "sniffer", "db", "--", "cat", stdin=b"new").returncode == 0
+    assert _tool(env, "check").returncode == 0
