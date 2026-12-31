@@ -12,7 +12,6 @@ import pytest
 from vera_hub.instagram_mcp import InstagramConnector
 from vera_shared.instagram import client, service, store
 
-
 SESSION = "42%3Aprivate-session-value%3A7"
 
 
