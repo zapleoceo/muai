@@ -1,6 +1,7 @@
 """The centered chart uses only synthetic balances and already-derived calendar entries."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from datetime import date, timedelta
@@ -419,3 +420,63 @@ async def test_centered_composes_recurring_income_planned_expense_and_uncertain_
     assert [i["title"] for i in by_day["2027-01-05"]["items"]].count("Тестовый хостинг") == 1
     assert sum("Тестовый работодатель" in i["title"] for i in by_day["2027-01-06"]["items"]) == 1
     assert await dump() == before
+
+
+@pytest.mark.asyncio
+async def test_confirmed_recurring_obligations_route_to_centered_balance_without_posting(sqlite_db, monkeypatch):
+    from sqlalchemy import text
+    from test_finance_calendar_month import OBLIGATIONS
+
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
+    monkeypatch.setenv("FINANCE_READ", "kv")
+    await journal("opening", kind="opening", title="Остаток", amount="100", day="2026-12-31", account="Счёт")
+    key = balance_forecast._legacy_id("USD", "Счёт")
+    for index, month in enumerate(("10", "11", "12")):
+        await journal(f"past-{index}", kind="expense", title="Хостинг", amount="10",
+                      day=f"2026-{month}-01", account="Счёт")
+    async with sqlite_db() as session:
+        for ddl in OBLIGATIONS:
+            await session.execute(text(ddl))
+        # Exact subscription, approximate income, unknown account, and wrong currency.
+        for ident, title, direction, currency, schedule, amount, estimate in (
+            (1, "Хостинг", "i_owe", "USD", {"account_id": key}, 10, False),
+            (2, "Оплата проекта", "owed_to_me", "USD", {"account_id": key, "estimate": True}, 25, True),
+            (3, "Неизвестный счёт", "i_owe", "USD", {}, 99, False),
+            (4, "Другая валюта", "i_owe", "EUR", {"account_id": key}, 99, False),
+        ):
+            await session.execute(text(
+                "INSERT INTO fin_obligations VALUES (:id,:title,'subscription',:direction,:currency,'active','manual:self',:schedule)"),
+                {"id": ident, "title": title, "direction": direction, "currency": currency, "schedule": json.dumps(schedule)})
+            await session.execute(text(
+                "INSERT INTO fin_plan_items VALUES (:id,:id,:direction,'2027-01-01',NULL,NULL,:amount,:estimate,:currency,'planned',NULL)"),
+                {"id": ident, "direction": direction, "amount": amount, "estimate": estimate, "currency": currency})
+    before = await dump()
+    async with client(console_app()) as owner:
+        answer = await owner.get("/console/api/finance/balance/centered", params={"days": 7, "currency": "USD"})
+    assert answer.status_code == 200, answer.text
+    result = answer.json()
+    assert result["coverage"]["planned"] == 1 and result["coverage"]["estimated"] == 1
+    assert result["coverage"]["unassigned"] == 1
+    assert Decimal(result["forecast"][0]["center"]) == Decimal(result["actual"][-1]) + 15
+    assert {item["title"] for item in result["forecast"][0]["items"]} == {"Хостинг", "Оплата проекта"}
+    assert await dump() == before
+
+
+@pytest.mark.asyncio
+async def test_obligation_account_validation_uses_exact_personal_currency(monkeypatch):
+    from dashboard.console.finance import obligations_api
+    from fastapi import HTTPException
+
+    own, foreign = "a" * 64, "b" * 64
+
+    async def report(**kwargs):
+        return {"account_options": [{"id": own, "currency": "USD", "owner": "self"},
+                                    {"id": foreign, "currency": "USD", "owner": "other"}]}
+
+    monkeypatch.setattr(finance_overview, "read", report)
+    await obligations_api._check_schedule_account({"account_id": own}, "USD")
+    await obligations_api._check_schedule_account({}, "USD")
+    for ident, code in ((own, "EUR"), (foreign, "USD"), ("c" * 64, "USD"), ("bad", "USD")):
+        with pytest.raises(HTTPException) as denied:
+            await obligations_api._check_schedule_account({"account_id": ident}, code)
+        assert denied.value.status_code == 422

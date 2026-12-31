@@ -167,7 +167,7 @@ async def list_obligations(refs: set[str], direction: str) -> list[dict[str, Any
     """Действующие обязательства в контуре со следующим платежом и списком полей, поправленных владельцем."""
     stmt = text(
         "SELECT o.id, o.direction, o.kind, o.title, o.currency, o.total_amount, o.remaining_amount, o.terms,"
-        " o.status, o.source, jsonb_exists(to_jsonb(o), 'owner_fields') AS can_edit,"
+        " o.status, o.source, o.schedule, jsonb_exists(to_jsonb(o), 'owner_fields') AS can_edit,"
         " ARRAY(SELECT jsonb_object_keys(to_jsonb(o) -> 'owner_fields') ORDER BY 1) AS edited,"
         " n.id AS next_id, n.due_on AS next_due_on, n.due_text AS next_due_text, n.amount AS next_amount,"
         " n.amount_is_estimate AS next_estimate"
@@ -186,7 +186,7 @@ async def plan_feed(refs: set[str], start: date, end: date) -> list[dict[str, An
     """Лента платежей по сроку; плавающие — по крайнему сроку и с пометкой floating."""
     stmt = text(
         "SELECT p.id, p.obligation_id, o.title, o.kind, p.direction, p.due_on, p.due_text, p.due_latest, p.amount,"
-        " p.amount_is_estimate, p.currency, p.status, p.due_on IS NULL AS floating"
+        " p.amount_is_estimate, p.currency, p.status, o.schedule, p.due_on IS NULL AS floating"
         " FROM fin_plan_items p JOIN fin_obligations o ON o.id = p.obligation_id"
         " WHERE o.scope_ref IN :allowed AND p.status IN :open"
         " AND coalesce(p.due_on, p.due_latest) BETWEEN :start AND :end"

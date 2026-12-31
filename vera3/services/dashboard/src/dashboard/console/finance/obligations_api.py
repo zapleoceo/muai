@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -18,7 +19,7 @@ from vera_shared.redact_cut import mask_then_cut
 from vera_shared.timeutil import utc_naive_now
 
 from dashboard.console import actions
-from dashboard.console.finance import ledger, scope
+from dashboard.console.finance import ledger, overview, scope
 from dashboard.console.financier.deps import personal_event_sql
 
 router = APIRouter(prefix="/obligations")
@@ -197,6 +198,18 @@ async def get_feed(days: Annotated[int, Query(ge=1, le=366)] = 90) -> dict:
     return {"today": today.isoformat(), "items": [_out(r) for r in rows]}
 
 
+async def _check_schedule_account(schedule: dict | None, currency: str) -> None:
+    """An optional plan account must be a real personal account in the same currency."""
+    if not schedule or "account_id" not in schedule:
+        return
+    ident = schedule["account_id"]
+    if not isinstance(ident, str) or not re.fullmatch(r"[0-9a-f]{64}", ident):
+        raise HTTPException(422, "Выберите существующий личный счёт")
+    accounts = (await overview.read(limit=1))["account_options"]
+    if not any(a["id"] == ident and a["currency"] == currency and a.get("owner", "self") == "self" for a in accounts):
+        raise HTTPException(422, "Выберите личный счёт в валюте обязательства")
+
+
 @router.post("", status_code=201, dependencies=[Depends(actions.require_same_origin)])
 async def create_obligation(new: ObligationCreate, response: Response) -> dict:
     """Завести обязательство владельца одной транзакцией: запись, основания и план.
@@ -215,6 +228,7 @@ async def create_obligation(new: ObligationCreate, response: Response) -> dict:
             raise HTTPException(422, "Не получилось разобрать правило платежей") from exc
         if len(slots) > MAX_SLOTS:
             raise HTTPException(422, "Слишком много платежей в плане: проверьте месяц начала")
+    await _check_schedule_account(new.schedule, new.currency)
     draft = new.draft(utc_naive_now().isoformat())
     refs = await scope.confirmed_refs()
     async with get_session() as s:
@@ -244,8 +258,16 @@ async def edit_obligation(obligation_id: Ident, change: ObligationEdit) -> dict:
     changes = change.model_dump(exclude_unset=True)
     if not changes:
         raise HTTPException(422, "Нечего менять")
+    refs = await scope.confirmed_refs()
+    if isinstance(change.schedule, dict) and "account_id" in change.schedule:
+        rows = [row for direction in ("i_owe", "owed_to_me")
+                for row in await obligations.list_obligations(refs, direction)]
+        current = next((row for row in rows if row["id"] == obligation_id), None)
+        if current is None:
+            raise HTTPException(404, "Обязательство не найдено")
+        await _check_schedule_account(change.schedule, current["currency"])
     try:
-        found = await obligations_owner.edit_obligation(obligation_id, changes, await scope.confirmed_refs(),
+        found = await obligations_owner.edit_obligation(obligation_id, changes, refs,
                                                         ledger.today())
     except obligations_owner.ObligationEditsUnavailable as exc:
         raise HTTPException(503, "Правка обязательств будет доступна после обновления хранилища") from exc

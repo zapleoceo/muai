@@ -132,7 +132,7 @@ export function financeCentered(finance) {
       const amount = partial ? part.actual[i] : data.actual[i];
       const now = i === data.radius ? " · сегодня" : "";
       const text = p ? (p.center == null ? "Прогноз недоступен" :
-        `${value(p.center,unit)} · диапазон ${value(p.low,unit)} — ${value(p.high,unit)}`) : value(amount,unit);
+        value(p.center,unit)+(Number(p.low)===Number(p.high) ? "" : ` · диапазон ${value(p.low,unit)} — ${value(p.high,unit)}`)) : value(amount,unit);
       const coverage = partial
         ? `Известная часть · ${part.count} из ${data.coverage.selected} счетов · `
         : "";
@@ -164,7 +164,7 @@ export function financeCentered(finance) {
       h("p",{class:"fin-note"},coverage+"."),
       h("p",{class:"fin-note"},
         (selected.currency==="ALL" ? "Общий график пересчитан по последним сохранённым курсам. " : "")+
-        "Прогноз учитывает только известные планы и исторические оценки. Пробелы баланса и курсов оставлены на графике."));
+        "Прогноз учитывает известные планы и оценки. Ориентировочная сумма, заданная вами без диапазона, показана одной линией. Пробелы баланса и курсов оставлены на графике."));
     move(index);
   }
 

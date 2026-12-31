@@ -44,7 +44,7 @@ function forecast(left, amount, start, until, currency) {
   return "Платежей: " + need + ", последний — " + money(round(total - (need - 1) * one), currency) + ".";
 }
 
-export function newObligationForm({finance, done, cancel}) {
+export function newObligationForm({finance, done, cancel, accounts = []}) {
   // Один ключ на открытую форму: повторное нажатие или повтор после сбоя сети не создаст вторую запись.
   const key = "owner:" + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
   const select = (label, options) => h("select", {"aria-label":label}, ...options.map(([value, name]) => h("option", {value}, name)));
@@ -54,6 +54,8 @@ export function newObligationForm({finance, done, cancel}) {
   const name = h("input", {maxLength:160, required:true, placeholder:"Например, долг другу"});
   const total = sum("0"), rest = sum("если часть уже отдали"), part = sum("0");
   const currency = h("input", {value:"USD", maxLength:8, required:true, autocapitalize:"characters"});
+  const account = h("select", {"aria-label":"Счёт прогноза"});
+  const estimate = h("input", {type:"checkbox"});
   const day = h("input", {type:"date"});
   const monthly = h("input", {type:"checkbox"});
   const until = h("input", {type:"month", placeholder:"ГГГГ-ММ", pattern:"\\d{4}-(0[1-9]|1[0-2])"});
@@ -66,6 +68,11 @@ export function newObligationForm({finance, done, cancel}) {
 
   function refresh() {
     partField.hidden = untilField.hidden = !monthly.checked;
+    const previous = account.value;
+    const choices = accounts.filter(a=>a.owner==="self" && a.currency===code());
+    account.replaceChildren(h("option",{value:""},"Не определён"), ...choices.map(a=>
+      h("option",{value:a.id,selected:a.id===previous},a.name+" · "+a.source)));
+    account.value = choices.some(a=>a.id===previous) ? previous : "";
     dayField.firstChild.textContent = monthly.checked ? "Первый платёж" : "Когда платить";
     hint.textContent = monthly.checked ? forecast(text(rest) || text(total), text(part), day.value, until.value, code()) : "";
     hint.hidden = !hint.textContent;
@@ -96,15 +103,19 @@ export function newObligationForm({finance, done, cancel}) {
     if (terms.value.trim()) body.terms = terms.value.trim();
     if (amount) body.total_amount = amount;
     if (left) body.remaining_amount = left;
-    if (plan) body.schedule = plan;
+    if (plan) {
+      if (account.value) plan.account_id = account.value;
+      if (estimate.checked) plan.estimate = true;
+      body.schedule = plan;
+    }
     if (events.length) body.event_ids = events.map(Number);
     await finance("/obligations", body);
     await done();
   }
 
   const node = form([["Кто кому", who], ["Вид", kind], ["Название", name], ["Сумма", total], ["Осталось", rest],
-    ["Валюта", currency], ["Каждый месяц", monthly], partField, dayField, untilField, hint, ["Условия", terms],
-    ["Номер события-основания", event]], save, cancel);
+    ["Валюта", currency], ["Счёт прогноза", account], ["Сумма ориентировочная", estimate], ["Каждый месяц", monthly], partField, dayField, untilField, hint, ["Условия", terms],
+    ["Номер события-основания", event], h("p",{class:"fin-note"},"Укажите подтверждённые условия и дату следующего платежа. Неизвестный счёт не подставляется в баланс.")], save, cancel);
   node.addEventListener("input", refresh);
   node.addEventListener("change", refresh);
   refresh();

@@ -112,3 +112,26 @@ async def test_refused_event_keeps_the_form_and_can_be_dropped(served, chromium)
         first, second = posted
         assert first["event_ids"] == [77] and "event_ids" not in second
         assert second["terms"] == "Договорились устно" and first["origin_ref"] == second["origin_ref"]
+
+
+async def test_confirmed_subscription_uses_selected_account_and_estimated_amount(served, chromium):
+    from dashboard.console.finance.account_identity import legacy_id
+    from test_finance_calendar_month import journal
+
+    await journal("synthetic-opening", kind="opening", title="Остаток", amount="100", account="Тестовый счёт",
+                  currency="USD", day="2026-01-01")
+    # Overview account options derive from posted movements; an opening balance alone is not an operation.
+    await journal("synthetic-payment", kind="expense", title="Пробная операция", amount="1",
+                  account="Тестовый счёт", currency="USD", day="2026-01-02")
+    key = legacy_id("self", "USD", "Тестовый счёт")
+    async with _form(served, chromium, 1280) as (_, form, posted):
+        await form.get_by_label("Вид", exact=True).select_option("subscription")
+        await _fill(form, {"Название": "Подписка", "Условия": "Подтверждено ежемесячно"})
+        await form.get_by_label("Каждый месяц", exact=True).check()
+        await _fill(form, {"Платёж в месяц": "12", "Первый платёж": "2027-01-15"})
+        await form.get_by_label("Счёт прогноза", exact=True).select_option(key)
+        await form.get_by_label("Сумма ориентировочная", exact=True).check()
+        await form.get_by_role("button", name="Сохранить").click()
+        await form.wait_for(state="detached")
+        assert posted[0]["schedule"] == {"period": "monthly", "day": 15, "start": "2027-01", "amount": "12",
+                                         "account_id": key, "estimate": True}

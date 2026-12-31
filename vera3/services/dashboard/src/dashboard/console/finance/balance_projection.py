@@ -18,7 +18,7 @@ def band(item: dict) -> tuple[Decimal, Decimal, Decimal] | None:
     if amount is None or item.get("floating"):
         return None
     minimum, maximum = item.get("min"), item.get("max")
-    if item.get("estimate") and (minimum is None or maximum is None):
+    if item.get("estimate") and not item.get("owner_estimate") and (minimum is None or maximum is None):
         return None
     low, high = Decimal(minimum or amount), Decimal(maximum or amount)
     center = min(high, max(low, Decimal(amount)))
