@@ -48,6 +48,7 @@ UNAVAILABLE = (502, "Сервер входа не отвечает. Повтор
 class LoginBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: int = Field(ge=1, lt=10**18)
+    meta_app_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,31}$")
 
 
 def redirect_uri() -> str:
@@ -79,20 +80,29 @@ async def vera_hub_login(body: LoginBody, request: Request) -> dict[str, str]:
     row = next((u for u in await list_upstreams() if u.id == body.id and u.auth_kind == "oauth"), None)
     if row is None:
         raise HTTPException(404, "Нет коннектора со входом через браузер")
+    meta = oauth.is_meta_ads(row.url)
+    if body.meta_app_id and not meta:
+        raise HTTPException(422, "Meta App ID доступен только для официального сервера Meta Ads")
     name, back = login_secret(row.id), redirect_uri()
     try:
         generation, stored = await _stored(name)
-        client = stored.get("client")
+        app_id = (body.meta_app_id or stored.get("meta_app_id")) if meta else None
+        client = stored.get("client") if meta or not stored.get("meta_app_id") else None
         async with _client() as http:
             server = await oauth.discover(http, row.url)
-            if not oauth.client_fits(client, server, back):
+            if app_id:
+                client = oauth.meta_public_client(server, app_id, back)
+            elif not oauth.client_fits(client, server, back):
                 client = await oauth.register_client(http, server, back)
         state, verifier = f"{row.id}.{secrets.token_urlsafe(32)}", secrets.token_urlsafe(48)
         server_state = asdict(server)
         server_state.pop("registration_grants")  # Registration is complete; keep older callback workers compatible.
         pending = {"state": _digest(state), "verifier": verifier, "sid": request.state.console_sid,
                    "at": int(time.time()), "url": row.url, "server": server_state}
-        saved = await _store(name, generation, {"client": client, "pending": pending})
+        value: dict[str, Any] = {"client": client, "pending": pending}
+        if app_id:
+            value["meta_app_id"] = app_id
+        saved = await _store(name, generation, value)
     except HubKeyMissing as error:
         raise HTTPException(503, "Ключ шифрования хаба не настроен") from error
     except oauth.OAuthError as error:
@@ -164,9 +174,10 @@ async def vera_hub_login_return(request: Request) -> HTMLResponse:
             grant = await oauth.exchange_code(http, server, stored["client"], code, pending["verifier"])
     except oauth.OAuthError as error:
         log.warning("Hub login %s: exchange failed: %s", upstream_id, error.reason)
-        if error.reason == "client":  # регистрация на сервере пропала: следующий вход заведёт новую
-            await secrets_repo.clear_if(name, generation + 1)
+        if error.reason == "client" and not stored.get("meta_app_id"):
+            await secrets_repo.clear_if(name, generation + 1)  # следующая попытка зарегистрирует клиента заново
         return _page("Вход не выполнен", "Сервер входа не подтвердил доступ. Начните вход заново.", 502)
-    if not await save_grant(upstream_id, pending["url"], grant):
+    login_generation = generation + 1 if oauth.is_meta_ads(pending["url"]) else None
+    if not await save_grant(upstream_id, pending["url"], grant, login_generation=login_generation):
         return _page("Вход не выполнен", "Настройки коннектора изменились. Начните вход заново.", 409)
     return _done(server.scopes, grant)

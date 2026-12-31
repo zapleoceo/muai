@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -24,6 +25,8 @@ _TEMPORARY = {"temporarily_unavailable", "server_error", "slow_down"}
 META_ADS_URL = "https://mcp.facebook.com/ads"
 META_ADS_ISSUER = "https://www.facebook.com/ads"
 META_ADS_READ_SCOPES = ("ads_mcp_management", "ads_read")
+_META_ADS_AUTHORIZE = re.compile(r"https://www\.facebook\.com/v[0-9]+\.[0-9]+/dialog/oauth")
+_META_ADS_TOKEN = re.compile(r"https://graph\.facebook\.com/v[0-9]+\.[0-9]+/oauth/access_token")
 
 
 class OAuthError(Exception):
@@ -97,6 +100,9 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
     if resource and not (isinstance(resource, str) and _covers(resource, url)):
         raise OAuthError("issuer")
     issuer = _https(next(iter(_strings(protected.get("authorization_servers"))), origin))
+    meta_ads = parts.hostname == "mcp.facebook.com" and path == "/ads"
+    if meta_ads and (issuer.rstrip("/") != META_ADS_ISSUER or resource.rstrip("/") != META_ADS_URL):
+        raise OAuthError("issuer")
     base = urlsplit(issuer)
     root, tail = f"{base.scheme}://{base.netloc}", base.path.rstrip("/")
     meta = await _metadata(http, list(dict.fromkeys([
@@ -118,9 +124,7 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
         if "authorization_code" not in grants:
             raise OAuthError("unsupported", stage="discovery")
     scopes = _strings(meta.get("scopes_supported")) or _strings(protected.get("scopes_supported"))
-    if parts.hostname == "mcp.facebook.com" and path == "/ads":
-        if issuer.rstrip("/") != META_ADS_ISSUER or resource.rstrip("/") != META_ADS_URL:
-            raise OAuthError("issuer")
+    if meta_ads:
         if not set(META_ADS_READ_SCOPES).issubset(scopes):
             raise OAuthError("unsupported")
         scopes = META_ADS_READ_SCOPES
@@ -132,6 +136,21 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
         resource=resource,
         registration_grants=grants,
         iss_required=meta.get("authorization_response_iss_parameter_supported") is True)
+
+
+def is_meta_ads(url: str) -> bool:
+    return url in (META_ADS_URL, META_ADS_URL + "/")
+
+
+def meta_public_client(server: AuthServer, app_id: str, redirect_uri: str) -> dict[str, Any]:
+    """A Meta developer app is a public PKCE client; no DCR or app secret."""
+    if (not is_meta_ads(server.resource) or server.issuer.rstrip("/") != META_ADS_ISSUER
+            or server.auth_method != "none"
+            or not _META_ADS_AUTHORIZE.fullmatch(server.authorization_endpoint)
+            or not _META_ADS_TOKEN.fullmatch(server.token_endpoint)):
+        raise OAuthError("unsupported", stage="discovery")
+    return {"id": app_id, "secret": "", "method": "none", "issuer": server.issuer,
+            "redirect_uri": redirect_uri, "expires_at": 0}
 
 
 async def register_client(http: httpx.AsyncClient, server: AuthServer,
