@@ -575,6 +575,15 @@ META_TEXT = ("Это не счет на оплату\nСведения об оп
              "Способ оплаты: MasterCard\u00a0····\u00a01234\nКонтрольный номер: " + META_REF)
 
 
+META_FLAT_TEXT = (
+    "Это не счет на оплатуСведения об оплатеСумма по счету: 2,20 $ (USD) "
+    "Диапазон дат: 1-5 декабря Тип товара: Meta реклама "
+    "Основание для выставления счета: порога оплаты в размере 2,00 $. "
+    "Способ оплаты: MasterCard ···· 1234 Контрольный номер: " + META_REF +
+    " Кампания: Synthetic Сумма: 2,00 $ TAX: (10 %) 0,20 $TOTAL: 2,20 $ (USD)"
+)
+
+
 def _facebook_bank(reference=META_REF, code="765432"):
     return card("2.20 USD", at="05/12/2026 10:20:30", code=code, number="9876xx1234").replace(
         "Test Shop", f"FACEBK *{reference}")
@@ -619,14 +628,16 @@ def test_scoped_labels_do_not_turn_approval_codes_or_unrelated_sources_into_refe
 
 
 @pytest.mark.asyncio
-async def test_localized_historical_receipt_absorbs_exact_bank_evidence_before_five_weak_options(sqlite_db):
+@pytest.mark.parametrize(("meta_text", "position"), [(META_TEXT, 0), (META_FLAT_TEXT, 3)])
+async def test_localized_historical_receipt_absorbs_exact_bank_evidence_before_five_weak_options(
+        sqlite_db, meta_text, position):
     async with get_session() as db:
         event = EventRow(source="gmail", account="fixture", source_event_id="synthetic-meta",
                          project="personal", occurred_at=datetime(2026, 12, 5, 4), triage_status="done",
-                         content_text=META_TEXT, metadata_={"subject": META_SUBJECT, "from": META_SENDER})
+                         content_text=meta_text, metadata_={"subject": META_SUBJECT, "from": META_SENDER})
         db.add(event)
         await db.flush()
-        saved = f"evt-{event.id}-0"
+        saved = f"evt-{event.id}-{position}"
     await post(saved, amount="2.20", day="2026-12-05")
     for n in range(5):
         await post(f"equal-synthetic-{n}", amount="2.20", day="2026-12-05")
