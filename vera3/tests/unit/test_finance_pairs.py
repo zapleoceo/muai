@@ -282,6 +282,11 @@ def test_exact_merchant_reference_beats_nearby_amount_and_keeps_existing_decisio
     assert not related(bank_note, {**receipt, "amount": "25.01"})
     assert not related(bank_note, {**receipt, "currency": "EUR"})
     assert not same_purchase.Groups([*rows, {**receipt, "id": "evt-4-0"}], same_purchase.Known()).links
+    incoming = {**bank_note, "classification": "receipt"}
+    assert same_purchase.attached_evidence([receipt], [incoming], same_purchase.Known([
+        said(bank_note, receipt, same=None)])) == {bank_note["id"]: receipt["id"]}
+    assert not same_purchase.attached_evidence([receipt], [incoming], same_purchase.Known([
+        said(bank_note, receipt, same=False)]))
 
 
 @pytest.mark.asyncio

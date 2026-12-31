@@ -231,7 +231,7 @@ def attached_evidence(book: list[Row], candidates: list[Row], given: Known) -> d
     saved = {row["id"]: {**row, **given.evidence.get(row["id"], {})} for row in book if live(row)}
     incoming = {row["id"]: row for row in candidates if row.get("classification") in ("receipt", "refund")
                 and "other" not in (row.get("payer"), row.get("account_owner")) and row["id"] not in saved}
-    refused = {doc["id"] for doc in given.docs if not doc["same"]}
+    refused = {doc["id"] for doc in given.docs if doc["same"] is False}
     matched = {}
     for one, two in merchant_payment.pairs([*saved.values(), *incoming.values()]):
         a, b = one["id"], two["id"]
