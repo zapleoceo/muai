@@ -89,11 +89,13 @@ async def vera_hub_login(body: LoginBody, request: Request) -> dict[str, str]:
         app_id = (body.meta_app_id or stored.get("meta_app_id")) if meta else None
         client = stored.get("client") if meta or not stored.get("meta_app_id") else None
         async with _client() as http:
-            server = await oauth.discover(http, row.url)
             if app_id:
+                server = await oauth.discover(http, row.url, meta_public=True)
                 client = oauth.meta_public_client(server, app_id, back)
-            elif not oauth.client_fits(client, server, back):
-                client = await oauth.register_client(http, server, back)
+            else:
+                server = await oauth.discover(http, row.url)
+                if not oauth.client_fits(client, server, back):
+                    client = await oauth.register_client(http, server, back)
         state, verifier = f"{row.id}.{secrets.token_urlsafe(32)}", secrets.token_urlsafe(48)
         server_state = asdict(server)
         server_state.pop("registration_grants")  # Registration is complete; keep older callback workers compatible.
@@ -174,6 +176,8 @@ async def vera_hub_login_return(request: Request) -> HTMLResponse:
             grant = await oauth.exchange_code(http, server, stored["client"], code, pending["verifier"])
     except oauth.OAuthError as error:
         log.warning("Hub login %s: exchange failed: %s", upstream_id, error.reason)
+        if error.reason == "scope":
+            return _page("Вход не выполнен", "Meta не подтвердила доступ только для чтения. Коннектор не изменён.", 422)
         if error.reason == "client" and not stored.get("meta_app_id"):
             await secrets_repo.clear_if(name, generation + 1)  # следующая попытка зарегистрирует клиента заново
         return _page("Вход не выполнен", "Сервер входа не подтвердил доступ. Начните вход заново.", 502)

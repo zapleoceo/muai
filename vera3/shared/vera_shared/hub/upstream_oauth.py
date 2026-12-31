@@ -30,7 +30,7 @@ _META_ADS_TOKEN = re.compile(r"https://graph\.facebook\.com/v[0-9]+\.[0-9]+/oaut
 
 
 class OAuthError(Exception):
-    """`reason`: unsupported | issuer | unavailable | rejected | client | registration_required."""
+    """`reason`: unsupported | issuer | unavailable | rejected | client | registration_required | scope."""
 
     def __init__(self, reason: str, *, stage: str = "", status: int | None = None) -> None:
         super().__init__(reason)
@@ -90,8 +90,10 @@ def _covers(resource: str, url: str) -> bool:
     return (a.scheme, a.netloc) == (b.scheme, b.netloc) and (b.path + "/").startswith(path + "/")
 
 
-async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
+async def discover(http: httpx.AsyncClient, url: str, *, meta_public: bool = False) -> AuthServer:
     """Сервер входа для адреса MCP: сначала метаданные ресурса, без них — сам сервер MCP."""
+    if meta_public and not is_meta_ads(url):
+        raise OAuthError("unsupported", stage="discovery")
     parts = urlsplit(_https(url))
     origin, path = f"{parts.scheme}://{parts.netloc}", parts.path.rstrip("/")
     well_known = f"{origin}/.well-known/oauth-protected-resource"
@@ -114,7 +116,8 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
     if str(meta.get("issuer", "")).rstrip("/") != issuer.rstrip("/"):
         raise OAuthError("issuer")
     offered = _strings(meta.get("token_endpoint_auth_methods_supported")) or _METHODS[:1]
-    method = next((m for m in _METHODS if m in offered), None)
+    methods = ("none",) if meta_public else _METHODS
+    method = next((m for m in methods if m in offered), None)
     if method is None or "S256" not in _strings(meta.get("code_challenge_methods_supported")):
         raise OAuthError("unsupported")
     grants = _REGISTRATION_GRANTS
@@ -131,7 +134,7 @@ async def discover(http: httpx.AsyncClient, url: str) -> AuthServer:
     return AuthServer(
         issuer=meta["issuer"], authorization_endpoint=_https(meta.get("authorization_endpoint")),
         token_endpoint=_https(meta.get("token_endpoint")),
-        registration_endpoint=_https(meta.get("registration_endpoint")), auth_method=method,
+        registration_endpoint="" if meta_public else _https(meta.get("registration_endpoint")), auth_method=method,
         scopes=scopes,
         resource=resource,
         registration_grants=grants,
@@ -239,9 +242,14 @@ async def _token(http: httpx.AsyncClient, endpoint: str, client: dict[str, Any],
 def _granted(body: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     now, ttl = int(time.time()), body.get("expires_in")
     ttl = int(ttl) if isinstance(ttl, int | float) and ttl > 0 else 0
+    scope = body.get("scope") or old.get("scope", "")
+    if is_meta_ads(old["resource"]):
+        scope = body.get("scope", old.get("scope"))
+        if not isinstance(scope, str) or not (granted := set(scope.split())) or not granted.issubset(META_ADS_READ_SCOPES):
+            raise OAuthError("scope", stage="token")
     return {**old, "access": body["access_token"],
             "refresh": body.get("refresh_token") or old.get("refresh", ""),
-            "scope": body.get("scope") or old.get("scope", ""), "issued_at": now,
+            "scope": scope, "issued_at": now,
             "renew_at": now + max(ttl - EARLY_S, ttl // 2) if ttl else 0}
 
 

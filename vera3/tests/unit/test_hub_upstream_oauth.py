@@ -20,7 +20,7 @@ from vera_shared.db.models_console import ConsoleSecretRow
 from vera_shared.db.models_hub import HubUpstreamRow, upstream_dict
 from vera_shared.hub import upstream_oauth as oauth
 from vera_shared.hub.names import HubNameError
-from vera_shared.hub.repo_oauth import login_secret, open_grant, save_grant
+from vera_shared.hub.repo_oauth import login_secret, open_grant, renew_grant, save_grant
 from vera_shared.hub.repo_upstreams import list_upstreams, save_upstream
 from vera_shared.hub.spec import UpstreamSpec
 from vera_shared.hub.status import connector_state, connector_view
@@ -111,6 +111,40 @@ async def _call(reg: Registry):
 
 async def _row() -> HubUpstreamRow:
     return (await list_upstreams())[0]
+
+
+@pytest.mark.parametrize(("saved_scope", "returned_scope", "allowed"), [
+    ("ads_mcp_management ads_read", None, True),
+    ("ads_mcp_management ads_read", "ads_read", True),
+    ("ads_mcp_management ads_read", "ads_mcp_management ads_read ads_management", False),
+    ("ads_mcp_management ads_read ads_management", None, False),
+])
+async def test_meta_refresh_declines_extra_scopes_without_replacing_the_grant(fake, saved_scope, returned_scope, allowed):
+    url = oauth.META_ADS_URL
+    uid = await save_upstream(UpstreamSpec(**(SPEC | {"url": url})))
+    grant = fake.grant(resource=url, scope=saved_scope, client={"id": "12345", "secret": "", "method": "none"})
+    assert await save_grant(uid, url, grant)
+    sealed = (await _row()).secret_enc
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        params = httpx.QueryParams(request.content.decode())
+        assert params["resource"] == url and params["grant_type"] == "refresh_token"
+        token = fake.issue()
+        if returned_scope is None:
+            token.pop("scope")
+        else:
+            token["scope"] = returned_scope
+        return httpx.Response(200, json=token)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        if allowed:
+            renewed = await renew_grant(uid, grant["access"], http)
+            assert renewed["scope"] == (returned_scope or saved_scope)
+            assert open_grant((await _row()).secret_enc)["access"] == renewed["access"] != grant["access"]
+        else:
+            with pytest.raises(oauth.OAuthError, match="scope"):
+                await renew_grant(uid, grant["access"], http)
+            assert (await _row()).secret_enc == sealed
 
 
 async def test_valid_token_is_sent_without_touching_the_token_endpoint(fake):

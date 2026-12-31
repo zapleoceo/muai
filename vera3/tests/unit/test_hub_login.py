@@ -150,8 +150,8 @@ async def test_meta_app_id_reconnect_skips_registration_and_fences_previous_call
     resource = {"resource": oauth.META_ADS_URL, "authorization_servers": [oauth.META_ADS_ISSUER]}
     meta = {"issuer": oauth.META_ADS_ISSUER, "authorization_endpoint": "https://www.facebook.com/v27.0/dialog/oauth",
             "token_endpoint": "https://graph.facebook.com/v27.0/oauth/access_token",
-            "registration_endpoint": "https://mcp.facebook.com/.well-known/register/ads",
-            "grant_types_supported": ["authorization_code"], "token_endpoint_auth_methods_supported": ["none"],
+            "grant_types_supported": ["authorization_code"],
+            "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
             "scopes_supported": [*oauth.META_ADS_READ_SCOPES, "ads_management"],
             "code_challenge_methods_supported": ["S256"]}
     fake.issuer = oauth.META_ADS_ISSUER
@@ -175,12 +175,15 @@ async def test_meta_app_id_reconnect_skips_registration_and_fences_previous_call
             await finish_first.wait()
         token = fake.issue()
         token.pop("refresh_token")
+        if asked["client_id"] == "67890" and fake.granted == asked["scope"]:
+            token.pop("scope")
         return httpx.Response(200, json=token)
 
     monkeypatch.setattr(hub_login, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond)))
     async with client(console_app()) as owner:
         assert (await owner.post(START, json={"id": 1, "meta_app_id": "12345"})).status_code == 422
         await save_upstream(UpstreamSpec(**(SPEC | {"url": oauth.META_ADS_URL})), 1)
+        assert (await owner.post(START, json={"id": 1})).status_code == 422  # no app ID and no DCR
         first = await owner.post(START, json={"id": 1, "meta_app_id": "12345"})
         asked = httpx.URL(first.json()["url"]).params
         assert asked["client_id"] == "12345" and asked["scope"].split() == list(oauth.META_ADS_READ_SCOPES)
@@ -196,13 +199,24 @@ async def test_meta_app_id_reconnect_skips_registration_and_fences_previous_call
             done = await owner.get(BACK, params=fake.approve(changed.json()["url"]))
             assert done.status_code == 200 and "вход придётся повторять" in done.text
             saved = await _secret()
-            assert open_grant(saved)["client"]["id"] == "67890"
+            grant = open_grant(saved)
+            assert grant["client"]["id"] == "67890"
+            assert grant["scope"].split() == list(oauth.META_ADS_READ_SCOPES)
         finally:
             finish_first.set()
             old = await stalled
         assert old.status_code == 409 and await _secret() == saved
         assert httpx.URL(await _begin(owner)).params["client_id"] == "67890"
 
+        fake.granted += " ads_management"
+        too_broad = await owner.get(BACK, params=fake.approve(await _begin(owner)))
+        assert too_broad.status_code == 422 and await _secret() == saved
+
+        meta["token_endpoint_auth_methods_supported"] = ["client_secret_basic"]
+        denied = await owner.post(START, json={"id": 1, "meta_app_id": "12345"})
+        assert denied.status_code == 422 and "url" not in denied.json()
+
+        meta["token_endpoint_auth_methods_supported"] = ["none"]
         meta["token_endpoint"] = "https://meta-lookalike.example/oauth/access_token"
         denied = await owner.post(START, json={"id": 1, "meta_app_id": "12345"})
         assert denied.status_code == 422 and "url" not in denied.json()
