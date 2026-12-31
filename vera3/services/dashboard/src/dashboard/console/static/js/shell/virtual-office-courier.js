@@ -2,6 +2,7 @@
 import { h } from "../dom.js";
 import { utcMs } from "../format.js";
 import { svg } from "../kit.js";
+import { localRect, sceneBox } from "./virtual-office-geometry.js";
 import { sceneCorridor } from "./virtual-office-routing.js";
 
 const AGE = 90_000, LANES = 4, LIMIT = 8;
@@ -59,8 +60,8 @@ export function officeCourier(scene, {shown = () => true, news = () => {}, onPos
   const hidden = () => closed || document.hidden || !layer.isConnected || !shown();
   const tray = (seat, kind) => scene.querySelector('[data-seat="' + CSS.escape(seat) + '"] [data-tray="' + kind + '"]');
   const centre = (node, box) => {
-    const r = node.getBoundingClientRect();
-    return [r.left + r.width / 2 - box.left, r.top + r.height / 2 - box.top];
+    const r = localRect(node,box);
+    return [r.left + r.width / 2, r.top + r.height / 2];
   };
 
   function finish(job, arrived) {
@@ -82,10 +83,10 @@ export function officeCourier(scene, {shown = () => true, news = () => {}, onPos
   function watch() {
     frame = 0;
     if (hidden() || reduced.matches) return stop();
-    const box = layer.getBoundingClientRect();
+    const box = sceneBox(layer);
     for (const job of moving) {
       const {source, target, a, b} = job;
-      if (!source.isConnected || !target.isConnected || box.width !== job.box.width || box.height !== job.box.height ||
+      if (!source.isConnected || !target.isConnected || box.width !== job.box.width || box.height !== job.box.height || box.scale !== job.box.scale ||
           distance(a, centre(source, box)) > 1 || distance(b, centre(target, box)) > 1) return stop();
       if (job.run.playState !== "finished") continue;
       if (job.next && !job.landed) {
@@ -108,7 +109,7 @@ export function officeCourier(scene, {shown = () => true, news = () => {}, onPos
       const start = local ? event.to : event.from;
       const source = tray(start, local ? "in" : "out"), target = tray(event.to, local ? "work" : "in");
       if (!source?.offsetWidth || !target?.offsetWidth) continue;
-      const box = layer.getBoundingClientRect(), a = centre(source, box), b = centre(target, box);
+      const box = sceneBox(layer), a = centre(source, box), b = centre(target, box);
       if (distance(a, b) < 2) continue;
       const path = local ? {points:[a,b]} : sceneCorridor(scene,box,a,b,source,target);
       if (!path) continue;
