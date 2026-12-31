@@ -198,3 +198,9 @@
 .vo-lanes path {fill:none; stroke:color-mix(in srgb,var(--accent) 38%,transparent); stroke-width:3; stroke-linejoin:round; stroke-linecap:round;}
 .vo-sheet[data-back] {background:var(--serious); color:#fff;}
 .vo-sheet[data-demo] {outline:1px dashed var(--accent); outline-offset:2px;}
+
+/* Самый узкий телефон: поля уступают место подписям, коридор остаётся проходимым. */
+@container (max-width:340px) {
+ .vo-office .vo-scene {--vo-corridor:24px; padding:12px;}
+ .vo-office .vo-scene > .vo-place {padding-inline:3px;}
+}
