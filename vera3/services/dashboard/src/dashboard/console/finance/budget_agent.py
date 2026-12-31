@@ -99,7 +99,7 @@ class BudgetAgent:
         groups, attached, twins = {}, {}, set()
         page = [dict(row) for row in batch[:size]]
         ready = await folded(page, chats, own, rows, posted)
-        numbered = [item for group in ready.values() for item in group if item.get("merchant_ref")]
+        numbered = [item for group in ready.values() for item in group if item["kind"] in ("expense", "refund")]
         exact = await same_purchase.for_evidence(rows, numbered)
         for row in page:
             for item in ready[row["id"]]:

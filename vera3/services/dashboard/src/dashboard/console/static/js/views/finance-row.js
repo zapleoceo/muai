@@ -109,12 +109,16 @@ function twinPanel(row, state, {pair, redraw}) {
     h("small",{},[side.title,side.account&&accountName(side.account),side.source].filter(Boolean).join(" · "))),
     h("div",{class:"fin-feed-choose"},...buttons));
   const who=link=>link.by==="owner"?"Подтвердили вы":link.by==="bank"?link.basis:"Подтвердил агент: "+link.basis;
-  const ask=options.length>1?"Та же покупка? Вариантов: "+options.length:"Та же покупка?";
+  const pending=row.pair_review?.decision==="agent_pending", confirmedEvidence=row.pair_review?.decision==="confirmed";
+  const ask=pending?"Финансист проверяет первоисточники":confirmedEvidence?"Связь проверена, обновляем очередь":
+    options.length>1?"Та же покупка? Вариантов: "+options.length:"Та же покупка?";
   return h("div",{class:"fin-explain"},
     h("button",{type:"button",class:"ghost","aria-expanded":String(open),"data-key":key,onclick:()=>{state.open=open?"":key;redraw();}},
       !links.length?ask:options.length?"Связано · похожа ещё одна строка":links.length>1?"Связанные строки: "+links.length:"Связанная строка"),
     open?h("div",{class:"fin-twins"},...links.flatMap(link=>[note(who(link)+"."),line(link,act("Снять связь",link.ref,link.by==="bank"?false:null,other(link)))]),
-      options.length>1?note("Подходит несколько операций. Выберите ту же покупку или отметьте разные."):null,
+      pending?note("Идёт сверка. Можно ответить вручную, если вы уверены."):
+        row.pair_review?.decision==="owner"&&row.pair_review.basis?note(row.pair_review.basis):
+        options.length>1?note("Подходит несколько операций. Выберите ту же покупку или отметьте разные."):null,
       ...options.map(side=>line(side,act("Это одна покупка",side.ref,true,other(side)),act("Это разные покупки",side.ref,false,other(side)))),error):null);
 }
 
