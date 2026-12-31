@@ -20,10 +20,10 @@ MAX_RUNS = 20
 APPEARS = timedelta(minutes=10)
 
 
-async def back(release: Release, reason: str, *, urgent: bool = False) -> None:
+async def back(release: Release, reason: str, *, urgent: bool = False, prefer_author: bool = False) -> None:
     log.warning("release of %s#%s stopped: %s", release.rule.repo, release.pr, reason.partition("\n")[0])
     for card in release.ours:
-        await give_back(card, f"PR #{release.pr}: {reason}", urgent=urgent)
+        await give_back(card, f"PR #{release.pr}: {reason}", urgent=urgent, prefer_author=prefer_author)
 
 
 async def no_right(rule: Rule, what: str, why: str, right: str) -> None:
@@ -46,7 +46,8 @@ async def ci_ready(gh: GitHub, release: Release, pull: dict[str, Any], mark: str
         return True
     whose = "" if pull["number"] == release.pr else f"отмена PR #{pull['number']}: "
     if ci.state == "red" and ci.run:
-        await back(release, f"{whose}CI красный на {sha}.\n{await gh.why_red(rule, pull['number'], ci.run)}")
+        await back(release, f"{whose}CI красный на {sha}.\n{await gh.why_red(rule, pull['number'], ci.run)}",
+                   prefer_author=pull["number"] == release.pr)
         return False
     asked = release.step(mark)
     fresh = bool(ci.run and asked and at(ci.run["created_at"]) >= asked.at)

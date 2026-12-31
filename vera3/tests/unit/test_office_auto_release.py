@@ -18,6 +18,7 @@ from test_office_broker_ci import (  # noqa: F401
     pickup,
 )
 from test_office_broker_ci import _look as _ci_pass
+from vera_shared.db.models_office_registry import OfficeExecutorRow
 from vera_shared.db.models_room import (
     RoomMessageRow,
     RoomTaskEventRow,
@@ -36,7 +37,10 @@ from vera_shared.office.auto_release import (
 )
 from vera_shared.office.auto_release.config import RULES, rule_for
 from vera_shared.office.auto_release.outside import OUTSIDE
+from vera_shared.office.dispatch.retry_repo import history
 from vera_shared.office.executors import broker_pr, broker_runs
+from vera_shared.office.executors.broker_return_offers import without_brokers
+from vera_shared.office.executors.broker_return_state import AUTHOR_FIRST
 from vera_shared.office.executors.broker_returns import pickup_returns
 from vera_shared.office.files_in_work import in_work
 from vera_shared.room import qa_submit, questions, task_lifecycle
@@ -484,6 +488,28 @@ async def test_every_refusal_returns_the_card_with_a_reason(sqlite_db, hub, monk
         assert len(hub.runs) == steps.MAX_RUNS
 
 
+@pytest.mark.parametrize("holder", ["claude", None])
+async def test_conflicted_pr_prefers_its_former_holder_for_rework(sqlite_db, hub, holder) -> None:
+    await _handed(sqlite_db, holder=holder)
+    await _record(sqlite_db, "offer_sent", data={"offer_epoch": 2, "retry": 1})
+    await hub.tick()
+    hub.pr["mergeable"] = False
+    await hub.tick()
+    async with sqlite_db() as s:
+        task = await s.get(RoomTaskRow, ("main", "t1"))
+        s.add_all([
+            OfficeExecutorRow(executor_id=ident, principal=principal, runtime="mcp", machine="test")
+            for ident, principal in (("server", PRINCIPAL), ("author", "claude"), ("peer", "dot"))
+        ])
+        await s.flush()
+        past = await pickup_returns(s, "main", "t1")
+        assert task.status == "open" and past.reworks == 1
+        assert (await history(s, "main", "t1")).reopened_epoch == 2
+        assert past.refusal(PRINCIPAL, utc_naive_now()) == AUTHOR_FIRST
+        assert await without_brokers(s, task, ("server", "peer", "author")) == ("author",)
+        assert await without_brokers(s, task, ("server", "peer")) == ("peer",)
+
+
 async def _merged(db, hub) -> dict:
     """PR слит сервером, выкладка упала."""
     await _handed(db)
@@ -564,6 +590,9 @@ async def test_neighbour_stopped_by_the_server_is_not_blamed(sqlite_db, hub) -> 
     await hub.tick()
     card = await _card(sqlite_db)
     assert card.status == "open" and "Ничего не отменено" in card.note and "revert" not in hub.calls
+    async with sqlite_db() as s:
+        past = await pickup_returns(s, "main", "t1")
+        assert past.kept_for(utc_naive_now()) is None
 
 
 async def test_workflow_names_the_stops_the_change_did_not_cause() -> None:
@@ -961,6 +990,8 @@ async def test_red_next_pr_neither_stops_the_first_nor_closes_the_card(sqlite_db
     second = await _next_pr(quick, "failure")
     await _ticks(quick, 2)
     assert (await _card(sqlite_db)).lease_holder == NAME
+    async with sqlite_db() as s:
+        assert (await pickup_returns(s, "main", "t1")).kept_for(utc_naive_now()) is None
     told = [m for m in await _messages(sqlite_db) if m.status == "request"]
     assert [m.to_agent for m in told] == ["claude"] and "PR #8: CI красный" in told[0].body
     if fixed:
