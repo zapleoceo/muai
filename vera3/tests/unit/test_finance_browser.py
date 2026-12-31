@@ -1,10 +1,12 @@
 """Владелец проверяет источники и ведёт личный журнал в рабочем окне."""
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 import test_console_browser as browser
 from dashboard.console import studio_broker
-from dashboard.console.finance import ledger, mono_sync
+from dashboard.console.finance import api, ledger, mono_sync
 from dashboard.console.studio_team import state as st
 from finance_feed_schema import empty_feed
 from vera_shared.db.engine import get_session
@@ -17,7 +19,19 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.mark.parametrize("width", [375, 1280])
-async def test_finance_review_and_accounting(served, chromium, monkeypatch, width):
+@pytest.mark.parametrize("utc_month_started", [True, False])
+async def test_finance_review_and_accounting(
+    served, chromium, monkeypatch, width, utc_month_started,
+):
+    first = ledger.today().replace(day=1)
+    broker_day = first if utc_month_started else first - timedelta(days=1)
+
+    class BrokerClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.combine(broker_day, datetime.min.time(), tzinfo=UTC)
+
+    monkeypatch.setattr(api, "datetime", BrokerClock)
     async def fake(**kwargs):
         return {"total": {"cost_usd": 0.25, "calls": 8}}
 
@@ -53,7 +67,11 @@ async def test_finance_review_and_accounting(served, chromium, monkeypatch, widt
         await view.get_by_label("Владелец счёта", exact=True).select_option("self")
         await view.get_by_text("Сохранить").click()
         await view.get_by_text("Обзор", exact=True).click()
-        await view.get_by_text("AIbroker · Вера", exact=True).wait_for()
+        if not utc_month_started:
+            await view.get_by_text("Месяц ещё не начался по UTC", exact=True).wait_for()
+            assert await view.get_by_text("AIbroker · Вера", exact=True).count() == 0
+        else:
+            await view.get_by_text("AIbroker · Вера", exact=True).wait_for()
         assert "40 USD" in await view.locator(".fin-metric.total").inner_text()
         await browser.shot(page, f"finance-overview-{width}")
         await view.get_by_role("button", name="Баланс и история", exact=True).click()
