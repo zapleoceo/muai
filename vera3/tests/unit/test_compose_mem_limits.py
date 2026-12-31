@@ -24,7 +24,7 @@ IMPORT_FLOOR_MB = {
     "ingestor-telegram": 106,
     "dashboard": 75,
     "pult-worker": 145,
-    "dashboard-reader": 290,  # два процесса
+    "dashboard-reader": 580,  # четыре процесса
     "gateway": 68,
     "mcp": 82,
     # без mcp SDK: starlette + httpx + sqlalchemy/asyncpg (замер импорта vera_hub.app)

@@ -836,7 +836,7 @@ services:
       context: ..
       dockerfile: services/dashboard/Dockerfile
     container_name: vera3-dashboard-reader
-    command: ["uvicorn", "dashboard.reader:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--timeout-graceful-shutdown", "20"]
+    command: ["uvicorn", "dashboard.reader:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4", "--timeout-graceful-shutdown", "20"]
     cpu_shares: 8192
     stop_signal: SIGTERM
     stop_grace_period: 30s
@@ -848,10 +848,10 @@ services:
     environment:
       <<: *dashboard-env
       NAS_QUEUE_PRODUCER_TOKEN: ""
-      DB_POOL_SIZE: "8"
+      DB_POOL_SIZE: "5"
     ports:
       - "127.0.0.1:8013:8000"
-    mem_limit: 768m  # два процесса по 250 МБ
+    mem_limit: 1536m  # четыре процесса по 200–250 МБ
     restart: unless-stopped
     logging: *default-logging
 
