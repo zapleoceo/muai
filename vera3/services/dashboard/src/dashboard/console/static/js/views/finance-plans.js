@@ -1,14 +1,14 @@
 /** Вкладка «Календарь»: сетка месяца с планами и раскрываемые «Долги и обязательства». Строится один раз. */
 import { h } from "../dom.js";
 import { financeCalendar } from "./finance-calendar.js";
-import { financeCentered } from "./finance-centered.js";
+import { centeredBalance } from "./finance-centered.js";
 import { obligationsPanel } from "./finance-obligations.js";
 import { finance } from "./finance-request.js";
 import { div } from "./finance-ui.js";
 
 export function calendarPage(s, act){
   if(s.calendar)return [s.calendar.centered,s.calendar.view,s.calendar.debts];
-  const centered=financeCentered(finance);
+  const centered=centeredBalance(s,finance);
   s.calendar={centered,view:financeCalendar({finance,today:s.data.today,rowActions:act.rowActions,edit:row=>act.edit(row),add:act.add,
     plan:e=>act.edit({id:crypto.randomUUID(),kind:"bill",repeat:"monthly",day:e.day,title:e.title,account:e.account,
       amount:e.amount,currency:e.currency})}),debts:debtsPanel(s)};

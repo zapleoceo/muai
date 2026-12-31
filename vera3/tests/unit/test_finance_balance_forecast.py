@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -309,17 +310,19 @@ def test_graph_shows_the_center_desktop_hover_mobile_touch_and_keyboard_detail()
     script = r"""
 import assert from 'node:assert/strict';
 class Element {
-  constructor(tag) { this.tag=tag; this.children=[]; this.attrs={}; this.style={}; }
+  constructor(tag) { this.tag=tag; this.children=[]; this.attrs={}; this.style={setProperty(){}}; this.hidden=false; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children=children; this.textContent=''; }
   setAttribute(key,v) { this.attrs[key]=String(v); }
   getBoundingClientRect() { return {left:0,width:400}; }
 }
-globalThis.document = {createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)};
-const {financeCentered} = await import(process.argv[1]);
+globalThis.document = {documentElement:{dataset:{controls:"ready"}},createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)};
+const {centeredBalance} = await import(process.argv[1]);
+const {portfolio} = await import(new URL("finance-portfolio.js", process.argv[1]));
 const calls=[];
+const state={};
 let usePartial=false;
-const root=financeCentered(async url=>{
+const read=async url=>{
   calls.push(url);
   const payload={today:'2026-12-31',radius:1,dates:['2026-12-30','2026-12-31','2027-01-01'],
     actual:['90','100'],actual_coverage:[1,1],forecast:[{low:'92',center:'94',high:'97',items:[{kind:'План',title:'Тест'}],item_count:1}],
@@ -332,7 +335,9 @@ const root=financeCentered(async url=>{
     payload.coverage.selected=2;
   }
   return payload;
-});
+};
+const root=centeredBalance(state,read);
+assert.strictEqual(centeredBalance(state,read),root);
 await new Promise(resolve=>setImmediate(resolve));
 const nodes=n=>n instanceof Element?[n,...n.children.flatMap(nodes)]:[];
 const by=predicate=>nodes(root).find(predicate);
@@ -358,6 +363,59 @@ assert.ok(by(n=>n.attrs.class==='fin-centered-future fin-centered-partial'));
 const partialDetail=by(n=>n.id==='fin-centered-detail');
 assert.match(partialDetail.textContent,/Известная часть · 1 из 2 счетов.*Прогноз.*94/);
 assert.equal(by(n=>n.attrs['aria-label']==='Позиции прогноза на день').children[0].children[0],'План · Тест');
+assert.equal(calls.length,2);
+const fixture=(id, amount)=>({account:id,account_id:id,values:[amount],estimated:[false],anchors:[]});
+const entries=[fixture('idle','0'),fixture('movement','0'),fixture('unknown',null),fixture('debt','-5')];
+const wallet=portfolio({balances:{days:['2026-12-31'],currencies:{USD:{accounts:entries,lines:{accounts:[]}}}}},
+  ()=>{}, [{id:'movement',name:'movement',currency:'USD'}]);
+const find=id=>nodes(wallet.list).find(n=>n.title?.endsWith(id+' · USD'));
+assert.equal(find('idle').hidden,true);
+assert.equal(find('movement').hidden,false);
+assert.equal(find('unknown').hidden,false);
+assert.equal(find('debt').hidden,false);
+wallet.setRoster([{id:'idle',name:'idle',currency:'USD'}]);
+assert.equal(find('idle').hidden,false);
+assert.equal(find('movement').hidden,true);
 """
     subprocess.run([node, "--input-type=module", "-e", script, component], check=True,
                    capture_output=True, text=True, encoding="utf-8", timeout=10)
+
+
+@pytest.mark.asyncio
+async def test_centered_composes_recurring_income_planned_expense_and_uncertain_variable_once(sqlite_db, monkeypatch):
+    monkeypatch.setattr(ledger, "today", lambda: TODAY)
+    monkeypatch.setenv("FINANCE_READ", "kv")
+    for n, month in enumerate(("2026-10", "2026-11", "2026-12")):
+        await journal(f"host-{n}", kind="expense", title="Тестовый хостинг", amount="20",
+                      day=month+"-05", account="Счёт")
+        await journal(f"salary-{n}", kind="income", title="Тестовый работодатель", category="Зарплата",
+                      amount="100", day=month+"-06", account="Счёт")
+    monday = TODAY - timedelta(days=TODAY.weekday())
+    for n in range(1, 15):
+        day = monday - timedelta(weeks=n, days=-2)
+        await journal(f"variable-{n}", kind="expense", title=f"Магазин {chr(1040+n)}",
+                      amount="40" if n % 2 else "60", category="Продукты", day=day.isoformat(), account="Счёт")
+    await journal("opening", kind="opening", title="Тестовый остаток", amount="1000",
+                  day=TODAY.isoformat(), account="Счёт")
+    await journal("host-plan", kind="bill", title="Тестовый хостинг", amount="25",
+                  day="2027-01-05", account="Счёт")
+    await journal("salary-plan", kind="receivable", title="Зарплата Тестовый работодатель", amount="110",
+                  day="2027-01-06", account="Счёт")
+    before = await dump()
+    async with client(console_app()) as owner:
+        reply = await owner.get("/console/api/finance/balance/centered", params={"days": 14, "currency": "USD"})
+        month = await owner.get("/console/api/finance/calendar/month", params={"month": "2027-01"})
+    assert reply.status_code == month.status_code == 200
+    result = reply.json()
+    assert result["actual"][-1] == "1000"
+    assert result["coverage"]["planned"] == 2 and result["coverage"]["estimated"] > 0
+    expected = month.json()["expected"]
+    assert sum(e["title"] == "Тестовый хостинг" for e in expected) == 1
+    assert sum("Тестовый работодатель" in e["title"] for e in expected) == 1
+    future = result["forecast"]
+    assert sum(p["center"] is not None for p in future) == 14
+    assert any(Decimal(p["low"]) < Decimal(p["high"]) for p in future)
+    by_day = dict(zip(result["dates"][result["radius"] + 1:], future, strict=True))
+    assert [i["title"] for i in by_day["2027-01-05"]["items"]].count("Тестовый хостинг") == 1
+    assert sum("Тестовый работодатель" in i["title"] for i in by_day["2027-01-06"]["items"]) == 1
+    assert await dump() == before
