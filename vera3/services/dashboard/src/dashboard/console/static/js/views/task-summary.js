@@ -1,4 +1,4 @@
-/** Верх карточки задачи: состояние, цель, сделанное, следующий шаг, кто и когда, ссылки, связанные карточки.
+/** Состояние карточки и её ход: сделанное, следующий шаг, кто и когда, шаги, комментарии, ссылки, связанные карточки.
  * Всё остальное лежит в «Подробностях» (task-details.js). */
 import { notStarted } from "../batch-stage.js";
 import { h } from "../dom.js";
@@ -7,7 +7,8 @@ import { duration, parseUtc, when } from "../format.js";
 import { avatar } from "../portraits.js";
 import { plain, since } from "../ui.js";
 import { revisionLinks } from "./revision.js";
-import { brief } from "./task-brief.js";
+import { nextStep } from "./task-brief.js";
+import { comments } from "./task-comments.js";
 import { plan } from "./task-estimate.js";
 import { linkedList } from "./task-linked.js";
 import { finished, headline } from "./task-state.js";
@@ -70,14 +71,14 @@ function people(card, item) {
     ...facts.map(([name, value]) => h("div", {"data-key": name}, h("dt", {}, name), h("dd", {}, value)))) : null;
 }
 
-export function taskSummary(card, item) {
-  const {goal, next} = brief(card, item), links = revisionLinks(item), {text} = headline(card, item);
+export function taskSummary(card, item, reload) {
+  const next = nextStep(card, item), links = revisionLinks(item), {text} = headline(card, item);
   return h("section", {class: "task-summary", "aria-label": "Главное о задаче"},
-    step("goal", "Цель", goal),
     doneStep(card),
     step("step-next", "Дальше", next && !repeats(next, text) ? next : null),
     people(card, item),
     stepList(item),
+    comments(card),
     links.length ? h("div", {class: "task-links", "data-key": "links"}, label("Ссылки"), h("ul", {class: "bare"}, ...links)) : null,
-    linkedList(card.near));
+    linkedList(card.near, item, reload));
 }

@@ -60,6 +60,9 @@ Refs = Annotated[list[dict[str, Any]] | None, Field(max_length=MAX_REFS), WrapVa
 #: Шаги большой работы внутри карточки: список целиком и номер шага для отметки (счёт с единицы)
 Steps = Annotated[list[dict[str, Any] | str] | None, Field(
     description="Шаги большой работы, список заменяется целиком: [{text, done?, ref?: ссылка на PR}] или строки")]
+#: Связи «связана» и «дубль»; «блокирует» передают в depends_on
+Links = Annotated[list[dict[str, str]] | None, Field(
+    description="Связи, список заменяется целиком: [{task_id, kind: related|duplicate}]. Что блокирует карточку, пиши в depends_on")]
 StepDone = Annotated[int | None, Field(ge=1, description="Номер шага, который сделан, счёт с единицы")]
 MAX_BODY_CHARS = MAX_TEXT_CHARS
 DEFAULT_LEASE_S = 900

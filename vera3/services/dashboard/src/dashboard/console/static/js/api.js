@@ -229,7 +229,8 @@ export const api = {
   closeQuestion: (room, id, qid, reason, version) =>
     postTask(room, id, "close-question", {qid, reason, expected_fencing_token: version}),
   answer: (room, id, qid, text) => postTask(room, id, "answer", { qid, text }),
-  addNote: (room, id, text, client_id) => postTask(room, id, "notes", { text, client_id }),
+  addNote: (room, id, text, client_id, rework = false) => postTask(room, id, "notes", { text, client_id, rework }),
+  linkTask: (room, id, link) => postTask(room, id, "links", link),
   personalTask: (room, id, personal) => postTask(room, id, "personal", { personal }),
   personalEvent: (id, personal) => post("api/inbox/" + enc(id) + "/personal", { personal }),
   overview: () => request("api/overview"),

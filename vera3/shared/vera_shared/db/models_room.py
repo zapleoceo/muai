@@ -19,6 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import Mapped, mapped_column, query_expression, validates
 
 from vera_shared.db.engine import Base
@@ -125,6 +126,20 @@ class RoomTaskRow(Base):
     personal: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     # шаги большой работы внутри карточки (миграция 161): [{text, done, ref?}], ведёт исполнитель
     steps: Mapped[list[Any]] = mapped_column(JsonType, nullable=False, default=list, server_default=text("'[]'"))
+    # миграция 165: ТЗ отдельно от следующего шага, меняет его только PM
+    brief: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # миграция 165: [{task_id, kind: related|duplicate}], «блокирует» живёт в depends_on
+    links: Mapped[list[Any]] = mapped_column(JsonType, nullable=False, default=list, server_default=text("'[]'"))
+
+    @validates("next_action")
+    def _first_text_is_the_brief(self, _key: str, value: str | None) -> str | None:
+        """Первый текст карточки это её ТЗ. Дальше шаг меняется сколько угодно, ТЗ остаётся."""
+        loaded = self.__dict__
+        if sa_inspect(self).persistent and not {"brief", "next_action"} <= loaded.keys():
+            return value  # строка не прочитана: ленивое чтение здесь невозможно
+        if not loaded.get("brief") and (text := loaded.get("next_action") or value):
+            self.brief = text
+        return value
 
     @validates("project")
     def _private_project_marks(self, _key: str, project: str | None) -> str | None:
