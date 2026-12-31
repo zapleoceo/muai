@@ -19,7 +19,8 @@ from dashboard.console.studio_team import finance_read_stats
 
 #: Тот же список в infra/nginx/my.zapleo.com.conf.
 READS = tuple("/console/api/" + path for path in (
-    "activity", "agents", "agents/activity", "desktop/gantt", "desktop/questions", "inbox", "inbox/feed", "names", "overview", "queue/board", "queue/changes", "sla"))
+    "activity", "agents", "agents/activity", "desktop/attention", "desktop/gantt", "desktop/questions",
+    "finance/financier", "inbox", "inbox/feed", "names", "overview", "queue/board", "queue/changes", "sla"))
 
 
 @asynccontextmanager

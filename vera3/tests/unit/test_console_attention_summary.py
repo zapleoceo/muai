@@ -95,7 +95,7 @@ async def test_new_source_is_added_by_registration_and_a_failed_one_is_not_zero(
 
 
 async def test_finance_numbers_unknown_make_the_section_unavailable(sqlite_db, monkeypatch):
-    async def counts(month="", *, ready=False):
+    async def counts(month=""):
         return {"review": 3, "questions": None}
 
     monkeypatch.setattr(summary.review_queue, "counts", counts)
@@ -105,7 +105,7 @@ async def test_finance_numbers_unknown_make_the_section_unavailable(sqlite_db, m
 
 
 async def test_finance_sums_review_and_questions(sqlite_db, monkeypatch):
-    async def counts(month="", *, ready=False):
+    async def counts(month=""):
         return {"review": 3, "questions": 3}
 
     monkeypatch.setattr(summary.review_queue, "counts", counts)

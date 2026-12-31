@@ -53,7 +53,7 @@ class FinancierCard(BaseModel):
 
 async def _review() -> dict[str, Any]:
     async with bybit_setup.active(optional=True):
-        return await review_queue.latest()
+        return await review_queue.read()
 
 
 async def financier_card(now: datetime) -> FinancierCard:

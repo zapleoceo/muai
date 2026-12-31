@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import logging
 import time as clock
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
@@ -32,7 +31,6 @@ from dashboard.console.financier import owner_queue, pair_review
 from dashboard.console.studio_team import state as st
 from dashboard.shared_read import SharedRead
 
-log = logging.getLogger(__name__)
 KINDS = (ledger.STORE, "finance_review", bybit_sync.STORE, mono_sync.CACHE, poster_review.STORE, same_purchase.STORE)
 # Mono отмечает в подключении каждое чтение банка. На строки очереди эти часы не влияют.
 CLOCKS = {"last", "due", "retry", "next_profile", "profile", "recent", "cursor"}
@@ -66,7 +64,7 @@ async def _collect(month: str) -> list[dict]:
     found = {r["id"]: r for r in page["items"]}
     attached = page.get("attached", {})
     rows = {}
-    confirmed_refs = set(page.get("merchant_evidence_refs", ()))
+    confirmed_refs = {key for key, extra in attached.items() if extra.get("merchant_evidence")}
     for row in book["items"]:  # новые сверху: у ежемесячной записи остаётся последний срок
         if confirmed_refs and row.get("twins"):
             matches = [twin for twin in row["twins"] if twin["ref"] not in confirmed_refs]
@@ -134,15 +132,9 @@ class _Shelf:
     marking: SharedRead[str] = field(default_factory=SharedRead)
     building: SharedRead[dict] = field(default_factory=SharedRead)
     months: dict[str, tuple[float, dict]] = field(default_factory=dict)
-    scopes: dict[str, tuple[str, str]] = field(default_factory=dict)
-    refresh: asyncio.Task | None = None
 
 
 _shelves: WeakKeyDictionary[asyncio.AbstractEventLoop, _Shelf] = WeakKeyDictionary()
-
-
-def _scopes() -> tuple[str, str]:
-    return bybit.account_scope(), poster.account_scope()
 
 
 async def _build(shelf: _Shelf, month: str, mark: str) -> dict:
@@ -150,7 +142,6 @@ async def _build(shelf: _Shelf, month: str, mark: str) -> dict:
     built = {"month": month, "cursor": mark, "count": sum(r["open"] for r in items), "items": items}
     shelf.months.pop(month, None)
     shelf.months[month] = (clock.monotonic(), built)
-    shelf.scopes[month] = _scopes()
     while len(shelf.months) > KEEP_MONTHS:
         del shelf.months[next(iter(shelf.months))]
     return built
@@ -167,7 +158,7 @@ async def read(month: str = "") -> dict:
     Не дождался счётчик меню или закрылась вкладка — сборка доходит до конца и достаётся следующему."""
     month = f"{ledger.period(month)[0]:%Y-%m}"
     shelf = _shelves.setdefault(asyncio.get_running_loop(), _Shelf())
-    key = (month, *_scopes())
+    key = (month, bybit.account_scope(), poster.account_scope())
     mark = await shelf.marking.get(key, partial(_locked_mark, shelf, month))
     at, known = shelf.months.get(month, (0.0, {}))
     if known.get("cursor") == mark and clock.monotonic() - at < MAX_AGE_S:
@@ -175,29 +166,9 @@ async def read(month: str = "") -> dict:
     return await shelf.building.get((month, mark), partial(_build, shelf, month, mark))
 
 
-async def latest() -> dict:
-    """Последняя собранная очередь сразу, а сверка и пересборка идут следом. Ждёт только первый читатель.
-
-    Для чисел на столе: экран открывается чаще, чем меняется очередь. Списку операций нужен `read`."""
-    month = f"{ledger.period('')[0]:%Y-%m}"
-    shelf = _shelves.setdefault(asyncio.get_running_loop(), _Shelf())
-    if month not in shelf.months or shelf.scopes.get(month) != _scopes():
-        return await read(month)
-    if shelf.refresh is None or shelf.refresh.done():
-        shelf.refresh = asyncio.create_task(_refresh(month))
-    return shelf.months[month][1]
-
-
-async def _refresh(month: str) -> None:
-    try:
-        await read(month)
-    except Exception:  # noqa: BLE001 — записан в журнал; на столе остаётся прежнее число
-        log.exception("очередь «На разбор» не пересобрана")
-
-
-async def counts(month: str = "", *, ready: bool = False) -> dict:
-    """Числа для меню. `None` — неизвестно, это не ноль. `ready` — по последней собранной очереди (`latest`)."""
-    queue = await (latest() if ready else read(month))
+async def counts(month: str = "") -> dict:
+    """Числа для меню. `None` — неизвестно, это не ноль."""
+    queue = await read(month)
     numbers = {"month": queue["month"], "cursor": queue["cursor"], "review": queue["count"]}
     if not feed.shown():
         return {**numbers, "questions": 0}

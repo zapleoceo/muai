@@ -234,8 +234,7 @@ def uncounted(book: list[Row], given: Known) -> frozenset[str]:
 
 def attached_evidence(book: list[Row], candidates: list[Row], given: Known) -> dict[str, str]:
     saved = {row["id"]: {**row, **given.evidence.get(row["id"], {})} for row in book if live(row)}
-    incoming = {row["id"]: row for row in candidates if (row.get("classification") in ("receipt", "refund")
-                or row.get("classification") == "unverified" and row.get("merchant_side") == merchant_payment.BANK)
+    incoming = {row["id"]: row for row in candidates if row.get("classification") in ("receipt", "refund")
                 and "other" not in (row.get("payer"), row.get("account_owner")) and row["id"] not in saved}
     refused = {doc["id"] for doc in given.docs if doc["same"] is False}
     matched = {}
@@ -244,8 +243,7 @@ def attached_evidence(book: list[Row], candidates: list[Row], given: Known) -> d
         accounts = {account for row in (one, two) if (account := account_ref(row)).startswith(ID)}
         if len(accounts) < 2 and key(a, b) not in refused and (a in saved) != (b in saved):
             source, kept = (b, a) if a in saved else (a, b)
-            if incoming[source]["classification"] != "unverified" or proven_account(one, two):
-                matched[source] = kept
+            matched[source] = kept
     return matched
 
 

@@ -632,25 +632,6 @@ Calendar API и отказа при проверке аккаунта преду
 Грант Meta и доступ к рекламным аккаунтам подтверждаются при входе с их владельцем.
 [Документация Meta Ads MCP](https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-get-started).
 
-Если Meta отклоняет динамическую регистрацию с `invalid_client_metadata` (HTTP 400),
-Пульт отвечает 422 и сообщает о необходимости настроенного OAuth-клиента Meta.
-Повторный вход и создание второго коннектора этого не исправляют. Журнал dashboard
-содержит код `registration_required`, этап `registration` и HTTP-статус; тело ответа
-провайдера не выводится. Это отказ регистрации, а не отказ пользователя дать доступ.
-
-Для собственного клиента [официальная инструкция Meta](https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-get-started)
-требует Meta App ID, use case «Create & manage ads with ads MCP server» и точный callback
-текущего Пульта в Facebook Login for Business. Оператор сверяет callback по настройке
-`CONSOLE_BASE_URL` и маршруту `/api/vera/hub/oauth/callback`. Для чтения нужны только
-`ads_mcp_management` и `ads_read`. App ID не является секретом; app secret, токены и
-коды входа нельзя передавать в карточку. Если для выбранного клиента потребуется секрет,
-он вводится только через штатное защищённое хранилище.
-
-Хаб пока поддерживает автоматическую регистрацию, но не ввод заранее выданного App ID.
-Оператор через DOT уточняет подходящее приложение и согласует отдельную доработку ввода
-клиента; существующие приложения других интеграций не меняются. До этой доработки и
-живого OAuth с проверкой accounts/campaigns/insights подключение не считается готовым.
-
 ### Cloudflare: что проверено (24.12.2026)
 
 По ответам `mcp.cloudflare.com` и открытому коду сервера (`cloudflare/mcp`):

@@ -175,14 +175,14 @@ def extract(row: dict, chats: set[str], own: frozenset[str] = frozenset()) -> li
                 numbers["payment"] = {re.sub(r"[^a-z0-9]", "", ref[1].casefold())}
             number = re.sub(r"[^a-z0-9]", "", (ref[1] if ref else slip.known if slip and not cited else number).casefold())
             merchant = lp._merchant({**row, "meta": {}} if cited else row)
-            payment = merchant_payment.from_letter(body, bank.card if bank else None, not (inner or cited)
-                                                   and status in ("receipt", "refund") and bool(bank or document and document.paid or told))
             if bank:
                 merchant["name"] = merchant["name"] or lp._shown(bank.party)[:80]
                 fee = parse_money(matches[bank.fee]) if bank.fee is not None else None
                 if not dated and status in ("receipt", "refund", "transfer"):
                     status = "unverified"
                 reason += lp._bank_notes(bank, dated, cur, fee)
+            payment = merchant_payment.from_letter(body, bank.card if bank else None, not (inner or cited)
+                                                   and status in ("receipt", "refund") and bool(bank or document and document.paid or told))
             found.append({"id": key, "rev": 0, "source": src, "merchant": merchant, "day": day,
                           "amount": str(amount), "currency": cur, "kind": kind, "title": f"{lw.TITLES[kind]} · {src}",
                           "payer": payer, "account_owner": owner, "classification": status,
