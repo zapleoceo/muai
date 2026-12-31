@@ -68,7 +68,8 @@ async def test_old_cards_make_one_message_after_the_first_pause(sqlite_db):
     send = AsyncMock(return_value=11)
     assert not await _send(send, NOW - 2 * HOUR)
     assert not await _send(send, NOW - HOUR)
-    assert await _send(send, NOW)
+    assert not await _send(send, NOW)
+    assert await _send(send, NOW + signal.GRACE)
     html, plain = send.await_args.args
     assert "Офиса: 7" in plain and plain.count("•") == 5 and "Ещё задач: 2" in plain
     assert "ичных" not in plain and "подарок" not in html + plain  # they have their own line
@@ -80,12 +81,14 @@ async def test_old_cards_make_one_message_after_the_first_pause(sqlite_db):
 async def test_card_is_announced_again_only_after_it_was_taken_and_came_back(sqlite_db):
     await _add(sqlite_db, _card("c"))
     send = AsyncMock(return_value=11)
-    assert await _send(send, NOW)
+    assert not await _send(send, NOW)
+    assert await _send(send, NOW + signal.GRACE)
     async with sqlite_db() as db:
         (await db.get(RoomTaskRow, ("main", "c"))).fencing_token = 1
         db.add(_event("c", "released", hours=-1))
     assert not await _send(send, NOW + 4 * HOUR)
-    assert await _send(send, NOW + 5 * HOUR)
+    assert not await _send(send, NOW + 5 * HOUR)
+    assert await _send(send, NOW + 5 * HOUR + signal.GRACE)
 
 
 @pytest.mark.parametrize("held", [
@@ -120,7 +123,7 @@ async def test_wait_starts_when_the_card_becomes_available(sqlite_db):
     async with sqlite_db() as db:
         (await db.get(RoomTaskRow, ("main", "done"))).status = "done"
     found = await _waiting(sqlite_db)
-    assert list(found)[0] == "urgent" and set(found) == {"urgent", "old", "named"}
+    assert next(iter(found)) == "urgent" and set(found) == {"urgent", "old", "named"}
     assert found["old"].reason == "нет свободного исполнителя" and found["old"].since == NOW - 9 * HOUR
     assert "Fresh" in found["named"].reason
 
@@ -150,7 +153,8 @@ async def test_owner_sees_what_a_card_is_about_and_private_projects_stay_in_offi
     await _add(sqlite_db, _card("vera-inbox-7", title="Счёт от Марии"), _card("help-vc-1", title="Код входа 483920"),
                _card("pc", title="Тайный бриф", project="dot-pc"))
     send = AsyncMock(return_value=11)
-    assert await _send(send, NOW)
+    assert not await _send(send, NOW)
+    assert await _send(send, NOW + signal.GRACE)
     html, plain = send.await_args.args
     assert "Тайный" not in html + plain and "Офиса: 2" in plain
     assert "Счёт от Марии" in plain and "483920" not in html + plain and "текст не показан" in plain
@@ -162,7 +166,9 @@ async def test_pass_is_bounded_and_goes_on_from_the_same_place(sqlite_db, monkey
     await _add(sqlite_db, *held, _card("c"), _card("z", hours=0))
     send = AsyncMock(return_value=11)
     assert not await _send(send, NOW)
-    assert await _send(send, NOW)
+    assert not await _send(send, NOW)
+    assert not await _send(send, NOW + signal.GRACE)  # first page still held
+    assert await _send(send, NOW + signal.GRACE + timedelta(minutes=5))
     # An announced card takes no place in the next pass.
     async with sqlite_db() as db:
         assert await waiting_cards(db, "main", NOW, told={"a": 0, "b": 0, "c": 0}) == ([], "")
@@ -170,7 +176,8 @@ async def test_pass_is_bounded_and_goes_on_from_the_same_place(sqlite_db, monkey
 
 async def test_restart_between_the_mark_and_the_send_loses_and_repeats_nothing(sqlite_db):
     await _add(sqlite_db, _card("c"))
-    assert await signal.post_waiting(NOW)
+    assert not await signal.post_waiting(NOW)
+    assert await signal.post_waiting(NOW + signal.GRACE)
     assert not await signal.post_waiting(NOW + 3 * HOUR)
     send = AsyncMock(return_value=11)
     assert await deliver_due(send, NOW + 3 * HOUR) == 1 and not await deliver_due(send, NOW + 3 * HOUR)
@@ -180,14 +187,16 @@ async def test_list_has_its_hours_its_pause_and_its_switch(sqlite_db):
     await _add(sqlite_db, _card("c"), _card("d", hours=3))
     send = AsyncMock(return_value=11)
     assert not await _send(send, NOW - 10 * HOUR) and not await _send(send, NOW + 11 * HOUR)  # 02:00, 23:00
-    assert await _send(send, NOW)
+    assert not await _send(send, NOW)
+    assert await _send(send, NOW + signal.GRACE)
     assert not await _send(send, NOW + 1.5 * HOUR)
     async with sqlite_db() as db:
         db.add(AppControlRow(key=OFFICE_WAITING_SIGNAL, value="0"))
     assert not await _send(send, NOW + 3 * HOUR)
     async with sqlite_db() as db:
         (await db.get(AppControlRow, OFFICE_WAITING_SIGNAL)).value = "1"
-    assert await _send(send, NOW + 3 * HOUR)
+    assert not await _send(send, NOW + 3 * HOUR)
+    assert await _send(send, NOW + 3 * HOUR + signal.GRACE)
     assert "Офиса: 1" in send.await_args.args[1]
 
 
@@ -196,12 +205,13 @@ async def test_self_pickup_card_is_announced_once_after_fifteen_minutes(sqlite_d
                _card("named", hours=0.3, project="muai", auto_pickup=False, responsible="Acer_Panel"),
                _card("other", hours=3))
     send = AsyncMock(return_value=11)
-    assert await _send(send, NOW)
+    assert not await _send(send, NOW)
+    assert not await _send(send, NOW + timedelta(minutes=10))
+    assert await _send(send, NOW + signal.GRACE)
     assert set((await _state(sqlite_db))["cards"]) == {"old", "named"}
-    # The next free card does not wait for the two hours between general messages.
-    assert await _send(send, NOW + timedelta(minutes=10))
+    assert await _send(send, NOW + signal.GRACE + timedelta(minutes=10))
     assert set((await _state(sqlite_db))["cards"]) == {"old", "named", "new"}
-    assert not await _send(send, NOW + timedelta(minutes=30))
+    assert not await _send(send, NOW + HOUR)
     assert send.await_count == 2
 
 
@@ -228,17 +238,19 @@ async def test_expired_external_waits_remind_the_room_without_hiding_named_work(
                event("capacity", "watchdog_action", 2, 12,
                      action="pm_requeue", auto_pickup=False))
     send = AsyncMock(return_value=11)
-    assert await _send(send, NOW)
+    assert not await _send(send, NOW)
+    assert await _send(send, NOW + signal.GRACE)
     assert "Офиса: 1" in send.await_args.args[1] and "named" in send.await_args.args[1]
     assert not await _send(send, NOW + HOUR)
     async with sqlite_db() as db:
-        messages = await db.scalars(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
+        messages = await db.scalars(select(RoomMessageRow).where(RoomMessageRow.message_id.like("office-external-wait:%")))
         assert sorted((m.task_id, m.to_agent) for m in messages) == [
             ("batch", "PM"), ("capacity", "Dispatcher"), ("pult", "Aib")]
         db.add(event("capacity", "metadata_updated", -1, 12,
                      before={"responsible": "PM"}, after={"responsible": "Executor"}))
         (await db.get(RoomTaskRow, ("main", "capacity"))).responsible = "Executor"
-    assert await _send(send, NOW + 4 * HOUR)
+    assert not await _send(send, NOW + 4 * HOUR)
+    assert await _send(send, NOW + 4 * HOUR + signal.GRACE)
     assert "Офиса: 1" in send.await_args.args[1] and "capacity" in send.await_args.args[1]
 
 
@@ -260,14 +272,15 @@ async def test_lease_expiry_does_not_inherit_external_wait_from_previous_claim(s
                                    responsible="Acer_Panel", fencing_token=fence), *events,
                    started=key == "external")
     send = AsyncMock(return_value=11)
-    assert await _send(send, NOW)
+    assert not await _send(send, NOW)
+    assert await _send(send, NOW + signal.GRACE)
     assert "Офиса: 1" in send.await_args.args[1] and "fresh" in send.await_args.args[1]
     async with sqlite_db() as db:
-        room = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.from_agent == "watchdog"))
+        room = await db.scalar(select(RoomMessageRow).where(RoomMessageRow.message_id.like("office-external-wait:%")))
         assert (room.task_id, room.to_agent) == ("external", "Dispatcher")
     assert not await _send(send, NOW + HOUR)
     async with sqlite_db() as db:
-        tasks = await db.scalars(select(RoomMessageRow.task_id).where(RoomMessageRow.from_agent == "watchdog"))
+        tasks = await db.scalars(select(RoomMessageRow.task_id).where(RoomMessageRow.message_id.like("office-external-wait:%")))
         assert sorted(tasks) == ["early", "external"]
 
 
@@ -281,3 +294,47 @@ async def test_brief_returns_of_a_server_executor_are_not_announced_again(sqlite
                                 fencing_token=2, data={"action": "broker_returned", "code": "busy"}))
         await db.flush()
         assert not (await waiting_cards(db, "main", NOW, told={"c": 1}))[0]
+
+
+async def test_review_first_and_recheck_before_telegram(sqlite_db):
+    await _add(sqlite_db, _card("take"), _card("pause"), _card("done"), _card("free"),
+               _card("secret", project="family"))
+    send = AsyncMock()
+    assert not await _send(send, NOW)
+    assert not await _send(send, NOW + signal.GRACE - timedelta(seconds=1))
+    send.assert_not_awaited()
+    async with sqlite_db() as db:
+        requests = (await db.scalars(select(RoomMessageRow))).all()
+        assert sorted((m.task_id, m.to_agent, m.status) for m in requests) == [
+            (key, who, "request") for key in ("done", "free", "pause", "take")
+            for who in ("claude-duet", "dot")]
+        taken = await db.get(RoomTaskRow, ("main", "take"))
+        taken.lease_holder, taken.lease_until = "codex", NOW + HOUR
+        db.add(_event("pause", "paused", hours=-0.1, by="owner"))
+        (await db.get(RoomTaskRow, ("main", "done"))).status = "done"
+    send.return_value = 42
+    assert await _send(send, NOW + signal.GRACE)
+    plain = send.await_args.args[1]
+    assert "Офиса: 1" in plain and "Задача free" in plain
+    assert not await _send(send, NOW + signal.GRACE + timedelta(minutes=5))
+    send.assert_awaited_once()
+
+
+async def test_failed_second_request_rolls_back_both(sqlite_db, monkeypatch):
+    await _add(sqlite_db, _card("retry"))
+    original = signal.add_message
+
+    async def fail_second(db, **kwargs):
+        if kwargs["to_agent"] == "claude-duet":
+            raise RuntimeError("offline")
+        return await original(db, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(signal, "add_message", fail_second)
+        with pytest.raises(RuntimeError, match="offline"):
+            await signal.post_waiting(NOW)
+    async with sqlite_db() as db:
+        assert not await db.scalar(select(RoomMessageRow.id))
+    assert not await signal.post_waiting(NOW + HOUR)
+    async with sqlite_db() as db:
+        assert len((await db.scalars(select(RoomMessageRow))).all()) == 2
