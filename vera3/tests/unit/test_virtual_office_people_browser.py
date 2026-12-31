@@ -441,7 +441,7 @@ async def test_quiet_office_still_shows_who_works_with_whom_and_whose_limit_is_o
         await page.wait_for_function("""() => {
           const stage=document.querySelector('#launcher .vo-office .vo-stage');
           return stage && stage.getAnimations({subtree:true}).every(a => a.animationName === 'vo-typing');
-        }""", timeout=2000)
+        }""", timeout=6000)  # матрица при появлении столов гаснет сама примерно за две секунды
         assert await office.locator(".vo-stage").evaluate("""el => el.getAnimations({subtree:true})
           .filter(a => a.animationName !== 'vo-typing')
           .map(a => [a.animationName, a.effect.target.className, a.transitionProperty])""") == []
@@ -635,7 +635,7 @@ async def test_unknown_is_never_shown_as_confirmed(served, chromium, fault):
         people = office.locator(".vo-hall .vo-person")
         lead = people.filter(has=page.locator("b", has_text=re.compile("^Claude-A$")))
         numbers = {key: office.locator(f"[data-vo-metric={key}] strong") for key in ("total", "problems")}
-        entry, release = (office.locator(f"[data-vo-station={key}]") for key in ("in", "release"))
+        entry, release = (office.locator(f"[data-vo-station={key}]") for key in ("in", "done"))
         panel = office.locator("#vo-dept-detail")
 
         async def healthy():
@@ -764,7 +764,7 @@ async def test_first_load_is_a_calm_blank_and_stations_name_real_work(served, ch
     try:
         office = page.locator("#launcher .vo-office")
         await expect(office.locator(".vo-blank")).to_have_count(4)
-        await expect(office.locator("[data-vo-station][data-state=loading]")).to_have_count(9)
+        await expect(office.locator("[data-vo-station][data-state=loading]")).to_have_count(17)
         await expect(office.locator(".vo-group-title")).to_have_count(0)
         await expect(office).not_to_contain_text(re.compile("неизвестно|нет данных|без работы", re.I))
         gate.set()

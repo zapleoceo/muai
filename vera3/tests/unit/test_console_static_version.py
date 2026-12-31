@@ -123,6 +123,8 @@ async def test_second_opening_asks_for_no_static_at_all(served, chromium):
         modules = {name.removeprefix(prefix) for name, _ in first if name.endswith(".js")}
         assert {*pages.start_modules(), "js/appearance.js", "js/shell/desktop.js"} <= modules
         assert [name.removeprefix(prefix) for name, _ in first if name.endswith(".css")] == [pages.START_CSS]
+        # Недокачанная картинка в кэш не попадает: уходим, когда первое открытие догрузило всё.
+        await page.wait_for_load_state("networkidle")
         await page.goto("about:blank")
         await page.goto(f"{served}/console/")
         assert {size for _, size in await loaded()} == {0}

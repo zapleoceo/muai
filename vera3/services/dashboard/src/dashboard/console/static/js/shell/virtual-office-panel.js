@@ -8,8 +8,10 @@ import { PERSON, SOURCE, STATUS, when } from "./virtual-office-state.js";
 
 // WINDOW задаёт переход «Открыть окно», PASSPORT выбирает сотрудника в каталоге агентов.
 const WINDOW = {in:["office","inbox"], dispatch:["office","inbox"], pm:["office","tasks"], queue:["office","tasks",{group:"new"}],
-  check:["office","tasks",{group:"check"}], release:["office","tasks",{group:"done"}], finance:["finance","finance"], vera:["vera","sources"],
-  watch:["office","tasks",{group:"stuck"}]};
+  check:["office","tasks",{group:"check"}], release:["office","tasks",{group:"release"}], finance:["finance","finance"], vera:["vera","sources"],
+  watch:["office","tasks",{group:"stuck"}], offer:["office","tasks",{group:"new"}], ci:["office","tasks",{group:"check"}],
+  deploy:["office","tasks",{group:"release"}], done:["office","tasks",{group:"done"}], ask:["office","tasks",{group:"me"}],
+  hold:["office","tasks",{group:"waiting"}], out:["office","tasks"]};
 const PASSPORT = {dispatch:"dispatcher", pm:"pm", check:"otk", finance:"finance", vera:"coordinator"};
 const NO_BOARD = "Неизвестно: доска задач сейчас недоступна.";
 
@@ -31,12 +33,23 @@ export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
     mark(id);
     closed.reset(); panel.hide(); arrivals.select(id); s.lastSeen=null;
     if(!id){s.returnTo?.focus();return;}
-    if(id==="release")closed.load();
+    if(id==="done")closed.load();
     renderPanel(Date.now());
     panel.focus();
+    reveal(media.matches?"instant":"smooth");
+    s.follow=loading();
+  }
+  const loading=()=>Object.values(s.stations??{}).some(at=>at.state==="loading");
+  function reveal(behavior) {
     // Журнал и шаги обработки приходят после фокуса, под заголовком нужно место для списка.
-    const start = innerWidth <= 1080 || id === "in" || id === "events";
-    panel.root.scrollIntoView({block:start?"start":"nearest",behavior:media.matches?"instant":"smooth"});
+    const start = innerWidth <= 1080 || s.selected === "in" || s.selected === "events";
+    panel.root.scrollIntoView({block:start?"start":"nearest",behavior});
+  }
+  /** Полотно ещё загружается и растёт: выбранная панель под ним остаётся на экране. */
+  function follow() {
+    if(!s.selected||!s.follow)return;
+    reveal("instant");
+    s.follow=loading();
   }
 
   const sourceLine=(from,now)=>SOURCE[from]+" · "+(s.data[from]?when(s.data[from].at??s.data[from].readAt):"время неизвестно")+" · "+STATUS[sourceState(from,now)];
@@ -50,20 +63,16 @@ export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
 
   function renderStation(id,now) {
     const at=s.stations[id], call=s.calls[id==="check"?"otk":id], from=id==="in"?"inbox":id==="dispatch"?"agents":"board";
-    const list=id==="in"?inboxList(safeData("inbox")):id==="release"?released(at):{cards:at.cards??[],
+    const list=id==="in"?inboxList(safeData("inbox")):id==="done"?closed.view():{cards:at.cards??[],
       empty:id==="dispatch"?"Сообщения, которые ждут решения, лежат на участке «Вход».":!safeData("board")?NO_BOARD
+        :id==="full"?"Источник не подключён."
         :id==="watch"?"Проблемных карточек нет.":"Карточек здесь сейчас нет."};
     panel.show(id,{...list, title:stationName(id), portrait:stationAvatar(id,at),
       word:[at.word,at.note].filter(Boolean).join(" · "), chart:chart(activityOf(call?.points,now)),
       facts:stationFacts(id,{now,call,model:at.model,dispatcher:id==="dispatch"&&safeData("agents")?.dispatcher,
         note:id==="finance"&&at.count!==null?"В очереди личного финансиста: "+at.count:null}),
       search:(list.cards?.length??0)>8, source:sourceLine(from,now), passport:PASSPORT[id]?()=>openPassport({agent:PASSPORT[id]}):null,
-      jump:()=>ctx.open(...WINDOW[id])});
-  }
-  /** На выпуске сначала принятое, но не закрытое, за ним закрытое за сутки. */
-  function released(at) {
-    const day=closed.view();
-    return {...day,cards:[...(at.cards??[]),...day.cards]};
+      jump:WINDOW[id]?()=>ctx.open(...WINDOW[id]):null});
   }
   const openPassport=target=>ctx.open("team","agents-live",{...target,routeKey:"agents-live"});
 
@@ -90,5 +99,5 @@ export function officePanel(s,{ctx,panel,closed,cells,floor,media}) {
       title,search:true,jump:()=>ctx.open("office","tasks",group&&{group})});
   }
 
-  return {select,renderPanel,arrivals};
+  return {select,renderPanel,follow,arrivals};
 }

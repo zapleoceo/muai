@@ -12,7 +12,7 @@ export const PERSON = "person:", UNKNOWN = "неизвестно";
 
 /** Одно место для всего изменяемого: другие части сцены получают этот объект и своих переменных не держат. */
 export function officeState() {
-  const s={selected:null, returnTo:null, people:[], stations:{}, calls:{}, events:[], handed:[], transfers:[], lastSeen:null,
+  const s={selected:null, returnTo:null, people:[], stations:{}, calls:{}, events:[], offers:[], handed:[], transfers:[], lastSeen:null,
     // Источник, который хотя бы раз ответил или сорвался. До этого на его месте заготовка, а не «неизвестно».
     settled:new Set(),
     data:{}, state:undefined, first:null, opened:null, visible:false};

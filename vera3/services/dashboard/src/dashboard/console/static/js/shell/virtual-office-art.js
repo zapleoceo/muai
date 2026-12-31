@@ -19,6 +19,7 @@ export const ART = {
   check:() => board(...counter(), path("paper", "M26 34 31 18h20l5 16Z"), path("ink", "M35 23h12M34 27h14"),
     shape("circle", "lens", {cx:60, cy:21, r:8}), path("handle", "m66 27 7 7")),
   release:() => board(path("box", "M22 24h52v32H22Z"), path("flap", "m22 24 9-11h34l9 11Z"), rect("tape", 43, 13, 10, 24, 0), path("tick", "m33 45 5 5 9-10")),
+  out:() => board(...counter(), path("paper", "M30 34V18h36v16Z"), path("ink", "m30 18 18 10 18-10")),
   finance:() => board(...counter(), rect("metal", 32, 14, 32, 20, 3), shape("circle", "lens", {cx:48, cy:24, r:5.5}), path("ink", "M48 20v8M44 24h8")),
   vera:() => board(...[0, 1, 2].map(n => rect("wood", 24 + n * 17, 8, 15, 48, 2)), ...[0, 1, 2].flatMap(n => [0, 1, 2, 3].map(r => rect("hole", 26.5 + n * 17, 12 + r * 11, 10, 7, 1)))),
   watch:() => board(...counter(), ...[0, 1, 2].map(n => rect("screen", 16 + n * 22, 14, 20, 15, 2)), path("glow", "M19 23l4-4 4 5 6-6M41 25h14M66 18h8M66 22h11")),
@@ -37,6 +38,3 @@ export function stack(n) {
 /** Рабочее место: экран светится, пока исполнитель держит карточку в работе. */
 export const laptop = () => svg("svg", {class:"vo-laptop", viewBox:"0 0 30 20", width:30, height:20, "aria-hidden":"true"},
   rect("metal", 4, 1, 22, 15, 2), rect("screen", 5.5, 2.5, 19, 12, 1), path("glow", "M8 6h9M8 9h13M8 12h6"), rect("metal", 1, 16, 28, 3, 1.5));
-
-export const plant = () => svg("svg", {class:"vo-plant", viewBox:"0 0 26 40", width:26, height:40, "aria-hidden":"true"},
-  path("leaf", "M13 28Q2 22 3 9q9 4 10 19Q14 8 22 4q3 14-9 24Z"), path("pot", "M6 27h14l-2 12H8Z"));

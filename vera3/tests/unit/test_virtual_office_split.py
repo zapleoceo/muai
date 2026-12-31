@@ -106,7 +106,7 @@ async def test_office_keeps_its_face_and_has_no_timer_of_its_own(served, chromiu
         }""", f"./static/{pages.STATIC_VERSION}/js/shell/virtual-office.js")
         # Чтение по видимости и его остановку проверяет test_console_visible_reads_browser.py.
         assert found == {"exports": ["virtualOffice"], "returned": ["root", "first", "renamed"], "timers": [],
-                         "controls": ["События", "Обновить", "Свернуть", "Закрыть"]}
+                         "controls": ["События", "Демо", "Обновить", "Свернуть", "Закрыть"]}
         assert not errors
     finally:
         await page.context.close()

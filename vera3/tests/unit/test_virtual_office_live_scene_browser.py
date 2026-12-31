@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 
 import pytest
 import test_virtual_office_browser as office_fixture
@@ -60,7 +61,6 @@ async def test_single_plan_room_growth_links_and_visible_states(served, chromium
             known:{board:true,agents:false,overview:false},problems:[]});
           const sizes=[];
           for(const count of [0,1,4,12,2]) {
-            floor.style.setProperty('--vo-room-width',(24+180*Math.max(1,Math.min(3,Math.ceil(Math.sqrt(count)))))+'px');
             patchChildren(floor,sceneView({stations,people:Array.from({length:count},(_,n)=>member(n)),
               known:true,loading:false,empty:null},on),true);
             await new Promise(resolve=>setTimeout(resolve,360));
@@ -246,5 +246,67 @@ async def test_zoom_scales_one_map_and_keeps_scroll_inside_widget(served, chromi
         await office.locator("[data-vo-card='FIXTURE-SAME']").click()
         await page.wait_for_url("**/#task:main:FIXTURE-SAME")
         assert not errors
+    finally:
+        await page.context.close()
+
+
+def _pull(state, ci="success", release=None):
+    return [{"repo": "muai", "pr": 1, "state": state, "ci": ci, "release": release, "sync": "fresh"}]
+
+
+@pytest.mark.parametrize("width", [375, 768, 1280, 1440])
+async def test_seventeen_zones_share_one_canvas(served, chromium, width):
+    now = datetime.now(UTC).isoformat()
+
+    def card(number, stage, holder=None, **extra):
+        key = f"D-{number}"
+        return {"room": "main", "task_id": key, "task_number": number, "title": key, "area": "work", "state": "in_progress",
+                "board_stage": stage, "public_route": {"room": "main", "task_id": key, "title": key}, "created_at": now,
+                "priority": 2, "asks_owner": False,
+                "holder": holder and {"agent": holder, "session": "fixture", "lease_until": now}, **extra}
+
+    items = [
+        card(1, "work", "codex"), card(2, "new"), card(3, "check"), card(4, "check", revisions=_pull("open", "running")),
+        card(5, "release", revisions=_pull("open")), card(6, "release", revisions=_pull("merged", release="running")),
+        card(7, "me"), card(8, "waiting"), card(9, "work", "sender"),
+    ]
+
+    async def board(route):
+        await route.fulfill(json={"generated_at": now, "items": items, "cursor": 0, "completed_count": 4,
+                                  "done_day": {"all": 4}, "done_projects": {}})
+
+    page, errors = await office_fixture._open(
+        chromium, served, width, {"inbox_error": False, "routes": {"**/console/api/queue/board": board}},
+    )
+    try:
+        office = page.locator("#launcher .vo-office")
+        for zone, number in (("queue", 1), ("check", 1), ("ci", 1), ("release", 1), ("deploy", 1), ("done", 4),
+                             ("ask", 1), ("hold", 1), ("out", 1), ("offer", 0)):
+            await expect(office.locator(f"[data-vo-station={zone}] strong")).to_have_text(str(number))
+        await expect(office.locator("[data-vo-station=full]")).to_contain_text("нет данных")
+        await expect(office.locator(".vo-lanes path").first).to_be_attached()
+        layout = await office.locator(".vo-scene").evaluate("""scene => {
+          const zones=[...scene.querySelectorAll('[data-zone]')], floor=scene.getBoundingClientRect();
+          const boxes=zones.map(z=>z.getBoundingClientRect());
+          return {ids:zones.map(z=>z.dataset.zone), owners:zones.every(z=>z.querySelector('.vo-owner')?.textContent),
+            inside:boxes.every(b=>b.left>=floor.left-1&&b.right<=floor.right+1&&b.top>=floor.top-1&&b.bottom<=floor.bottom+1),
+            overlap:boxes.some((a,i)=>boxes.some((b,j)=>j>i&&a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1)),
+            lanes:scene.parentElement.querySelectorAll('.vo-lanes path').length};
+        }""")
+        assert sorted(layout["ids"]) == sorted([
+            "in", "dispatch", "pm", "queue", "offer", "dev", "check", "ci", "release", "deploy", "done",
+            "ask", "hold", "watch", "special", "full", "out"])
+        assert layout["owners"] and layout["inside"] and not layout["overlap"]
+        assert layout["lanes"] == 10
+        assert await office_fixture.browser.no_sideways_scroll(page)
+
+        # Демо ничего не читает и не пишет: четыре вымышленных номера, один возврат.
+        requests = []
+        page.on("request", lambda request: requests.append(request.method) if request.method != "GET" else None)
+        await office.locator("[data-vo-control=demo]").click()
+        await expect(office.locator(".vo-sheet[data-demo]")).to_have_count(4)
+        await expect(office.locator(".vo-sheet[data-back]")).to_have_text("D-104")
+        await expect(office.locator(".vo-sheet")).to_have_count(0)
+        assert not requests and not errors
     finally:
         await page.context.close()
